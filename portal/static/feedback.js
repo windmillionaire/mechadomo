@@ -1,17 +1,7 @@
 (() => {
   "use strict";
 
-  const APP_ACCENT_KEYS = new Set([
-    "focus",
-    "giving",
-    "health",
-    "language",
-    "portfolio",
-    "spending",
-    "study",
-    "tax",
-    "travel",
-  ]);
+  const HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i;
 
   const CATEGORY_LABELS = {
     missing_tool: "Missing Tool",
@@ -40,6 +30,7 @@
 
   const state = {
     publicConfig: { hub_title: "Wake Hub", google_oauth_client_id: "" },
+    accents: {},
     session: null,
     items: [],
     counts: {},
@@ -217,8 +208,32 @@
     }
   }
 
+  function mergeCatalogAccents(payload) {
+    const map = payload?.accents || payload?.catalog_apps;
+    if (!map || typeof map !== "object") return;
+    for (const [key, meta] of Object.entries(map)) {
+      if (meta && typeof meta === "object") {
+        state.accents[key] = meta;
+      }
+    }
+  }
+
+  function applyAppAccent(el, appKey) {
+    const meta = state.accents[appKey];
+    const light = typeof meta?.accent_light === "string" && HEX_COLOR_RE.test(meta.accent_light) ? meta.accent_light : "";
+    const dark = typeof meta?.accent_dark === "string" && HEX_COLOR_RE.test(meta.accent_dark) ? meta.accent_dark : "";
+    if (light) el.style.setProperty("--app-accent-light", light);
+    else el.style.removeProperty("--app-accent-light");
+    if (dark) el.style.setProperty("--app-accent-dark", dark);
+    else el.style.removeProperty("--app-accent-dark");
+  }
+
   function appDisplayName(appKey) {
-    return state.appNames[appKey] || appKey.charAt(0).toUpperCase() + appKey.slice(1);
+    return (
+      state.appNames[appKey] ||
+      state.accents[appKey]?.name ||
+      appKey.charAt(0).toUpperCase() + appKey.slice(1)
+    );
   }
 
   function formatShortDate(iso) {
@@ -402,6 +417,7 @@
     details.className = "disclosure-row";
     details.dataset.itemId = item.id;
     details.dataset.appKey = item.app_key;
+    applyAppAccent(details, item.app_key);
     if (state.openIds.has(item.id)) {
       details.open = true;
     }
@@ -420,12 +436,10 @@
     if (!hideAppTag) {
       const appTag = document.createElement("span");
       appTag.className = "fb-app-tag";
-      if (APP_ACCENT_KEYS.has(item.app_key)) {
-        const swatch = document.createElement("span");
-        swatch.className = "app-accent-dot";
-        swatch.setAttribute("aria-hidden", "true");
-        appTag.append(swatch);
-      }
+      const swatch = document.createElement("span");
+      swatch.className = "app-accent-dot";
+      swatch.setAttribute("aria-hidden", "true");
+      appTag.append(swatch);
       const appLabel = document.createElement("span");
       appLabel.textContent = appDisplayName(item.app_key);
       appTag.append(appLabel);
@@ -684,11 +698,14 @@
         const gItems = groups.get(gKey);
         const wrapper = document.createElement("section");
         wrapper.className = "fb-group";
-        if (mode === "app") wrapper.dataset.appKey = gKey;
+        if (mode === "app") {
+          wrapper.dataset.appKey = gKey;
+          applyAppAccent(wrapper, gKey);
+        }
 
         const heading = document.createElement("h2");
         heading.className = "fb-group-header";
-        if (mode === "app" && APP_ACCENT_KEYS.has(gKey)) {
+        if (mode === "app") {
           const swatch = document.createElement("span");
           swatch.className = "app-accent-dot";
           swatch.setAttribute("aria-hidden", "true");
@@ -734,6 +751,7 @@
       return;
     }
     const data = await resp.json();
+    mergeCatalogAccents(data);
     state.items = data.items || [];
     state.counts = data.counts || {};
     state.appNames = data.app_names || {};
@@ -780,6 +798,7 @@
               return;
             }
             state.session = await resp.json();
+            mergeCatalogAccents(state.session);
             await enterFeedbackIfAllowed();
           } catch {
             els.signinError.textContent = "Network error while signing in.";
@@ -893,6 +912,7 @@
       const cfgResp = await fetch("/api/public-config", { cache: "no-store" });
       if (cfgResp.ok) {
         state.publicConfig = await cfgResp.json();
+        mergeCatalogAccents(state.publicConfig);
         document.title = `Feedback | ${state.publicConfig.hub_title}`;
         els.signinTitle.textContent = `${state.publicConfig.hub_title} Feedback`;
         els.feedbackHeading.textContent = `${state.publicConfig.hub_title} Feedback`;
@@ -905,6 +925,7 @@
       const meResp = await apiFetch("/api/me", { cache: "no-store" });
       if (meResp.ok) {
         state.session = await meResp.json();
+        mergeCatalogAccents(state.session);
         await enterFeedbackIfAllowed();
         return;
       }

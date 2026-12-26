@@ -29,24 +29,8 @@
   --danger-dark: #f08080;
   --danger-bg-light: #fde8e8;
   --danger-bg-dark: #331618;
-  --jewel-focus-light: #4a3b96;
-  --jewel-focus-dark: #a89cf2;
-  --jewel-health-light: #11645c;
-  --jewel-health-dark: #5cd3c5;
-  --jewel-portfolio-light: #1e663b;
-  --jewel-portfolio-dark: #6ed494;
-  --jewel-spending-light: #7d2e5c;
-  --jewel-spending-dark: #e38ec0;
-  --jewel-study-light: #1e4e79;
-  --jewel-study-dark: #6cb2eb;
-  --jewel-travel-light: #a84624;
-  --jewel-travel-dark: #f09471;
-  --jewel-language-light: #8f510c;
-  --jewel-language-dark: #f0b35c;
-  --jewel-giving-light: #4a6318;
-  --jewel-giving-dark: #add468;
-  --jewel-tax-light: #96233a;
-  --jewel-tax-dark: #f08da0;
+  --app-accent-fallback-light: #5c626b;
+  --app-accent-fallback-dark: #9aa3b2;
 
   --bg: var(--bg-light);
   --surface: var(--surface-light);
@@ -63,15 +47,6 @@
   --warn-bg: var(--warn-bg-light);
   --danger: var(--danger-light);
   --danger-bg: var(--danger-bg-light);
-  --jewel-focus: var(--jewel-focus-light);
-  --jewel-health: var(--jewel-health-light);
-  --jewel-portfolio: var(--jewel-portfolio-light);
-  --jewel-spending: var(--jewel-spending-light);
-  --jewel-study: var(--jewel-study-light);
-  --jewel-travel: var(--jewel-travel-light);
-  --jewel-language: var(--jewel-language-light);
-  --jewel-giving: var(--jewel-giving-light);
-  --jewel-tax: var(--jewel-tax-light);
   --target-size: 24px;
 
   @media (prefers-color-scheme: dark) {
@@ -90,15 +65,6 @@
     --warn-bg: var(--warn-bg-dark);
     --danger: var(--danger-dark);
     --danger-bg: var(--danger-bg-dark);
-    --jewel-focus: var(--jewel-focus-dark);
-    --jewel-health: var(--jewel-health-dark);
-    --jewel-portfolio: var(--jewel-portfolio-dark);
-    --jewel-spending: var(--jewel-spending-dark);
-    --jewel-study: var(--jewel-study-dark);
-    --jewel-travel: var(--jewel-travel-dark);
-    --jewel-language: var(--jewel-language-dark);
-    --jewel-giving: var(--jewel-giving-dark);
-    --jewel-tax: var(--jewel-tax-dark);
   }
 
   @supports (color: light-dark(white, black)) {
@@ -117,15 +83,6 @@
     --warn-bg: light-dark(var(--warn-bg-light), var(--warn-bg-dark));
     --danger: light-dark(var(--danger-light), var(--danger-dark));
     --danger-bg: light-dark(var(--danger-bg-light), var(--danger-bg-dark));
-    --jewel-focus: light-dark(var(--jewel-focus-light), var(--jewel-focus-dark));
-    --jewel-health: light-dark(var(--jewel-health-light), var(--jewel-health-dark));
-    --jewel-portfolio: light-dark(var(--jewel-portfolio-light), var(--jewel-portfolio-dark));
-    --jewel-spending: light-dark(var(--jewel-spending-light), var(--jewel-spending-dark));
-    --jewel-study: light-dark(var(--jewel-study-light), var(--jewel-study-dark));
-    --jewel-travel: light-dark(var(--jewel-travel-light), var(--jewel-travel-dark));
-    --jewel-language: light-dark(var(--jewel-language-light), var(--jewel-language-dark));
-    --jewel-giving: light-dark(var(--jewel-giving-light), var(--jewel-giving-dark));
-    --jewel-tax: light-dark(var(--jewel-tax-light), var(--jewel-tax-dark));
   }
 
   color-scheme: light dark;
@@ -472,7 +429,29 @@ a {
   display: none;
 }
 
-/* Jewel accent dots */
+/* Dynamic catalog-driven jewel accent dots & badges */
+[data-app-key],
+.app-accent-dot {
+  --app-accent: var(--app-accent-light, var(--app-accent-fallback-light));
+}
+
+@media (prefers-color-scheme: dark) {
+  [data-app-key],
+  .app-accent-dot {
+    --app-accent: var(--app-accent-dark, var(--app-accent-fallback-dark));
+  }
+}
+
+@supports (color: light-dark(white, black)) {
+  [data-app-key],
+  .app-accent-dot {
+    --app-accent: light-dark(
+      var(--app-accent-light, var(--app-accent-fallback-light)),
+      var(--app-accent-dark, var(--app-accent-fallback-dark))
+    );
+  }
+}
+
 .app-accent-dot {
   width: 0.55rem;
   height: 0.55rem;
@@ -480,16 +459,6 @@ a {
   background: var(--app-accent, var(--text-muted));
   flex-shrink: 0;
 }
-
-[data-app-key="focus"] { --app-accent: var(--jewel-focus); }
-[data-app-key="health"] { --app-accent: var(--jewel-health); }
-[data-app-key="portfolio"] { --app-accent: var(--jewel-portfolio); }
-[data-app-key="spending"] { --app-accent: var(--jewel-spending); }
-[data-app-key="study"] { --app-accent: var(--jewel-study); }
-[data-app-key="travel"] { --app-accent: var(--jewel-travel); }
-[data-app-key="language"] { --app-accent: var(--jewel-language); }
-[data-app-key="giving"] { --app-accent: var(--jewel-giving); }
-[data-app-key="tax"] { --app-accent: var(--jewel-tax); }
 
 /* Main Chooser App List (compact list instead of grid of cards) */
 .app-list {

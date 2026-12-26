@@ -18,7 +18,7 @@ from portal.auth import (
     verify_google_credential,
     verify_sync_token,
 )
-from portal.config import Settings, load_settings
+from portal.config import Settings, load_portal_catalog, load_settings
 from portal.feedback_store import (
     INTERNAL_ADMIN_NOTES_MAX_LEN,
     FeedbackStore,
@@ -86,9 +86,14 @@ def create_app(
     vm: VMController | None = None,
     health_prober: Callable[[dict[str, str], float], dict[str, bool]] | None = None,
     google_verifier: Callable[[str, str], dict[str, str]] | None = None,
+    catalog_root: Path | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     cfg.validate_runtime()
+    resolved_catalog_root = catalog_root or cfg.catalog_root
+
+    def _catalog_metadata() -> dict[str, dict[str, str]]:
+        return load_portal_catalog(resolved_catalog_root)
 
     config_store = store or AppConfigStore(
         gcs_bucket=cfg.gcs_bucket,
@@ -135,10 +140,13 @@ def create_app(
 
     def _session_payload(user: dict[str, str], snap: ConfigSnapshot) -> dict[str, Any]:
         is_super = cfg.is_super_admin(user["email"])
+        catalog_apps = _catalog_metadata()
         payload: dict[str, Any] = {
             "user": user,
             "is_super_admin": is_super,
             "apps": snap.apps_for_user(user["email"]),
+            "catalog_apps": catalog_apps,
+            "accents": catalog_apps,
         }
         if is_super:
             try:
@@ -208,9 +216,12 @@ def create_app(
 
     @app.get("/api/public-config")
     def public_config() -> dict[str, Any]:
+        catalog_apps = _catalog_metadata()
         return {
             "hub_title": cfg.hub_title,
             "google_oauth_client_id": cfg.google_oauth_client_id,
+            "catalog_apps": catalog_apps,
+            "accents": catalog_apps,
         }
 
     @app.post("/api/auth/google")
@@ -296,6 +307,7 @@ def create_app(
     ) -> dict[str, Any]:
         _user, _ = session
         snap = config_store.load(force_refresh=True)
+        catalog_apps = _catalog_metadata()
         return {
             "version": snap.doc.get("version", 1),
             "updated_at": snap.doc.get("updated_at", ""),
@@ -303,6 +315,21 @@ def create_app(
             "generation": snap.generation,
             "super_admins": sorted(cfg.super_admin_emails),
             "apps": snap.apps,
+            "catalog_apps": catalog_apps,
+            "accents": catalog_apps,
+        }
+
+    @app.get("/api/admin/apps")
+    def admin_list_apps(
+        session: tuple[dict[str, str], ConfigSnapshot] = Depends(require_super_admin),
+    ) -> dict[str, Any]:
+        _user, _ = session
+        snap = config_store.load(force_refresh=True)
+        catalog_apps = _catalog_metadata()
+        return {
+            "apps": snap.apps,
+            "catalog_apps": catalog_apps,
+            "accents": catalog_apps,
         }
 
     @app.put("/api/admin/config", dependencies=[Depends(require_csrf)])
@@ -322,6 +349,7 @@ def create_app(
         except ConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
+        catalog_apps = _catalog_metadata()
         return {
             "version": snap.doc.get("version", 1),
             "updated_at": snap.doc.get("updated_at", ""),
@@ -329,6 +357,8 @@ def create_app(
             "generation": snap.generation,
             "super_admins": sorted(cfg.super_admin_emails),
             "apps": snap.apps,
+            "catalog_apps": catalog_apps,
+            "accents": catalog_apps,
         }
 
     @app.get("/internal/allowlists")
@@ -418,8 +448,18 @@ def create_app(
             trigger=trigger,
             force_refresh=True,
         )
-        app_names = {key: entry["name"] for key, entry in snap.apps.items()}
-        return {"items": items, "counts": counts, "app_names": app_names}
+        catalog_apps = _catalog_metadata()
+        app_names = {
+            **{key: meta["name"] for key, meta in catalog_apps.items()},
+            **{key: entry["name"] for key, entry in snap.apps.items()},
+        }
+        return {
+            "items": items,
+            "counts": counts,
+            "app_names": app_names,
+            "catalog_apps": catalog_apps,
+            "accents": catalog_apps,
+        }
 
     @app.patch("/api/admin/feedback/{item_id}", dependencies=[Depends(require_csrf)])
     def admin_patch_feedback(

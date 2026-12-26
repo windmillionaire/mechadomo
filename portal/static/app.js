@@ -1,27 +1,38 @@
 (() => {
   "use strict";
 
-  const APP_ACCENT_KEYS = new Set([
-    "focus",
-    "giving",
-    "health",
-    "language",
-    "portfolio",
-    "spending",
-    "study",
-    "tax",
-    "travel",
-  ]);
+  const HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i;
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 
   const state = {
     publicConfig: { hub_title: "Wake Hub", google_oauth_client_id: "" },
+    accents: {},
     session: null,
     status: { vm_status: "UNKNOWN", apps: {} },
     pollTimer: null,
     wakingTarget: null,
     gsiInitialized: false,
   };
+
+  function mergeCatalogAccents(payload) {
+    const map = payload?.accents || payload?.catalog_apps;
+    if (!map || typeof map !== "object") return;
+    for (const [key, meta] of Object.entries(map)) {
+      if (meta && typeof meta === "object") {
+        state.accents[key] = meta;
+      }
+    }
+  }
+
+  function applyAppAccent(el, appKey) {
+    const meta = state.accents[appKey];
+    const light = typeof meta?.accent_light === "string" && HEX_COLOR_RE.test(meta.accent_light) ? meta.accent_light : "";
+    const dark = typeof meta?.accent_dark === "string" && HEX_COLOR_RE.test(meta.accent_dark) ? meta.accent_dark : "";
+    if (light) el.style.setProperty("--app-accent-light", light);
+    else el.style.removeProperty("--app-accent-light");
+    if (dark) el.style.setProperty("--app-accent-dark", dark);
+    else el.style.removeProperty("--app-accent-dark");
+  }
 
   const els = {
     announcer: document.getElementById("live-announcer"),
@@ -128,6 +139,7 @@
               return;
             }
             state.session = await resp.json();
+            mergeCatalogAccents(state.session);
             await routeAuthenticatedUser();
           } catch {
             els.signinError.textContent = "Network error while signing in.";
@@ -233,6 +245,7 @@
       const li = document.createElement("li");
       li.className = "app-row";
       li.dataset.appKey = app.key;
+      applyAppAccent(li, app.key);
 
       const main = document.createElement("div");
       main.className = "app-row-main";
@@ -242,12 +255,10 @@
 
       const titleWrap = document.createElement("span");
       titleWrap.className = "app-row-title";
-      if (APP_ACCENT_KEYS.has(app.key)) {
-        const swatch = document.createElement("span");
-        swatch.className = "app-accent-dot";
-        swatch.setAttribute("aria-hidden", "true");
-        titleWrap.append(swatch);
-      }
+      const swatch = document.createElement("span");
+      swatch.className = "app-accent-dot";
+      swatch.setAttribute("aria-hidden", "true");
+      titleWrap.append(swatch);
       const nameEl = document.createElement("span");
       nameEl.className = "app-row-name";
       nameEl.textContent = app.name;
@@ -462,6 +473,7 @@
       const cfgResp = await fetch("/api/public-config", { cache: "no-store" });
       if (cfgResp.ok) {
         state.publicConfig = await cfgResp.json();
+        mergeCatalogAccents(state.publicConfig);
         document.title = state.publicConfig.hub_title;
         els.signinTitle.textContent = state.publicConfig.hub_title;
         els.hubTitle.textContent = state.publicConfig.hub_title;
@@ -474,6 +486,7 @@
       const meResp = await apiFetch("/api/me", { cache: "no-store" });
       if (meResp.ok) {
         state.session = await meResp.json();
+        mergeCatalogAccents(state.session);
         await routeAuthenticatedUser();
         return;
       }

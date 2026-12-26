@@ -129,16 +129,38 @@ def test_catalog_loads_all_nine_apps_and_paths_exist() -> None:
 
 
 def test_catalog_accent_keys_match_portal_static_assets() -> None:
+    from portal.config import load_portal_catalog
+
     cat = load_catalog(ROOT)
+
+    # Cloud Run image must include catalog.json
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    dockerignore_lines = {
+        ln.strip() for ln in (ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    }
+    assert "catalog.json" in dockerfile
+    assert "catalog.json" not in dockerignore_lines
+
+    # Portal static assets load accents dynamically via CSS variables instead of hardcoding apps
     app_js = (ROOT / "portal" / "static" / "app.js").read_text(encoding="utf-8")
     admin_js = (ROOT / "portal" / "static" / "admin.js").read_text(encoding="utf-8")
     feedback_js = (ROOT / "portal" / "static" / "feedback.js").read_text(encoding="utf-8")
     styles_css = (ROOT / "portal" / "static" / "styles.css").read_text(encoding="utf-8")
-    for key in cat.apps:
-        assert f'"{key}"' in app_js
-        assert f'"{key}"' in admin_js
-        assert f'"{key}"' in feedback_js
-        assert f'data-app-key="{key}"' in styles_css
+    for text in (app_js, admin_js, feedback_js):
+        assert "APP_ACCENT_KEYS" not in text
+        assert "--app-accent-light" in text
+        assert "--app-accent-dark" in text
+    assert "--app-accent-light" in styles_css
+    assert "--app-accent-dark" in styles_css
+    assert '[data-app-key="study"]' not in styles_css
+
+    # Portal catalog loader dynamically exposes every catalog app's exact light/dark jewel accent
+    portal_catalog = load_portal_catalog(ROOT)
+    assert set(portal_catalog.keys()) == set(cat.apps.keys())
+    for key, spec in cat.apps.items():
+        assert portal_catalog[key]["name"] == spec.name
+        assert portal_catalog[key]["accent_light"] == spec.accent_light
+        assert portal_catalog[key]["accent_dark"] == spec.accent_dark
 
 
 def test_catalog_report_lists_modules_and_bridges() -> None:

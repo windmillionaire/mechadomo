@@ -99,10 +99,16 @@ def test_public_endpoints_do_not_leak_apps(tmp_path: Path) -> None:
 
     pub = client.get("/api/public-config")
     assert pub.status_code == 200
-    assert pub.json() == {
-        "hub_title": "Test Hub",
-        "google_oauth_client_id": "client-id.apps.googleusercontent.com",
-    }
+    pub_json = pub.json()
+    assert pub_json["hub_title"] == "Test Hub"
+    assert pub_json["google_oauth_client_id"] == "client-id.apps.googleusercontent.com"
+    assert isinstance(pub_json["catalog_apps"], dict)
+    assert pub_json["accents"] == pub_json["catalog_apps"]
+    assert "study" in pub_json["accents"]
+    # Private apps.json entries & domains must NEVER leak in /api/public-config
+    assert "notes" not in pub_json["accents"]
+    assert "study.example.com" not in json.dumps(pub_json)
+    assert "notes.example.com" not in json.dumps(pub_json)
 
     home = client.get("/")
     assert home.status_code == 200
@@ -540,3 +546,68 @@ def test_legacy_persisted_whitespace_url_loads_cleanly_while_save_stays_strict(
     )
     assert allowlists.status_code == 200
     assert allowlists.json()["apps"]["focus"]["members"] == ["kid@example.com"]
+
+
+def test_portal_serves_dynamic_catalog_accents_and_local_overlay(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    cat_root = tmp_path / "catroot"
+    cat_root.mkdir()
+    (cat_root / "catalog.json").write_text(
+        (repo_root / "catalog.json").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    (cat_root / "catalog.local.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "meals": {
+                        "name": "Meal Planner",
+                        "tagline": "Weekly family meal planner",
+                        "accent": {"name": "Cerulean Cyan", "light": "#0e6478", "dark": "#67d4ec"},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path, catalog_root=cat_root),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+
+    pub = client.get("/api/public-config").json()
+    assert pub["accents"]["meals"] == {
+        "name": "Meal Planner",
+        "accent_light": "#0e6478",
+        "accent_dark": "#67d4ec",
+        "tagline": "Weekly family meal planner",
+    }
+    assert pub["accents"]["study"]["accent_light"] == "#1e4e79"
+    assert pub["accents"]["study"]["accent_dark"] == "#6cb2eb"
+
+    login = client.post("/api/auth/google", json={"credential": "valid:super@example.com"})
+    assert login.status_code == 200
+    assert "meals" in login.json()["accents"]
+
+    me = client.get("/api/me").json()
+    assert me["catalog_apps"]["meals"]["accent_light"] == "#0e6478"
+
+    admin_apps = client.get("/api/admin/apps")
+    assert admin_apps.status_code == 200
+    assert admin_apps.json()["accents"]["meals"]["accent_dark"] == "#67d4ec"
+    assert "study" in admin_apps.json()["apps"]
+
+    fb = client.get("/api/admin/feedback")
+    assert fb.status_code == 200
+    assert fb.json()["accents"]["meals"]["name"] == "Meal Planner"
+    assert fb.json()["app_names"]["meals"] == "Meal Planner"
+
+    # Admin JS uses neutral label instead of misleading "Antigravity subscription"
+    admin_js = (repo_root / "portal" / "static" / "admin.js").read_text(encoding="utf-8")
+    assert "Antigravity subscription" not in admin_js
+    assert "Admin OAuth / API key" in admin_js

@@ -763,8 +763,125 @@ def test_users_backup_restore_update_and_subcommand_help(
         "update",
         "customize",
         "feedback",
+        "scaffold",
+        "test",
+        "dev",
+        "wake-setup",
+        "push-setup",
     ):
         rc_h = suite_cli.main([cmd, "--help"], root_dir=root)
         assert rc_h == 0
         help_text = capsys.readouterr().out
         assert f"./setup.sh {cmd}" in help_text
+
+
+def test_phase2_cli_commands_scaffold_test_dev_wake_push_and_customize_loop(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_mini_repo(tmp_path)
+
+    # 1. scaffold <key> --name "..." --json
+    rc_sc = suite_cli.main(
+        ["scaffold", "meals", "--name", "Meal Planner", "--tagline", "Weekly menus", "--json"],
+        root_dir=root,
+    )
+    assert rc_sc == EXIT_OK
+    sc_out, _ = _parse_json_stdout(capsys)
+    assert sc_out["ok"] is True
+    assert sc_out["key"] == "meals"
+    assert sc_out["port"] == 8170
+    assert (root / "apps" / "meals" / "app" / "main.py").is_file()
+    assert (root / "catalog.local.json").is_file()
+
+    # 2. dev <app> --dry-run --json
+    rc_dev = suite_cli.main(
+        ["dev", "meals", "--ephemeral", "--email", "tester@example.com", "--dry-run", "--json"],
+        root_dir=root,
+    )
+    assert rc_dev == EXIT_OK
+    dev_out, _ = _parse_json_stdout(capsys)
+    assert dev_out["ok"] is True
+    assert dev_out["app"] == "meals"
+    assert dev_out["ephemeral"] is True
+    assert dev_out["email"] == "tester@example.com"
+
+    # 3. wake-setup & push-setup --json (never print secrets!)
+    sync_env = tmp_path / "wake-sync.env"
+    rc_wk = suite_cli.main(
+        ["wake-setup", "--write-sync-env", str(sync_env), "--json"],
+        root_dir=root,
+    )
+    assert rc_wk == EXIT_OK
+    wk_out, _ = _parse_json_stdout(capsys)
+    assert wk_out["ok"] is True
+    assert wk_out["sync_token_written"] is True
+    assert sync_env.is_file()
+    sync_token = [
+        ln.split("=", 1)[1]
+        for ln in sync_env.read_text(encoding="utf-8").splitlines()
+        if ln.startswith("SYNC_TOKEN=")
+    ][0]
+    assert sync_token not in json.dumps(wk_out)
+
+    push_env = tmp_path / "push-secrets.env"
+    rc_ps = suite_cli.main(
+        ["push-setup", "--write-env", str(push_env), "--json"],
+        root_dir=root,
+    )
+    assert rc_ps == EXIT_OK
+    ps_out, _ = _parse_json_stdout(capsys)
+    assert ps_out["ok"] is True
+    assert ps_out["secrets_written"] is True
+    assert ps_out["vapid_public_key"]
+    raw_push_env = push_env.read_text(encoding="utf-8")
+    for line in raw_push_env.splitlines():
+        if line.startswith(("VAPID_PRIVATE_KEY=", "PUSH_API_TOKEN=")):
+            assert line.split("=", 1)[1] not in json.dumps(ps_out)
+
+    # 4. test --app meals --skip-root --skip-core --json (delegates to run_suite_tests)
+    seen_test_args: list[dict[str, Any]] = []
+
+    def _fake_suite_tests(r: Path, **kw: Any) -> dict[str, Any]:
+        seen_test_args.append(kw)
+        return {"ok": True, "status": "ok", "summary": {"passed": 3, "failed": 0, "skipped": 0}, "targets": {}}
+
+    monkeypatch.setattr(suite_cli, "run_suite_tests", _fake_suite_tests)
+    rc_t = suite_cli.main(["test", "--app", "meals", "--skip-root", "--skip-core", "--json"], root_dir=root)
+    assert rc_t == EXIT_OK
+    t_out, _ = _parse_json_stdout(capsys)
+    assert t_out["ok"] is True
+    assert seen_test_args == [{"app_keys": ["meals"], "include_root": False, "include_core": False}]
+
+    # 5. customize dry-run / scaffold / apply-config CLI dispatch
+    csv_file = tmp_path / "sample.csv"
+    csv_file.write_text("Date,Description,Amount\n2026-01-01,Test,-10.00\n", encoding="utf-8")
+    monkeypatch.setattr(
+        suite_cli,
+        "dry_run_csv_parser",
+        lambda r, k, p: {"ok": True, "status": "ok", "app": k, "dialect": "generic_csv", "row_count": 1},
+    )
+    rc_dr = suite_cli.main(["customize", "dry-run", "--app", "spending", str(csv_file), "--json"], root_dir=root)
+    assert rc_dr == EXIT_OK
+    dr_out, _ = _parse_json_stdout(capsys)
+    assert dr_out["ok"] is True
+    assert dr_out["app"] == "spending"
+
+    rc_cs = suite_cli.main(
+        ["customize", "scaffold", "spending", str(csv_file), "--name", "demo_card", "--json"],
+        root_dir=root,
+    )
+    assert rc_cs == EXIT_OK
+    cs_out, _ = _parse_json_stdout(capsys)
+    assert cs_out["ok"] is True
+    assert cs_out["parser_name"] == "demo_card"
+
+    cfg_file = tmp_path / "cfg.json"
+    cfg_file.write_text(json.dumps({"settings": {"llc_label": "Consulting"}}), encoding="utf-8")
+    rc_ac = suite_cli.main(
+        ["customize", "apply-config", "--app", "spending", str(cfg_file), "--dry-run", "--json"],
+        root_dir=root,
+    )
+    assert rc_ac == EXIT_OK
+    ac_out, _ = _parse_json_stdout(capsys)
+    assert ac_out["ok"] is True
+    assert ac_out["status"] == "dry_run"

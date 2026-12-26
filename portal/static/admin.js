@@ -3,22 +3,13 @@
 
   const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
   const APP_KEY_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+  const HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i;
   const RESERVED_KEYS = new Set(["admin", "api", "internal", "static", "healthz", "auth", "feedback"]);
-  const APP_ACCENT_KEYS = new Set([
-    "focus",
-    "giving",
-    "health",
-    "language",
-    "portfolio",
-    "spending",
-    "study",
-    "tax",
-    "travel",
-  ]);
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 
   const state = {
     publicConfig: { hub_title: "Wake Hub", google_oauth_client_id: "" },
+    accents: {},
     session: null,
     config: { generation: "0", updated_at: "", updated_by: "", super_admins: [], apps: {} },
     status: { vm_status: "UNKNOWN", apps: {} },
@@ -27,6 +18,26 @@
     pendingDeleteKey: null,
     gsiInitialized: false,
   };
+
+  function mergeCatalogAccents(payload) {
+    const map = payload?.accents || payload?.catalog_apps;
+    if (!map || typeof map !== "object") return;
+    for (const [key, meta] of Object.entries(map)) {
+      if (meta && typeof meta === "object") {
+        state.accents[key] = meta;
+      }
+    }
+  }
+
+  function applyAppAccent(el, appKey) {
+    const meta = state.accents[appKey];
+    const light = typeof meta?.accent_light === "string" && HEX_COLOR_RE.test(meta.accent_light) ? meta.accent_light : "";
+    const dark = typeof meta?.accent_dark === "string" && HEX_COLOR_RE.test(meta.accent_dark) ? meta.accent_dark : "";
+    if (light) el.style.setProperty("--app-accent-light", light);
+    else el.style.removeProperty("--app-accent-light");
+    if (dark) el.style.setProperty("--app-accent-dark", dark);
+    else el.style.removeProperty("--app-accent-dark");
+  }
 
   const els = {
     announcer: document.getElementById("live-announcer"),
@@ -264,6 +275,7 @@
               return;
             }
             state.session = await resp.json();
+            mergeCatalogAccents(state.session);
             await enterAdminIfAllowed();
           } catch {
             els.signinError.textContent = "Network error while signing in.";
@@ -602,7 +614,7 @@
     const limHeading = document.createElement("div");
     limHeading.className = "policy-subheading";
     limHeading.textContent =
-      "Monthly Member API Caps (0 = unlimited; admin subscription turns are exempt)";
+      "Monthly Member API Caps (0 = unlimited; admin OAuth turns are exempt)";
     limSection.append(
       limHeading,
       buildPolicyRow("Per-member limits", "Applies individually to each allowlisted member", [
@@ -689,7 +701,7 @@
           choices: MEMBER_MODEL_CHOICES,
         }),
       ]),
-      buildPolicyRow("Admin", "Antigravity subscription", [
+      buildPolicyRow("Admin", "Admin OAuth / API key", [
         makeModelField({
           key: "admin_chat",
           label: "Chat / Refinements",
@@ -723,6 +735,7 @@
       const details = document.createElement("details");
       details.className = "disclosure-row admin-app-disclosure";
       details.dataset.appKey = key;
+      applyAppAccent(details, key);
       if (state.openKeys.has(key)) {
         details.open = true;
       }
@@ -738,12 +751,10 @@
 
       const lead = document.createElement("span");
       lead.className = "disclosure-lead";
-      if (APP_ACCENT_KEYS.has(key)) {
-        const swatch = document.createElement("span");
-        swatch.className = "app-accent-dot";
-        swatch.setAttribute("aria-hidden", "true");
-        lead.append(swatch);
-      }
+      const swatch = document.createElement("span");
+      swatch.className = "app-accent-dot";
+      swatch.setAttribute("aria-hidden", "true");
+      lead.append(swatch);
 
       const nameSpan = document.createElement("span");
       nameSpan.className = "disclosure-title";
@@ -889,6 +900,7 @@
       return;
     }
     state.config = await resp.json();
+    mergeCatalogAccents(state.config);
     setDirty(false);
     renderApps();
   }
@@ -917,6 +929,7 @@
         return;
       }
       state.config = await resp.json();
+      mergeCatalogAccents(state.config);
       setDirty(false);
       renderApps();
       showBanner("Saved! Connected VMs will pick up allowlist changes within ~30 seconds.", "ok");
@@ -1090,6 +1103,7 @@
       const cfgResp = await fetch("/api/public-config", { cache: "no-store" });
       if (cfgResp.ok) {
         state.publicConfig = await cfgResp.json();
+        mergeCatalogAccents(state.publicConfig);
         document.title = `Allowlists | ${state.publicConfig.hub_title}`;
         els.signinTitle.textContent = `${state.publicConfig.hub_title} Admin`;
         els.adminHeading.textContent = `${state.publicConfig.hub_title} Allowlists`;
@@ -1102,6 +1116,7 @@
       const meResp = await apiFetch("/api/me", { cache: "no-store" });
       if (meResp.ok) {
         state.session = await meResp.json();
+        mergeCatalogAccents(state.session);
         await enterAdminIfAllowed();
         return;
       }

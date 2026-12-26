@@ -44,5 +44,18 @@ COPY docker/toolbox-feedback /usr/local/bin/toolbox-feedback
 RUN chmod 0755 /usr/local/bin/toolbox-feedback \
   && ln -sf /usr/local/bin/toolbox-feedback /usr/local/bin/feedback
 
+# Optional local extensibility layers (configured via gitignored .setup/sandbox.json)
+ARG EXTRA_APT_PACKAGES=""
+RUN if [ -n "${EXTRA_APT_PACKAGES}" ]; then \
+      apt-get update -qq \
+      && apt-get install -y -qq --no-install-recommends ${EXTRA_APT_PACKAGES} \
+      && rm -rf /var/lib/apt/lists/*; \
+    fi
+
+ARG EXTRA_PIP_PACKAGES=""
+RUN if [ -n "${EXTRA_PIP_PACKAGES}" ]; then \
+      /opt/study-venv/bin/pip install --no-cache-dir -q ${EXTRA_PIP_PACKAGES}; \
+    fi
+
 USER ${HOST_UID}:${HOST_GID}
 WORKDIR /workspace

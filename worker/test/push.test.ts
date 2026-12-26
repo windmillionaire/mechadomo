@@ -364,4 +364,102 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		expect(data.ok).toBe(true);
 		expect(data.sent).toBe(1);
 	});
+
+	it("uses app-neutral defaults and honors request-supplied url/icon/badge on /_toolbox/push/test", async () => {
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+
+		await worker.fetch(
+			new Request("https://focus.example.com/_toolbox/push/subscriptions/sub_neutral_01", {
+				method: "PUT",
+				headers: {
+					Authorization: "Bearer test-push-secret-token",
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					app_key: "focus",
+					user_key: "usr_neutral_1",
+					endpoint: "https://fcm.googleapis.com/fcm/send/neutral-1",
+					p256dh: keys.p256dh,
+					auth: keys.auth,
+					device_label: "Desktop",
+					timezone: "UTC",
+					enabled: true,
+					reminders: [
+						{
+							id: "daily",
+							enabled: true,
+							time: "09:00",
+							title: "Focus Check",
+							body: "Log a quick pulse.",
+							url: "/#pulse",
+							icon: "/static/icon.svg",
+							badge: "/static/icon.svg",
+						},
+					],
+				}),
+			}),
+			env,
+		);
+
+		const stored = await env.PUSH_KV?.get<{
+			reminders: Array<{ url: string; icon?: string; badge?: string }>;
+		}>("sub:focus:sub_neutral_01", "json");
+		expect(stored?.reminders[0]?.icon).toBe("/static/icon.svg");
+		expect(stored?.reminders[0]?.badge).toBe("/static/icon.svg");
+
+		const webpushMod = await import("../src/webpush.ts");
+		const sendSpy = vi.spyOn(webpushMod, "sendWebPush").mockResolvedValue({
+			ok: true,
+			status: 201,
+			expired: false,
+		});
+
+		const defaultResp = await worker.fetch(
+			new Request("https://focus.example.com/_toolbox/push/test", {
+				method: "POST",
+				headers: {
+					Authorization: "Bearer test-push-secret-token",
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					app_key: "focus",
+					user_key: "usr_neutral_1",
+				}),
+			}),
+			env,
+		);
+		expect(defaultResp.status).toBe(200);
+		expect(sendSpy).toHaveBeenCalledTimes(1);
+		const defaultPayload = sendSpy.mock.calls[0][0].payload;
+		expect(defaultPayload.url).toBe("/");
+		expect(defaultPayload.icon).toBeUndefined();
+		expect(defaultPayload.badge).toBeUndefined();
+
+		const customResp = await worker.fetch(
+			new Request("https://focus.example.com/_toolbox/push/test", {
+				method: "POST",
+				headers: {
+					Authorization: "Bearer test-push-secret-token",
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					app_key: "focus",
+					user_key: "usr_neutral_1",
+					url: "/#custom-tab",
+					icon: "/static/icon.svg",
+					badge: "/static/badge-96.png",
+					tag: "focus-custom",
+				}),
+			}),
+			env,
+		);
+		expect(customResp.status).toBe(200);
+		expect(sendSpy).toHaveBeenCalledTimes(2);
+		const customPayload = sendSpy.mock.calls[1][0].payload;
+		expect(customPayload.url).toBe("/#custom-tab");
+		expect(customPayload.icon).toBe("/static/icon.svg");
+		expect(customPayload.badge).toBe("/static/badge-96.png");
+		expect(customPayload.tag).toBe("focus-custom");
+	});
 });

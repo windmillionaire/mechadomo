@@ -564,32 +564,152 @@ def _systemctl_is_active(unit_name: str, *, user: bool = False) -> bool:
         return False
 
 
+_SAFE_SANDBOX_PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+\-=<>\[\],~:/@]*$")
+
+
+def _parse_sandbox_pkg_list(raw: Any, field_name: str) -> list[str]:
+    if raw is None or raw == "":
+        return []
+    if isinstance(raw, str):
+        tokens = [tok.strip() for tok in raw.split() if tok.strip()]
+    elif isinstance(raw, list):
+        tokens = [str(tok).strip() for tok in raw if str(tok).strip()]
+    else:
+        raise SetupError(f".setup/sandbox.json field '{field_name}' must be a list of package names or string.")
+    for tok in tokens:
+        if not _SAFE_SANDBOX_PKG_RE.match(tok):
+            raise SetupError(f"Unsafe package specifier in .setup/sandbox.json '{field_name}': {tok!r}")
+    return list(dict.fromkeys(tokens))
+
+
+def _load_sandbox_overrides(root: Path) -> dict[str, list[str]]:
+    cfg_path = root / ".setup" / "sandbox.json"
+    if not cfg_path.is_file():
+        return {"extra_apt_packages": [], "extra_pip_packages": []}
+    try:
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SetupError(f"Invalid .setup/sandbox.json: {exc}") from exc
+    if not isinstance(loaded, dict):
+        raise SetupError(".setup/sandbox.json must contain a top-level JSON object.")
+    return {
+        "extra_apt_packages": _parse_sandbox_pkg_list(
+            loaded.get("extra_apt_packages"), "extra_apt_packages"
+        ),
+        "extra_pip_packages": _parse_sandbox_pkg_list(
+            loaded.get("extra_pip_packages"), "extra_pip_packages"
+        ),
+    }
+
+
+def _compute_agent_image_hash(root: Path, *, uid: int, gid: int) -> str:
+    hasher = hashlib.sha256()
+    hasher.update(f"uid={uid}:gid={gid}\n".encode())
+    docker_dir = root / "docker"
+    if docker_dir.is_dir():
+        for path in sorted(p for p in docker_dir.rglob("*") if p.is_file()):
+            rel = path.relative_to(root).as_posix()
+            hasher.update(rel.encode("utf-8") + b"\0")
+            with contextlib.suppress(OSError):
+                hasher.update(path.read_bytes())
+            hasher.update(b"\n")
+    sandbox_cfg = root / ".setup" / "sandbox.json"
+    if sandbox_cfg.is_file():
+        hasher.update(b".setup/sandbox.json\0")
+        with contextlib.suppress(OSError):
+            hasher.update(sandbox_cfg.read_bytes())
+        hasher.update(b"\n")
+    return hasher.hexdigest()
+
+
+def _local_dockerfile_stacks_on_base(local_dockerfile: Path, base_tags: Sequence[str]) -> bool:
+    try:
+        lines = local_dockerfile.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    tag_set = {t.strip().lower() for t in base_tags if t.strip()}
+    for raw_line in lines:
+        line = raw_line.strip()
+        if not line or line.startswith("#") or line.upper().startswith("ARG "):
+            continue
+        if line.upper().startswith("FROM "):
+            rest = line[5:].strip()
+            # Handle `FROM --platform=... <image> [AS ...]`
+            parts = [p for p in rest.split() if not p.startswith("--")]
+            if not parts:
+                return False
+            first_img = parts[0].strip().lower()
+            return (
+                first_img in tag_set
+                or first_img in {"${base_image}", "$base_image"}
+            )
+        break
+    return False
+
+
 def build_agent_image(root: Path, catalog: Catalog | None = None) -> None:
-    """Build the shared sandboxed agent image matching host UID/GID and apply aliases."""
+    """Build the shared sandboxed agent image matching host UID/GID and apply aliases.
+
+    Reads optional gitignored ``.setup/sandbox.json`` (``extra_apt_packages``,
+    ``extra_pip_packages``) for ``--build-arg`` overrides, supports optional gitignored
+    ``docker/agent.local.Dockerfile`` (stacking cleanly on the base image when its
+    ``FROM`` references the base tag or ``${BASE_IMAGE}``), and records the
+    ``docker/`` content hash in ``.setup/agent-image.sha`` on success.
+    """
     cat = catalog or load_catalog(root)
     _, _, uid, gid = resolve_host_user_group()
-    dockerfile = root / cat.sandbox.dockerfile
-    cmd = [
-        "docker",
-        "build",
-        "--build-arg",
-        f"HOST_UID={uid}",
-        "--build-arg",
-        f"HOST_GID={gid}",
-        "-f",
-        str(dockerfile),
-        "-t",
-        cat.sandbox.image,
-    ]
-    for alias in cat.sandbox.image_aliases:
-        cmd.extend(["-t", alias])
-    cmd.append(str(root))
-    proc = subprocess.run(cmd, stdout=sys.stderr, check=False)
-    if proc.returncode != 0:
-        raise SetupError(f"Docker build failed with exit code {proc.returncode}.")
+    overrides = _load_sandbox_overrides(root)
+    base_dockerfile = root / cat.sandbox.dockerfile
+    local_dockerfile = root / "docker" / "agent.local.Dockerfile"
+
+    extra_args: list[str] = []
+    if overrides["extra_apt_packages"]:
+        extra_args.extend(["--build-arg", f"EXTRA_APT_PACKAGES={' '.join(overrides['extra_apt_packages'])}"])
+    if overrides["extra_pip_packages"]:
+        extra_args.extend(["--build-arg", f"EXTRA_PIP_PACKAGES={' '.join(overrides['extra_pip_packages'])}"])
+
+    def _run_docker_build(dockerfile_path: Path, build_args: list[str]) -> None:
+        cmd = [
+            "docker",
+            "build",
+            "--build-arg",
+            f"HOST_UID={uid}",
+            "--build-arg",
+            f"HOST_GID={gid}",
+            *build_args,
+            "-f",
+            str(dockerfile_path),
+            "-t",
+            cat.sandbox.image,
+        ]
+        for alias in cat.sandbox.image_aliases:
+            cmd.extend(["-t", alias])
+        cmd.append(str(root))
+        proc = subprocess.run(cmd, stdout=sys.stderr, check=False)
+        if proc.returncode != 0:
+            raise SetupError(f"Docker build failed with exit code {proc.returncode}.")
+
+    if local_dockerfile.is_file():
+        base_tags = (cat.sandbox.image, *cat.sandbox.image_aliases)
+        if _local_dockerfile_stacks_on_base(local_dockerfile, base_tags):
+            _run_docker_build(base_dockerfile, extra_args)
+            _run_docker_build(
+                local_dockerfile,
+                [*extra_args, "--build-arg", f"BASE_IMAGE={cat.sandbox.image}"],
+            )
+        else:
+            _run_docker_build(local_dockerfile, extra_args)
+    else:
+        _run_docker_build(base_dockerfile, extra_args)
+
+    image_sha = _compute_agent_image_hash(root, uid=uid, gid=gid)
+    sha_file = root / ".setup" / "agent-image.sha"
+    with contextlib.suppress(OSError):
+        sha_file.parent.mkdir(parents=True, exist_ok=True)
+        sha_file.write_text(f"{image_sha}\n", encoding="utf-8")
 
 
-def _docker_image_needs_build(image_name: str) -> bool:
+def _docker_image_needs_build(image_name: str, root: Path | None = None) -> bool:
     _, _, uid, gid = resolve_host_user_group()
     proc = subprocess.run(
         ["docker", "image", "inspect", image_name, "--format", "{{.Config.User}}"],
@@ -600,7 +720,18 @@ def _docker_image_needs_build(image_name: str) -> bool:
     if proc.returncode != 0:
         return True
     actual = (proc.stdout or "").strip()
-    return bool(actual and actual != f"{uid}:{gid}")
+    if actual and actual != f"{uid}:{gid}":
+        return True
+    if root is not None:
+        sha_file = root / ".setup" / "agent-image.sha"
+        if sha_file.is_file():
+            try:
+                recorded = sha_file.read_text(encoding="utf-8").strip()
+            except OSError:
+                recorded = ""
+            if recorded and recorded != _compute_agent_image_hash(root, uid=uid, gid=gid):
+                return True
+    return False
 
 
 def _docker_network_exists(network_name: str) -> bool:
@@ -614,7 +745,7 @@ def _docker_network_exists(network_name: str) -> bool:
     )
 
 
-def _ensure_app_venv(app_dir: Path) -> None:
+def _ensure_app_venv(app_dir: Path, root_dir: Path | None = None) -> None:
     venv_py = app_dir / ".venv" / "bin" / "python"
     has_uv = shutil.which("uv") is not None
     if not venv_py.is_file():
@@ -637,6 +768,45 @@ def _ensure_app_venv(app_dir: Path) -> None:
         proc = subprocess.run(cmd, cwd=app_dir, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise SetupError(f"Failed installing dependencies for {app_dir.name}: {proc.stderr.strip()[:300]}")
+
+    # Ensure shared editable toolbox-core package is installed into the app venv
+    repo_root = (root_dir or app_dir.resolve().parents[1]).resolve()
+    core_dir = repo_root / "packages" / "toolbox-core"
+    if (core_dir / "pyproject.toml").is_file():
+        core_chk = subprocess.run(
+            [
+                str(venv_py),
+                "-c",
+                "import pathlib, toolbox_core; print(pathlib.Path(toolbox_core.__file__).resolve())",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        expected_prefix = str(core_dir.resolve())
+        already_editable = core_chk.returncode == 0 and core_chk.stdout.strip().startswith(expected_prefix)
+        if not already_editable:
+            core_cmd = (
+                [
+                    "uv",
+                    "pip",
+                    "install",
+                    "--quiet",
+                    "--python",
+                    str(venv_py),
+                    "--no-deps",
+                    "-e",
+                    str(core_dir),
+                ]
+                if has_uv
+                else [str(venv_py), "-m", "pip", "install", "--quiet", "--no-deps", "-e", str(core_dir)]
+            )
+            core_proc = subprocess.run(core_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+            if core_proc.returncode != 0:
+                raise SetupError(
+                    f"Failed installing toolbox-core into {app_dir.name} .venv: "
+                    f"{(core_proc.stderr or core_proc.stdout).strip()[:300]}"
+                )
 
 
 def _collect_shared_vault_credentials(
@@ -1135,7 +1305,7 @@ def run_agent_install(
             if not app_dir.is_dir():
                 raise SetupError(f"App directory missing in monorepo: {app_dir}")
             if bootstrap_venvs and not dry_run:
-                _ensure_app_venv(app_dir)
+                _ensure_app_venv(app_dir, root_dir=root)
 
             env_path = spec.env_path(root)
             env_paths.append((key, env_path))
@@ -1429,7 +1599,7 @@ def run_agent_install(
 
         backup_cfg = answers.get("backup") if isinstance(answers.get("backup"), dict) else None
         image_needs_build = (
-            docker_ready and (rebuild_image or _docker_image_needs_build(cat.sandbox.image))
+            docker_ready and (rebuild_image or _docker_image_needs_build(cat.sandbox.image, root=root))
         )
 
         # Dry-run short-circuit: compute full plan without mutating disk or executing host commands

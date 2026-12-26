@@ -1,0 +1,670 @@
+"""Developer test runner, ephemeral dev server, and secret-safe Wake/Push setup helpers."""
+
+from __future__ import annotations
+
+import base64
+import contextlib
+import json
+import os
+import secrets
+import shlex
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from suite.catalog import Catalog, discover_configured_apps, load_catalog
+from suite.envfile import is_configured_value, parse_env_file
+
+# ── Suite-Wide Test Runner ───────────────────────────────────────────────────
+
+
+def _find_ruff_cmd(root: Path, python_exe: str) -> list[str] | None:
+    for cand in (
+        root / ".venv" / "bin" / "ruff",
+        Path(python_exe).parent / "ruff",
+    ):
+        if cand.is_file():
+            return [str(cand)]
+    which = shutil.which("ruff")
+    if which:
+        return [which]
+    chk = subprocess.run([python_exe, "-m", "ruff", "--version"], capture_output=True, check=False)
+    if chk.returncode == 0:
+        return [python_exe, "-m", "ruff"]
+    return None
+
+
+def _run_check(
+    name: str,
+    cmd: list[str],
+    *,
+    cwd: Path,
+    env: dict[str, str] | None = None,
+    timeout: int = 180,
+) -> dict[str, Any]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"name": name, "ok": False, "returncode": 1, "output": str(exc)[:600]}
+
+    combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+    tail = "\n".join(combined.strip().splitlines()[-20:])
+    return {
+        "name": name,
+        "ok": proc.returncode == 0,
+        "returncode": proc.returncode,
+        "output": tail[:1200] if proc.returncode != 0 else "",
+    }
+
+
+def _check_js_files(js_files: Sequence[Path], *, cwd: Path) -> dict[str, Any] | None:
+    if not js_files:
+        return None
+    node = shutil.which("node")
+    if not node:
+        return {"name": "node --check", "ok": True, "skipped": True, "reason": "node not installed"}
+    failures: list[str] = []
+    for js_file in js_files:
+        proc = subprocess.run([node, "--check", str(js_file)], cwd=str(cwd), capture_output=True, text=True, check=False)
+        if proc.returncode != 0:
+            failures.append(f"{js_file.name}: {(proc.stderr or proc.stdout).strip()[:200]}")
+    return {
+        "name": "node --check",
+        "ok": not failures,
+        "files_checked": len(js_files),
+        "output": "\n".join(failures),
+    }
+
+
+def _env_with_pythonpath(paths: Sequence[Path]) -> dict[str, str]:
+    env = dict(os.environ)
+    parts = [str(p) for p in paths if p.is_dir()]
+    if env.get("PYTHONPATH"):
+        parts.append(env["PYTHONPATH"])
+    if parts:
+        env["PYTHONPATH"] = os.pathsep.join(parts)
+    return env
+
+
+def run_suite_tests(
+    root_dir: Path,
+    *,
+    app_keys: Sequence[str] | None = None,
+    include_root: bool = True,
+    include_core: bool = True,
+) -> dict[str, Any]:
+    """Run ruff check, node --check, and pytest across root, toolbox-core, and selected/all apps."""
+    root = root_dir.resolve()
+    cat = load_catalog(root)
+
+    root_python = str(root / ".venv" / "bin" / "python") if (root / ".venv" / "bin" / "python").is_file() else sys.executable
+    core_dir = root / "packages" / "toolbox-core"
+
+    targets: dict[str, Any] = {"apps": {}}
+    passed = 0
+    failed = 0
+    skipped = 0
+
+    def _tally(checks: list[dict[str, Any]]) -> bool:
+        nonlocal passed, failed, skipped
+        target_ok = True
+        for c in checks:
+            if c.get("skipped"):
+                skipped += 1
+            elif c.get("ok"):
+                passed += 1
+            else:
+                failed += 1
+                target_ok = False
+        return target_ok
+
+    # 1. Root checks
+    if include_root:
+        root_checks: list[dict[str, Any]] = []
+        ruff_cmd = _find_ruff_cmd(root, root_python)
+        lint_dirs = [d for d in ("suite", "portal", "tests") if (root / d).is_dir()]
+        if ruff_cmd and lint_dirs:
+            root_checks.append(_run_check("ruff", [*ruff_cmd, "check", *lint_dirs], cwd=root))
+        portal_js = sorted((root / "portal" / "static").glob("*.js")) if (root / "portal" / "static").is_dir() else []
+        js_res = _check_js_files(portal_js, cwd=root)
+        if js_res:
+            root_checks.append(js_res)
+        if (root / "tests").is_dir():
+            root_checks.append(
+                _run_check(
+                    "pytest",
+                    [root_python, "-m", "pytest", "-q"],
+                    cwd=root,
+                    env=_env_with_pythonpath([root, core_dir]),
+                )
+            )
+        targets["root"] = {"ok": _tally(root_checks), "checks": root_checks}
+
+    # 2. Shared toolbox-core checks
+    if include_core and core_dir.is_dir():
+        core_checks: list[dict[str, Any]] = []
+        ruff_cmd = _find_ruff_cmd(root, root_python)
+        if ruff_cmd:
+            core_checks.append(_run_check("ruff", [*ruff_cmd, "check", str(core_dir)], cwd=root))
+        if (core_dir / "tests").is_dir():
+            core_checks.append(
+                _run_check(
+                    "pytest",
+                    [root_python, "-m", "pytest", "-q", str(core_dir / "tests")],
+                    cwd=core_dir,
+                    env=_env_with_pythonpath([core_dir]),
+                )
+            )
+        targets["toolbox-core"] = {"ok": _tally(core_checks), "checks": core_checks}
+
+    # 3. Selected or all catalog apps
+    selected_keys = [cat.get(k).key for k in app_keys] if app_keys else list(cat.apps.keys())
+    explicit_apps = bool(app_keys)
+
+    for key in selected_keys:
+        spec = cat.get(key)
+        app_dir = spec.app_dir(root)
+        if not app_dir.is_dir():
+            if explicit_apps:
+                targets["apps"][key] = {
+                    "ok": False,
+                    "status": "error",
+                    "checks": [{"name": "app_dir", "ok": False, "output": f"App directory missing: {app_dir}"}],
+                }
+                failed += 1
+            else:
+                targets["apps"][key] = {"ok": True, "status": "skipped", "reason": "app directory absent", "checks": []}
+                skipped += 1
+            continue
+
+        app_checks: list[dict[str, Any]] = []
+        venv_py = app_dir / ".venv" / "bin" / "python"
+        app_py = str(venv_py) if venv_py.is_file() else root_python
+
+        ruff_cmd = _find_ruff_cmd(root, app_py)
+        app_lint_dirs = [d for d in ("app", "tests") if (app_dir / d).is_dir()]
+        if ruff_cmd and app_lint_dirs:
+            app_checks.append(_run_check("ruff", [*ruff_cmd, "check", *app_lint_dirs], cwd=app_dir))
+
+        static_js = sorted((app_dir / "app" / "static").glob("*.js")) if (app_dir / "app" / "static").is_dir() else []
+        js_res = _check_js_files(static_js, cwd=app_dir)
+        if js_res:
+            app_checks.append(js_res)
+
+        if (app_dir / "tests").is_dir():
+            if venv_py.is_file() or explicit_apps:
+                app_checks.append(
+                    _run_check(
+                        "pytest",
+                        [app_py, "-m", "pytest", "-q"],
+                        cwd=app_dir,
+                        env=_env_with_pythonpath([app_dir, core_dir]),
+                    )
+                )
+            else:
+                app_checks.append(
+                    {"name": "pytest", "ok": True, "skipped": True, "reason": "app .venv not installed"}
+                )
+
+        app_ok = _tally(app_checks)
+        targets["apps"][key] = {
+            "ok": app_ok,
+            "status": "ok" if app_ok else "error",
+            "checks": app_checks,
+        }
+
+    overall_ok = failed == 0
+    return {
+        "ok": overall_ok,
+        "status": "ok" if overall_ok else "error",
+        "summary": {"passed": passed, "failed": failed, "skipped": skipped},
+        "targets": targets,
+    }
+
+
+# ── Ephemeral Dev Server Launcher ────────────────────────────────────────────
+
+
+def _pick_free_loopback_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def run_dev_server(
+    root_dir: Path,
+    app_key: str,
+    *,
+    port: int | None = None,
+    ephemeral: bool = True,
+    email: str = "dev@example.com",
+    dry_run: bool = False,
+    runner: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Launch an app locally with dev-bypass auth without touching prod .env or SQLite DB."""
+    root = root_dir.resolve()
+    cat = load_catalog(root)
+    spec = cat.get(app_key)
+    app_dir = spec.app_dir(root)
+    if not app_dir.is_dir():
+        raise FileNotFoundError(f"App directory not found: {app_dir}")
+
+    norm_email = (email or "dev@example.com").strip().lower()
+    if "@" not in norm_email:
+        raise ValueError(f"Invalid dev bypass email: {email!r}")
+
+    if port is None:
+        chosen_port = _pick_free_loopback_port()
+    else:
+        if not (1 <= int(port) <= 65535):
+            raise ValueError(f"Invalid port: {port!r}")
+        chosen_port = int(port)
+
+    venv_py = app_dir / ".venv" / "bin" / "python"
+    python_exe = str(venv_py) if venv_py.is_file() else sys.executable
+    cmd = [python_exe, "-m", spec.run_module]
+    origin = f"http://127.0.0.1:{chosen_port}"
+
+    tmp_dir: Path | None = None
+    if ephemeral:
+        tmp_dir = Path(tempfile.mkdtemp(prefix=f"toolbox-dev-{spec.key}-"))
+        data_dir = tmp_dir / "data"
+        data_dir.mkdir(parents=True, exist_ok=True)
+        db_filename = Path(spec.backup.sqlite_db).name
+        db_path = data_dir / db_filename
+        activity_path = data_dir / ".last-active"
+    else:
+        data_dir = app_dir / "data"
+        db_path = spec.db_path(root)
+        activity_path = data_dir / ".last-active"
+
+    core_dir = root / "packages" / "toolbox-core"
+    child_env = _env_with_pythonpath([app_dir, core_dir])
+    env_overrides: dict[str, str] = {
+        spec.port_env: str(chosen_port),
+        spec.origin_env: origin,
+        spec.dev_bypass_env: norm_email,
+        "DEV_BYPASS_EMAIL": norm_email,
+        "ADMIN_EMAILS": norm_email,
+        "ALLOWLIST_FILE": "",
+        "WAKE_ORIGIN": "",
+        "BASE_DOMAIN": "",
+        spec.activity_env: str(activity_path),
+        "APP_SECRET_KEY": secrets.token_hex(32),
+    }
+    if ephemeral:
+        env_overrides.update(
+            {
+                "DATA_DIR": str(data_dir),
+                f"{spec.env_prefix}_DATA_DIR": str(data_dir),
+                "DB_PATH": str(db_path),
+                f"{spec.env_prefix}_DB_PATH": str(db_path),
+            }
+        )
+    child_env.update(env_overrides)
+
+    # Secret-free metadata (never expose APP_SECRET_KEY!)
+    info: dict[str, Any] = {
+        "ok": True,
+        "status": "dry_run" if dry_run else "ok",
+        "dry_run": dry_run,
+        "app": spec.key,
+        "name": spec.name,
+        "port": chosen_port,
+        "url": origin,
+        "ephemeral": ephemeral,
+        "data_dir": str(data_dir),
+        "db_path": str(db_path),
+        "email": norm_email,
+        "command": cmd,
+        "env_keys_set": sorted(env_overrides.keys()),
+    }
+
+    if dry_run:
+        if tmp_dir is not None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        return info
+
+    exec_fn = runner or subprocess.run
+    try:
+        proc = exec_fn(cmd, cwd=str(app_dir), env=child_env, check=False)
+        rc = getattr(proc, "returncode", 0)
+        info["returncode"] = rc
+        if isinstance(rc, int) and rc not in {0, 130, -2}:
+            info["ok"] = False
+            info["status"] = "error"
+    except KeyboardInterrupt:
+        info["returncode"] = 0
+    finally:
+        if tmp_dir is not None:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return info
+
+
+# ── Secret-Safe Wake Portal & Web Push Setup Helpers ─────────────────────────
+
+# NIST P-256 (secp256r1) curve constants (FIPS 186-4) for zero-dependency VAPID keygen fallback
+_P256_P = 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+_P256_A = _P256_P - 3
+_P256_N = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
+_P256_GX = 0x6B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C296
+_P256_GY = 0x4FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5
+
+
+def _p256_add(
+    p1: tuple[int, int] | None, p2: tuple[int, int] | None
+) -> tuple[int, int] | None:
+    if p1 is None:
+        return p2
+    if p2 is None:
+        return p1
+    x1, y1 = p1
+    x2, y2 = p2
+    if x1 == x2:
+        if (y1 + y2) % _P256_P == 0:
+            return None
+        lam = ((3 * x1 * x1 + _P256_A) * pow(2 * y1, -1, _P256_P)) % _P256_P
+    else:
+        lam = ((y2 - y1) * pow(x2 - x1, -1, _P256_P)) % _P256_P
+    x3 = (lam * lam - x1 - x2) % _P256_P
+    y3 = (lam * (x1 - x3) - y1) % _P256_P
+    return (x3, y3)
+
+
+def _p256_scalar_mul(k: int, point: tuple[int, int]) -> tuple[int, int]:
+    result: tuple[int, int] | None = None
+    addend: tuple[int, int] | None = point
+    while k:
+        if k & 1:
+            result = _p256_add(result, addend)
+        addend = _p256_add(addend, addend)
+        k >>= 1
+    assert result is not None
+    return result
+
+
+def _b64url(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
+
+
+def generate_vapid_keypair() -> dict[str, str]:
+    """Generate RFC 8292 P-256 VAPID keypair + 32-byte hex PUSH_API_TOKEN (zero external deps required)."""
+    try:
+        from cryptography.hazmat.primitives import serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+
+        priv = ec.generate_private_key(ec.SECP256R1())
+        pub_bytes = priv.public_key().public_bytes(
+            encoding=serialization.Encoding.X962,
+            format=serialization.PublicFormat.UncompressedPoint,
+        )
+        priv_bytes = priv.private_numbers().private_value.to_bytes(32, byteorder="big")
+    except ImportError:
+        d = secrets.randbelow(_P256_N - 1) + 1
+        x, y = _p256_scalar_mul(d, (_P256_GX, _P256_GY))
+        pub_bytes = b"\x04" + x.to_bytes(32, "big") + y.to_bytes(32, "big")
+        priv_bytes = d.to_bytes(32, "big")
+
+    return {
+        "VAPID_PUBLIC_KEY": _b64url(pub_bytes),
+        "VAPID_PRIVATE_KEY": _b64url(priv_bytes),
+        "PUSH_API_TOKEN": secrets.token_hex(32),
+    }
+
+
+def _atomic_write_0600_env(path: Path, updates: dict[str, str], *, header_comment: str) -> Path:
+    target = path.expanduser().resolve()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        if target.parent.name == ".setup":
+            os.chmod(target.parent, 0o700)
+
+    out_lines: list[str] = []
+    seen: set[str] = set()
+    if target.is_file():
+        for line in target.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            replaced = False
+            if stripped and not stripped.startswith("#") and "=" in stripped:
+                k = stripped.split("=", 1)[0].strip()
+                if k in updates:
+                    out_lines.append(f"{k}={updates[k]}")
+                    seen.add(k)
+                    replaced = True
+            if not replaced:
+                out_lines.append(line)
+    else:
+        out_lines.append(header_comment)
+
+    for k, v in updates.items():
+        if k not in seen:
+            out_lines.append(f"{k}={v}")
+
+    payload = ("\n".join(out_lines) + "\n").encode("utf-8")
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=str(target.parent))
+    try:
+        os.write(fd, payload)
+        os.fchmod(fd, 0o600)
+    except Exception:
+        os.close(fd)
+        Path(tmp_name).unlink(missing_ok=True)
+        raise
+    else:
+        os.close(fd)
+    os.replace(tmp_name, target)
+    return target
+
+
+def _infer_suite_routes(root: Path, cat: Catalog) -> tuple[str, str, list[str], dict[str, str]]:
+    """Infer base_domain, wake_url, configured app keys, and merged APP_ROUTES across all configured apps."""
+    configured = discover_configured_apps(root, cat)
+    target_apps = configured if configured else list(cat.apps.keys())
+
+    base_domain = ""
+    wake_url = ""
+
+    answers_file = root / ".setup" / "answers.json"
+    if answers_file.is_file():
+        with contextlib.suppress(OSError, json.JSONDecodeError, TypeError):
+            ans = json.loads(answers_file.read_text(encoding="utf-8"))
+            if isinstance(ans, dict):
+                base_domain = str(ans.get("base_domain") or "").strip().lower().strip(".")
+                wake_url = str(ans.get("wake_origin") or "").strip().rstrip("/")
+
+    for key in configured:
+        spec = cat.get(key)
+        env_map = parse_env_file(spec.env_path(root))
+        if not base_domain and env_map.get("BASE_DOMAIN", "").strip():
+            base_domain = env_map["BASE_DOMAIN"].strip().lower().strip(".")
+        if not wake_url and env_map.get("WAKE_ORIGIN", "").strip():
+            wake_url = env_map["WAKE_ORIGIN"].strip().rstrip("/")
+        if not base_domain:
+            origin = env_map.get(spec.origin_env, "").strip()
+            if origin.startswith("https://"):
+                host = (urlsplit(origin).hostname or "").lower()
+                prefix = f"{spec.main_subdomain}."
+                if host.startswith(prefix) and "." in host[len(prefix) :]:
+                    base_domain = host[len(prefix) :]
+
+    if not base_domain:
+        base_domain = "example.com"
+    if not wake_url:
+        wake_url = f"https://wake.{base_domain}"
+
+    routes: dict[str, str] = {}
+    for key in target_apps:
+        spec = cat.get(key)
+        routes[f"{spec.main_subdomain}.{base_domain}"] = key
+    return base_domain, wake_url.rstrip("/") + "/", target_apps, routes
+
+
+def run_wake_setup(
+    root_dir: Path,
+    *,
+    write_sync_env: Path | None = None,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Generate a 0600 wake-sync env file (never printing SYNC_TOKEN) and merged APP_ROUTES commands."""
+    root = root_dir.resolve()
+    cat = load_catalog(root)
+    base_domain, wake_url, apps, app_routes = _infer_suite_routes(root, cat)
+    sync_env_path = (
+        write_sync_env.expanduser().resolve()
+        if write_sync_env is not None
+        else (root / ".setup" / "wake-sync.env").resolve()
+    )
+
+    existing = parse_env_file(sync_env_path) if sync_env_path.is_file() else {}
+    existing_token = existing.get("SYNC_TOKEN", "").strip()
+    reused = is_configured_value(existing_token)
+    written = False
+
+    if not dry_run:
+        token = existing_token if reused else secrets.token_hex(32)
+        _atomic_write_0600_env(
+            sync_env_path,
+            {
+                "WAKE_HUB_URL": wake_url.rstrip("/"),
+                "SYNC_TOKEN": token,
+            },
+            header_comment="# Generated by ./setup.sh wake-setup — keep mode 0600 and never commit!",
+        )
+        written = True
+
+    routes_json = json.dumps(app_routes, separators=(",", ":"))
+    quoted_env = shlex.quote(str(sync_env_path))
+    commands = {
+        "gcloud_secret_upload": (
+            f"grep '^SYNC_TOKEN=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
+            "gcloud secrets versions add wake-hub-sync-token --data-file=-"
+        ),
+        "host_sync_env_install": (
+            f"sudo install -d -m 0750 /etc/wake-hub && "
+            f"sudo install -m 0600 {quoted_env} /etc/wake-hub/sync.env"
+        ),
+        "worker_deploy": (
+            f"cd {shlex.quote(str(root / 'worker'))} && "
+            f"CLOUDFLARE_ZONE={shlex.quote(base_domain)} "
+            f"WAKE_URL={shlex.quote(wake_url)} "
+            f"APP_ROUTES={shlex.quote(routes_json)} "
+            "npm run deploy"
+        ),
+    }
+
+    return {
+        "ok": True,
+        "status": "dry_run" if dry_run else "ok",
+        "dry_run": dry_run,
+        "base_domain": base_domain,
+        "wake_url": wake_url,
+        "apps": apps,
+        "app_routes": app_routes,
+        "app_routes_json": routes_json,
+        "sync_env_path": str(sync_env_path),
+        "sync_token_written": written,
+        "sync_token_reused": reused,
+        "commands": commands,
+    }
+
+
+def run_push_setup(
+    root_dir: Path,
+    *,
+    write_env: Path | None = None,
+    app_key: str = "health",
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """Generate RFC 8292 VAPID keys + PUSH_API_TOKEN into a 0600 file (never printing private secrets)."""
+    root = root_dir.resolve()
+    cat = load_catalog(root)
+    spec = cat.get(app_key)
+    base_domain, wake_url, apps, app_routes = _infer_suite_routes(root, cat)
+    env_path = (
+        write_env.expanduser().resolve()
+        if write_env is not None
+        else (root / ".setup" / "push-secrets.env").resolve()
+    )
+
+    existing = parse_env_file(env_path) if env_path.is_file() else {}
+    reused = all(
+        is_configured_value(existing.get(k))
+        for k in ("VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUSH_API_TOKEN")
+    )
+
+    vapid_public_key = existing.get("VAPID_PUBLIC_KEY", "").strip() if reused else ""
+    written = False
+    if not dry_run:
+        creds = (
+            {
+                "VAPID_PUBLIC_KEY": existing["VAPID_PUBLIC_KEY"].strip(),
+                "VAPID_PRIVATE_KEY": existing["VAPID_PRIVATE_KEY"].strip(),
+                "PUSH_API_TOKEN": existing["PUSH_API_TOKEN"].strip(),
+            }
+            if reused
+            else generate_vapid_keypair()
+        )
+        vapid_public_key = creds["VAPID_PUBLIC_KEY"]
+        _atomic_write_0600_env(
+            env_path,
+            creds,
+            header_comment="# Generated by ./setup.sh push-setup — keep mode 0600 and never commit!",
+        )
+        written = True
+
+    routes_json = json.dumps(app_routes, separators=(",", ":"))
+    quoted_env = shlex.quote(str(env_path))
+    commands = {
+        "worker_secrets_update": [
+            f"grep '^PUSH_API_TOKEN=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
+            "npx cf workers secrets update PUSH_API_TOKEN --worker wake-hub-router --type secret_text",
+            f"grep '^VAPID_PUBLIC_KEY=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
+            "npx cf workers secrets update VAPID_PUBLIC_KEY --worker wake-hub-router --type secret_text",
+            f"grep '^VAPID_PRIVATE_KEY=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
+            "npx cf workers secrets update VAPID_PRIVATE_KEY --worker wake-hub-router --type secret_text",
+            "printf '%s' 'mailto:admin@example.com' | "
+            "npx cf workers secrets update VAPID_SUBJECT --worker wake-hub-router --type secret_text",
+        ],
+        "worker_deploy": (
+            f"cd {shlex.quote(str(root / 'worker'))} && "
+            f"CLOUDFLARE_ZONE={shlex.quote(base_domain)} "
+            f"WAKE_URL={shlex.quote(wake_url)} "
+            f"APP_ROUTES={shlex.quote(routes_json)} "
+            "npm run deploy"
+        ),
+        "app_env_hint": (
+            f"Copy VAPID_PUBLIC_KEY and PUSH_API_TOKEN from {env_path} into {spec.env_path(root)} "
+            f"(plus PUSH_WORKER_URL=https://{spec.main_subdomain}.{base_domain})."
+        ),
+    }
+
+    return {
+        "ok": True,
+        "status": "dry_run" if dry_run else "ok",
+        "dry_run": dry_run,
+        "app": spec.key,
+        "base_domain": base_domain,
+        "wake_url": wake_url,
+        "apps": apps,
+        "app_routes": app_routes,
+        "app_routes_json": routes_json,
+        "env_path": str(env_path),
+        "vapid_public_key": vapid_public_key,
+        "secrets_written": written,
+        "secrets_reused": reused,
+        "commands": commands,
+    }

@@ -10,8 +10,8 @@ export interface WebPushNotificationPayload {
 	tag: string;
 	app_key: string;
 	rule_id: string;
-	icon: string;
-	badge: string;
+	icon?: string;
+	badge?: string;
 }
 
 export function base64UrlEncode(bytes: Uint8Array): string {

@@ -1,11 +1,12 @@
 import { bindings, defineConfig, triggers } from "cf/config";
 import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 
-// Set these environment variables before running `npm run deploy` / `cf deploy`:
+// Set these environment variables before running `npm run deploy` / `cf deploy`
+// (or generate merged APP_ROUTES across all configured apps with `./setup.sh wake-setup`):
 //   CLOUDFLARE_ACCOUNT_ID=...      (optional if configured in `cf` CLI)
 //   CLOUDFLARE_ZONE=example.com
 //   WAKE_URL=https://wake.example.com/
-//   APP_ROUTES='{"study.example.com":"study","health.example.com":"health","focus.example.com":"focus"}'
+//   APP_ROUTES='{"app.example.com":"app"}'
 //   WORKER_NAME=wake-hub-router    (optional)
 //   PUSH_KV_ID=<kv-namespace-id>   (optional: enables KV-backed Web Push scheduling)
 //   PUSH_CRON='*/15 * * * *'       (optional: cron schedule for Web Push reminders)
@@ -22,7 +23,7 @@ function readEnv(name: string): string | undefined {
 }
 
 function loadAppRoutes(raw: string | undefined): Record<string, string> {
-	const fallback: Record<string, string> = { "study.example.com": "study" };
+	const fallback: Record<string, string> = { "app.example.com": "app" };
 	if (!raw || !raw.trim()) {
 		return fallback;
 	}

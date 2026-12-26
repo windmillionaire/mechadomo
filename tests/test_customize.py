@@ -9,7 +9,15 @@ from pathlib import Path
 import pytest
 
 import suite.__main__ as suite_cli
-from suite.customize import inspect_csv_structure, validate_custom_hooks
+from suite.customize import (
+    apply_app_config,
+    dry_run_csv_parser,
+    inspect_csv_structure,
+    scaffold_custom_parser,
+    validate_custom_hooks,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_inspect_csv_leaks_zero_merchants_amounts_or_account_numbers(tmp_path: Path) -> None:
@@ -236,3 +244,286 @@ def test_validate_custom_hooks_multi_app_and_cli_forwarding(
     assert captured["apps"] == ["spending", "portfolio"]
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is True
+
+
+def test_inspect_csv_supports_delimiters_deep_preambles_multi_section_and_installed_hooks(
+    tmp_path: Path,
+) -> None:
+    # 1. Semicolon-delimited CSV
+    semi = tmp_path / "euro_bank.csv"
+    semi.write_text(
+        "Date;Description;Amount;Status\n"
+        "2026-05-01;PRIVATE CAFE;-18.50;Posted\n"
+        "2026-05-02;SALARY DEPOSIT;3200.00;Posted\n",
+        encoding="utf-8",
+    )
+    rep_semi = inspect_csv_structure(semi)
+    assert rep_semi["ok"] is True
+    assert rep_semi["delimiter"] == ";"
+    assert rep_semi["headers"] == ["Date", "Description", "Amount", "Status"]
+    assert "PRIVATE CAFE" not in json.dumps(rep_semi)
+
+    # 2. Tab-delimited CSV with 22 preamble lines (>15!) and a second section header
+    preamble = "\n".join(f"Account Statement Meta Line {i}" for i in range(22))
+    tsv = tmp_path / "multi_section.tsv"
+    tsv.write_text(
+        f"{preamble}\n"
+        "Symbol\tDescription\tQuantity\tMarket Value\n"
+        "VTI\tTotal Stock ETF\t10\t2800.00\n"
+        "Account B Banner\n"
+        "Symbol\tDescription\tQuantity\tMarket Value\n"
+        "VXUS\tIntl Stock ETF\t20\t1200.00\n",
+        encoding="utf-8",
+    )
+    rep_tsv = inspect_csv_structure(tsv)
+    assert rep_tsv["ok"] is True
+    assert rep_tsv["delimiter"] == "\t"
+    assert rep_tsv["header_row_index"] == 22
+    assert rep_tsv["multi_section"] is True
+    assert len(rep_tsv["header_row_candidates"]) == 2
+    assert rep_semi["needs_custom_giving_parser"] is True
+    assert rep_tsv["needs_custom_portfolio_parser"] is False
+    assert rep_tsv["builtin_matches"]["giving_planner"] == "schwab_daf_positions"
+    assert rep_tsv["needs_custom_giving_parser"] is False
+    assert "Total Stock ETF" not in json.dumps(rep_tsv)
+
+    # 3. Installed custom hooks update needs_custom_* flags when root_dir is passed
+    custom_csv = tmp_path / "amex_custom.csv"
+    custom_csv.write_text(
+        "Date,Description,Card Member,Amount\n"
+        "12/01/2026,SECRET ROASTERS,ALEX,19.95\n",
+        encoding="utf-8",
+    )
+    before = inspect_csv_structure(custom_csv, root_dir=tmp_path)
+    assert before["needs_custom_spending_parser"] is True
+    assert before["needs_custom_portfolio_parser"] is True
+    assert before["needs_custom_giving_parser"] is True
+
+    sp_hook = tmp_path / "apps" / "spending-tracker" / "data" / "custom_parsers.py"
+    sp_hook.parent.mkdir(parents=True)
+    sp_hook.write_text(
+        "CUSTOM_CSV_DIALECTS = [{'name': 'amex_card', 'match': lambda c: 'card member' in c, 'parse_row': lambda r: None}]\n",
+        encoding="utf-8",
+    )
+    pf_hook = tmp_path / "apps" / "portfolio-planner" / "data" / "custom_broker_parsers.py"
+    pf_hook.parent.mkdir(parents=True)
+    pf_hook.write_text("CUSTOM_BROKER_CSV_PARSERS = [lambda b, f: None]\n", encoding="utf-8")
+    gv_hook = tmp_path / "apps" / "giving-planner" / "data" / "custom_parsers.py"
+    gv_hook.parent.mkdir(parents=True)
+    gv_hook.write_text(
+        "CUSTOM_GIVING_DIALECTS = [{'name': 'custom_daf', 'match': lambda c: 'card member' in c, 'parse_row': lambda r: None}]\n",
+        encoding="utf-8",
+    )
+
+    after = inspect_csv_structure(custom_csv, root_dir=tmp_path)
+    assert after["installed_custom_matches"]["spending"] == "amex_card"
+    assert after["installed_custom_matches"]["giving"] == "custom_daf"
+    assert after["installed_custom_matches"]["portfolio_parsers_count"] == 1
+    assert after["needs_custom_spending_parser"] is False
+    assert after["needs_custom_portfolio_parser"] is False
+    assert after["needs_custom_giving_parser"] is False
+
+
+def test_dry_run_csv_parser_and_scaffold_custom_parser_zero_pii_leak(tmp_path: Path) -> None:
+    # 1. Spending Tracker dry-run against real app parser
+    chase_csv = tmp_path / "chase_cc.csv"
+    chase_csv.write_text(
+        "Transaction Date,Post Date,Description,Category,Type,Amount,Memo\n"
+        "12/01/2026,12/02/2026,ULTRA PRIVATE GROCERY #8812,Groceries,Sale,-84.19,Secret note\n"
+        "12/05/2026,12/06/2026,PAYMENT THANK YOU,Payment,Payment,500.00,\n",
+        encoding="utf-8",
+    )
+    sp_res = dry_run_csv_parser(REPO_ROOT, "spending", chase_csv)
+    assert sp_res["ok"] is True
+    assert sp_res["app"] == "spending"
+    assert sp_res["dialect"] == "chase_credit_card"
+    assert sp_res["row_count"] == 2
+    assert sp_res["debit_count"] == 1
+    assert sp_res["credit_count"] == 1
+    assert sp_res["date_range"] == {"min": "2026-12-01", "max": "2026-12-05"}
+    sp_dump = json.dumps(sp_res)
+    for secret in ("ULTRA PRIVATE GROCERY", "8812", "84.19", "500.00", "Secret note"):
+        assert secret not in sp_dump
+
+    # 2. Portfolio Planner dry-run against real app parser
+    pf_csv = tmp_path / "positions.csv"
+    pf_csv.write_text(
+        "Account Name,Account Number,Symbol,Description,Quantity,Last Price,Current Value,Cost Basis Total\n"
+        "Individual Brokerage,X12345678,NVDA,NVIDIA CORP,10,$140.00,$1400.00,$900.00\n"
+        "Individual Brokerage,X12345678,SPAXX,FIDELITY GOVT MONEY MARKET,500,$1.00,$500.00,$500.00\n",
+        encoding="utf-8",
+    )
+    pf_res = dry_run_csv_parser(REPO_ROOT, "portfolio", pf_csv)
+    assert pf_res["ok"] is True
+    assert pf_res["app"] == "portfolio"
+    assert pf_res["holdings_count"] == 2
+    assert pf_res["accounts_count"] == 1
+    pf_dump = json.dumps(pf_res)
+    for secret in ("X12345678", "NVDA", "NVIDIA", "1400.00", "SPAXX"):
+        assert secret not in pf_dump
+
+    # 3. Giving Planner dry-run against real app parser
+    gv_csv = tmp_path / "grants.csv"
+    gv_csv.write_text(
+        "Requested Date,Status,Charity Name,Amount,Submitted By\n"
+        '11/10/2026,Approved,"Secret Charity Org","$777.00",Taylor Private\n',
+        encoding="utf-8",
+    )
+    gv_res = dry_run_csv_parser(REPO_ROOT, "giving", gv_csv)
+    assert gv_res["ok"] is True
+    assert gv_res["app"] == "giving"
+    assert gv_res["dialect"] == "schwab_daf_grants"
+    assert gv_res["row_count"] == 1
+    assert gv_res["grants_count"] == 1
+    assert gv_res["date_range"] == {"min": "2026-11-10", "max": "2026-11-10"}
+    gv_dump = json.dumps(gv_res)
+    for secret in ("Secret Charity Org", "777.00", "Taylor Private"):
+        assert secret not in gv_dump
+
+    # 4. Scaffold custom parser in an isolated copy of spending/portfolio/giving app dirs
+    fake_root = tmp_path / "fake_repo"
+    for app_dir in ("spending-tracker", "portfolio-planner", "giving-planner"):
+        src = REPO_ROOT / "apps" / app_dir / "app"
+        dst = fake_root / "apps" / app_dir / "app"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.symlink_to(src)
+
+    amex_csv = tmp_path / "amex_card.csv"
+    amex_csv.write_text(
+        "Date,Description,Card Member,Amount,Category\n"
+        "12/01/2026,COFFEE ROASTER,JANE,12.50,Dining\n"
+        "12/02/2026,BOOKSHOP,JANE,24.00,Shopping\n"
+        "12/03/2026,AUTOPAY,JANE,-36.50,Payment\n",
+        encoding="utf-8",
+    )
+    # Preview mode does not write
+    prev = scaffold_custom_parser(fake_root, "spending", amex_csv, parser_name="amex_card", write=False)
+    assert prev["ok"] is True
+    assert prev["written"] is False
+    assert "CUSTOM_CSV_DIALECTS" in prev["code"]
+    assert "round(-raw_amt, 2)" in prev["code"]
+
+    # Write mode writes, passes validate_custom_hooks, and dry_run_csv_parser uses the new dialect!
+    written = scaffold_custom_parser(fake_root, "spending", amex_csv, parser_name="amex_card", write=True)
+    assert written["ok"] is True
+    assert written["written"] is True
+    assert written["validation"]["ok"] is True
+
+    # Refuses accidental overwrite unless overwrite=True
+    refused = scaffold_custom_parser(fake_root, "spending", amex_csv, parser_name="amex_card", write=True)
+    assert refused["ok"] is False
+
+    # Now dry-run picks up the scaffolded amex_card dialect with inverted expense signs!
+    dry_amex = dry_run_csv_parser(fake_root, "spending", amex_csv)
+    assert dry_amex["ok"] is True
+    assert dry_amex["dialect"] == "custom:amex_card"
+    assert dry_amex["row_count"] == 3
+    assert dry_amex["debit_count"] == 2
+    assert dry_amex["credit_count"] == 1
+
+    # Portfolio & Giving scaffolds compile and validate cleanly too
+    pf_scaf = scaffold_custom_parser(fake_root, "portfolio", pf_csv, parser_name="my_broker", write=True)
+    assert pf_scaf["ok"] is True
+    assert pf_scaf["validation"]["ok"] is True
+    assert "account_name" in pf_scaf["code"] and "is_cash" in pf_scaf["code"]
+
+    gv_scaf = scaffold_custom_parser(fake_root, "giving", gv_csv, parser_name="my_daf", write=True)
+    assert gv_scaf["ok"] is True
+    assert gv_scaf["validation"]["ok"] is True
+    assert "CUSTOM_GIVING_DIALECTS" in gv_scaf["code"]
+
+
+def test_apply_app_config_through_real_app_dbs_and_rejects_secrets(tmp_path: Path) -> None:
+    fake_root = tmp_path / "repo"
+    for app_dir in ("spending-tracker", "health-tracker", "focus-lab", "giving-planner"):
+        src = REPO_ROOT / "apps" / app_dir / "app"
+        dst = fake_root / "apps" / app_dir / "app"
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        dst.symlink_to(src)
+        (fake_root / "apps" / app_dir / "data").mkdir(parents=True, exist_ok=True)
+
+    # Secret keys rejected
+    bad_cfg = tmp_path / "bad.json"
+    bad_cfg.write_text(json.dumps({"settings": {"api_key": "nope"}}), encoding="utf-8")
+    with pytest.raises(ValueError, match="secret-like"):
+        apply_app_config(fake_root, "spending", bad_cfg)
+
+    # Spending: settings + categories + rules (dry-run, apply, idempotent re-apply)
+    sp_cfg = tmp_path / "spending_cfg.json"
+    sp_cfg.write_text(
+        json.dumps(
+            {
+                "settings": {"llc_label": "Studio LLC"},
+                "categories": [
+                    {"name": "Coffee & Tea", "entity_scope": "personal", "color": "#8f510c", "slug": "coffee"}
+                ],
+                "rules": [
+                    {"pattern": "blue bottle", "category_slug": "coffee", "clean_merchant": "Blue Bottle"}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    dry = apply_app_config(fake_root, "spending", sp_cfg, user_email="admin@example.com", dry_run=True)
+    assert dry["ok"] is True
+    assert dry["status"] == "dry_run"
+    assert not (fake_root / "apps" / "spending-tracker" / "data" / "spending.db").exists()
+
+    res1 = apply_app_config(fake_root, "spending", sp_cfg, user_email="admin@example.com")
+    assert res1["ok"] is True
+    assert res1["applied"]["settings"]["updated"] == 1
+    assert res1["applied"]["categories"]["created"] == 1
+    assert res1["applied"]["rules"]["upserted"] == 1
+
+    res2 = apply_app_config(fake_root, "spending", sp_cfg, user_email="admin@example.com")
+    assert res2["ok"] is True
+    assert res2["applied"]["categories"]["updated"] == 1
+    assert res2["applied"]["categories"]["created"] == 0
+
+    # Health: habits + protocols
+    hl_cfg = tmp_path / "health_cfg.json"
+    hl_cfg.write_text(
+        json.dumps(
+            {
+                "habits": [{"title": "Morning Walk", "rule_text": "20m sunlight walk", "target_metric": "energy"}],
+                "protocols": [{"title": "Sleep Wind-Down", "category": "sleep", "body_md": "Dim lights at 9pm"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    hl_res = apply_app_config(fake_root, "health", hl_cfg, user_email="admin@example.com")
+    assert hl_res["ok"] is True
+    assert hl_res["applied"]["habits"]["created"] == 1
+    assert hl_res["applied"]["protocols"]["created"] == 1
+
+    # Focus: tags + ideas
+    fc_cfg = tmp_path / "focus_cfg.json"
+    fc_cfg.write_text(
+        json.dumps(
+            {
+                "tags": [{"label": "Deep Work", "category": "work"}],
+                "ideas": [{"title": "Phone in other room", "rule_text": "No phone for first 90m"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    fc_res = apply_app_config(fake_root, "focus", fc_cfg, user_email="admin@example.com")
+    assert fc_res["ok"] is True
+    assert fc_res["applied"]["tags"]["upserted"] == 1
+    assert fc_res["applied"]["ideas"]["created"] == 1
+
+    # Giving: causes + settings
+    gv_cfg = tmp_path / "giving_cfg.json"
+    gv_cfg.write_text(
+        json.dumps(
+            {
+                "settings": {"annual_giving_target_usd": 5000},
+                "causes": [{"name": "Global Health", "target_pct": 60.0, "color": "#4a6318"}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    gv_res = apply_app_config(fake_root, "giving", gv_cfg, user_email="admin@example.com")
+    assert gv_res["ok"] is True
+    assert gv_res["applied"]["causes"]["created"] == 1
+    assert gv_res["applied"]["settings"]["updated"] == 1

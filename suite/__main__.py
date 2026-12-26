@@ -29,7 +29,19 @@ from suite.agent_mode import (
 )
 from suite.backup import get_backup_status, run_backup, run_restore
 from suite.catalog import build_catalog_report, load_catalog
-from suite.customize import inspect_csv_structure, validate_custom_hooks
+from suite.customize import (
+    apply_app_config,
+    dry_run_csv_parser,
+    inspect_csv_structure,
+    scaffold_custom_parser,
+    validate_custom_hooks,
+)
+from suite.dev_tools import (
+    run_dev_server,
+    run_push_setup,
+    run_suite_tests,
+    run_wake_setup,
+)
 from suite.doctor import run_doctor
 from suite.feedback import VALID_STATUSES, list_feedback, resolve_feedback
 from suite.process_ctl import (
@@ -41,6 +53,7 @@ from suite.process_ctl import (
     status_apps,
     stop_apps,
 )
+from suite.scaffold import scaffold_app
 from suite.secret_vault import (
     VaultError,
     get_vault_status,
@@ -70,6 +83,11 @@ _SUBCOMMANDS = frozenset(
         "update",
         "customize",
         "feedback",
+        "scaffold",
+        "test",
+        "dev",
+        "wake-setup",
+        "push-setup",
     }
 )
 
@@ -643,11 +661,11 @@ def _build_parser() -> _JSONArgumentParser:
         help="Do not restart active systemd units after updating.",
     )
 
-    # customize <inspect-csv|test-hooks>
+    # customize <inspect-csv|test-hooks|dry-run|scaffold|apply-config>
     p_customize = subparsers.add_parser(
         "customize",
         parents=[json_parent],
-        help="Privacy-safe CSV inspection and custom parser hook validation.",
+        help="Privacy-safe CSV inspection, parser scaffolding/dry-run, hook validation, and config apply.",
     )
     cust_sub = p_customize.add_subparsers(dest="customize_action", metavar="action", required=True)
 
@@ -668,6 +686,172 @@ def _build_parser() -> _JSONArgumentParser:
         "test-hooks",
         parents=[json_parent, app_parent],
         help="Validate custom parser/hook modules under apps/*/data/.",
+    )
+
+    p_dry = cust_sub.add_parser(
+        "dry-run",
+        parents=[json_parent],
+        help="Run an app's real CSV parser in its .venv and return privacy-safe aggregate stats only.",
+    )
+    p_dry.add_argument("--app", dest="app_key", default=None, help="Target app key (spending, portfolio, giving).")
+    p_dry.add_argument(
+        "target",
+        nargs="+",
+        help="Either `<csv_path>` (with --app) or `<app> <csv_path>`.",
+    )
+
+    p_c_scaf = cust_sub.add_parser(
+        "scaffold",
+        parents=[json_parent],
+        help="Generate a schema-compliant data/custom_*.py parser stub tailored to an inspected CSV.",
+    )
+    p_c_scaf.add_argument("--app", dest="app_key", default=None, help="Target app key (spending, portfolio, giving).")
+    p_c_scaf.add_argument("--name", dest="parser_name", default=None, help="Optional custom parser identifier.")
+    p_c_scaf.add_argument("--write", action="store_true", default=False, help="Write the generated stub to disk.")
+    p_c_scaf.add_argument(
+        "--overwrite",
+        action="store_true",
+        default=False,
+        help="Overwrite an existing custom hook file when --write is set.",
+    )
+    p_c_scaf.add_argument(
+        "target",
+        nargs="+",
+        help="Either `<csv_path>` (with --app) or `<app> <csv_path>`.",
+    )
+
+    p_apply = cust_sub.add_parser(
+        "apply-config",
+        parents=[json_parent],
+        help="Apply structured non-secret JSON config via the app's own WAL-safe db.py.",
+    )
+    p_apply.add_argument(
+        "--app",
+        dest="app_key",
+        default=None,
+        help="Target app key (spending, health, focus, giving).",
+    )
+    p_apply.add_argument("--email", dest="user_email", default=None, help="Target user email.")
+    p_apply.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Validate config JSON without modifying the SQLite database.",
+    )
+    p_apply.add_argument(
+        "target",
+        nargs="+",
+        help="Either `<config_path>` (with --app) or `<app> <config_path>`.",
+    )
+
+    # scaffold <key> --name "..."
+    p_scaffold = subparsers.add_parser(
+        "scaffold",
+        parents=[json_parent],
+        help="Scaffold a new minimal toolbox_core-backed app and register it in catalog.local.json.",
+    )
+    p_scaffold.add_argument("key", help="Lowercase app key slug (e.g. notes, meals).")
+    p_scaffold.add_argument("--name", required=True, help="Human display name for the app.")
+    p_scaffold.add_argument("--tagline", default="", help="Short description/tagline for the app.")
+    p_scaffold.add_argument("--category", default="personal", help="Catalog category (default: personal).")
+    p_scaffold.add_argument("--port", type=int, default=None, help="Explicit loopback port (default: next >= 8170).")
+    p_scaffold.add_argument("--accent-light", default=None, help="Light-mode jewel accent hex (#RRGGBB).")
+    p_scaffold.add_argument("--accent-dark", default=None, help="Dark-mode jewel accent hex (#RRGGBB).")
+    p_scaffold.add_argument("--accent-name", default=None, help="Display name for the jewel accent.")
+    p_scaffold.add_argument(
+        "--no-register",
+        action="store_true",
+        default=False,
+        help="Do not register the scaffolded app in catalog.local.json.",
+    )
+
+    # test [--app ...] [--skip-root] [--skip-core]
+    p_test = subparsers.add_parser(
+        "test",
+        parents=[json_parent, app_parent],
+        help="Run ruff, node --check, and pytest across root, toolbox-core, and selected/all apps.",
+    )
+    p_test.add_argument(
+        "--skip-root",
+        action="store_true",
+        default=False,
+        help="Skip root suite/portal tests and linters.",
+    )
+    p_test.add_argument(
+        "--skip-core",
+        action="store_true",
+        default=False,
+        help="Skip packages/toolbox-core checks.",
+    )
+
+    # dev <app> [--port N] [--ephemeral|--no-ephemeral] [--email ...] [--dry-run]
+    p_dev = subparsers.add_parser(
+        "dev",
+        parents=[json_parent],
+        help="Launch an app locally with dev-bypass auth and an isolated ephemeral data dir.",
+    )
+    p_dev.add_argument("app", help="Catalog app key to launch.")
+    p_dev.add_argument("--port", type=int, default=None, help="Loopback port (default: free ephemeral port).")
+    p_dev.add_argument(
+        "--ephemeral",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Use a temporary data/ directory instead of prod data/ (default: --ephemeral).",
+    )
+    p_dev.add_argument(
+        "--email",
+        default="dev@example.com",
+        help="Dev-bypass email address (default: dev@example.com).",
+    )
+    p_dev.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Return launch config without starting the server process.",
+    )
+
+    # wake-setup [--write-sync-env PATH] [--dry-run]
+    p_wake = subparsers.add_parser(
+        "wake-setup",
+        parents=[json_parent],
+        help="Generate a 0600 Wake sync env file and merged APP_ROUTES / gcloud / Worker commands.",
+    )
+    p_wake.add_argument(
+        "--write-sync-env",
+        type=Path,
+        default=None,
+        help="Target 0600 env file for WAKE_HUB_URL + SYNC_TOKEN (default: .setup/wake-sync.env).",
+    )
+    p_wake.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Compute APP_ROUTES and commands without writing files.",
+    )
+
+    # push-setup [--write-env PATH] [--app APP] [--dry-run]
+    p_push = subparsers.add_parser(
+        "push-setup",
+        parents=[json_parent],
+        help="Generate RFC 8292 VAPID keys + PUSH_API_TOKEN into a 0600 file and Worker setup commands.",
+    )
+    p_push.add_argument(
+        "--write-env",
+        type=Path,
+        default=None,
+        help="Target 0600 env file for VAPID_* + PUSH_API_TOKEN (default: .setup/push-secrets.env).",
+    )
+    p_push.add_argument(
+        "--app",
+        dest="app_key",
+        default="health",
+        help="Primary app key for push env hint (default: health).",
+    )
+    p_push.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Compute APP_ROUTES and commands without writing files.",
     )
 
     # feedback [list|resolve]
@@ -1194,6 +1378,18 @@ def _resolve_restore_source(args: argparse.Namespace) -> str:
     raise _CLIUsageError("Specify a backup snapshot path/URI or --from <backup-uri-or-path>.")
 
 
+def _resolve_customize_app_and_path(
+    app_flag: str | None, target: Sequence[str], *, path_label: str
+) -> tuple[str, Path]:
+    if app_flag:
+        if len(target) != 1:
+            raise _CLIUsageError(f"Expected a single {path_label} when --app is specified.")
+        return app_flag.strip().lower(), Path(target[0]).expanduser()
+    if len(target) == 2:
+        return target[0].strip().lower(), Path(target[1]).expanduser()
+    raise _CLIUsageError(f"Specify `--app <app> <{path_label}>` or `<app> <{path_label}>`.")
+
+
 def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any], bool]:
     cmd = args.command
 
@@ -1352,12 +1548,102 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
         return _status_to_exit_code(payload), payload, False
 
     if cmd == "customize":
-        if args.customize_action == "inspect-csv":
+        action = args.customize_action
+        if action == "inspect-csv":
             if args.max_rows < 1:
                 raise ValueError("--max-rows must be at least 1.")
-            payload = inspect_csv_structure(args.csv_path.expanduser(), max_scan_rows=args.max_rows)
+            payload = inspect_csv_structure(
+                args.csv_path.expanduser(),
+                max_scan_rows=args.max_rows,
+                root_dir=root,
+            )
             return _status_to_exit_code(payload), payload, False
-        payload = validate_custom_hooks(root, apps=_normalize_app_list(args.apps))
+        if action == "test-hooks":
+            payload = validate_custom_hooks(root, apps=_normalize_app_list(args.apps))
+            return _status_to_exit_code(payload), payload, False
+        if action == "dry-run":
+            app_key, csv_path = _resolve_customize_app_and_path(
+                args.app_key, args.target, path_label="csv_path"
+            )
+            payload = dry_run_csv_parser(root, app_key, csv_path)
+            return _status_to_exit_code(payload), payload, False
+        if action == "scaffold":
+            app_key, csv_path = _resolve_customize_app_and_path(
+                args.app_key, args.target, path_label="csv_path"
+            )
+            payload = scaffold_custom_parser(
+                root,
+                app_key,
+                csv_path,
+                parser_name=args.parser_name,
+                write=args.write,
+                overwrite=args.overwrite,
+            )
+            return _status_to_exit_code(payload), payload, False
+        if action == "apply-config":
+            app_key, cfg_path = _resolve_customize_app_and_path(
+                args.app_key, args.target, path_label="config_path"
+            )
+            payload = apply_app_config(
+                root,
+                app_key,
+                cfg_path,
+                user_email=args.user_email,
+                dry_run=args.dry_run,
+            )
+            return _status_to_exit_code(payload), payload, False
+        raise _CLIUsageError(f"Unsupported customize action: {action!r}")
+
+    if cmd == "scaffold":
+        payload = scaffold_app(
+            root,
+            args.key,
+            args.name,
+            tagline=args.tagline,
+            category=args.category,
+            port=args.port,
+            accent_light=args.accent_light,
+            accent_dark=args.accent_dark,
+            accent_name=args.accent_name,
+            register_local=not args.no_register,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "test":
+        payload = run_suite_tests(
+            root,
+            app_keys=_normalize_app_list(args.apps),
+            include_root=not args.skip_root,
+            include_core=not args.skip_core,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "dev":
+        payload = run_dev_server(
+            root,
+            args.app,
+            port=args.port,
+            ephemeral=args.ephemeral,
+            email=args.email,
+            dry_run=args.dry_run,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "wake-setup":
+        payload = run_wake_setup(
+            root,
+            write_sync_env=args.write_sync_env,
+            dry_run=args.dry_run,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "push-setup":
+        payload = run_push_setup(
+            root,
+            write_env=args.write_env,
+            app_key=args.app_key,
+            dry_run=args.dry_run,
+        )
         return _status_to_exit_code(payload), payload, False
 
     if cmd == "feedback":
@@ -1409,7 +1695,7 @@ def _render_human(args: argparse.Namespace, payload: dict[str, Any]) -> None:
             _print_feedback_resolve_human(payload)
         else:
             _print_feedback_list_human(payload)
-    elif cmd in {"backup", "restore", "update", "customize"}:
+    elif cmd in {"backup", "restore", "update", "customize", "scaffold", "test", "dev", "wake-setup", "push-setup"}:
         emit_agent_result(payload, json_output=True)
     else:
         emit_agent_result(payload, json_output=False)

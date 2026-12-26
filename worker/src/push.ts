@@ -19,6 +19,8 @@ export interface PushReminderRule {
 	body: string;
 	url: string;
 	tag?: string;
+	icon?: string;
+	badge?: string;
 	skip_if_done?: boolean;
 	done_slot?: string;
 	days_of_week?: Array<number>; // optional 0=Sun..6=Sat
@@ -47,6 +49,8 @@ interface RawReminderInput {
 	body?: string;
 	url?: string;
 	tag?: string;
+	icon?: string;
+	badge?: string;
 	skip_if_done?: boolean;
 	done_slot?: string;
 	days_of_week?: Array<number>;
@@ -79,6 +83,9 @@ interface TestPushBody {
 	title?: string;
 	body?: string;
 	url?: string;
+	tag?: string;
+	icon?: string;
+	badge?: string;
 }
 
 interface VapidConfig {
@@ -245,6 +252,17 @@ export function matchReminderDueDate(rule: PushReminderRule, clock: LocalClockIn
 	return null;
 }
 
+function sanitizeSafePathOrUrl(raw: unknown): string | undefined {
+	if (typeof raw !== "string") {
+		return undefined;
+	}
+	const val = raw.trim().slice(0, 260);
+	if (!val) {
+		return undefined;
+	}
+	return val.startsWith("/") || val.startsWith("https://") ? val : undefined;
+}
+
 function sanitizeReminders(raw: Array<RawReminderInput> | undefined): Array<PushReminderRule> {
 	if (!Array.isArray(raw)) {
 		return [];
@@ -267,9 +285,9 @@ function sanitizeReminders(raw: Array<RawReminderInput> | undefined): Array<Push
 		const body = String(r.body || "")
 			.trim()
 			.slice(0, 260);
-		const url = String(r.url || "/")
-			.trim()
-			.slice(0, 260);
+		const url = sanitizeSafePathOrUrl(r.url) ?? "/";
+		const icon = sanitizeSafePathOrUrl(r.icon);
+		const badge = sanitizeSafePathOrUrl(r.badge);
 		const doneSlot = String(r.done_slot || id)
 			.trim()
 			.toLowerCase();
@@ -282,8 +300,10 @@ function sanitizeReminders(raw: Array<RawReminderInput> | undefined): Array<Push
 			time,
 			title: title || "Reminder",
 			body,
-			url: url.startsWith("/") || url.startsWith("https://") ? url : "/",
+			url,
 			tag: typeof r.tag === "string" && r.tag.trim() ? r.tag.trim().slice(0, 64) : undefined,
+			...(icon ? { icon } : null),
+			...(badge ? { badge } : null),
 			skip_if_done: r.skip_if_done !== false,
 			done_slot: SLOT_RE.test(doneSlot) ? doneSlot : id,
 			...(days && days.length ? { days_of_week: days } : null),
@@ -527,9 +547,13 @@ export async function handlePushRequest(
 		const msgBody = String(body.body || "Push notifications are working!")
 			.trim()
 			.slice(0, 260);
-		const targetUrl = String(body.url || "/#tab=today&checkin=1")
-			.trim()
-			.slice(0, 260);
+		const targetUrl = sanitizeSafePathOrUrl(body.url) ?? "/";
+		const tag =
+			typeof body.tag === "string" && body.tag.trim()
+				? body.tag.trim().slice(0, 64)
+				: `${appKey}-test`;
+		const icon = sanitizeSafePathOrUrl(body.icon);
+		const badge = sanitizeSafePathOrUrl(body.badge);
 
 		if (!APP_KEY_RE.test(appKey)) {
 			return jsonResponse({ error: "Invalid app_key." }, 400);
@@ -580,11 +604,11 @@ export async function handlePushRequest(
 					title,
 					body: msgBody,
 					url: targetUrl,
-					tag: `${appKey}-test`,
+					tag,
 					app_key: appKey,
 					rule_id: "test",
-					icon: "/static/icon-192.png",
-					badge: "/static/badge-96.png",
+					...(icon ? { icon } : null),
+					...(badge ? { badge } : null),
 				},
 				vapidPublicKey: vapid.publicKey,
 				vapidPrivateKey: vapid.privateKey,
@@ -677,8 +701,8 @@ export async function runScheduledPushCheck(
 					tag: rule.tag || `${sub.app_key}-${rule.id}`,
 					app_key: sub.app_key,
 					rule_id: rule.id,
-					icon: "/static/icon-192.png",
-					badge: "/static/badge-96.png",
+					...(rule.icon ? { icon: rule.icon } : null),
+					...(rule.badge ? { badge: rule.badge } : null),
 				},
 				vapidPublicKey: vapid.publicKey,
 				vapidPrivateKey: vapid.privateKey,

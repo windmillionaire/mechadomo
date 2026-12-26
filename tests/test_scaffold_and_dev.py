@@ -1,0 +1,294 @@
+"""Tests for app scaffolding, dev tools, extensible Docker sandbox, and toolbox-core auto-install."""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import suite.agent_mode as agent_mode
+from suite.catalog import load_catalog
+from suite.dev_tools import (
+    _P256_A,
+    _P256_P,
+    generate_vapid_keypair,
+    run_dev_server,
+    run_push_setup,
+    run_suite_tests,
+    run_wake_setup,
+)
+from suite.scaffold import scaffold_app
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_scaffold_repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    root.mkdir()
+    shutil.copy2(REPO_ROOT / "catalog.json", root / "catalog.json")
+    (root / "packages").mkdir()
+    (root / "packages" / "toolbox-core").symlink_to(REPO_ROOT / "packages" / "toolbox-core")
+    return root
+
+
+def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_path: Path) -> None:
+    root = _make_scaffold_repo(tmp_path)
+    orig_catalog = (root / "catalog.json").read_text(encoding="utf-8")
+
+    res1 = scaffold_app(root, "meals", "Meal Planner", tagline="Family meal prep & recipes")
+    assert res1["ok"] is True
+    assert res1["port"] == 8170
+    assert res1["path"] == "apps/meals"
+    assert (root / "catalog.local.json").is_file()
+    # Root catalog.json is never mutated so git pull never conflicts
+    assert (root / "catalog.json").read_text(encoding="utf-8") == orig_catalog
+
+    # Catalog loader picks up the newly scaffolded app automatically
+    cat = load_catalog(root)
+    assert "meals" in cat.apps
+    assert cat.get("meals").main_port == 8170
+
+    # A second scaffolded app gets the next unused port (8180) and distinct jewel accent
+    res2 = scaffold_app(root, "books", "Book Club", tagline="Reading list")
+    assert res2["ok"] is True
+    assert res2["port"] == 8180
+    assert res2["accent"]["light"] != res1["accent"]["light"]
+
+    # Actually run the generated test_app.py (including assert_ux_and_autofill_hygiene!)
+    meals_dir = root / "apps" / "meals"
+    env = dict(os.environ)
+    env["PYTHONPATH"] = os.pathsep.join([str(meals_dir), str(REPO_ROOT / "packages" / "toolbox-core")])
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", "-v", str(meals_dir / "tests" / "test_app.py")],
+        cwd=str(meals_dir),
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Generated app tests failed:\n{proc.stdout}\n{proc.stderr}"
+
+    # Verify suite.dev_tools.run_suite_tests runs ruff + node --check + pytest cleanly on it
+    suite_res = run_suite_tests(root, app_keys=["meals"], include_root=False, include_core=False)
+    assert suite_res["ok"] is True, json.dumps(suite_res, indent=2)
+    check_names = {c["name"] for c in suite_res["targets"]["apps"]["meals"]["checks"]}
+    assert "pytest" in check_names
+    assert "node --check" in check_names
+
+
+def test_run_dev_server_isolates_ephemeral_data_and_never_leaks_secret(tmp_path: Path) -> None:
+    root = _make_scaffold_repo(tmp_path)
+    scaffold_app(root, "meals", "Meal Planner")
+    meals_dir = root / "apps" / "meals"
+    prod_env = meals_dir / ".env"
+    prod_env.write_text("MEALS_PORT=8170\nAPP_SECRET_KEY=prod-secret-untouched\n", encoding="utf-8")
+
+    captured: dict[str, Any] = {}
+
+    def _fake_runner(cmd: list[str], *, cwd: str, env: dict[str, str], check: bool) -> Any:
+        captured["cmd"] = cmd
+        captured["cwd"] = cwd
+        captured["env"] = dict(env)
+        captured["data_dir_exists_during_run"] = Path(env["DATA_DIR"]).is_dir()
+        return subprocess.CompletedProcess(cmd, 0)
+
+    res = run_dev_server(
+        root,
+        "meals",
+        ephemeral=True,
+        email="DevUser@Example.com",
+        runner=_fake_runner,
+    )
+    assert res["ok"] is True
+    assert res["app"] == "meals"
+    assert res["ephemeral"] is True
+    assert res["email"] == "devuser@example.com"
+    assert 1 <= res["port"] <= 65535
+    assert captured["data_dir_exists_during_run"] is True
+    assert captured["env"]["MEALS_DEV_BYPASS_EMAIL"] == "devuser@example.com"
+    assert captured["env"]["MEALS_ORIGIN"] == f"http://127.0.0.1:{res['port']}"
+    # Ephemeral data dir cleaned up after exit, prod .env untouched, APP_SECRET_KEY never printed
+    assert not Path(res["data_dir"]).exists()
+    assert prod_env.read_text(encoding="utf-8") == "MEALS_PORT=8170\nAPP_SECRET_KEY=prod-secret-untouched\n"
+    assert captured["env"]["APP_SECRET_KEY"] not in json.dumps(res)
+
+
+def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak(tmp_path: Path) -> None:
+    root = _make_scaffold_repo(tmp_path)
+    # Mark focus + health as configured on custom domain
+    for app_dir, env_text in (
+        ("focus-lab", "BASE_DOMAIN=mybox.example.com\nFOCUS_ORIGIN=https://focus.mybox.example.com\n"),
+        ("health-tracker", "BASE_DOMAIN=mybox.example.com\nHEALTH_ORIGIN=https://health.mybox.example.com\n"),
+    ):
+        p = root / "apps" / app_dir / ".env"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(env_text, encoding="utf-8")
+
+    # Wake setup
+    sync_env = tmp_path / "sync.env"
+    wk = run_wake_setup(root, write_sync_env=sync_env)
+    assert wk["ok"] is True
+    assert wk["sync_token_written"] is True
+    assert wk["sync_token_reused"] is False
+    assert wk["app_routes"] == {
+        "health.mybox.example.com": "health",
+        "focus.mybox.example.com": "focus",
+    }
+    assert stat.S_IMODE(sync_env.stat().st_mode) == 0o600
+    raw_sync = sync_env.read_text(encoding="utf-8")
+    token = [ln.split("=", 1)[1] for ln in raw_sync.splitlines() if ln.startswith("SYNC_TOKEN=")][0]
+    assert len(token) == 64
+    assert token not in json.dumps(wk)
+    assert "--data-file=-" in wk["commands"]["gcloud_secret_upload"]
+
+    # Re-run reuses existing SYNC_TOKEN
+    wk2 = run_wake_setup(root, write_sync_env=sync_env)
+    assert wk2["sync_token_reused"] is True
+    token2 = [
+        ln.split("=", 1)[1]
+        for ln in sync_env.read_text(encoding="utf-8").splitlines()
+        if ln.startswith("SYNC_TOKEN=")
+    ][0]
+    assert token2 == token
+
+    # Push setup
+    push_env = tmp_path / "push.env"
+    ps = run_push_setup(root, write_env=push_env, app_key="health")
+    assert ps["ok"] is True
+    assert ps["secrets_written"] is True
+    assert ps["app_routes"] == wk["app_routes"]
+    assert stat.S_IMODE(push_env.stat().st_mode) == 0o600
+
+    # Validate generated RFC 8292 P-256 public key (uncompressed 65-byte SEC1 point on curve!)
+    pub_b64 = ps["vapid_public_key"]
+    pad = "=" * ((4 - len(pub_b64) % 4) % 4)
+    pub_bytes = base64.urlsafe_b64decode(pub_b64 + pad)
+    assert len(pub_bytes) == 65 and pub_bytes[0] == 4
+    x = int.from_bytes(pub_bytes[1:33], "big")
+    y = int.from_bytes(pub_bytes[33:65], "big")
+    p256_b = 0x5AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B
+    assert (y * y - (pow(x, 3, _P256_P) + _P256_A * x + p256_b)) % _P256_P == 0
+
+    # Ensure private VAPID key and PUSH_API_TOKEN never appear in output
+    kv = dict(
+        ln.split("=", 1)
+        for ln in push_env.read_text(encoding="utf-8").splitlines()
+        if "=" in ln and not ln.startswith("#")
+    )
+    assert kv["VAPID_PUBLIC_KEY"] == pub_b64
+    assert kv["VAPID_PRIVATE_KEY"] not in json.dumps(ps)
+    assert kv["PUSH_API_TOKEN"] not in json.dumps(ps)
+    assert any("npx cf workers secrets update PUSH_API_TOKEN" in c for c in ps["commands"]["worker_secrets_update"])
+
+    # Verify standalone generate_vapid_keypair returns all 3 keys
+    direct = generate_vapid_keypair()
+    assert set(direct.keys()) == {"VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUSH_API_TOKEN"}
+
+
+def test_extensible_docker_sandbox_and_toolbox_core_venv_install(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 1. Verify docker/agent.Dockerfile has optional EXTRA_APT/PIP layers after /opt/study-venv
+    dockerfile_text = (REPO_ROOT / "docker" / "agent.Dockerfile").read_text(encoding="utf-8")
+    assert 'ARG EXTRA_APT_PACKAGES=""' in dockerfile_text
+    assert 'ARG EXTRA_PIP_PACKAGES=""' in dockerfile_text
+    assert dockerfile_text.index("EXTRA_APT_PACKAGES") > dockerfile_text.index("/opt/study-venv")
+    assert dockerfile_text.index("EXTRA_PIP_PACKAGES") > dockerfile_text.index("/opt/study-venv")
+
+    # 2. Verify build_agent_image reads .setup/sandbox.json, handles agent.local.Dockerfile, writes .setup/agent-image.sha
+    root = tmp_path / "sandbox_repo"
+    (root / "docker").mkdir(parents=True)
+    (root / ".setup").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "catalog.json", root / "catalog.json")
+    (root / "docker" / "agent.Dockerfile").write_text("FROM ubuntu:24.04\n", encoding="utf-8")
+    (root / ".setup" / "sandbox.json").write_text(
+        json.dumps({"extra_apt_packages": ["graphviz"], "extra_pip_packages": ["polars>=1.0"]}),
+        encoding="utf-8",
+    )
+
+    cmds: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(agent_mode.subprocess, "run", _fake_run)
+
+    agent_mode.build_agent_image(root)
+    assert len(cmds) == 1
+    assert "EXTRA_APT_PACKAGES=graphviz" in cmds[0]
+    assert "EXTRA_PIP_PACKAGES=polars>=1.0" in cmds[0]
+    sha_file = root / ".setup" / "agent-image.sha"
+    assert sha_file.is_file()
+    sha1 = sha_file.read_text(encoding="utf-8").strip()
+    assert len(sha1) == 64
+
+    # Stacking docker/agent.local.Dockerfile (FROM study-agent:latest) builds base then local
+    cmds.clear()
+    (root / "docker" / "agent.local.Dockerfile").write_text(
+        "FROM study-agent:latest\nRUN echo extra\n",
+        encoding="utf-8",
+    )
+    agent_mode.build_agent_image(root)
+    assert len(cmds) == 2
+    assert str(root / "docker" / "agent.Dockerfile") in cmds[0]
+    assert str(root / "docker" / "agent.local.Dockerfile") in cmds[1]
+    assert "BASE_IMAGE=study-agent:latest" in cmds[1]
+    sha2 = sha_file.read_text(encoding="utf-8").strip()
+    assert sha2 != sha1
+
+    # Standalone docker/agent.local.Dockerfile builds directly in 1 pass
+    cmds.clear()
+    (root / "docker" / "agent.local.Dockerfile").write_text(
+        "FROM ubuntu:24.04\nRUN echo standalone\n",
+        encoding="utf-8",
+    )
+    agent_mode.build_agent_image(root)
+    assert len(cmds) == 1
+    assert str(root / "docker" / "agent.local.Dockerfile") in cmds[0]
+
+    # Unsafe package name in sandbox.json is rejected
+    (root / ".setup" / "sandbox.json").write_text(
+        json.dumps({"extra_apt_packages": ["graphviz; rm -rf /"]}),
+        encoding="utf-8",
+    )
+    with pytest.raises(agent_mode.SetupError, match="Unsafe package"):
+        agent_mode.build_agent_image(root)
+
+    # 3. Verify _ensure_app_venv editable-installs packages/toolbox-core with --no-deps
+    venv_root = tmp_path / "venv_repo"
+    app_dir = venv_root / "apps" / "demo-app"
+    venv_py = app_dir / ".venv" / "bin" / "python"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
+    core_dir = venv_root / "packages" / "toolbox-core"
+    core_dir.mkdir(parents=True)
+    (core_dir / "pyproject.toml").write_text("[project]\nname='toolbox-core'\n", encoding="utf-8")
+
+    venv_cmds: list[list[str]] = []
+
+    def _fake_venv_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        venv_cmds.append(list(cmd))
+        # Simulate fastapi installed, toolbox_core NOT installed yet
+        if len(cmd) >= 3 and cmd[1] == "-c" and "toolbox_core" in cmd[2]:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ModuleNotFoundError")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(agent_mode.subprocess, "run", _fake_venv_run)
+    monkeypatch.setattr(agent_mode.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+
+    agent_mode._ensure_app_venv(app_dir, root_dir=venv_root)
+    install_cmds = [c for c in venv_cmds if "install" in c]
+    assert len(install_cmds) == 1
+    assert install_cmds[0][:6] == ["uv", "pip", "install", "--quiet", "--python", str(venv_py)]
+    assert "--no-deps" in install_cmds[0]
+    assert "-e" in install_cmds[0]
+    assert str(core_dir) in install_cmds[0]

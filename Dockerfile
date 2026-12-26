@@ -5,6 +5,7 @@ WORKDIR /app
 COPY portal/requirements.txt ./requirements.txt
 RUN pip install --no-cache-dir -r requirements.txt
 
+COPY catalog.json catalog.local.json* ./
 COPY portal ./portal
 
 ENV PYTHONUNBUFFERED=1
