@@ -382,7 +382,9 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         )
 
     @app.get("/", response_class=HTMLResponse)
-    def index_page() -> HTMLResponse:
+    @app.get("/orgs/{org_id}", response_class=HTMLResponse)
+    def index_page(org_id: str = "") -> HTMLResponse:
+        _ = org_id
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         boot_json = json.dumps(_public_boot_config()).replace("</", "<\\/")
         rendered = html.replace("__BOOT_CONFIG_JSON__", boot_json)

@@ -987,9 +987,10 @@ def compute_tax_return(
         2,
     )
 
-    fed_paid = round(fed_wh + est_paid["federal"] - refunds["federal"], 2)
-    ca_paid = round(ca_wh + est_paid["ca"] - refunds["ca"], 2)
-    ny_paid = round(ny_wh + nyc_wh + est_paid["ny"] + est_paid["nyc"] - refunds["ny"] - refunds["nyc"], 2)
+    # Refunds received settle prior-year overpayment and MUST NOT reduce current-year safe-harbor payments
+    fed_paid = round(fed_wh + est_paid["federal"], 2)
+    ca_paid = round(ca_wh + est_paid["ca"], 2)
+    ny_paid = round(ny_wh + nyc_wh + est_paid["ny"] + est_paid["nyc"], 2)
 
     fed_balance_due = round(fed_total_tax - fed_paid, 2)
     ca_balance_due = round(ca_total_tax - ca_paid, 2)
@@ -1231,6 +1232,7 @@ def compute_tax_return(
             "total_tax_usd": fed_total_tax,
             "withheld_usd": round(fed_wh, 2),
             "estimated_paid_usd": round(est_paid["federal"], 2),
+            "refunds_received_usd": round(refunds["federal"], 2),
             "paid_total_usd": fed_paid,
             "balance_due_usd": fed_balance_due,
             "marginal_ord_pct": round(fed_marginal_ord * 100.0, 2),
@@ -1253,6 +1255,7 @@ def compute_tax_return(
             "sdi_payroll_info_usd": ca_sdi_info,
             "withheld_usd": round(ca_wh, 2),
             "estimated_paid_usd": round(est_paid["ca"], 2),
+            "refunds_received_usd": round(refunds["ca"], 2),
             "paid_total_usd": ca_paid,
             "balance_due_usd": ca_balance_due,
             "marginal_rate_pct": round(ca_marginal * 100.0, 2),
@@ -1271,6 +1274,7 @@ def compute_tax_return(
             "total_tax_usd": ny_total_tax,
             "withheld_usd": round(ny_wh + nyc_wh, 2),
             "estimated_paid_usd": round(est_paid["ny"] + est_paid["nyc"], 2),
+            "refunds_received_usd": round(refunds["ny"] + refunds["nyc"], 2),
             "paid_total_usd": ny_paid,
             "balance_due_usd": ny_balance_due,
             "state_marginal_pct": round(ny_marginal * 100.0, 2),
@@ -1282,6 +1286,9 @@ def compute_tax_return(
             "total_income_tax_usd": combined_income_tax,
             "total_state_income_tax_usd": state_income_tax_total,
             "total_paid_usd": round(fed_paid + ca_paid + ny_paid, 2),
+            "total_refunds_received_usd": round(
+                refunds["federal"] + refunds["ca"] + refunds["ny"] + refunds["nyc"], 2
+            ),
             "total_balance_due_usd": total_balance_due,
             "nyc_pied_a_terre_calendar_usd": nyc_pied["calendar_year_owed_usd"],
             "grand_total_tax_incl_pied_usd": round(combined_income_tax + nyc_pied["calendar_year_owed_usd"], 2),

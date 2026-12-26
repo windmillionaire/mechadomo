@@ -15,8 +15,17 @@ _PROPOSAL_FENCE_RE = re.compile(
 VALID_PROPOSAL_TYPES = frozenset(
     {
         "add_income_item",
+        "update_income_item",
+        "delete_income_item",
         "add_deduction_item",
+        "update_deduction_item",
+        "delete_deduction_item",
         "add_tax_payment",
+        "update_tax_payment",
+        "delete_tax_payment",
+        "add_checklist_item",
+        "update_checklist_item",
+        "delete_checklist_item",
         "add_expected_document",
         "update_profile",
         "update_side_entity",
@@ -40,6 +49,8 @@ def export_advisor_workspace(
     move_checklist: list[dict[str, Any]],
     bridges: dict[str, dict[str, Any]],
     bunching: dict[str, Any],
+    yoy_diff: dict[str, Any] | None = None,
+    adjacent_years: dict[str, Any] | None = None,
 ) -> None:
     """Write strictly PII-free structured tax JSON to /workspace (NEVER raw PDFs or SSNs)."""
     workspace_dir.mkdir(parents=True, exist_ok=True)
@@ -101,10 +112,12 @@ def export_advisor_workspace(
         "tax_payments": [
             {
                 "id": p["id"],
+                "tax_year": p.get("tax_year", tax_year),
                 "jurisdiction": p["jurisdiction"],
                 "payment_type": p["payment_type"],
                 "pay_date": p.get("pay_date", ""),
                 "amount_usd": p["amount_usd"],
+                "source_origin": p.get("source_origin", "manual"),
                 "memo": scrub_text(p.get("memo", "")),
             }
             for p in tax_payments
@@ -136,10 +149,22 @@ def export_advisor_workspace(
             for e in side_entities
         ],
         "move_checklist": [
-            {"step_key": s["step_key"], "title": s["title"], "completed": s["completed"], "completed_date": s.get("completed_date", "")}
+            {
+                "id": s["id"],
+                "step_key": s["step_key"],
+                "category": s.get("category", "domicile"),
+                "title": scrub_text(s["title"]),
+                "detail": scrub_text(s.get("detail", "")),
+                "due_date": s.get("due_date", ""),
+                "completed": s["completed"],
+                "completed_date": s.get("completed_date", ""),
+                "notes": scrub_text(s.get("notes", "")),
+            }
             for s in move_checklist
         ],
         "bunching_simulation": bunching,
+        "yoy_diff": yoy_diff,
+        "adjacent_years": adjacent_years or {},
         "bridges": {
             k: {bk: bv for bk, bv in v.items() if bk != "email"}
             for k, v in (bridges or {}).items()
@@ -158,6 +183,7 @@ def build_advisor_prompt(
     side_entities: list[dict[str, Any]],
     bridges: dict[str, dict[str, Any]],
     client_context: dict[str, Any] | None = None,
+    attachments: list[str] | None = None,
 ) -> str:
     inc = computation["income"]
     ded = computation["deductions"]
@@ -192,6 +218,19 @@ def build_advisor_prompt(
     ]
     alert_lines = [f"- [{a['severity'].upper()}] {a['title']}: {a['detail']}" for a in computation.get("alerts") or []]
     active_tab = (client_context or {}).get("active_tab", "overview")
+    att_section = ""
+    if attachments:
+        att_list = "\n".join(f"- `/workspace/attachments/{name}`" for name in attachments)
+        att_section = (
+            "\n### Attached Screenshots (Inspect with `read_file`)\n"
+            "The user pasted/attached the following screenshot(s) in this message:\n"
+            f"{att_list}\n"
+            "Call `read_file` on EVERY attached image above before answering so you can read all visible figures, dates, "
+            "tax periods, payment confirmations, or tax form boxes accurately. If the screenshot contains estimated tax "
+            "payments, W-2/1099 income, deductions, or profile details not yet in `/workspace/tax_state.json`, offer "
+            "clean 1-click `tax-proposal` blocks at the end of your reply (include `tax_year` on each payload when a "
+            "payment or line item belongs to a specific year like 2025 vs. 2026).\n"
+        )
 
     return f"""You are a sharp, candid Personal Tax Planning Advisor inside Tax Checkup.
 Help the user make high-clarity decisions on their Federal Form 1040, California (`540`/`540NR`), New York (`IT-201`/`IT-203` + NYC resident tax), NYC Non-Primary Residence Property Surcharge (Pied-à-Terre tax), itemized charitable DAF bunching, and single-member hobby LLC state compliance.
@@ -226,18 +265,28 @@ Help the user make high-clarity decisions on their Federal Form 1040, California
 {scrub_text(str(profile.get('tax_notes') or '')) or '(none set yet)'}
 
 ## Optional 1-Click Apply Proposals
-When your advice naturally translates into updating the user's tax plan, emit one or more fenced `tax-proposal` JSON blocks at the very end of your reply. Valid `proposal_type` values:
-1. `"add_income_item"`: `{{"proposal_type": "add_income_item", "title": "...", "summary": "...", "payload": {{"category": "w2|interest_bank|interest_treasury|div_ordinary|div_qualified|stcg|ltcg|ira_dist|other", "label": "...", "payer": "...", "amount_usd": 10000, "state_source": "auto|ca|ny|split|trailing_ca"}}}}`
-2. `"add_deduction_item"`: `{{"proposal_type": "add_deduction_item", "title": "...", "summary": "...", "payload": {{"category": "property_tax|mortgage_interest|charity_cash|charity_stock|hsa|state_income_tax|other_itemized", "label": "...", "recipient": "...", "amount_usd": 25000, "cost_basis_usd": 6000, "receipt_verified": true}}}}`
-3. `"add_tax_payment"`: `{{"proposal_type": "add_tax_payment", "title": "...", "summary": "...", "payload": {{"jurisdiction": "federal|ca|ny|nyc", "payment_type": "estimated_q1|estimated_q2|estimated_q3|estimated_q4|extension", "pay_date": "2027-01-15", "amount_usd": 8000, "memo": "..."}}}}`
-4. `"add_expected_document"`: `{{"proposal_type": "add_expected_document", "title": "...", "summary": "...", "payload": {{"form_type": "W-2|1099-INT|1099-DIV|1099-B|1098|DAF-Receipt|Charity-Receipt|NYC-DOF-Notice|CA-568", "issuer": "...", "notes": "..."}}}}`
-5. `"update_profile"`: `{{"proposal_type": "update_profile", "title": "...", "summary": "...", "payload": {{"residency_mode": "part_year_ca_to_ny", "move_date": "2027-06-01", "nyc_resident": true, "nyc_exempt_reason": "nyc_primary_resident"}}}}`
-6. `"update_side_entity"`: `{{"proposal_type": "update_side_entity", "title": "...", "summary": "...", "payload": {{"entity_id": "ent_...", "ca_568_status": "final_filed|cancelled|paid|pending", "notes": "..."}}}}`
-7. `"save_scenario"`: `{{"proposal_type": "save_scenario", "title": "...", "summary": "...", "payload": {{"name": "Scenario name", "params": {{"extra_daf_stock_usd": 50000, "extra_ltcg_usd": 0, "residency_mode": "ca_full"}}, "notes": "..."}}}}`
-8. `"update_tax_notes"`: `{{"proposal_type": "update_tax_notes", "title": "...", "summary": "...", "payload": {{"mode": "append|replace", "tax_notes": "..."}}}}`
+When your advice naturally translates into adding, fixing, relabeling, moving across tax years, or deleting items in the user's ledger, ALWAYS emit 1-click fenced `tax-proposal` JSON blocks at the very end of your reply using the exact `id` values from `/workspace/tax_state.json` (the user has an **Apply All** button, so emit one proposal per action rather than asking them to edit/delete rows manually). Valid `proposal_type` values:
+1. `"add_income_item"`: `{{"proposal_type": "add_income_item", "title": "...", "summary": "...", "payload": {{"tax_year": 2026, "category": "w2|interest_bank|interest_treasury|div_ordinary|div_qualified|stcg|ltcg|ira_dist|other", "label": "...", "payer": "...", "amount_usd": 10000, "state_source": "auto|ca|ny|split|trailing_ca"}}}}`
+2. `"update_income_item"`: `{{"proposal_type": "update_income_item", "title": "...", "summary": "...", "payload": {{"item_id": "inc_...", "category": "...", "label": "...", "amount_usd": 10000, "state_source": "ca"}}}}`
+3. `"delete_income_item"`: `{{"proposal_type": "delete_income_item", "title": "...", "summary": "...", "payload": {{"item_id": "inc_..."}}}}`
+4. `"add_deduction_item"`: `{{"proposal_type": "add_deduction_item", "title": "...", "summary": "...", "payload": {{"tax_year": 2026, "category": "property_tax|mortgage_interest|charity_cash|charity_stock|hsa|state_income_tax|other_itemized", "label": "...", "recipient": "...", "amount_usd": 25000, "cost_basis_usd": 6000, "receipt_verified": true}}}}`
+5. `"update_deduction_item"`: `{{"proposal_type": "update_deduction_item", "title": "...", "summary": "...", "payload": {{"item_id": "ded_...", "amount_usd": 25000, "receipt_verified": true, "memo": "..."}}}}`
+6. `"delete_deduction_item"`: `{{"proposal_type": "delete_deduction_item", "title": "...", "summary": "...", "payload": {{"item_id": "ded_..."}}}}`
+7. `"add_tax_payment"`: `{{"proposal_type": "add_tax_payment", "title": "...", "summary": "...", "payload": {{"tax_year": 2026, "jurisdiction": "federal|ca|ny|nyc", "payment_type": "estimated_q1|estimated_q2|estimated_q3|estimated_q4|extension|balance_due|refund", "pay_date": "2027-01-15", "amount_usd": 8000, "memo": "..."}}}}`
+8. `"update_tax_payment"` *(edit quarter/amount/memo or reassign `tax_year`, e.g. move a Jan 15 Q4 payment or spring refund from 2026 to 2025)*: `{{"proposal_type": "update_tax_payment", "title": "Move 2026-01-15 IRS payment to 2025 Q4", "summary": "...", "payload": {{"payment_id": "pay_...", "tax_year": 2025, "payment_type": "estimated_q4", "memo": "2025 Q4 estimated"}}}}`
+9. `"delete_tax_payment"`: `{{"proposal_type": "delete_tax_payment", "title": "...", "summary": "...", "payload": {{"payment_id": "pay_..."}}}}`
+10. `"add_checklist_item"` *(create a dated tax or CA→NYC action item in the user's checklist; dated items also export to `.ics` calendar)*: `{{"proposal_type": "add_checklist_item", "title": "Pay NYC DOF Surcharge by Dec 31, 2026", "summary": "...", "payload": {{"title": "Pay $15,000 NYC DOF Non-Primary Surcharge", "detail": "Submit/postmark by Dec 31 to capture 2026 Federal SALT headroom + uncapped CA deduction.", "due_date": "2026-12-31", "category": "tax_deadline|nyc_exemption|llc_exit|domicile|payroll_brokerage", "notes": "..."}}}}`
+11. `"update_checklist_item"` *(assign/change a due date, edit text/notes, or mark a checklist step completed; include `step_id`, `step_key`, and `title` from `move_checklist`)*: `{{"proposal_type": "update_checklist_item", "title": "Set Dec 31, 2027 due date on NYC DOF exemption", "summary": "...", "payload": {{"step_id": "chk_...", "step_key": "nyc_dof_primary_exemption", "title": "File NYC DOF Primary Residence Exemption", "due_date": "2027-12-31", "completed": false, "notes": "..."}}}}`
+12. `"delete_checklist_item"`: `{{"proposal_type": "delete_checklist_item", "title": "...", "summary": "...", "payload": {{"step_id": "chk_..."}}}}`
+13. `"add_expected_document"`: `{{"proposal_type": "add_expected_document", "title": "...", "summary": "...", "payload": {{"form_type": "W-2|1099-INT|1099-DIV|1099-B|1098|DAF-Receipt|Charity-Receipt|NYC-DOF-Notice|CA-568", "issuer": "...", "notes": "..."}}}}`
+14. `"update_profile"` *(include `"tax_year"` when updating another year like `2027` while chatting in `2026`)*: `{{"proposal_type": "update_profile", "title": "...", "summary": "...", "payload": {{"tax_year": 2027, "residency_mode": "part_year_ca_to_ny", "move_date": "2027-06-01", "nyc_resident": true, "nyc_exempt_reason": "nyc_primary_resident"}}}}`
+15. `"update_side_entity"`: `{{"proposal_type": "update_side_entity", "title": "...", "summary": "...", "payload": {{"entity_id": "ent_...", "ca_568_status": "final_filed|cancelled|paid|pending", "notes": "..."}}}}`
+16. `"save_scenario"`: `{{"proposal_type": "save_scenario", "title": "...", "summary": "...", "payload": {{"name": "Scenario name", "params": {{"extra_daf_stock_usd": 50000, "extra_ltcg_usd": 0, "residency_mode": "ca_full"}}, "notes": "..."}}}}`
+17. `"update_tax_notes"`: `{{"proposal_type": "update_tax_notes", "title": "...", "summary": "...", "payload": {{"mode": "append|replace", "tax_notes": "..."}}}}`
 
+{att_section}
 ## User Question
-{user_message}
+{user_message or 'Please analyze the attached screenshot(s).'}
 """
 
 

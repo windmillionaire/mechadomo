@@ -80,3 +80,51 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now wake-hub-sync.timer devbox-idle-shutdown.timer
 sudo systemctl start wake-hub-sync.service
 ```
+
+---
+
+## 5. Optional: Multi-App Web Push Reminders via Cloudflare Worker
+
+The same `worker/` router also includes a zero-dependency Web Push hub (`/_toolbox/push/*` + a 15-minute Cron Trigger) backed by Cloudflare Workers KV. Because it runs at the Cloudflare edge, daily check-in notifications fire on time on **Android Chrome**, **Desktop browsers**, and **iOS 16.4+ Home Screen PWAs** even when the GCE VM is powered off — and apps can ping `/_toolbox/push/mark-done` so reminders are skipped automatically once you check in.
+
+The Worker is multi-app (`app_key`: `health`, `focus`, …), so one KV namespace and one VAPID keypair serve the entire suite.
+
+1. **Create a Cloudflare KV namespace** (once):
+   ```bash
+   cd worker
+   npx cf kv namespaces create --title toolbox-push
+   ```
+   Note the returned KV namespace ID (`PUSH_KV_ID`).
+
+2. **Generate VAPID keys and a shared `PUSH_API_TOKEN` locally** (never paste secrets into chat):
+   ```bash
+   apps/health-tracker/.venv/bin/python -m app.push_keygen
+   ```
+
+3. **Set the four Worker secrets** (once):
+   ```bash
+   cd worker
+   npx cf workers secrets update PUSH_API_TOKEN    --worker wake-hub-router --type secret_text
+   npx cf workers secrets update VAPID_PUBLIC_KEY  --worker wake-hub-router --type secret_text
+   npx cf workers secrets update VAPID_PRIVATE_KEY --worker wake-hub-router --type secret_text
+   npx cf workers secrets update VAPID_SUBJECT     --worker wake-hub-router --type secret_text
+   # VAPID_SUBJECT should be e.g. mailto:admin@example.com or https://health.example.com
+   ```
+
+4. **Deploy `worker/` with `PUSH_KV_ID`:**
+   ```bash
+   cd worker
+   CLOUDFLARE_ZONE=example.com \
+   WAKE_URL=https://wake.example.com/ \
+   PUSH_KV_ID=YOUR_KV_NAMESPACE_ID \
+   APP_ROUTES='{"health.example.com":"health","focus.example.com":"focus"}' \
+   npm run deploy
+   ```
+
+5. **Enable in Health Tracker** (`apps/health-tracker/.env`, `chmod 600`):
+   ```env
+   PUSH_API_TOKEN=SAME_TOKEN_AS_WORKER
+   VAPID_PUBLIC_KEY=SAME_PUBLIC_KEY_AS_WORKER
+   # PUSH_WORKER_URL defaults to HEALTH_ORIGIN automatically on HTTPS
+   ```
+   Restart `health-tracker.service`, open **Meds, Labs & Profile → Push Reminders**, tap **Enable on This Device**, and tap **Send Test Notification**. On iOS/iPadOS, add Health to the Home Screen first (**Share → Add to Home Screen**) before enabling notifications.

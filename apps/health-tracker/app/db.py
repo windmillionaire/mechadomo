@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS user_profile (
     goals_text TEXT NOT NULL DEFAULT '',
     health_notes TEXT NOT NULL DEFAULT '',
     doctor_questions_json TEXT NOT NULL DEFAULT '[]',
+    nudge_notes_json TEXT NOT NULL DEFAULT '[]',
     sample_seeded INTEGER NOT NULL DEFAULT 0,
     updated_at TEXT NOT NULL
 );
@@ -229,6 +230,9 @@ CREATE TABLE IF NOT EXISTS advisor_threads (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     title TEXT NOT NULL DEFAULT 'Health Advisor',
+    kind TEXT NOT NULL DEFAULT 'general',
+    checkin_date TEXT NOT NULL DEFAULT '',
+    checkin_completed_at TEXT NOT NULL DEFAULT '',
     conversation_id TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -286,6 +290,31 @@ CREATE TABLE IF NOT EXISTS usage_events (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_usage_user_created ON usage_events(user_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS push_preferences (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    evening_enabled INTEGER NOT NULL DEFAULT 1,
+    evening_time TEXT NOT NULL DEFAULT '20:30',
+    morning_enabled INTEGER NOT NULL DEFAULT 0,
+    morning_time TEXT NOT NULL DEFAULT '08:30',
+    skip_if_done INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    sub_id TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    device_label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE(user_id, endpoint)
+);
+CREATE INDEX IF NOT EXISTS idx_push_subs_user ON push_subscriptions(user_id, updated_at DESC);
 """
 
 
@@ -332,6 +361,7 @@ _SAMPLE_DOCTOR_QUESTIONS = [
 def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     d["doctor_questions"] = _json_loads(d.pop("doctor_questions_json", "[]"), [])
+    d["nudge_notes"] = _json_loads(d.pop("nudge_notes_json", "[]"), [])
     d["sample_seeded"] = bool(d.get("sample_seeded"))
     return d
 
@@ -438,6 +468,16 @@ class Database:
             int_cols = {r["name"] for r in conn.execute("PRAGMA table_info(interventions)").fetchall()}
             if "outcome_lag_days" not in int_cols:
                 conn.execute("ALTER TABLE interventions ADD COLUMN outcome_lag_days INTEGER NOT NULL DEFAULT 0")
+            prof_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()}
+            if "nudge_notes_json" not in prof_cols:
+                conn.execute("ALTER TABLE user_profile ADD COLUMN nudge_notes_json TEXT NOT NULL DEFAULT '[]'")
+            thr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(advisor_threads)").fetchall()}
+            if "kind" not in thr_cols:
+                conn.execute("ALTER TABLE advisor_threads ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'")
+            if "checkin_date" not in thr_cols:
+                conn.execute("ALTER TABLE advisor_threads ADD COLUMN checkin_date TEXT NOT NULL DEFAULT ''")
+            if "checkin_completed_at" not in thr_cols:
+                conn.execute("ALTER TABLE advisor_threads ADD COLUMN checkin_completed_at TEXT NOT NULL DEFAULT ''")
             for tbl in _SAMPLE_TABLES:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if "is_sample" not in cols:
@@ -504,6 +544,7 @@ class Database:
             "goals_text",
             "health_notes",
             "doctor_questions",
+            "nudge_notes",
             "sample_seeded",
         }
         cols: list[str] = []
@@ -513,6 +554,9 @@ class Database:
                 continue
             if k == "doctor_questions":
                 cols.append("doctor_questions_json = ?")
+                vals.append(_json_dumps(v if isinstance(v, list) else []))
+            elif k == "nudge_notes":
+                cols.append("nudge_notes_json = ?")
                 vals.append(_json_dumps(v if isinstance(v, list) else []))
             elif k == "sample_seeded":
                 cols.append("sample_seeded = ?")
@@ -1520,17 +1564,224 @@ class Database:
 
     # ── Advisor Threads, Messages, Proposals & Weekly Reviews ─────────────────
 
-    def create_thread(self, user_id: str, title: str = "Health Advisor") -> dict[str, Any]:
+    def create_thread(
+        self,
+        user_id: str,
+        title: str = "Health Advisor",
+        *,
+        kind: str = "general",
+        checkin_date: str = "",
+    ) -> dict[str, Any]:
         now = utc_now()
         tid = new_id("thr")
         with self.connect() as conn:
             conn.execute(
-                "INSERT INTO advisor_threads (id, user_id, title, conversation_id, created_at, updated_at) "
-                "VALUES (?, ?, ?, '', ?, ?)",
-                (tid, user_id, title[:120], now, now),
+                "INSERT INTO advisor_threads "
+                "(id, user_id, title, kind, checkin_date, checkin_completed_at, conversation_id, created_at, updated_at) "
+                "VALUES (?, ?, ?, ?, ?, '', '', ?, ?)",
+                (tid, user_id, title[:120], kind[:32], checkin_date[:10], now, now),
             )
             row = conn.execute("SELECT * FROM advisor_threads WHERE id = ?", (tid,)).fetchone()
             return dict(row)
+
+    def get_checkin_thread(self, user_id: str, local_date: str) -> dict[str, Any] | None:
+        ld = local_date[:10]
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM advisor_threads WHERE user_id = ? AND kind = 'daily_checkin' AND checkin_date = ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user_id, ld),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_or_create_checkin_thread(self, user_id: str, local_date: str) -> tuple[dict[str, Any], bool]:
+        existing = self.get_checkin_thread(user_id, local_date)
+        if existing:
+            return existing, False
+        created = self.create_thread(
+            user_id,
+            title=f"Evening Check-In ({local_date[:10]})",
+            kind="daily_checkin",
+            checkin_date=local_date[:10],
+        )
+        return created, True
+
+    def mark_checkin_thread_completed(self, user_id: str, thread_id: str) -> None:
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE advisor_threads SET checkin_completed_at = ?, updated_at = ? "
+                "WHERE id = ? AND user_id = ?",
+                (now, now, thread_id, user_id),
+            )
+
+    def add_nudge_note(
+        self,
+        user_id: str,
+        *,
+        text: str,
+        prefill: str = "",
+        expires_on: str = "",
+        source: str = "advisor",
+    ) -> dict[str, Any]:
+        clean_text = str(text or "").strip()[:140]
+        if not clean_text:
+            raise ValueError("Nudge text is required.")
+        prof = self.get_profile(user_id)
+        notes = list(prof.get("nudge_notes") or [])
+        item = {
+            "id": new_id("ndg"),
+            "text": clean_text,
+            "prefill": str(prefill or "").strip()[:60],
+            "expires_on": str(expires_on or "").strip()[:10],
+            "source": str(source or "advisor")[:32],
+            "created_at": utc_now(),
+        }
+        # Deduplicate by lowercased text and cap at 6 active custom nudges
+        notes = [n for n in notes if str(n.get("text") or "").strip().lower() != clean_text.lower()]
+        notes.insert(0, item)
+        self.update_profile(user_id, {"nudge_notes": notes[:6]})
+        return item
+
+    def delete_nudge_note(self, user_id: str, nudge_id: str) -> bool:
+        prof = self.get_profile(user_id)
+        notes = list(prof.get("nudge_notes") or [])
+        kept = [n for n in notes if str(n.get("id") or "") != nudge_id]
+        if len(kept) == len(notes):
+            return False
+        self.update_profile(user_id, {"nudge_notes": kept})
+        return True
+
+    # ── Web Push Preferences & Device Subscriptions ───────────────────────────
+
+    def get_push_preferences(self, user_id: str) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM push_preferences WHERE user_id = ?", (user_id,)
+            ).fetchone()
+            if not row:
+                conn.execute(
+                    "INSERT INTO push_preferences (user_id, updated_at) VALUES (?, ?)",
+                    (user_id, now),
+                )
+                row = conn.execute(
+                    "SELECT * FROM push_preferences WHERE user_id = ?", (user_id,)
+                ).fetchone()
+            d = dict(row)
+            d["enabled"] = bool(d.get("enabled", 1))
+            d["evening_enabled"] = bool(d.get("evening_enabled", 1))
+            d["morning_enabled"] = bool(d.get("morning_enabled", 0))
+            d["skip_if_done"] = bool(d.get("skip_if_done", 1))
+            return d
+
+    def update_push_preferences(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
+        self.get_push_preferences(user_id)
+        allowed = {
+            "enabled",
+            "evening_enabled",
+            "evening_time",
+            "morning_enabled",
+            "morning_time",
+            "skip_if_done",
+        }
+        cols: list[str] = []
+        vals: list[Any] = []
+        for k, v in updates.items():
+            if k not in allowed:
+                continue
+            if k in {"enabled", "evening_enabled", "morning_enabled", "skip_if_done"}:
+                cols.append(f"{k} = ?")
+                vals.append(1 if v else 0)
+            else:
+                cols.append(f"{k} = ?")
+                vals.append(str(v or "").strip()[:5])
+        if cols:
+            cols.append("updated_at = ?")
+            vals.append(utc_now())
+            vals.append(user_id)
+            with self.connect() as conn:
+                conn.execute(
+                    f"UPDATE push_preferences SET {', '.join(cols)} WHERE user_id = ?", vals
+                )
+        return self.get_push_preferences(user_id)
+
+    def upsert_push_subscription(
+        self,
+        user_id: str,
+        *,
+        sub_id: str,
+        endpoint: str,
+        p256dh: str,
+        auth: str,
+        device_label: str = "",
+    ) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM push_subscriptions WHERE user_id = ? AND endpoint = ?",
+                (user_id, endpoint),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    "UPDATE push_subscriptions SET sub_id = ?, p256dh = ?, auth = ?, device_label = ?, updated_at = ? "
+                    "WHERE id = ?",
+                    (sub_id, p256dh, auth, device_label[:80], now, existing["id"]),
+                )
+                row = conn.execute(
+                    "SELECT * FROM push_subscriptions WHERE id = ?", (existing["id"],)
+                ).fetchone()
+                return dict(row)
+            pid = new_id("psub")
+            conn.execute(
+                """
+                INSERT INTO push_subscriptions (
+                    id, user_id, sub_id, endpoint, p256dh, auth, device_label, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (pid, user_id, sub_id, endpoint, p256dh, auth, device_label[:80], now, now),
+            )
+            row = conn.execute("SELECT * FROM push_subscriptions WHERE id = ?", (pid,)).fetchone()
+            return dict(row)
+
+    def list_push_subscriptions(self, user_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY updated_at DESC",
+                (user_id,),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_push_subscription(
+        self, user_id: str, *, endpoint: str = "", sub_id: str = ""
+    ) -> list[str]:
+        """Delete matching subscription(s) and return deleted sub_id(s) for remote Worker cleanup."""
+        with self.connect() as conn:
+            if endpoint:
+                rows = conn.execute(
+                    "SELECT sub_id FROM push_subscriptions WHERE user_id = ? AND endpoint = ?",
+                    (user_id, endpoint),
+                ).fetchall()
+                conn.execute(
+                    "DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?",
+                    (user_id, endpoint),
+                )
+            elif sub_id:
+                rows = conn.execute(
+                    "SELECT sub_id FROM push_subscriptions WHERE user_id = ? AND sub_id = ?",
+                    (user_id, sub_id),
+                ).fetchall()
+                conn.execute(
+                    "DELETE FROM push_subscriptions WHERE user_id = ? AND sub_id = ?",
+                    (user_id, sub_id),
+                )
+            else:
+                rows = conn.execute(
+                    "SELECT sub_id FROM push_subscriptions WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+                conn.execute("DELETE FROM push_subscriptions WHERE user_id = ?", (user_id,))
+            return [str(r["sub_id"]) for r in rows]
 
     def list_threads(self, user_id: str) -> list[dict[str, Any]]:
         with self.connect() as conn:

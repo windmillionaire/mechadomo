@@ -9,7 +9,7 @@
   <title>Giving Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=9">
+  <link rel="stylesheet" href="/static/styles.css?v=10">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -116,6 +116,7 @@
           <dl class="shortcuts-list">
             <div class="shortcut-row"><dt><kbd>Cmd/Ctrl</kbd>+<kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
             <div class="shortcut-row"><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch sections</dd></div>
+            <div class="shortcut-row"><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Prev / next charity</dd></div>
             <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
             <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / modal</dd></div>
             <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
@@ -293,6 +294,7 @@
               >
               <select id="org-filter-select" class="select-sm" aria-label="Filter organizations">
                 <option value="all">All Organizations</option>
+                <option value="audited">Audited / Analyzed</option>
                 <option value="needs_audit">Needs Audit / Overdue</option>
                 <option value="active">Active Recipients</option>
                 <option value="candidate">Candidates</option>
@@ -326,6 +328,115 @@
               </thead>
               <tbody id="orgs-tbody"></tbody>
             </table>
+          </div>
+        </section>
+
+        <!-- CHARITY DOSSIER VIEW (/orgs/<org_id>) -->
+        <section id="panel-org-detail" class="tab-panel" aria-labelledby="dossier-org-name" hidden>
+          <div class="dossier-nav">
+            <div class="dossier-nav-left">
+              <a id="dossier-back-btn" href="/#tab=orgs" class="btn btn-sm">← Organizations</a>
+              <div class="dossier-stepper" role="group" aria-label="Step through organizations">
+                <button id="dossier-prev-btn" type="button" class="btn btn-sm" title="Previous organization ([)">‹ Prev</button>
+                <select id="dossier-org-jump" class="select-sm dossier-jump-select" aria-label="Jump to organization"></select>
+                <button id="dossier-next-btn" type="button" class="btn btn-sm" title="Next organization (])">Next ›</button>
+              </div>
+              <span id="dossier-position-label" class="meta-inline num"></span>
+            </div>
+            <div class="dossier-nav-actions">
+              <button id="dossier-copy-link-btn" type="button" class="btn btn-sm">Copy Link</button>
+              <button id="dossier-edit-btn" type="button" class="btn btn-sm">Edit / Score</button>
+              <button id="dossier-ai-audit-btn" type="button" class="btn btn-primary btn-sm">Audit with AI</button>
+            </div>
+          </div>
+
+          <div id="dossier-not-found" class="card" hidden>
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Organization Not Found</h2>
+                <p class="card-sub">This organization may have been deleted or belongs to a different workspace.</p>
+              </div>
+              <a id="dossier-not-found-back" href="/#tab=orgs" class="btn btn-primary btn-sm">Back to Organizations</a>
+            </div>
+          </div>
+
+          <div id="dossier-content" class="dossier-content">
+            <div class="card dossier-hero">
+              <div class="dossier-hero-head">
+                <div class="dossier-hero-main">
+                  <div class="dossier-title-row">
+                    <h2 id="dossier-org-name" class="dossier-title">Organization</h2>
+                    <span id="dossier-verdict-pill" class="pill pill-muted">Unreviewed</span>
+                    <span id="dossier-score-pill" class="pill pill-muted num" hidden></span>
+                  </div>
+                  <div id="dossier-meta-line" class="dossier-meta-line"></div>
+                  <div id="dossier-flags-row" class="row-inline" hidden></div>
+                </div>
+                <div id="dossier-reviewed-meta" class="dossier-reviewed-meta"></div>
+              </div>
+
+              <div id="dossier-kpi-grid" class="kpi-grid"></div>
+            </div>
+
+            <article class="card dossier-analysis-card">
+              <div class="card-head">
+                <div>
+                  <h3 class="card-title">Effectiveness Analysis &amp; Scorecard</h3>
+                  <p id="dossier-analysis-sub" class="card-sub"></p>
+                </div>
+                <div class="row-inline">
+                  <button id="dossier-record-audit-btn" type="button" class="btn btn-sm">Record / Update Audit</button>
+                </div>
+              </div>
+
+              <div id="dossier-scorecard-host"></div>
+              <div id="dossier-analysis-body" class="audit-prose"></div>
+              <div id="dossier-audit-history-host"></div>
+            </article>
+
+            <div class="two-col-grid dossier-details-grid">
+              <div class="card">
+                <div class="card-head">
+                  <div>
+                    <h3 class="card-title">IRS Form 990 Financial History</h3>
+                    <p id="dossier-990-summary" class="card-sub"></p>
+                  </div>
+                  <div class="row-inline">
+                    <button id="dossier-enrich-990-btn" type="button" class="btn btn-sm">Fetch 990</button>
+                    <a id="dossier-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden>Latest 990 PDF ↗</a>
+                  </div>
+                </div>
+                <div id="dossier-990-chart-host"></div>
+                <div id="dossier-990-table-host"></div>
+              </div>
+
+              <div class="dossier-side-stack">
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h3 class="card-title">Your Grant History</h3>
+                      <p id="dossier-grants-sub" class="card-sub"></p>
+                    </div>
+                    <button id="dossier-add-grant-btn" type="button" class="btn btn-sm">+ Grant</button>
+                  </div>
+                  <div id="dossier-grants-host"></div>
+                </div>
+
+                <div class="card">
+                  <div class="card-head">
+                    <div>
+                      <h3 class="card-title">Annual Reports &amp; 990 PDFs</h3>
+                      <p class="card-sub">Extracted locally for your AI Giving Advisor to inspect.</p>
+                    </div>
+                    <label class="btn btn-sm" style="cursor:pointer;">
+                      Upload PDF
+                      <input id="dossier-doc-file-input" type="file" accept=".pdf,.txt,.md" hidden>
+                    </label>
+                  </div>
+                  <div id="dossier-docs-list" class="meta-inline">No documents uploaded yet.</div>
+                </div>
+              </div>
+            </div>
           </div>
         </section>
 
@@ -514,127 +625,142 @@
   </div>
 
   <!-- MODAL: Organization Detail, 990 Lookup & 5-Axis Effectiveness Audit -->
-  <dialog id="org-modal" class="modal-dialog" closedby="any" aria-labelledby="org-modal-title">
+  <dialog id="org-modal" class="modal-dialog modal-lg" closedby="any" aria-labelledby="org-modal-title">
     <div class="modal-head">
-      <div>
+      <div class="modal-head-info">
         <h3 id="org-modal-title">Organization Detail</h3>
         <div id="org-modal-sub" class="meta-inline"></div>
       </div>
-      <div class="row-inline">
+      <div class="row-inline" style="flex-shrink:0;">
+        <a id="org-modal-open-page-link" class="btn btn-sm" href="#">Full Page ↗</a>
         <button id="org-modal-ai-audit-btn" type="button" class="btn btn-primary btn-sm">Audit with AI</button>
         <button id="org-modal-close-btn" type="button" class="btn-icon" aria-label="Close">✕</button>
       </div>
     </div>
+
+    <div id="org-modal-tabs" class="modal-tabs" role="tablist" aria-label="Organization detail sections">
+      <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="analysis" aria-selected="true" aria-controls="org-modal-pane-analysis">Analysis &amp; Audits</button>
+      <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="scorecard" aria-selected="false" aria-controls="org-modal-pane-scorecard">Record Audit</button>
+      <button type="button" class="modal-tab-btn" role="tab" data-modal-tab="profile" aria-selected="false" aria-controls="org-modal-pane-profile">Profile, 990 &amp; PDFs</button>
+    </div>
+
     <div class="modal-body">
-      <form id="org-profile-form" autocomplete="off" style="display:flex;flex-direction:column;gap:0.75rem;">
-        <div class="form-grid">
-          <div class="field">
-            <label for="org-ed-name">Organization Name</label>
-            <input id="org-ed-name" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="org-ed-ein">EIN (9 digits)</label>
-            <div class="row-inline" style="flex-wrap:nowrap;">
-              <input id="org-ed-ein" type="text" placeholder="XX-XXXXXXX" style="flex:1 1 auto;min-inline-size:0;width:0;" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-              <button id="org-ed-enrich-btn" type="button" class="btn btn-sm" style="flex-shrink:0;">Fetch 990</button>
+      <div id="org-modal-pane-analysis" class="modal-tab-pane" role="tabpanel">
+        <div id="org-modal-scorecard-host"></div>
+        <div id="org-audit-history"></div>
+      </div>
+
+      <div id="org-modal-pane-scorecard" class="modal-tab-pane" role="tabpanel" hidden>
+        <form id="org-audit-form" class="card" style="padding:0.9rem;" autocomplete="off">
+          <div class="card-head">
+            <div>
+              <strong style="font-size:0.92rem;">Record Effectiveness Audit (1–5 Rubric)</strong>
+              <div class="meta-inline">Look beyond overhead %: score evidence, leverage, room for funding, transparency, and alignment.</div>
             </div>
-          </div>
-          <div class="field">
-            <label for="org-ed-cause">Cause Bucket</label>
-            <select id="org-ed-cause"></select>
-          </div>
-          <div class="field">
-            <label for="org-ed-status">Status</label>
-            <select id="org-ed-status">
-              <option value="active">Active</option>
-              <option value="candidate">Candidate</option>
-              <option value="paused">Paused</option>
+            <select id="audit-verdict" class="select-sm" aria-label="Audit verdict">
+              <option value="core">Core / Increase</option>
+              <option value="keep" selected>Keep</option>
+              <option value="watch">Watch / Re-evaluate</option>
+              <option value="trim">Trim</option>
               <option value="sunset">Sunset</option>
             </select>
           </div>
+          <div class="score-grid">
+            <div class="field">
+              <label for="audit-evidence">Evidence &amp; Outcomes (1–5)</label>
+              <input id="audit-evidence" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="audit-cost-eff">Cost-Effectiveness (1–5)</label>
+              <input id="audit-cost-eff" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="audit-room">Room for Funding (1–5)</label>
+              <input id="audit-room" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="audit-transparency">Transparency &amp; 990 (1–5)</label>
+              <input id="audit-transparency" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="audit-alignment">Values Alignment (1–5)</label>
+              <input id="audit-alignment" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+          </div>
           <div class="field">
-            <label for="org-ed-website">Website</label>
-            <input id="org-ed-website" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <label for="audit-rationale">Audit Notes &amp; Evidence Summary (Markdown supported)</label>
+            <textarea id="audit-rationale" rows="7" placeholder="Summarize GiveWell/GWWC/independent reviews, reserve runway, leadership health, and decision rationale…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
           </div>
-        </div>
-        <div id="propublica-picker" class="preview-file-card" hidden></div>
-        <div class="row-inline" style="justify-content:space-between;">
-          <button id="org-propublica-search-btn" type="button" class="btn btn-sm">Search ProPublica by Name</button>
-          <button type="submit" class="btn btn-sm">Save Profile</button>
-        </div>
-      </form>
-
-      <div class="card" style="padding:0.8rem;">
-        <div class="card-head">
-          <div>
-            <strong style="font-size:0.9rem;">IRS Form 990 Financial History (ProPublica)</strong>
-            <div id="org-990-summary" class="meta-inline"></div>
+          <div class="row-inline" style="justify-content:flex-end;">
+            <button type="submit" class="btn btn-primary btn-sm">Save Audit Scorecard</button>
           </div>
-          <a id="org-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden>Latest 990 PDF ↗</a>
-        </div>
-        <div id="org-990-chart-host"></div>
+        </form>
       </div>
 
-      <form id="org-audit-form" class="card" style="padding:0.8rem;" autocomplete="off">
-        <div class="card-head">
-          <div>
-            <strong style="font-size:0.9rem;">Record Effectiveness Audit (1–5 Rubric)</strong>
-            <div class="meta-inline">Look beyond overhead %: score evidence, leverage, room for funding, transparency, and alignment.</div>
+      <div id="org-modal-pane-profile" class="modal-tab-pane" role="tabpanel" hidden>
+        <form id="org-profile-form" autocomplete="off" style="display:flex;flex-direction:column;gap:0.75rem;">
+          <div class="form-grid">
+            <div class="field">
+              <label for="org-ed-name">Organization Name</label>
+              <input id="org-ed-name" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="org-ed-ein">EIN (9 digits)</label>
+              <div class="row-inline" style="flex-wrap:nowrap;">
+                <input id="org-ed-ein" type="text" placeholder="XX-XXXXXXX" style="flex:1 1 auto;min-inline-size:0;width:0;" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <button id="org-ed-enrich-btn" type="button" class="btn btn-sm" style="flex-shrink:0;">Fetch 990</button>
+              </div>
+            </div>
+            <div class="field">
+              <label for="org-ed-cause">Cause Bucket</label>
+              <select id="org-ed-cause"></select>
+            </div>
+            <div class="field">
+              <label for="org-ed-status">Status</label>
+              <select id="org-ed-status">
+                <option value="active">Active</option>
+                <option value="candidate">Candidate</option>
+                <option value="paused">Paused</option>
+                <option value="sunset">Sunset</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="org-ed-website">Website</label>
+              <input id="org-ed-website" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
           </div>
-          <select id="audit-verdict" class="select-sm" aria-label="Audit verdict">
-            <option value="core">Core / Increase</option>
-            <option value="keep" selected>Keep</option>
-            <option value="watch">Watch / Re-evaluate</option>
-            <option value="trim">Trim</option>
-            <option value="sunset">Sunset</option>
-          </select>
-        </div>
-        <div class="score-grid">
-          <div class="field">
-            <label for="audit-evidence">Evidence &amp; Outcomes (1–5)</label>
-            <input id="audit-evidence" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <div id="propublica-picker" class="preview-file-card" hidden></div>
+          <div class="row-inline" style="justify-content:space-between;">
+            <button id="org-propublica-search-btn" type="button" class="btn btn-sm">Search ProPublica by Name</button>
+            <button type="submit" class="btn btn-sm">Save Profile</button>
           </div>
-          <div class="field">
-            <label for="audit-cost-eff">Cost-Effectiveness (1–5)</label>
-            <input id="audit-cost-eff" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="audit-room">Room for Funding (1–5)</label>
-            <input id="audit-room" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="audit-transparency">Transparency &amp; 990 (1–5)</label>
-            <input id="audit-transparency" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="audit-alignment">Values Alignment (1–5)</label>
-            <input id="audit-alignment" type="number" min="1" max="5" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-        </div>
-        <div class="field">
-          <label for="audit-rationale">Audit Notes &amp; Evidence Summary</label>
-          <textarea id="audit-rationale" rows="3" placeholder="Summarize GiveWell/GWWC/independent reviews, reserve runway, leadership health, and decision rationale…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-        </div>
-        <div class="row-inline" style="justify-content:flex-end;">
-          <button type="submit" class="btn btn-primary btn-sm">Save Audit Scorecard</button>
-        </div>
-      </form>
+        </form>
 
-      <div class="card" style="padding:0.8rem;">
-        <div class="card-head">
-          <div>
-            <strong style="font-size:0.9rem;">Annual Reports &amp; 990 PDFs</strong>
-            <div class="meta-inline">Uploaded PDF text is extracted locally for your AI Giving Advisor to inspect.</div>
+        <div class="card" style="padding:0.85rem;">
+          <div class="card-head">
+            <div>
+              <strong style="font-size:0.9rem;">IRS Form 990 Financial History (ProPublica)</strong>
+              <div id="org-990-summary" class="meta-inline"></div>
+            </div>
+            <a id="org-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden>Latest 990 PDF ↗</a>
           </div>
-          <label class="btn btn-sm" style="cursor:pointer;">
-            Upload PDF
-            <input id="org-doc-file-input" type="file" accept=".pdf,.txt,.md" hidden>
-          </label>
+          <div id="org-990-chart-host"></div>
         </div>
-        <div id="org-docs-list" class="meta-inline">No documents uploaded yet.</div>
+
+        <div class="card" style="padding:0.85rem;">
+          <div class="card-head">
+            <div>
+              <strong style="font-size:0.9rem;">Annual Reports &amp; 990 PDFs</strong>
+              <div class="meta-inline">Uploaded PDF text is extracted locally for your AI Giving Advisor to inspect.</div>
+            </div>
+            <label class="btn btn-sm" style="cursor:pointer;">
+              Upload PDF
+              <input id="org-doc-file-input" type="file" accept=".pdf,.txt,.md" hidden>
+            </label>
+          </div>
+          <div id="org-docs-list" class="meta-inline">No documents uploaded yet.</div>
+        </div>
       </div>
-
-      <div id="org-audit-history"></div>
     </div>
     <div class="modal-foot">
       <button id="org-modal-delete-btn" type="button" class="btn btn-sm text-danger" style="margin-right:auto;">Delete Org</button>
@@ -832,6 +958,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=9"></script>
+  <script type="module" src="/static/app.js?v=10"></script>
 </body>
 </html>

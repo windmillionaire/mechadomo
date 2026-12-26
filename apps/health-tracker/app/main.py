@@ -7,6 +7,7 @@ import io
 import json
 import logging
 import re
+import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -32,10 +33,12 @@ from app.parsers import (
 from app.prompts import (
     StreamingProposalSanitizer,
     build_advisor_prompt,
+    build_daily_checkin_prompt,
     build_omni_parse_prompt,
     build_weekly_review_prompt,
     extract_proposals_from_response,
 )
+from app.push_client import PushClientError, WorkerPushClient, subscription_id_for_endpoint
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 
 logger = logging.getLogger("health_tracker.main")
@@ -295,6 +298,36 @@ class ChatRequest(BaseModel):
     model: str = "auto"
 
 
+class DailyCheckinRequest(BaseModel):
+    force_new: bool = False
+    model: str = "auto"
+
+
+class PushSubscribeRequest(BaseModel):
+    endpoint: str = Field(..., min_length=10, max_length=2048)
+    p256dh: str = Field(..., min_length=10, max_length=256)
+    auth: str = Field(..., min_length=8, max_length=128)
+    device_label: str = Field(default="", max_length=80)
+
+
+class PushPreferencesRequest(BaseModel):
+    enabled: bool | None = None
+    evening_enabled: bool | None = None
+    evening_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):([0-5]\d)$")
+    morning_enabled: bool | None = None
+    morning_time: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):([0-5]\d)$")
+    skip_if_done: bool | None = None
+
+
+class PushUnsubscribeRequest(BaseModel):
+    endpoint: str = ""
+    sub_id: str = ""
+
+
+class PushTestRequest(BaseModel):
+    sub_id: str = ""
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
@@ -332,7 +365,10 @@ def _export_user_workspace(
     interventions = db.list_interventions(user_id)
     checkins = db.list_intervention_checkins(user_id)
     protocols = db.list_protocols(user_id)
-    ref_today = today_in_tz(tz_name)
+    now_local = now_in_tz(tz_name)
+    ref_today = now_local.date()
+    checkin_thread = db.get_checkin_thread(user_id, ref_today.isoformat())
+    checkin_msg_cnt = len(db.list_messages(user_id, checkin_thread["id"])) if checkin_thread else 0
 
     dashboard = compute_dashboard(
         profile=profile,
@@ -345,6 +381,9 @@ def _export_user_workspace(
         checkins=checkins,
         days=90,
         today=ref_today,
+        local_hour=now_local.hour,
+        checkin_thread=checkin_thread,
+        checkin_thread_msg_count=checkin_msg_cnt,
     )
     dashboard["protocols"] = protocols
     dashboard["effective_timezone"] = tz_name
@@ -518,18 +557,30 @@ def create_health_app(
     settings: Settings | None = None,
     runner: DockerAgyRunner | None = None,
     med_extractor: Any = None,
+    push_client: Any = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     agy = runner or DockerAgyRunner(cfg)
     extractor = med_extractor or GeminiMedExtractor(cfg)
+    push = push_client or WorkerPushClient(cfg, app_key="health")
 
     app = FastAPI(title="Health Tracker", docs_url=None, redoc_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = agy
     app.state.med_extractor = extractor
+    app.state.push_client = push
     signer = TokenSigner(cfg.app_secret_key)
+
+    def _fire_push_mark_done(uid: str, slot: str, local_date: str) -> None:
+        if not push.configured:
+            return
+        threading.Thread(
+            target=push.mark_done_safe,
+            kwargs={"user_id": uid, "slot": slot, "local_date": local_date[:10]},
+            daemon=True,
+        ).start()
 
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -570,7 +621,11 @@ def create_health_app(
 
     @app.get("/manifest.json")
     def manifest_json() -> FileResponse:
-        return FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
+        return FileResponse(
+            STATIC_DIR / "manifest.json",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/sw.js")
     def service_worker_js() -> FileResponse:
@@ -579,6 +634,16 @@ def create_health_app(
             media_type="application/javascript",
             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
         )
+
+    @app.post("/share-target")
+    def share_target_post_fallback() -> Response:
+        # Normally intercepted client-side by sw.js so Android image shares work offline & while sleeping.
+        # Fallback 303 prevents a 405 if a share lands before the updated Service Worker controls the page.
+        return Response(status_code=303, headers={"Location": "/?share_error=sw_not_ready#tab=today"})
+
+    @app.get("/share-target")
+    def share_target_get_fallback() -> Response:
+        return Response(status_code=303, headers={"Location": "/#tab=today"})
 
     # ── Auth ──────────────────────────────────────────────────────────────────
 
@@ -691,7 +756,23 @@ def create_health_app(
                     )
                 updates["timezone"] = valid_tz
         prof = db.update_profile(user["id"], updates)
-        return {**prof, "effective_timezone": _user_tz(request, user["id"], prof)}
+        eff_tz = _user_tz(request, user["id"], prof)
+        if "timezone" in updates and push.configured:
+            subs = db.list_push_subscriptions(user["id"])
+            if subs:
+                prefs = db.get_push_preferences(user["id"])
+
+                def _resync_tz() -> None:
+                    for sub in subs:
+                        try:
+                            push.sync_subscription(
+                                user_id=user["id"], sub=sub, prefs=prefs, timezone=eff_tz
+                            )
+                        except PushClientError:
+                            pass
+
+                threading.Thread(target=_resync_tz, daemon=True).start()
+        return {**prof, "effective_timezone": eff_tz}
 
     @app.post("/api/sample/seed")
     def seed_sample(request: Request, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
@@ -720,6 +801,10 @@ def create_health_app(
         labs = db.list_labs(uid, limit=300)
         interventions = db.list_interventions(uid)
         checkins = db.list_intervention_checkins(uid)
+        now_local = now_in_tz(tz)
+        ref_today = now_local.date()
+        checkin_thread = db.get_checkin_thread(uid, ref_today.isoformat())
+        checkin_msg_cnt = len(db.list_messages(uid, checkin_thread["id"])) if checkin_thread else 0
         dash = compute_dashboard(
             profile=profile,
             entries=entries,
@@ -730,7 +815,10 @@ def create_health_app(
             interventions=interventions,
             checkins=checkins,
             days=days,
-            today=today_in_tz(tz),
+            today=ref_today,
+            local_hour=now_local.hour,
+            checkin_thread=checkin_thread,
+            checkin_thread_msg_count=checkin_msg_cnt,
         )
         dash["profile"] = {**profile, "effective_timezone": tz}
         dash["effective_timezone"] = tz
@@ -1037,6 +1125,15 @@ def create_health_app(
         committed = _commit_parsed_items(
             db, uid, final_parsed, batch_id=batch_id, attachment_name=saved_lab_file
         )
+        for v in committed.get("vitals") or []:
+            vt = v.get("vital_type")
+            vdate = str(v.get("local_date") or eff_date)[:10]
+            if vt == "checkin":
+                _fire_push_mark_done(uid, "evening", vdate)
+            elif vt in {"bp", "weight"} and (
+                v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
+            ):
+                _fire_push_mark_done(uid, "morning", vdate)
         total_saved = (
             len(committed["entries"])
             + len(committed["vitals"])
@@ -1204,7 +1301,7 @@ def create_health_app(
         if req.vital_type == "checkin":
             ld = (req.local_date or today_s)[:10]
             rec = req.recorded_at or f"{ld}T12:00"
-            return db.upsert_daily_checkin(
+            row = db.upsert_daily_checkin(
                 user["id"],
                 local_date=ld,
                 recorded_at=rec,
@@ -1213,10 +1310,17 @@ def create_health_app(
                 stress=req.stress,
                 notes=req.notes,
             )
+            _fire_push_mark_done(user["id"], "evening", ld)
+            return row
         data = req.model_dump()
         if not data.get("local_date"):
             data["local_date"] = today_s
-        return db.create_vital(user["id"], data)
+        row = db.create_vital(user["id"], data)
+        if req.vital_type in {"bp", "weight"} and (
+            req.time_of_day == "am" or str(row.get("recorded_at") or "")[11:13] < "12"
+        ):
+            _fire_push_mark_done(user["id"], "morning", str(row["local_date"])[:10])
+        return row
 
     @app.patch("/api/vitals/{vital_id}")
     def update_vital(
@@ -1327,6 +1431,8 @@ def create_health_app(
             local_date=ld,
             taken_at=taken_at,
         )
+        if req.schedule_slot == "morning" and events:
+            _fire_push_mark_done(user["id"], "morning", ld)
         return {"ok": True, "events": events}
 
     @app.post("/api/med-events")
@@ -1621,6 +1727,14 @@ def create_health_app(
                     saved_props = (
                         db.create_proposals(uid, thread_id, msg["id"], raw_proposals) if raw_proposals else []
                     )
+                    # If user replied in today's Evening Check-In thread without needing a pending log card, mark done
+                    if (
+                        th.get("kind") == "daily_checkin"
+                        and is_followup
+                        and not any(p["action"] == "log_checkin_items" for p in saved_props)
+                    ):
+                        db.mark_checkin_thread_completed(uid, thread_id)
+                        _fire_push_mark_done(uid, "evening", str(th.get("checkin_date") or dashboard["today"]))
                     db.record_usage(
                         uid,
                         workflow="advisor_chat",
@@ -1748,6 +1862,143 @@ def create_health_app(
                     "notes": str(payload.get("notes") or prop["summary"]),
                 },
             )
+        elif action == "log_checkin_items":
+            now_local = now_in_tz(tz)
+            eff_date = str(payload.get("local_date") or today_dt.isoformat())[:10]
+            eff_occ = f"{eff_date}T{now_local.strftime('%H:%M')}"
+            raw_vitals = list(payload.get("vitals") or []) if isinstance(payload.get("vitals"), list) else []
+            non_checkin_vitals = [v for v in raw_vitals if isinstance(v, dict) and v.get("vital_type") != "checkin"]
+            inline_checkins = [v for v in raw_vitals if isinstance(v, dict) and v.get("vital_type") == "checkin"]
+
+            sanitized = sanitize_parsed_payload(
+                {
+                    "entries": payload.get("entries") if isinstance(payload.get("entries"), list) else [],
+                    "vitals": non_checkin_vitals,
+                    "med_events": payload.get("med_events") if isinstance(payload.get("med_events"), list) else [],
+                    "labs": payload.get("labs") if isinstance(payload.get("labs"), list) else [],
+                    "summary": prop["summary"],
+                },
+                default_date=eff_date,
+                default_occurred_at=eff_occ,
+                default_source="advisor_checkin",
+                raw_input=prop["title"],
+            )
+            committed = _commit_parsed_items(db, uid, sanitized, batch_id=new_id("chk"))
+
+            # Subjective 1-5 daily check-in (from top-level payload.checkin or vital_type=checkin)
+            chk_obj = payload.get("checkin") if isinstance(payload.get("checkin"), dict) else None
+            if not chk_obj and inline_checkins:
+                chk_obj = inline_checkins[-1]
+            saved_checkin = None
+            if chk_obj:
+                def _clamp_1_5(val: Any) -> int | None:
+                    if val is None or val == "":
+                        return None
+                    try:
+                        return max(1, min(5, int(round(float(val)))))
+                    except (TypeError, ValueError):
+                        return None
+
+                ce = _clamp_1_5(chk_obj.get("energy"))
+                cm = _clamp_1_5(chk_obj.get("mood"))
+                cs = _clamp_1_5(chk_obj.get("stress"))
+                cn = str(chk_obj.get("notes") or "")[:500]
+                if ce is not None or cm is not None or cs is not None or cn:
+                    saved_checkin = db.upsert_daily_checkin(
+                        uid,
+                        local_date=eff_date,
+                        recorded_at=eff_occ,
+                        energy=ce,
+                        mood=cm,
+                        stress=cs,
+                        notes=cn,
+                    )
+
+            # Medication stack check-offs (e.g. ["evening", "bedtime"])
+            logged_stack_events: list[dict[str, Any]] = []
+            raw_stacks = payload.get("med_stacks") if isinstance(payload.get("med_stacks"), list) else []
+            for slot_item in raw_stacks:
+                if isinstance(slot_item, dict):
+                    slot_name = str(slot_item.get("schedule_slot") or slot_item.get("slot") or "").strip().lower()
+                    sched_day = str(slot_item.get("schedule_day") or "").strip().lower()
+                else:
+                    slot_name = str(slot_item or "").strip().lower()
+                    sched_day = ""
+                if slot_name in {"morning", "evening", "bedtime", "with_meals", "weekly"}:
+                    logged_stack_events.extend(
+                        db.log_med_stack(
+                            uid,
+                            schedule_slot=slot_name,
+                            schedule_day=sched_day,
+                            local_date=eff_date,
+                            taken_at=eff_occ,
+                        )
+                    )
+
+            # Habit / Experiment check-offs (by intervention_id or title fallback)
+            logged_habit_checkins: list[dict[str, Any]] = []
+            raw_iv_checkins = (
+                payload.get("intervention_checkins")
+                if isinstance(payload.get("intervention_checkins"), list)
+                else []
+            )
+            if raw_iv_checkins:
+                all_ivs = db.list_interventions(uid)
+                by_id = {iv["id"]: iv for iv in all_ivs}
+                by_title = {iv["title"].strip().lower(): iv for iv in all_ivs}
+                for ic in raw_iv_checkins:
+                    if not isinstance(ic, dict):
+                        continue
+                    target_iv = by_id.get(str(ic.get("intervention_id") or "").strip())
+                    if not target_iv and ic.get("title"):
+                        target_iv = by_title.get(str(ic["title"]).strip().lower())
+                    if not target_iv:
+                        continue
+                    st_val = str(ic.get("status") or "done").strip().lower()
+                    if st_val not in {"done", "missed", "partial"}:
+                        st_val = "done"
+                    logged_habit_checkins.append(
+                        db.upsert_intervention_checkin(
+                            uid,
+                            target_iv["id"],
+                            local_date=eff_date,
+                            status=st_val,
+                            source="advisor_checkin",
+                            notes=str(ic.get("notes") or "")[:300],
+                        )
+                    )
+
+            # Mark check-in complete and ping Cloudflare Worker to skip tonight's push
+            db.mark_checkin_thread_completed(uid, prop["thread_id"])
+            today_chk_thr = db.get_checkin_thread(uid, eff_date)
+            if today_chk_thr:
+                db.mark_checkin_thread_completed(uid, today_chk_thr["id"])
+            _fire_push_mark_done(uid, "evening", eff_date)
+
+            result["logged"] = {
+                **committed,
+                "checkin": saved_checkin,
+                "med_stack_events": logged_stack_events,
+                "intervention_checkins": logged_habit_checkins,
+            }
+        elif action == "set_nudge":
+            nudge_text = str(payload.get("text") or prop["summary"] or prop["title"]).strip()[:140]
+            prefill = str(payload.get("prefill") or "").strip()[:60]
+            exp = str(payload.get("expires_on") or "").strip()[:10]
+            if not exp:
+                try:
+                    days_n = max(1, min(60, int(payload.get("days") or 7)))
+                except (TypeError, ValueError):
+                    days_n = 7
+                exp = (today_dt + timedelta(days=days_n)).isoformat()
+            if nudge_text:
+                result["nudge"] = db.add_nudge_note(
+                    uid,
+                    text=nudge_text,
+                    prefill=prefill,
+                    expires_on=exp,
+                    source="advisor",
+                )
 
         updated_prop = db.set_proposal_status(uid, proposal_id, "applied")
         return {"ok": True, "proposal": updated_prop, "result": result}
@@ -1834,5 +2085,237 @@ def create_health_app(
                     yield _sse_event(ev)
 
         return StreamingResponse(_stream(), media_type="text/event-stream")
+
+    @app.post("/api/advisor/daily-checkin")
+    async def start_daily_checkin(
+        request: Request,
+        req: DailyCheckinRequest | None = None,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> StreamingResponse:
+        body = req or DailyCheckinRequest()
+        uid = user["id"]
+        profile = db.get_profile(uid)
+        tz = _user_tz(request, uid, profile)
+        now_local = now_in_tz(tz)
+        today_str = now_local.date().isoformat()
+
+        if body.force_new:
+            th = db.create_thread(
+                uid,
+                title=f"Evening Check-In ({today_str})",
+                kind="daily_checkin",
+                checkin_date=today_str,
+            )
+            existing_msgs: list[dict[str, Any]] = []
+        else:
+            th, _ = db.get_or_create_checkin_thread(uid, today_str)
+            existing_msgs = db.list_messages(uid, th["id"])
+
+        if existing_msgs:
+            async def _reuse_stream():
+                yield _sse_event(
+                    {
+                        "type": "reused",
+                        "thread": th,
+                        "messages": existing_msgs,
+                        "proposals": db.list_proposals(uid, th["id"]),
+                    }
+                )
+
+            return StreamingResponse(_reuse_stream(), media_type="text/event-stream")
+
+        auth_mode = agy.auth_mode_for_role(user["role"])
+        _check_usage_limits(db, cfg, user, auth_mode)
+        db.add_message(uid, th["id"], role="user", content="Evening Check-In")
+        ws, dashboard = _export_user_workspace(db, cfg, uid, tz_name=tz)
+        prompt = build_daily_checkin_prompt(
+            profile=profile,
+            dashboard=dashboard,
+            current_time_str=now_local.strftime("%H:%M"),
+        )
+        model = cfg.resolve_auto_model(user["role"], "chat") if body.model in {"", "auto"} else body.model
+        effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
+        turn_id = new_id("dchk")
+
+        async def _stream():
+            yield _sse_event({"type": "thread", "thread": th})
+            sanitizer = StreamingProposalSanitizer("health-proposal")
+            async for ev in agy.run_turn(
+                scope_key=uid,
+                turn_id=turn_id,
+                user_id=uid,
+                user_role=user["role"],
+                workspace_dir=ws,
+                prompt=prompt,
+                model=model,
+                effort=effort,
+            ):
+                if ev["type"] == "delta":
+                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                    yield _sse_event({"type": "delta", "content": safe_content})
+                    if prop_ev:
+                        yield _sse_event({"type": "proposal_building", **prop_ev})
+                elif ev["type"] == "done":
+                    clean_md, raw_proposals = extract_proposals_from_response(ev.get("content") or "")
+                    msg = db.add_message(
+                        uid,
+                        th["id"],
+                        role="assistant",
+                        content=clean_md,
+                        steps=ev.get("steps") or [],
+                        model=str(ev.get("model") or model),
+                    )
+                    db.update_thread(uid, th["id"], conversation_id=str(ev.get("conversation_id") or ""))
+                    saved_props = (
+                        db.create_proposals(uid, th["id"], msg["id"], raw_proposals) if raw_proposals else []
+                    )
+                    db.record_usage(
+                        uid,
+                        workflow="daily_checkin",
+                        model=str(ev.get("model") or model),
+                        auth_mode=str(ev.get("auth_mode") or auth_mode),
+                        usage=ev.get("usage"),
+                    )
+                    yield _sse_event(
+                        {
+                            "type": "done",
+                            "thread": th,
+                            "message": msg,
+                            "proposals": saved_props,
+                            "duration_seconds": ev.get("duration_seconds", 0),
+                        }
+                    )
+                else:
+                    yield _sse_event(ev)
+
+        return StreamingResponse(_stream(), media_type="text/event-stream")
+
+    @app.delete("/api/nudges/{nudge_id}")
+    def delete_nudge(nudge_id: str, user: dict[str, Any] = Depends(_current_user)) -> dict[str, bool]:
+        if not db.delete_nudge_note(user["id"], nudge_id):
+            raise HTTPException(status_code=404, detail="Nudge not found.")
+        return {"ok": True}
+
+    # ── Web Push Notifications (routed through shared Cloudflare Worker) ──────
+
+    @app.get("/api/push/settings")
+    def get_push_settings(request: Request, user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        uid = user["id"]
+        prefs = db.get_push_preferences(uid)
+        subs = db.list_push_subscriptions(uid)
+        tz = _user_tz(request, uid)
+        return {
+            "configured": push.configured,
+            "vapid_public_key": cfg.vapid_public_key if push.configured else "",
+            "effective_timezone": tz,
+            "preferences": prefs,
+            "subscriptions_count": len(subs),
+            "devices": [
+                {
+                    "sub_id": s["sub_id"],
+                    "device_label": s.get("device_label") or "Browser device",
+                    "updated_at": s["updated_at"],
+                }
+                for s in subs
+            ],
+        }
+
+    @app.post("/api/push/subscribe")
+    def subscribe_push(
+        request: Request,
+        req: PushSubscribeRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        if not req.endpoint.strip().startswith("https://"):
+            raise HTTPException(status_code=400, detail="Push endpoint must use HTTPS.")
+        uid = user["id"]
+        tz = _user_tz(request, uid)
+        sub_id = subscription_id_for_endpoint(req.endpoint)
+        sub = db.upsert_push_subscription(
+            uid,
+            sub_id=sub_id,
+            endpoint=req.endpoint.strip(),
+            p256dh=req.p256dh.strip(),
+            auth=req.auth.strip(),
+            device_label=req.device_label.strip(),
+        )
+        prefs = db.get_push_preferences(uid)
+        synced = False
+        if push.configured:
+            try:
+                push.sync_subscription(user_id=uid, sub=sub, prefs=prefs, timezone=tz)
+                synced = True
+            except PushClientError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "sub_id": sub_id,
+            "synced": synced,
+            "subscriptions_count": len(db.list_push_subscriptions(uid)),
+        }
+
+    @app.put("/api/push/preferences")
+    def update_push_preferences(
+        request: Request,
+        req: PushPreferencesRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        tz = _user_tz(request, uid)
+        prefs = db.update_push_preferences(uid, req.model_dump(exclude_none=True))
+        subs = db.list_push_subscriptions(uid)
+        synced_count = 0
+        if push.configured and subs:
+            for sub in subs:
+                try:
+                    push.sync_subscription(user_id=uid, sub=sub, prefs=prefs, timezone=tz)
+                    synced_count += 1
+                except PushClientError as exc:
+                    raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "preferences": prefs,
+            "synced_count": synced_count,
+            "subscriptions_count": len(subs),
+        }
+
+    @app.delete("/api/push/subscribe")
+    def unsubscribe_push(
+        endpoint: str = Query(default=""),
+        sub_id: str = Query(default=""),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        removed_ids = db.delete_push_subscription(uid, endpoint=endpoint.strip(), sub_id=sub_id.strip())
+        for sid in removed_ids:
+            push.delete_subscription(sub_id=sid)
+        return {
+            "ok": True,
+            "removed": len(removed_ids),
+            "subscriptions_count": len(db.list_push_subscriptions(uid)),
+        }
+
+    @app.post("/api/push/test")
+    def send_test_push(
+        req: PushTestRequest | None = None,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        subs = db.list_push_subscriptions(uid)
+        if not subs:
+            raise HTTPException(
+                status_code=400,
+                detail="No subscribed device yet. Enable notifications on this device first.",
+            )
+        target_sub_id = (req.sub_id if req else "").strip()
+        try:
+            res = push.send_test(user_id=uid, sub_id=target_sub_id)
+        except PushClientError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        # Clean up any locally stored subscriptions reported expired by push service
+        for item in res.get("results") or []:
+            if isinstance(item, dict) and item.get("expired") and item.get("sub_id"):
+                db.delete_push_subscription(uid, sub_id=str(item["sub_id"]))
+        return {"ok": bool(res.get("ok")), **res}
 
     return app

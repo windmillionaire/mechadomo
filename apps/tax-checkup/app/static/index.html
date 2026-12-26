@@ -9,7 +9,7 @@
   <title>Tax Checkup</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=1">
+  <link rel="stylesheet" href="/static/styles.css?v=9">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -129,7 +129,7 @@
         <div class="advisor-header">
           <div>
             <strong style="font-size:0.95rem;">AI Tax Advisor</strong>
-            <div class="meta-inline">Sandboxed agy · PII-Free JSON + Python</div>
+            <div class="meta-inline">Sandboxed agy · Paste screenshots + Python</div>
           </div>
           <div class="advisor-header-actions">
             <button id="chat-new-btn" type="button" class="btn btn-sm">+ New</button>
@@ -145,11 +145,12 @@
         <div id="advisor-messages" class="advisor-messages"></div>
 
         <form id="advisor-form" class="advisor-composer" autocomplete="off">
+          <div id="advisor-pending-attachments" class="attachment-chips" hidden></div>
           <textarea
             id="advisor-input"
             class="chat-input"
             rows="2"
-            placeholder="Ask about SALT $505k cliff, DAF bunching CA vs. NYC, move date timing, or CA Form 568…"
+            placeholder="Ask a tax question, paste a screenshot (Cmd/Ctrl+V), or attach an image…"
             aria-label="Message AI Tax Advisor"
             autocomplete="off"
             data-1p-ignore="true"
@@ -158,7 +159,11 @@
             data-form-type="other"
           ></textarea>
           <div class="composer-bar">
-            <span id="advisor-status" class="meta-inline"></span>
+            <div class="row-inline">
+              <input id="chat-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+              <button id="chat-attach-btn" type="button" class="btn btn-sm" title="Attach screenshot or image (or paste with Cmd/Ctrl+V)">Attach</button>
+              <span id="advisor-status" class="meta-inline"></span>
+            </div>
             <div class="row-inline">
               <button id="chat-cancel-btn" type="button" class="btn btn-sm text-danger" hidden>Stop</button>
               <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
@@ -252,6 +257,36 @@
             </div>
           </div>
 
+          <div id="yoy-overview-card" class="card">
+            <div class="card-head">
+              <div>
+                <h2 id="yoy-overview-title" class="card-title">Year-over-Year Comparison</h2>
+                <p id="yoy-overview-sub" class="card-sub">Drop last year's Form 1040 / CA 540 PDF to compare every line side-by-side and auto-seed safe harbor.</p>
+              </div>
+              <div class="row-inline">
+                <span id="yoy-mode-pill" class="pill pill-muted" hidden>Summary</span>
+                <button id="goto-import-prior-btn" type="button" class="btn btn-sm">Import Prior Return PDF</button>
+                <button id="ask-advisor-yoy-btn" type="button" class="btn btn-sm" hidden>Explain Changes with AI</button>
+              </div>
+            </div>
+            <div id="yoy-overview-empty" class="meta-inline">
+              No prior-year return loaded yet. Upload your filed 2025 Form 1040 (and CA Form 540) PDF in Documents — SSNs, routing/account numbers, and addresses are scrubbed locally before parsing.
+            </div>
+            <div id="yoy-overview-table-wrap" class="table-wrapper stackable" tabindex="0" role="region" aria-label="Year-over-year tax comparison" hidden>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Line Item</th>
+                    <th id="yoy-col-prior" scope="col" class="num">Prior Year</th>
+                    <th id="yoy-col-curr" scope="col" class="num">Active Year</th>
+                    <th scope="col" class="num">Change</th>
+                  </tr>
+                </thead>
+                <tbody id="yoy-overview-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+
           <div class="card">
             <div class="card-head">
               <div>
@@ -301,10 +336,10 @@
               </div>
             </div>
             <div id="doc-dropzone" class="dropzone">
-              <strong>Drop W-2, 1099-DIV/INT/B, 1098, DAF Receipt, or NYC DOF Notice (PDF / Image)</strong>
-              <span class="muted">Zero raw files saved · Automatic local PII redaction report</span>
+              <strong>Drop Prior-Year Form 1040 / CA 540 PDF, IRS / CA FTB / NY DTF Payment Screenshots, W-2, 1099s, 1098, DAF Receipt, or NYC DOF Notice</strong>
+              <span class="muted">SSNs, IP PINs, routing/account numbers &amp; addresses scrubbed locally · Multi-row IRS/FTB payment history screenshots supported · Raw files purged immediately</span>
               <div class="row-inline">
-                <label class="btn btn-primary btn-sm" for="doc-file-input">Choose File</label>
+                <label class="btn btn-primary btn-sm" for="doc-file-input">Choose PDF / Image</label>
                 <input id="doc-file-input" type="file" accept=".pdf,image/png,image/jpeg,image/webp" hidden>
               </div>
               <div id="extract-status" class="meta-inline" hidden></div>
@@ -318,6 +353,46 @@
                 <div class="row-inline">
                   <button id="extract-import-btn" type="button" class="btn btn-primary btn-sm">Import Suggested Lines</button>
                   <button id="extract-dismiss-btn" type="button" class="btn btn-sm">Dismiss</button>
+                </div>
+              </div>
+              <div id="extract-prior-panel" hidden>
+                <div class="form-grid" style="margin-bottom:0.6rem;">
+                  <div class="field">
+                    <label for="ext-return-year">Return Tax Year</label>
+                    <select id="ext-return-year">
+                      <option value="2025">2025</option>
+                      <option value="2024">2024</option>
+                      <option value="2026">2026</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="ext-fed-agi">Form 1040 Line 11 AGI ($)</label>
+                    <input id="ext-fed-agi" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field">
+                    <label for="ext-fed-tax">Form 1040 Line 24 Total Tax ($)</label>
+                    <input id="ext-fed-tax" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field">
+                    <label for="ext-ca-tax">CA Form 540 Total Tax ($)</label>
+                    <input id="ext-ca-tax" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field">
+                    <label for="ext-ny-tax">NY / NYC Total Tax ($)</label>
+                    <input id="ext-ny-tax" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field">
+                    <label for="ext-cap-cf">Capital Loss Carryforward ($)</label>
+                    <input id="ext-cap-cf" type="number" min="0" step="any" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                  <div class="field">
+                    <label for="ext-char-cf">Charitable Carryforward ($)</label>
+                    <input id="ext-char-cf" type="number" min="0" step="any" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  </div>
+                </div>
+                <div class="row-inline" style="margin-bottom:0.5rem;">
+                  <label class="check-field"><input id="ext-replace-year" type="checkbox" checked><span>Replace existing items in return year</span></label>
+                  <label class="check-field"><input id="ext-seed-next" type="checkbox" checked><span>Auto-seed next year's Safe Harbor &amp; Carryforwards</span></label>
                 </div>
               </div>
               <div id="extract-review-body"></div>
@@ -338,7 +413,7 @@
                   <tr>
                     <th scope="col">Form &amp; Issuer</th>
                     <th scope="col">Status</th>
-                    <th scope="col">Received</th>
+                    <th scope="col" class="num">Received</th>
                     <th scope="col">Notes &amp; Redactions</th>
                     <th scope="col" class="num">Actions</th>
                   </tr>
@@ -373,7 +448,7 @@
             <form id="bunching-form" class="form-grid" autocomplete="off">
               <div class="field">
                 <label for="bunch-annual-input">Annual Giving Budget ($)</label>
-                <input id="bunch-annual-input" type="number" min="0" step="500" value="30000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="bunch-annual-input" type="number" min="0" step="any" value="30000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
                 <label for="bunch-years-select">Years to Bunch</label>
@@ -386,7 +461,7 @@
               </div>
               <div class="field">
                 <label for="bunch-basis-input">Stock Cost Basis % of FMV</label>
-                <input id="bunch-basis-input" type="number" min="0" max="100" step="5" value="25" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="bunch-basis-input" type="number" min="0" max="100" step="any" value="25" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field" style="justify-content:flex-end;">
                 <button type="submit" class="btn btn-primary btn-sm">Recalculate Bunching</button>
@@ -469,27 +544,27 @@
                 </div>
                 <div class="field">
                   <label for="prof-prior-agi">Prior-Year Federal AGI ($)</label>
-                  <input id="prof-prior-agi" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <input id="prof-prior-agi" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
                   <label for="prof-prior-fed">Prior-Year Federal Tax ($)</label>
-                  <input id="prof-prior-fed" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <input id="prof-prior-fed" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
                   <label for="prof-prior-ca">Prior-Year CA Tax ($)</label>
-                  <input id="prof-prior-ca" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <input id="prof-prior-ca" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
                   <label for="prof-prior-ny">Prior-Year NY/NYC Tax ($)</label>
-                  <input id="prof-prior-ny" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <input id="prof-prior-ny" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
                   <label for="prof-cap-cf">Capital Loss Carryforward ($)</label>
-                  <input id="prof-cap-cf" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <input id="prof-cap-cf" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
                   <label for="prof-char-cf">Charitable Carryforward ($)</label>
-                  <input id="prof-char-cf" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <input id="prof-char-cf" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
               </div>
 
@@ -511,7 +586,7 @@
                   </div>
                   <div class="field">
                     <label for="prof-pied-val">NYC DOF Market Value ($)</label>
-                    <input id="prof-pied-val" type="number" min="0" step="10000" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                    <input id="prof-pied-val" type="number" min="0" step="any" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                   </div>
                   <div class="field">
                     <label for="prof-pied-exempt">Exemption Status</label>
@@ -536,49 +611,57 @@
             </form>
           </div>
 
-          <div class="two-col-grid">
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Safe-Harbor &amp; Estimated Tax Payments</h2>
-                  <p class="card-sub">Fed 90%/110%, CA 30/40/0/30 schedule, and NY/NYC split payments.</p>
-                </div>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Safe-Harbor &amp; Estimated Tax Payments</h2>
+                <p class="card-sub">Fed 90%/110%, CA 30/40/0/30 schedule, and NY/NYC split payments.</p>
+              </div>
+              <div class="row-inline">
+                <button id="upload-payment-doc-btn" type="button" class="btn btn-sm">Drop Screenshot</button>
                 <button id="add-payment-btn" type="button" class="btn btn-primary btn-sm">+ Log Payment</button>
               </div>
-              <div id="safe-harbor-grid" class="three-col-grid"></div>
-              <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Tax payments">
-                <table>
-                  <thead>
-                    <tr>
-                      <th scope="col">Jurisdiction</th>
-                      <th scope="col">Quarter / Type</th>
-                      <th scope="col">Date</th>
-                      <th scope="col" class="num">Amount</th>
-                      <th scope="col" class="num">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody id="payments-tbody"></tbody>
-                </table>
-              </div>
             </div>
-
-            <div class="card">
-              <div class="card-head">
-                <div>
-                  <h2 class="card-title">Single-Member Hobby LLC Shield</h2>
-                  <p class="card-sub">Federal $0-gross exclusion record + CA Form 568 ($800) / SOS cancellation &amp; NY IT-204-LL guardrails.</p>
-                </div>
-                <button id="add-entity-btn" type="button" class="btn btn-sm">+ Add LLC</button>
-              </div>
-              <div id="entities-list" class="alert-list"></div>
+            <div id="safe-harbor-grid" class="three-col-grid"></div>
+            <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Tax payments">
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Jurisdiction</th>
+                    <th scope="col">Quarter / Type</th>
+                    <th scope="col" class="num">Date</th>
+                    <th scope="col" class="num">Amount</th>
+                    <th scope="col" class="num">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="payments-tbody"></tbody>
+              </table>
             </div>
           </div>
 
           <div class="card">
             <div class="card-head">
               <div>
-                <h2 class="card-title">CA &rarr; NYC Clean-Break Residency &amp; Audit Proof Checklist</h2>
-                <p id="checklist-progress" class="card-sub">Track concrete evidence for CA FTB, NY DTF, and NYC DOF exemption reviews.</p>
+                <h2 class="card-title">Single-Member Hobby LLC Shield</h2>
+                <p class="card-sub">Federal $0-gross exclusion record + CA Form 568 ($800) / SOS cancellation &amp; NY IT-204-LL guardrails.</p>
+              </div>
+              <div class="row-inline">
+                <button id="sync-llc-btn" type="button" class="btn btn-sm">Sync from Spending</button>
+                <button id="add-entity-btn" type="button" class="btn btn-primary btn-sm">+ Add LLC</button>
+              </div>
+            </div>
+            <div id="entities-list" class="alert-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Tax &amp; CA &rarr; NYC Action Checklist</h2>
+                <p id="checklist-progress" class="card-sub">Track dated tax deadlines, NYC DOF exemption cutoffs, and CA &rarr; NYC move proof. Dated tasks export to .ics.</p>
+              </div>
+              <div class="row-inline">
+                <a id="checklist-ics-btn" class="btn btn-sm" href="/api/reminders.ics?tax_year=2026" download>Export .ics</a>
+                <button id="add-checklist-btn" type="button" class="btn btn-primary btn-sm">+ Add Task</button>
               </div>
             </div>
             <div id="move-checklist-list" class="alert-list"></div>
@@ -601,7 +684,7 @@
             <form id="whatif-form" class="form-grid" autocomplete="off">
               <div class="field">
                 <label for="wi-ltcg">Extra Realized LTCG ($)</label>
-                <input id="wi-ltcg" type="number" step="1000" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="wi-ltcg" type="number" step="any" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
                 <label for="wi-ltcg-src">LTCG State Timing</label>
@@ -613,11 +696,11 @@
               </div>
               <div class="field">
                 <label for="wi-roth">Roth Conversion ($)</label>
-                <input id="wi-roth" type="number" min="0" step="1000" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="wi-roth" type="number" min="0" step="any" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
                 <label for="wi-daf">Extra DAF Appreciated Stock ($)</label>
-                <input id="wi-daf" type="number" min="0" step="1000" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <input id="wi-daf" type="number" min="0" step="any" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field">
                 <label for="wi-residency">Override Residency Mode</label>
@@ -809,6 +892,15 @@
     <form id="payment-form" autocomplete="off">
       <div class="modal-body">
         <div class="field">
+          <label for="pay-year">Applies to Tax Year</label>
+          <select id="pay-year">
+            <option value="2027">2027 Tax Year</option>
+            <option value="2026" selected>2026 Tax Year</option>
+            <option value="2025">2025 Tax Year</option>
+            <option value="2024">2024 Tax Year</option>
+          </select>
+        </div>
+        <div class="field">
           <label for="pay-jur">Jurisdiction</label>
           <select id="pay-jur">
             <option value="federal">Federal (IRS)</option>
@@ -870,7 +962,10 @@
             <option value="Charity-Receipt">Charity Receipt (&ge;$250)</option>
             <option value="NYC-DOF-Notice">NYC DOF Notice</option>
             <option value="CA-568">CA Form 568 (LLC)</option>
-            <option value="Prior-1040">Prior-Year 1040</option>
+            <option value="Payment-Confirmation">Payment Confirmation / Screenshot</option>
+            <option value="Prior-1040">Prior-Year Form 1040</option>
+            <option value="CA-540">Prior-Year CA Form 540</option>
+            <option value="NY-IT-201">Prior-Year NY Form IT-201/203</option>
             <option value="Other">Other</option>
           </select>
         </div>
@@ -966,6 +1061,50 @@
     </form>
   </dialog>
 
+  <!-- Checklist Task Modal -->
+  <dialog id="checklist-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="checklist-dialog-title">
+    <div class="modal-head">
+      <h2 id="checklist-dialog-title" class="card-title">Add Action Item</h2>
+      <button type="button" class="btn-icon" data-close-dialog="checklist-dialog" aria-label="Close">✕</button>
+    </div>
+    <form id="checklist-form" autocomplete="off">
+      <div class="modal-body">
+        <div class="field">
+          <label for="chk-title">Task Title</label>
+          <input id="chk-title" type="text" required placeholder="e.g. Pay NYC DOF Surcharge by Dec 31" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label for="chk-due">Due Date (optional, exports to .ics)</label>
+            <input id="chk-due" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="chk-cat">Category</label>
+            <select id="chk-cat">
+              <option value="tax_deadline">Tax Deadline / Payment</option>
+              <option value="nyc_exemption">NYC DOF Exemption</option>
+              <option value="llc_exit">CA LLC Exit</option>
+              <option value="domicile">Domicile / Residency Proof</option>
+              <option value="payroll_brokerage">Payroll &amp; Brokerage</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="chk-detail">Details</label>
+          <textarea id="chk-detail" rows="2" placeholder="Why this matters or required documentation" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </div>
+        <div class="field">
+          <label for="chk-notes">Notes (optional)</label>
+          <input id="chk-notes" type="text" placeholder="Confirmation #, CPA follow-up, etc." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn btn-sm" data-close-dialog="checklist-dialog">Cancel</button>
+        <button type="submit" class="btn btn-primary btn-sm">Save Task</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Generic Confirmation Dialog (native dialog element) -->
   <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-title">
     <div class="modal-head">
@@ -983,6 +1122,6 @@
 
   <div id="toast-region" role="region" aria-label="Notifications"></div>
 
-  <script type="module" src="/static/app.js?v=1"></script>
+  <script type="module" src="/static/app.js?v=9"></script></script>
 </body>
 </html>

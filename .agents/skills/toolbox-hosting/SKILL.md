@@ -54,7 +54,7 @@ Keep all app servers bound strictly to `127.0.0.1`:
    - Enforce per-app roles (`admin`/`member`) on every authenticated request.
 3. **Live-reloading allowlist (`ALLOWLIST_FILE`):**
    - Support `ALLOWLIST_FILE` pointing at `<allowlist_dir>/<app_key>.json` with `mtime`-cached JSON reload, falling back safely to last-known-good or `.env` `ADMIN_EMAILS`/`MEMBER_EMAILS`.
-4. **Health endpoint:** Expose unauthenticated `GET /healthz` returning `200 {"ok": true}` (note Cloudflare often blocks default `curl` UA; test remote URLs with `-A "wake-hub-health-probe/1.0"`).
+4. **Health endpoint & Cloudflare WAF path hygiene:** Expose unauthenticated `GET /healthz` returning `200 {"ok": true}` (note Cloudflare often blocks default `curl` UA; test remote URLs with `-A "wake-hub-health-probe/1.0"`). Avoid API paths ending in `/config` (e.g. `/api/push/config`) — Cloudflare Managed WAF frequently blocks `*/config` with HTTP `403`; use `/settings` or `/preferences` instead.
 5. **Activity & idle shutdown:**
    - Run under `systemd` with `RuntimeDirectory=<runtime_dir>` and touch `/run/<runtime_dir>/last-active` on authenticated activity.
    - Attach `--label wake-hub.keep-awake=true` to ephemeral sandbox Docker containers.

@@ -732,6 +732,7 @@ def create_spending_app(
 
         yr = int(tax_year or date.today().year)
         yr_prefix = f"{yr}-"
+        next_yr_prefix = f"{yr + 1}-"
         user_id = user["id"]
         all_txs = db.list_transactions(user_id, limit=25000)
         yr_txs = [t for t in all_txs if str(t.get("tx_date") or "").startswith(yr_prefix)]
@@ -756,6 +757,58 @@ def create_spending_app(
                 return "property"
             return "other"
 
+        def _classify_tax_tx(tx_dt: str, kind: str, haystack: str, memo_text: str = "") -> tuple[int, str]:
+            """Map a tax payment/refund date to the tax year it actually applies to (IRS/CA/NY calendar)."""
+            try:
+                d_obj = date.fromisoformat(tx_dt[:10])
+            except ValueError:
+                return yr, ("refund" if kind == "refund" else "estimated_q1")
+
+            low = haystack.lower()
+            memo_low = memo_text.lower()
+
+            # Check for explicit user-entered tax year / quarter tag in memo (e.g. "2025 Q4" or "2026 extension")
+            explicit_yr_m = re.search(r"(?<![-/\d])(202[3-9])(?![-/\d])", memo_low)
+            explicit_yr = int(explicit_yr_m.group(1)) if explicit_yr_m else None
+            explicit_q = None
+            if re.search(r"\bq1\b", memo_low):
+                explicit_q = "estimated_q1"
+            elif re.search(r"\bq2\b", memo_low):
+                explicit_q = "estimated_q2"
+            elif re.search(r"\bq3\b", memo_low):
+                explicit_q = "estimated_q3"
+            elif re.search(r"\bq4\b", memo_low):
+                explicit_q = "estimated_q4"
+            elif any(k in memo_low for k in ("4868", "extension", "ext")):
+                explicit_q = "extension"
+            elif any(k in memo_low for k in ("balance due", "tax due")):
+                explicit_q = "balance_due"
+
+            if kind == "refund":
+                # Refunds received in year Y settle prior tax year Y - 1 unless memo specifies a year
+                return (explicit_yr if explicit_yr is not None else d_obj.year - 1), "refund"
+
+            # Explicit Jan 1–25 estimated payments settle prior tax year's Q4 (due Jan 15)
+            if d_obj.month == 1 and d_obj.day <= 25:
+                return (explicit_yr if explicit_yr is not None else d_obj.year - 1), (explicit_q or "estimated_q4")
+
+            # Explicit prior-year extension / balance-due cues in Feb–May
+            if d_obj.month <= 5 and any(k in low for k in ("4868", "extension", "ext ", "balance due", "tax due", "prior")):
+                inferred = explicit_q or ("extension" if ("ext" in low or "4868" in low) else "balance_due")
+                return (explicit_yr if explicit_yr is not None else d_obj.year - 1), inferred
+
+            # Otherwise map payment month cleanly to current tax year's quarter
+            default_q = (
+                "estimated_q1"
+                if d_obj.month <= 4
+                else "estimated_q2"
+                if d_obj.month <= 6
+                else "estimated_q3"
+                if d_obj.month <= 9
+                else "estimated_q4"
+            )
+            return (explicit_yr if explicit_yr is not None else d_obj.year), (explicit_q or default_q)
+
         tax_payments: list[dict[str, Any]] = []
         tax_paid_usd = 0.0
         tax_refunds_usd = 0.0
@@ -764,7 +817,10 @@ def create_spending_app(
         llc_gross_inflows_usd = 0.0
         llc_gross_expenses_usd = 0.0
         llc_tx_count = 0
+        ca_800_paid = False
+        ca_800_paid_date = ""
 
+        # Calendar-year metrics (LLC, property tax, charitable cash) use strict YYYY window
         for t in yr_txs:
             amt = float(t.get("amount_usd") or 0.0)
             flow = str(t.get("flow_kind") or "expense")
@@ -778,37 +834,75 @@ def create_spending_app(
                 llc_tx_count += 1
                 if flow == "income" and amt > 0:
                     llc_gross_inflows_usd += amt
-                elif flow == "expense" and amt < 0:
+                elif flow in {"expense", "tax"} and amt < 0:
                     llc_gross_expenses_usd += abs(amt)
+                if amt < 0 and 799.0 <= abs(amt) <= 801.0 and any(
+                    k in haystack.lower() for k in ("ftb", "franchise tax", "3522", "568", "llc tax", "california")
+                ):
+                    ca_800_paid = True
+                    ca_800_paid_date = str(t.get("tx_date") or "")[:10]
 
             is_prop_tax = "property_tax" in cat_slug or "property tax" in haystack.lower()
-            if flow == "tax" or is_prop_tax:
-                jurisdiction = "property" if is_prop_tax else _infer_tax_jurisdiction(haystack)
-                kind = "refund" if amt > 0 else "payment"
-                if kind == "payment":
-                    tax_paid_usd += abs(amt)
-                    if jurisdiction == "property":
-                        property_tax_usd += abs(amt)
-                else:
-                    tax_refunds_usd += amt
-                tax_payments.append(
-                    {
-                        "tx_date": str(t.get("tx_date") or ""),
-                        "amount_usd": round(abs(amt), 2),
-                        "kind": kind,
-                        "jurisdiction": jurisdiction,
-                        "merchant_name": merchant,
-                        "entity_scope": scope,
-                    }
-                )
+            if is_prop_tax and amt < 0:
+                property_tax_usd += abs(amt)
             elif flow == "expense" and amt < 0 and (
                 re.search(r"\b(charit|donat|giving|philanthrop)\b", f"{cat_slug} {cat_name}")
             ):
                 charitable_cash_usd += abs(amt)
 
+        # Tax-year estimated payments & settlements scan YYYY + early YYYY+1 (for Jan 15 Q4 & spring refunds)
+        for t in all_txs:
+            tx_dt = str(t.get("tx_date") or "")
+            if not (tx_dt.startswith(yr_prefix) or tx_dt.startswith(next_yr_prefix)):
+                continue
+            amt = float(t.get("amount_usd") or 0.0)
+            flow = str(t.get("flow_kind") or "expense")
+            scope = str(t.get("entity_scope") or "personal")
+            cat_slug = str(t.get("category_slug") or "").lower()
+            cat_name = str(t.get("category_name") or "").lower()
+            merchant = scrub_text(str(t.get("merchant_name") or t.get("raw_description") or ""))[:120]
+            haystack = f"{merchant} {cat_name} {t.get('memo') or ''}"
+
+            is_prop_tax = "property_tax" in cat_slug or "property tax" in haystack.lower()
+            if flow != "tax" and not is_prop_tax:
+                continue
+            jurisdiction = "property" if is_prop_tax else _infer_tax_jurisdiction(haystack)
+            kind = "refund" if amt > 0 else "payment"
+            if jurisdiction == "property":
+                if not tx_dt.startswith(yr_prefix):
+                    continue
+                assigned_yr, inferred_type = yr, "balance_due"
+            else:
+                assigned_yr, inferred_type = _classify_tax_tx(tx_dt, kind, haystack, str(t.get("memo") or ""))
+                if assigned_yr != yr:
+                    continue
+
+            if kind == "payment":
+                tax_paid_usd += abs(amt)
+            else:
+                tax_refunds_usd += amt
+            tax_payments.append(
+                {
+                    "tx_date": tx_dt,
+                    "amount_usd": round(abs(amt), 2),
+                    "kind": kind,
+                    "jurisdiction": jurisdiction,
+                    "inferred_payment_type": inferred_type,
+                    "inferred_tax_year": assigned_yr,
+                    "merchant_name": merchant,
+                    "entity_scope": scope,
+                }
+            )
+
+        all_accounts = db.list_accounts(user_id, include_archived=True)
+        llc_account_names = [
+            scrub_text(str(a.get("name") or ""))[:80]
+            for a in all_accounts
+            if str(a.get("entity_scope") or "") == "llc" and not a.get("is_archived")
+        ]
         overview = compute_overview(
             all_transactions=all_txs,
-            accounts=db.list_accounts(user_id, include_archived=True),
+            accounts=all_accounts,
             categories=db.list_categories(user_id),
             user_settings=user_settings,
             scope="combined",
@@ -835,6 +929,10 @@ def create_spending_app(
                 "net_llc_funding_usd": round(float(tflows.get("net_llc_funding_usd") or 0.0), 2),
                 "tx_count": llc_tx_count,
                 "has_inflows": llc_gross_inflows_usd > 0.0,
+                "has_llc_account": len(llc_account_names) > 0,
+                "llc_account_names": llc_account_names,
+                "ca_800_paid": ca_800_paid,
+                "ca_800_paid_date": ca_800_paid_date,
             },
             "personal_baseline_spend_usd": round(float(kpis.get("baseline_spend_usd") or 0.0), 2),
         }

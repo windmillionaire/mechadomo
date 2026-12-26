@@ -5,8 +5,16 @@ import * as entrypoint from "./src/index.ts" with { type: "cf-worker" };
 //   CLOUDFLARE_ACCOUNT_ID=...      (optional if configured in `cf` CLI)
 //   CLOUDFLARE_ZONE=example.com
 //   WAKE_URL=https://wake.example.com/
-//   APP_ROUTES='{"study.example.com":"study","app2.example.com":"app2"}'
+//   APP_ROUTES='{"study.example.com":"study","health.example.com":"health","focus.example.com":"focus"}'
 //   WORKER_NAME=wake-hub-router    (optional)
+//   PUSH_KV_ID=<kv-namespace-id>   (optional: enables KV-backed Web Push scheduling)
+//   PUSH_CRON='*/15 * * * *'       (optional: cron schedule for Web Push reminders)
+//
+// Set Web Push secrets once on the deployed Worker via:
+//   npx cf workers secrets update PUSH_API_TOKEN --worker wake-hub-router --type secret_text
+//   npx cf workers secrets update VAPID_PUBLIC_KEY --worker wake-hub-router --type secret_text
+//   npx cf workers secrets update VAPID_PRIVATE_KEY --worker wake-hub-router --type secret_text
+//   npx cf workers secrets update VAPID_SUBJECT --worker wake-hub-router --type secret_text
 declare const process: { readonly env?: Readonly<Record<string, string | undefined>> } | undefined;
 
 function readEnv(name: string): string | undefined {
@@ -40,6 +48,9 @@ const zone = (readEnv("CLOUDFLARE_ZONE") || "example.com").trim();
 const wakeUrl = (readEnv("WAKE_URL") || "https://wake.example.com/").trim();
 const workerName = (readEnv("WORKER_NAME") || "wake-hub-router").trim();
 const appRoutes = loadAppRoutes(readEnv("APP_ROUTES"));
+const pushKvId = readEnv("PUSH_KV_ID")?.trim();
+const pushCron = (readEnv("PUSH_CRON") || "*/15 * * * *").trim();
+const disablePush = readEnv("DISABLE_PUSH") === "1";
 
 export default defineConfig({
 	...(accountId ? { accountId } : null),
@@ -51,17 +62,21 @@ export default defineConfig({
 		env: {
 			WAKE_URL: bindings.text(wakeUrl),
 			APP_ROUTES: bindings.text(JSON.stringify(appRoutes)),
+			PUSH_KV: disablePush ? undefined : pushKvId ? bindings.kv({ id: pushKvId }) : bindings.kv(),
 		},
 		observability: {
 			enabled: true,
 			logs: { enabled: true },
 			traces: { enabled: true },
 		},
-		triggers: Object.keys(appRoutes).map((hostname) =>
-			triggers.fetch({
-				pattern: `${hostname}/*`,
-				zone,
-			}),
-		),
+		triggers: [
+			...Object.keys(appRoutes).map((hostname) =>
+				triggers.fetch({
+					pattern: `${hostname}/*`,
+					zone,
+				}),
+			),
+			...(disablePush ? [] : [triggers.scheduled({ schedule: pushCron })]),
+		],
 	},
 });

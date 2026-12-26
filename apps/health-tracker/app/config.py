@@ -199,6 +199,9 @@ class Settings:
     sentry_environment: str = "development"
     sentry_release: str = "health-tracker@0.1.0"
     allowlist_file: Path | None = None
+    push_worker_url: str = ""
+    push_api_token: str = ""
+    vapid_public_key: str = ""
     _allowlist_cache: _AllowlistCache = field(
         default_factory=_AllowlistCache, init=False, repr=False, compare=False
     )
@@ -214,6 +217,19 @@ class Settings:
     @property
     def secure_cookies(self) -> bool:
         return self.health_origin.startswith("https://")
+
+    @property
+    def effective_push_worker_url(self) -> str:
+        raw = self.push_worker_url.strip().rstrip("/")
+        if raw:
+            return raw
+        if self.health_origin.startswith("https://"):
+            return self.health_origin.rstrip("/")
+        return ""
+
+    @property
+    def push_configured(self) -> bool:
+        return bool(self.effective_push_worker_url and self.push_api_token.strip() and self.vapid_public_key.strip())
 
     def user_workspace_dir(self, user_id: str) -> Path:
         path = self.users_dir / user_id / "workspace"
@@ -409,4 +425,7 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         sentry_environment=os.environ.get("SENTRY_ENVIRONMENT", "development").strip(),
         sentry_release=_detect_release(root),
         allowlist_file=allowlist_file,
+        push_worker_url=os.environ.get("PUSH_WORKER_URL", "").strip().rstrip("/"),
+        push_api_token=os.environ.get("PUSH_API_TOKEN", "").strip(),
+        vapid_public_key=os.environ.get("VAPID_PUBLIC_KEY", "").strip(),
     )

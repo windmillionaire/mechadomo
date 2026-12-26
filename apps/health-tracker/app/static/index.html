@@ -11,7 +11,8 @@
   <title>Health Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=21">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
+  <link rel="stylesheet" href="/static/styles.css?v=24">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -32,6 +33,7 @@
           Sign in (Local Dev Bypass)
         </button>
       </div>
+      <p id="auth-share-note" class="muted" role="status" hidden></p>
       <p id="auth-error" class="text-danger" role="alert" hidden></p>
     </div>
   </section>
@@ -89,7 +91,7 @@
           <span class="brand-name">Health<span class="brand-sub"> Tracker</span></span>
         </div>
         <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false" title="Toggle AI Advisor (Cmd/Ctrl+. or A)">
-          <span class="advisor-btn-prefix">AI </span>Advisor
+          <span class="advisor-btn-prefix">AI</span><span>Advisor</span>
         </button>
         <span id="offline-pill" class="pill pill-warn" hidden>Offline Queue</span>
       </div>
@@ -147,6 +149,7 @@
         <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
 
         <div class="advisor-prompts h-scroll-fade">
+          <button type="button" id="advisor-checkin-btn" class="btn btn-sm">Evening check-in</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="Analyze my sleep data and daily logs using Python. What seems to be helping or hurting my sleep most, and what 14-day intervention should I try?">Improve sleep</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="Look at my weight trend, meals, protein, sodium, and activity in Python. What realistic interventions could help me lose weight faster without strict calorie counting?">Lose weight faster</button>
           <button type="button" class="btn btn-sm" data-quick-prompt="Analyze my blood pressure readings (AM vs PM) against sodium, walks, alcohol, sleep, and meds. What patterns stand out, and any questions I should bring to my doctor?">BP drivers</button>
@@ -241,11 +244,19 @@
 
           <!-- Universal Omni-Log Quick Capture -->
           <div class="card omni-card">
-            <div class="omni-head">
-              <h2>Quick Omni-Log</h2>
-              <p class="muted omni-hint">
-                Log meals, workouts, or vitals in plain English — or paste / attach screenshots &amp; lab PDFs.
-              </p>
+            <div class="row-between omni-head">
+              <div class="omni-head-copy">
+                <h2>Quick Omni-Log</h2>
+                <p class="muted omni-hint">
+                  Log meals, workouts, or vitals in plain English — or paste / attach screenshots &amp; lab PDFs.
+                </p>
+              </div>
+              <button type="button" id="evening-checkin-btn" class="btn btn-sm omni-checkin-btn" title="Start or resume today's guided AI Check-In">
+                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12.9 10.2A5.5 5.5 0 0 1 5.8 3.1a5.5 5.5 0 1 0 7.1 7.1Z"/>
+                </svg>
+                <span id="evening-checkin-label">Evening Check-In</span>
+              </button>
             </div>
 
             <form id="omni-form" class="omni-form" autocomplete="off" aria-label="Quick health Omni-Log">
@@ -288,6 +299,11 @@
                 <button type="submit" id="omni-submit-btn" class="btn btn-primary omni-submit-btn">Log Entry</button>
               </div>
             </form>
+
+            <div id="omni-nudges-wrap" class="omni-nudges-wrap" hidden>
+              <span class="frequent-chips-label">Gentle Nudges</span>
+              <div id="omni-nudges" class="omni-nudges h-scroll-fade" role="group" aria-label="Gentle daily reminders"></div>
+            </div>
 
             <div id="frequent-chips-wrap" class="frequent-chips-wrap" hidden>
               <span class="frequent-chips-label">Quick Repeat</span>
@@ -686,6 +702,80 @@
                   <span id="profile-save-status" class="muted" role="status" aria-live="polite"></span>
                 </div>
                 <button type="submit" class="btn btn-primary">Save Profile</button>
+              </div>
+            </form>
+          </div>
+
+          <!-- Push Reminders (Web Push via Cloudflare Worker) -->
+          <div id="push-card" class="card push-card">
+            <div class="row-between push-card-head">
+              <div>
+                <h3>Push Reminders</h3>
+                <p class="muted" style="font-size:0.83rem;">
+                  Gentle daily check-in alerts delivered via Cloudflare Worker — works even while the server is asleep and skips automatically once you check in.
+                </p>
+              </div>
+              <span id="push-status-pill" class="pill">Checking…</span>
+            </div>
+
+            <div id="push-ios-hint" class="push-callout" hidden>
+              <strong>iPhone / iPad tip:</strong> Tap <strong>Share → Add to Home Screen</strong> in Safari first, then open Health from your Home Screen to enable push notifications.
+            </div>
+            <div id="push-unconfigured-hint" class="push-callout" hidden>
+              <strong>Server setup needed:</strong> Set <code>PUSH_API_TOKEN</code> and <code>VAPID_PUBLIC_KEY</code> in Health Tracker <code>.env</code> and deploy the Cloudflare Worker push secrets (see <code>docs/WAKE_PORTAL.md</code>).
+            </div>
+
+            <div class="row-between push-device-bar">
+              <div class="row-inline push-device-actions">
+                <button type="button" id="push-enable-btn" class="btn btn-primary btn-sm">Enable on This Device</button>
+                <button type="button" id="push-test-btn" class="btn btn-sm" hidden>Send Test Notification</button>
+                <button type="button" id="push-disable-btn" class="btn btn-ghost btn-sm text-danger" hidden>Disable on This Device</button>
+              </div>
+              <span id="push-devices-summary" class="muted" style="font-size:0.8rem;"></span>
+            </div>
+
+            <form id="push-prefs-form" class="push-prefs-form" autocomplete="off" aria-label="Push reminder schedule">
+              <div class="push-toggle-row">
+                <label class="push-switch-label" for="push-evening-enabled">
+                  <input id="push-evening-enabled" name="evening_enabled" type="checkbox" switch checked>
+                  <span>
+                    <strong>Evening Check-In Reminder</strong>
+                    <span class="muted push-sub">Opens your guided AI Advisor wrap-up</span>
+                  </span>
+                </label>
+                <label class="push-time-wrap" for="push-evening-time">
+                  <span class="visually-hidden">Evening check-in time</span>
+                  <input id="push-evening-time" name="evening_time" type="time" value="20:30" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </label>
+              </div>
+
+              <div class="push-toggle-row">
+                <label class="push-switch-label" for="push-morning-enabled">
+                  <input id="push-morning-enabled" name="morning_enabled" type="checkbox" switch>
+                  <span>
+                    <strong>Morning Reminder</strong>
+                    <span class="muted push-sub">Optional nudge for morning BP, weigh-in, or meds</span>
+                  </span>
+                </label>
+                <label class="push-time-wrap" for="push-morning-time">
+                  <span class="visually-hidden">Morning reminder time</span>
+                  <input id="push-morning-time" name="morning_time" type="time" value="08:30" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </label>
+              </div>
+
+              <div class="push-toggle-row">
+                <label class="push-switch-label" for="push-skip-done">
+                  <input id="push-skip-done" name="skip_if_done" type="checkbox" switch checked>
+                  <span>
+                    <strong>Skip if already done today</strong>
+                    <span class="muted push-sub">Automatically silences tonight's alert once you check in</span>
+                  </span>
+                </label>
+              </div>
+
+              <div class="row-between push-form-footer">
+                <span id="push-save-status" class="muted" role="status" aria-live="polite" style="font-size:0.82rem;"></span>
+                <button type="submit" id="push-save-btn" class="btn btn-primary btn-sm">Save Reminder Schedule</button>
               </div>
             </form>
           </div>
@@ -1167,6 +1257,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=18"></script>
+  <script type="module" src="/static/app.js?v=21"></script>
 </body>
 </html>

@@ -193,3 +193,477 @@ def test_auth_isolation_csrf_bridges_demo_export_and_proposals(tmp_path: Path) -
     # Live allowlist revocation immediately blocks Bob
     al_file.write_text(json.dumps({"admins": ["alice@example.com"], "members": []}), encoding="utf-8")
     assert c_bob.get("/api/overview?tax_year=2026").status_code == 403
+
+
+def test_prior_1040_and_ca540_import_seeds_safe_harbor_and_yoy(tmp_path: Path) -> None:
+    sample_1040 = (
+        "Form 1040 U.S. Individual Income Tax Return 2025\n"
+        "Your social security number: 123-45-6789\n"
+        "Identity Protection PIN: 654321\n"
+        "Routing number: 021000021\n"
+        "Account number: 887766554433\n"
+        "Line 1z Add lines 1a through 1h $340,000.00\n"
+        "Line 2b Taxable interest $18,000.00\n"
+        "Line 3a Qualified dividends $24,000.00\n"
+        "Line 3b Ordinary dividends $27,500.00\n"
+        "Line 7 Capital gain or (loss) $45,000.00\n"
+        "Line 11 Adjusted gross income $430,500.00\n"
+        "Line 12 Standard deduction or itemized deductions $58,000.00\n"
+        "Line 24 Total tax (Line 24) $94,200.00\n"
+        "Line 25d Federal income tax withheld $82,000.00\n"
+        "Line 26 2025 estimated tax payments $12,000.00\n"
+        "5b State and local real estate taxes $17,000.00\n"
+        "8a Home mortgage interest and points $23,000.00\n"
+        "12 Other than by cash or check $22,000.00\n"
+        "Capital loss carryover to 2026 $4,500.00\n"
+    )
+    scrubbed, counts = scrub_pii(sample_1040)
+    assert "123-45-6789" not in scrubbed
+    assert "654321" not in scrubbed
+    assert "021000021" not in scrubbed
+    assert "887766554433" not in scrubbed
+    assert counts["ssn"] >= 1
+    assert counts["pins"] >= 1
+    assert counts["routing_numbers"] >= 1
+
+    parsed = parse_tax_text_locally(scrubbed, "2025_Form_1040.pdf")
+    assert parsed["form_type"] == "Prior-1040"
+    assert parsed["tax_year"] == 2025
+    prs = parsed["prior_return_summary"]
+    assert prs is not None
+    assert prs["fed_agi_usd"] == 430_500.0
+    assert prs["fed_total_tax_usd"] == 94_200.0
+    assert prs["capital_loss_carryforward_usd"] == 4_500.0
+    assert len(parsed["suggested_income"]) >= 4
+    assert len(parsed["suggested_deductions"]) >= 3
+
+    app = create_tax_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    # Add a 2026 income item so 2026 has active figures
+    assert client.post(
+        "/api/income",
+        json={"tax_year": 2026, "category": "w2", "label": "2026 Salary", "amount_usd": 360_000.0},
+    ).status_code == 200
+
+    # 1. Import 2025 Form 1040 -> populates 2025 AND seeds 2026 safe harbor + carryforward
+    imp_fed = client.post(
+        "/api/documents/import-prior-return",
+        json={
+            "return_year": 2025,
+            "active_tax_year": 2026,
+            "form_type": "Prior-1040",
+            "prior_return_summary": prs,
+            "suggested_income": parsed["suggested_income"],
+            "suggested_deductions": parsed["suggested_deductions"],
+            "suggested_payments": parsed["suggested_payments"],
+        },
+    )
+    assert imp_fed.status_code == 200
+    body = imp_fed.json()
+    assert body["imported"]["return_year"] == 2025
+    assert body["imported"]["seeded_next_year"] == 2026
+    st_2026 = body["state"]
+    assert st_2026["profile"]["prior_year_fed_agi"] == 430_500.0
+    assert st_2026["profile"]["prior_year_fed_tax"] == 94_200.0
+    assert st_2026["profile"]["capital_loss_carryforward_usd"] == 4_500.0
+    assert st_2026["yoy_diff"]["mode"] == "full"
+    assert st_2026["yoy_diff"]["prior_year"] == 2025
+    assert any(r["key"] == "fed_agi" for r in st_2026["yoy_diff"]["rows"])
+
+    # 2. Import standalone CA Form 540 on top without wiping 2025 federal lines (and reclassifying Treasury interest!)
+    imp_ca = client.post(
+        "/api/documents/import-prior-return",
+        json={
+            "return_year": 2025,
+            "active_tax_year": 2026,
+            "form_type": "CA-540",
+            "replace_existing_year_items": False,
+            "prior_return_summary": {
+                "return_year": 2025,
+                "ca_total_tax_usd": 35_400.0,
+                "treasury_interest_usd": 12_000.0,
+            },
+            "suggested_income": [],
+            "suggested_deductions": [],
+            "suggested_payments": [],
+        },
+    )
+    assert imp_ca.status_code == 200
+    assert imp_ca.json()["state"]["profile"]["prior_year_ca_tax"] == 35_400.0
+    inc_2025 = client.get("/api/overview?tax_year=2025").json()["income_items"]
+    assert any(i["category"] == "interest_treasury" and i["amount_usd"] == 12_000.0 for i in inc_2025)
+    assert any(i["category"] == "w2" and i["amount_usd"] == 340_000.0 for i in inc_2025)
+
+
+def test_payment_edit_year_reassignment_bridge_dedupe_and_confirmation_parser(tmp_path: Path) -> None:
+    # 1. Local regex parser recognizes IRS Direct Pay / CA FTB payment confirmations
+    receipt_txt = (
+        "IRS Direct Pay Payment Confirmation\n"
+        "Tax Year: 2025\n"
+        "Payment Date: 2026-01-15\n"
+        "Payment Amount: $10,000.00\n"
+        "Form 1040-ES Estimated Tax\n"
+    )
+    parsed = parse_tax_text_locally(receipt_txt, "irs_direct_pay_2025_q4.pdf")
+    assert parsed["form_type"] == "Payment-Confirmation"
+    assert len(parsed["suggested_payments"]) == 1
+    assert parsed["suggested_payments"][0]["jurisdiction"] == "federal"
+    assert parsed["suggested_payments"][0]["payment_type"] == "estimated_q4"
+    assert parsed["suggested_payments"][0]["amount_usd"] == 10_000.0
+    assert parsed["suggested_payments"][0]["tax_year"] == 2025
+
+    # 2. Dual-year Spending bridge sync + manual edit / year move deduping
+    def _bridge_by_year(_email: str, yr: int) -> dict:
+        if yr == 2026:
+            return {
+                "spending": {
+                    "found": True,
+                    "tax_year": 2026,
+                    "tax_payments": [
+                        {
+                            "tx_date": "2026-07-15",
+                            "amount_usd": 12_000.0,
+                            "kind": "payment",
+                            "jurisdiction": "federal",
+                            "inferred_payment_type": "estimated_q3",
+                            "merchant_name": "IRS USATAXPYMT",
+                        }
+                    ],
+                }
+            }
+        if yr == 2025:
+            return {
+                "spending": {
+                    "found": True,
+                    "tax_year": 2025,
+                    "tax_payments": [
+                        {
+                            "tx_date": "2026-01-15",
+                            "amount_usd": 10_000.0,
+                            "kind": "payment",
+                            "jurisdiction": "federal",
+                            "inferred_payment_type": "estimated_q4",
+                            "merchant_name": "IRS USATAXPYMT",
+                        },
+                        {
+                            "tx_date": "2026-05-01",
+                            "amount_usd": 20_000.0,
+                            "kind": "refund",
+                            "jurisdiction": "federal",
+                            "inferred_payment_type": "refund",
+                            "merchant_name": "IRS TREAS 310 TAX REF",
+                        },
+                    ],
+                }
+            }
+        return {}
+
+    app = create_tax_app(_make_settings(tmp_path), bridge_fetcher=_bridge_by_year)
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    # Syncing 2026 also populates 2025 automatically!
+    sync1 = client.post("/api/bridges/sync", json={"tax_year": 2026, "source": "spending"})
+    assert sync1.status_code == 200
+    assert sync1.json()["summary"]["spending_payments"] == 1
+    assert sync1.json()["summary"]["prior_year_spending_payments"] == 2
+
+    pays_2026 = sync1.json()["state"]["tax_payments"]
+    assert len(pays_2026) == 1
+    pay_id = pays_2026[0]["id"]
+    assert pays_2026[0]["payment_type"] == "estimated_q3"
+
+    pays_2025 = client.get("/api/overview?tax_year=2025").json()["tax_payments"]
+    assert len(pays_2025) == 2
+    assert {p["payment_type"] for p in pays_2025} == {"estimated_q4", "refund"}
+
+    # Edit the 2026 payment -> change to Q2 and move to 2025 (verify PATCH + source_origin='manual')
+    patched = client.patch(
+        f"/api/payments/{pay_id}?active_tax_year=2026",
+        json={"tax_year": 2025, "payment_type": "estimated_q2", "memo": "Moved manually"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["item"]["tax_year"] == 2025
+    assert patched.json()["item"]["payment_type"] == "estimated_q2"
+    assert patched.json()["item"]["source_origin"] == "manual"
+    assert len(patched.json()["state"]["tax_payments"]) == 0
+
+    # Re-syncing 2026 must NOT re-insert a duplicate of the manually moved payment!
+    sync2 = client.post("/api/bridges/sync", json={"tax_year": 2026, "source": "spending"})
+    assert sync2.status_code == 200
+    assert len(sync2.json()["state"]["tax_payments"]) == 0
+    pays_2025_after = client.get("/api/overview?tax_year=2025").json()["tax_payments"]
+    assert len(pays_2025_after) == 3
+    assert any(p["id"] == pay_id and p["payment_type"] == "estimated_q2" for p in pays_2025_after)
+
+
+def test_advisor_screenshot_attachments_isolation_and_prompt(tmp_path: Path) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    from app.prompts import build_advisor_prompt
+    from app.tax_engine import compute_tax_return
+
+    buf = BytesIO()
+    Image.new("RGB", (32, 24), color=(150, 35, 58)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+
+    app = create_tax_app(_make_settings(tmp_path))
+    c_alice = TestClient(app)
+    c_bob = TestClient(app)
+    u_alice = _login(c_alice, "alice@example.com")
+    _login(c_bob, "bob@example.com")
+
+    # 1. Rejects PDFs in Advisor attachments (directs to Documents tab)
+    bad = c_alice.post(
+        "/api/chat/attachments",
+        files=[("files", ("return.pdf", b"%PDF-1.4 fake", "application/pdf"))],
+    )
+    assert bad.status_code == 400
+
+    # 2. Uploads PNG screenshot cleanly and serves it ONLY to Alice
+    up = c_alice.post(
+        "/api/chat/attachments",
+        files=[("files", ("irs_payments.png", png_bytes, "image/png"))],
+    )
+    assert up.status_code == 200
+    att = up.json()["attachments"][0]
+    fname = att["filename"]
+    assert fname.endswith(".png")
+    assert att["url"] == f"/api/chat/attachments/{fname}"
+
+    got_alice = c_alice.get(att["url"])
+    assert got_alice.status_code == 200
+    assert got_alice.headers["content-type"].startswith("image/png")
+
+    # Strict user isolation & path-traversal block
+    assert c_bob.get(att["url"]).status_code == 404
+    assert c_alice.get("/api/chat/attachments/..%2Ftax_state.json").status_code in {400, 404}
+
+    # 3. Persists attachments on chat messages & wires /workspace/attachments/ into prompt
+    db = app.state.db
+    thr = db.get_or_create_active_thread(u_alice["id"])
+    db.add_chat_message(u_alice["id"], thr["id"], role="user", content="Check these payments", attachments=[fname])
+    msgs = c_alice.get(f"/api/chat/threads/{thr['id']}").json()["messages"]
+    assert msgs[-1]["attachments"] == [fname]
+
+    comp = compute_tax_return(
+        profile={"tax_year": 2026, "filing_status": "single", "residency_mode": "ca_full"},
+        income_items=[],
+        deduction_items=[],
+        tax_payments=[],
+    )
+    prompt = build_advisor_prompt(
+        user_message="",
+        tax_year=2026,
+        computation=comp,
+        profile={"filing_status": "single", "residency_mode": "ca_full"},
+        side_entities=[],
+        bridges={},
+        attachments=[fname],
+    )
+    assert f"/workspace/attachments/{fname}" in prompt
+    assert "read_file" in prompt
+
+    # 4. Delete removes the file
+    assert c_alice.delete(att["url"]).status_code == 200
+    assert c_alice.get(att["url"]).status_code == 404
+
+
+def test_advisor_update_and_delete_proposals_for_payments_income_deductions(tmp_path: Path) -> None:
+    app = create_tax_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    user = _login(client, "alice@example.com")
+    uid = user["id"]
+    db = app.state.db
+
+    # Create sample rows in 2026
+    pay1 = db.create_payment(uid, 2026, {"jurisdiction": "federal", "payment_type": "estimated_q1", "pay_date": "2026-01-15", "amount_usd": 10000.0, "source_origin": "spending_bridge"})
+    pay2 = db.create_payment(uid, 2026, {"jurisdiction": "federal", "payment_type": "refund", "pay_date": "2026-05-01", "amount_usd": 20000.0, "source_origin": "spending_bridge"})
+    inc1 = db.create_income(uid, 2026, {"category": "interest_bank", "label": "Bank Interest", "amount_usd": 5000.0})
+    ded1 = db.create_deduction(uid, 2026, {"category": "charity_cash", "label": "Charity", "amount_usd": 1000.0, "receipt_verified": False})
+
+    thr = db.get_or_create_active_thread(uid)
+    msg = db.add_chat_message(uid, thr["id"], role="assistant", content="Cleaning up your ledger.")
+
+    p_move = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="update_tax_payment",
+        title="Move 2026-01-15 IRS payment to 2025 Q4",
+        summary="Reassign Jan 15 Q4 payment to 2025",
+        payload={"payment_id": pay1["id"], "tax_year": 2025, "payment_type": "estimated_q4", "memo": "2025 Q4"},
+    )
+    p_del = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="delete_tax_payment",
+        title="Remove 2025 refund from 2026",
+        summary="Delete misassigned refund row",
+        payload={"payment_id": pay2["id"]},
+    )
+    p_inc = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="update_income_item",
+        title="Reclassify Treasury Interest",
+        summary="Exempt from CA/NY",
+        payload={"item_id": inc1["id"], "category": "interest_treasury"},
+    )
+    p_ded = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="update_deduction_item",
+        title="Verify Receipt",
+        summary="Mark verified",
+        payload={"item_id": ded1["id"], "receipt_verified": True},
+    )
+
+    for prop in (p_move, p_del, p_inc, p_ded):
+        r = client.post(f"/api/chat/proposals/{prop['id']}/apply?tax_year=2026")
+        assert r.status_code == 200
+        assert r.json()["proposal"]["status"] == "applied"
+
+    # Verify results across 2026 and 2025
+    ov_2026 = client.get("/api/overview?tax_year=2026").json()
+    assert len(ov_2026["tax_payments"]) == 0
+    assert ov_2026["income_items"][0]["category"] == "interest_treasury"
+    assert ov_2026["deduction_items"][0]["receipt_verified"] is True
+
+    ov_2025 = client.get("/api/overview?tax_year=2025").json()
+    assert len(ov_2025["tax_payments"]) == 1
+    assert ov_2025["tax_payments"][0]["id"] == pay1["id"]
+    assert ov_2025["tax_payments"][0]["payment_type"] == "estimated_q4"
+    assert ov_2025["tax_payments"][0]["source_origin"] == "manual"
+
+
+def test_checklist_due_dates_crud_ics_and_advisor_proposals(tmp_path: Path) -> None:
+    app = create_tax_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    user = _login(client, "alice@example.com")
+    uid = user["id"]
+    db = app.state.db
+
+    # 1. Create a dated custom checklist task
+    created = client.post(
+        "/api/move-checklist",
+        json={
+            "title": "Pay $15,000 NYC DOF Surcharge",
+            "detail": "Submit on or before Dec 31 for 2026 SALT + CA deduction",
+            "category": "tax_deadline",
+            "due_date": "2026-12-31",
+        },
+    )
+    assert created.status_code == 200
+    step = created.json()["step"]
+    assert step["due_date"] == "2026-12-31"
+
+    # 2. Update default checklist step by step_key to assign a due date
+    patched = client.patch(
+        "/api/move-checklist/nyc_dof_primary_exemption",
+        json={"due_date": "2027-12-31", "notes": "Target FY 2028-29 exemption"},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["step"]["due_date"] == "2027-12-31"
+
+    # 3. Verify dated items sort to the top by due_date ASC and appear in .ics export
+    steps = client.get("/api/overview?tax_year=2026").json()["move_checklist"]
+    assert steps[0]["id"] == step["id"]
+    assert steps[1]["step_key"] == "nyc_dof_primary_exemption"
+
+    ics = client.get("/api/reminders.ics?tax_year=2026").text
+    assert "DTSTART;VALUE=DATE:20261231" in ics
+    assert "Tax Action: Pay $15,000 NYC DOF Surcharge" in ics
+    assert "DTSTART;VALUE=DATE:20271231" in ics
+
+    # 4. Advisor add / update / delete checklist proposals work cleanly
+    thr = db.get_or_create_active_thread(uid)
+    msg = db.add_chat_message(uid, thr["id"], role="assistant", content="Scheduled tasks.")
+    p_add = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="add_checklist_item",
+        title="Confirm 1099-G",
+        summary="Check CA refund taxability",
+        payload={"title": "Check CA 1099-G Refund Taxability", "due_date": "2027-02-01", "category": "tax_deadline"},
+    )
+    r_add = client.post(f"/api/chat/proposals/{p_add['id']}/apply?tax_year=2026")
+    assert r_add.status_code == 200
+    assert "2027-02-01" in r_add.json()["detail"]
+
+    p_upd = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="update_checklist_item",
+        title="Schedule CA LLC Cancellation",
+        summary="Before Dec 31, 2027",
+        payload={"step_key": "ca_llc_sos_cancel", "due_date": "2027-12-15", "notes": "File LLC-4/7"},
+    )
+    assert client.post(f"/api/chat/proposals/{p_upd['id']}/apply?tax_year=2026").status_code == 200
+
+    p_del = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="delete_checklist_item",
+        title="Remove custom task",
+        summary="Done",
+        payload={"step_id": step["id"]},
+    )
+    assert client.post(f"/api/chat/proposals/{p_del['id']}/apply?tax_year=2026").status_code == 200
+
+    # Updating a deleted/stale step_id gracefully recreates the task instead of 404ing Apply All!
+    p_stale = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        proposal_type="update_checklist_item",
+        title="Set Dec 31 deadline on LLC exit",
+        summary="File LLC-4/7 before year-end",
+        payload={"step_id": "chk_deleted_id_999", "due_date": "2026-12-31", "notes": "Recreated cleanly"},
+    )
+    r_stale = client.post(f"/api/chat/proposals/{p_stale['id']}/apply?tax_year=2026")
+    assert r_stale.status_code == 200
+    assert "2026-12-31" in r_stale.json()["detail"]
+
+    steps_after = client.get("/api/overview?tax_year=2026").json()["move_checklist"]
+    assert all(s["id"] != step["id"] for s in steps_after)
+    assert any(s["title"] == "Check CA 1099-G Refund Taxability" and s["due_date"] == "2027-02-01" for s in steps_after)
+    assert any(s["step_key"] == "ca_llc_sos_cancel" and s["due_date"] == "2027-12-15" for s in steps_after)
+    assert any(s["title"] == "Set Dec 31 deadline on LLC exit" and s["due_date"] == "2026-12-31" for s in steps_after)
+
+
+def test_spending_bridge_auto_creates_and_updates_hobby_llc(tmp_path: Path) -> None:
+    fake = {
+        "spending": {
+            "found": True,
+            "tax_year": 2026,
+            "llc_label": "Studio Hobby LLC",
+            "tax_payments": [],
+            "llc": {
+                "gross_inflows_usd": 0.0,
+                "gross_expenses_usd": 2_450.0,
+                "tx_count": 6,
+                "has_inflows": False,
+                "has_llc_account": True,
+                "ca_800_paid": True,
+                "ca_800_paid_date": "2026-03-10",
+            },
+        }
+    }
+    app = create_tax_app(_make_settings(tmp_path), bridge_fetcher=lambda _e, _y: fake)
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    # Syncing Spending when no LLC exists auto-creates it with label, $0 inflows, expenses, and CA $800 paid status!
+    r1 = client.post("/api/bridges/sync", json={"tax_year": 2026, "source": "spending"})
+    assert r1.status_code == 200
+    assert r1.json()["summary"]["llc_synced"] == 1
+    ents = r1.json()["state"]["side_entities"]
+    assert len(ents) == 1
+    assert ents[0]["name"] == "Studio Hobby LLC"
+    assert ents[0]["gross_revenue_usd"] == 0.0
+    assert ents[0]["expenses_usd"] == 2_450.0
+    assert ents[0]["ca_568_status"] == "paid"
+
+    # Second sync updates existing entity without duplicating
+    fake["spending"]["llc"]["gross_expenses_usd"] = 2_900.0
+    r2 = client.post("/api/bridges/sync", json={"tax_year": 2026, "source": "spending"})
+    assert r2.status_code == 200
+    ents2 = r2.json()["state"]["side_entities"]
+    assert len(ents2) == 1
+    assert ents2[0]["expenses_usd"] == 2_900.0
+

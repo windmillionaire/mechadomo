@@ -535,7 +535,29 @@ def test_internal_context_bridge_for_tax_checkup(tmp_path: Path) -> None:
         json={"name": "Hobby LLC Checking", "institution": "Chase", "account_type": "checking", "entity_scope": "llc"},
     ).json()["account"]
 
-    # Record tax payments + LLC expense (0 gross LLC inflows)
+    # Record tax payments + prior-year Jan 15 Q4 + spring refund + LLC expense (0 gross LLC inflows)
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-01-15",
+            "merchant_name": "IRS USATAXPYMT",
+            "amount_usd": -10000.0,
+            "flow_kind": "tax",
+            "entity_scope": "personal",
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-05-01",
+            "merchant_name": "IRS TREAS 310 TAX REF",
+            "amount_usd": 20000.0,
+            "flow_kind": "tax",
+            "entity_scope": "personal",
+        },
+    ).status_code == 200
     assert client.post(
         "/api/transactions",
         json={
@@ -561,6 +583,18 @@ def test_internal_context_bridge_for_tax_checkup(tmp_path: Path) -> None:
     assert client.post(
         "/api/transactions",
         json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-07-15",
+            "merchant_name": "IRS USATAXPYMT",
+            "amount_usd": -12000.0,
+            "flow_kind": "tax",
+            "entity_scope": "personal",
+            "memo": "2026 Q2 late estimated",
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/transactions",
+        json={
             "account_id": llc_acc["id"],
             "tx_date": "2026-03-10",
             "merchant_name": "CA FTB FORM 3522 LLC TAX",
@@ -579,12 +613,33 @@ def test_internal_context_bridge_for_tax_checkup(tmp_path: Path) -> None:
     body = res.json()
     assert body["found"] is True
     assert body["tax_year"] == 2026
-    assert body["tax_paid_usd"] == 8500.0
+    # Only true 2026 estimated payments (6000 + 2500 + 12000 = 20500); Jan 15 Q4 & May 1 refund belong to 2025!
+    assert body["tax_paid_usd"] == 20500.0
+    assert body["tax_refunds_usd"] == 0.0
     assert body["llc"]["gross_inflows_usd"] == 0.0
     assert body["llc"]["gross_expenses_usd"] == 800.0
     assert body["llc"]["has_inflows"] is False
+    assert body["llc"]["has_llc_account"] is True
+    assert body["llc"]["ca_800_paid"] is True
+    assert body["llc"]["ca_800_paid_date"] == "2026-03-10"
     jurisdictions = {p["jurisdiction"] for p in body["tax_payments"]}
     assert {"federal", "ca"}.issubset(jurisdictions)
+    july_pay = next(p for p in body["tax_payments"] if p["tx_date"] == "2026-07-15")
+    assert july_pay["inferred_payment_type"] == "estimated_q2"
+
+    # Prior year (2025) picks up Jan 15 2026 Q4 payment & May 1 2026 refund cleanly
+    res_2025 = client.get(
+        "/internal/context",
+        params={"email": "alice@example.com", "tax_year": 2025},
+        headers={"Authorization": "Bearer bridge-secret-xyz"},
+    )
+    assert res_2025.status_code == 200
+    body_2025 = res_2025.json()
+    assert body_2025["tax_paid_usd"] == 10000.0
+    assert body_2025["tax_refunds_usd"] == 20000.0
+    by_dt_2025 = {p["tx_date"]: p for p in body_2025["tax_payments"]}
+    assert by_dt_2025["2026-01-15"]["inferred_payment_type"] == "estimated_q4"
+    assert by_dt_2025["2026-05-01"]["inferred_payment_type"] == "refund"
 
 
 

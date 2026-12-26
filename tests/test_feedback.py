@@ -205,14 +205,19 @@ def test_host_ingest_scrubs_pii_caps_turns_and_cleans_up(tmp_path: Path) -> None
 
     spooled = sorted(outbox.glob("*.json"))
     assert len(spooled) == 2
-    first = json.loads(spooled[0].read_text(encoding="utf-8"))
+    records = [(p, json.loads(p.read_text(encoding="utf-8"))) for p in spooled]
+    for p, _rec in records:
+        assert (p.stat().st_mode & 0o777) == 0o600
+    by_category = {rec["category"]: rec for _p, rec in records}
+    assert set(by_category) == {"bug_or_parser", "feature_idea"}
+    first = by_category["bug_or_parser"]
     assert "[REDACTED-EMAIL]" in first["title"]
     assert "[REDACTED-SSN]" in first["detail"]
     assert "[REDACTED-NUM]" in first["detail"]
     assert "[REDACTED-EIN]" in first["user_context"]
     assert first["app_key"] == "spending"
     assert first["meta"]["release"] == "spending@abc1234"
-    assert (spooled[0].stat().st_mode & 0o777) == 0o600
+    assert by_category["feature_idea"]["title"] == "Second item"
 
     p1 = append_feedback_instructions("Base prompt", app_key="spending", is_followup=False)
     assert "toolbox-feedback" in p1 and "user_request" in p1

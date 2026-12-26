@@ -6,8 +6,8 @@ import {
   renderCauseDonut,
   renderMonthlyFlowChart,
   renderOrg990MiniChart,
-} from "./charts.js?v=9";
-import { renderMarkdown } from "./markdown.js?v=9";
+} from "./charts.js?v=10";
+import { formatAuditMarkdown, renderMarkdown } from "./markdown.js?v=10";
 
 const LS_PREFIX = "giving.";
 const PROPS_FENCE = "giving-proposal";
@@ -44,7 +44,10 @@ const state = {
   activeThreadId: "",
   activeThread: null,
   streaming: false,
+  selectedOrgId: "",
+  selectedOrgDetail: null,
   activeOrgId: "",
+  orgModalTab: "analysis",
   editingGrantId: "",
   editingContribId: "",
   editingSlateId: "",
@@ -58,6 +61,7 @@ let _advisorThreadsInFlight = null;
 let _gsiRendered = false;
 let _userScrolledUp = false;
 let _lastUserPrompt = "";
+let _dossierLoadSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 
@@ -468,30 +472,81 @@ function wirePopoverPositionFallback(btnId, popId) {
   });
 }
 
-// ── URL Hash State & Tabs ────────────────────────────────────────────────────
+// ── URL Routing (/orgs/<id> + Hash Filters) & Tabs ───────────────────────────
 
-function syncHashState() {
+function safeExternalUrl(raw) {
+  if (!raw) return null;
+  try {
+    const parsed = new URL(String(raw).trim());
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function isModifiedLinkClick(e) {
+  return Boolean(e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0);
+}
+
+function buildFilterHashParams({ includeTab = true } = {}) {
   const params = new URLSearchParams();
-  if (state.activeTab !== "overview") params.set("tab", state.activeTab);
+  if (includeTab && state.activeTab !== "overview") params.set("tab", state.activeTab);
   if (state.timeframe !== "12m") params.set("tf", state.timeframe);
   if (state.timeframe === "full_year" && state.year) params.set("yr", state.year);
   if (state.channel !== "all") params.set("ch", state.channel);
-  const s = params.toString();
-  const next = s ? `#${s}` : "#";
-  if (window.location.hash !== next) {
-    window.history.replaceState(null, "", next === "#" ? window.location.pathname : next);
+  return params.toString();
+}
+
+function orgDossierUrl(orgId) {
+  const hash = buildFilterHashParams({ includeTab: false });
+  return `/orgs/${encodeURIComponent(orgId)}${hash ? `#${hash}` : ""}`;
+}
+
+function createOrgLink(orgId, label, { className = "org-link", ariaLabel = "" } = {}) {
+  const a = document.createElement("a");
+  a.className = className;
+  a.href = orgDossierUrl(orgId);
+  a.textContent = label;
+  if (ariaLabel) a.setAttribute("aria-label", ariaLabel);
+  a.addEventListener("click", (e) => {
+    if (isModifiedLinkClick(e)) return;
+    e.preventDefault();
+    openOrgDossier(orgId, { pushHistory: true });
+  });
+  return a;
+}
+
+function syncHashState({ push = false } = {}) {
+  const basePath = state.selectedOrgId ? `/orgs/${encodeURIComponent(state.selectedOrgId)}` : "/";
+  const hashStr = buildFilterHashParams({ includeTab: !state.selectedOrgId });
+  const nextUrl = `${basePath}${hashStr ? `#${hashStr}` : ""}`;
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  if (currentUrl !== nextUrl) {
+    if (push) window.history.pushState(null, "", nextUrl);
+    else window.history.replaceState(null, "", nextUrl);
   }
 }
 
 function applyHashState({ resetDefaults = true } = {}) {
   const raw = window.location.hash.replace(/^#/, "");
   const params = new URLSearchParams(raw);
+  const pathMatch = window.location.pathname.match(/^\/orgs\/([^/]+)\/?$/);
+  const pathOrgId = pathMatch ? decodeURIComponent(pathMatch[1]) : "";
+  const hashOrgId = params.get("org") || "";
+  const routeOrgId = pathOrgId || hashOrgId;
+
   if (resetDefaults) {
     state.activeTab = "overview";
     state.timeframe = "12m";
     state.year = "";
     state.channel = "all";
+    state.selectedOrgId = "";
+    state.selectedOrgDetail = null;
   }
+
   const t = params.get("tab");
   if (t && ["overview", "orgs", "ledger", "thesis"].includes(t)) state.activeTab = t;
   const tf = params.get("tf");
@@ -500,13 +555,31 @@ function applyHashState({ resetDefaults = true } = {}) {
   const ch = params.get("ch");
   if (ch && ["all", "daf", "direct"].includes(ch)) state.channel = ch;
 
+  if (routeOrgId) {
+    state.selectedOrgId = routeOrgId;
+    state.activeOrgId = routeOrgId;
+    state.activeTab = "orgs";
+  } else {
+    state.selectedOrgId = "";
+    state.selectedOrgDetail = null;
+  }
+
   $("timeframe-select").value = state.timeframe;
   updateTimeframeInputsVisibility();
   updateChannelButtons();
-  switchTab(state.activeTab, { updateHash: false });
+  switchTab(state.activeTab, { updateHash: false, clearOrg: !state.selectedOrgId });
+  if (hashOrgId && !pathOrgId) {
+    syncHashState({ push: false });
+  }
 }
 
-function switchTab(tabKey, { updateHash = true } = {}) {
+function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHistory = false } = {}) {
+  const wasViewingOrg = Boolean(state.selectedOrgId);
+  if (clearOrg && state.selectedOrgId) {
+    state.selectedOrgId = "";
+    state.selectedOrgDetail = null;
+    document.title = "Giving Planner";
+  }
   state.activeTab = tabKey;
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const active = btn.dataset.tab === tabKey;
@@ -515,10 +588,12 @@ function switchTab(tabKey, { updateHash = true } = {}) {
       btn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
     }
   });
+  const showDossier = Boolean(state.selectedOrgId);
   ["overview", "orgs", "ledger", "thesis"].forEach((k) => {
-    $(`panel-${k}`).hidden = k !== tabKey;
+    $(`panel-${k}`).hidden = showDossier || k !== tabKey;
   });
-  if (updateHash) syncHashState();
+  $("panel-org-detail").hidden = !showDossier;
+  if (updateHash) syncHashState({ push: pushHistory || wasViewingOrg });
 }
 
 function switchLedgerSubview(subKey) {
@@ -570,6 +645,9 @@ async function refreshAll() {
   renderSlates();
   renderThesisSettings();
   populateDatalistsAndSelects();
+  if (state.selectedOrgId) {
+    await loadAndRenderOrgDossier(state.selectedOrgId);
+  }
 }
 
 function renderTopbarAndYears() {
@@ -739,9 +817,13 @@ function renderOverview() {
       const pill = document.createElement("span");
       pill.className = `pill ${item.severity === "danger" ? "pill-danger" : "pill-warn"}`;
       pill.textContent = item.severity === "danger" ? "Action" : "Review";
-      const nm = document.createElement("strong");
-      nm.textContent = item.org_name;
-      title.append(pill, nm);
+      if (item.org_id) {
+        title.append(pill, createOrgLink(item.org_id, item.org_name));
+      } else {
+        const nm = document.createElement("strong");
+        nm.textContent = item.org_name;
+        title.append(pill, nm);
+      }
       const flags = document.createElement("div");
       flags.className = "meta-inline";
       flags.textContent = (item.flags || []).join(" · ");
@@ -749,11 +831,10 @@ function renderOverview() {
 
       row.append(left);
       if (item.org_id) {
-        const btn = document.createElement("button");
-        btn.type = "button";
-        btn.className = "btn btn-sm";
-        btn.textContent = "Inspect";
-        btn.addEventListener("click", () => openOrgModal(item.org_id));
+        const btn = createOrgLink(item.org_id, "Inspect", {
+          className: "btn btn-sm",
+          ariaLabel: `Inspect ${item.org_name}`,
+        });
         row.append(btn);
       } else if (item.kind === "estimated_dates") {
         const btn = document.createElement("button");
@@ -790,19 +871,11 @@ function verdictLabel(verdict) {
   }[verdict] || "Unreviewed";
 }
 
-function renderOrgsTable() {
-  const tbody = $("orgs-tbody");
-  tbody.replaceChildren();
+function getFilteredOrgs() {
   const orgs = state.overview?.organizations || [];
-  const unassignedCount = orgs.filter((o) => !o.cause_bucket_id && o.status !== "sunset").length;
-  const autoAssignBtn = $("auto-assign-causes-btn");
-  if (autoAssignBtn) {
-    autoAssignBtn.hidden = unassignedCount === 0;
-    autoAssignBtn.textContent = `Categorize ${unassignedCount} Unassigned with AI`;
-  }
   const q = state.orgSearch.trim().toLowerCase();
-
-  const filtered = orgs.filter((o) => {
+  return orgs.filter((o) => {
+    if (state.orgFilter === "audited" && !o.latest_audit && (!o.verdict || o.verdict === "unreviewed")) return false;
     if (state.orgFilter === "needs_audit" && !["overdue", "unreviewed", "due_soon"].includes(o.freshness)) return false;
     if (state.orgFilter === "active" && o.status !== "active") return false;
     if (state.orgFilter === "candidate" && o.status !== "candidate") return false;
@@ -815,6 +888,19 @@ function renderOrgsTable() {
     }
     return true;
   });
+}
+
+function renderOrgsTable() {
+  const tbody = $("orgs-tbody");
+  tbody.replaceChildren();
+  const orgs = state.overview?.organizations || [];
+  const unassignedCount = orgs.filter((o) => !o.cause_bucket_id && o.status !== "sunset").length;
+  const autoAssignBtn = $("auto-assign-causes-btn");
+  if (autoAssignBtn) {
+    autoAssignBtn.hidden = unassignedCount === 0;
+    autoAssignBtn.textContent = `Categorize ${unassignedCount} Unassigned with AI`;
+  }
+  const filtered = getFilteredOrgs();
 
   if (!filtered.length) {
     const tr = document.createElement("tr");
@@ -830,15 +916,10 @@ function renderOrgsTable() {
   for (const o of filtered) {
     const tr = document.createElement("tr");
 
-    // Th: Organization
+    // Th: Organization (real /orgs/<id> URL link — supports Cmd/middle-click in new tab)
     const th = document.createElement("th");
     th.scope = "row";
-    const nmLink = document.createElement("button");
-    nmLink.type = "button";
-    nmLink.className = "btn-ghost";
-    nmLink.style.cssText = "border:none;background:none;padding:0;font:inherit;font-weight:600;color:var(--text);cursor:pointer;text-align:left;";
-    nmLink.textContent = o.name;
-    nmLink.addEventListener("click", () => openOrgModal(o.id));
+    const nmLink = createOrgLink(o.id, o.name);
     const sub = document.createElement("div");
     sub.className = "meta-inline num";
     const loc = [o.city, o.state].filter(Boolean).join(", ");
@@ -947,17 +1028,17 @@ function renderOrgsTable() {
     tdAct.className = "num";
     const acts = document.createElement("div");
     acts.className = "row-actions";
-    const auditBtn = document.createElement("button");
-    auditBtn.type = "button";
-    auditBtn.className = "btn btn-sm";
-    auditBtn.textContent = "Audit";
-    auditBtn.addEventListener("click", () => openOrgModal(o.id));
+    const reviewLink = createOrgLink(o.id, "Review", {
+      className: "btn btn-sm",
+      ariaLabel: `Review ${o.name}`,
+    });
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
     aiBtn.className = "btn btn-sm";
     aiBtn.textContent = "AI Check";
+    aiBtn.setAttribute("aria-label", `AI Check ${o.name}`);
     aiBtn.addEventListener("click", () => promptOrgAiAudit(o));
-    acts.append(auditBtn, aiBtn);
+    acts.append(reviewLink, aiBtn);
     tdAct.append(acts);
 
     tr.append(th, tdCause, tdAmt, tdCad, td990, tdAud, tdAct);
@@ -990,12 +1071,7 @@ function renderLedgerTables() {
 
       const tdOrg = document.createElement("td");
       tdOrg.dataset.label = "Organization";
-      const oBtn = document.createElement("button");
-      oBtn.type = "button";
-      oBtn.style.cssText = "border:none;background:none;padding:0;font:inherit;font-weight:600;color:var(--text);cursor:pointer;text-align:left;";
-      oBtn.textContent = g.org_name;
-      oBtn.addEventListener("click", () => openOrgModal(g.org_id));
-      tdOrg.append(oBtn);
+      tdOrg.append(createOrgLink(g.org_id, g.org_name));
       if (g.designation || g.memo) {
         const m = document.createElement("div");
         m.className = "meta-inline";
@@ -1297,17 +1373,39 @@ function renderSlates() {
       for (const it of s.items) {
         const row = document.createElement("div");
         row.className = "holding-row";
-        row.innerHTML = `
-          <div>
-            <span class="strong">${escapeHtml(it.org_name)}</span>
-            ${it.cause_name ? `<span class="meta-inline"> · ${escapeHtml(it.cause_name)}</span>` : ""}
-            ${it.rationale ? `<div class="meta-inline">${escapeHtml(it.rationale)}</div>` : ""}
-          </div>
-          <div class="row-inline num">
-            ${it.submitted_grant_id ? `<span class="pill pill-ok">Recorded</span>` : ""}
-            <strong>${fmtUsd(it.amount_usd)}</strong>
-          </div>
-        `;
+        const info = document.createElement("div");
+        if (it.org_id) {
+          info.append(createOrgLink(it.org_id, it.org_name));
+        } else {
+          const sp = document.createElement("span");
+          sp.className = "strong";
+          sp.textContent = it.org_name;
+          info.append(sp);
+        }
+        if (it.cause_name) {
+          const cs = document.createElement("span");
+          cs.className = "meta-inline";
+          cs.textContent = ` · ${it.cause_name}`;
+          info.append(cs);
+        }
+        if (it.rationale) {
+          const rt = document.createElement("div");
+          rt.className = "meta-inline";
+          rt.textContent = it.rationale;
+          info.append(rt);
+        }
+        const right = document.createElement("div");
+        right.className = "row-inline num";
+        if (it.submitted_grant_id) {
+          const rec = document.createElement("span");
+          rec.className = "pill pill-ok";
+          rec.textContent = "Recorded";
+          right.append(rec);
+        }
+        const amtEl = document.createElement("strong");
+        amtEl.textContent = fmtUsd(it.amount_usd);
+        right.append(amtEl);
+        row.append(info, right);
         ul.append(row);
       }
       card.append(ul);
@@ -1596,12 +1694,770 @@ function renderImportPreview() {
   host.append(stack);
 }
 
+// ── Shared Effectiveness Scorecard, Markdown Audit & Dossier Renderers ───────
+
+const SCORE_AXES = [
+  { key: "score_evidence", label: "Evidence & Outcomes" },
+  { key: "score_cost_effectiveness", label: "Cost-Effectiveness" },
+  { key: "score_room_for_funding", label: "Room for Funding" },
+  { key: "score_transparency", label: "Transparency & 990" },
+  { key: "score_alignment", label: "Values Alignment" },
+];
+
+function computeAuditAverage(audit) {
+  if (!audit) return null;
+  const vals = SCORE_AXES.map((a) => audit[a.key]).filter((v) => v !== null && v !== undefined && !Number.isNaN(Number(v)));
+  if (!vals.length) return null;
+  return vals.reduce((sum, v) => sum + Number(v), 0) / vals.length;
+}
+
+const EXTERNAL_RATING_LABELS = {
+  givewell: "GiveWell",
+  gwwc: "GWWC",
+  giving_what_we_can: "Giving What We Can",
+  charity_navigator: "Charity Navigator",
+  candid: "Candid / GuideStar",
+  guidestar: "GuideStar",
+  founders_pledge: "Founders Pledge",
+  animal_charity_evaluators: "Animal Charity Evaluators",
+};
+
+function formatExternalRatingKey(rawKey) {
+  const norm = String(rawKey || "").trim().toLowerCase().replace(/\s+/g, "_");
+  if (EXTERNAL_RATING_LABELS[norm]) return EXTERNAL_RATING_LABELS[norm];
+  return String(rawKey || "")
+    .replace(/_/g, " ")
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+function scoreToneClass(score) {
+  const n = Number(score);
+  if (n >= 4) return "tone-ok";
+  if (n <= 2) return "tone-danger";
+  return "tone-warn";
+}
+
+function renderScorecardBlock(container, audit) {
+  container.replaceChildren();
+  if (!audit) return;
+
+  const hasScores = SCORE_AXES.some((a) => audit[a.key] !== null && audit[a.key] !== undefined);
+  const extRatings = Object.entries(audit.external_ratings || {}).filter(
+    ([, val]) => val !== null && val !== undefined && String(val).trim() !== "",
+  );
+  if (!hasScores && !extRatings.length) return;
+
+  const wrap = document.createElement("div");
+  wrap.className = "scorecard-wrap";
+
+  if (hasScores) {
+    const grid = document.createElement("div");
+    grid.className = "scorecard-bars-grid";
+    for (const axis of SCORE_AXES) {
+      const raw = audit[axis.key];
+      const hasVal = raw !== null && raw !== undefined && !Number.isNaN(Number(raw));
+      const numVal = hasVal ? Math.max(0, Math.min(5, Number(raw))) : 0;
+
+      const meter = document.createElement("div");
+      meter.className = "score-meter";
+      const head = document.createElement("div");
+      head.className = "score-meter-head";
+      const lbl = document.createElement("span");
+      lbl.className = "score-meter-label";
+      lbl.textContent = axis.label;
+      const val = document.createElement("span");
+      val.className = "score-meter-val num";
+      val.textContent = hasVal ? `${numVal} / 5` : "—";
+      head.append(lbl, val);
+
+      const track = document.createElement("div");
+      track.className = "score-meter-track";
+      const fill = document.createElement("div");
+      fill.className = `score-meter-fill${hasVal ? ` ${scoreToneClass(numVal)}` : ""}`;
+      fill.style.width = hasVal ? `${(numVal / 5) * 100}%` : "0%";
+      track.append(fill);
+
+      meter.append(head, track);
+      grid.append(meter);
+    }
+    wrap.append(grid);
+  }
+
+  if (extRatings.length) {
+    const strip = document.createElement("div");
+    strip.className = "external-ratings-strip";
+    for (const [k, v] of extRatings) {
+      const item = document.createElement("span");
+      item.className = "external-rating-item";
+      const kEl = document.createElement("span");
+      kEl.className = "external-rating-key";
+      kEl.textContent = `${formatExternalRatingKey(k)}:`;
+      const vEl = document.createElement("span");
+      vEl.textContent = String(v);
+      item.append(kEl, vEl);
+      strip.append(item);
+    }
+    wrap.append(strip);
+  }
+
+  container.append(wrap);
+}
+
+function renderAuditEntryCard(audit, { showScores = true } = {}) {
+  const card = document.createElement("div");
+  card.className = "audit-entry-card";
+
+  const head = document.createElement("div");
+  head.className = "audit-entry-head";
+  const left = document.createElement("div");
+  left.className = "row-inline";
+  const vPill = document.createElement("span");
+  vPill.className = `pill ${verdictPillClass(audit.verdict)}`;
+  vPill.textContent = verdictLabel(audit.verdict);
+  left.append(vPill);
+
+  const avg = computeAuditAverage(audit);
+  if (avg !== null) {
+    const sPill = document.createElement("span");
+    sPill.className = "pill pill-muted num";
+    sPill.textContent = `${avg.toFixed(1)}/5`;
+    left.append(sPill);
+  }
+
+  const meta = document.createElement("span");
+  meta.className = "meta-inline num";
+  meta.style.marginTop = "0";
+  meta.textContent = `${audit.reviewed_at || ""}${audit.created_by ? ` · by ${audit.created_by}` : ""}`;
+  head.append(left, meta);
+  card.append(head);
+
+  if (showScores) {
+    const parts = SCORE_AXES.filter((a) => audit[a.key] !== null && audit[a.key] !== undefined).map(
+      (a) => `${a.label.split(" ")[0]} ${audit[a.key]}/5`,
+    );
+    if (parts.length) {
+      const line = document.createElement("div");
+      line.className = "audit-mini-scores num";
+      line.textContent = parts.join(" · ");
+      card.append(line);
+    }
+  }
+
+  const extEntries = Object.entries(audit.external_ratings || {}).filter(
+    ([, val]) => val !== null && val !== undefined && String(val).trim() !== "",
+  );
+  if (extEntries.length && showScores) {
+    const strip = document.createElement("div");
+    strip.className = "external-ratings-strip";
+    strip.style.paddingTop = "0";
+    strip.style.borderTop = "none";
+    for (const [k, v] of extEntries) {
+      const item = document.createElement("span");
+      item.className = "external-rating-item";
+      const kEl = document.createElement("span");
+      kEl.className = "external-rating-key";
+      kEl.textContent = `${formatExternalRatingKey(k)}:`;
+      const vEl = document.createElement("span");
+      vEl.textContent = String(v);
+      item.append(kEl, vEl);
+      strip.append(item);
+    }
+    card.append(strip);
+  }
+
+  const prose = document.createElement("div");
+  prose.className = "audit-prose";
+  const formatted = formatAuditMarkdown(audit.rationale_md || "");
+  if (formatted) {
+    renderMarkdown(prose, formatted);
+  } else {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No written rationale recorded for this audit.";
+    prose.append(p);
+  }
+  card.append(prose);
+  return card;
+}
+
+function getDossierStepperContext(orgId) {
+  const filtered = getFilteredOrgs();
+  const all = state.overview?.organizations || [];
+  const useFiltered = filtered.some((o) => o.id === orgId);
+  const list = useFiltered ? filtered : all;
+  const idx = list.findIndex((o) => o.id === orgId);
+  const filterLabels = {
+    all: "All",
+    audited: "Audited",
+    needs_audit: "Needs Audit",
+    active: "Active",
+    candidate: "Candidates",
+    watch_sunset: "Watch / Trim / Sunset",
+  };
+  const scopeLabel = useFiltered && state.orgFilter !== "all" ? filterLabels[state.orgFilter] || "Filtered" : "";
+  return { list, idx, scopeLabel };
+}
+
+function stepOrgDossier(delta) {
+  if (!state.selectedOrgId) return;
+  const { list, idx } = getDossierStepperContext(state.selectedOrgId);
+  if (idx < 0 || list.length <= 1) return;
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= list.length) return;
+  openOrgDossier(list[nextIdx].id, { pushHistory: true });
+}
+
+async function openOrgDossier(orgId, { pushHistory = true } = {}) {
+  if (!orgId) return;
+  const sameOrg = state.selectedOrgId === orgId;
+  state.selectedOrgId = orgId;
+  state.activeOrgId = orgId;
+  state.activeTab = "orgs";
+  switchTab("orgs", { updateHash: false, clearOrg: false });
+  syncHashState({ push: pushHistory && !sameOrg });
+  const mainPane = $("workspace-main");
+  if (mainPane) mainPane.scrollTop = 0;
+  await loadAndRenderOrgDossier(orgId);
+}
+
+async function loadAndRenderOrgDossier(orgId) {
+  const seq = ++_dossierLoadSeq;
+  try {
+    const org = await apiFetch(`/api/orgs/${encodeURIComponent(orgId)}`);
+    if (seq !== _dossierLoadSeq || state.selectedOrgId !== orgId) return;
+    state.selectedOrgDetail = org;
+    $("dossier-not-found").hidden = true;
+    $("dossier-content").hidden = false;
+    renderOrgDossier(org);
+  } catch {
+    if (seq !== _dossierLoadSeq || state.selectedOrgId !== orgId) return;
+    state.selectedOrgDetail = null;
+    $("dossier-content").hidden = true;
+    $("dossier-not-found").hidden = false;
+    document.title = "Organization Not Found — Giving Planner";
+  }
+}
+
+function renderOrg990Table(container, filings) {
+  container.replaceChildren();
+  const rows = [...(filings || [])].sort((a, b) => Number(b.tax_year) - Number(a.tax_year));
+  if (!rows.length) return;
+
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrapper stackable-compact";
+  wrap.tabIndex = 0;
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", "IRS Form 990 yearly filings");
+
+  const table = document.createElement("table");
+  table.innerHTML = `
+    <thead>
+      <tr>
+        <th scope="col">Tax Year</th>
+        <th scope="col" class="num">Revenue</th>
+        <th scope="col" class="num">Expenses</th>
+        <th scope="col" class="num">Net Assets</th>
+        <th scope="col" class="num">Reserves</th>
+        <th scope="col" class="num">Filing</th>
+      </tr>
+    </thead>
+  `;
+  const tbody = document.createElement("tbody");
+
+  for (const f of rows) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.className = "num";
+    th.textContent = `FY${f.tax_year}`;
+    const fSub = document.createElement("div");
+    fSub.className = "meta-inline";
+    fSub.textContent = `Form ${f.form_type || "990"}`;
+    th.append(fSub);
+
+    const tdRev = document.createElement("td");
+    tdRev.dataset.label = "Revenue";
+    tdRev.className = "num";
+    tdRev.textContent = fmtCompactUsd(f.total_revenue_usd);
+
+    const tdExp = document.createElement("td");
+    tdExp.dataset.label = "Expenses";
+    tdExp.className = "num";
+    tdExp.textContent = fmtCompactUsd(f.total_expenses_usd);
+    if (f.program_expenses_usd !== null && f.program_expenses_usd !== undefined && Number(f.total_expenses_usd) > 0) {
+      const pSub = document.createElement("div");
+      pSub.className = "meta-inline";
+      pSub.textContent = `${((Number(f.program_expenses_usd) / Number(f.total_expenses_usd)) * 100).toFixed(1)}% prog`;
+      tdExp.append(pSub);
+    }
+
+    const tdNet = document.createElement("td");
+    tdNet.dataset.label = "Net Assets";
+    tdNet.className = "num";
+    tdNet.textContent = fmtCompactUsd(f.net_assets_end_usd);
+
+    const tdRes = document.createElement("td");
+    tdRes.dataset.label = "Reserves";
+    tdRes.className = "num";
+    if (f.months_reserves !== null && f.months_reserves !== undefined) {
+      tdRes.textContent = `${f.months_reserves} mo`;
+      if (Number(f.months_reserves) >= 36) tdRes.classList.add("text-warm", "strong");
+    } else {
+      tdRes.textContent = "—";
+    }
+
+    const tdPdf = document.createElement("td");
+    tdPdf.dataset.label = "Filing";
+    tdPdf.className = "num";
+    const pdfHref = safeExternalUrl(f.pdf_url);
+    if (pdfHref) {
+      const a = document.createElement("a");
+      a.className = "btn btn-sm";
+      a.href = pdfHref;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = "PDF ↗";
+      a.setAttribute("aria-label", `Open FY${f.tax_year} Form 990 PDF`);
+      tdPdf.append(a);
+    } else {
+      tdPdf.innerHTML = `<span class="muted">—</span>`;
+    }
+
+    tr.append(th, tdRev, tdExp, tdNet, tdRes, tdPdf);
+    tbody.append(tr);
+  }
+
+  table.append(tbody);
+  wrap.append(table);
+  container.append(wrap);
+}
+
+function renderOrgGrantsTable(container, org) {
+  container.replaceChildren();
+  const grants = org.grants || [];
+  if (!grants.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No grants recorded to this organization yet.";
+    container.append(p);
+    return;
+  }
+
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrapper stackable-compact dossier-grants-wrap";
+  wrap.tabIndex = 0;
+  wrap.setAttribute("role", "region");
+  wrap.setAttribute("aria-label", `Grants to ${org.name}`);
+
+  const table = document.createElement("table");
+  table.innerHTML = `
+    <thead>
+      <tr>
+        <th scope="col">Date</th>
+        <th scope="col">Channel &amp; Notes</th>
+        <th scope="col" class="num">Amount</th>
+        <th scope="col" class="num">Edit</th>
+      </tr>
+    </thead>
+  `;
+  const tbody = document.createElement("tbody");
+
+  for (const g of grants) {
+    const tr = document.createElement("tr");
+    const th = document.createElement("th");
+    th.scope = "row";
+    th.className = "num";
+    th.textContent = g.grant_date;
+
+    const tdInfo = document.createElement("td");
+    tdInfo.dataset.label = "Channel";
+    const chLbl = { daf: "DAF", direct: "Direct", employer_match: "Match" }[g.channel] || g.channel;
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = chLbl;
+    tdInfo.append(badge);
+    const notes = [g.designation, g.memo].filter(Boolean).join(" · ");
+    if (notes) {
+      const m = document.createElement("div");
+      m.className = "meta-inline";
+      m.textContent = notes;
+      tdInfo.append(m);
+    }
+
+    const tdAmt = document.createElement("td");
+    tdAmt.dataset.label = "Amount";
+    tdAmt.className = "num strong";
+    tdAmt.textContent = fmtExactUsd(g.amount_usd);
+
+    const tdAct = document.createElement("td");
+    tdAct.dataset.label = "Edit";
+    tdAct.className = "num";
+    const edBtn = document.createElement("button");
+    edBtn.type = "button";
+    edBtn.className = "btn btn-sm";
+    edBtn.textContent = "Edit";
+    edBtn.setAttribute("aria-label", `Edit ${g.grant_date} grant`);
+    edBtn.addEventListener("click", () => openGrantModal({ ...g, org_name: org.name }));
+    tdAct.append(edBtn);
+
+    tr.append(th, tdInfo, tdAmt, tdAct);
+    tbody.append(tr);
+  }
+
+  table.append(tbody);
+  wrap.append(table);
+  container.append(wrap);
+}
+
+function renderOrgDocumentsList(container, org, { onAfterDelete }) {
+  container.replaceChildren();
+  const docs = org.documents || [];
+  if (!docs.length) {
+    container.textContent = "No annual reports or 990 PDFs uploaded yet.";
+    return;
+  }
+  for (const d of docs) {
+    const row = document.createElement("div");
+    row.className = "holding-row";
+    const left = document.createElement("span");
+    left.textContent = `${d.filename} (${Math.round((d.text_length || 0) / 1000)}k chars extracted)`;
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon";
+    delBtn.setAttribute("aria-label", `Delete document ${d.filename}`);
+    delBtn.textContent = "×";
+    delBtn.addEventListener("click", async () => {
+      await apiFetch(`/api/orgs/${org.id}/documents/${d.id}`, { method: "DELETE" });
+      await onAfterDelete();
+    });
+    row.append(left, delBtn);
+    container.append(row);
+  }
+}
+
+function renderOrgDossier(org) {
+  const ovOrg = (state.overview?.organizations || []).find((o) => o.id === org.id) || {};
+  const merged = { ...ovOrg, ...org };
+  document.title = `${merged.name} — Giving Planner`;
+
+  // Stepper & quick-jump select
+  const { list, idx, scopeLabel } = getDossierStepperContext(merged.id);
+  const jumpSel = $("dossier-org-jump");
+  jumpSel.replaceChildren();
+  for (const o of list) {
+    const vTxt = verdictLabel(o.verdict);
+    const scTxt = o.avg_score !== null && o.avg_score !== undefined ? ` ${o.avg_score.toFixed(1)}/5` : "";
+    jumpSel.append(new Option(`${o.name} — ${vTxt}${scTxt}`, o.id));
+  }
+  if (idx >= 0) jumpSel.value = merged.id;
+  $("dossier-prev-btn").disabled = idx <= 0;
+  $("dossier-next-btn").disabled = idx < 0 || idx >= list.length - 1;
+  $("dossier-position-label").textContent =
+    idx >= 0 ? `${idx + 1} of ${list.length}${scopeLabel ? ` · ${scopeLabel}` : ""}` : "";
+
+  const backHref = `/${buildFilterHashParams({ includeTab: true }) ? `#${buildFilterHashParams({ includeTab: true })}` : "#tab=orgs"}`;
+  $("dossier-back-btn").href = backHref;
+  $("dossier-not-found-back").href = backHref;
+
+  // Hero Header
+  $("dossier-org-name").textContent = merged.name;
+  const vPill = $("dossier-verdict-pill");
+  vPill.className = `pill ${verdictPillClass(merged.verdict)}`;
+  vPill.textContent = verdictLabel(merged.verdict);
+
+  const avgScore = merged.avg_score ?? computeAuditAverage(merged.latest_audit);
+  const sPill = $("dossier-score-pill");
+  if (avgScore !== null && avgScore !== undefined) {
+    sPill.textContent = `${Number(avgScore).toFixed(1)} / 5`;
+    sPill.hidden = false;
+  } else {
+    sPill.hidden = true;
+  }
+
+  // Meta line: cause swatch, status, EIN + ProPublica link, city/state, NTEE, website
+  const metaLine = $("dossier-meta-line");
+  metaLine.replaceChildren();
+  if (merged.cause_name) {
+    const causeBtn = document.createElement("button");
+    causeBtn.type = "button";
+    causeBtn.className = "badge";
+    causeBtn.style.cursor = "pointer";
+    causeBtn.title = `Filter organizations in ${merged.cause_name}`;
+    const wrap = document.createElement("span");
+    wrap.className = "swatch-label";
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = merged.cause_color || "var(--accent)";
+    sw.style.marginTop = "0.14rem";
+    const sp = document.createElement("span");
+    sp.textContent = merged.cause_name;
+    wrap.append(sw, sp);
+    causeBtn.append(wrap);
+    causeBtn.addEventListener("click", () => {
+      state.orgCauseFilter = merged.cause_bucket_id || "";
+      $("org-cause-filter").value = state.orgCauseFilter;
+      switchTab("orgs", { pushHistory: true });
+      renderOrgsTable();
+    });
+    metaLine.append(causeBtn);
+  }
+  if (merged.status) {
+    const st = document.createElement("span");
+    st.className = "badge";
+    st.textContent = merged.status.charAt(0).toUpperCase() + merged.status.slice(1);
+    metaLine.append(st);
+  }
+  const loc = [merged.city, merged.state].filter(Boolean).join(", ");
+  const metaBits = [
+    merged.ein_formatted ? `EIN ${merged.ein_formatted}` : "No EIN linked",
+    loc,
+    merged.ntee_code ? `NTEE ${merged.ntee_code}` : "",
+  ].filter(Boolean);
+  const bitsSpan = document.createElement("span");
+  bitsSpan.className = "num";
+  bitsSpan.textContent = metaBits.join(" · ");
+  metaLine.append(bitsSpan);
+
+  if (merged.ein) {
+    const ppLink = document.createElement("a");
+    ppLink.href = `https://projects.propublica.org/nonprofits/organizations/${encodeURIComponent(merged.ein)}`;
+    ppLink.target = "_blank";
+    ppLink.rel = "noopener noreferrer";
+    ppLink.textContent = "ProPublica 990 ↗";
+    metaLine.append(ppLink);
+  }
+  const webHref = safeExternalUrl(merged.website);
+  if (webHref) {
+    const wLink = document.createElement("a");
+    wLink.href = webHref;
+    wLink.target = "_blank";
+    wLink.rel = "noopener noreferrer";
+    wLink.textContent = "Website ↗";
+    metaLine.append(wLink);
+  }
+
+  // Radar Flags (omit redundant "Verdict: ..." since the verdict pill sits right in the hero title)
+  const flagsRow = $("dossier-flags-row");
+  flagsRow.replaceChildren();
+  const flags = (merged.flags || []).filter((fl) => !/^verdict:/i.test(String(fl).trim()));
+  if (flags.length) {
+    flagsRow.hidden = false;
+    for (const fl of flags) {
+      const fp = document.createElement("span");
+      fp.className = `pill ${/trim|sunset|overdue/i.test(fl) ? "pill-danger" : "pill-warn"}`;
+      fp.textContent = fl;
+      flagsRow.append(fp);
+    }
+  } else {
+    flagsRow.hidden = true;
+  }
+
+  const revMeta = $("dossier-reviewed-meta");
+  if (merged.latest_audit) {
+    revMeta.textContent = `Audited ${merged.latest_audit.reviewed_at} · by ${merged.latest_audit.created_by}`;
+  } else if (merged.last_reviewed_at) {
+    revMeta.textContent = `Reviewed ${merged.last_reviewed_at}`;
+  } else {
+    revMeta.textContent = "Not audited yet";
+  }
+
+  // Hero KPI strip
+  const kpiHost = $("dossier-kpi-grid");
+  kpiHost.replaceChildren();
+  const grants = merged.grants || [];
+  const allTimeUsd = merged.all_time_granted_usd ?? grants.reduce((s, g) => s + Number(g.amount_usd || 0), 0);
+  const trailing12m = merged.trailing_12m_usd ?? 0;
+  const f990 = merged.latest_990;
+  const progPct =
+    merged.program_expense_pct ??
+    (f990 && f990.program_expenses_usd != null && Number(f990.total_expenses_usd) > 0
+      ? Number(((Number(f990.program_expenses_usd) / Number(f990.total_expenses_usd)) * 100).toFixed(1))
+      : null);
+  const offPct =
+    merged.officer_comp_pct ??
+    (f990 && f990.officer_comp_usd != null && Number(f990.total_expenses_usd) > 0
+      ? Number(((Number(f990.officer_comp_usd) / Number(f990.total_expenses_usd)) * 100).toFixed(2))
+      : null);
+
+  const dossierKpis = [
+    {
+      label: "Your Giving (12M)",
+      value: fmtUsd(trailing12m),
+      sub: `All-time ${fmtUsd(allTimeUsd)} · ${grants.length} grant${grants.length === 1 ? "" : "s"}`,
+    },
+    {
+      label: "Cadence",
+      value: merged.cadence_label || (grants.length ? `${grants.length} grant(s)` : "None yet"),
+      sub: merged.last_grant_date ? `Last grant ${merged.last_grant_date}` : "No grants logged",
+    },
+    {
+      label: f990 ? `FY${f990.tax_year} Scale` : "Form 990 Scale",
+      value: f990 ? fmtCompactUsd(f990.total_expenses_usd) : "—",
+      sub: f990
+        ? `Rev ${fmtCompactUsd(f990.total_revenue_usd)} · Net Assets ${fmtCompactUsd(f990.net_assets_end_usd)}`
+        : "Click Fetch 990 below",
+    },
+    {
+      label: "Reserve Runway",
+      value: f990 && f990.months_reserves != null ? `${f990.months_reserves} mo` : "—",
+      sub:
+        [
+          progPct != null ? `${progPct}% program` : "",
+          offPct != null ? `${offPct}% officer comp` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ") || (f990 ? `Form ${f990.form_type}` : "No 990 synced"),
+    },
+  ];
+
+  for (const c of dossierKpis) {
+    const el = document.createElement("div");
+    el.className = "kpi-card";
+    const lbl = document.createElement("div");
+    lbl.className = "kpi-label";
+    lbl.textContent = c.label;
+    const val = document.createElement("div");
+    val.className = "kpi-value num";
+    val.textContent = c.value;
+    const sub = document.createElement("div");
+    sub.className = "kpi-sub";
+    sub.textContent = c.sub;
+    el.append(lbl, val, sub);
+    kpiHost.append(el);
+  }
+
+  // Primary Effectiveness Analysis & Scorecard
+  const la = merged.latest_audit;
+  const scorecardHost = $("dossier-scorecard-host");
+  const analysisBody = $("dossier-analysis-body");
+  const histHost = $("dossier-audit-history-host");
+  const analysisSub = $("dossier-analysis-sub");
+
+  scorecardHost.replaceChildren();
+  analysisBody.replaceChildren();
+  histHost.replaceChildren();
+
+  if (la) {
+    const auditCount = (merged.audits || []).length;
+    analysisSub.textContent = `Latest audit ${la.reviewed_at} by ${la.created_by}${auditCount > 1 ? ` · ${auditCount} audits recorded` : ""}`;
+    renderScorecardBlock(scorecardHost, la);
+
+    const formatted = formatAuditMarkdown(la.rationale_md || merged.summary_notes || "");
+    if (formatted) {
+      renderMarkdown(analysisBody, formatted);
+    } else {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = "Scorecard recorded without written notes. Click Record / Update Audit or Audit with AI to add detailed analysis.";
+      analysisBody.append(p);
+    }
+
+    const priorAudits = (merged.audits || []).slice(1);
+    if (priorAudits.length) {
+      const det = document.createElement("details");
+      det.className = "audit-history-details";
+      const sum = document.createElement("summary");
+      sum.textContent = `Previous Audits (${priorAudits.length})`;
+      const stack = document.createElement("div");
+      stack.className = "audit-history-stack";
+      for (const a of priorAudits) {
+        stack.append(renderAuditEntryCard(a, { showScores: true }));
+      }
+      det.append(sum, stack);
+      histHost.append(det);
+    }
+  } else {
+    analysisSub.textContent = "No 5-axis effectiveness audit saved yet.";
+    if (merged.summary_notes) {
+      renderMarkdown(analysisBody, formatAuditMarkdown(merged.summary_notes));
+    }
+    const callout = document.createElement("div");
+    callout.className = "audit-empty-callout";
+    const msg = document.createElement("div");
+    msg.innerHTML = `<strong>Ready to evaluate ${escapeHtml(merged.name)}?</strong><div class="meta-inline">Run an AI Giving Advisor audit (990 reserves + GiveWell/GWWC/independent reviews) or enter your own 5-axis scorecard.</div>`;
+    const acts = document.createElement("div");
+    acts.className = "row-inline";
+    const aiBtn = document.createElement("button");
+    aiBtn.type = "button";
+    aiBtn.className = "btn btn-primary btn-sm";
+    aiBtn.textContent = "Audit with AI";
+    aiBtn.addEventListener("click", () => promptOrgAiAudit(merged));
+    const manBtn = document.createElement("button");
+    manBtn.type = "button";
+    manBtn.className = "btn btn-sm";
+    manBtn.textContent = "Record Manual Audit";
+    manBtn.addEventListener("click", () => openOrgModal(merged.id, { tab: "scorecard" }));
+    acts.append(aiBtn, manBtn);
+    callout.append(msg, acts);
+    scorecardHost.append(callout);
+  }
+
+  // Form 990 History
+  const pdfLink = $("dossier-990-pdf-link");
+  const enrichBtn = $("dossier-enrich-990-btn");
+  enrichBtn.textContent = f990 ? "Refresh 990" : "Fetch 990";
+  if (f990) {
+    const parts = [
+      `FY${f990.tax_year} Form ${f990.form_type}`,
+      `Rev ${fmtCompactUsd(f990.total_revenue_usd)}`,
+      `Exp ${fmtCompactUsd(f990.total_expenses_usd)}`,
+      `Net Assets ${fmtCompactUsd(f990.net_assets_end_usd)}`,
+    ];
+    if (f990.months_reserves !== null && f990.months_reserves !== undefined) {
+      parts.push(`${f990.months_reserves} mo reserves`);
+    }
+    $("dossier-990-summary").textContent = parts.join(" · ");
+    const pdfHref = safeExternalUrl(f990.pdf_url);
+    if (pdfHref) {
+      pdfLink.href = pdfHref;
+      pdfLink.hidden = false;
+    } else {
+      pdfLink.hidden = true;
+    }
+  } else {
+    $("dossier-990-summary").textContent = "Not synced yet. Click Fetch 990 or link an EIN via Edit / Score.";
+    pdfLink.hidden = true;
+  }
+  renderOrg990MiniChart($("dossier-990-chart-host"), merged.filings_990 || []);
+  renderOrg990Table($("dossier-990-table-host"), merged.filings_990 || []);
+
+  // Grant History
+  $("dossier-grants-sub").textContent = grants.length
+    ? `${grants.length} grant${grants.length === 1 ? "" : "s"} · ${fmtUsd(allTimeUsd)} all-time`
+    : "No grants logged yet";
+  renderOrgGrantsTable($("dossier-grants-host"), merged);
+
+  // Uploaded PDFs
+  renderOrgDocumentsList($("dossier-docs-list"), merged, {
+    onAfterDelete: async () => {
+      await loadAndRenderOrgDossier(merged.id);
+      if ($("org-modal").open && state.activeOrgId === merged.id) {
+        const refreshed = await apiFetch(`/api/orgs/${merged.id}`);
+        populateOrgModal(refreshed);
+      }
+    },
+  });
+}
+
 // ── Organization Detail Modal, ProPublica 990 Lookup & Audits ────────────────
 
-async function openOrgModal(orgId) {
+function switchOrgModalTab(tabKey) {
+  state.orgModalTab = tabKey;
+  document.querySelectorAll("#org-modal-tabs .modal-tab-btn").forEach((btn) => {
+    const active = btn.dataset.modalTab === tabKey;
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+  });
+  ["analysis", "scorecard", "profile"].forEach((k) => {
+    $(`org-modal-pane-${k}`).hidden = k !== tabKey;
+  });
+}
+
+async function openOrgModal(orgId, { tab = null } = {}) {
   state.activeOrgId = orgId;
   const org = await apiFetch(`/api/orgs/${orgId}`);
   populateOrgModal(org);
+  const defaultTab = tab || ((org.audits || []).length ? "analysis" : "profile");
+  switchOrgModalTab(defaultTab);
   openModal($("org-modal"));
 }
 
@@ -1614,6 +2470,10 @@ function populateOrgModal(org) {
     org.ntee_code ? `NTEE ${org.ntee_code}` : "",
     `${(org.grants || []).length} grant(s) logged`,
   ].filter(Boolean).join(" · ");
+
+  const openPageLink = $("org-modal-open-page-link");
+  openPageLink.href = orgDossierUrl(org.id);
+  openPageLink.hidden = state.selectedOrgId === org.id;
 
   $("org-ed-name").value = org.name || "";
   $("org-ed-ein").value = org.ein_formatted || org.ein || "";
@@ -1636,8 +2496,9 @@ function populateOrgModal(org) {
       parts.push(`${latest.months_reserves} mo reserves`);
     }
     $("org-990-summary").textContent = parts.join(" · ");
-    if (latest.pdf_url) {
-      pdfLink.href = latest.pdf_url;
+    const pdfHref = safeExternalUrl(latest.pdf_url);
+    if (pdfHref) {
+      pdfLink.href = pdfHref;
       pdfLink.hidden = false;
     } else {
       pdfLink.hidden = true;
@@ -1659,58 +2520,46 @@ function populateOrgModal(org) {
   $("audit-rationale").value = la.rationale_md || org.summary_notes || "";
 
   // Uploaded PDFs
-  const docsHost = $("org-docs-list");
-  docsHost.replaceChildren();
-  const docs = org.documents || [];
-  if (!docs.length) {
-    docsHost.textContent = "No annual reports or 990 PDFs uploaded yet.";
-  } else {
-    for (const d of docs) {
-      const row = document.createElement("div");
-      row.className = "holding-row";
-      const left = document.createElement("span");
-      left.textContent = `${d.filename} (${Math.round((d.text_length || 0) / 1000)}k chars extracted)`;
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "btn-icon";
-      delBtn.setAttribute("aria-label", `Delete document ${d.filename}`);
-      delBtn.textContent = "×";
-      delBtn.addEventListener("click", async () => {
-        await apiFetch(`/api/orgs/${org.id}/documents/${d.id}`, { method: "DELETE" });
-        const refreshed = await apiFetch(`/api/orgs/${org.id}`);
-        populateOrgModal(refreshed);
-      });
-      row.append(left, delBtn);
-      docsHost.append(row);
-    }
-  }
+  renderOrgDocumentsList($("org-docs-list"), org, {
+    onAfterDelete: async () => {
+      const refreshed = await apiFetch(`/api/orgs/${org.id}`);
+      populateOrgModal(refreshed);
+      if (state.selectedOrgId === org.id) renderOrgDossier(refreshed);
+    },
+  });
 
-  // Prior audit log
+  // Modal Analysis & Audits pane (rendered Markdown + 5-axis scorecard!)
+  const modalScHost = $("org-modal-scorecard-host");
+  renderScorecardBlock(modalScHost, org.latest_audit);
+
   const histHost = $("org-audit-history");
   histHost.replaceChildren();
-  if ((org.audits || []).length) {
-    const h = document.createElement("div");
-    h.className = "meta-inline strong";
-    h.style.marginBottom = "0.35rem";
-    h.textContent = "Previous Audits";
-    histHost.append(h);
-    for (const a of org.audits.slice(0, 5)) {
-      const card = document.createElement("div");
-      card.className = "preview-file-card";
-      card.style.marginBottom = "0.4rem";
-      card.innerHTML = `
-        <div class="row-inline">
-          <span class="pill ${verdictPillClass(a.verdict)}">${verdictLabel(a.verdict)}</span>
-          <span class="meta-inline num">${escapeHtml(a.reviewed_at)} · by ${escapeHtml(a.created_by)}</span>
-        </div>
-        <div style="font-size:0.84rem;">${escapeHtml(a.rationale_md || "")}</div>
-      `;
-      histHost.append(card);
-    }
+  const audits = org.audits || [];
+  if (!audits.length) {
+    const empty = document.createElement("div");
+    empty.className = "audit-empty-callout";
+    const msg = document.createElement("div");
+    msg.innerHTML = `<strong>No audits recorded yet</strong><div class="meta-inline">Run an AI audit or switch to Record Audit to enter a 5-axis scorecard.</div>`;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-sm";
+    btn.textContent = "Record Audit";
+    btn.addEventListener("click", () => switchOrgModalTab("scorecard"));
+    empty.append(msg, btn);
+    histHost.append(empty);
+  } else {
+    const stack = document.createElement("div");
+    stack.className = "audit-history-stack";
+    stack.style.marginTop = "0";
+    audits.forEach((a, idx) => {
+      stack.append(renderAuditEntryCard(a, { showScores: idx > 0 }));
+    });
+    histHost.append(stack);
   }
 }
 
-async function enrichSingleOrg(orgId, btn = null, explicitEin = "") {
+async function enrichSingleOrg(orgId, btn = null, explicitEin = "", { forceRefresh = false } = {}) {
+  const origLabel = btn?.textContent || "Fetch 990";
   if (btn) {
     btn.disabled = true;
     btn.textContent = "Fetching…";
@@ -1718,10 +2567,10 @@ async function enrichSingleOrg(orgId, btn = null, explicitEin = "") {
   try {
     const res = await apiFetch(`/api/orgs/${orgId}/enrich-990`, {
       method: "POST",
-      body: { ein: explicitEin, force_refresh: Boolean(explicitEin) },
+      body: { ein: explicitEin, force_refresh: Boolean(explicitEin || forceRefresh) },
     });
     if (res.needs_selection && res.candidates?.length) {
-      await openOrgModal(orgId);
+      await openOrgModal(orgId, { tab: "profile" });
       renderProPublicaPicker(res.candidates, orgId);
       showToast({ message: "Multiple ProPublica matches found — pick the right entity in the dialog." });
     } else {
@@ -1737,8 +2586,28 @@ async function enrichSingleOrg(orgId, btn = null, explicitEin = "") {
   } finally {
     if (btn) {
       btn.disabled = false;
-      btn.textContent = "Fetch 990";
+      btn.textContent = origLabel;
     }
+  }
+}
+
+async function uploadOrgDocument(orgId, file) {
+  if (!file || !orgId) return;
+  const fd = new FormData();
+  fd.append("file", file);
+  fd.append("doc_kind", "impact_report");
+  try {
+    await apiFetch(`/api/orgs/${orgId}/documents`, { method: "POST", body: fd });
+    showToast({ message: `Uploaded & indexed ${file.name} for AI Advisor.` });
+    if ($("org-modal").open && state.activeOrgId === orgId) {
+      const refreshed = await apiFetch(`/api/orgs/${orgId}`);
+      populateOrgModal(refreshed);
+    }
+    if (state.selectedOrgId === orgId) {
+      await loadAndRenderOrgDossier(orgId);
+    }
+  } catch (err) {
+    showToast({ message: err.message, tone: "danger" });
   }
 }
 
@@ -1772,10 +2641,10 @@ function promptOrgAiAudit(org) {
 
 // ── Grant / Contribution / Checkpoint / Slate Modals ─────────────────────────
 
-function openGrantModal(grant = null) {
+function openGrantModal(grant = null, { defaultOrgName = "" } = {}) {
   state.editingGrantId = grant?.id || "";
   $("grant-modal-title").textContent = grant ? "Edit Grant" : "Record Grant";
-  $("gr-org-name").value = grant?.org_name || "";
+  $("gr-org-name").value = grant?.org_name || defaultOrgName || "";
   $("gr-org-name").disabled = Boolean(grant);
   $("gr-date").value = grant?.grant_date || new Date().toISOString().slice(0, 10);
   $("gr-amount").value = grant?.amount_usd ?? "";
@@ -2581,7 +3450,7 @@ function wireEvents() {
       body: { name: "New Organization", status: "candidate" },
     });
     await refreshAll();
-    await openOrgModal(created.id);
+    await openOrgModal(created.id, { tab: "profile" });
   });
   $("enrich-missing-btn").addEventListener("click", async () => {
     const btn = $("enrich-missing-btn");
@@ -2606,7 +3475,75 @@ function wireEvents() {
     }
   });
 
-  // Org Detail Modal actions
+  // Charity Dossier controls (/orgs/<org_id>)
+  const wireBackToOrgs = (el) => {
+    el.addEventListener("click", (e) => {
+      if (isModifiedLinkClick(e)) return;
+      e.preventDefault();
+      switchTab("orgs", { pushHistory: true });
+    });
+  };
+  wireBackToOrgs($("dossier-back-btn"));
+  wireBackToOrgs($("dossier-not-found-back"));
+
+  $("dossier-prev-btn").addEventListener("click", () => stepOrgDossier(-1));
+  $("dossier-next-btn").addEventListener("click", () => stepOrgDossier(1));
+  $("dossier-org-jump").addEventListener("change", (e) => {
+    if (e.target.value) openOrgDossier(e.target.value, { pushHistory: true });
+  });
+  $("dossier-copy-link-btn").addEventListener("click", async () => {
+    if (!state.selectedOrgId) return;
+    const url = `${window.location.origin}/orgs/${encodeURIComponent(state.selectedOrgId)}`;
+    const btn = $("dossier-copy-link-btn");
+    try {
+      await navigator.clipboard?.writeText?.(url);
+    } catch {
+      // ignore
+    }
+    btn.textContent = "Copied ✓";
+    window.setTimeout(() => {
+      btn.textContent = "Copy Link";
+    }, 1600);
+    showToast({ message: "Copied charity link to clipboard." });
+  });
+  $("dossier-ai-audit-btn").addEventListener("click", () => {
+    const org = state.selectedOrgDetail || (state.overview?.organizations || []).find((o) => o.id === state.selectedOrgId);
+    if (org) promptOrgAiAudit(org);
+  });
+  $("dossier-edit-btn").addEventListener("click", () => {
+    if (state.selectedOrgId) openOrgModal(state.selectedOrgId, { tab: "profile" });
+  });
+  $("dossier-record-audit-btn").addEventListener("click", () => {
+    if (state.selectedOrgId) openOrgModal(state.selectedOrgId, { tab: "scorecard" });
+  });
+  $("dossier-enrich-990-btn").addEventListener("click", () => {
+    if (!state.selectedOrgId) return;
+    const has990 = Boolean(state.selectedOrgDetail?.latest_990);
+    enrichSingleOrg(state.selectedOrgId, $("dossier-enrich-990-btn"), "", { forceRefresh: has990 });
+  });
+  $("dossier-add-grant-btn").addEventListener("click", () => {
+    const org = state.selectedOrgDetail || (state.overview?.organizations || []).find((o) => o.id === state.selectedOrgId);
+    openGrantModal(null, { defaultOrgName: org?.name || "" });
+  });
+  $("dossier-doc-file-input").addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (file && state.selectedOrgId) {
+      await uploadOrgDocument(state.selectedOrgId, file);
+    }
+    e.target.value = "";
+  });
+
+  // Org Detail Modal actions & sub-tabs
+  document.querySelectorAll("#org-modal-tabs .modal-tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => switchOrgModalTab(btn.dataset.modalTab));
+  });
+  $("org-modal-open-page-link").addEventListener("click", (e) => {
+    if (isModifiedLinkClick(e)) return;
+    e.preventDefault();
+    const oid = state.activeOrgId;
+    $("org-modal").close();
+    if (oid) openOrgDossier(oid, { pushHistory: true });
+  });
   $("org-modal-close-btn").addEventListener("click", () => $("org-modal").close());
   $("org-modal-done-btn").addEventListener("click", () => $("org-modal").close());
   $("org-modal-ai-audit-btn").addEventListener("click", () => {
@@ -2669,23 +3606,14 @@ function wireEvents() {
     await refreshAll();
     const refreshed = await apiFetch(`/api/orgs/${state.activeOrgId}`);
     populateOrgModal(refreshed);
+    switchOrgModalTab("analysis");
   });
   $("org-doc-file-input").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];
-    if (!file || !state.activeOrgId) return;
-    const fd = new FormData();
-    fd.append("file", file);
-    fd.append("doc_kind", "impact_report");
-    try {
-      await apiFetch(`/api/orgs/${state.activeOrgId}/documents`, { method: "POST", body: fd });
-      showToast({ message: `Uploaded & indexed ${file.name} for AI Advisor.` });
-      const refreshed = await apiFetch(`/api/orgs/${state.activeOrgId}`);
-      populateOrgModal(refreshed);
-    } catch (err) {
-      showToast({ message: err.message, tone: "danger" });
-    } finally {
-      e.target.value = "";
+    if (file && state.activeOrgId) {
+      await uploadOrgDocument(state.activeOrgId, file);
     }
+    e.target.value = "";
   });
   $("org-modal-delete-btn").addEventListener("click", async () => {
     const org = (state.overview?.organizations || []).find((o) => o.id === state.activeOrgId);
@@ -2695,8 +3623,12 @@ function wireEvents() {
       confirmLabel: "Delete",
     });
     if (!ok) return;
-    await apiFetch(`/api/orgs/${state.activeOrgId}`, { method: "DELETE" });
+    const deletedId = state.activeOrgId;
+    await apiFetch(`/api/orgs/${deletedId}`, { method: "DELETE" });
     $("org-modal").close();
+    if (state.selectedOrgId === deletedId) {
+      switchTab("orgs", { pushHistory: true });
+    }
     showToast({ message: "Organization deleted." });
     await refreshAll();
   });
@@ -2925,12 +3857,22 @@ function wireEvents() {
       switchTab("ledger");
     } else if (e.key === "4") {
       switchTab("thesis");
+    } else if (e.key === "[") {
+      if (state.selectedOrgId) {
+        e.preventDefault();
+        stepOrgDossier(-1);
+      }
+    } else if (e.key === "]") {
+      if (state.selectedOrgId) {
+        e.preventDefault();
+        stepOrgDossier(1);
+      }
     } else if (e.key === "/") {
       e.preventDefault();
-      if (state.activeTab === "orgs") $("org-search-input")?.focus();
+      if (state.activeTab === "orgs" && !state.selectedOrgId) $("org-search-input")?.focus();
       else if (state.activeTab === "ledger") $("ledger-search-input")?.focus();
       else {
-        switchTab("orgs");
+        switchTab("orgs", { pushHistory: true });
         $("org-search-input")?.focus();
       }
     } else if (e.key === "?") {
@@ -2939,12 +3881,14 @@ function wireEvents() {
     }
   });
 
-  window.addEventListener("hashchange", () => {
+  const onRouteChange = () => {
     if (state.user) {
       applyHashState({ resetDefaults: true });
       refreshAll();
     }
-  });
+  };
+  window.addEventListener("hashchange", onRouteChange);
+  window.addEventListener("popstate", onRouteChange);
 
   mobileMedia.addEventListener("change", () => {
     renderSuiteSwitcher();

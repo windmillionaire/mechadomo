@@ -1,6 +1,11 @@
-// Cloudflare Worker routes on configured app hostnames (e.g. study.example.com/*, app2.example.com/*)
-// Passes traffic through when the origin tunnel is online; redirects HTML GETs on 530 to WAKE_URL?next=<appKey>.
-export interface WorkerEnv {
+// Cloudflare Worker routes on configured app hostnames (e.g. study.example.com/*, health.example.com/*)
+// 1. Passes traffic through when the origin tunnel is online; redirects HTML GETs on 530 to WAKE_URL?next=<appKey>.
+// 2. Handles /_toolbox/push/* API (Bearer PUSH_API_TOKEN) and 15-min Cron Trigger Web Push delivery across apps.
+
+import type { PushEnv } from "./push.ts";
+import { handlePushRequest, runScheduledPushCheck } from "./push.ts";
+
+export interface WorkerEnv extends PushEnv {
 	WAKE_URL?: string;
 	APP_ROUTES?: string;
 }
@@ -29,13 +34,18 @@ function parseAppRoutes(raw: string | undefined): Record<string, string> {
 export default {
 	async fetch(request: Request, env: WorkerEnv): Promise<Response> {
 		const url = new URL(request.url);
+		const routes = parseAppRoutes(env.APP_ROUTES);
+		const appKey = routes[url.hostname.toLowerCase()] || null;
+
+		if (url.pathname.startsWith("/_toolbox/push/")) {
+			return handlePushRequest(request, env, appKey);
+		}
+
 		const resp = await fetch(request);
 		if (resp.status === 530 && url.pathname !== "/healthz") {
 			const accept = request.headers.get("Accept") || "";
 			const wakeUrl = (env.WAKE_URL || "").trim();
 			if (wakeUrl && request.method === "GET" && accept.includes("text/html")) {
-				const routes = parseAppRoutes(env.APP_ROUTES);
-				const appKey = routes[url.hostname.toLowerCase()];
 				const target = new URL(wakeUrl);
 				if (appKey) {
 					target.searchParams.set("next", appKey);
@@ -44,7 +54,7 @@ export default {
 					JSON.stringify({
 						event: "redirect_to_wake",
 						host: url.hostname,
-						app_key: appKey || null,
+						app_key: appKey,
 						path: url.pathname,
 						status: 530,
 					}),
@@ -53,5 +63,14 @@ export default {
 			}
 		}
 		return resp;
+	},
+
+	async scheduled(
+		controller: ScheduledController,
+		env: WorkerEnv,
+		ctx: ExecutionContext,
+	): Promise<void> {
+		const now = controller.scheduledTime ? new Date(controller.scheduledTime) : new Date();
+		ctx.waitUntil(runScheduledPushCheck(env, now));
 	},
 } satisfies ExportedHandler<WorkerEnv>;

@@ -415,31 +415,33 @@ a {
 }
 
 .tab-badge {
-  display: inline-block;
-  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   border-radius: 999px;
-  font-size: 0.7rem;
+  font-size: 0.6875rem;
   font-weight: 700;
-  line-height: 1.1;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  min-width: 1.25rem;
-  padding: 0.12rem 0.4rem;
+  min-inline-size: 1.125rem;
+  block-size: 1.125rem;
+  padding: 0 0.25rem;
   background: var(--surface-2);
   border: 1px solid var(--border);
   color: var(--muted);
+  white-space: nowrap;
 }
 
 @supports (text-box: trim-both cap alphabetic) {
   .tab-badge {
-    padding-block: 0.22rem;
     text-box: trim-both cap alphabetic;
   }
 }
 
 .tab-badge-warn {
-  background: color-mix(in srgb, var(--warm) 14%, var(--surface));
-  border-color: color-mix(in srgb, var(--warm) 35%, var(--border));
-  color: var(--warm);
+  background: var(--warm);
+  border-color: transparent;
+  color: var(--warm-fg);
 }
 
 .swatch-label {
@@ -755,7 +757,13 @@ kbd {
 .msg-body h3,
 .msg-body h4,
 .msg-body blockquote,
+.msg-body .table-wrapper,
 .msg-body .code-block-wrap { margin-top: 0.55rem; }
+.msg-body hr {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 0.7rem 0;
+}
 .msg-body ul, .msg-body ol { padding-left: 1.25rem; }
 .msg-body code {
   font-family: var(--font-mono);
@@ -763,6 +771,18 @@ kbd {
   background: var(--surface-2);
   padding: 0.08rem 0.3rem;
   border-radius: 4px;
+  white-space: nowrap;
+}
+.msg-body .table-wrapper table {
+  font-size: 0.81rem;
+}
+.msg-body .table-wrapper thead th,
+.msg-body .table-wrapper tbody td {
+  padding: 0.4rem 0.55rem;
+  vertical-align: top;
+}
+.msg-body .table-wrapper tbody td {
+  min-inline-size: 5.5rem;
 }
 .msg-body pre {
   margin: 0;
@@ -854,6 +874,86 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 0.45rem;
+  transition: background 120ms ease;
+}
+
+.advisor-composer.drag-over {
+  outline: 2px dashed var(--accent);
+  outline-offset: -4px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--surface));
+}
+
+.attachment-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  max-inline-size: 210px;
+  padding: 0.2rem 0.4rem;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.file-chip-thumb {
+  width: 20px;
+  height: 20px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+}
+
+.file-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-box: normal;
+}
+
+.file-chip-rm {
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  padding: 0 0.15rem;
+  line-height: 1;
+  font-size: 0.8rem;
+  flex-shrink: 0;
+}
+
+.file-chip-rm:hover {
+  color: var(--danger);
+}
+
+.msg-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.msg-attachment-link {
+  display: inline-block;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  line-height: 0;
+}
+
+.msg-attachment-thumb {
+  display: block;
+  max-width: 190px;
+  max-height: 130px;
+  object-fit: cover;
 }
 
 .chat-input {
@@ -1166,17 +1266,29 @@ kbd {
   display: flex;
   align-items: flex-start;
   gap: 0.65rem;
-  padding: 0.6rem 0.75rem;
+  padding: 0.62rem 0.78rem;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border);
   background: var(--bg);
 }
+.checklist-row.is-done {
+  opacity: 0.68;
+}
+.checklist-row.is-done .checklist-title {
+  text-decoration: line-through;
+}
 .checklist-row input[type="checkbox"] {
-  margin-top: 0.25rem;
+  margin-top: 0.22rem;
   width: 17px;
   height: 17px;
   flex-shrink: 0;
   cursor: pointer;
+}
+.checklist-head {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
 }
 
 /* ── Tables (.table-wrapper + .stackable) ── */
@@ -1212,7 +1324,10 @@ thead th {
 }
 
 thead th.num,
-td.num { text-align: right; }
+td.num {
+  text-align: right;
+  white-space: nowrap;
+}
 
 tbody td,
 tbody th {
@@ -1238,7 +1353,7 @@ tbody tr:hover { background: color-mix(in srgb, var(--surface-2) 55%, transparen
 
 .meta-inline { font-size: 0.78rem; color: var(--muted); margin-top: 0.14rem; }
 
-@container (max-width: 660px) {
+@container (max-width: 520px) {
   .stackable table,
   .stackable thead,
   .stackable tbody,

@@ -1,15 +1,15 @@
 /* Service Worker for Giving Planner PWA — resilient to offline mode and sleeping host (Wake Hub). */
-const SHELL_CACHE = "giving-planner-shell-v9";
-const DATA_CACHE = "giving-planner-data-v9";
+const SHELL_CACHE = "giving-planner-shell-v10";
+const DATA_CACHE = "giving-planner-data-v10";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=9",
-  "/static/markdown.js?v=9",
-  "/static/charts.js?v=9",
-  "/static/app.js?v=9",
+  "/static/styles.css?v=10",
+  "/static/markdown.js?v=10",
+  "/static/charts.js?v=10",
+  "/static/app.js?v=10",
 ];
 
 const CACHEABLE_API_PATHS = new Set([
@@ -78,7 +78,8 @@ self.addEventListener("fetch", (event) => {
   const path = url.pathname;
   if (path === "/healthz" || path === "/api/export") return;
 
-  if (path === "/" || path === "/manifest.json" || path.startsWith("/static/")) {
+  const isAppShellRoute = path === "/" || path.startsWith("/orgs/");
+  if (isAppShellRoute || path === "/manifest.json" || path.startsWith("/static/")) {
     event.respondWith((async () => {
       const cache = await caches.open(SHELL_CACHE);
       try {
@@ -93,14 +94,14 @@ self.addEventListener("fetch", (event) => {
       const cached =
         (await cache.match(req)) ||
         (await cache.match(req, { ignoreSearch: true })) ||
-        (path === "/" ? await cache.match("/") : null);
+        (isAppShellRoute ? await cache.match("/") : null);
       if (cached) return cached;
       return fetch(req);
     })());
     return;
   }
 
-  if (CACHEABLE_API_PATHS.has(path)) {
+  if (CACHEABLE_API_PATHS.has(path) || /^\/api\/orgs\/[^/]+$/.test(path)) {
     event.respondWith((async () => {
       const cache = await caches.open(DATA_CACHE);
       try {

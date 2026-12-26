@@ -382,6 +382,8 @@ Allowed `action` values and payload keys:
 - `add_doctor_question`: `question`
 - `update_health_notes`: `health_notes` (full updated notes text or `append_note`)
 - `add_med_regimen`: `name`, `kind` (`medication`|`supplement`), `dose`, `schedule_slot` (`morning`|`evening`|`bedtime`|`with_meals`|`weekly`|`prn`), `schedule_day` (`monday`..`sunday` when `weekly`), `notes`
+- `log_checkin_items`: batch-log items the user shared in conversation (`local_date`, optional `entries` array matching Omni-Log entry shape, optional `vitals` array for `bp`/`weight`/`sleep`, optional `checkin` object `{energy, mood, stress, notes}` 1–5, optional `med_stacks` array like `["evening"]` or `["bedtime"]`, optional `med_events` array, optional `intervention_checkins` array `[{intervention_id, title, status: "done"|"missed"|"partial", notes}]`). Always group everything from a check-in reply into ONE clean `log_checkin_items` proposal card so the user can commit it in 1 click!
+- `set_nudge`: add a brief temporary reminder chip on the user's Today & Log page (`text` <= 70 chars, optional `prefill` like `"BP "` or `"Weight "`, optional `days` default 7)
 
 """
 
@@ -420,6 +422,96 @@ Allowed `action` values and payload keys:
     return f"{header}{snapshot}\n## User Question\n{user_message}\n"
 
 
+def build_daily_checkin_prompt(
+    *,
+    profile: dict[str, Any],
+    dashboard: dict[str, Any],
+    current_time_str: str = "",
+) -> str:
+    """Build a warm, concise, low-friction End-of-Day Check-In prompt for the AI Health Advisor."""
+    today_str = str(dashboard.get("today") or "")
+    ts = dashboard.get("today_summary") or {}
+    rb = dashboard.get("routine_baseline") or {}
+    entries_logged = ts.get("entries_logged") or []
+    vitals_logged = ts.get("vitals_logged") or []
+    due_meds = ts.get("due_med_stacks") or []
+    pending_habits = ts.get("pending_habits") or []
+
+    entry_lines = (
+        "\n".join(
+            f"- {e.get('time') or '--:--'} [{e.get('type')}] {e.get('title')}"
+            + (f" ({e['meal_slot']})" if e.get("meal_slot") else "")
+            for e in entries_logged
+        )
+        or "- None logged yet today."
+    )
+
+    def _fmt_vital(v: dict[str, Any]) -> str:
+        vt = v.get("type")
+        t = v.get("time") or "--:--"
+        if vt == "bp":
+            return f"- {t} [BP {v.get('time_of_day') or ''}] {v.get('systolic')}/{v.get('diastolic')} mmHg"
+        if vt == "weight":
+            return f"- {t} [Weight] {v.get('weight_lb')} lb"
+        if vt == "sleep":
+            return f"- {t} [Sleep] {v.get('sleep_hours')} hrs"
+        if vt == "checkin":
+            return f"- {t} [Check-in] energy={v.get('energy')}, mood={v.get('mood')}, stress={v.get('stress')}"
+        return f"- {t} [{vt}]"
+
+    vital_lines = "\n".join(_fmt_vital(v) for v in vitals_logged) or "- None logged yet today."
+    due_med_lines = (
+        "\n".join(f"- {m['label']} ({m['remaining']} untaken)" for m in due_meds)
+        or "- All due medication stacks logged (or none scheduled)."
+    )
+    habit_lines = (
+        "\n".join(f"- [{h['id']}] {h['title']} ({h['status']})" for h in pending_habits)
+        or "- All active habits/experiments checked off or on track."
+    )
+
+    win = int(rb.get("window_days") or 14)
+    rhythm_summary = (
+        f"Over the prior {win} days (logged on {rb.get('logged_days', 0)}/{win} days): "
+        f"BP {rb.get('bp_days', 0)}d (AM {rb.get('bp_am_days', 0)}d, PM {rb.get('bp_pm_days', 0)}d), "
+        f"Weight {rb.get('weight_days', 0)}d, Sleep {rb.get('sleep_days', 0)}d, "
+        f"Meals {rb.get('meal_days', 0)}d, Activity {rb.get('activity_days', 0)}d, "
+        f"1–5 Check-In {rb.get('checkin_days', 0)}d."
+    )
+
+    checkin_msg = f"""Run my quick **Evening Check-In** for **{today_str}** (current local time: `{current_time_str or 'evening'}`).
+
+## What I Already Logged Today
+### Entries
+{entry_lines}
+
+### Vitals & Check-In
+{vital_lines}
+
+### Untaken Scheduled Med Stacks
+{due_med_lines}
+
+### Pending Habits / Active Experiments
+{habit_lines}
+
+## My 14-Day Usual Logging Rhythm
+{rhythm_summary}
+
+## Instructions for This Check-In
+1. Keep your response **warm, concise, and easy to scan on a phone** (~100–180 words — no long essays, no need to run Python unless something surprising stands out).
+2. In 1 sentence, acknowledge what I already logged today so it feels encouraging, not nagging.
+3. Call out **only** the 2–4 things I likely forgot today based on **my own 14-day rhythm**, untaken meds, or active experiments/habits (never nag about metrics I don't normally track).
+4. Ask 2–4 short, numbered wrap-up questions (e.g., evening BP, dinner + rough time, evening meds, energy/mood/stress 1–5, or how an active experiment felt).
+5. End with a 1-line invite: *"Reply casually in one message and I'll bundle everything into a 1-click Save card."*
+6. **When I reply** in this thread with answers (meals, BP, weight, sleep, energy/mood/stress, meds taken, or habit check-offs), parse them cleanly and emit **ONE** `log_checkin_items` `health-proposal` block containing all items for `{today_str}` so I can log them in 1 click! (Do NOT emit a `log_checkin_items` block on this opening prompt before I answer.)"""
+
+    return build_advisor_prompt(
+        user_message=checkin_msg,
+        profile=profile,
+        dashboard=dashboard,
+        is_followup=False,
+    )
+
+
 def build_weekly_review_prompt(*, profile: dict[str, Any], dashboard: dict[str, Any]) -> str:
     return build_advisor_prompt(
         user_message=(
@@ -450,6 +542,8 @@ def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]
         "add_doctor_question",
         "update_health_notes",
         "add_med_regimen",
+        "log_checkin_items",
+        "set_nudge",
     }
     proposals: list[dict[str, Any]] = []
 

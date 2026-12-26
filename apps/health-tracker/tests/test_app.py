@@ -1051,18 +1051,25 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v25 sync
-    assert '/static/styles.css?v=21"' in html
-    assert '/static/app.js?v=18"' in html
+    # Cache busting & SW v30 sync
+    assert '/static/styles.css?v=24"' in html
+    assert '/static/app.js?v=21"' in html
     assert 'from "./charts.js?v=4"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v25"' in sw_js
+    assert 'from "./offline_queue.js?v=2"' in app_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v30"' in sw_js
     for asset in (
-        '"/static/styles.css?v=21"',
+        '"/static/styles.css?v=24"',
         '"/static/markdown.js?v=3"',
+        '"/static/offline_queue.js?v=2"',
         '"/static/charts.js?v=4"',
-        '"/static/app.js?v=18"',
+        '"/static/app.js?v=21"',
+        '"/static/icon-192.png"',
+        '"/static/badge-96.png"',
     ):
         assert asset in sw_js
+    # Chromium text-box-trim anonymous-flex-item guard for text-only buttons
+    assert ".btn:not(.btn-icon):not(:has(*))" in css
+    assert "align-content: center;" in css
 
     # Clean mobile menu (Advisor + Sign Out in upper-left popover), no topbar H badge, timeframe in Trends tab
     assert 'id="suite-advisor-btn"' in html
@@ -2437,6 +2444,342 @@ def test_timezone_header_auto_and_pin_semantics(tmp_path: Path, monkeypatch) -> 
     safe = client.get("/api/dashboard?days=30", headers={"X-Timezone": "../etc/passwd"})
     assert safe.status_code == 200
     assert safe.json()["effective_timezone"] == "UTC"
+
+
+class FakePushClient:
+    def __init__(self, *, configured: bool = True) -> None:
+        self.configured = configured
+        self.synced: list[dict[str, Any]] = []
+        self.deleted: list[str] = []
+        self.marked_done: list[dict[str, Any]] = []
+        self.test_calls: list[dict[str, Any]] = []
+        self.test_response: dict[str, Any] = {"ok": True, "sent": 1, "total": 1, "results": []}
+
+    def sync_subscription(self, **kwargs: Any) -> dict[str, Any]:
+        self.synced.append(kwargs)
+        return {"ok": True}
+
+    def delete_subscription(self, *, sub_id: str) -> None:
+        self.deleted.append(sub_id)
+
+    def mark_done_safe(self, *, user_id: str, slot: str, local_date: str) -> bool:
+        self.marked_done.append({"user_id": user_id, "slot": slot, "local_date": local_date})
+        return True
+
+    def send_test(self, *, user_id: str, sub_id: str = "") -> dict[str, Any]:
+        self.test_calls.append({"user_id": user_id, "sub_id": sub_id})
+        return self.test_response
+
+
+def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.tz as tz_mod
+
+    # 8:15 PM Pacific on 2026-12-24 -> evening mode
+    fixed_utc = datetime(2026, 12, 25, 4, 15, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    checkin_greeting = (
+        "Nice work logging your morning walk! A couple quick wrap-up questions for tonight:\n"
+        "1. Did you take an evening BP reading?\n"
+        "2. What did you have for dinner and how were energy/mood/stress?"
+    )
+    checkin_reply = (
+        "Got it — here's your 1-click Evening Check-In card:\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "log_checkin_items",
+                "title": "Save Evening Check-In",
+                "summary": "Log PM BP 122/78, dinner, bedtime meds, habit check-off, and ratings.",
+                "payload": {
+                    "local_date": "2026-12-24",
+                    "entries": [
+                        {
+                            "entry_type": "meal",
+                            "title": "Grilled salmon & broccoli",
+                            "meal_slot": "dinner",
+                            "occurred_at": "2026-12-24T18:45",
+                            "tags": ["high_protein", "vegetables"],
+                            "metrics": {"kcal": 620, "protein_g": 45, "fiber_g": 8, "sodium_mg": 520},
+                        }
+                    ],
+                    "vitals": [
+                        {
+                            "vital_type": "bp",
+                            "systolic": 122,
+                            "diastolic": 78,
+                            "pulse": 64,
+                            "time_of_day": "pm",
+                        }
+                    ],
+                    "checkin": {"energy": 4, "mood": 5, "stress": 2, "notes": "Felt steady"},
+                    "med_stacks": ["bedtime"],
+                    "intervention_checkins": [
+                        {"title": "30-min evening walk", "status": "done", "notes": "Walked after dinner"}
+                    ],
+                },
+            }
+        )
+        + "\n```\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "set_nudge",
+                "title": "Add BP timing reminder",
+                "summary": "Note pre/post coffee for BP readings this week.",
+                "payload": {"text": "Note if BP was pre-coffee", "prefill": "BP ", "days": 7},
+            }
+        )
+        + "\n```"
+    )
+
+    class CheckinRunner(FakeRunner):
+        async def run_turn(self, **kwargs: Any):
+            self.turn_calls.append(kwargs)
+            reply = checkin_greeting if len(self.turn_calls) == 1 else checkin_reply
+            yield {"type": "delta", "content": reply}
+            yield {
+                "type": "done",
+                "content": reply,
+                "conversation_id": "conv_chk_1",
+                "usage": {"input_tokens": 200, "output_tokens": 100, "cached_tokens": 0},
+                "steps": [],
+                "model": "gemini-4-neon-medium",
+                "auth_mode": "subscription",
+                "duration_seconds": 0.9,
+            }
+
+    runner = CheckinRunner()
+    fake_push = FakePushClient(configured=True)
+    app = create_health_app(make_settings(tmp_path), runner=runner, push_client=fake_push)
+    client = TestClient(app)
+    _login(client)
+    hdrs = {"X-Timezone": "America/Los_Angeles"}
+
+    # Seed sample data (gives 14-day routine baseline!) + add bedtime med & habit
+    assert client.post("/api/sample/seed", headers=hdrs).status_code == 200
+    client.post(
+        "/api/interventions",
+        headers=hdrs,
+        json={
+            "title": "30-min evening walk",
+            "rule_text": "Walk 30 min",
+            "status": "testing",
+            "target_metric": "bp_systolic",
+            "target_direction": "lower",
+        },
+    )
+
+    # Dashboard at 8:15 PM surfaces evening check-in nudge + routine baseline
+    dash = client.get("/api/dashboard?days=30", headers=hdrs).json()
+    assert dash["evening_checkin"]["is_evening"] is True
+    assert dash["evening_checkin"]["completed"] is False
+    nudge_ids = [n["id"] for n in dash["nudges"]]
+    assert "evening_checkin" in nudge_ids
+    assert dash["routine_baseline"]["bp_days"] >= 3
+
+    # 1. Start Daily Check-In -> streams greeting and creates daily_checkin thread
+    res1 = client.post("/api/advisor/daily-checkin", headers=hdrs, json={})
+    assert res1.status_code == 200
+    events1 = [
+        json.loads(line[6:]) for line in res1.text.splitlines() if line.startswith("data: ")
+    ]
+    assert any(e.get("type") == "done" for e in events1)
+    assert len(runner.turn_calls) == 1
+    assert "My 14-Day Usual Logging Rhythm" in runner.turn_calls[0]["prompt"]
+    thread_id = next(e["thread"]["id"] for e in events1 if e.get("type") == "thread")
+
+    # 2. Second click on same day reuses existing check-in thread without new LLM turn
+    res2 = client.post("/api/advisor/daily-checkin", headers=hdrs, json={})
+    events2 = [
+        json.loads(line[6:]) for line in res2.text.splitlines() if line.startswith("data: ")
+    ]
+    assert any(e.get("type") == "reused" for e in events2)
+    assert len(runner.turn_calls) == 1
+
+    # 3. User replies in check-in thread -> advisor emits log_checkin_items + set_nudge proposals
+    res3 = client.post(
+        f"/api/advisor/threads/{thread_id}/chat",
+        headers=hdrs,
+        json={"message": "BP 122/78, salmon & broccoli at 6:45, bedtime meds, energy 4 mood 5 stress 2"},
+    )
+    assert res3.status_code == 200
+    detail = client.get(f"/api/advisor/threads/{thread_id}", headers=hdrs).json()
+    props = {p["action"]: p for p in detail["proposals"]}
+    assert "log_checkin_items" in props
+    assert "set_nudge" in props
+
+    # 4. Apply log_checkin_items -> logs meal, PM BP, checkin, bedtime med, habit & marks evening done
+    ap = client.post(f"/api/advisor/proposals/{props['log_checkin_items']['id']}/apply", headers=hdrs)
+    assert ap.status_code == 200, ap.text
+    logged = ap.json()["result"]["logged"]
+    assert len(logged["entries"]) == 1
+    assert logged["entries"][0]["title"] == "Grilled salmon & broccoli"
+    assert len(logged["vitals"]) == 1
+    assert logged["vitals"][0]["systolic"] == 122
+    assert logged["checkin"]["mood"] == 5
+    assert len(logged["med_stack_events"]) >= 1
+    assert len(logged["intervention_checkins"]) == 1
+
+    # Apply set_nudge -> shows up in dashboard nudges and can be deleted via DELETE /api/nudges/{id}
+    ap_nudge = client.post(f"/api/advisor/proposals/{props['set_nudge']['id']}/apply", headers=hdrs)
+    assert ap_nudge.status_code == 200
+    nudge_id = ap_nudge.json()["result"]["nudge"]["id"]
+
+    dash_after = client.get("/api/dashboard?days=30", headers=hdrs).json()
+    assert dash_after["evening_checkin"]["completed"] is True
+    assert any(n.get("nudge_note_id") == nudge_id for n in dash_after["nudges"])
+    assert "evening_checkin" not in [n["id"] for n in dash_after["nudges"]]
+
+    del_resp = client.delete(f"/api/nudges/{nudge_id}", headers=hdrs)
+    assert del_resp.status_code == 200
+    dash_clean = client.get("/api/dashboard?days=30", headers=hdrs).json()
+    assert not any(n.get("nudge_note_id") == nudge_id for n in dash_clean["nudges"])
+
+
+def test_push_endpoints_and_keygen(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from app.push_keygen import generate_push_credentials
+
+    creds = generate_push_credentials()
+    assert len(creds["PUSH_API_TOKEN"]) == 64
+    assert len(creds["VAPID_PUBLIC_KEY"]) >= 80
+    assert len(creds["VAPID_PRIVATE_KEY"]) >= 40
+
+    base_cfg = replace(
+        make_settings(tmp_path),
+        push_worker_url="https://health.example.com",
+        push_api_token=creds["PUSH_API_TOKEN"],
+        vapid_public_key=creds["VAPID_PUBLIC_KEY"],
+    )
+    fake_push = FakePushClient(configured=True)
+    app = create_health_app(base_cfg, runner=FakeRunner(), push_client=fake_push)
+    client = TestClient(app)
+    _login(client)
+    hdrs = {"X-Timezone": "America/Los_Angeles"}
+
+    cfg_resp = client.get("/api/push/settings", headers=hdrs).json()
+    assert cfg_resp["configured"] is True
+    assert cfg_resp["vapid_public_key"] == creds["VAPID_PUBLIC_KEY"]
+    assert cfg_resp["subscriptions_count"] == 0
+
+    # Subscribe a device -> stored in SQLite and synced to Worker
+    sub_resp = client.post(
+        "/api/push/subscribe",
+        headers=hdrs,
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/device-token-abc",
+            "p256dh": "BTestP256dhKeyValue1234567890",
+            "auth": "TestAuthSecret123",
+            "device_label": "Android PWA",
+        },
+    )
+    assert sub_resp.status_code == 200
+    sub_id = sub_resp.json()["sub_id"]
+    assert sub_resp.json()["synced"] is True
+    assert len(fake_push.synced) == 1
+
+    # Update reminder preferences -> re-syncs subscribed device
+    pref_resp = client.put(
+        "/api/push/preferences",
+        headers=hdrs,
+        json={
+            "evening_enabled": True,
+            "evening_time": "21:00",
+            "morning_enabled": True,
+            "morning_time": "08:00",
+            "skip_if_done": True,
+        },
+    )
+    assert pref_resp.status_code == 200
+    assert pref_resp.json()["synced_count"] == 1
+    assert pref_resp.json()["preferences"]["evening_time"] == "21:00"
+    assert pref_resp.json()["preferences"]["morning_enabled"] is True
+
+    # Send test notification
+    test_resp = client.post("/api/push/test", headers=hdrs, json={})
+    assert test_resp.status_code == 200
+    assert test_resp.json()["sent"] == 1
+    assert len(fake_push.test_calls) == 1
+
+    # Unsubscribe removes locally and deletes from Worker
+    unsub = client.delete(f"/api/push/subscribe?sub_id={sub_id}", headers=hdrs)
+    assert unsub.status_code == 200
+    assert unsub.json()["removed"] == 1
+    assert sub_id in fake_push.deleted
+
+
+def test_android_web_share_target_manifest_sw_and_fallback(tmp_path: Path) -> None:
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+
+    # 1. Manifest declares image-only Web Share Target (no text/url params so Android doesn't register text/plain)
+    m_resp = client.get("/manifest.json")
+    assert m_resp.status_code == 200
+    assert m_resp.headers.get("cache-control") == "no-cache"
+    manifest = m_resp.json()
+    st = manifest.get("share_target")
+    assert isinstance(st, dict)
+    assert st["action"] == "/share-target"
+    assert st["method"] == "POST"
+    assert st["enctype"] == "multipart/form-data"
+    params = st["params"]
+    assert "title" not in params and "text" not in params and "url" not in params
+    assert len(params["files"]) == 1
+    file_spec = params["files"][0]
+    assert file_spec["name"] == "images"
+    assert "image/*" in file_spec["accept"]
+    assert ".png" in file_spec["accept"]
+    assert ".jpg" in file_spec["accept"]
+    assert ".pdf" not in file_spec["accept"]
+    assert "application/pdf" not in file_spec["accept"]
+
+    # 2. Fallback /share-target routes redirect cleanly (303) instead of 405/404
+    post_fb = client.post("/share-target", follow_redirects=False)
+    assert post_fb.status_code == 303
+    assert post_fb.headers["location"] == "/?share_error=sw_not_ready#tab=today"
+
+    get_fb = client.get("/share-target", follow_redirects=False)
+    assert get_fb.status_code == 303
+    assert get_fb.headers["location"] == "/#tab=today"
+
+    # 3. Service Worker intercepts POST /share-target, stamps share time, guards CSRF, and cleans cache on logout
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
+    oq_js = (static_dir / "offline_queue.js").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+
+    assert 'const SHARE_CACHE = "health-tracker-share-v1"' in sw_js
+    assert "new Set([SHELL_CACHE, DATA_CACHE, SHARE_CACHE])" in sw_js
+    assert "caches.delete(SHARE_CACHE)" in sw_js
+    assert 'req.method === "POST" && url.pathname === "/share-target"' in sw_js
+    assert "isCrossSiteShareAttempt" in sw_js
+    assert 'request.mode !== "navigate"' in sw_js
+    assert 'secFetchSite === "cross-site"' in sw_js
+    assert "shared_at_ms" in sw_js and "local_date" in sw_js and "occurred_at" in sw_js
+
+    # 4. Frontend share pickup, share-time timestamp preservation, offline fallback, and auth-gate note
+    assert 'export const SHARE_CACHE_NAME = "health-tracker-share-v1"' in oq_js
+    assert "export async function listPendingShares" in oq_js
+    assert "export async function loadPendingShare" in oq_js
+    assert "export async function deletePendingShare" in oq_js
+    assert "export async function clearPendingShares" in oq_js
+    assert "async function drainPendingShares" in app_js
+    assert "isInstalledPwaMode()" in app_js
+    assert 'id="auth-share-note"' in html
+    assert "drainPendingShares({ mode: \"offline\" })" in app_js
+    assert "drainPendingShares({ mode: \"online\" })" in app_js
+
+
 
 
 

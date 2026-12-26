@@ -2,10 +2,22 @@ from __future__ import annotations
 
 import json
 import logging
+import mimetypes
+import re
 from datetime import UTC, date, datetime
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
+
+from PIL import Image, ImageOps
+
+try:
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+except ImportError:
+    pass
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
@@ -30,6 +42,100 @@ from app.tax_engine import compute_tax_return, run_what_if_scenario, simulate_da
 logger = logging.getLogger("tax_checkup.main")
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+CHAT_ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+CHAT_ATTACHMENT_MAX_EDGE = 2200
+CHAT_ATTACHMENT_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif"})
+CHAT_ATTACHMENT_MIME_TO_EXT = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/heic": ".heic",
+    "image/heif": ".heif",
+}
+_SAFE_ATT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _save_chat_attachment(att_dir: Path, original_name: str, raw: bytes, content_type: str = "") -> dict[str, Any]:
+    """Validate, EXIF-orient, resize if huge, and persist a pasted/uploaded screenshot for the AI Advisor."""
+    if not raw:
+        raise HTTPException(status_code=400, detail="Attached image is empty.")
+    if len(raw) > CHAT_ATTACHMENT_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Attached image exceeds the 20 MiB limit.")
+
+    base = Path(original_name or "screenshot.png").name
+    ext = Path(base).suffix.lower()
+    clean_mime = (content_type or "").split(";")[0].strip().lower()
+    if ext not in CHAT_ATTACHMENT_EXTS:
+        ext = CHAT_ATTACHMENT_MIME_TO_EXT.get(clean_mime, "")
+    if ext not in CHAT_ATTACHMENT_EXTS:
+        raise HTTPException(
+            status_code=400,
+            detail="Only image screenshots (PNG, JPEG, WebP, GIF) can be attached in the Advisor. Drop PDFs in the Documents tab for local PII scrubbing.",
+        )
+
+    stem = _SAFE_ATT_NAME_RE.sub("-", Path(base).stem).strip(".-_")[:64] or "screenshot"
+    out_ext = ext
+    payload = raw
+    out_mime = CHAT_ATTACHMENT_MIME_TO_EXT.get(clean_mime) and clean_mime or (mimetypes.guess_type(f"x{ext}")[0] or "image/png")
+
+    try:
+        with Image.open(BytesIO(raw)) as img:
+            img = ImageOps.exif_transpose(img)
+            needs_resize = max(img.size) > CHAT_ATTACHMENT_MAX_EDGE
+            if needs_resize:
+                img.thumbnail((CHAT_ATTACHMENT_MAX_EDGE, CHAT_ATTACHMENT_MAX_EDGE), Image.Resampling.LANCZOS)
+            if ext in {".heic", ".heif"} or (ext in {".jpg", ".jpeg"} and needs_resize):
+                buf = BytesIO()
+                img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
+                payload, out_ext, out_mime = buf.getvalue(), ".jpg", "image/jpeg"
+            elif ext == ".png" and needs_resize:
+                buf = BytesIO()
+                img.save(buf, format="PNG", optimize=True)
+                payload, out_ext, out_mime = buf.getvalue(), ".png", "image/png"
+            elif ext == ".webp" and needs_resize:
+                buf = BytesIO()
+                img.save(buf, format="WEBP", quality=88)
+                payload, out_ext, out_mime = buf.getvalue(), ".webp", "image/webp"
+            elif ext == ".jpeg":
+                out_ext, out_mime = ".jpg", "image/jpeg"
+            else:
+                out_mime = mimetypes.guess_type(f"x{out_ext}")[0] or "image/png"
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Could not decode attached image.") from exc
+
+    att_dir.mkdir(parents=True, exist_ok=True)
+    candidate = f"{stem}{out_ext}"
+    counter = 2
+    while (att_dir / candidate).exists():
+        candidate = f"{stem}-{counter}{out_ext}"
+        counter += 1
+    target = att_dir / candidate
+    target.write_bytes(payload)
+    return {
+        "filename": candidate,
+        "mime": out_mime,
+        "size_bytes": len(payload),
+        "url": f"/api/chat/attachments/{candidate}",
+    }
+
+
+def _resolve_chat_attachment(att_dir: Path, filename: str) -> Path | None:
+    if not filename or "/" in filename or "\\" in filename or filename.startswith("."):
+        return None
+    root = att_dir.resolve()
+    target = (root / filename).resolve()
+    try:
+        target.relative_to(root)
+    except ValueError:
+        return None
+    if not target.is_file() or target.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        return None
+    return target
 
 
 # ── Pydantic Request Models ──────────────────────────────────────────────────
@@ -124,6 +230,15 @@ class PaymentCreateRequest(BaseModel):
     memo: str = Field(default="", max_length=300)
 
 
+class PaymentUpdateRequest(BaseModel):
+    tax_year: int | None = Field(default=None, ge=2024, le=2030)
+    jurisdiction: str | None = None
+    payment_type: str | None = None
+    pay_date: str | None = None
+    amount_usd: float | None = Field(default=None, ge=0.0)
+    memo: str | None = Field(default=None, max_length=300)
+
+
 class DocumentCreateRequest(BaseModel):
     tax_year: int = Field(default=2026, ge=2024, le=2030)
     form_type: str = "Other"
@@ -173,10 +288,22 @@ class SideEntityUpdateRequest(BaseModel):
     notes: str | None = Field(default=None, max_length=600)
 
 
+class MoveStepCreateRequest(BaseModel):
+    title: str = Field(..., min_length=1, max_length=160)
+    detail: str = Field(default="", max_length=500)
+    category: str = Field(default="tax_deadline", max_length=40)
+    due_date: str = ""
+    notes: str = Field(default="", max_length=500)
+
+
 class MoveStepUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=160)
+    detail: str | None = Field(default=None, max_length=500)
+    category: str | None = Field(default=None, max_length=40)
+    due_date: str | None = None
     completed: bool | None = None
     completed_date: str | None = None
-    notes: str | None = Field(default=None, max_length=400)
+    notes: str | None = Field(default=None, max_length=500)
 
 
 class BunchingRequest(BaseModel):
@@ -212,14 +339,28 @@ class BridgeSyncRequest(BaseModel):
     source: str = "all"  # "giving" | "spending" | "portfolio" | "all"
 
 
+class PriorReturnImportRequest(BaseModel):
+    return_year: int = Field(default=2025, ge=2023, le=2029)
+    active_tax_year: int = Field(default=2026, ge=2024, le=2030)
+    form_type: str = "Prior-1040"
+    filing_status: str | None = None
+    replace_existing_year_items: bool = True
+    seed_next_year_safe_harbor: bool = True
+    prior_return_summary: dict[str, Any] = Field(default_factory=dict)
+    suggested_income: list[dict[str, Any]] = Field(default_factory=list)
+    suggested_deductions: list[dict[str, Any]] = Field(default_factory=list)
+    suggested_payments: list[dict[str, Any]] = Field(default_factory=list)
+
+
 class ClearDataRequest(BaseModel):
     scope: str = "sample"  # "sample" | "all"
 
 
 class ChatStreamRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=24000)
+    message: str = Field(default="", max_length=24000)
     thread_id: str = ""
     tax_year: int = Field(default=2026, ge=2024, le=2030)
+    attachments: list[str] = Field(default_factory=list, max_length=8)
     context: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -239,8 +380,14 @@ def _sse(event_type: str, payload: dict[str, Any]) -> str:
     return f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
 
 
-def _build_ics_reminders(tax_year: int, origin: str, has_ca_llc: bool, nyc_pied_active: bool) -> str:
-    """Generate RFC 5545 .ics calendar reminders for Federal/CA/NY quarterly estimated taxes & CA/NYC deadlines."""
+def _build_ics_reminders(
+    tax_year: int,
+    origin: str,
+    has_ca_llc: bool,
+    nyc_pied_active: bool,
+    checklist_steps: list[dict[str, Any]] | None = None,
+) -> str:
+    """Generate RFC 5545 .ics calendar reminders for Federal/CA/NY quarterly estimated taxes, CA/NYC deadlines, and dated checklist items."""
     now_stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     next_yr = tax_year + 1
     events = [
@@ -262,6 +409,13 @@ def _build_ics_reminders(tax_year: int, origin: str, has_ca_llc: bool, nyc_pied_
         events.append(
             (f"{next_yr}0315", "NYC DOF Primary Residence Exemption Check (Pied-à-Terre)", "Confirm NYC DOF primary-residence exemption filing once NYC domicile is established.")
         )
+    for step in checklist_steps or []:
+        if step.get("completed"):
+            continue
+        raw_due = str(step.get("due_date") or "").strip()[:10]
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", raw_due):
+            desc = " ".join(p for p in (step.get("detail") or "", step.get("notes") or "") if p).strip()
+            events.append((raw_due.replace("-", ""), f"Tax Action: {step.get('title') or 'Task'}", desc or "Tax Checkup checklist item."))
 
     lines = [
         "BEGIN:VCALENDAR",
@@ -408,9 +562,15 @@ def create_tax_app(
             side_entities=entities,
         )
 
-        # Prior year comparison (if prior year has income entries)
+        # Prior year comparison (full line-by-line if prior year has entries, or summary-only from profile safe-harbor fields)
         prior_income = db.list_income(uid, tax_year - 1)
         yoy_diff: dict[str, Any] | None = None
+
+        def _yoy_row(key: str, label: str, prev: float, curr: float, *, unit: str = "usd") -> dict[str, Any]:
+            delta = round(curr - prev, 2)
+            pct = round((delta / abs(prev)) * 100.0, 1) if abs(prev) >= 1.0 else None
+            return {"key": key, "label": label, "prior": round(prev, 2), "current": round(curr, 2), "delta": delta, "pct": pct, "unit": unit}
+
         if prior_income:
             prior_comp = compute_tax_return(
                 profile=db.get_or_create_profile(uid, tax_year - 1),
@@ -418,22 +578,85 @@ def create_tax_app(
                 deduction_items=db.list_deductions(uid, tax_year - 1),
                 tax_payments=db.list_payments(uid, tax_year - 1),
             )
+            p_inc, c_inc = prior_comp["income"], comp["income"]
+            p_ded, c_ded = prior_comp["deductions"], comp["deductions"]
+            p_fed, c_fed = prior_comp["federal"], comp["federal"]
+            p_ca, c_ca = prior_comp["california"], comp["california"]
+            p_ny, c_ny = prior_comp["new_york"], comp["new_york"]
+            p_pied = p_ny["pied_a_terre"]["calendar_year_owed_usd"]
+            c_pied = c_ny["pied_a_terre"]["calendar_year_owed_usd"]
+            p_inv = p_inc["interest_bank"] + p_inc["interest_treasury"] + p_inc["div_ordinary"] + p_inc["div_qualified"]
+            c_inv = c_inc["interest_bank"] + c_inc["interest_treasury"] + c_inc["div_ordinary"] + c_inc["div_qualified"]
+            rows = [
+                _yoy_row("fed_agi", "Federal AGI", p_inc["fed_agi_usd"], c_inc["fed_agi_usd"]),
+                _yoy_row("w2", "W-2 Wages", p_inc["w2"], c_inc["w2"]),
+                _yoy_row("inv", "Interest & Dividends", p_inv, c_inv),
+                _yoy_row("cap", "Net Capital Gains / (Loss)", p_inc["net_capital_gain_or_loss_usd"], c_inc["net_capital_gain_or_loss_usd"]),
+                _yoy_row("fed_ded", "Federal Deduction Used", p_ded["fed_deduction_used_usd"], c_ded["fed_deduction_used_usd"]),
+                _yoy_row("charity", "Charitable Giving (Raw)", p_ded["total_charity_raw_usd"], c_ded["total_charity_raw_usd"]),
+                _yoy_row("fed_tax", "Federal Total Tax", p_fed["total_tax_usd"], c_fed["total_tax_usd"]),
+                _yoy_row("ca_tax", "California State Tax", p_ca["total_tax_usd"], c_ca["total_tax_usd"]),
+                _yoy_row("ny_tax", "NY State + NYC Tax", p_ny["total_tax_usd"], c_ny["total_tax_usd"]),
+            ]
+            if p_pied > 0 or c_pied > 0:
+                rows.append(_yoy_row("pied", "NYC Non-Primary Surcharge", p_pied, c_pied))
+            rows.append(
+                _yoy_row(
+                    "total_tax",
+                    "Combined Total Tax",
+                    prior_comp["summary"]["grand_total_tax_incl_pied_usd"],
+                    comp["summary"]["grand_total_tax_incl_pied_usd"],
+                )
+            )
+            rows.append(
+                _yoy_row(
+                    "eff_rate",
+                    "Effective Income Tax Rate",
+                    prior_comp["summary"]["combined_effective_rate_pct"],
+                    comp["summary"]["combined_effective_rate_pct"],
+                    unit="pct",
+                )
+            )
             yoy_diff = {
+                "mode": "full",
                 "prior_year": tax_year - 1,
-                "fed_agi_delta_usd": round(comp["income"]["fed_agi_usd"] - prior_comp["income"]["fed_agi_usd"], 2),
-                "fed_tax_delta_usd": round(comp["federal"]["total_tax_usd"] - prior_comp["federal"]["total_tax_usd"], 2),
-                "ca_tax_delta_usd": round(comp["california"]["total_tax_usd"] - prior_comp["california"]["total_tax_usd"], 2),
-                "ny_tax_delta_usd": round(comp["new_york"]["total_tax_usd"] - prior_comp["new_york"]["total_tax_usd"], 2),
-                "pied_delta_usd": round(
-                    comp["new_york"]["pied_a_terre"]["calendar_year_owed_usd"]
-                    - prior_comp["new_york"]["pied_a_terre"]["calendar_year_owed_usd"],
-                    2,
-                ),
+                "current_year": tax_year,
+                "fed_agi_delta_usd": round(c_inc["fed_agi_usd"] - p_inc["fed_agi_usd"], 2),
+                "fed_tax_delta_usd": round(c_fed["total_tax_usd"] - p_fed["total_tax_usd"], 2),
+                "ca_tax_delta_usd": round(c_ca["total_tax_usd"] - p_ca["total_tax_usd"], 2),
+                "ny_tax_delta_usd": round(c_ny["total_tax_usd"] - p_ny["total_tax_usd"], 2),
+                "pied_delta_usd": round(c_pied - p_pied, 2),
                 "total_tax_delta_usd": round(
-                    comp["summary"]["grand_total_tax_incl_pied_usd"]
-                    - prior_comp["summary"]["grand_total_tax_incl_pied_usd"],
+                    comp["summary"]["grand_total_tax_incl_pied_usd"] - prior_comp["summary"]["grand_total_tax_incl_pied_usd"],
                     2,
                 ),
+                "rows": rows,
+            }
+        elif float(profile.get("prior_year_fed_agi") or 0) > 0 or float(profile.get("prior_year_fed_tax") or 0) > 0:
+            p_agi = float(profile.get("prior_year_fed_agi") or 0.0)
+            p_fed_t = float(profile.get("prior_year_fed_tax") or 0.0)
+            p_ca_t = float(profile.get("prior_year_ca_tax") or 0.0)
+            p_ny_t = float(profile.get("prior_year_ny_tax") or 0.0)
+            p_tot = round(p_fed_t + p_ca_t + p_ny_t, 2)
+            c_tot = comp["summary"]["grand_total_tax_incl_pied_usd"]
+            rows = [
+                _yoy_row("fed_agi", "Federal AGI", p_agi, comp["income"]["fed_agi_usd"]),
+                _yoy_row("fed_tax", "Federal Total Tax", p_fed_t, comp["federal"]["total_tax_usd"]),
+                _yoy_row("ca_tax", "California State Tax", p_ca_t, comp["california"]["total_tax_usd"]),
+                _yoy_row("ny_tax", "NY State + NYC Tax", p_ny_t, comp["new_york"]["total_tax_usd"]),
+                _yoy_row("total_tax", "Combined Total Tax", p_tot, c_tot),
+            ]
+            yoy_diff = {
+                "mode": "summary_only",
+                "prior_year": tax_year - 1,
+                "current_year": tax_year,
+                "fed_agi_delta_usd": round(comp["income"]["fed_agi_usd"] - p_agi, 2),
+                "fed_tax_delta_usd": round(comp["federal"]["total_tax_usd"] - p_fed_t, 2),
+                "ca_tax_delta_usd": round(comp["california"]["total_tax_usd"] - p_ca_t, 2),
+                "ny_tax_delta_usd": round(comp["new_york"]["total_tax_usd"] - p_ny_t, 2),
+                "pied_delta_usd": round(comp["new_york"]["pied_a_terre"]["calendar_year_owed_usd"], 2),
+                "total_tax_delta_usd": round(c_tot - p_tot, 2),
+                "rows": rows,
             }
 
         # Default bunching simulation seeded from actual charity total (or $25k)
@@ -599,7 +822,7 @@ def create_tax_app(
         uid = user["id"]
         yr = body.tax_year
         bridges = get_bridges(user["email"], yr)
-        summary: dict[str, int] = {"giving_items": 0, "spending_payments": 0, "expected_docs_added": 0}
+        summary: dict[str, int] = {"giving_items": 0, "spending_payments": 0, "expected_docs_added": 0, "llc_synced": 0}
 
         if body.source in {"giving", "all"}:
             gb = bridges.get("giving") or {}
@@ -645,16 +868,25 @@ def create_tax_app(
 
         if body.source in {"spending", "all"}:
             sb = bridges.get("spending") or {}
-            if sb.get("found"):
+
+            def _sync_spending_payments(target_yr: int, sb_payload: dict[str, Any]) -> int:
+                manual_sigs = db.list_non_bridge_payment_signatures(uid, [target_yr - 1, target_yr, target_yr + 1])
                 pays: list[dict[str, Any]] = []
-                for p in sb.get("tax_payments") or []:
-                    jur = str(p.get("jurisdiction") or "other")
+                for p in sb_payload.get("tax_payments") or []:
+                    jur = str(p.get("jurisdiction") or "other").lower()
                     if jur not in {"federal", "ca", "ny", "nyc"}:
                         continue
-                    ptype = "refund" if p.get("kind") == "refund" else "estimated_q1"
-                    dt = str(p.get("tx_date") or "")
-                    if ptype != "refund" and len(dt) >= 7:
-                        mo = int(dt[5:7]) if dt[5:7].isdigit() else 4
+                    dt = str(p.get("tx_date") or "")[:10]
+                    amt = round(max(0.0, float(p.get("amount_usd") or 0.0)), 2)
+                    if (jur, dt, amt) in manual_sigs:
+                        continue
+                    inferred = str(p.get("inferred_payment_type") or "").lower()
+                    if inferred in {"estimated_q1", "estimated_q2", "estimated_q3", "estimated_q4", "extension", "balance_due", "refund"}:
+                        ptype = inferred
+                    elif p.get("kind") == "refund":
+                        ptype = "refund"
+                    else:
+                        mo = int(dt[5:7]) if len(dt) >= 7 and dt[5:7].isdigit() else 4
                         ptype = (
                             "estimated_q1" if mo <= 4 else "estimated_q2" if mo <= 6 else "estimated_q3" if mo <= 9 else "estimated_q4"
                         )
@@ -663,11 +895,14 @@ def create_tax_app(
                             "jurisdiction": jur,
                             "payment_type": ptype,
                             "pay_date": dt,
-                            "amount_usd": float(p.get("amount_usd") or 0.0),
+                            "amount_usd": amt,
                             "memo": f"Synced from Spending: {p.get('merchant_name') or ''}",
                         }
                     )
-                summary["spending_payments"] = db.replace_bridge_payments(uid, yr, "spending_bridge", pays)
+                return db.replace_bridge_payments(uid, target_yr, "spending_bridge", pays)
+
+            if sb.get("found"):
+                summary["spending_payments"] = _sync_spending_payments(yr, sb)
                 prop_tax = float(sb.get("property_tax_usd") or 0.0)
                 if prop_tax > 0:
                     db.replace_bridge_deductions(
@@ -684,18 +919,51 @@ def create_tax_app(
                             }
                         ],
                     )
-                # Update first side entity expenses/inflows if present
+                # Auto-create or update single-member hobby LLC from Spending Tracker LLC ledger
                 llc_info = sb.get("llc") or {}
+                llc_label = str(sb.get("llc_label") or "").strip()
+                has_spending_llc = bool(
+                    llc_info.get("tx_count", 0) > 0
+                    or llc_info.get("has_llc_account")
+                    or (llc_label and llc_label.lower() != "llc")
+                )
                 ents = db.list_side_entities(uid)
-                if ents and llc_info.get("tx_count", 0) > 0:
-                    db.update_side_entity(
-                        uid,
-                        ents[0]["id"],
-                        {
-                            "gross_revenue_usd": float(llc_info.get("gross_inflows_usd") or 0.0),
-                            "expenses_usd": float(llc_info.get("gross_expenses_usd") or 0.0),
-                        },
-                    )
+                if has_spending_llc:
+                    gross_rev = round(max(0.0, float(llc_info.get("gross_inflows_usd") or 0.0)), 2)
+                    expenses = round(max(0.0, float(llc_info.get("gross_expenses_usd") or 0.0)), 2)
+                    ca_800_paid = bool(llc_info.get("ca_800_paid"))
+                    if not ents:
+                        db.create_side_entity(
+                            uid,
+                            {
+                                "name": llc_label or "Hobby LLC",
+                                "entity_type": "single_member_llc",
+                                "formation_state": "CA",
+                                "ca_nexus": True,
+                                "ny_nexus": False,
+                                "tax_treatment": "hobby_unreported" if gross_rev == 0.0 else "hobby_sch1",
+                                "gross_revenue_usd": gross_rev,
+                                "expenses_usd": expenses,
+                                "ca_568_status": "paid" if ca_800_paid else "pending",
+                                "notes": f"Synced from Spending Tracker ({llc_info.get('tx_count', 0)} LLC tx in {yr}).",
+                            },
+                        )
+                        summary["llc_synced"] = 1
+                    else:
+                        updates: dict[str, Any] = {
+                            "gross_revenue_usd": gross_rev,
+                            "expenses_usd": expenses,
+                        }
+                        if ca_800_paid and ents[0].get("ca_568_status") == "pending":
+                            updates["ca_568_status"] = "paid"
+                        db.update_side_entity(uid, ents[0]["id"], updates)
+                        summary["llc_synced"] = 1
+                # Also sync prior tax year's Spending payments so Jan 15 Q4 & spring refunds land in yr - 1 automatically
+                if yr - 1 >= 2024:
+                    prev_bridges = get_bridges(user["email"], yr - 1)
+                    sb_prev = (prev_bridges or {}).get("spending") or {}
+                    if sb_prev.get("found") and int(sb_prev.get("tax_year") or 0) == yr - 1:
+                        summary["prior_year_spending_payments"] = _sync_spending_payments(yr - 1, sb_prev)
 
         if body.source in {"portfolio", "all"}:
             pb = bridges.get("portfolio") or {}
@@ -779,6 +1047,19 @@ def create_tax_app(
         item = db.create_payment(user["id"], body.tax_year, body.model_dump())
         return {"item": item, "state": _build_full_state(user, body.tax_year, include_bridges=False)}
 
+    @app.patch("/api/payments/{payment_id}")
+    def update_payment(
+        payment_id: str,
+        body: PaymentUpdateRequest,
+        active_tax_year: int | None = Query(default=None, ge=2024, le=2030),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        item = db.update_payment(user["id"], payment_id, body.model_dump(exclude_none=True))
+        if not item:
+            raise HTTPException(status_code=404, detail="Tax payment not found.")
+        view_yr = active_tax_year if active_tax_year is not None else int(item["tax_year"])
+        return {"item": item, "state": _build_full_state(user, view_yr, include_bridges=False)}
+
     @app.delete("/api/payments/{payment_id}")
     def delete_payment(payment_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, bool]:
         if not db.delete_payment(user["id"], payment_id):
@@ -841,6 +1122,8 @@ def create_tax_app(
                 "extracted": {
                     "suggested_income": extracted["suggested_income"],
                     "suggested_deductions": extracted["suggested_deductions"],
+                    "suggested_payments": extracted.get("suggested_payments") or [],
+                    "prior_return_summary": extracted.get("prior_return_summary"),
                     "extractor_mode": extracted["extractor_mode"],
                 },
                 "pii_redactions": extracted["pii_redactions"],
@@ -848,6 +1131,128 @@ def create_tax_app(
             },
         )
         return {"document": doc, "extraction": extracted}
+
+    @app.post("/api/documents/import-prior-return")
+    def import_prior_return(
+        body: PriorReturnImportRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        """Atomically import a filed prior-year Form 1040 / CA 540 / NY IT-201 into return_year and seed next year's safe harbor & carryforwards."""
+        uid = user["id"]
+        yr = int(body.return_year)
+        prs = body.prior_return_summary or {}
+        is_state_only = body.form_type in {"CA-540", "NY-IT-201"} and not body.suggested_income
+
+        if body.replace_existing_year_items and not is_state_only and (body.suggested_income or body.suggested_deductions):
+            db.clear_year_items(uid, yr)
+
+        # Update return_year profile filing status if detected
+        prof_updates: dict[str, Any] = {}
+        f_status = body.filing_status or prs.get("filing_status")
+        if f_status in {"single", "mfj", "hoh", "mfs"}:
+            prof_updates["filing_status"] = f_status
+        if prof_updates:
+            db.update_profile(uid, yr, prof_updates)
+
+        inc_added = 0
+        for item in body.suggested_income:
+            if not isinstance(item, dict) or not item.get("label"):
+                continue
+            db.create_income(uid, yr, {**item, "is_sample": False})
+            inc_added += 1
+
+        ded_added = 0
+        for item in body.suggested_deductions:
+            if not isinstance(item, dict) or not item.get("label"):
+                continue
+            db.create_deduction(uid, yr, {**item, "source_origin": "doc", "is_sample": False})
+            ded_added += 1
+
+        pay_added = 0
+        for item in body.suggested_payments:
+            if not isinstance(item, dict) or float(item.get("amount_usd") or 0) <= 0:
+                continue
+            db.create_payment(uid, yr, {**item, "source_origin": "doc", "is_sample": False})
+            pay_added += 1
+
+        # If a standalone CA-540 provided Treasury interest subtraction and return_year already has bank interest, reclassify cleanly
+        treas_sub = float(prs.get("treasury_interest_usd") or 0.0)
+        if is_state_only and treas_sub > 0:
+            existing_inc = db.list_income(uid, yr)
+            has_treas = any(i["category"] == "interest_treasury" for i in existing_inc)
+            if not has_treas:
+                bank_row = next((i for i in existing_inc if i["category"] == "interest_bank" and i["amount_usd"] >= treas_sub), None)
+                if bank_row:
+                    rem = round(bank_row["amount_usd"] - treas_sub, 2)
+                    db.update_income(uid, bank_row["id"], {"amount_usd": rem})
+                    db.create_income(
+                        uid,
+                        yr,
+                        {
+                            "category": "interest_treasury",
+                            "label": "U.S. Treasury Interest (from CA Schedule CA)",
+                            "payer": "CA Form 540",
+                            "amount_usd": treas_sub,
+                        },
+                    )
+                    inc_added += 1
+
+        # Compute return_year fallback summary if user didn't supply explicit total boxes
+        prior_comp = compute_tax_return(
+            profile=db.get_or_create_profile(uid, yr),
+            income_items=db.list_income(uid, yr),
+            deduction_items=db.list_deductions(uid, yr),
+            tax_payments=db.list_payments(uid, yr),
+        )
+
+        seeded_next_year = None
+        if body.seed_next_year_safe_harbor and yr + 1 <= 2030:
+            next_yr = yr + 1
+            next_updates: dict[str, Any] = {}
+            agi_val = prs.get("fed_agi_usd")
+            fed_tax_val = prs.get("fed_total_tax_usd")
+            ca_tax_val = prs.get("ca_total_tax_usd")
+            ny_tax_val = prs.get("ny_total_tax_usd")
+            cap_cf = prs.get("capital_loss_carryforward_usd")
+            char_cf = prs.get("charitable_carryforward_usd")
+
+            if agi_val not in (None, ""):
+                next_updates["prior_year_fed_agi"] = max(0.0, float(agi_val))
+            elif inc_added > 0:
+                next_updates["prior_year_fed_agi"] = prior_comp["income"]["fed_agi_usd"]
+
+            if fed_tax_val not in (None, ""):
+                next_updates["prior_year_fed_tax"] = max(0.0, float(fed_tax_val))
+            elif inc_added > 0:
+                next_updates["prior_year_fed_tax"] = prior_comp["federal"]["total_tax_usd"]
+
+            if ca_tax_val not in (None, "") and float(ca_tax_val) > 0:
+                next_updates["prior_year_ca_tax"] = max(0.0, float(ca_tax_val))
+            elif inc_added > 0 and prior_comp["california"]["total_tax_usd"] > 0:
+                next_updates["prior_year_ca_tax"] = prior_comp["california"]["total_tax_usd"]
+
+            if ny_tax_val not in (None, "") and float(ny_tax_val) > 0:
+                next_updates["prior_year_ny_tax"] = max(0.0, float(ny_tax_val))
+
+            if cap_cf not in (None, "") and float(cap_cf) > 0:
+                next_updates["capital_loss_carryforward_usd"] = max(0.0, float(cap_cf))
+            if char_cf not in (None, "") and float(char_cf) > 0:
+                next_updates["charitable_carryforward_usd"] = max(0.0, float(char_cf))
+
+            if next_updates:
+                db.update_profile(uid, next_yr, next_updates)
+                seeded_next_year = next_yr
+
+        return {
+            "imported": {
+                "return_year": yr,
+                "income_added": inc_added,
+                "deductions_added": ded_added,
+                "payments_added": pay_added,
+                "seeded_next_year": seeded_next_year,
+            },
+            "state": _build_full_state(user, body.active_tax_year, include_bridges=True),
+        }
 
     # ── Side Entities (Hobby LLC Shield) & Move Checklist ────────────────────
 
@@ -873,6 +1278,14 @@ def create_tax_app(
             raise HTTPException(status_code=404, detail="Entity not found.")
         return {"ok": True}
 
+    @app.post("/api/move-checklist")
+    def create_move_step(
+        body: MoveStepCreateRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        step = db.create_move_step(user["id"], body.model_dump())
+        return {"step": step}
+
     @app.patch("/api/move-checklist/{step_id}")
     def update_move_step(
         step_id: str,
@@ -883,6 +1296,15 @@ def create_tax_app(
         if not step:
             raise HTTPException(status_code=404, detail="Checklist step not found.")
         return {"step": step}
+
+    @app.delete("/api/move-checklist/{step_id}")
+    def delete_move_step(
+        step_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, bool]:
+        if not db.delete_move_step(user["id"], step_id):
+            raise HTTPException(status_code=404, detail="Checklist step not found.")
+        return {"ok": True}
 
     # ── Bunching Lab, What-If & Saved Scenarios ──────────────────────────────
 
@@ -937,6 +1359,7 @@ def create_tax_app(
             cfg.tax_origin,
             has_ca_llc=has_ca_llc,
             nyc_pied_active=bool(profile.get("nyc_pied_a_terre_enabled")),
+            checklist_steps=db.list_move_checklist(uid),
         )
         return Response(
             content=ics,
@@ -1008,6 +1431,46 @@ def create_tax_app(
     async def cancel_chat(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, bool]:
         return {"cancelled": await agy_runner.cancel(f"tax:{user['id']}")}
 
+    @app.post("/api/chat/attachments")
+    async def upload_chat_attachments(
+        files: list[UploadFile] = File(...),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        if not files:
+            raise HTTPException(status_code=400, detail="No files uploaded.")
+        if len(files) > 8:
+            raise HTTPException(status_code=400, detail="Attach up to 8 screenshots per message.")
+        att_dir = cfg.user_workspace_dir(user["id"]) / "attachments"
+        saved = []
+        for up in files:
+            raw = await up.read()
+            saved.append(_save_chat_attachment(att_dir, up.filename or "screenshot.png", raw, up.content_type or ""))
+        return {"attachments": saved}
+
+    @app.get("/api/chat/attachments/{filename}")
+    def get_chat_attachment(
+        filename: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> FileResponse:
+        att_dir = cfg.user_workspace_dir(user["id"]) / "attachments"
+        target = _resolve_chat_attachment(att_dir, filename)
+        if not target:
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+        mime = mimetypes.guess_type(target.name)[0] or "image/png"
+        return FileResponse(target, media_type=mime, headers={"Cache-Control": "private, max-age=300"})
+
+    @app.delete("/api/chat/attachments/{filename}")
+    def delete_chat_attachment(
+        filename: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, bool]:
+        att_dir = cfg.user_workspace_dir(user["id"]) / "attachments"
+        target = _resolve_chat_attachment(att_dir, filename)
+        if not target:
+            raise HTTPException(status_code=404, detail="Attachment not found.")
+        target.unlink(missing_ok=True)
+        return {"ok": True}
+
     @app.post("/api/chat/stream")
     async def chat_stream(body: ChatStreamRequest, user: dict[str, Any] = Depends(get_current_user)) -> StreamingResponse:
         uid = user["id"]
@@ -1020,19 +1483,79 @@ def create_tax_app(
             if db.monthly_token_usage() >= limits["app_monthly_token_limit"]:
                 raise HTTPException(status_code=429, detail="App monthly AI token cap reached.")
 
+        ws_dir = cfg.user_workspace_dir(uid)
+        att_dir = ws_dir / "attachments"
+        valid_attachments: list[str] = []
+        for raw_name in body.attachments:
+            resolved = _resolve_chat_attachment(att_dir, str(raw_name))
+            if resolved and resolved.name not in valid_attachments:
+                valid_attachments.append(resolved.name)
+
+        user_msg = scrub_text(body.message)
+        if not user_msg and not valid_attachments:
+            raise HTTPException(status_code=400, detail="Enter a message or attach at least one screenshot.")
+
         thr = db.get_thread(uid, body.thread_id) if body.thread_id else db.get_or_create_active_thread(uid)
         if not thr:
             thr = db.create_thread(uid, "Tax Advisor")
         tid = thr["id"]
 
-        user_msg = scrub_text(body.message)
         if thr["title"] in {"Tax Advisor", "New Tax Thread"}:
-            db.update_thread(uid, tid, title=user_msg[:56])
-        db.add_chat_message(uid, tid, role="user", content=user_msg)
+            title_src = user_msg or (f"Screenshot: {valid_attachments[0]}" if valid_attachments else "Tax Advisor")
+            db.update_thread(uid, tid, title=title_src[:56])
+        db.add_chat_message(uid, tid, role="user", content=user_msg, attachments=valid_attachments)
 
         yr = body.tax_year
         state = _build_full_state(user, yr, include_bridges=True)
-        ws_dir = cfg.user_workspace_dir(uid)
+        # Also bundle concise adjacent-year (yr-1 and yr+1) snapshots so cross-year planning (e.g. 2025 baseline + 2027 move) works seamlessly
+        adjacent_years: dict[str, Any] = {}
+        for adj_yr in (yr - 1, yr + 1):
+            if adj_yr < 2024 or adj_yr > 2030:
+                continue
+            adj_prof = db.get_or_create_profile(uid, adj_yr)
+            adj_inc = db.list_income(uid, adj_yr)
+            adj_ded = db.list_deductions(uid, adj_yr)
+            adj_pay = db.list_payments(uid, adj_yr)
+            adj_comp = compute_tax_return(
+                profile=adj_prof,
+                income_items=adj_inc,
+                deduction_items=adj_ded,
+                tax_payments=adj_pay,
+                side_entities=state["side_entities"],
+            )
+            adjacent_years[str(adj_yr)] = {
+                "profile": {
+                    "filing_status": adj_prof.get("filing_status"),
+                    "residency_mode": adj_prof.get("residency_mode"),
+                    "nyc_resident": adj_prof.get("nyc_resident"),
+                    "move_date": adj_prof.get("move_date"),
+                    "nyc_pied_a_terre_enabled": adj_prof.get("nyc_pied_a_terre_enabled"),
+                    "nyc_dof_market_value_usd": adj_prof.get("nyc_dof_market_value_usd"),
+                    "nyc_exempt_reason": adj_prof.get("nyc_exempt_reason"),
+                },
+                "summary": adj_comp["summary"],
+                "income_summary": adj_comp["income"],
+                "deductions_summary": {
+                    "fed_uses_itemized": adj_comp["deductions"]["fed_uses_itemized"],
+                    "fed_deduction_used_usd": adj_comp["deductions"]["fed_deduction_used_usd"],
+                    "allowed_salt_usd": adj_comp["deductions"]["allowed_salt_usd"],
+                    "raw_salt_usd": adj_comp["deductions"]["raw_salt_usd"],
+                    "total_charity_raw_usd": adj_comp["deductions"]["total_charity_raw_usd"],
+                },
+                "tax_payments": [
+                    {
+                        "id": p["id"],
+                        "tax_year": adj_yr,
+                        "jurisdiction": p["jurisdiction"],
+                        "payment_type": p["payment_type"],
+                        "pay_date": p.get("pay_date", ""),
+                        "amount_usd": p["amount_usd"],
+                    }
+                    for p in adj_pay
+                ],
+                "has_income_items": len(adj_inc) > 0,
+            }
+
         export_advisor_workspace(
             workspace_dir=ws_dir,
             tax_year=yr,
@@ -1046,6 +1569,8 @@ def create_tax_app(
             move_checklist=state["move_checklist"],
             bridges=state["bridges"],
             bunching=state["bunching"],
+            yoy_diff=state["yoy_diff"],
+            adjacent_years=adjacent_years,
         )
 
         prompt = build_advisor_prompt(
@@ -1056,6 +1581,7 @@ def create_tax_app(
             side_entities=state["side_entities"],
             bridges=state["bridges"],
             client_context=body.context,
+            attachments=valid_attachments,
         )
         model, effort = cfg.effective_models_for_role(role)
         turn_id = new_id("turn")[-8:]
@@ -1146,12 +1672,67 @@ def create_tax_app(
         if ptype == "add_income_item":
             db.create_income(uid, yr, pl)
             detail = f"Added income item for {yr}."
+        elif ptype == "update_income_item":
+            iid = str(pl.get("item_id") or pl.get("id") or "")
+            if not iid or not db.update_income(uid, iid, pl):
+                raise HTTPException(status_code=404, detail="Income item not found to update.")
+            detail = "Updated income item."
+        elif ptype == "delete_income_item":
+            iid = str(pl.get("item_id") or pl.get("id") or "")
+            deleted = bool(iid and db.delete_income(uid, iid))
+            detail = "Removed income item." if deleted else "Income item already removed."
         elif ptype == "add_deduction_item":
             db.create_deduction(uid, yr, pl)
             detail = f"Added deduction item for {yr}."
+        elif ptype == "update_deduction_item":
+            did = str(pl.get("item_id") or pl.get("id") or "")
+            if not did or not db.update_deduction(uid, did, pl):
+                raise HTTPException(status_code=404, detail="Deduction item not found to update.")
+            detail = "Updated deduction item."
+        elif ptype == "delete_deduction_item":
+            did = str(pl.get("item_id") or pl.get("id") or "")
+            deleted = bool(did and db.delete_deduction(uid, did))
+            detail = "Removed deduction item." if deleted else "Deduction item already removed."
         elif ptype == "add_tax_payment":
             db.create_payment(uid, yr, pl)
             detail = f"Logged tax payment for {yr}."
+        elif ptype == "update_tax_payment":
+            pid = str(pl.get("payment_id") or pl.get("id") or "")
+            updated_pay = db.update_payment(uid, pid, pl) if pid else None
+            if not updated_pay:
+                raise HTTPException(status_code=404, detail="Tax payment not found to update.")
+            detail = f"Updated tax payment ({updated_pay['tax_year']})."
+        elif ptype == "delete_tax_payment":
+            pid = str(pl.get("payment_id") or pl.get("id") or "")
+            deleted = bool(pid and db.delete_payment(uid, pid))
+            detail = "Removed tax payment." if deleted else "Tax payment already removed."
+        elif ptype == "add_checklist_item":
+            step = db.create_move_step(uid, {**pl, "title": pl.get("title") or prop["title"]})
+            due_note = f" (due {step['due_date']})" if step.get("due_date") else ""
+            detail = f"Added checklist task{due_note}."
+        elif ptype == "update_checklist_item":
+            updated_step = None
+            for ref in (pl.get("step_id"), pl.get("step_key"), pl.get("id")):
+                if ref:
+                    updated_step = db.update_move_step(uid, str(ref), pl)
+                    if updated_step:
+                        break
+            if not updated_step:
+                # If the referenced step was deleted or regenerated, create it cleanly so Apply / Apply All succeeds
+                updated_step = db.create_move_step(
+                    uid,
+                    {
+                        **pl,
+                        "title": pl.get("title") or prop["title"],
+                        "detail": pl.get("detail") or prop["summary"],
+                    },
+                )
+            due_note = f" (due {updated_step['due_date']})" if updated_step.get("due_date") else ""
+            detail = f"Saved checklist task{due_note}."
+        elif ptype == "delete_checklist_item":
+            ref = str(pl.get("step_id") or pl.get("step_key") or pl.get("id") or "")
+            deleted = bool(ref and db.delete_move_step(uid, ref))
+            detail = "Removed checklist task." if deleted else "Checklist task already removed."
         elif ptype == "add_expected_document":
             db.create_document(uid, yr, {**pl, "status": pl.get("status") or "expected"})
             detail = f"Added expected form for {yr}."

@@ -53,7 +53,10 @@ VALID_DOC_TYPES = frozenset(
         "Charity-Receipt",
         "NYC-DOF-Notice",
         "CA-568",
+        "Payment-Confirmation",
         "Prior-1040",
+        "CA-540",
+        "NY-IT-201",
         "Other",
     }
 )
@@ -290,6 +293,7 @@ class Database:
                     category TEXT NOT NULL DEFAULT 'domicile',
                     title TEXT NOT NULL,
                     detail TEXT NOT NULL DEFAULT '',
+                    due_date TEXT NOT NULL DEFAULT '',
                     completed INTEGER NOT NULL DEFAULT 0,
                     completed_date TEXT NOT NULL DEFAULT '',
                     notes TEXT NOT NULL DEFAULT '',
@@ -327,6 +331,7 @@ class Database:
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
+                    attachments_json TEXT NOT NULL DEFAULT '[]',
                     steps_json TEXT NOT NULL DEFAULT '[]',
                     model TEXT NOT NULL DEFAULT '',
                     duration_seconds REAL NOT NULL DEFAULT 0,
@@ -364,6 +369,13 @@ class Database:
                 );
                 """
             )
+            # Lightweight idempotent column migrations for existing SQLite databases
+            cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_messages)").fetchall()}
+            if "attachments_json" not in cols:
+                conn.execute("ALTER TABLE chat_messages ADD COLUMN attachments_json TEXT NOT NULL DEFAULT '[]'")
+            chk_cols = {r["name"] for r in conn.execute("PRAGMA table_info(move_checklist)").fetchall()}
+            if "due_date" not in chk_cols:
+                conn.execute("ALTER TABLE move_checklist ADD COLUMN due_date TEXT NOT NULL DEFAULT ''")
 
     # ── Users ─────────────────────────────────────────────────────────────────
 
@@ -776,6 +788,64 @@ class Database:
         d["is_sample"] = bool(d.get("is_sample"))
         return d
 
+    def update_payment(self, user_id: str, payment_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        sets: list[str] = []
+        vals: list[Any] = []
+        if updates.get("tax_year") is not None:
+            yr = max(2024, min(2030, int(updates["tax_year"])))
+            sets.append("tax_year = ?")
+            vals.append(yr)
+        if updates.get("jurisdiction") is not None:
+            jur = str(updates["jurisdiction"]).lower()
+            if jur in VALID_PAYMENT_JURISDICTIONS:
+                sets.append("jurisdiction = ?")
+                vals.append(jur)
+        if updates.get("payment_type") is not None:
+            ptype = str(updates["payment_type"]).lower()
+            if ptype in VALID_PAYMENT_TYPES:
+                sets.append("payment_type = ?")
+                vals.append(ptype)
+        if updates.get("pay_date") is not None:
+            sets.append("pay_date = ?")
+            vals.append(str(updates["pay_date"])[:10])
+        if updates.get("amount_usd") is not None:
+            sets.append("amount_usd = ?")
+            vals.append(round(max(0.0, float(updates["amount_usd"])), 2))
+        if updates.get("memo") is not None:
+            sets.append("memo = ?")
+            vals.append(str(updates["memo"])[:300])
+        if not sets:
+            return None
+        # Flip edited payments to manual so subsequent Spending bridge syncs preserve user edits
+        sets.append("source_origin = 'manual'")
+        sets.append("is_sample = 0")
+        sets.append("updated_at = ?")
+        vals.extend([utc_now_iso(), payment_id, user_id])
+        with self._conn() as conn:
+            cur = conn.execute(f"UPDATE tax_payments SET {', '.join(sets)} WHERE id = ? AND user_id = ?", vals)
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM tax_payments WHERE id = ?", (payment_id,)).fetchone()
+        d = dict(row)
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
+
+    def list_non_bridge_payment_signatures(self, user_id: str, years: list[int]) -> set[tuple[str, str, float]]:
+        clean_years = [int(y) for y in years if 2023 <= int(y) <= 2031]
+        if not clean_years:
+            return set()
+        placeholders = ",".join("?" for _ in clean_years)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT jurisdiction, pay_date, amount_usd FROM tax_payments "
+                f"WHERE user_id = ? AND source_origin != 'spending_bridge' AND tax_year IN ({placeholders})",
+                [user_id, *clean_years],
+            ).fetchall()
+        return {
+            (str(r["jurisdiction"]).lower(), str(r["pay_date"] or "")[:10], round(float(r["amount_usd"] or 0.0), 2))
+            for r in rows
+        }
+
     def delete_payment(self, user_id: str, payment_id: str) -> bool:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM tax_payments WHERE id = ? AND user_id = ?", (payment_id, user_id))
@@ -979,7 +1049,16 @@ class Database:
         with self._conn() as conn:
             self._ensure_move_checklist_in_tx(conn, user_id, utc_now_iso())
             rows = conn.execute(
-                "SELECT * FROM move_checklist WHERE user_id = ? ORDER BY sort_order ASC, title ASC",
+                """
+                SELECT * FROM move_checklist
+                WHERE user_id = ?
+                ORDER BY
+                    completed ASC,
+                    CASE WHEN due_date != '' THEN 0 ELSE 1 END ASC,
+                    due_date ASC,
+                    sort_order ASC,
+                    title ASC
+                """,
                 (user_id,),
             ).fetchall()
         out = []
@@ -987,12 +1066,63 @@ class Database:
             d = dict(r)
             d["completed"] = bool(d.get("completed"))
             d["is_sample"] = bool(d.get("is_sample"))
+            d["due_date"] = str(d.get("due_date") or "")[:10]
             out.append(d)
         return out
 
-    def update_move_step(self, user_id: str, step_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+    def create_move_step(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        cid = new_id("chk")
+        raw_key = str(data.get("step_key") or "").strip()[:60]
+        step_key = raw_key or f"custom_{cid[-8:]}"
+        with self._conn() as conn:
+            self._ensure_move_checklist_in_tx(conn, user_id, now)
+            # Avoid UNIQUE(user_id, step_key) collisions on repeated custom keys
+            exists = conn.execute(
+                "SELECT 1 FROM move_checklist WHERE user_id = ? AND step_key = ?",
+                (user_id, step_key),
+            ).fetchone()
+            if exists:
+                step_key = f"{step_key}_{cid[-4:]}"
+            conn.execute(
+                """
+                INSERT INTO move_checklist (
+                    id, user_id, step_key, category, title, detail, due_date,
+                    completed, completed_date, notes, sort_order, is_sample, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
+                """,
+                (
+                    cid,
+                    user_id,
+                    step_key,
+                    str(data.get("category") or "tax_deadline")[:40],
+                    str(data.get("title") or "Tax Action Item")[:160],
+                    str(data.get("detail") or "")[:500],
+                    str(data.get("due_date") or "")[:10],
+                    1 if data.get("completed") else 0,
+                    str(data.get("completed_date") or "")[:10],
+                    str(data.get("notes") or "")[:500],
+                    int(data.get("sort_order") or 20),
+                    now,
+                ),
+            )
+        return next(s for s in self.list_move_checklist(user_id) if s["id"] == cid)
+
+    def update_move_step(self, user_id: str, step_ref: str, updates: dict[str, Any]) -> dict[str, Any] | None:
         sets: list[str] = []
         vals: list[Any] = []
+        if updates.get("title") is not None:
+            sets.append("title = ?")
+            vals.append(str(updates["title"])[:160])
+        if updates.get("detail") is not None:
+            sets.append("detail = ?")
+            vals.append(str(updates["detail"])[:500])
+        if updates.get("category") is not None:
+            sets.append("category = ?")
+            vals.append(str(updates["category"])[:40])
+        if updates.get("due_date") is not None:
+            sets.append("due_date = ?")
+            vals.append(str(updates["due_date"])[:10])
         if "completed" in updates and updates["completed"] is not None:
             sets.append("completed = ?")
             vals.append(1 if bool(updates["completed"]) else 0)
@@ -1001,16 +1131,27 @@ class Database:
             vals.append(str(updates["completed_date"])[:10])
         if "notes" in updates and updates["notes"] is not None:
             sets.append("notes = ?")
-            vals.append(str(updates["notes"])[:400])
+            vals.append(str(updates["notes"])[:500])
         if not sets:
             return None
         sets.append("updated_at = ?")
-        vals.extend([utc_now_iso(), step_id, user_id])
+        vals.extend([utc_now_iso(), user_id, step_ref, step_ref])
         with self._conn() as conn:
-            cur = conn.execute(f"UPDATE move_checklist SET {', '.join(sets)} WHERE id = ? AND user_id = ?", vals)
+            cur = conn.execute(
+                f"UPDATE move_checklist SET {', '.join(sets)} WHERE user_id = ? AND (id = ? OR step_key = ?)",
+                vals,
+            )
             if cur.rowcount == 0:
                 return None
-        return next((s for s in self.list_move_checklist(user_id) if s["id"] == step_id), None)
+        return next((s for s in self.list_move_checklist(user_id) if s["id"] == step_ref or s["step_key"] == step_ref), None)
+
+    def delete_move_step(self, user_id: str, step_ref: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM move_checklist WHERE user_id = ? AND (id = ? OR step_key = ?)",
+                (user_id, step_ref, step_ref),
+            )
+            return cur.rowcount > 0
 
     # ── Scenarios ─────────────────────────────────────────────────────────────
 
@@ -1106,19 +1247,21 @@ class Database:
         *,
         role: str,
         content: str,
+        attachments: list[str] | None = None,
         steps: list[dict[str, Any]] | None = None,
         model: str = "",
         duration_seconds: float = 0.0,
     ) -> dict[str, Any]:
         now = utc_now_iso()
         mid = new_id("msg")
+        clean_att = [str(a) for a in (attachments or []) if str(a).strip()]
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO chat_messages (id, thread_id, user_id, role, content, steps_json, model, duration_seconds, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO chat_messages (id, thread_id, user_id, role, content, attachments_json, steps_json, model, duration_seconds, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (mid, thread_id, user_id, role, content, json.dumps(steps or []), model, duration_seconds, now),
+                (mid, thread_id, user_id, role, content, json.dumps(clean_att), json.dumps(steps or []), model, duration_seconds, now),
             )
             conn.execute("UPDATE chat_threads SET updated_at = ? WHERE id = ?", (now, thread_id))
         return {
@@ -1126,6 +1269,7 @@ class Database:
             "thread_id": thread_id,
             "role": role,
             "content": content,
+            "attachments": clean_att,
             "steps": steps or [],
             "model": model,
             "duration_seconds": duration_seconds,
@@ -1188,6 +1332,10 @@ class Database:
         out = []
         for m in msgs:
             md = dict(m)
+            try:
+                md["attachments"] = json.loads(md.pop("attachments_json", "[]") or "[]")
+            except json.JSONDecodeError:
+                md["attachments"] = []
             try:
                 md["steps"] = json.loads(md.pop("steps_json", "[]") or "[]")
             except json.JSONDecodeError:
@@ -1419,6 +1567,12 @@ class Database:
             notes="Front-load 2027-2028 giving into 2026 while avoiding NY IT-196 high-income itemized clawback and repeating the 0.5% AGI floor.",
             is_sample=True,
         )
+
+    def clear_year_items(self, user_id: str, tax_year: int) -> None:
+        yr = int(tax_year)
+        with self._conn() as conn:
+            for tbl in ("income_items", "deduction_items", "tax_payments"):
+                conn.execute(f"DELETE FROM {tbl} WHERE user_id = ? AND tax_year = ?", (user_id, yr))
 
     def clear_data(self, user_id: str, scope: str = "sample") -> None:
         only_sample = scope != "all"

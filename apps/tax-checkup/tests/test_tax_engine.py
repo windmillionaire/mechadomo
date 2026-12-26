@@ -157,3 +157,23 @@ def test_hobby_llc_guardrails_and_daf_bunching_and_what_if() -> None:
         params={"extra_daf_stock_usd": 40_000.0},
     )
     assert wi["deltas"]["total_tax_usd"] < -10_000.0
+
+
+def test_refund_rows_never_reduce_safe_harbor_paid_totals() -> None:
+    profile = {"tax_year": 2026, "filing_status": "single", "residency_mode": "ca_full"}
+    income = [{"category": "w2", "label": "Salary", "amount_usd": 200_000.0, "fed_withheld_usd": 10_000.0, "ca_withheld_usd": 4_000.0}]
+    payments = [
+        {"jurisdiction": "federal", "payment_type": "estimated_q3", "pay_date": "2026-07-15", "amount_usd": 15_000.0},
+        {"jurisdiction": "federal", "payment_type": "estimated_q3", "pay_date": "2026-09-15", "amount_usd": 10_000.0},
+        {"jurisdiction": "federal", "payment_type": "refund", "pay_date": "2026-05-01", "amount_usd": 20_000.0},
+        {"jurisdiction": "ca", "payment_type": "estimated_q3", "pay_date": "2026-07-15", "amount_usd": 8_000.0},
+        {"jurisdiction": "ca", "payment_type": "refund", "pay_date": "2026-05-01", "amount_usd": 5_000.0},
+    ]
+    res = compute_tax_return(profile=profile, income_items=income, deduction_items=[], tax_payments=payments)
+    # Refund rows are tracked purely as settlement info and NEVER subtracted from paid_total_usd / safe_harbor
+    assert res["federal"]["paid_total_usd"] == 35_000.0
+    assert res["federal"]["refunds_received_usd"] == 20_000.0
+    assert res["safe_harbor"]["federal"]["paid_usd"] == 35_000.0
+    assert res["california"]["paid_total_usd"] == 12_000.0
+    assert res["california"]["refunds_received_usd"] == 5_000.0
+    assert res["summary"]["total_refunds_received_usd"] == 25_000.0

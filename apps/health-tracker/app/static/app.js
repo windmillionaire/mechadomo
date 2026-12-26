@@ -2,11 +2,15 @@ import { renderBarChart, renderLineChart, renderMiniSparkline } from "./charts.j
 import { renderMarkdown } from "./markdown.js?v=3";
 import {
   checkServerAwake,
+  clearPendingShares,
   compressImageToDataUrl,
+  deletePendingShare,
   enqueuePendingLog,
   listPendingLogs,
+  listPendingShares,
+  loadPendingShare,
   removePendingLog,
-} from "./offline_queue.js";
+} from "./offline_queue.js?v=2";
 
 const LB_PER_KG = 2.20462;
 const CM_PER_IN = 2.54;
@@ -54,6 +58,12 @@ const state = {
   editingEntryMetrics: null,
   latestWeeklyReviewThreadId: "",
   attachedFiles: [],
+  pendingShareTimestamp: null,
+  incomingShareError: "",
+  pushConfig: null,
+  pushSubscribedOnThisDevice: false,
+  pushCurrentEndpoint: "",
+  pendingAutoCheckin: false,
 };
 
 const pendingDeletes = new Map();
@@ -1453,12 +1463,28 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
 
 // ── Service Worker & Offline Queue ───────────────────────────────────────────
 
+let _swMessageWired = false;
+
 async function registerServiceWorker() {
   if ("serviceWorker" in navigator) {
     try {
       await navigator.serviceWorker.register("/sw.js", { scope: "/" });
     } catch {
       // Ignore SW registration failures on non-HTTPS dev
+    }
+    if (!_swMessageWired) {
+      _swMessageWired = true;
+      navigator.serviceWorker.addEventListener("message", (event) => {
+        const msg = event.data || {};
+        if (msg.type === "OPEN_DAILY_CHECKIN") {
+          switchTab("today", { syncHash: true, replaceHash: true });
+          if (state.user) {
+            startOrOpenDailyCheckin().catch(() => {});
+          } else {
+            state.pendingAutoCheckin = true;
+          }
+        }
+      });
     }
   }
 }
@@ -1536,6 +1562,7 @@ function showAuthGate(errMsg = "") {
   } else {
     errEl.hidden = true;
   }
+  updateAuthShareNote().catch(() => {});
 }
 
 const darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
@@ -1593,6 +1620,7 @@ function initGoogleSignIn() {
 
 async function checkAuthAndBoot() {
   syncTimezoneCookie();
+  consumeShareQueryParams();
   try {
     const resp = await fetch("/api/auth/me", { credentials: "same-origin", headers: tzHeaders() });
     if (!resp.ok) throw new Error("offline");
@@ -1618,11 +1646,14 @@ async function checkAuthAndBoot() {
     renderSuiteSwitcher(null, { allowMobileMenu: true });
     setText("omni-status", "Server unreachable/asleep — entries & screenshots will queue locally on this device.");
     await refreshOfflineQueueBanner();
+    await drainPendingShares({ mode: "offline" });
   }
 }
 
 async function bootstrapAuthenticated() {
   $("auth-view").hidden = true;
+  const authShareNote = $("auth-share-note");
+  if (authShareNote) authShareNote.hidden = true;
   $("app-shell").hidden = false;
   if (!state.user || !state.suite) {
     try {
@@ -1647,6 +1678,12 @@ async function bootstrapAuthenticated() {
   await loadAllData();
   if (state.activeTab === "doctor") await loadDoctorSummary();
   await loadThreads();
+  loadPushConfig().catch(() => {});
+  await drainPendingShares({ mode: "online" });
+  if (state.pendingAutoCheckin) {
+    state.pendingAutoCheckin = false;
+    startOrOpenDailyCheckin().catch(() => {});
+  }
 }
 
 // ── Data Loading ─────────────────────────────────────────────────────────────
@@ -1748,6 +1785,8 @@ function renderAll() {
   regBadge.hidden = regCount === 0;
 
   renderRegressionWatch(dash.regression_alerts || []);
+  renderEveningCheckinButton(dash.evening_checkin || {});
+  renderOmniNudges(dash.nudges || []);
   renderFrequentChips(dash.frequent_entries || []);
   renderKpis(dash.kpis || {}, prof);
   renderDailyGuardrails(dash.kpis || {}, dash.interventions || [], isEmpty);
@@ -1841,6 +1880,173 @@ async function quickLogEntryAgain(template, triggerBtn = null) {
     showToast(`Could not log entry: ${err.message}`, { tone: "danger" });
   } finally {
     if (triggerBtn) triggerBtn.disabled = false;
+  }
+}
+
+function readDismissedNudges() {
+  const key = `health.dismissedNudges.${activeTodayIso()}`;
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || "[]");
+    return new Set(Array.isArray(parsed) ? parsed : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function saveDismissedNudge(dismissKey) {
+  if (!dismissKey) return;
+  const key = `health.dismissedNudges.${activeTodayIso()}`;
+  const set = readDismissedNudges();
+  set.add(dismissKey);
+  try {
+    localStorage.setItem(key, JSON.stringify([...set]));
+  } catch {
+    /* ignore */
+  }
+}
+
+function renderEveningCheckinButton(info) {
+  const btn = $("evening-checkin-btn");
+  const lbl = $("evening-checkin-label");
+  if (!btn || !lbl) return;
+  const completed = Boolean(info?.completed);
+  const isEvening = Boolean(info?.is_evening);
+  btn.classList.remove("btn-primary", "is-done");
+  if (completed) {
+    lbl.textContent = "Checked In ✓";
+    btn.classList.add("is-done");
+    btn.title = "Reopen today's Evening Check-In thread";
+  } else if (isEvening) {
+    lbl.textContent = "Evening Check-In";
+    btn.classList.add("btn-primary");
+    btn.title = "Start or resume tonight's guided AI Check-In";
+  } else {
+    lbl.textContent = "Daily Check-In";
+    btn.title = "Start a guided AI Check-In for today";
+  }
+}
+
+function prefillOmniInput(prefixText) {
+  const input = $("omni-input");
+  if (!input) return;
+  const trimmed = String(prefixText || "");
+  if (trimmed) {
+    const cur = input.value;
+    if (!cur.trim()) {
+      input.value = trimmed;
+    } else if (!cur.toLowerCase().includes(trimmed.trim().toLowerCase())) {
+      input.value = `${cur.trimEnd()}, ${trimmed}`;
+    }
+  }
+  input.focus();
+  const pos = input.value.length;
+  input.setSelectionRange(pos, pos);
+  input.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+function renderOmniNudges(nudges) {
+  const wrap = $("omni-nudges-wrap");
+  const container = $("omni-nudges");
+  if (!wrap || !container) return;
+  container.replaceChildren();
+  const dismissed = readDismissedNudges();
+  const visible = (Array.isArray(nudges) ? nudges : []).filter(
+    (n) => n && n.label && !dismissed.has(n.dismiss_key),
+  );
+  if (!visible.length) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+
+  for (const nudge of visible) {
+    const chip = document.createElement("div");
+    chip.className = "nudge-chip";
+    chip.dataset.tone = nudge.tone || "neutral";
+
+    const actBtn = document.createElement("button");
+    actBtn.type = "button";
+    actBtn.className = "nudge-chip-action";
+    actBtn.title =
+      nudge.action === "open_checkin"
+        ? "Open AI Advisor Evening Check-In"
+        : nudge.action === "log_med_stack"
+          ? `1-tap mark ${nudge.label}`
+          : nudge.action === "focus_checkin"
+            ? "Jump to 1–5 Energy / Mood / Stress check-in"
+            : `Prefill "${nudge.prefill_text || ""}" in Quick Omni-Log`;
+
+    const dot = document.createElement("span");
+    dot.className = "nudge-chip-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const lbl = document.createElement("span");
+    lbl.className = "nudge-chip-label";
+    lbl.textContent = nudge.label;
+    actBtn.append(dot, lbl);
+
+    actBtn.addEventListener("click", async () => {
+      if (nudge.action === "open_checkin") {
+        await startOrOpenDailyCheckin();
+      } else if (nudge.action === "prefill_omni") {
+        prefillOmniInput(nudge.prefill_text || "");
+      } else if (nudge.action === "focus_checkin") {
+        const card = $("meds-checkin-card");
+        card?.scrollIntoView({ block: "center", behavior: "smooth" });
+        card?.querySelector('[data-checkin-field="energy"] button')?.focus();
+      } else if (nudge.action === "log_med_stack") {
+        actBtn.disabled = true;
+        try {
+          const res = await apiJson("/api/meds/log-stack", {
+            method: "POST",
+            body: JSON.stringify({
+              schedule_slot: nudge.med_slot || "morning",
+              schedule_day: nudge.med_schedule_day || "",
+              local_date: localIsoDate(),
+              taken_at: localIsoDatetime(),
+            }),
+          });
+          const created = res.events || [];
+          await loadAllData();
+          showToast(`Logged ${nudge.label.replace(/\s+due$/i, "")}`, {
+            tone: "ok",
+            durationMs: 5000,
+            undoLabel: created.length ? "Undo" : "",
+            onUndo: created.length
+              ? async () => {
+                  await Promise.all(created.map((ev) => apiJson(`/api/med-events/${ev.id}`, { method: "DELETE" })));
+                  await loadAllData();
+                }
+              : null,
+          });
+        } catch (err) {
+          showToast(`Could not log meds: ${err.message}`, { tone: "danger" });
+        } finally {
+          actBtn.disabled = false;
+        }
+      }
+    });
+
+    const disBtn = document.createElement("button");
+    disBtn.type = "button";
+    disBtn.className = "nudge-chip-dismiss";
+    disBtn.setAttribute("aria-label", `Dismiss reminder "${nudge.label}"`);
+    disBtn.title = nudge.source === "advisor" ? "Remove reminder" : "Dismiss for today";
+    disBtn.textContent = "×";
+    disBtn.addEventListener("click", async () => {
+      if (nudge.source === "advisor" && nudge.nudge_note_id) {
+        try {
+          await apiJson(`/api/nudges/${encodeURIComponent(nudge.nudge_note_id)}`, { method: "DELETE" });
+        } catch {
+          /* ignore */
+        }
+      }
+      saveDismissedNudge(nudge.dismiss_key);
+      chip.remove();
+      if (!container.children.length) wrap.hidden = true;
+    });
+
+    chip.append(actBtn, disBtn);
+    container.append(chip);
   }
 }
 
@@ -4813,78 +5019,165 @@ function removeAttachedFile(id) {
   if (!state.attachedFiles.some((x) => x.isPdf)) {
     $("omni-keep-lab").checked = false;
   }
+  if (!state.attachedFiles.length) {
+    state.pendingShareTimestamp = null;
+  }
   renderAttachedFileChips();
 }
 
 function clearAttachedFiles() {
   state.attachedFiles = [];
+  state.pendingShareTimestamp = null;
   renderAttachedFileChips();
 }
 
-async function handleOmniSubmit(e) {
-  e.preventDefault();
-  const text = $("omni-input").value.trim();
-  const queued = [...state.attachedFiles];
-  if (!text && !queued.length) {
-    setText("omni-status", "Type an entry or paste/attach screenshot(s) or lab PDF(s) first.");
+function isInstalledPwaMode() {
+  try {
+    if (window.matchMedia?.("(display-mode: standalone)")?.matches) return true;
+    if (window.matchMedia?.("(display-mode: minimal-ui)")?.matches) return true;
+    if (window.matchMedia?.("(display-mode: window-controls-overlay)")?.matches) return true;
+  } catch {
+    /* ignore */
+  }
+  return Boolean(window.navigator?.standalone);
+}
+
+function consumeShareQueryParams() {
+  try {
+    const url = new URL(window.location.href);
+    const err = url.searchParams.get("share_error") || "";
+    if (err) state.incomingShareError = err;
+    if (url.searchParams.has("share_id") || url.searchParams.has("share_error")) {
+      url.searchParams.delete("share_id");
+      url.searchParams.delete("share_error");
+      history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+    }
+  } catch {
+    /* ignore */
+  }
+}
+
+function formatSharedTimeLabel(occurredAt, sharedAtMs = 0) {
+  const raw = String(occurredAt || "").trim();
+  const m = raw.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+  let dt = null;
+  if (m) {
+    dt = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]));
+  } else if (sharedAtMs > 0) {
+    dt = new Date(sharedAtMs);
+  }
+  if (!dt || Number.isNaN(dt.getTime())) return "";
+  const timeStr = dt.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+  const datePart = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(dt.getDate()).padStart(2, "0")}`;
+  if (datePart === localIsoDate()) return timeStr;
+  const dayStr = dt.toLocaleDateString([], { month: "short", day: "numeric" });
+  return `${dayStr}, ${timeStr}`;
+}
+
+async function updateAuthShareNote() {
+  const el = $("auth-share-note");
+  if (!el) return;
+  const pending = await listPendingShares();
+  if (!pending.length) {
+    el.hidden = true;
+    el.textContent = "";
     return;
   }
+  const totalFiles = pending.reduce((acc, s) => acc + Math.max(1, Number(s.file_count || s.files?.length || 1)), 0);
+  const firstTime = formatSharedTimeLabel(pending[0].occurred_at, pending[0].shared_at_ms);
+  const timeSuffix = firstTime ? ` (shared ${firstTime})` : "";
+  el.textContent = `${totalFiles} shared screenshot${totalFiles === 1 ? "" : "s"} waiting${timeSuffix} — sign in to finish logging.`;
+  el.hidden = false;
+}
+
+async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab }) {
+  if (!queued.length) {
+    await enqueuePendingLog({
+      text,
+      local_date: localDate,
+      occurred_at: occurredAt,
+      image_data_url: "",
+      image_name: "",
+      keep_lab_file: keepLab,
+    });
+    return;
+  }
+  for (let i = 0; i < queued.length; i += 1) {
+    const item = queued[i];
+    const dataUrl = item.dataUrl || (await compressImageToDataUrl(item.file));
+    await enqueuePendingLog({
+      text: i === 0 ? text : "",
+      local_date: localDate,
+      occurred_at: occurredAt,
+      image_data_url: dataUrl,
+      image_name: item.file.name || `screenshot_${i + 1}.jpg`,
+      keep_lab_file: keepLab,
+    });
+  }
+}
+
+async function submitOmniPayload({
+  text = "",
+  queued = [],
+  localDate = localIsoDate(),
+  occurredAt = localIsoDatetime(),
+  keepLab = false,
+  fromShare = false,
+  sharedAtMs = 0,
+  forceOffline = false,
+} = {}) {
   const hasPdf = queued.some((q) => q.isPdf);
   const btn = $("omni-submit-btn");
-  btn.disabled = true;
+  if (btn) btn.disabled = true;
+
+  const isDelayedShare = fromShare && sharedAtMs > 0 && Date.now() - sharedAtMs > 2 * 60 * 1000;
+  const shareTimeLabel = fromShare ? formatSharedTimeLabel(occurredAt, sharedAtMs) : "";
+  const shareNote = isDelayedShare && shareTimeLabel ? ` · shared ${shareTimeLabel}` : "";
+  const verbPrefix = fromShare ? "Auto-logging shared screenshot" : "Extracting from screenshot";
+
   setText(
     "omni-status",
     queued.length > 1
-      ? `Processing ${queued.length} attachments...`
+      ? `${fromShare ? "Auto-logging" : "Processing"} ${queued.length} ${fromShare ? "shared screenshots" : "attachments"}...`
       : hasPdf
         ? "Extracting lab results from PDF..."
         : queued.length
-          ? "Extracting from screenshot..."
+          ? `${verbPrefix}...`
           : "Parsing & saving...",
   );
 
-  const localDate = localIsoDate();
-  const occurredAt = localIsoDatetime();
-  const keepLab = $("omni-keep-lab").checked;
-
-  // Check if offline or host server asleep — queue locally in IndexedDB!
-  const awake = navigator.onLine && (await checkServerAwake(2200));
+  // Check if offline or host server asleep — queue locally in IndexedDB with original timestamp!
+  const awake = !forceOffline && navigator.onLine && (await checkServerAwake(2200));
   if (!awake) {
     if (hasPdf) {
       setText("omni-status", "Server is asleep/offline — wake the server before uploading lab PDFs.");
-      btn.disabled = false;
-      return;
+      if (btn) btn.disabled = false;
+      return { ok: false, queuedOffline: false };
     }
-    if (!queued.length) {
-      await enqueuePendingLog({
-        text,
-        local_date: localDate,
-        occurred_at: occurredAt,
-        image_data_url: "",
-        image_name: "",
-        keep_lab_file: keepLab,
-      });
-    } else {
-      for (let i = 0; i < queued.length; i += 1) {
-        const item = queued[i];
-        const dataUrl = item.dataUrl || (await compressImageToDataUrl(item.file));
-        await enqueuePendingLog({
-          text: i === 0 ? text : "",
-          local_date: localDate,
-          occurred_at: occurredAt,
-          image_data_url: dataUrl,
-          image_name: item.file.name || `screenshot_${i + 1}.jpg`,
-          keep_lab_file: keepLab,
-        });
-      }
+    await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab });
+    if (!fromShare) {
+      $("omni-input").value = "";
+      clearAttachedFiles();
     }
-    $("omni-input").value = "";
-    clearAttachedFiles();
-    const countLabel = queued.length > 1 ? `${queued.length} attachments` : "entry";
-    setText("omni-status", `Server asleep/offline — saved ${countLabel} to local queue! Will sync once awake.`);
-    btn.disabled = false;
+    const countLabel =
+      fromShare
+        ? queued.length > 1
+          ? `${queued.length} shared screenshots`
+          : "shared screenshot"
+        : queued.length > 1
+          ? `${queued.length} attachments`
+          : "entry";
+    const offlineTimeNote = fromShare && shareTimeLabel ? ` (shared ${shareTimeLabel})` : "";
+    setText(
+      "omni-status",
+      `Server asleep/offline — saved ${countLabel}${offlineTimeNote} to local queue! Will sync once awake.`,
+    );
+    if (fromShare) {
+      showToast(`Queued ${countLabel}${offlineTimeNote} — will sync when server wakes.`, { tone: "warm" });
+    }
+    if (btn) btn.disabled = false;
     await refreshOfflineQueueBanner();
-    return;
+    return { ok: true, queuedOffline: true };
   }
 
   const submitOne = async (partText, fileObj) => {
@@ -4896,12 +5189,19 @@ async function handleOmniSubmit(e) {
     if (fileObj) {
       fd.append("file", fileObj, fileObj.name || "screenshot.png");
     }
-    const resp = await fetch("/api/omni-log", {
-      method: "POST",
-      body: fd,
-      credentials: "same-origin",
-      headers: tzHeaders(),
-    });
+    let resp;
+    try {
+      resp = await fetch("/api/omni-log", {
+        method: "POST",
+        body: fd,
+        credentials: "same-origin",
+        headers: tzHeaders(),
+      });
+    } catch (netErr) {
+      const offlineErr = new Error(netErr?.message || "Network unreachable");
+      offlineErr.isOfflineError = true;
+      throw offlineErr;
+    }
     if (resp.status === 401) {
       showAuthGate();
       $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
@@ -4909,6 +5209,11 @@ async function handleOmniSubmit(e) {
       const authErr = new Error("Please sign in.");
       authErr.isAuthError = true;
       throw authErr;
+    }
+    if (resp.status === 530 || resp.status === 503) {
+      const offlineErr = new Error("Server asleep or unreachable.");
+      offlineErr.isOfflineError = true;
+      throw offlineErr;
     }
     if (!resp.ok) {
       const errBody = await resp.json().catch(() => ({}));
@@ -4919,33 +5224,64 @@ async function handleOmniSubmit(e) {
 
   try {
     if (queued.length <= 1) {
-      const res = await submitOne(text, queued[0]?.file || null);
-      $("omni-input").value = "";
-      clearAttachedFiles();
-      const c = res.created || {};
-      const total =
-        (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
-      const purgeNote = res.screenshot_purged ? " · file purged" : "";
-      if (total === 0) {
-        setText("omni-status", res.summary || "No structured items could be saved from that upload.");
-      } else if (res.summary) {
-        setText("omni-status", `${res.summary} (${total} saved${purgeNote})`);
-      } else {
-        setText("omni-status", `Logged ${total} item${total === 1 ? "" : "s"}${purgeNote}.`);
+      try {
+        const res = await submitOne(text, queued[0]?.file || null);
+        if (!fromShare) {
+          $("omni-input").value = "";
+          clearAttachedFiles();
+        }
+        const c = res.created || {};
+        const total =
+          (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
+        const purgeNote = res.screenshot_purged ? " · file purged" : "";
+        if (total === 0) {
+          setText("omni-status", res.summary || "No structured items could be saved from that upload.");
+          if (fromShare) showToast(res.summary || "No structured items found in shared screenshot.", { tone: "warm" });
+        } else if (res.summary) {
+          setText("omni-status", `${res.summary} (${total} saved${purgeNote}${shareNote})`);
+          if (fromShare) showToast(`Logged shared screenshot: ${res.summary}${shareNote}`, { tone: "ok" });
+        } else {
+          setText("omni-status", `Logged ${total} item${total === 1 ? "" : "s"}${purgeNote}${shareNote}.`);
+          if (fromShare) showToast(`Logged ${total} item${total === 1 ? "" : "s"} from shared screenshot${shareNote}.`, { tone: "ok" });
+        }
+        await loadAllData();
+        return { ok: true, queuedOffline: false };
+      } catch (err) {
+        if (err?.isAuthError) {
+          setText("omni-status", "Please sign in to upload attachments.");
+          return { ok: false, authRequired: true };
+        }
+        if (err?.isOfflineError && !hasPdf) {
+          await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab });
+          if (!fromShare) {
+            $("omni-input").value = "";
+            clearAttachedFiles();
+          }
+          const offlineTimeNote = fromShare && shareTimeLabel ? ` (shared ${shareTimeLabel})` : "";
+          setText("omni-status", `Server asleep/offline — saved to local queue${offlineTimeNote}! Will sync once awake.`);
+          if (fromShare) showToast(`Queued shared screenshot${offlineTimeNote} for sync.`, { tone: "warm" });
+          await refreshOfflineQueueBanner();
+          return { ok: true, queuedOffline: true };
+        }
+        setText("omni-status", `Error: ${err.message}`);
+        return { ok: false, failedFiles: queued.map((q) => q.file), error: err.message };
       }
-      await loadAllData();
-      return;
     }
 
     // Multi-file sequential batch with live progress & partial-failure preservation
     let totalSaved = 0;
     let purgedCount = 0;
     let abortedAuth = false;
+    let queuedOfflineCount = 0;
     const failedIds = new Set();
+    const failedFiles = [];
     const errors = [];
     for (let i = 0; i < queued.length; i += 1) {
       const item = queued[i];
-      setText("omni-status", `Processing attachment ${i + 1} of ${queued.length} (${item.file.name || "image"})...`);
+      setText(
+        "omni-status",
+        `${fromShare ? "Auto-logging shared screenshot" : "Processing attachment"} ${i + 1} of ${queued.length} (${item.file.name || "image"})...`,
+      );
       try {
         const res = await submitOne(i === 0 ? text : "", item.file);
         const c = res.created || {};
@@ -4955,48 +5291,207 @@ async function handleOmniSubmit(e) {
       } catch (err) {
         if (err?.isAuthError) {
           abortedAuth = true;
-          for (let j = i; j < queued.length; j += 1) failedIds.add(queued[j].id);
+          for (let j = i; j < queued.length; j += 1) {
+            failedIds.add(queued[j].id);
+            failedFiles.push(queued[j].file);
+          }
           errors.push(err.message);
           break;
         }
+        if (err?.isOfflineError && !item.isPdf) {
+          const rest = queued.slice(i);
+          await enqueueItemsOffline({ text: i === 0 ? text : "", queued: rest, localDate, occurredAt, keepLab });
+          queuedOfflineCount += rest.length;
+          await refreshOfflineQueueBanner();
+          break;
+        }
         failedIds.add(item.id);
+        failedFiles.push(item.file);
         errors.push(`${item.file.name || `file ${i + 1}`}: ${err.message}`);
       }
     }
 
     if (abortedAuth) {
-      state.attachedFiles = state.attachedFiles.filter((x) => failedIds.has(x.id));
-      renderAttachedFileChips();
+      if (!fromShare) {
+        state.attachedFiles = state.attachedFiles.filter((x) => failedIds.has(x.id));
+        renderAttachedFileChips();
+      }
       setText("omni-status", "Please sign in to upload attachments.");
-      return;
+      return { ok: false, authRequired: true, failedFiles };
     }
 
     if (!failedIds.size) {
-      $("omni-input").value = "";
-      clearAttachedFiles();
+      if (!fromShare) {
+        $("omni-input").value = "";
+        clearAttachedFiles();
+      }
       const purgeNote = purgedCount ? ` · ${purgedCount} file${purgedCount === 1 ? "" : "s"} purged` : "";
-      setText(
-        "omni-status",
-        `Processed ${queued.length} files — ${totalSaved} item${totalSaved === 1 ? "" : "s"} saved${purgeNote}.`,
-      );
-      showToast(`Logged ${totalSaved} item${totalSaved === 1 ? "" : "s"} from ${queued.length} files`, { tone: "ok" });
-    } else {
+      if (queuedOfflineCount > 0) {
+        setText(
+          "omni-status",
+          `Saved ${totalSaved} item${totalSaved === 1 ? "" : "s"}; queued ${queuedOfflineCount} remaining file${queuedOfflineCount === 1 ? "" : "s"} offline${shareNote}.`,
+        );
+      } else {
+        setText(
+          "omni-status",
+          `Processed ${queued.length} files — ${totalSaved} item${totalSaved === 1 ? "" : "s"} saved${purgeNote}${shareNote}.`,
+        );
+        showToast(
+          `Logged ${totalSaved} item${totalSaved === 1 ? "" : "s"} from ${queued.length} ${fromShare ? "shared screenshots" : "files"}${shareNote}`,
+          { tone: "ok" },
+        );
+      }
+      await loadAllData();
+      return { ok: true, queuedOffline: queuedOfflineCount > 0 };
+    }
+
+    if (!fromShare) {
       state.attachedFiles = state.attachedFiles.filter((x) => failedIds.has(x.id));
       renderAttachedFileChips();
       if (!failedIds.has(queued[0].id)) $("omni-input").value = "";
-      setText(
-        "omni-status",
-        `Saved ${totalSaved} item${totalSaved === 1 ? "" : "s"}, ${failedIds.size} failed: ${errors[0]}`,
-      );
-      showToast(`${failedIds.size} attachment${failedIds.size === 1 ? "" : "s"} failed — kept queued for retry.`, {
-        tone: "danger",
-      });
     }
+    setText(
+      "omni-status",
+      `Saved ${totalSaved} item${totalSaved === 1 ? "" : "s"}, ${failedIds.size} failed: ${errors[0]}`,
+    );
+    showToast(`${failedIds.size} attachment${failedIds.size === 1 ? "" : "s"} failed — kept queued for retry.`, {
+      tone: "danger",
+    });
     await loadAllData();
+    return { ok: false, failedFiles, error: errors[0] };
   } catch (err) {
     setText("omni-status", `Error: ${err.message}`);
+    return { ok: false, failedFiles: queued.map((q) => q.file), error: err.message };
   } finally {
-    btn.disabled = false;
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function handleOmniSubmit(e) {
+  e.preventDefault();
+  const text = $("omni-input").value.trim();
+  const queued = [...state.attachedFiles];
+  if (!text && !queued.length) {
+    setText("omni-status", "Type an entry or paste/attach screenshot(s) or lab PDF(s) first.");
+    return;
+  }
+  const ts = state.pendingShareTimestamp;
+  await submitOmniPayload({
+    text,
+    queued,
+    localDate: ts?.localDate || localIsoDate(),
+    occurredAt: ts?.occurredAt || localIsoDatetime(),
+    keepLab: $("omni-keep-lab").checked,
+    fromShare: false,
+    sharedAtMs: ts?.sharedAtMs || 0,
+  });
+}
+
+let _drainingShares = false;
+
+async function drainPendingShares({ mode = "online" } = {}) {
+  if (_drainingShares) return;
+  _drainingShares = true;
+  try {
+    if (state.incomingShareError) {
+      const code = state.incomingShareError;
+      state.incomingShareError = "";
+      const errMap = {
+        no_image: "Shared item didn't include a supported image screenshot.",
+        too_large: "Shared image exceeded the 12 MB upload limit.",
+        sw_not_ready: "Health Tracker updated — please share the screenshot again.",
+        read_failed: "Could not read the shared image — please try sharing it again.",
+      };
+      const msg = errMap[code] || "Could not receive the shared screenshot.";
+      switchTab("today", { syncHash: true, replaceHash: true });
+      setText("omni-status", msg);
+      showToast(msg, { tone: "warm" });
+    }
+
+    const pendingMetas = await listPendingShares();
+    if (!pendingMetas.length) return;
+
+    switchTab("today", { syncHash: true, replaceHash: true });
+    const allowAutoSubmit = mode === "offline" || isInstalledPwaMode();
+
+    for (const meta of pendingMetas) {
+      const share = await loadPendingShare(meta.share_id);
+      if (!share || !share.files?.length) {
+        await deletePendingShare(meta.share_id);
+        continue;
+      }
+
+      const localDate = share.local_date || localIsoDate();
+      const occurredAt = share.occurred_at || localIsoDatetime();
+      const sharedAtMs = Number(share.shared_at_ms) || 0;
+
+      if (!allowAutoSubmit) {
+        // Non-standalone browser tab: stage in Omni-Log composer instead of auto-submitting (CSRF guard)
+        addAttachedFiles(share.files);
+        state.pendingShareTimestamp = { localDate, occurredAt, sharedAtMs };
+        await deletePendingShare(meta.share_id);
+        const timeLabel = formatSharedTimeLabel(occurredAt, sharedAtMs);
+        const timeNote = timeLabel ? ` (shared ${timeLabel})` : "";
+        setText("omni-status", `Shared screenshot attached${timeNote} — tap Log Entry to submit.`);
+        showToast(`Shared screenshot ready in Omni-Log${timeNote}.`, { tone: "ok" });
+        continue;
+      }
+
+      const queued = share.files.map((file, idx) => ({
+        id: `shr_att_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+        file,
+        dataUrl: "",
+        isPdf: false,
+      }));
+
+      // Show live thumbnail preview in Omni-Log while online auto-submit is in progress
+      const previewIds = new Set();
+      if (mode === "online" && !state.attachedFiles.length) {
+        for (const item of queued) {
+          previewIds.add(item.id);
+          state.attachedFiles.push(item);
+          compressImageToDataUrl(item.file)
+            .then((dataUrl) => {
+              item.dataUrl = dataUrl;
+              renderAttachedFileChips();
+            })
+            .catch(() => {});
+        }
+        renderAttachedFileChips();
+      }
+
+      const res = await submitOmniPayload({
+        text: "",
+        queued,
+        localDate,
+        occurredAt,
+        keepLab: false,
+        fromShare: true,
+        sharedAtMs,
+        forceOffline: mode === "offline",
+      });
+
+      if (previewIds.size) {
+        state.attachedFiles = state.attachedFiles.filter((x) => !previewIds.has(x.id));
+        renderAttachedFileChips();
+      }
+
+      if (res?.authRequired) {
+        // Leave in SHARE_CACHE so signing in automatically completes submission with original share time
+        await updateAuthShareNote();
+        break;
+      }
+
+      await deletePendingShare(meta.share_id);
+
+      if (!res?.ok && res?.failedFiles?.length) {
+        // Keep failed screenshot attached in Omni-Log with original share timestamp for 1-tap retry
+        addAttachedFiles(res.failedFiles);
+        state.pendingShareTimestamp = { localDate, occurredAt, sharedAtMs };
+      }
+    }
+  } finally {
+    _drainingShares = false;
   }
 }
 
@@ -5695,6 +6190,66 @@ function buildProposalPreview(pr) {
       rows.push(["Schedule", p.schedule_slot === "weekly" && p.schedule_day ? `weekly (${p.schedule_day})` : p.schedule_slot]);
     }
     if (p.notes) rows.push(["Notes", p.notes]);
+  } else if (pr.action === "log_checkin_items") {
+    if (p.local_date) rows.push(["Date", p.local_date]);
+    if (Array.isArray(p.entries) && p.entries.length) {
+      const titles = p.entries.map((e) => e?.title || e?.entry_type || "Entry").filter(Boolean);
+      rows.push(["Entries", titles.join(", ")]);
+    }
+    if (Array.isArray(p.vitals) && p.vitals.length) {
+      const vDesc = p.vitals
+        .map((v) => {
+          if (!v || typeof v !== "object") return "";
+          if (v.vital_type === "bp" && v.systolic != null && v.diastolic != null) {
+            return `BP ${v.systolic}/${v.diastolic}${v.pulse ? ` (P ${v.pulse})` : ""}`;
+          }
+          if (v.vital_type === "weight" && v.weight_lb != null) return formatWeight(v.weight_lb);
+          if (v.vital_type === "sleep" && v.sleep_hours != null) return `Sleep ${v.sleep_hours}h`;
+          if (v.vital_type === "checkin") {
+            return [
+              v.energy != null ? `Energy ${v.energy}/5` : "",
+              v.mood != null ? `Mood ${v.mood}/5` : "",
+              v.stress != null ? `Stress ${v.stress}/5` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ");
+          }
+          return v.vital_type || "";
+        })
+        .filter(Boolean);
+      if (vDesc.length) rows.push(["Vitals", vDesc.join(" · ")]);
+    }
+    if (p.checkin && typeof p.checkin === "object") {
+      const bits = [
+        p.checkin.energy != null ? `Energy ${p.checkin.energy}/5` : "",
+        p.checkin.mood != null ? `Mood ${p.checkin.mood}/5` : "",
+        p.checkin.stress != null ? `Stress ${p.checkin.stress}/5` : "",
+      ].filter(Boolean);
+      if (bits.length) rows.push(["Check-in", bits.join(" · ")]);
+    }
+    if (Array.isArray(p.med_stacks) && p.med_stacks.length) {
+      rows.push(["Med stacks", p.med_stacks.map((s) => (typeof s === "string" ? s : s?.schedule_slot || "")).filter(Boolean).join(", ")]);
+    }
+    if (Array.isArray(p.med_events) && p.med_events.length) {
+      rows.push(["Medications", p.med_events.map((m) => m?.med_name || m?.name).filter(Boolean).join(", ")]);
+    }
+    if (Array.isArray(p.intervention_checkins) && p.intervention_checkins.length) {
+      rows.push([
+        "Habits",
+        p.intervention_checkins
+          .map((ic) => {
+            const iv = (state.dashboard?.interventions || []).find((i) => i.id === ic?.intervention_id);
+            const label = iv?.title || ic?.title || ic?.intervention_id || "Habit";
+            return `${label} (${ic?.status || "done"})`;
+          })
+          .join(", "),
+      ]);
+    }
+  } else if (pr.action === "set_nudge") {
+    if (p.text) rows.push(["Reminder", p.text]);
+    if (p.prefill) rows.push(["Quick prefill", p.prefill]);
+    if (p.expires_on) rows.push(["Until", p.expires_on]);
+    else if (p.days) rows.push(["Duration", `${p.days} days`]);
   }
   if (!rows.length) return null;
   const dl = document.createElement("dl");
@@ -6022,6 +6577,467 @@ async function streamSse(url, opts, onEvent) {
   }
 }
 
+async function startOrOpenDailyCheckin({ forceNew = false } = {}) {
+  if (!state.user) {
+    showToast(
+      "Server is asleep or offline — log quick items in Omni-Log (queued locally) or tap Wake Server to start your AI Check-In.",
+      { tone: "warm", durationMs: 6000 },
+    );
+    $("omni-input")?.focus();
+    return;
+  }
+  setAdvisorOpen(true);
+  if (state.advisorStreaming) return;
+
+  const existing = state.dashboard?.evening_checkin;
+  if (!forceNew && existing?.thread_id && existing?.has_messages) {
+    state.activeThreadId = existing.thread_id;
+    const sel = $("chat-thread-select");
+    if (sel && [...sel.options].some((o) => o.value === existing.thread_id)) {
+      sel.value = existing.thread_id;
+      await loadThreadDetail(existing.thread_id);
+    } else {
+      await loadThreads();
+    }
+    $("advisor-input")?.focus();
+    return;
+  }
+
+  state.advisorStreaming = true;
+  $("chat-send-btn").disabled = true;
+  $("chat-cancel-btn").hidden = false;
+  setText("advisor-status", "Preparing your daily check-in...");
+
+  const box = $("advisor-messages");
+  box.replaceChildren();
+
+  const userBubble = document.createElement("div");
+  userBubble.className = "msg-bubble msg-user";
+  const userBody = document.createElement("div");
+  userBody.className = "md-body";
+  userBody.textContent = "Evening Check-In";
+  userBubble.append(userBody);
+
+  const liveBubble = document.createElement("div");
+  liveBubble.className = "msg-bubble msg-assistant";
+  const activity = buildActivityBar("Reviewing today's logs...");
+  const stepsSlot = document.createElement("div");
+  const liveBody = document.createElement("div");
+  liveBody.className = "md-body";
+  const pendingWrap = document.createElement("div");
+  pendingWrap.hidden = true;
+  liveBubble.append(activity.bar, stepsSlot, liveBody, pendingWrap);
+  box.append(userBubble, liveBubble);
+
+  const scrollCtrl = attachScrollYieldingAutoScroll(box);
+  scrollCtrl.scrollToBottomIfActive();
+
+  let rawContent = "";
+  let liveSteps = [];
+  let serverProposalState = { count: 0, titles: [] };
+  let activityText = "Reviewing today's logs...";
+  let proseStarted = false;
+  let streamError = "";
+  let reusedThread = null;
+
+  const renderLive = ({ elapsedSec } = {}) => {
+    if (elapsedSec !== undefined) activity.elapsed.textContent = `${elapsedSec}s`;
+    const sanitized = sanitizeStreamingProposals(rawContent, "health-proposal", { isFinal: false });
+    if (sanitized.text) proseStarted = true;
+    if (liveSteps.length) {
+      stepsSlot.replaceChildren(buildStepsDetails(liveSteps, { open: !proseStarted }));
+    }
+    const totalPending = Math.max(sanitized.pendingProposals, serverProposalState.count);
+    const mergedTitles = sanitized.titles.length ? sanitized.titles : serverProposalState.titles;
+    const isBuildingProposal = sanitized.buildingProposal || totalPending > 0;
+
+    if (streamError) {
+      activity.bar.hidden = true;
+      renderMarkdown(liveBody, `**Error:** ${streamError}`);
+      pendingWrap.replaceChildren();
+      pendingWrap.hidden = true;
+    } else {
+      if (isBuildingProposal) activityText = "Preparing 1-click proposal...";
+      else if (proseStarted) activityText = "Writing check-in...";
+      activity.label.textContent = activityText;
+      if (sanitized.text) renderMarkdown(liveBody, sanitized.text);
+      else liveBody.replaceChildren();
+      renderPendingProposalCard(pendingWrap, {
+        count: isBuildingProposal ? Math.max(1, totalPending) : 0,
+        titles: mergedTitles,
+      });
+    }
+    scrollCtrl.scrollToBottomIfActive();
+  };
+
+  const liveCtrl = createLiveTurnController(renderLive);
+  liveCtrl.startElapsed((sec) => {
+    activity.elapsed.textContent = `${sec}s`;
+  });
+
+  try {
+    await streamSse(
+      "/api/advisor/daily-checkin",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force_new: forceNew }),
+      },
+      (ev) => {
+        if (ev.type === "thread" && ev.thread?.id) {
+          state.activeThreadId = ev.thread.id;
+        } else if (ev.type === "reused" && ev.thread?.id) {
+          reusedThread = ev.thread;
+          state.activeThreadId = ev.thread.id;
+          state.activeMessages = ev.messages || [];
+          state.activeProposals = ev.proposals || [];
+        } else if (ev.type === "delta") {
+          rawContent = ev.content || "";
+          liveCtrl.scheduleRender();
+        } else if (ev.type === "proposal_building") {
+          if (ev.building === false || Number(ev.count || 0) <= 0) {
+            serverProposalState = { count: 0, titles: [] };
+          } else {
+            serverProposalState = {
+              count: Number(ev.count || 1),
+              titles: Array.isArray(ev.titles) ? ev.titles : [],
+            };
+          }
+          liveCtrl.scheduleRender();
+        } else if (ev.type === "step") {
+          liveSteps = [...liveSteps.filter((s) => s.index !== ev.step.index), ev.step];
+          activityText = formatToolStepLabel(ev.step);
+          setText("advisor-status", activityText);
+          liveCtrl.scheduleRender();
+        } else if (ev.type === "error") {
+          streamError = ev.error || "Check-in error";
+          setText("advisor-status", "Error");
+          renderLive();
+        } else if (ev.type === "done") {
+          if (ev.thread?.id) state.activeThreadId = ev.thread.id;
+          setText("advisor-status", `Ready (${ev.duration_seconds || 0}s)`);
+        }
+      },
+    );
+    liveCtrl.finish();
+    scrollCtrl.detach();
+    if (reusedThread) {
+      setText("advisor-status", "Ready");
+      await loadThreads();
+    } else if (!streamError) {
+      await loadThreads();
+      await loadAllData();
+    }
+    $("advisor-input")?.focus();
+  } catch (err) {
+    liveCtrl.finish();
+    scrollCtrl.detach();
+    streamError = err.message;
+    setText("advisor-status", err.message);
+    renderLive();
+  } finally {
+    liveCtrl.finish();
+    scrollCtrl.detach();
+    state.advisorStreaming = false;
+    $("chat-send-btn").disabled = false;
+    $("chat-cancel-btn").hidden = true;
+  }
+}
+
+// ── Web Push Notifications (Android, iOS Home Screen PWA & Desktop) ──────────
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replaceAll("-", "+").replaceAll("_", "/");
+  const rawData = window.atob(base64);
+  const outputArray = new Uint8Array(rawData.length);
+  for (let i = 0; i < rawData.length; i += 1) {
+    outputArray[i] = rawData.charCodeAt(i);
+  }
+  return outputArray;
+}
+
+function isIosBrowser() {
+  const ua = navigator.userAgent || "";
+  return /iPad|iPhone|iPod/i.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+}
+
+function isStandalonePwa() {
+  return Boolean(window.navigator.standalone || window.matchMedia?.("(display-mode: standalone)")?.matches);
+}
+
+function detectDeviceLabel() {
+  const ua = navigator.userAgent || "";
+  if (/Android/i.test(ua)) return isStandalonePwa() ? "Android PWA" : "Android Browser";
+  if (isIosBrowser()) return isStandalonePwa() ? "iOS Home Screen PWA" : "iOS Safari";
+  if (/Mac/i.test(ua)) return "macOS Browser";
+  if (/Win/i.test(ua)) return "Windows Browser";
+  if (/Linux/i.test(ua)) return "Linux Browser";
+  return "Browser Device";
+}
+
+async function getCurrentBrowserPushSubscription() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) return null;
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    return await reg.pushManager.getSubscription();
+  } catch {
+    return null;
+  }
+}
+
+async function loadPushConfig() {
+  try {
+    const cfg = await apiJson("/api/push/settings");
+    state.pushConfig = cfg;
+    const browserSub = await getCurrentBrowserPushSubscription();
+    state.pushSubscribedOnThisDevice = Boolean(browserSub);
+    state.pushCurrentEndpoint = browserSub?.endpoint || "";
+    renderPushCard();
+  } catch (err) {
+    const pill = $("push-status-pill");
+    if (pill && !state.pushConfig) {
+      pill.className = "pill pill-warn";
+      pill.textContent = "Unavailable";
+      pill.title = err?.message || "Could not load push settings";
+    }
+  }
+}
+
+function renderPushCard() {
+  const card = $("push-card");
+  if (!card) return;
+  const cfg = state.pushConfig;
+  const pill = $("push-status-pill");
+  const iosHint = $("push-ios-hint");
+  const uncfgHint = $("push-unconfigured-hint");
+  const enableBtn = $("push-enable-btn");
+  const testBtn = $("push-test-btn");
+  const disableBtn = $("push-disable-btn");
+  const summaryEl = $("push-devices-summary");
+
+  const supported = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const iosNeedsInstall = isIosBrowser() && !isStandalonePwa();
+  const permission = "Notification" in window ? Notification.permission : "unsupported";
+  const serverConfigured = Boolean(cfg?.configured);
+
+  iosHint.hidden = !iosNeedsInstall;
+  uncfgHint.hidden = serverConfigured || !cfg;
+
+  const prefs = cfg?.preferences || {};
+  const evChk = $("push-evening-enabled");
+  const evTime = $("push-evening-time");
+  const amChk = $("push-morning-enabled");
+  const amTime = $("push-morning-time");
+  const skipChk = $("push-skip-done");
+  if (evChk) evChk.checked = prefs.evening_enabled !== false;
+  if (evTime && prefs.evening_time) evTime.value = prefs.evening_time;
+  if (amChk) amChk.checked = Boolean(prefs.morning_enabled);
+  if (amTime && prefs.morning_time) amTime.value = prefs.morning_time;
+  if (skipChk) skipChk.checked = prefs.skip_if_done !== false;
+  if (evTime && evChk) evTime.disabled = !evChk.checked;
+  if (amTime && amChk) amTime.disabled = !amChk.checked;
+
+  const subCount = Number(cfg?.subscriptions_count || 0);
+  const tzTxt = cfg?.effective_timezone || detectClientTimezone() || "UTC";
+  if (summaryEl) {
+    summaryEl.textContent = subCount
+      ? `${subCount} subscribed device${subCount === 1 ? "" : "s"} · Timezone: ${tzTxt}`
+      : `No devices subscribed yet · Timezone: ${tzTxt}`;
+  }
+
+  pill.className = "pill";
+  if (!serverConfigured) {
+    pill.textContent = "Server Setup Needed";
+    pill.classList.add("pill-warn");
+    enableBtn.disabled = true;
+    enableBtn.hidden = false;
+    testBtn.hidden = true;
+    disableBtn.hidden = true;
+    return;
+  }
+
+  if (iosNeedsInstall) {
+    pill.textContent = "Add to Home Screen First";
+    pill.classList.add("pill-warn");
+    enableBtn.disabled = true;
+    enableBtn.hidden = false;
+    testBtn.hidden = subCount === 0;
+    disableBtn.hidden = true;
+    return;
+  }
+
+  if (!supported) {
+    pill.textContent = "Browser Unsupported";
+    enableBtn.disabled = true;
+    enableBtn.hidden = false;
+    testBtn.hidden = subCount === 0;
+    disableBtn.hidden = true;
+    return;
+  }
+
+  if (permission === "denied") {
+    pill.textContent = "Blocked in Browser";
+    pill.classList.add("pill-danger");
+    enableBtn.disabled = true;
+    enableBtn.hidden = false;
+    testBtn.hidden = subCount === 0;
+    disableBtn.hidden = true;
+    return;
+  }
+
+  if (state.pushSubscribedOnThisDevice) {
+    pill.textContent = "Active on This Device";
+    pill.classList.add("pill-ok");
+    enableBtn.hidden = true;
+    testBtn.hidden = false;
+    disableBtn.hidden = false;
+  } else {
+    pill.textContent = subCount > 0 ? "Active on Another Device" : "Off";
+    enableBtn.disabled = false;
+    enableBtn.hidden = false;
+    testBtn.hidden = subCount === 0;
+    disableBtn.hidden = true;
+  }
+}
+
+async function enablePushOnThisDevice() {
+  const btn = $("push-enable-btn");
+  if (!state.pushConfig?.configured || !state.pushConfig?.vapid_public_key) {
+    showToast("Push notifications are not configured on the server yet.", { tone: "warm" });
+    return;
+  }
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    showToast("This browser does not support Web Push notifications.", { tone: "warm" });
+    return;
+  }
+  btn.disabled = true;
+  setText("push-save-status", "Requesting notification permission...");
+  try {
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") {
+      setText("push-save-status", "Permission not granted.");
+      renderPushCard();
+      return;
+    }
+    const reg = await navigator.serviceWorker.ready;
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: urlBase64ToUint8Array(state.pushConfig.vapid_public_key),
+      });
+    }
+    const json = sub.toJSON();
+    await apiJson("/api/push/subscribe", {
+      method: "POST",
+      body: JSON.stringify({
+        endpoint: json.endpoint,
+        p256dh: json.keys?.p256dh || "",
+        auth: json.keys?.auth || "",
+        device_label: detectDeviceLabel(),
+      }),
+    });
+    setText("push-save-status", "Notifications enabled on this device!");
+    showToast("Push notifications enabled on this device", { tone: "ok" });
+    await loadPushConfig();
+  } catch (err) {
+    setText("push-save-status", `Enable failed: ${err.message}`);
+    showToast(`Could not enable notifications: ${err.message}`, { tone: "danger" });
+  } finally {
+    btn.disabled = false;
+    renderPushCard();
+  }
+}
+
+async function disablePushOnThisDevice({ silent = false } = {}) {
+  const btn = $("push-disable-btn");
+  if (btn) btn.disabled = true;
+  try {
+    const sub = await getCurrentBrowserPushSubscription();
+    const endpoint = sub?.endpoint || state.pushCurrentEndpoint;
+    if (sub) {
+      try {
+        await sub.unsubscribe();
+      } catch {
+        /* ignore */
+      }
+    }
+    if (endpoint && state.user) {
+      try {
+        await apiJson(`/api/push/subscribe?endpoint=${encodeURIComponent(endpoint)}`, {
+          method: "DELETE",
+        });
+      } catch {
+        /* ignore */
+      }
+    }
+    state.pushSubscribedOnThisDevice = false;
+    state.pushCurrentEndpoint = "";
+    if (!silent) {
+      setText("push-save-status", "Notifications disabled on this device.");
+      showToast("Push notifications disabled on this device", { tone: "info" });
+      await loadPushConfig();
+    }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function savePushPreferences(e) {
+  e.preventDefault();
+  const btn = $("push-save-btn");
+  btn.disabled = true;
+  setText("push-save-status", "Saving schedule...");
+  try {
+    const payload = {
+      enabled: true,
+      evening_enabled: Boolean($("push-evening-enabled")?.checked),
+      evening_time: $("push-evening-time")?.value || "20:30",
+      morning_enabled: Boolean($("push-morning-enabled")?.checked),
+      morning_time: $("push-morning-time")?.value || "08:30",
+      skip_if_done: Boolean($("push-skip-done")?.checked),
+    };
+    const res = await apiJson("/api/push/preferences", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    });
+    setText(
+      "push-save-status",
+      res.synced_count
+        ? `Saved & synced to ${res.synced_count} device${res.synced_count === 1 ? "" : "s"}.`
+        : "Reminder schedule saved.",
+    );
+    showToast("Reminder schedule saved", { tone: "ok" });
+    await loadPushConfig();
+  } catch (err) {
+    setText("push-save-status", `Save failed: ${err.message}`);
+    showToast(`Could not save schedule: ${err.message}`, { tone: "danger" });
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function sendTestPushNotification() {
+  const btn = $("push-test-btn");
+  btn.disabled = true;
+  setText("push-save-status", "Sending test notification...");
+  try {
+    const res = await apiJson("/api/push/test", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    setText("push-save-status", `Sent to ${res.sent || 1} device${res.sent === 1 ? "" : "s"}!`);
+    showToast("Test notification sent", { tone: "ok" });
+    await loadPushConfig();
+  } catch (err) {
+    setText("push-save-status", `Test failed: ${err.message}`);
+    showToast(`Test notification failed: ${err.message}`, { tone: "danger" });
+  } finally {
+    btn.disabled = false;
+  }
+}
+
 async function handleAdvisorSubmit(e) {
   e.preventDefault();
   if (state.advisorStreaming) return;
@@ -6263,6 +7279,14 @@ function applyHashStateOnLoadOrChange({ loadData = false } = {}) {
 
   const nextTab = VALID_TABS.includes(h.tab) ? h.tab : "today";
   switchTab(nextTab, { syncHash: false });
+  if (h.checkin === "1") {
+    writeHashState({ tab: "today", days: state.days }, { replace: true });
+    if (state.user) {
+      startOrOpenDailyCheckin().catch(() => {});
+    } else {
+      state.pendingAutoCheckin = true;
+    }
+  }
   if (loadData && daysChanged && state.user) {
     loadAllData();
   }
@@ -6489,6 +7513,7 @@ function wireEvents() {
   const handleLogout = async () => {
     closeSuiteSwitcherPopover();
     await flushPendingDeletesNow();
+    await disablePushOnThisDevice({ silent: true });
     try {
       await apiJson("/api/auth/logout", { method: "POST" });
     } catch {
@@ -6497,6 +7522,7 @@ function wireEvents() {
     if (navigator.serviceWorker?.controller) {
       navigator.serviceWorker.controller.postMessage({ type: "CLEAR_USER_CACHES" });
     }
+    clearPendingShares().catch(() => {});
     state.user = null;
     state.suite = null;
     renderSuiteSwitcher(null, { allowMobileMenu: false });
@@ -7424,6 +8450,20 @@ function wireEvents() {
     ),
   );
   $("advisor-form").addEventListener("submit", handleAdvisorSubmit);
+  $("evening-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
+  $("advisor-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
+  $("push-enable-btn")?.addEventListener("click", enablePushOnThisDevice);
+  $("push-disable-btn")?.addEventListener("click", () => disablePushOnThisDevice());
+  $("push-test-btn")?.addEventListener("click", sendTestPushNotification);
+  $("push-prefs-form")?.addEventListener("submit", savePushPreferences);
+  $("push-evening-enabled")?.addEventListener("change", (e) => {
+    const t = $("push-evening-time");
+    if (t) t.disabled = !e.target.checked;
+  });
+  $("push-morning-enabled")?.addEventListener("change", (e) => {
+    const t = $("push-morning-time");
+    if (t) t.disabled = !e.target.checked;
+  });
   for (const btn of document.querySelectorAll("[data-quick-prompt]")) {
     btn.addEventListener("click", () => openAdvisorWithPrompt(btn.dataset.quickPrompt));
   }
@@ -7447,6 +8487,11 @@ function handleLifecycleRollover() {
     if (state.user) {
       loadAllData().catch(() => {});
     }
+  }
+  if (state.user) {
+    drainPendingShares({ mode: "online" }).catch(() => {});
+  } else if (!$("app-shell").hidden) {
+    drainPendingShares({ mode: "offline" }).catch(() => {});
   }
 }
 

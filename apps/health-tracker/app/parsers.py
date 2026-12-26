@@ -8,7 +8,7 @@ from typing import Any
 
 from pypdf import PdfReader
 
-from app.tz import now_in_tz as _tz_now_in_tz
+from app import tz as _tz_mod
 
 _JSON_OBJ_FENCE_RE = re.compile(r"```(?:json)?\s*\n(\{.*?\})\n```", re.DOTALL)
 
@@ -59,7 +59,7 @@ _TIME_24H_RE = re.compile(r"\b(?:at\s+)?([01]?\d|2[0-3]):([0-5]\d)\b")
 
 
 def now_in_tz(tz_name: str = "UTC") -> datetime:
-    return _tz_now_in_tz(tz_name)
+    return _tz_mod.now_in_tz(tz_name)
 
 
 def infer_local_datetime(text: str, tz_name: str = "UTC", ref_dt: datetime | None = None) -> tuple[str, str, str]:

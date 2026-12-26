@@ -1,10 +1,10 @@
-import { renderMarkdown } from "./markdown.js?v=1";
+import { renderMarkdown } from "./markdown.js?v=9";
 import {
   fmtUsd,
   renderBracketStackChart,
   renderBunchingChart,
   renderTaxBreakdownDonut,
-} from "./charts.js?v=1";
+} from "./charts.js?v=9";
 
 const $ = (id) => document.getElementById(id);
 
@@ -39,6 +39,23 @@ const SOURCE_LABELS = {
   trailing_ca: "Trailing CA (Credit)",
 };
 
+const PAYMENT_JUR_LABELS = {
+  federal: "Federal (IRS)",
+  ca: "California (FTB)",
+  ny: "New York State",
+  nyc: "NYC Local",
+};
+
+const PAYMENT_TYPE_LABELS = {
+  estimated_q1: "Estimated Q1",
+  estimated_q2: "Estimated Q2",
+  estimated_q3: "Estimated Q3",
+  estimated_q4: "Estimated Q4",
+  extension: "Extension",
+  balance_due: "Balance Due",
+  refund: "Refund (Settlement)",
+};
+
 const state = {
   config: null,
   user: null,
@@ -48,6 +65,9 @@ const state = {
   data: null,
   lastExtraction: null,
   editingEntityId: null,
+  editingPaymentId: null,
+  editingChecklistId: null,
+  pendingChatAttachments: [],
   threads: [],
   activeThreadId: "",
   streaming: false,
@@ -99,6 +119,38 @@ function setAutofillOff(el) {
   el.setAttribute("data-bwignore", "true");
   el.setAttribute("data-form-type", "other");
   return el;
+}
+
+function htmlTableToMarkdown(html) {
+  if (!html || !/<table[\s>]/i.test(html)) return "";
+  try {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const tables = Array.from(doc.querySelectorAll("table"));
+    const mdBlocks = [];
+    for (const tbl of tables) {
+      const rows = Array.from(tbl.querySelectorAll("tr"))
+        .map((tr) =>
+          Array.from(tr.querySelectorAll("th, td")).map((cell) =>
+            (cell.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "/").trim(),
+          ),
+        )
+        .filter((cells) => cells.some((c) => c.length > 0));
+      if (rows.length < 2) continue;
+      const cols = Math.max(...rows.map((r) => r.length));
+      if (cols < 2) continue;
+      const pad = (r) => Array.from({ length: cols }, (_, i) => r[i] || "");
+      const head = pad(rows[0]);
+      const sep = Array.from({ length: cols }, () => "---");
+      const lines = [`| ${head.join(" | ")} |`, `| ${sep.join(" | ")} |`];
+      for (const r of rows.slice(1)) {
+        lines.push(`| ${pad(r).join(" | ")} |`);
+      }
+      mdBlocks.push(lines.join("\n"));
+    }
+    return mdBlocks.join("\n\n");
+  } catch {
+    return "";
+  }
 }
 
 // ── Popover & Dialog Polyfill/Fallbacks (Modern Web Guidance) ────────────────
@@ -550,6 +602,7 @@ function renderAll() {
   $("empty-state-card").hidden = d.has_any_income;
   $("projected-pill").hidden = !comp.rules_projected;
   $("download-ics-btn").href = `/api/reminders.ics?tax_year=${state.taxYear}`;
+  $("checklist-ics-btn").href = `/api/reminders.ics?tax_year=${state.taxYear}`;
   $("export-json-btn").href = `/api/export?format=json&tax_year=${state.taxYear}`;
 
   // Tab counters
@@ -633,7 +686,7 @@ function renderAll() {
     aList.append(row);
   }
 
-  // 3. Charts
+  // 3. Charts & Year-over-Year Comparison
   $("bracket-sub").textContent = fed.next_bracket_headroom_usd !== null
     ? `${fmtUsd(fed.next_bracket_headroom_usd)} ordinary headroom before next federal bracket · SALT cap ${fmtUsd(ded.effective_salt_cap_usd)}`
     : `Top 37% federal bracket · 35% itemized cap active`;
@@ -642,6 +695,7 @@ function renderAll() {
   $("jurisdiction-sub").textContent = jurParts.join(" · ") || "Federal Form 1040";
   renderBracketStackChart($("bracket-chart"), comp);
   renderTaxBreakdownDonut($("donut-chart"), comp);
+  renderOverviewYoyCard(d);
 
   // 4. Income Table
   renderIncomeTable(d.income_items || []);
@@ -661,6 +715,72 @@ function renderAll() {
   // 9. What-If & Filing Packet
   renderSavedScenarios(d.scenarios || []);
   renderFilingPacket(d);
+}
+
+function renderOverviewYoyCard(d) {
+  const yoy = d.yoy_diff;
+  const priorYr = d.tax_year - 1;
+  $("yoy-overview-title").textContent = `${priorYr} vs. ${d.tax_year} Year-over-Year Comparison`;
+  const pill = $("yoy-mode-pill");
+  const aiBtn = $("ask-advisor-yoy-btn");
+  const emptyEl = $("yoy-overview-empty");
+  const wrapEl = $("yoy-overview-table-wrap");
+  const tbody = $("yoy-overview-tbody");
+
+  if (!yoy || !(yoy.rows || []).length) {
+    pill.hidden = true;
+    aiBtn.hidden = true;
+    emptyEl.hidden = false;
+    wrapEl.hidden = true;
+    $("yoy-overview-sub").textContent = `Drop your filed ${priorYr} Form 1040 / CA 540 PDF to compare every line side-by-side and auto-seed ${d.tax_year} safe harbor.`;
+    return;
+  }
+
+  pill.hidden = false;
+  pill.className = `pill ${yoy.mode === "full" ? "pill-ok" : "pill-warn"}`;
+  pill.textContent = yoy.mode === "full" ? "Full Return Loaded" : "Summary Only";
+  aiBtn.hidden = false;
+  emptyEl.hidden = true;
+  wrapEl.hidden = false;
+  $("yoy-overview-sub").textContent = yoy.mode === "full"
+    ? `Full line-by-line delta comparing ${priorYr} return vs. ${d.tax_year} projection.`
+    : `Using ${priorYr} safe-harbor totals. Drop your ${priorYr} Form 1040 PDF for full income & deduction line deltas.`;
+  $("yoy-col-prior").textContent = String(priorYr);
+  $("yoy-col-curr").textContent = String(d.tax_year);
+
+  tbody.replaceChildren();
+  for (const row of yoy.rows) {
+    const tr = document.createElement("tr");
+    const isTotal = row.key === "total_tax" || row.key === "fed_agi";
+    const th = document.createElement("th");
+    th.scope = "row";
+    if (isTotal) th.className = "strong";
+    th.textContent = row.label;
+
+    const fmtVal = (v) => (row.unit === "pct" ? `${Number(v).toFixed(2)}%` : fmtUsd(v));
+    const tdP = document.createElement("td");
+    tdP.dataset.label = String(priorYr);
+    tdP.className = "num muted";
+    tdP.textContent = fmtVal(row.prior);
+
+    const tdC = document.createElement("td");
+    tdC.dataset.label = String(d.tax_year);
+    tdC.className = `num${isTotal ? " strong" : ""}`;
+    tdC.textContent = fmtVal(row.current);
+
+    const tdD = document.createElement("td");
+    tdD.dataset.label = "Change";
+    const sign = row.delta > 0 ? "+" : "";
+    const pctStr = row.pct !== null && row.unit !== "pct" ? ` (${row.pct > 0 ? "+" : ""}${row.pct}%)` : "";
+    const deltaText = row.unit === "pct" ? `${sign}${Number(row.delta).toFixed(2)} pp` : `${sign}${fmtUsd(row.delta)}${pctStr}`;
+    const isTaxLine = ["fed_tax", "ca_tax", "ny_tax", "pied", "total_tax", "eff_rate"].includes(row.key);
+    const cls = row.delta === 0 ? "muted" : (isTaxLine ? (row.delta > 0 ? "text-warm" : "text-ok") : "");
+    tdD.className = `num strong ${cls}`;
+    tdD.textContent = deltaText;
+
+    tr.append(th, tdP, tdC, tdD);
+    tbody.append(tr);
+  }
 }
 
 function renderIncomeTable(items) {
@@ -1039,6 +1159,11 @@ function hydrateProfileForm(prof, comp) {
 function renderSafeHarborAndPayments(comp, payments) {
   const grid = $("safe-harbor-grid");
   grid.replaceChildren();
+  const refundMap = {
+    federal: comp.federal?.refunds_received_usd || 0,
+    ca: comp.california?.refunds_received_usd || 0,
+    ny: comp.new_york?.refunds_received_usd || 0,
+  };
   for (const [key, label] of [["federal", "Federal"], ["ca", "California"], ["ny", "NY / NYC"]]) {
     const sh = comp.safe_harbor[key];
     const box = document.createElement("div");
@@ -1054,7 +1179,8 @@ function renderSafeHarborAndPayments(comp, payments) {
     head.append(t, pill);
     const meta = document.createElement("div");
     meta.className = "meta-inline num";
-    meta.textContent = `Paid ${fmtUsd(sh.paid_usd)} / Req ${fmtUsd(sh.required_usd)}`;
+    const refNote = refundMap[key] > 0 ? ` · Refund ${fmtUsd(refundMap[key])}` : "";
+    meta.textContent = `Paid ${fmtUsd(sh.paid_usd)} / Req ${fmtUsd(sh.required_usd)}${refNote}`;
     box.append(head, meta);
     grid.append(box);
   }
@@ -1066,7 +1192,7 @@ function renderSafeHarborAndPayments(comp, payments) {
     const td = document.createElement("td");
     td.colSpan = 5;
     td.className = "muted";
-    td.textContent = "No estimated payments logged yet (W-2 withholding is counted automatically).";
+    td.textContent = "No estimated payments logged yet (W-2 withholding is counted automatically). Sync Spending Tracker or drop an IRS/FTB screenshot.";
     tr.append(td);
     tbody.append(tr);
     return;
@@ -1075,20 +1201,43 @@ function renderSafeHarborAndPayments(comp, payments) {
     const tr = document.createElement("tr");
     const th = document.createElement("th");
     th.scope = "row";
-    th.textContent = p.jurisdiction.toUpperCase();
+    const jurEl = document.createElement("div");
+    jurEl.className = "strong";
+    jurEl.textContent = PAYMENT_JUR_LABELS[p.jurisdiction] || p.jurisdiction.toUpperCase();
+    th.append(jurEl);
+    if (p.memo) {
+      const m = document.createElement("div");
+      m.className = "meta-inline";
+      m.textContent = p.memo;
+      th.append(m);
+    }
+
     const tdT = document.createElement("td");
     tdT.dataset.label = "Type";
-    tdT.textContent = p.payment_type.replaceAll("_", " ").toUpperCase();
+    const typeBadge = document.createElement("span");
+    typeBadge.className = p.payment_type === "refund" ? "pill pill-muted" : "badge";
+    typeBadge.textContent = PAYMENT_TYPE_LABELS[p.payment_type] || p.payment_type.replaceAll("_", " ");
+    tdT.append(typeBadge);
+
     const tdD = document.createElement("td");
     tdD.dataset.label = "Date";
     tdD.className = "num muted";
     tdD.textContent = p.pay_date || "—";
+
     const tdA = document.createElement("td");
     tdA.dataset.label = "Amount";
-    tdA.className = "num strong";
+    tdA.className = `num strong${p.payment_type === "refund" ? " muted" : ""}`;
     tdA.textContent = fmtUsd(p.amount_usd);
+
     const tdAct = document.createElement("td");
     tdAct.dataset.label = "Actions";
+    const acts = document.createElement("div");
+    acts.className = "row-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openPaymentModal(p));
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon";
@@ -1098,7 +1247,8 @@ function renderSafeHarborAndPayments(comp, payments) {
       await api(`/api/payments/${p.id}`, { method: "DELETE" });
       await loadOverview();
     });
-    tdAct.append(delBtn);
+    acts.append(editBtn, delBtn);
+    tdAct.append(acts);
     tr.append(th, tdT, tdD, tdA, tdAct);
     tbody.append(tr);
   }
@@ -1107,14 +1257,19 @@ function renderSafeHarborAndPayments(comp, payments) {
 function renderSideEntities(entities, spendingBridge) {
   const list = $("entities-list");
   list.replaceChildren();
+  const spLlc = spendingBridge?.found ? spendingBridge.llc : null;
+  const spLabel = spendingBridge?.found ? (spendingBridge.llc_label || "LLC") : "";
   if (!entities.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No LLC or side entity added yet. Add your single-member hobby LLC to track CA Form 568 ($800) exit and federal $0-gross documentation.";
+    if (spLlc && (spLlc.tx_count > 0 || spLlc.has_llc_account || (spLabel && spLabel.toLowerCase() !== "llc"))) {
+      p.textContent = `Detected "${spLabel}" in Spending Tracker (${fmtUsd(spLlc.gross_inflows_usd)} inflows · ${fmtUsd(spLlc.gross_expenses_usd)} expenses · ${spLlc.tx_count} tx). Click Sync from Spending to import it automatically, or + Add LLC manually.`;
+    } else {
+      p.textContent = "No LLC or side entity added yet. Click Sync from Spending to pull your Spending Tracker LLC automatically, or + Add LLC manually.";
+    }
     list.append(p);
     return;
   }
-  const spLlc = spendingBridge?.found ? spendingBridge.llc : null;
   for (const ent of entities) {
     const effRev = Math.max(ent.gross_revenue_usd || 0, spLlc?.gross_inflows_usd || 0);
     const fedClean = ent.entity_type === "single_member_llc" && effRev === 0;
@@ -1172,12 +1327,25 @@ function renderSideEntities(entities, spendingBridge) {
 
 function renderMoveChecklist(steps) {
   const doneCount = steps.filter((s) => s.completed).length;
-  $("checklist-progress").textContent = `${doneCount} of ${steps.length} CA → NYC transition proof steps completed.`;
+  const datedCount = steps.filter((s) => !s.completed && s.due_date).length;
+  $("checklist-progress").textContent =
+    `${doneCount} of ${steps.length} completed` +
+    (datedCount ? ` · ${datedCount} upcoming dated deadline${datedCount === 1 ? "" : "s"} (included in .ics export)` : " · Ask the AI Advisor to add or schedule deadlines");
   const list = $("move-checklist-list");
   list.replaceChildren();
+  if (!steps.length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "No action items yet. Click + Add Task or ask the AI Advisor to schedule tax & move deadlines.";
+    list.append(p);
+    return;
+  }
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const soonDate = new Date(Date.now() + 14 * 86400 * 1000).toISOString().slice(0, 10);
+
   for (const s of steps) {
     const row = document.createElement("div");
-    row.className = "checklist-row";
+    row.className = `checklist-row${s.completed ? " is-done" : ""}`;
     const cb = document.createElement("input");
     cb.type = "checkbox";
     cb.checked = Boolean(s.completed);
@@ -1191,16 +1359,63 @@ function renderMoveChecklist(steps) {
     });
     const body = document.createElement("div");
     body.style.flex = "1";
+    body.style.minWidth = "0";
+    const head = document.createElement("div");
+    head.className = "checklist-head";
     const lbl = document.createElement("label");
     lbl.htmlFor = cb.id;
-    lbl.className = "strong";
+    lbl.className = "strong checklist-title";
     lbl.style.cursor = "pointer";
     lbl.textContent = s.title;
-    const det = document.createElement("div");
-    det.className = "meta-inline";
-    det.textContent = s.detail + (s.completed_date ? ` · Done ${s.completed_date}` : "");
-    body.append(lbl, det);
-    row.append(cb, body);
+    head.append(lbl);
+    if (s.due_date && !s.completed) {
+      const duePill = document.createElement("span");
+      const isOverdue = s.due_date < todayStr;
+      const isSoon = !isOverdue && s.due_date <= soonDate;
+      duePill.className = `pill num ${isOverdue ? "pill-danger" : isSoon ? "pill-warn" : "pill-accent"}`;
+      duePill.textContent = `${isOverdue ? "Overdue" : "Due"} ${s.due_date}`;
+      head.append(duePill);
+    } else if (s.completed && s.completed_date) {
+      const donePill = document.createElement("span");
+      donePill.className = "pill pill-ok num";
+      donePill.textContent = `Done ${s.completed_date}`;
+      head.append(donePill);
+    }
+    body.append(head);
+    const metaParts = [s.detail, s.notes ? `Note: ${s.notes}` : ""].filter(Boolean);
+    if (metaParts.length) {
+      const det = document.createElement("div");
+      det.className = "meta-inline";
+      det.textContent = metaParts.join(" · ");
+      body.append(det);
+    }
+
+    const acts = document.createElement("div");
+    acts.className = "row-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openChecklistModal(s));
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon";
+    delBtn.textContent = "✕";
+    delBtn.setAttribute("aria-label", `Remove ${s.title}`);
+    delBtn.addEventListener("click", () => {
+      const snap = [...(state.data.move_checklist || [])];
+      state.data.move_checklist = snap.filter((x) => x.id !== s.id);
+      renderMoveChecklist(state.data.move_checklist);
+      scheduleUndoableDelete(
+        `chk:${s.id}`,
+        s.title,
+        () => fetch(`/api/move-checklist/${s.id}`, { method: "DELETE", keepalive: true }).then(() => loadOverview()),
+        () => { state.data.move_checklist = snap; renderMoveChecklist(snap); },
+      );
+    });
+    acts.append(editBtn, delBtn);
+
+    row.append(cb, body, acts);
     list.append(row);
   }
 }
@@ -1327,6 +1542,37 @@ function renderFilingPacket(d) {
 
 // ── Modals & Form Handlers ───────────────────────────────────────────────────
 
+function openChecklistModal(step = null) {
+  state.editingChecklistId = step ? step.id : null;
+  $("checklist-dialog-title").textContent = step ? "Edit Action Item" : "Add Action Item";
+  $("chk-title").value = step?.title || "";
+  $("chk-due").value = step?.due_date || "";
+  $("chk-cat").value = step?.category || "tax_deadline";
+  $("chk-detail").value = step?.detail || "";
+  $("chk-notes").value = step?.notes || "";
+  $("checklist-dialog").showModal();
+}
+
+function openPaymentModal(pay = null) {
+  state.editingPaymentId = pay ? pay.id : null;
+  $("payment-dialog-title").textContent = pay ? "Edit Tax Payment" : "Log Tax Payment";
+  const yr = String(pay?.tax_year || state.taxYear);
+  const yrSel = $("pay-year");
+  if (!Array.from(yrSel.options).some((o) => o.value === yr)) {
+    const opt = document.createElement("option");
+    opt.value = yr;
+    opt.textContent = `${yr} Tax Year`;
+    yrSel.prepend(opt);
+  }
+  yrSel.value = yr;
+  $("pay-jur").value = pay?.jurisdiction || "federal";
+  $("pay-type").value = pay?.payment_type || "estimated_q1";
+  $("pay-date").value = pay?.pay_date || "";
+  $("pay-amount").value = pay ? String(pay.amount_usd) : "";
+  $("pay-memo").value = pay?.memo || "";
+  $("payment-dialog").showModal();
+}
+
 function openEntityModal(ent = null) {
   state.editingEntityId = ent ? ent.id : null;
   $("entity-dialog-title").textContent = ent ? `Edit ${ent.name}` : "Add Side Entity / Hobby LLC";
@@ -1373,11 +1619,41 @@ function renderExtractionPreview(ext) {
     `Mode: ${ext.extractor_mode} · Raw file purged ✓` +
     (reds.length ? ` · PII scrubbed locally: ${reds.join(", ")}` : " · Zero raw PII detected");
 
+  const isPriorReturn = ["Prior-1040", "CA-540", "NY-IT-201"].includes(ext.form_type) || Boolean(ext.prior_return_summary);
+  const priorPanel = $("extract-prior-panel");
+  priorPanel.hidden = !isPriorReturn;
+
+  if (isPriorReturn) {
+    const prs = ext.prior_return_summary || {};
+    const yr = String(prs.return_year || ext.tax_year || (state.taxYear - 1));
+    const yrSel = $("ext-return-year");
+    if (!Array.from(yrSel.options).some((o) => o.value === yr)) {
+      const opt = document.createElement("option");
+      opt.value = yr;
+      opt.textContent = yr;
+      yrSel.prepend(opt);
+    }
+    yrSel.value = yr;
+    $("ext-fed-agi").value = prs.fed_agi_usd ?? "";
+    $("ext-fed-tax").value = prs.fed_total_tax_usd ?? "";
+    $("ext-ca-tax").value = prs.ca_total_tax_usd ?? "";
+    $("ext-ny-tax").value = prs.ny_total_tax_usd ?? "";
+    $("ext-cap-cf").value = prs.capital_loss_carryforward_usd ?? 0;
+    $("ext-char-cf").value = prs.charitable_carryforward_usd ?? 0;
+    const stateOnly = ["CA-540", "NY-IT-201"].includes(ext.form_type) && !(ext.suggested_income || []).length;
+    $("ext-replace-year").checked = !stateOnly;
+    $("ext-seed-next").checked = true;
+    $("extract-import-btn").textContent = `Import ${yr} Return & Seed ${Number(yr) + 1}`;
+  } else {
+    $("extract-import-btn").textContent = "Import Suggested Lines";
+  }
+
   const body = $("extract-review-body");
   body.replaceChildren();
   const inc = ext.suggested_income || [];
   const deds = ext.suggested_deductions || [];
-  if (!inc.length && !deds.length) {
+  const pays = ext.suggested_payments || [];
+  if (!inc.length && !deds.length && !pays.length && !isPriorReturn) {
     const p = document.createElement("p");
     p.className = "muted";
     p.textContent = ext.notes || "Form logged in checklist. No numeric boxes auto-detected — add lines manually if needed.";
@@ -1398,9 +1674,116 @@ function renderExtractionPreview(ext) {
     div.textContent = `+ Deduction [${DEDUCTION_LABELS[d.category] || d.category}] ${d.label}: ${fmtUsd(d.amount_usd)}`;
     body.append(div);
   }
+  for (const p of pays) {
+    const div = document.createElement("div");
+    div.className = "meta-inline num";
+    const pYr = p.tax_year || ext.tax_year || state.taxYear;
+    const pJur = PAYMENT_JUR_LABELS[p.jurisdiction] || String(p.jurisdiction || "").toUpperCase();
+    const pType = PAYMENT_TYPE_LABELS[p.payment_type] || p.payment_type || "Estimated";
+    div.textContent = `+ Payment [${pYr} · ${pJur} · ${pType}] ${fmtUsd(p.amount_usd)}${p.pay_date ? ` on ${p.pay_date}` : ""}${p.memo ? ` — ${p.memo}` : ""}`;
+    body.append(div);
+  }
 }
 
-// ── AI Tax Advisor (Threads, SSE Streaming & 1-Click Proposals) ──────────────
+// ── AI Tax Advisor (Attachments, Threads, SSE Streaming & 1-Click Proposals) ─
+
+function renderPendingChatAttachments() {
+  const wrap = $("advisor-pending-attachments");
+  if (!wrap) return;
+  wrap.replaceChildren();
+  wrap.hidden = state.pendingChatAttachments.length === 0;
+  for (const att of state.pendingChatAttachments) {
+    const chip = document.createElement("span");
+    chip.className = "file-chip";
+    const thumb = document.createElement("img");
+    thumb.className = "file-chip-thumb";
+    thumb.src = att.url;
+    thumb.alt = "";
+    const lbl = document.createElement("span");
+    lbl.className = "file-chip-name";
+    lbl.textContent = att.filename;
+    lbl.title = att.filename;
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "file-chip-rm";
+    rm.textContent = "✕";
+    rm.setAttribute("aria-label", `Remove ${att.filename}`);
+    rm.addEventListener("click", () => {
+      state.pendingChatAttachments = state.pendingChatAttachments.filter((a) => a.filename !== att.filename);
+      renderPendingChatAttachments();
+      fetch(`/api/chat/attachments/${encodeURIComponent(att.filename)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      }).catch(() => {});
+    });
+    chip.append(thumb, lbl, rm);
+    wrap.append(chip);
+  }
+}
+
+async function uploadChatAttachments(fileList) {
+  const rawFiles = Array.from(fileList || []).filter(Boolean);
+  if (!rawFiles.length) return;
+
+  const images = [];
+  let sawPdf = false;
+  for (let i = 0; i < rawFiles.length; i += 1) {
+    const f = rawFiles[i];
+    const name = String(f.name || "");
+    const type = String(f.type || "").toLowerCase();
+    if (type === "application/pdf" || /\.pdf$/i.test(name)) {
+      sawPdf = true;
+      continue;
+    }
+    if (!type.startsWith("image/") && !/\.(?:png|jpe?g|webp|gif|heic|heif)$/i.test(name)) {
+      continue;
+    }
+    const genericRe = /^(?:image|photo|img|screenshot|blob|pasted[-_ ]?(?:image|screenshot)?)[-_ ]*\d*$/i;
+    const stem = name.replace(/\.[^.]+$/, "");
+    let finalFile = f;
+    if (!name || genericRe.test(stem)) {
+      const ext = type === "image/jpeg" ? "jpg" : type === "image/webp" ? "webp" : type === "image/gif" ? "gif" : "png";
+      const ts = new Date().toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+      finalFile = new File([f], `pasted-screenshot-${ts}${i > 0 ? `-${i + 1}` : ""}.${ext}`, { type: type || "image/png" });
+    }
+    images.push(finalFile);
+  }
+
+  if (sawPdf && !images.length) {
+    showToast("Drop PDFs in the Documents tab so SSNs & account numbers are scrubbed locally first.");
+    return;
+  }
+  if (!images.length) {
+    showToast("Paste or attach an image screenshot (PNG, JPEG, WebP, GIF).", { danger: true });
+    return;
+  }
+  if (state.pendingChatAttachments.length + images.length > 8) {
+    showToast("Attach up to 8 screenshots per message.", { danger: true });
+    return;
+  }
+
+  const st = $("advisor-status");
+  if (st) st.textContent = `Uploading ${images.length} image${images.length === 1 ? "" : "s"}…`;
+  try {
+    const fd = new FormData();
+    for (const img of images) fd.append("files", img, img.name);
+    const res = await api("/api/chat/attachments", { method: "POST", body: fd });
+    for (const att of res.attachments || []) {
+      if (!state.pendingChatAttachments.some((x) => x.filename === att.filename)) {
+        state.pendingChatAttachments.push({ filename: att.filename, url: att.url });
+      }
+    }
+    renderPendingChatAttachments();
+    if (sawPdf) {
+      showToast("Attached screenshot(s). Drop PDFs in Documents for local PII scrubbing.");
+    }
+    $("advisor-input")?.focus();
+  } catch (err) {
+    showToast(err.message, { danger: true });
+  } finally {
+    if (st && !state.streaming) st.textContent = "";
+  }
+}
 
 async function loadAdvisorThreads() {
   if (state._threadsInFlight) return state._threadsInFlight;
@@ -1469,17 +1852,45 @@ function renderAdvisorMessages(messages) {
     return;
   }
 
-  for (const msg of messages) {
-    box.append(buildMessageEl(msg));
+  let lastUserMsg = "";
+  for (let i = 0; i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (msg.role === "user" && msg.content) lastUserMsg = msg.content;
+    const isLastAssistant = msg.role === "assistant" && i === messages.length - 1;
+    box.append(buildMessageEl(msg, { retryText: isLastAssistant ? lastUserMsg : "" }));
   }
   box.scrollTop = box.scrollHeight;
 }
 
-function buildMessageEl(msg) {
+function buildMessageEl(msg, { retryText = "" } = {}) {
   const wrap = document.createElement("div");
   wrap.className = `msg ${msg.role === "user" ? "msg-user" : "msg-assistant"}`;
   if (msg.role === "user") {
-    wrap.textContent = msg.content;
+    if (Array.isArray(msg.attachments) && msg.attachments.length) {
+      const attWrap = document.createElement("div");
+      attWrap.className = "msg-attachments";
+      for (const name of msg.attachments) {
+        const url = `/api/chat/attachments/${encodeURIComponent(name)}`;
+        const link = document.createElement("a");
+        link.className = "msg-attachment-link";
+        link.href = url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        link.title = `Open ${name}`;
+        const img = document.createElement("img");
+        img.className = "msg-attachment-thumb";
+        img.src = url;
+        img.alt = name;
+        link.append(img);
+        attWrap.append(link);
+      }
+      wrap.append(attWrap);
+    }
+    if (msg.content) {
+      const p = document.createElement("div");
+      p.textContent = msg.content;
+      wrap.append(p);
+    }
     return wrap;
   }
   if (msg.steps?.length) {
@@ -1522,6 +1933,16 @@ function buildMessageEl(msg) {
   foot.className = "msg-foot";
   const meta = document.createElement("span");
   meta.textContent = [msg.model, msg.duration_seconds ? `${msg.duration_seconds}s` : ""].filter(Boolean).join(" · ");
+  const footActs = document.createElement("div");
+  footActs.className = "row-inline";
+  if (retryText) {
+    const retryBtn = document.createElement("button");
+    retryBtn.type = "button";
+    retryBtn.className = "btn btn-ghost btn-sm";
+    retryBtn.textContent = "Retry";
+    retryBtn.addEventListener("click", () => sendAdvisorMessage(retryText));
+    footActs.append(retryBtn);
+  }
   const copyBtn = document.createElement("button");
   copyBtn.type = "button";
   copyBtn.className = "btn btn-ghost btn-sm";
@@ -1531,7 +1952,8 @@ function buildMessageEl(msg) {
     copyBtn.textContent = "Copied ✓";
     setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
   });
-  foot.append(meta, copyBtn);
+  footActs.append(copyBtn);
+  foot.append(meta, footActs);
   wrap.append(foot);
   return wrap;
 }
@@ -1548,12 +1970,25 @@ function buildProposalsStack(proposals) {
     applyAll.className = "btn btn-primary btn-sm";
     applyAll.textContent = `Apply All (${pending.length})`;
     applyAll.addEventListener("click", async () => {
+      applyAll.disabled = true;
+      applyAll.textContent = "Applying…";
+      let okCount = 0;
+      const errors = [];
       for (const p of pending) {
-        await api(`/api/chat/proposals/${p.id}/apply?tax_year=${state.taxYear}`, { method: "POST" });
+        try {
+          await api(`/api/chat/proposals/${p.id}/apply?tax_year=${state.taxYear}`, { method: "POST" });
+          okCount += 1;
+        } catch (err) {
+          errors.push(err.message);
+        }
       }
-      await loadOverview();
-      await loadActiveThreadMessages();
-      showToast(`Applied ${pending.length} proposals.`);
+      await loadOverview().catch(() => {});
+      await loadActiveThreadMessages().catch(() => {});
+      if (errors.length === 0) {
+        showToast(`Applied ${okCount} proposal${okCount === 1 ? "" : "s"}.`);
+      } else {
+        showToast(`Applied ${okCount} of ${pending.length} (${errors.length} failed: ${errors[0]})`, { danger: true });
+      }
     });
     const dismissAll = document.createElement("button");
     dismissAll.type = "button";
@@ -1587,10 +2022,14 @@ function buildProposalsStack(proposals) {
       aBtn.className = "btn btn-primary btn-sm";
       aBtn.textContent = "Apply";
       aBtn.addEventListener("click", async () => {
-        const res = await api(`/api/chat/proposals/${prop.id}/apply?tax_year=${state.taxYear}`, { method: "POST" });
-        await loadOverview();
-        await loadActiveThreadMessages();
-        showToast(res.detail || "Applied proposal.");
+        try {
+          const res = await api(`/api/chat/proposals/${prop.id}/apply?tax_year=${state.taxYear}`, { method: "POST" });
+          await loadOverview();
+          await loadActiveThreadMessages();
+          showToast(res.detail || "Applied proposal.");
+        } catch (err) {
+          showToast(err.message, { danger: true });
+        }
       });
       const dBtn = document.createElement("button");
       dBtn.type = "button";
@@ -1623,8 +2062,13 @@ async function sendAdvisorMessage(overrideText = "") {
   if (state.streaming) return;
   const input = $("advisor-input");
   const text = (overrideText || input.value).trim();
-  if (!text) return;
-  if (!overrideText) input.value = "";
+  const sentAttachments = overrideText ? [] : state.pendingChatAttachments.map((a) => a.filename);
+  if (!text && !sentAttachments.length) return;
+  if (!overrideText) {
+    input.value = "";
+    state.pendingChatAttachments = [];
+    renderPendingChatAttachments();
+  }
 
   state.streaming = true;
   $("chat-send-btn").disabled = true;
@@ -1633,10 +2077,7 @@ async function sendAdvisorMessage(overrideText = "") {
 
   const box = $("advisor-messages");
   box.querySelector(".advisor-empty")?.remove();
-  const uEl = document.createElement("div");
-  uEl.className = "msg msg-user";
-  uEl.textContent = text;
-  box.append(uEl);
+  box.append(buildMessageEl({ role: "user", content: text, attachments: sentAttachments }));
 
   const liveEl = document.createElement("div");
   liveEl.className = "msg msg-assistant";
@@ -1658,10 +2099,12 @@ async function sendAdvisorMessage(overrideText = "") {
   box.addEventListener("touchmove", onUserScroll, { passive: true });
 
   const startMs = Date.now();
-  const secTimer = setInterval(() => {
+  let currentStepLabel = "Analyzing tax state…";
+  const updateLiveStatus = () => {
     const s = Math.floor((Date.now() - startMs) / 1000);
-    liveAct.textContent = `Working in sandbox… ${s}s`;
-  }, 1000);
+    liveAct.textContent = `${currentStepLabel} · ${s}s`;
+  };
+  const secTimer = setInterval(updateLiveStatus, 1000);
 
   let lastRender = 0;
   let pendingRender = null;
@@ -1689,6 +2132,7 @@ async function sendAdvisorMessage(overrideText = "") {
         message: text,
         thread_id: state.activeThreadId,
         tax_year: state.taxYear,
+        attachments: sentAttachments,
         context: { active_tab: state.activeTab },
       }),
     });
@@ -1719,7 +2163,8 @@ async function sendAdvisorMessage(overrideText = "") {
         if (evType === "meta" && payload.thread_id) {
           state.activeThreadId = payload.thread_id;
         } else if (evType === "step") {
-          liveAct.textContent = `${payload.tool}${payload.detail ? `: ${payload.detail.slice(0, 60)}` : ""}`;
+          currentStepLabel = `${payload.tool}${payload.detail ? `: ${payload.detail.slice(0, 56)}` : ""}`;
+          updateLiveStatus();
         } else if (evType === "proposal_building") {
           const k = (payload.titles || []).join("|") || String(payload.count || 1);
           if (k !== pendingPropKey) {
@@ -1785,6 +2230,8 @@ function bindEvents() {
 
   const doLogout = async () => {
     flushPendingDeletes();
+    state.pendingChatAttachments = [];
+    renderPendingChatAttachments();
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_USER_CACHES" });
     showAuthGate();
@@ -1817,7 +2264,9 @@ function bindEvents() {
       state.data = res.state;
       renderAll();
       const s = res.summary;
-      showToast(`Synced Suite: ${s.giving_items} giving, ${s.spending_payments} payments, ${s.expected_docs_added} expected forms.`);
+      const prevNote = s.prior_year_spending_payments ? ` (+${s.prior_year_spending_payments} in ${state.taxYear - 1})` : "";
+      const llcNote = s.llc_synced ? ", LLC synced" : "";
+      showToast(`Synced Suite: ${s.giving_items} giving, ${s.spending_payments} payments${prevNote}${llcNote}, ${s.expected_docs_added} expected forms.`);
     } catch (err) {
       showToast(err.message, { danger: true });
     }
@@ -1825,6 +2274,7 @@ function bindEvents() {
   $("sync-bridges-btn").addEventListener("click", () => runSync("all"));
   $("sync-bridges-card-btn").addEventListener("click", () => runSync("all"));
   $("sync-giving-btn").addEventListener("click", () => runSync("giving"));
+  $("sync-llc-btn").addEventListener("click", () => runSync("spending"));
 
   // Sample Seed / Clear
   $("seed-demo-btn").addEventListener("click", async () => {
@@ -1905,27 +2355,38 @@ function bindEvents() {
     showToast("Deduction saved.");
   });
 
-  // Payment Modal
-  $("add-payment-btn").addEventListener("click", () => {
-    $("payment-form").reset();
-    $("payment-dialog").showModal();
+  // Payment Modal (Add + Edit / Reassign Year)
+  $("add-payment-btn").addEventListener("click", () => openPaymentModal(null));
+  $("upload-payment-doc-btn").addEventListener("click", () => {
+    setActiveTab("documents");
+    $("doc-dropzone")?.scrollIntoView({ behavior: "smooth", block: "center" });
   });
   $("payment-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    await api("/api/payments", {
-      method: "POST",
-      body: {
-        tax_year: state.taxYear,
-        jurisdiction: $("pay-jur").value,
-        payment_type: $("pay-type").value,
-        pay_date: $("pay-date").value,
-        amount_usd: Number($("pay-amount").value || 0),
-        memo: $("pay-memo").value.trim(),
-      },
-    });
-    $("payment-dialog").close();
-    await loadOverview();
-    showToast("Tax payment logged.");
+    const targetYr = Number($("pay-year").value || state.taxYear);
+    const payload = {
+      tax_year: targetYr,
+      jurisdiction: $("pay-jur").value,
+      payment_type: $("pay-type").value,
+      pay_date: $("pay-date").value,
+      amount_usd: Number($("pay-amount").value || 0),
+      memo: $("pay-memo").value.trim(),
+    };
+    if (state.editingPaymentId) {
+      const res = await api(`/api/payments/${state.editingPaymentId}?active_tax_year=${state.taxYear}`, {
+        method: "PATCH",
+        body: payload,
+      });
+      state.data = res.state;
+      renderAll();
+      $("payment-dialog").close();
+      showToast(targetYr !== state.taxYear ? `Payment moved to ${targetYr}.` : "Tax payment updated.");
+    } else {
+      await api("/api/payments", { method: "POST", body: payload });
+      $("payment-dialog").close();
+      await loadOverview();
+      showToast(targetYr !== state.taxYear ? `Tax payment logged under ${targetYr}.` : "Tax payment logged.");
+    }
   });
 
   // Expected Document Modal + Dropzone
@@ -1971,16 +2432,72 @@ function bindEvents() {
   $("extract-import-btn").addEventListener("click", async () => {
     const ext = state.lastExtraction;
     if (!ext) return;
+    const isPriorReturn = ["Prior-1040", "CA-540", "NY-IT-201"].includes(ext.form_type) || Boolean(ext.prior_return_summary);
+    if (isPriorReturn) {
+      const numOrNull = (id) => ($(id).value === "" ? null : Number($(id).value));
+      const retYr = Number($("ext-return-year").value || (state.taxYear - 1));
+      const res = await api("/api/documents/import-prior-return", {
+        method: "POST",
+        body: {
+          return_year: retYr,
+          active_tax_year: state.taxYear,
+          form_type: ext.form_type,
+          filing_status: ext.prior_return_summary?.filing_status || null,
+          replace_existing_year_items: $("ext-replace-year").checked,
+          seed_next_year_safe_harbor: $("ext-seed-next").checked,
+          prior_return_summary: {
+            ...(ext.prior_return_summary || {}),
+            return_year: retYr,
+            fed_agi_usd: numOrNull("ext-fed-agi"),
+            fed_total_tax_usd: numOrNull("ext-fed-tax"),
+            ca_total_tax_usd: numOrNull("ext-ca-tax"),
+            ny_total_tax_usd: numOrNull("ext-ny-tax"),
+            capital_loss_carryforward_usd: Number($("ext-cap-cf").value || 0),
+            charitable_carryforward_usd: Number($("ext-char-cf").value || 0),
+          },
+          suggested_income: ext.suggested_income || [],
+          suggested_deductions: ext.suggested_deductions || [],
+          suggested_payments: ext.suggested_payments || [],
+        },
+      });
+      $("extract-review-card").hidden = true;
+      state.lastExtraction = null;
+      state.data = res.state;
+      renderAll();
+      const imp = res.imported;
+      showToast(
+        `Imported ${imp.return_year} return (${imp.income_added} income, ${imp.deductions_added} deductions)` +
+        (imp.seeded_next_year ? ` and seeded ${imp.seeded_next_year} safe harbor.` : "."),
+      );
+      return;
+    }
+
+    let incAdded = 0;
+    let dedAdded = 0;
+    let payAdded = 0;
+    const payYears = new Set();
     for (const i of ext.suggested_income || []) {
       await api("/api/income", { method: "POST", body: { tax_year: state.taxYear, ...i } });
+      incAdded += 1;
     }
     for (const d of ext.suggested_deductions || []) {
       await api("/api/deductions", { method: "POST", body: { tax_year: state.taxYear, ...d } });
+      dedAdded += 1;
+    }
+    for (const p of ext.suggested_payments || []) {
+      const pYr = Number(p.tax_year || ext.tax_year || state.taxYear);
+      await api("/api/payments", { method: "POST", body: { ...p, tax_year: pYr } });
+      payAdded += 1;
+      payYears.add(pYr);
     }
     $("extract-review-card").hidden = true;
     state.lastExtraction = null;
     await loadOverview();
-    showToast("Imported extracted form lines.");
+    const parts = [];
+    if (incAdded) parts.push(`${incAdded} income`);
+    if (dedAdded) parts.push(`${dedAdded} deduction`);
+    if (payAdded) parts.push(`${payAdded} payment${payAdded === 1 ? "" : "s"} (${Array.from(payYears).sort().join(", ")})`);
+    showToast(parts.length ? `Imported ${parts.join(", ")}.` : "Imported extracted form lines.");
   });
 
   // Profile Save
@@ -2010,6 +2527,28 @@ function bindEvents() {
     });
     renderAll();
     showToast("Tax profile updated.");
+  });
+
+  // Checklist Modal (Add / Edit / Schedule Due Date)
+  $("add-checklist-btn").addEventListener("click", () => openChecklistModal(null));
+  $("checklist-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const payload = {
+      title: $("chk-title").value.trim(),
+      due_date: $("chk-due").value,
+      category: $("chk-cat").value,
+      detail: $("chk-detail").value.trim(),
+      notes: $("chk-notes").value.trim(),
+    };
+    if (state.editingChecklistId) {
+      await api(`/api/move-checklist/${state.editingChecklistId}`, { method: "PATCH", body: payload });
+      showToast("Checklist task updated.");
+    } else {
+      await api("/api/move-checklist", { method: "POST", body: payload });
+      showToast("Checklist task added.");
+    }
+    $("checklist-dialog").close();
+    await loadOverview();
   });
 
   // Side Entity Modal
@@ -2104,7 +2643,12 @@ function bindEvents() {
 
   $("print-packet-btn").addEventListener("click", () => window.print());
 
-  // AI Quick Triggers
+  // AI Quick Triggers & YoY jump
+  $("goto-import-prior-btn").addEventListener("click", () => {
+    setActiveTab("documents");
+    $("doc-dropzone")?.scrollIntoView({ behavior: "smooth", block: "center" });
+  });
+  $("ask-advisor-yoy-btn").addEventListener("click", () => openAdvisorWithPrompt(`Walk through my ${state.taxYear - 1} vs. ${state.taxYear} year-over-year tax comparison line by line and explain the biggest drivers of change (AGI, SALT cap, charitable floor, state/NYC shifts).`));
   $("ask-advisor-alerts-btn").addEventListener("click", () => openAdvisorWithPrompt("Review all active tax guardrails and alerts for this year and recommend the highest-value next actions."));
   $("ask-advisor-bunch-btn").addEventListener("click", () => openAdvisorWithPrompt("Compare bunching 3 years of appreciated stock into my DAF in California vs. after moving to NYC, factoring in the 2026 0.5% AGI floor and NY IT-196 clawbacks."));
   $("ask-advisor-whatif-btn").addEventListener("click", () => openAdvisorWithPrompt("Analyze whether I should realize capital gains or do a Roth conversion before vs. after moving from California to NYC."));
@@ -2145,6 +2689,84 @@ function bindEvents() {
       chatIn.style.height = `${Math.min(chatIn.scrollHeight, 220)}px`;
     });
   }
+
+  // Screenshot paste, attach button, and drag-drop into AI Advisor (matching Study Studio)
+  $("chat-attach-btn").addEventListener("click", () => $("chat-file-input").click());
+  $("chat-file-input").addEventListener("change", async (e) => {
+    const files = e.target.files;
+    await uploadChatAttachments(files);
+    e.target.value = "";
+  });
+
+  const handleAdvisorPaste = async (event) => {
+    const items = Array.from(event.clipboardData?.items || []);
+    const files = [];
+    for (const item of items) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (files.length === 0 && event.clipboardData?.files?.length) {
+      files.push(...Array.from(event.clipboardData.files));
+    }
+
+    // Prioritize HTML <table> -> Markdown when pasting spreadsheet cells with bitmap fallback
+    const hasOnlyImageFallbacks = files.every((f) => (f.type || "").startsWith("image/"));
+    if (event.currentTarget === chatIn && (files.length === 0 || hasOnlyImageFallbacks)) {
+      const html = event.clipboardData?.getData("text/html") || "";
+      const mdTable = htmlTableToMarkdown(html);
+      if (mdTable) {
+        event.preventDefault();
+        const start = chatIn.selectionStart ?? chatIn.value.length;
+        const end = chatIn.selectionEnd ?? chatIn.value.length;
+        const before = chatIn.value.slice(0, start);
+        const prefix = start > 0 && !before.endsWith("\n") ? "\n" : "";
+        const insert = `${prefix}${mdTable}\n`;
+        chatIn.value = before + insert + chatIn.value.slice(end);
+        const pos = start + insert.length;
+        chatIn.selectionStart = chatIn.selectionEnd = pos;
+        showToast("Formatted pasted table as Markdown");
+        return;
+      }
+    }
+
+    if (files.length > 0) {
+      event.preventDefault();
+      await uploadChatAttachments(files);
+    }
+  };
+  chatIn.addEventListener("paste", handleAdvisorPaste);
+  $("advisor-pane").addEventListener("paste", (e) => {
+    if (e.target === chatIn) return;
+    handleAdvisorPaste(e);
+  });
+
+  let advisorDragDepth = 0;
+  const advPane = $("advisor-pane");
+  const advForm = $("advisor-form");
+  advPane.addEventListener("dragenter", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    advisorDragDepth += 1;
+    advForm.classList.add("drag-over");
+  });
+  advPane.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    advForm.classList.add("drag-over");
+  });
+  advPane.addEventListener("dragleave", () => {
+    advisorDragDepth = Math.max(0, advisorDragDepth - 1);
+    if (advisorDragDepth === 0) advForm.classList.remove("drag-over");
+  });
+  advPane.addEventListener("drop", async (e) => {
+    if (!e.dataTransfer?.files?.length) return;
+    e.preventDefault();
+    advisorDragDepth = 0;
+    advForm.classList.remove("drag-over");
+    await uploadChatAttachments(e.dataTransfer.files);
+  });
 
   // Global Shortcuts
   window.addEventListener("hashchange", async () => {

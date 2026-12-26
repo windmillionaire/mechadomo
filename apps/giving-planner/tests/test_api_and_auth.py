@@ -218,11 +218,17 @@ def test_multifile_schwab_import_backfill_audits_and_slates(tmp_path: Path) -> N
     assert len(exec_res.json()["created_grants"]) == 1
     assert len(client.get("/api/grants").json()) == 3
 
-    # 7. Export JSON & CSV
+    # 7. Export JSON & CSV + direct charity dossier SPA URL
     assert client.get("/api/export?format=json").status_code == 200
     csv_exp = client.get("/api/export?format=csv")
     assert csv_exp.status_code == 200
     assert "Meridian Health Fund" in csv_exp.text
+
+    dossier_page = client.get(f"/orgs/{org_id}")
+    assert dossier_page.status_code == 200
+    assert "text/html" in dossier_page.headers.get("content-type", "")
+    assert 'id="panel-org-detail"' in dossier_page.text
+    assert 'id="boot-config"' in dossier_page.text
 
 
 def test_zero_leak_streaming_sanitizer_and_proposal_apply(tmp_path: Path) -> None:
