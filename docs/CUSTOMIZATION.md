@@ -5,10 +5,11 @@ Personal Toolbox is intentionally built to be **tailored to your life by an AI c
 ## The Two Customization Layers
 
 1. **Zero-code preferences (UI / Settings / AI Advisor proposals):**
-   - Business/LLC label (`llc_label` in Spending Tracker Settings — rename `"LLC"` to `"Business"`, `"Freelance"`, `"Rental"`, etc.), categories, merchant rules, opaque review threshold, Portfolio asset targets & IPS notes, Health daily habits & med schedules, Focus context tags & experiment ideas.
+   - Business/LLC label (`llc_label` in Spending Tracker Settings — rename `"LLC"` to `"Business"`, `"Freelance"`, `"Rental"`, etc.), categories, merchant rules, opaque review threshold, Portfolio asset targets & IPS notes, Giving cause buckets & thesis notes, Health daily habits & med schedules, Focus context tags & experiment ideas, Language Lab profiles & flashcards, and Tax Checkup move checklists.
 2. **Upgrade-safe drop-in Python hooks (gitignored under `apps/<app>/data/`):**
    - Custom bank & credit card CSV parsers for Spending Tracker (`apps/spending-tracker/data/custom_parsers.py`)
    - Custom brokerage CSV parsers for Portfolio Planner (`apps/portfolio-planner/data/custom_broker_parsers.py`)
+   - Custom DAF / charitable giving CSV parsers for Giving Planner (`apps/giving-planner/data/custom_parsers.py`)
    - Because these live inside gitignored `data/`, **`git pull` never conflicts** and **`./setup.sh backup` backs them up automatically** alongside your SQLite databases!
 
 ---
@@ -27,7 +28,7 @@ When adding a bank, credit card, or brokerage CSV that isn't built in (e.g., Ame
    - Detected date format(s) (`MM/DD/YYYY`, `YYYY-MM-DD`, `DD/MM/YYYY`, etc.)
    - Amount layout (`single_signed`, `split_debit_credit`, `split_withdrawal_deposit`) and positive/negative sign counts
    - Low-cardinality enum column values (`Status`, `Type`, `Action`, `Category`)
-   - Whether a built-in Spending Tracker or Portfolio Planner dialect already matches
+   - Whether a built-in Spending Tracker, Portfolio Planner, or Giving Planner dialect already matches
 
 ---
 
@@ -118,12 +119,33 @@ def parse_my_broker(raw_bytes: bytes, filename: str) -> dict[str, Any] | None:
     text = raw_bytes.decode("utf-8-sig", errors="replace")
     if "MyBroker Header Marker" not in text[:500]:
         return None
-    # Return {"institution": "MyBroker", "statement_date": ..., "accounts": [...], "warnings": [...]}
-    ...
+    return {
+        "accounts": [
+            {
+                "account_name": "MyBroker Individual",
+                "institution": "MyBroker",
+                "account_mask": "****1234",
+                "as_of_date": "2026-12-31",
+                "holdings": [
+                    {
+                        "ticker": "VT",
+                        "name": "Vanguard Total World Stock ETF",
+                        "shares": 100.0,
+                        "price_usd": 120.0,
+                        "market_value_usd": 12000.0,
+                        "cost_basis_usd": 10500.0,
+                        "is_cash": False,
+                    }
+                ],
+            }
+        ],
+    }
 
 
 CUSTOM_BROKER_CSV_PARSERS = [parse_my_broker]
 ```
+
+Prefer the canonical keys shown above (`account_name`, `account_mask`, `as_of_date`, `is_cash`). `parse_csv_statement()` also automatically normalizes missing fields (`account_type`, `tax_bucket`, `computed_total_usd`, `reported_total_usd`, `is_cash`, `scrubbed_preview`, `pii_redactions`) and scrubs PII (account numbers, SSNs, emails, phone numbers) on custom parser results before staging.
 
 Validate with:
 ```bash
@@ -133,8 +155,62 @@ Validate with:
 
 ---
 
-## Step 4: Deeper Source Customizations & Adding a 7th+ App
+## Step 4: Customizing Giving Planner (`apps/giving-planner/data/custom_parsers.py`)
 
-If you want to customize UI views, charts, prompts, or build a brand-new 7th app:
+Built-in dialects already handle **Schwab Charitable / DAFgiving360** (Grant History, Contribution History, Positions Snapshot, Combined Activity), **Schwab Brokerage charitable share transfers**, and a generic CSV fallback (plus interactive column mapping in the UI).
+
+To add native support for another DAF provider (e.g. Fidelity Charitable, Vanguard Charitable, Daffy, Charityvest, Benevity), create `apps/giving-planner/data/custom_parsers.py` exporting `CUSTOM_GIVING_DIALECTS`:
+
+```python
+"""Local custom DAF / giving CSV parsers for Giving Planner (gitignored & backed up)."""
+from __future__ import annotations
+
+from app.parsers import parse_date, parse_money
+
+
+def _match_fidelity_daf(cols: set[str]) -> bool:
+    return {"grant date", "organization name", "grant amount"}.issubset(cols)
+
+
+def _parse_fidelity_daf_row(rec: dict[str, str]) -> dict | None:
+    gdate = parse_date(rec.get("grant date", ""))
+    amt = parse_money(rec.get("grant amount"))
+    org = rec.get("organization name", "").strip()
+    if not gdate or not org or amt is None or amt == 0:
+        return None
+    return {
+        "kind": "grant",  # "grant" or "contribution"
+        "grant_date": gdate,
+        "paid_date": parse_date(rec.get("paid date", "")) or "",
+        "org_name": org,
+        "ein": rec.get("ein", ""),
+        "amount_usd": round(abs(amt), 2),
+        "channel": "daf",
+        "status": "paid",
+        "designation": rec.get("designation", ""),
+        "external_ref": rec.get("grant id", ""),
+        "memo": "",
+    }
+
+
+CUSTOM_GIVING_DIALECTS = [
+    {"name": "fidelity_charitable", "match": _match_fidelity_daf, "parse_row": _parse_fidelity_daf_row},
+]
+```
+
+Return `"kind": "grant"` (for charitable grants) or `"kind": "contribution"` (for DAF contributions with `contrib_date`, `fmv_usd`, `asset_kind`, `symbol`, `shares`), or `None` to skip a row. `parse_giving_csv()` normalizes missing optional defaults and scrubs PII automatically.
+
+Validate one or multiple apps at once:
+```bash
+./setup.sh customize test-hooks --app giving --json
+./setup.sh customize test-hooks --app spending --app portfolio --app giving --json
+(cd apps/giving-planner && .venv/bin/pytest -v)
+```
+
+---
+
+## Step 5: Deeper Source Customizations & Adding a New App
+
+If you want to customize UI views, charts, prompts, or build a brand-new Toolbox app:
 1. Create a local git branch (`git checkout -b custom/my-toolbox`) so upstream updates rebase cleanly — `./setup.sh backup` automatically snapshots any unpushed local commits/diffs in `toolbox-git-overlay/`.
-2. Have your AI assistant follow `.agents/skills/toolbox-ux/SKILL.md` and `.agents/skills/toolbox-hosting/SKILL.md` so your customizations stay 100% consistent with Editorial Jewel styling, the `⊞` Suite Switcher, autofill suppression, and localhost-only cookie isolation.
+2. Have your AI assistant follow `.agents/skills/toolbox-ux/SKILL.md` and `.agents/skills/toolbox-hosting/SKILL.md` (and check `catalog.json` for unused ports and jewel hues) so your customizations stay 100% consistent with Editorial Jewel styling, the `⊞` Suite Switcher, autofill suppression, and localhost-only cookie isolation.

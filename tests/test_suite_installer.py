@@ -16,7 +16,7 @@ from suite.agent_mode import (
     run_agent_users,
 )
 from suite.doctor import run_doctor
-from suite.envfile import parse_env_file
+from suite.envfile import WEAK_APP_SECRETS, is_configured_value, parse_env_file
 from suite.secret_vault import VaultSubmitResult
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -37,6 +37,7 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "focus-lab",
         "language-lab",
         "giving-planner",
+        "tax-checkup",
     ):
         (tmp_path / "apps" / app_dir).mkdir(parents=True)
     return tmp_path
@@ -286,3 +287,163 @@ def test_multiple_consumers_share_same_portfolio_bridge_token(tmp_path: Path) ->
     assert s_env["PORTFOLIO_BRIDGE_TOKEN"] == tok
     assert g_env["PORTFOLIO_BRIDGE_TOKEN"] == tok
     assert g_env["PORTFOLIO_BRIDGE_URL"] == "http://127.0.0.1:8100/internal/context"
+
+
+def test_tax_checkup_multi_bridge_wiring_and_weak_secret_replacement(tmp_path: Path) -> None:
+    assert "dev-only-giving-secret" in WEAK_APP_SECRETS
+    assert "dev-only-tax-secret" in WEAK_APP_SECRETS
+    assert is_configured_value("dev-only-giving-secret") is False
+    assert is_configured_value("dev-only-tax-secret") is False
+
+    root = _make_mini_toolbox(tmp_path)
+    # Seed weak defaults to verify installer rotates them automatically
+    (root / "apps" / "giving-planner" / ".env").write_text("APP_SECRET_KEY=dev-only-giving-secret\n", encoding="utf-8")
+    (root / "apps" / "tax-checkup" / ".env").write_text("APP_SECRET_KEY=dev-only-tax-secret\n", encoding="utf-8")
+
+    allowlist_dir = tmp_path / "allowlists"
+    answers_path = tmp_path / "answers.json"
+    answers_path.write_text(
+        json.dumps(
+            {
+                "apps": ["portfolio", "spending", "giving", "tax"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "wake_mode": "none",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "admin_auth_mode": "api_key",
+                "enable_portfolio_spending_bridge": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef",
+                "google_oauth_client_id": "1234567890-abc.apps.googleusercontent.com",
+            }
+        )
+
+    code, payload = run_agent_install(
+        root,
+        answers_path=answers_path,
+        json_output=True,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "Verified mock key"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+    assert payload["bridges_wired"] == [
+        "portfolio->spending",
+        "portfolio->giving",
+        "portfolio->tax",
+        "giving->tax",
+        "spending->tax",
+    ]
+
+    p_env = parse_env_file(root / "apps" / "portfolio-planner" / ".env")
+    s_env = parse_env_file(root / "apps" / "spending-tracker" / ".env")
+    g_env = parse_env_file(root / "apps" / "giving-planner" / ".env")
+    t_env = parse_env_file(root / "apps" / "tax-checkup" / ".env")
+
+    # Weak defaults replaced with unique 64-hex secrets
+    assert len(g_env["APP_SECRET_KEY"]) == 64
+    assert len(t_env["APP_SECRET_KEY"]) == 64
+    assert g_env["APP_SECRET_KEY"] != t_env["APP_SECRET_KEY"]
+
+    # Tax Checkup wired to all three upstream bridges with matching tokens & URLs
+    assert t_env["PORTFOLIO_BRIDGE_URL"] == "http://127.0.0.1:8100/internal/context"
+    assert t_env["PORTFOLIO_BRIDGE_TOKEN"] == p_env["INTERNAL_CONTEXT_TOKEN"]
+    assert t_env["GIVING_BRIDGE_URL"] == "http://127.0.0.1:8150/internal/context"
+    assert t_env["GIVING_BRIDGE_TOKEN"] == g_env["INTERNAL_CONTEXT_TOKEN"]
+    assert t_env["SPENDING_BRIDGE_URL"] == "http://127.0.0.1:8110/internal/context"
+    assert t_env["SPENDING_BRIDGE_TOKEN"] == s_env["INTERNAL_CONTEXT_TOKEN"]
+
+
+def test_switching_local_to_domain_clears_dev_bypass_even_when_omitted(tmp_path: Path) -> None:
+    root = _make_mini_toolbox(tmp_path)
+    allowlist_dir = tmp_path / "allowlists"
+    answers_local = tmp_path / "answers-local.json"
+    answers_local.write_text(
+        json.dumps(
+            {
+                "apps": ["study", "tax"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "admin_auth_mode": "api_key",
+                "local_dev_bypass": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef",
+                "google_oauth_client_id": "1234567890-abc.apps.googleusercontent.com",
+            }
+        )
+
+    code1, _ = run_agent_install(
+        root,
+        answers_path=answers_local,
+        json_output=True,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "Verified mock key"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code1 == EXIT_OK
+    assert parse_env_file(root / "apps" / "study-studio" / ".env")["STUDY_DEV_BYPASS_EMAIL"] == "alice@example.com"
+    assert parse_env_file(root / "apps" / "tax-checkup" / ".env")["TAX_DEV_BYPASS_EMAIL"] == "alice@example.com"
+
+    # Switch to domain mode with local_dev_bypass omitted from answers.json
+    answers_domain = tmp_path / "answers-domain.json"
+    answers_domain.write_text(
+        json.dumps(
+            {
+                "apps": ["study", "tax"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "wake_mode": "none",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "admin_auth_mode": "api_key",
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    code2, _ = run_agent_install(
+        root,
+        answers_path=answers_domain,
+        json_output=True,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "Verified mock key"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code2 == EXIT_OK
+    study_env = parse_env_file(root / "apps" / "study-studio" / ".env")
+    tax_env = parse_env_file(root / "apps" / "tax-checkup" / ".env")
+    assert study_env.get("STUDY_DEV_BYPASS_EMAIL", "") == ""
+    assert tax_env.get("TAX_DEV_BYPASS_EMAIL", "") == ""
+
+    doc = run_doctor(root, apps=["study", "tax"], check_runtime=False)
+    for app_key in ("study", "tax"):
+        bypass_checks = [c for c in doc["apps"][app_key]["checks"] if c["name"] == "dev_bypass"]
+        assert bypass_checks == []

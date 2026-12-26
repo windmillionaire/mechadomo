@@ -9,7 +9,15 @@ from collections.abc import Mapping
 from pathlib import Path
 
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
-WEAK_APP_SECRETS = frozenset({"", "dev-insecure-change-me", "replace-me"})
+WEAK_APP_SECRETS = frozenset(
+    {
+        "",
+        "dev-insecure-change-me",
+        "dev-only-giving-secret",
+        "dev-only-tax-secret",
+        "replace-me",
+    }
+)
 PLACEHOLDER_VALUES = frozenset(
     {
         "",
@@ -17,6 +25,8 @@ PLACEHOLDER_VALUES = frozenset(
         "replace-me.apps.googleusercontent.com",
         "replace-with-google-oauth-client-id",
         "dev-insecure-change-me",
+        "dev-only-giving-secret",
+        "dev-only-tax-secret",
     }
 )
 

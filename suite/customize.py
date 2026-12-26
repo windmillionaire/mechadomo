@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import csv
-import importlib.util
 import io
+import json
 import re
+import subprocess
+import sys
 from collections import Counter
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -272,64 +275,258 @@ def inspect_csv_structure(csv_path: Path, *, max_scan_rows: int = 500) -> dict[s
     }
 
 
-def validate_custom_hooks(root_dir: Path, *, app_key: str | None = None) -> dict[str, Any]:
+_HOOK_VALIDATOR_SCRIPT = r"""
+import contextlib
+import importlib.util
+import io
+import json
+import re
+import sys
+from pathlib import Path
+
+key = sys.argv[1]
+app_dir = sys.argv[2]
+hook_path = Path(sys.argv[3])
+allowed_exports = json.loads(sys.argv[4])
+
+sys.path.insert(0, app_dir)
+
+
+def _validate_dialects(export_name, dialects):
+    if not isinstance(dialects, (list, tuple)):
+        raise TypeError(f"{export_name} must be a list/tuple of dialect dicts.")
+    for idx, entry in enumerate(dialects):
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("name"), str)
+            or not entry["name"].strip()
+            or not callable(entry.get("match"))
+            or not callable(entry.get("parse_row"))
+        ):
+            raise TypeError(
+                f"Each {export_name} entry (index {idx}) needs a non-empty 'name', callable 'match', and callable 'parse_row'."
+            )
+    return len(dialects)
+
+
+def _validate_regex(export_name, label, item):
+    if isinstance(item, re.Pattern):
+        return
+    if isinstance(item, str):
+        if not item:
+            raise ValueError(f"{export_name}{label} must not be an empty regex string.")
+        try:
+            re.compile(item)
+        except re.error as exc:
+            raise ValueError(f"{export_name}{label} has invalid regex {item!r}: {exc}") from exc
+        return
+    raise TypeError(
+        f"{export_name}{label} must be a regex string or compiled re.Pattern, got {type(item).__name__}."
+    )
+
+
+def _validate_regex_list(export_name, items):
+    if not isinstance(items, (list, tuple)):
+        raise TypeError(f"{export_name} must be a list/tuple of regex strings or compiled re.Pattern objects.")
+    for idx, item in enumerate(items):
+        _validate_regex(export_name, f"[{idx}]", item)
+    return len(items)
+
+
+def _validate_merchant_hints(hints):
+    if not isinstance(hints, dict):
+        raise TypeError("CUSTOM_MERCHANT_HINTS must be a dict mapping 'personal' and/or 'llc' to lists of (pattern, category_slug) pairs.")
+    valid_scopes = {"personal", "llc"}
+    unknown_scopes = [k for k in hints if k not in valid_scopes]
+    if unknown_scopes:
+        raise ValueError(
+            f"CUSTOM_MERCHANT_HINTS has unsupported scope key(s): {', '.join(repr(k) for k in unknown_scopes)} (expected 'personal' and/or 'llc')."
+        )
+    count = 0
+    for scope, entries in hints.items():
+        if not isinstance(entries, (list, tuple)):
+            raise TypeError(f"CUSTOM_MERCHANT_HINTS[{scope!r}] must be a list/tuple of (pattern, category_slug) pairs.")
+        for idx, pair in enumerate(entries):
+            if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+                raise TypeError(
+                    f"CUSTOM_MERCHANT_HINTS[{scope!r}][{idx}] must be a (pattern, category_slug) 2-tuple."
+                )
+            pat, slug = pair
+            _validate_regex("CUSTOM_MERCHANT_HINTS", f"[{scope!r}][{idx}][0]", pat)
+            if not isinstance(slug, str) or not slug.strip():
+                raise TypeError(
+                    f"CUSTOM_MERCHANT_HINTS[{scope!r}][{idx}][1] must be a non-empty category slug string."
+                )
+            count += 1
+    return count
+
+
+real_stdout = sys.stdout
+try:
+    spec = importlib.util.spec_from_file_location(f"toolbox_custom_{key}", hook_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("Could not build import spec.")
+    mod = importlib.util.module_from_spec(spec)
+    with contextlib.redirect_stdout(io.StringIO()):
+        spec.loader.exec_module(mod)
+
+    found_exports = [name for name in allowed_exports if hasattr(mod, name)]
+    csv_dialects_count = None
+    giving_dialects_count = None
+    broker_parsers_count = None
+
+    if hasattr(mod, "CUSTOM_CSV_DIALECTS"):
+        csv_dialects_count = _validate_dialects("CUSTOM_CSV_DIALECTS", mod.CUSTOM_CSV_DIALECTS)
+    if hasattr(mod, "CUSTOM_GIVING_DIALECTS"):
+        giving_dialects_count = _validate_dialects("CUSTOM_GIVING_DIALECTS", mod.CUSTOM_GIVING_DIALECTS)
+    if hasattr(mod, "CUSTOM_BROKER_CSV_PARSERS"):
+        parsers = mod.CUSTOM_BROKER_CSV_PARSERS
+        if not isinstance(parsers, (list, tuple)) or not all(callable(fn) for fn in parsers):
+            raise TypeError("CUSTOM_BROKER_CSV_PARSERS must be a list/tuple of callables.")
+        broker_parsers_count = len(parsers)
+    if hasattr(mod, "CUSTOM_TRANSFER_PATTERNS"):
+        _validate_regex_list("CUSTOM_TRANSFER_PATTERNS", mod.CUSTOM_TRANSFER_PATTERNS)
+    if hasattr(mod, "CUSTOM_NOISE_PREFIXES"):
+        _validate_regex_list("CUSTOM_NOISE_PREFIXES", mod.CUSTOM_NOISE_PREFIXES)
+    if hasattr(mod, "CUSTOM_MERCHANT_HINTS"):
+        _validate_merchant_hints(mod.CUSTOM_MERCHANT_HINTS)
+
+    if key == "giving":
+        parser_count = (
+            giving_dialects_count
+            if giving_dialects_count
+            else (csv_dialects_count or 0)
+        )
+    elif key == "portfolio":
+        parser_count = broker_parsers_count or 0
+    else:
+        parser_count = csv_dialects_count or 0
+
+    result = {
+        "status": "ok",
+        "path": str(hook_path),
+        "exports": found_exports,
+        "parser_count": parser_count,
+    }
+except Exception as exc:  # noqa: BLE001
+    result = {
+        "status": "error",
+        "path": str(hook_path),
+        "error": str(exc),
+    }
+
+real_stdout.write(json.dumps(result))
+"""
+
+
+def _resolve_hook_python(app_dir: Path) -> str:
+    """Return the app's virtualenv Python when present, falling back to sys.executable."""
+    venv_python = app_dir / ".venv" / "bin" / "python"
+    if venv_python.is_file():
+        return str(venv_python)
+    return sys.executable
+
+
+def validate_custom_hooks(
+    root_dir: Path,
+    *,
+    app_key: str | None = None,
+    apps: Sequence[str] | None = None,
+) -> dict[str, Any]:
     """Validate optional drop-in custom parser modules under apps/*/data/."""
     root = root_dir.resolve()
-    targets: list[tuple[str, Path, tuple[str, ...]]] = [
+    targets: list[tuple[str, Path, Path, tuple[str, ...]]] = [
         (
             "spending",
+            root / "apps" / "spending-tracker",
             root / "apps" / "spending-tracker" / "data" / "custom_parsers.py",
             ("CUSTOM_CSV_DIALECTS", "CUSTOM_TRANSFER_PATTERNS", "CUSTOM_MERCHANT_HINTS", "CUSTOM_NOISE_PREFIXES"),
         ),
         (
             "portfolio",
+            root / "apps" / "portfolio-planner",
             root / "apps" / "portfolio-planner" / "data" / "custom_broker_parsers.py",
             ("CUSTOM_BROKER_CSV_PARSERS",),
         ),
         (
             "giving",
+            root / "apps" / "giving-planner",
             root / "apps" / "giving-planner" / "data" / "custom_parsers.py",
             ("CUSTOM_GIVING_DIALECTS", "CUSTOM_CSV_DIALECTS"),
         ),
     ]
+
+    requested: list[str] = []
     if app_key:
-        targets = [t for t in targets if t[0] == app_key.strip().lower()]
+        for part in str(app_key).split(","):
+            norm = part.strip().lower()
+            if norm and norm not in requested:
+                requested.append(norm)
+    if apps:
+        for item in apps:
+            for part in str(item).split(","):
+                norm = part.strip().lower()
+                if norm and norm not in requested:
+                    requested.append(norm)
+
+    if requested:
+        by_key = {t[0]: t for t in targets}
+        unknown = [k for k in requested if k not in by_key]
+        if unknown:
+            valid = ", ".join(by_key.keys())
+            raise ValueError(
+                f"Unknown or non-hook app key(s): {', '.join(unknown)} (supported: {valid})"
+            )
+        targets = [by_key[k] for k in requested]
 
     results: dict[str, Any] = {}
     all_ok = True
-    for key, hook_path, allowed_exports in targets:
+    for key, app_dir, hook_path, allowed_exports in targets:
         if not hook_path.is_file():
             results[key] = {"status": "absent", "path": str(hook_path), "exports": []}
             continue
+
+        python_exe = _resolve_hook_python(app_dir)
+        cwd = str(app_dir) if app_dir.is_dir() else str(hook_path.parent)
         try:
-            spec = importlib.util.spec_from_file_location(f"toolbox_custom_{key}", hook_path)
-            if spec is None or spec.loader is None:
-                raise RuntimeError("Could not build import spec.")
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            found_exports = [name for name in allowed_exports if hasattr(mod, name)]
-            dialects_count = 0
-            if hasattr(mod, "CUSTOM_CSV_DIALECTS"):
-                dialects = mod.CUSTOM_CSV_DIALECTS
-                if not isinstance(dialects, (list, tuple)):
-                    raise TypeError("CUSTOM_CSV_DIALECTS must be a list/tuple of dialect dicts.")
-                for entry in dialects:
-                    if not isinstance(entry, dict) or not callable(entry.get("match")) or not callable(entry.get("parse_row")):
-                        raise TypeError("Each CUSTOM_CSV_DIALECTS entry needs 'name', callable 'match', and callable 'parse_row'.")
-                dialects_count = len(dialects)
-            if hasattr(mod, "CUSTOM_BROKER_CSV_PARSERS"):
-                parsers = mod.CUSTOM_BROKER_CSV_PARSERS
-                if not isinstance(parsers, (list, tuple)) or not all(callable(fn) for fn in parsers):
-                    raise TypeError("CUSTOM_BROKER_CSV_PARSERS must be a list/tuple of callables.")
-                dialects_count = len(parsers)
-            results[key] = {
-                "status": "ok",
-                "path": str(hook_path),
-                "exports": found_exports,
-                "parser_count": dialects_count,
-            }
-        except Exception as exc:  # noqa: BLE001
+            proc = subprocess.run(
+                [
+                    python_exe,
+                    "-c",
+                    _HOOK_VALIDATOR_SCRIPT,
+                    key,
+                    str(app_dir),
+                    str(hook_path),
+                    json.dumps(list(allowed_exports)),
+                ],
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            parsed = json.loads(proc.stdout) if proc.stdout.strip() else None
+            if not isinstance(parsed, dict) or "status" not in parsed:
+                err = (proc.stderr or proc.stdout or f"Hook validator exited with code {proc.returncode}").strip()
+                all_ok = False
+                results[key] = {
+                    "status": "error",
+                    "path": str(hook_path),
+                    "error": err,
+                    "python": python_exe,
+                }
+                continue
+            parsed["python"] = python_exe
+            results[key] = parsed
+            if parsed.get("status") != "ok":
+                all_ok = False
+        except (OSError, subprocess.SubprocessError, ValueError) as exc:
             all_ok = False
-            results[key] = {"status": "error", "path": str(hook_path), "error": str(exc)}
+            results[key] = {
+                "status": "error",
+                "path": str(hook_path),
+                "error": str(exc),
+                "python": python_exe,
+            }
 
     return {"ok": all_ok, "status": "ok" if all_ok else "error", "hooks": results}

@@ -1,22 +1,25 @@
 # Backup & Restore Guide (WAL-Safe SQLite + Uploads + Toolbox State)
 
-All six Personal Toolbox apps store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`) and any local drop-in parser hooks (`data/custom_*.py`).
+All Personal Toolbox apps (see `catalog.json`, currently 9 bundled apps) store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`, `org-docs/`) and any local drop-in parser hooks (`data/custom_*.py`).
 
 Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt database if a write happens mid-copy. `./setup.sh backup` solves this safely with zero downtime.
 
 ## What Gets Backed Up
 
 1. **Every enabled app's SQLite database (WAL-safe):** Snapshotted online via Python's `sqlite3.Connection.backup()`, verified with `PRAGMA integrity_check`, and hashed with SHA-256.
-2. **Persistent user files & custom hooks:**
+2. **Persistent user files & custom hooks** (driven by each app's `backup.include_globs` in `catalog.json`):
    - `study`: `data/users/*/topics/**`
    - `travel`: `data/trips/**`
    - `portfolio`: `data/users/*/statements/**`, `data/custom_*.py`
    - `spending`: `data/custom_*.py`
    - `health`: `data/users/*/lab-files/**`
    - `focus`: SQLite DB only (all persistent data is in SQLite)
-   - Ephemeral directories (`workspace/`, `parse-jobs/`, `categorize-jobs/`, `gemini-state/`, `*.db-wal`, `*.db-shm`) are excluded automatically.
+   - `language`: SQLite DB only (ephemeral `tts/` and `recordings/` are excluded)
+   - `giving`: `data/custom_*.py`, `data/users/*/org-docs/**`
+   - `tax`: SQLite DB only (all persistent data is in SQLite)
+   - Ephemeral directories (`workspace/`, `parse-jobs/`, `categorize-jobs/`, `gemini-state/`, `tts/`, `recordings/`, `*.db-wal`, `*.db-shm`) are excluded automatically.
 3. **Toolbox configuration & local repo overlay:**
-   - Non-secret `.setup/` config, local allowlist JSONs (if using local allowlist mode), and `ops/generated/`.
+   - Non-secret `.setup/` config (`answers.json`, `backup.json`) and local allowlist JSONs under `~/.config/toolbox/allowlists/` (when using local allowlist mode).
    - `toolbox-git-overlay/`: current commit SHA, branch, `git diff` patch, and (when ahead of `origin`) a `git bundle` of any unpushed local commits.
 4. **Secrets hygiene:** `.env` files (API keys, `APP_SECRET_KEY`s, bridge tokens) are **excluded by default**. Keep your API keys and OAuth client ID in your password manager (or export a passphrase-encrypted `.env` backup separately when needed).
 

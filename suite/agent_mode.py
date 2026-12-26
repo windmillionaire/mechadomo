@@ -742,7 +742,7 @@ def run_agent_install(
 
             if local_dev_bypass:
                 updates[spec.dev_bypass_env] = per_app_access[key]["admins"][0]
-            elif "local_dev_bypass" in answers and not local_dev_bypass:
+            elif hosting_mode == "domain" or ("local_dev_bypass" in answers and not local_dev_bypass):
                 updates[spec.dev_bypass_env] = ""
 
             upsert_env_file(env_path, updates, ensure_app_secret=True)

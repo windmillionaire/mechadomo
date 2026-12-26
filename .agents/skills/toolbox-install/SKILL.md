@@ -14,12 +14,12 @@ Follow [`docs/INSTALL_WITH_AI.md`](../../../docs/INSTALL_WITH_AI.md) and keep th
 
 ## Hard Safety Rules
 
-1. **Zero secrets in chat or workspace files:** NEVER ask the user to paste `GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID` JSON, `TIINGO_API_KEY`, `APP_SECRET_KEY`, `SYNC_TOKEN`, or Sentry DSNs into chat. NEVER write secrets into `.setup/answers.json`, shell flags, or tracked files. NEVER print `.env` contents.
+1. **Zero secrets in chat or workspace files:** NEVER ask the user to paste `GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID` JSON, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `APP_SECRET_KEY`, `SYNC_TOKEN`, or Sentry DSNs into chat. NEVER write secrets into `.setup/answers.json`, shell flags, or tracked files. NEVER print `.env` contents.
 2. **Always use the one-shot browser vault:** `./setup.sh --agent` automatically opens a temporary `127.0.0.1:<port>/vault/<token>` page for any missing credentials, validates the Gemini API key live, writes directly to each selected app's `.env` (`chmod 600`), and shuts down immediately.
 
 ## Workflow
 
-1. **Discover & pitch the catalog:** Run `./setup.sh catalog --json` (or read `catalog.json`) and summarize the six apps cleanly (Learning & Planning: Study Studio, Travel Planner; Finance: Portfolio Planner + Spending Tracker with optional live bridge; Wellbeing: Health Tracker, Focus Lab). Ask which ones the user wants to enable.
+1. **Discover & pitch the catalog:** Run `./setup.sh catalog --json` (or read `catalog.json`) and summarize all bundled apps cleanly (currently 9 apps across Learning & Planning: Study Studio, Travel Planner, Language Lab; Finance: Portfolio Planner, Spending Tracker, Giving Planner, Tax Checkup with 5 automatic localhost bridges; Wellbeing: Health Tracker, Focus Lab). Ask which ones the user wants to enable.
 2. **Check host prerequisites:** Verify Python 3.12+, `git`, and `docker info`. If Docker isn't installed or running, share the install link and wait.
 3. **Gather non-secret choices in 2–3 short exchanges (don't dump a giant form):**
    - **Hosting mode:** `local` (`127.0.0.1` trial, optional `local_dev_bypass`), `domain` on an always-on home mini-PC/VPS (Cloudflare Tunnel + local allowlists with `⊞` Suite Switcher), or `domain` + `wake_mode: "gce"` (auto-sleeping GCE VM + optional Cloud Run Wake Portal).
@@ -34,5 +34,5 @@ Follow [`docs/INSTALL_WITH_AI.md`](../../../docs/INSTALL_WITH_AI.md) and keep th
    - On exit code `3` (`needs_input`), ask for `missing_fields`, update `.setup/answers.json`, and rerun.
    - On exit code `3` (`needs_action`), guide the user through the exact host/sudo commands in `instructions`, apply `resume_answers_hint`, and rerun `resume_command`.
    - When the browser vault prints its `127.0.0.1` URL to `stderr`, explain what they'll enter (and remind them to copy all displayed Authorized JS Origins into Google Auth Platform → External → Web application).
-5. **Offer immediate customization:** If `spending` or `portfolio` (or `health`/`focus`) were enabled, transition smoothly to the `toolbox-customize` skill (*"Which banks, credit cards, or brokerages do you use? Want me to tailor Spending Tracker for them right now?"*).
-6. **Verify:** Run `./setup.sh --agent doctor --json`, confirm `"ok": true`, and share URLs plus day-to-day commands (`users`, `backup`, `update`, `secrets`).
+5. **Offer immediate customization:** If `spending`, `portfolio`, or `giving` (or `health`/`focus`/`language`/`tax`) were enabled, transition smoothly to the `toolbox-customize` skill (*"Which banks, credit cards, brokerages, or DAFs do you use? Want me to tailor them right now?"*).
+6. **Verify:** Run `./setup.sh doctor --json`, confirm `"ok": true`, and share URLs plus day-to-day commands (`users`, `backup`, `update`, `secrets`, `feedback`).

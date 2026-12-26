@@ -2,12 +2,13 @@
 name: toolbox-ux
 description: >-
   Canonical UI/UX, design token, split-pane, streaming, and accessibility
-  contract for the Personal Toolbox web apps (Focus Lab, Health Tracker,
-  Portfolio Planner, Spending Tracker, Study Studio, Travel Planner, and Wake
-  Portal) and any future 7th+ Toolbox app. Use whenever creating, updating,
-  styling, refactoring, or auditing any Toolbox app so theme tokens, the
-  allowlist-aware suite switcher, AI advisor/studio drawers, zero-leak proposal
-  streaming, dialogs/toasts, charts/tables, and global rules stay in sync.
+  contract for all Personal Toolbox web apps (see `catalog.json` — currently
+  Focus Lab, Giving Planner, Health Tracker, Language Lab, Portfolio Planner,
+  Spending Tracker, Study Studio, Tax Checkup, Travel Planner, plus Wake
+  Portal) and any future Toolbox app. Use whenever creating, updating, styling,
+  refactoring, or auditing any Toolbox app so theme tokens, the allowlist-aware
+  suite switcher, AI advisor/studio drawers, zero-leak proposal streaming,
+  dialogs/toasts, charts/tables, and global rules stay in sync.
 ---
 
 # Personal Toolbox UI/UX Contract
@@ -54,7 +55,7 @@ Companion to `toolbox-hosting` (infrastructure/auth/allowlists). Always check mo
 
 ### Editorial Badge & Pill Contract (`text-box: trim-both cap alphabetic`)
 
-Never use bloated `border-radius: 999px` stadium ovals or oversized vertical padding (`0.36rem–0.42rem`) on status/tag badges. Every badge across all six apps uses one of **three consistent, compact types**, always paired with `text-box: trim-both cap alphabetic` (remember: `text-box` does **not** inherit, so apply it directly to the badge *and* any inner text `<span>` inside flex badges — never on body prose):
+Never use bloated `border-radius: 999px` stadium ovals or oversized vertical padding (`0.36rem–0.42rem`) on status/tag badges. Every badge across all Toolbox apps uses one of **three consistent, compact types**, always paired with `text-box: trim-both cap alphabetic` (remember: `text-box` does **not** inherit, so apply it directly to the badge *and* any inner text `<span>` inside flex badges — never on body prose):
 
 1. **Type A — Editorial Tag / Entity Badge** (`.badge`, `.pill`, `.tl-type-badge`, category/med/schedule/account/stage tags):
    - **Geometry:** Crisp **`border-radius: 6px`**, `font-size: 0.75rem`, `font-weight: 600`, `line-height: 1.2`, `padding: 0.2rem 0.5rem`, `min-height: auto`, `white-space: nowrap`, **Title Case** (`Normal`, `Activity`, `Morning`, `Taxable`, `Booked`, `Ready` — never mixed `UPPERCASE` vs `lowercase`).
@@ -69,16 +70,21 @@ Never use bloated `border-radius: 999px` stadium ovals or oversized vertical pad
 
 ### Editorial Jewel Accent Registry
 
+Check root `catalog.json` (or run `./setup.sh catalog --json`) as the live source of truth for registered accents:
+
 | Key | Name | Group | Hue | Light / `--accent-fg` | Dark / `--accent-fg` | Proposal Fence | Session API | `localStorage` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `focus` | Focus | A (Advisor) | Indigo | `#4a3b96` / `#ffffff` | `#a89cf2` / `#151033` | `focus-proposal` | `/api/auth/me` | `focus.` |
+| `giving` | Giving | A (Advisor) | Olive Moss | `#4a6318` / `#ffffff` | `#add468` / `#142104` | `giving-proposal` | `/api/me` | `giving.` |
 | `health` | Health | A (Advisor) | Pine Teal | `#11645c` / `#ffffff` | `#5cd3c5` / `#062421` | `health-proposal` | `/api/auth/me` | `health.` |
+| `language` | Language | A (Advisor) | Ochre Bronze | `#8f510c` / `#ffffff` | `#f0b35c` / `#261504` | `language-proposal` | `/api/auth/me` | `language.` |
 | `portfolio` | Portfolio | A (Advisor) | Forest | `#1e663b` / `#ffffff` | `#6ed494` / `#072413` | `portfolio-proposal` | `/api/me` | `portfolio.` |
 | `spending` | Spending | A (Advisor) | Plum | `#7d2e5c` / `#ffffff` | `#e38ec0` / `#290b1c` | `spending-proposal` | `/api/me` | `spending.` |
 | `study` | Study | B (Studio) | Steel Navy | `#1e4e79` / `#ffffff` | `#6cb2eb` / `#0c1926` | — *(artifacts)* | `/api/me` | `study.` |
+| `tax` | Tax | A (Advisor) | Garnet Crimson | `#96233a` / `#ffffff` | `#f08da0` / `#290910` | `tax-proposal` | `/api/me` | `tax.` |
 | `travel` | Travel | B (Studio) | Terracotta | `#a84624` / `#ffffff` | `#f09471` / `#2b1006` | — *(boards)* | `/api/me` | `travel.` |
 
-- **Adding a 7th+ app:** Pick a fresh unused jewel hue clearly distinct from the 6 above (e.g., Ochre/Bronze, Cobalt, Olive/Moss, Crimson/Ruby) achieving ≥4.5:1 WCAG AA contrast on light (`#ffffff` fg & `#ffffff` surface) and dark (deep-ink fg & `#1b1e23` surface).
+- **Adding a new app:** Always check `catalog.json` first and pick a genuinely unused jewel hue clearly distinct from all registered apps above (e.g., **Cobalt Sapphire**, **Cerulean Cyan**, **Warm Espresso / Umber**, or **Deep Orchid**) achieving ≥4.5:1 WCAG AA contrast on light (`#ffffff` fg & `#ffffff` surface) and dark (deep-ink fg & `#1b1e23` surface).
 
 ## 2. Allowlist-Aware `⊞` Suite Switcher & Portal Sync
 
@@ -96,14 +102,14 @@ Never use bloated `border-radius: 999px` stadium ovals or oversized vertical pad
     }
     ```
     Populate `--suite-pop-top`/`--suite-pop-left` on `toggle` & `resize` from `btn.getBoundingClientRect()`, and add a tiny `Object.hasOwn(HTMLElement.prototype, "popover")` fallback toggling `.\:popover-open`.
-- **Portal `.app-accent-dot` & catalog sync checklist (for any 7th+ app):**
+- **Portal `.app-accent-dot` & catalog sync checklist (for any new app):**
   1. Add `<key>` to `catalog.json` at the repo root and to `KNOWN_SUITE_APPS` in suite apps.
   2. In `portal/static/styles.css`, add `--jewel-<key>` (light & dark) and `[data-app-key="<key>"] { --app-accent: var(--jewel-<key>); }`.
-  3. In `portal/static/app.js` **and** `portal/static/admin.js`, add `"<key>"` to `APP_ACCENT_KEYS`.
+  3. In `portal/static/app.js`, `portal/static/admin.js`, **and** `portal/static/feedback.js`, add `"<key>"` to `APP_ACCENT_KEYS`.
 
 ## 3. AI Advisor & 3-Pane Split-Pane Standard
 
-### Group A — Wider Left AI Advisor (`focus`, `health`, `portfolio`, `spending`)
+### Group A — Wider Left AI Advisor (`focus`, `giving`, `health`, `language`, `portfolio`, `spending`, `tax`)
 - **Shell & Grid:** `.app-shell` uses `height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden;`. `.workspace-layout` uses `--advisor-width: clamp(460px, 38vw, 640px)` and `grid-template-columns: var(--advisor-width) 1px minmax(0, 1fr)`. Omit `border-right` on desktop `.advisor-pane` so the `1px` resizer track renders as a single hairline with zero top-border notch (keep `border-right: 1px solid var(--border)` inside `@media (max-width: 960px)` where `#advisor-pane` is an overlay drawer and `#advisor-resizer` is hidden). Give `.workspace-main` `container: main-pane / inline-size; overflow-y: auto;`.
 - **Resizer (`#advisor-resizer`):** `1px` `.pane-resizer` hairline track (`inline-size: 1px; z-index: 15; background: var(--border);` — above sticky `.tabs-bar` `z-index: 10`, below `.topbar` `z-index: 20–30` and `.drawer-scrim` `z-index: 39`) with a `9px` invisible `::before` hit target (`inset-inline: -4px`) and a centered `3px` `::after` accent highlight (`inset-inline: -1px; pointer-events: none;`) on `:hover` / `:focus-visible` / `.dragging` (`role="separator" aria-orientation="vertical" tabindex="0"`), pointer drag (`setPointerCapture` + `pointercancel`), `dblclick` reset, keyboard `ArrowLeft`/`ArrowRight`/`Home`/`End`. Clamp drag width to `[340, max(460, min(floor(0.72 * W), W - 360))]`. Persist `<app>.advisorWidthPx` & `<app>.advisorOpen`.
 - **Shortcuts, z-index ladder & mobile:** Toggle via `Cmd/Ctrl+.` or outside-input `a`. Keep one consistent z-index ladder across all apps: `tabs-bar: 10` < `pane-resizer: 15` < `topbar: 20–30` < `drawer-scrim: 39` < overlay `#advisor-pane`/`#sidebar: 40`. At `<=960px`, default closed and render `#advisor-pane` as a full-height fixed left overlay (`position: fixed; inset-block: 0; inset-inline-start: 0; height: 100dvh; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); z-index: 40;`) with `#advisor-scrim` (`z-index: 39`) and `Esc` dismiss so `.topbar` never buries the header and the composer never clips off-screen.

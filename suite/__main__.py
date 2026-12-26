@@ -214,8 +214,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise ValueError("Usage: ./setup.sh customize inspect-csv <path/to/file.csv> [--json]")
                 payload = inspect_csv_structure(Path(extra[1]).expanduser())
             elif sub == "test-hooks":
-                target_app = args.apps[0] if args.apps else None
-                payload = validate_custom_hooks(root, app_key=target_app)
+                payload = validate_custom_hooks(root, apps=args.apps)
             else:
                 raise ValueError(f"Unknown customize subcommand: {sub!r} (expected inspect-csv or test-hooks)")
         except (OSError, RuntimeError, TypeError, ValueError) as exc:

@@ -4,7 +4,7 @@ description: >-
   Host architecture, app contract, and onboarding runbook for Personal Toolbox
   web apps hosted behind Cloudflare Tunnel (or a reverse proxy) with optional
   Wake Portal (Cloud Run + Cloudflare Worker) and automated WAL-safe backups.
-  Use whenever deploying, exposing, updating, backing up, adding a 7th+ app,
+  Use whenever deploying, exposing, updating, backing up, adding a new app,
   or troubleshooting a Toolbox app, subdomain, systemd service, or idle rule.
 ---
 
@@ -33,7 +33,7 @@ Conventions and procedures for hosting multi-user Personal Toolbox web apps on a
 
 ## Allocated Local Ports
 
-Keep all app servers bound strictly to `127.0.0.1`:
+Check root `catalog.json` (or run `./setup.sh catalog --json`) for the live source of truth. Keep all app servers bound strictly to `127.0.0.1`:
 
 | Port(s) | Subdomain(s) | App Key | Path & Service |
 | :--- | :--- | :--- | :--- |
@@ -43,7 +43,10 @@ Keep all app servers bound strictly to `127.0.0.1`:
 | `127.0.0.1:8110` | `spending.*` | `spending` | `apps/spending-tracker` (`spending-tracker.service`) |
 | `127.0.0.1:8120` | `health.*` | `health` | `apps/health-tracker` (`health-tracker.service`) |
 | `127.0.0.1:8130` | `focus.*` | `focus` | `apps/focus-lab` (`focus.service`) |
-| `127.0.0.1:8140+` | `<app>.*` | 7th+ app | Assign next free `:8140`+ block (step by 10) |
+| `127.0.0.1:8140` | `language.*` | `language` | `apps/language-lab` (`language-lab.service`) |
+| `127.0.0.1:8150` | `giving.*` | `giving` | `apps/giving-planner` (`giving-planner.service`) |
+| `127.0.0.1:8160` | `tax.*` | `tax` | `apps/tax-checkup` (`tax-checkup.service`) |
+| `127.0.0.1:8170+` | `<app>.*` | New app | Check `catalog.json` first and assign the next unused `:8170+` block (step by 10) |
 
 ## Standard Contract for Every Toolbox App
 
@@ -60,9 +63,9 @@ Keep all app servers bound strictly to `127.0.0.1`:
    - Attach `--label wake-hub.keep-awake=true` to ephemeral sandbox Docker containers.
 6. **Public-repo hygiene:** Keep all personal domains, emails, GCP project IDs, tunnel UUIDs, and secrets strictly in `.env` / `.setup/` / `/etc/` — never in committed files.
 
-## Onboarding Checklist for Adding a 7th+ App (`<app_key>`)
+## Onboarding Checklist for Adding a New App (`<app_key>`)
 
-1. Register `<app_key>` in root `catalog.json` (port block `:8140+`, backup globs, jewel accent) and sync `KNOWN_SUITE_APPS` + `portal/static/{styles.css,app.js,admin.js}` (per `toolbox-ux`).
+1. Check root `catalog.json`, register `<app_key>` (next unused port block `:8170+`, backup globs, unused jewel accent), and sync `KNOWN_SUITE_APPS` + `portal/static/{styles.css,app.js,admin.js,feedback.js}` (per `toolbox-ux`).
 2. Add the app under `apps/<dir>/` with `pyproject.toml`, `.env.example`, `tests/test_autofill_hygiene.py`, and app tests.
 3. Run `./setup.sh --agent --answers .setup/answers.json --json` to generate its `.env`, systemd unit, updated `ops/generated/cloudflared-config.yml`, and allowlist entry.
 4. Install/reload the systemd unit, add the ingress rule + DNS route in `cloudflared`, and (if using Wake Portal) redeploy `worker/` with the updated `APP_ROUTES` and add `<app_key>` in `/admin`.

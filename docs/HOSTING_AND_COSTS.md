@@ -1,6 +1,6 @@
 # Hosting Options, Prerequisites, and Rough Costs
 
-All six Personal Toolbox apps are lightweight Python FastAPI + SQLite web servers (~50–80 MB RAM each at rest) that share a single ephemeral Docker sandbox image (`study-agent:latest` / `suite-agent:latest`, capped at 2 GiB RAM / 1.5 CPU per active AI turn). Because AI inference runs through Google's API, **no GPU is required**.
+All Personal Toolbox apps (see `catalog.json`, currently 9 bundled apps) are lightweight Python FastAPI + SQLite web servers (~50–80 MB RAM each at rest) that share a single ephemeral Docker sandbox image (`study-agent:latest` / `suite-agent:latest`, capped at 2 GiB RAM / 1.5 CPU per active AI turn). Because AI inference runs through Google's API, **no GPU is required**.
 
 ## Host Machine Requirements
 
@@ -8,7 +8,7 @@ All six Personal Toolbox apps are lightweight Python FastAPI + SQLite web server
 - **Software:** Python 3.12+, Git, Docker Engine (or Docker Desktop), optionally `uv` (for fast virtualenv installs), `cloudflared` (for free HTTPS tunneling), and `gcloud` / `rclone` / `rsync` (for remote backups).
 - **Resources:**
   - **1–3 apps:** 2 vCPU / **4 GB RAM** / 15 GB disk.
-  - **All 6 apps:** 2 vCPU / **4–8 GB RAM** / 20–30 GB disk (all six idle Python servers combined use under ~500 MB RAM; most RAM headroom goes to concurrent Docker sandbox turns).
+  - **All bundled apps (currently 9):** 2 vCPU / **4–8 GB RAM** / 20–30 GB disk (all nine idle Python servers combined use under ~700 MB RAM; most RAM headroom goes to concurrent Docker sandbox turns).
 
 ## Accounts & Services
 
@@ -16,6 +16,7 @@ All six Personal Toolbox apps are lightweight Python FastAPI + SQLite web server
 2. **Google account for Sign-In (free)** — one Google Identity Services Web OAuth Client ID shared across all apps (just list each enabled app's origin under *Authorized JavaScript origins*; basic `email`/`profile` sign-in needs no Google app verification review).
 3. *(Optional, for phone/remote HTTPS)* **Domain name (~$10/year) + free Cloudflare account** for Cloudflare Tunnel (exposes `study.<domain>`, `spending.<domain>`, etc. over HTTPS with zero open router/VM ports).
 4. *(Optional, for Portfolio Planner live market quotes)* Free personal **Tiingo API key** (falls back to `yfinance` automatically if omitted).
+5. *(Optional, for Language Lab YouTube shadowing search)* Free **YouTube Data API v3 key** (`YOUTUBE_API_KEY`; curated decks and manual URLs still work without it).
 
 ## Hosting Tiers & Rough Monthly Costs
 
@@ -28,6 +29,6 @@ All six Personal Toolbox apps are lightweight Python FastAPI + SQLite web server
 
 ## Backup Storage Costs
 
-All six apps' SQLite databases and uploaded files start around **10–50 MB** total and typically stay under 1–2 GB even after years of personal use:
+All bundled apps' SQLite databases and uploaded files start around **10–50 MB** total and typically stay under 1–2 GB even after years of personal use:
 - **Private versioned GCS bucket:** ~$0.02/GB/month (effectively pennies per year, even with 90 days of object version history).
 - **`rclone` to Google Drive / Backblaze B2 / Cloudflare R2 / home NAS `rsync`:** $0 within existing storage quotas.
