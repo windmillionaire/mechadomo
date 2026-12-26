@@ -13,12 +13,17 @@ import socket
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from suite.catalog import Catalog, discover_configured_apps, load_catalog
+from suite.deploy_config import (
+    discover_deploy_config,
+    format_portal_deploy_command,
+    format_worker_deploy_command,
+)
 from suite.envfile import is_configured_value, parse_env_file
 
 # ── Suite-Wide Test Runner ───────────────────────────────────────────────────
@@ -470,21 +475,28 @@ def _atomic_write_0600_env(path: Path, updates: dict[str, str], *, header_commen
     return target
 
 
-def _infer_suite_routes(root: Path, cat: Catalog) -> tuple[str, str, list[str], dict[str, str]]:
+def _infer_suite_routes(
+    root: Path,
+    cat: Catalog,
+    *,
+    deploy_cfg: Mapping[str, str] | None = None,
+) -> tuple[str, str, list[str], dict[str, str]]:
     """Infer base_domain, wake_url, configured app keys, and merged APP_ROUTES across all configured apps."""
     configured = discover_configured_apps(root, cat)
     target_apps = configured if configured else list(cat.apps.keys())
 
-    base_domain = ""
-    wake_url = ""
+    base_domain = str((deploy_cfg or {}).get("cloudflare_zone") or "").strip().lower().strip(".")
+    wake_url = str((deploy_cfg or {}).get("wake_url") or "").strip().rstrip("/")
 
     answers_file = root / ".setup" / "answers.json"
     if answers_file.is_file():
         with contextlib.suppress(OSError, json.JSONDecodeError, TypeError):
             ans = json.loads(answers_file.read_text(encoding="utf-8"))
             if isinstance(ans, dict):
-                base_domain = str(ans.get("base_domain") or "").strip().lower().strip(".")
-                wake_url = str(ans.get("wake_origin") or "").strip().rstrip("/")
+                if not base_domain:
+                    base_domain = str(ans.get("base_domain") or "").strip().lower().strip(".")
+                if not wake_url:
+                    wake_url = str(ans.get("wake_origin") or "").strip().rstrip("/")
 
     for key in configured:
         spec = cat.get(key)
@@ -522,7 +534,9 @@ def run_wake_setup(
     """Generate a 0600 wake-sync env file (never printing SYNC_TOKEN) and merged APP_ROUTES commands."""
     root = root_dir.resolve()
     cat = load_catalog(root)
-    base_domain, wake_url, apps, app_routes = _infer_suite_routes(root, cat)
+    discovered = discover_deploy_config(root, probe_gce_metadata=False)
+    deploy_cfg: dict[str, str] = discovered["config"]
+    base_domain, wake_url, apps, app_routes = _infer_suite_routes(root, cat, deploy_cfg=deploy_cfg)
     sync_env_path = (
         write_sync_env.expanduser().resolve()
         if write_sync_env is not None
@@ -548,21 +562,43 @@ def run_wake_setup(
 
     routes_json = json.dumps(app_routes, separators=(",", ":"))
     quoted_env = shlex.quote(str(sync_env_path))
+
+    gcp_project = deploy_cfg.get("gcp_project", "")
+    cloud_run_service = deploy_cfg.get("cloud_run_service", "")
+    cloud_run_region = deploy_cfg.get("cloud_run_region", "")
+    sync_token_secret = deploy_cfg.get("sync_token_secret_name") or "wake-hub-sync-token"
+    worker_name = deploy_cfg.get("cloudflare_worker_name", "")
+    push_kv_id = deploy_cfg.get("push_kv_id", "")
+
+    project_flag = f" --project={shlex.quote(gcp_project)}" if gcp_project else ""
+    portal_deploy: str | None = (
+        format_portal_deploy_command(
+            root,
+            gcp_project=gcp_project,
+            cloud_run_service=cloud_run_service,
+            cloud_run_region=cloud_run_region,
+        )
+        if (gcp_project and cloud_run_service and cloud_run_region)
+        else None
+    )
+
     commands = {
         "gcloud_secret_upload": (
             f"grep '^SYNC_TOKEN=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
-            "gcloud secrets versions add wake-hub-sync-token --data-file=-"
+            f"gcloud secrets versions add {shlex.quote(sync_token_secret)}{project_flag} --data-file=-"
         ),
+        "portal_deploy": portal_deploy,
         "host_sync_env_install": (
             f"sudo install -d -m 0750 /etc/wake-hub && "
             f"sudo install -m 0600 {quoted_env} /etc/wake-hub/sync.env"
         ),
-        "worker_deploy": (
-            f"cd {shlex.quote(str(root / 'worker'))} && "
-            f"CLOUDFLARE_ZONE={shlex.quote(base_domain)} "
-            f"WAKE_URL={shlex.quote(wake_url)} "
-            f"APP_ROUTES={shlex.quote(routes_json)} "
-            "npm run deploy"
+        "worker_deploy": format_worker_deploy_command(
+            root,
+            cloudflare_zone=base_domain,
+            wake_url=wake_url,
+            app_routes_json=routes_json,
+            worker_name=worker_name,
+            push_kv_id=push_kv_id,
         ),
     }
 
@@ -578,6 +614,9 @@ def run_wake_setup(
         "sync_env_path": str(sync_env_path),
         "sync_token_written": written,
         "sync_token_reused": reused,
+        "deploy_config": deploy_cfg,
+        "missing_for_portal_deploy": discovered["missing_for_portal_deploy"],
+        "missing_for_worker_deploy": discovered["missing_for_worker_deploy"],
         "commands": commands,
     }
 
@@ -593,7 +632,9 @@ def run_push_setup(
     root = root_dir.resolve()
     cat = load_catalog(root)
     spec = cat.get(app_key)
-    base_domain, wake_url, apps, app_routes = _infer_suite_routes(root, cat)
+    discovered = discover_deploy_config(root, probe_gce_metadata=False)
+    deploy_cfg: dict[str, str] = discovered["config"]
+    base_domain, wake_url, apps, app_routes = _infer_suite_routes(root, cat, deploy_cfg=deploy_cfg)
     env_path = (
         write_env.expanduser().resolve()
         if write_env is not None
@@ -628,23 +669,34 @@ def run_push_setup(
 
     routes_json = json.dumps(app_routes, separators=(",", ":"))
     quoted_env = shlex.quote(str(env_path))
+
+    explicit_worker_name = deploy_cfg.get("cloudflare_worker_name", "")
+    effective_worker_name = explicit_worker_name or "wake-hub-router"
+    quoted_worker = shlex.quote(effective_worker_name)
+    push_kv_id = deploy_cfg.get("push_kv_id", "")
+    vapid_subject = (
+        deploy_cfg.get("vapid_subject")
+        or (f"https://{spec.main_subdomain}.{base_domain}" if base_domain != "example.com" else "mailto:admin@example.com")
+    )
+
     commands = {
         "worker_secrets_update": [
             f"grep '^PUSH_API_TOKEN=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
-            "npx cf workers secrets update PUSH_API_TOKEN --worker wake-hub-router --type secret_text",
+            f"npx cf workers secrets update PUSH_API_TOKEN --worker {quoted_worker} --type secret_text",
             f"grep '^VAPID_PUBLIC_KEY=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
-            "npx cf workers secrets update VAPID_PUBLIC_KEY --worker wake-hub-router --type secret_text",
+            f"npx cf workers secrets update VAPID_PUBLIC_KEY --worker {quoted_worker} --type secret_text",
             f"grep '^VAPID_PRIVATE_KEY=' {quoted_env} | cut -d= -f2- | tr -d '\\n' | "
-            "npx cf workers secrets update VAPID_PRIVATE_KEY --worker wake-hub-router --type secret_text",
-            "printf '%s' 'mailto:admin@example.com' | "
-            "npx cf workers secrets update VAPID_SUBJECT --worker wake-hub-router --type secret_text",
+            f"npx cf workers secrets update VAPID_PRIVATE_KEY --worker {quoted_worker} --type secret_text",
+            f"printf '%s' {shlex.quote(vapid_subject)} | "
+            f"npx cf workers secrets update VAPID_SUBJECT --worker {quoted_worker} --type secret_text",
         ],
-        "worker_deploy": (
-            f"cd {shlex.quote(str(root / 'worker'))} && "
-            f"CLOUDFLARE_ZONE={shlex.quote(base_domain)} "
-            f"WAKE_URL={shlex.quote(wake_url)} "
-            f"APP_ROUTES={shlex.quote(routes_json)} "
-            "npm run deploy"
+        "worker_deploy": format_worker_deploy_command(
+            root,
+            cloudflare_zone=base_domain,
+            wake_url=wake_url,
+            app_routes_json=routes_json,
+            worker_name=explicit_worker_name,
+            push_kv_id=push_kv_id,
         ),
         "app_env_hint": (
             f"Copy VAPID_PUBLIC_KEY and PUSH_API_TOKEN from {env_path} into {spec.env_path(root)} "
@@ -666,5 +718,7 @@ def run_push_setup(
         "vapid_public_key": vapid_public_key,
         "secrets_written": written,
         "secrets_reused": reused,
+        "deploy_config": deploy_cfg,
+        "missing_for_worker_deploy": discovered["missing_for_worker_deploy"],
         "commands": commands,
     }

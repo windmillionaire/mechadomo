@@ -261,9 +261,9 @@ def _capture_toolbox_overlay(
     dst_overlay.mkdir(parents=True, exist_ok=True)
     meta: dict[str, Any] = {}
 
-    # 1. Non-secret .setup files (answers.json, backup.json — never secrets)
+    # 1. Non-secret .setup files (answers.json, backup.json, deploy.json — never secrets)
     setup_dir = root / ".setup"
-    for fname in ("answers.json", "backup.json"):
+    for fname in ("answers.json", "backup.json", "deploy.json"):
         src = setup_dir / fname
         if src.is_file():
             shutil.copy2(src, dst_overlay / fname)
@@ -834,7 +834,14 @@ def _detect_active_systemd_scope(svc: str) -> str | None:
 def _inspect_overlay_contents(backup_root: Path) -> dict[str, Any]:
     overlay_dir = backup_root / "toolbox-git-overlay"
     if not overlay_dir.is_dir():
-        return {"present": False, "answers_json": False, "backup_json": False, "catalog_local_json": False, "allowlists": []}
+        return {
+            "present": False,
+            "answers_json": False,
+            "backup_json": False,
+            "deploy_json": False,
+            "catalog_local_json": False,
+            "allowlists": [],
+        }
     al_dir = overlay_dir / "local-allowlists"
     allowlists = (
         sorted(p.name for p in al_dir.glob("*.json") if p.is_file() and not p.name.startswith("."))
@@ -845,6 +852,7 @@ def _inspect_overlay_contents(backup_root: Path) -> dict[str, Any]:
         "present": True,
         "answers_json": (overlay_dir / "answers.json").is_file(),
         "backup_json": (overlay_dir / "backup.json").is_file(),
+        "deploy_json": (overlay_dir / "deploy.json").is_file(),
         "catalog_local_json": (overlay_dir / "catalog.local.json").is_file(),
         "allowlists": allowlists,
     }
@@ -862,6 +870,7 @@ def _restore_toolbox_overlay(
         "present": overlay_dir.is_dir(),
         "answers_json": False,
         "backup_json": False,
+        "deploy_json": False,
         "catalog_local_json": False,
         "allowlists": [],
         "allowlist_dir": "",
@@ -870,7 +879,11 @@ def _restore_toolbox_overlay(
         return result
 
     setup_dir = root / ".setup"
-    for fname, key in (("answers.json", "answers_json"), ("backup.json", "backup_json")):
+    for fname, key in (
+        ("answers.json", "answers_json"),
+        ("backup.json", "backup_json"),
+        ("deploy.json", "deploy_json"),
+    ):
         src = overlay_dir / fname
         if src.is_file():
             setup_dir.mkdir(parents=True, exist_ok=True)

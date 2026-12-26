@@ -18,7 +18,8 @@ Welcome! This monorepo contains the **Personal Toolbox**: a suite of private, se
    - Follow [`.agents/skills/toolbox-ux/SKILL.md`](.agents/skills/toolbox-ux/SKILL.md) and [`.agents/skills/toolbox-hosting/SKILL.md`](.agents/skills/toolbox-hosting/SKILL.md).
    - Scaffold new `packages/toolbox-core`-backed apps with `./setup.sh scaffold <key> --name "..."` (auto-registers in gitignored `catalog.local.json` with zero `git pull` conflicts; Suite Switcher and Wake Portal accents are catalog-driven).
    - Iterate and verify with `./setup.sh dev <app> --ephemeral` and `./setup.sh test [--app <key>] --json`.
-5. **If the user wants to configure Wake Portal, Web Push, backups, or updates:**
+5. **If the user wants to configure or deploy Wake Portal, Cloudflare Worker/Tunnel, Web Push, backups, or updates:**
+   - Cloud deploy coordinates: run `./setup.sh deploy --json` (backed by gitignored, secret-checked, backup-safe `.setup/deploy.json`; initialize via `./setup.sh deploy init --json` or update via `./setup.sh deploy set ...`) to get exact ready-to-copy-paste Cloud Run, Cloudflare Worker, and Tunnel deploy commands instead of guessing service/worker names or placeholders.
    - Wake Portal & Web Push: read [`docs/WAKE_PORTAL.md`](docs/WAKE_PORTAL.md) and run `./setup.sh wake-setup --json` / `./setup.sh push-setup --json`.
    - Backups, restores & updates: read [`docs/BACKUPS.md`](docs/BACKUPS.md) and use `./setup.sh backup [run|status]`, `./setup.sh restore [--restore-overlay] [--dry-run]`, and `./setup.sh update`.
 6. **If the user wants to review or resolve AI-captured improvement feedback:**

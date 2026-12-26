@@ -36,6 +36,13 @@ from suite.customize import (
     scaffold_custom_parser,
     validate_custom_hooks,
 )
+from suite.deploy_config import (
+    DeployConfigError,
+    build_deploy_commands,
+    deploy_config_path,
+    init_deploy_config,
+    save_deploy_config,
+)
 from suite.dev_tools import (
     run_dev_server,
     run_push_setup,
@@ -88,6 +95,7 @@ _SUBCOMMANDS = frozenset(
         "dev",
         "wake-setup",
         "push-setup",
+        "deploy",
     }
 )
 
@@ -107,6 +115,11 @@ _DEFAULT_NESTED_ACTIONS: dict[str, tuple[str, frozenset[str], frozenset[str]]] =
         "list",
         frozenset({"list", "resolve"}),
         frozenset({"--app", "--status", "--category", "--trigger", "--limit"}),
+    ),
+    "deploy": (
+        "show",
+        frozenset({"show", "init", "set"}),
+        frozenset(),
     ),
 }
 
@@ -638,7 +651,7 @@ def _build_parser() -> _JSONArgumentParser:
         "--restore-overlay",
         action="store_true",
         default=False,
-        help="Also restore .setup/answers.json, catalog.local.json, and allowlists from overlay.",
+        help="Also restore .setup/{answers,backup,deploy}.json, catalog.local.json, and allowlists from overlay.",
     )
 
     # update
@@ -854,6 +867,80 @@ def _build_parser() -> _JSONArgumentParser:
         help="Compute APP_ROUTES and commands without writing files.",
     )
 
+    # deploy [show|init|set]
+    p_deploy = subparsers.add_parser(
+        "deploy",
+        parents=[json_parent],
+        help="Inspect, auto-discover, or update non-secret cloud deployment coordinates (.setup/deploy.json).",
+        description=(
+            "Manage non-secret cloud deployment coordinates in .setup/deploy.json and generate "
+            "ready-to-copy-paste Cloud Run / Cloudflare Worker / Tunnel deploy commands. "
+            "Defaults to `show` when no action is specified."
+        ),
+    )
+    deploy_sub = p_deploy.add_subparsers(dest="deploy_action", metavar="action", required=True)
+
+    p_deploy_show = deploy_sub.add_parser(
+        "show",
+        parents=[json_parent],
+        help="Show discovered deployment coordinates, missing fields, and ready-to-paste deploy commands.",
+    )
+    p_deploy_show.add_argument(
+        "--no-gce-metadata",
+        action="store_true",
+        default=False,
+        help="Skip probing GCE instance metadata server.",
+    )
+
+    p_deploy_init = deploy_sub.add_parser(
+        "init",
+        parents=[json_parent],
+        help="Auto-discover host/GCE/ops values and write .setup/deploy.json without overwriting existing entries.",
+    )
+    p_deploy_init.add_argument(
+        "--no-gce-metadata",
+        action="store_true",
+        default=False,
+        help="Skip probing GCE instance metadata server.",
+    )
+
+    p_deploy_set = deploy_sub.add_parser(
+        "set",
+        parents=[json_parent],
+        help="Set or clear validated non-secret deployment coordinates in .setup/deploy.json.",
+    )
+    p_deploy_set.add_argument("--gcp-project", default=None, help="GCP project ID.")
+    p_deploy_set.add_argument("--cloud-run-service", default=None, help="Cloud Run Wake Portal service name.")
+    p_deploy_set.add_argument("--cloud-run-region", default=None, help="Cloud Run region (e.g. us-central1).")
+    p_deploy_set.add_argument("--gcs-bucket", default=None, help="Wake Portal GCS config bucket name.")
+    p_deploy_set.add_argument("--gce-vm-name", default=None, help="GCE VM instance name.")
+    p_deploy_set.add_argument("--gce-zone", default=None, help="GCE VM zone (e.g. us-central1-a).")
+    p_deploy_set.add_argument(
+        "--sync-token-secret",
+        default=None,
+        help="Secret Manager secret name for SYNC_TOKEN (resource name only, never value).",
+    )
+    p_deploy_set.add_argument(
+        "--app-secret",
+        default=None,
+        help="Secret Manager secret name for APP_SECRET_KEY (resource name only, never value).",
+    )
+    p_deploy_set.add_argument("--worker-name", default=None, help="Cloudflare Worker name.")
+    p_deploy_set.add_argument("--cloudflare-zone", default=None, help="Cloudflare DNS zone / base domain.")
+    p_deploy_set.add_argument("--wake-url", default=None, help="Wake Portal HTTPS URL.")
+    p_deploy_set.add_argument("--push-kv-id", default=None, help="Cloudflare Workers KV namespace ID for Web Push.")
+    p_deploy_set.add_argument("--vapid-subject", default=None, help="VAPID contact URI (mailto:... or https://...).")
+    p_deploy_set.add_argument("--tunnel-id", default=None, help="Cloudflare Tunnel UUID.")
+    p_deploy_set.add_argument("--notes", default=None, help="Freeform non-secret operational notes.")
+    p_deploy_set.add_argument(
+        "--clear",
+        action="append",
+        dest="clear_keys",
+        default=None,
+        metavar="FIELD",
+        help="Remove a field from .setup/deploy.json (repeatable).",
+    )
+
     # feedback [list|resolve]
     p_feedback = subparsers.add_parser(
         "feedback",
@@ -1031,6 +1118,14 @@ def _exception_to_error(exc: Exception) -> tuple[int, dict[str, Any]]:
             error_code="file_not_found",
             message=str(exc),
             next_actions=["Verify that the specified file path exists and is readable."],
+        )
+    if isinstance(exc, DeployConfigError):
+        return EXIT_INVALID_ANSWERS, _build_error_payload(
+            error_code="invalid_deploy_config",
+            message=str(exc),
+            next_actions=[
+                "Run `./setup.sh deploy --help` or `./setup.sh deploy set --help` to see valid non-secret fields."
+            ],
         )
     if isinstance(exc, ValueError):
         msg = str(exc)
@@ -1225,6 +1320,43 @@ def _print_users_human(payload: dict[str, Any]) -> None:
         admins = ", ".join(info.get("admins") or []) or "(none)"
         members = ", ".join(info.get("members") or []) or "(none)"
         print(f"  - {key:<10} admins=[{admins}] members=[{members}]")
+
+
+def _print_deploy_human(payload: dict[str, Any]) -> None:
+    action = payload.get("action", "show")
+    deploy_file = payload.get("deploy_file", ".setup/deploy.json")
+    print(f"Personal Toolbox Deploy Registry ({action}) — {deploy_file}")
+    cfg = payload.get("config") or {}
+    sources = payload.get("sources") or {}
+    if cfg:
+        print("\nCoordinates:")
+        for key, val in cfg.items():
+            src = sources.get(key, "")
+            src_tag = f"  [{src}]" if src else ""
+            print(f"  - {key:<24} {val}{src_tag}")
+    else:
+        print("\nCoordinates: (none configured yet)")
+
+    missing_portal = payload.get("missing_for_portal_deploy") or []
+    missing_worker = payload.get("missing_for_worker_deploy") or []
+    if missing_portal:
+        print(f"\nMissing for Cloud Run portal deploy: {', '.join(missing_portal)}")
+    if missing_worker:
+        print(f"Missing for Cloudflare Worker deploy: {', '.join(missing_worker)}")
+
+    print("\nDeploy Commands:")
+    if payload.get("portal_deploy"):
+        print(f"  portal_deploy:        {payload['portal_deploy']}")
+    else:
+        print("  portal_deploy:        (not ready — set missing fields via `./setup.sh deploy set`)")
+    if payload.get("portal_list_services"):
+        print(f"  portal_list_services: {payload['portal_list_services']}")
+    if payload.get("worker_deploy"):
+        print(f"  worker_deploy:        {payload['worker_deploy']}")
+    else:
+        print("  worker_deploy:        (not ready — set missing fields via `./setup.sh deploy set`)")
+    if payload.get("cloudflared_route_dns_template"):
+        print(f"  cloudflared_route:    {payload['cloudflared_route_dns_template']}")
 
 
 def _prompt_interactive_answers(root: Path) -> dict[str, Any]:
@@ -1646,6 +1778,65 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
         )
         return _status_to_exit_code(payload), payload, False
 
+    if cmd == "deploy":
+        action = args.deploy_action
+        if action == "show":
+            cmd_info = build_deploy_commands(root, probe_gce_metadata=not args.no_gce_metadata)
+            payload = {
+                "ok": True,
+                "status": "ok",
+                "action": "show",
+                "deploy_file": str(deploy_config_path(root)),
+                "deploy_file_exists": deploy_config_path(root).is_file(),
+                **cmd_info,
+            }
+            return EXIT_OK, payload, False
+        if action == "init":
+            payload = init_deploy_config(root, probe_gce_metadata=not args.no_gce_metadata)
+            return EXIT_OK, payload, False
+        if action == "set":
+            flag_to_key = (
+                ("gcp_project", "gcp_project"),
+                ("cloud_run_service", "cloud_run_service"),
+                ("cloud_run_region", "cloud_run_region"),
+                ("gcs_bucket", "gcs_bucket"),
+                ("gce_vm_name", "gce_vm_name"),
+                ("gce_zone", "gce_zone"),
+                ("sync_token_secret", "sync_token_secret_name"),
+                ("app_secret", "app_secret_name"),
+                ("worker_name", "cloudflare_worker_name"),
+                ("cloudflare_zone", "cloudflare_zone"),
+                ("wake_url", "wake_url"),
+                ("push_kv_id", "push_kv_id"),
+                ("vapid_subject", "vapid_subject"),
+                ("tunnel_id", "cloudflared_tunnel_id"),
+                ("notes", "notes"),
+            )
+            updates: dict[str, Any] = {}
+            for attr_name, field_key in flag_to_key:
+                val = getattr(args, attr_name, None)
+                if val is not None:
+                    updates[field_key] = val
+            clear_keys = list(args.clear_keys or ())
+            if not updates and not clear_keys:
+                raise _CLIUsageError(
+                    "Specify at least one field flag (e.g. --gcp-project, --cloud-run-service, --worker-name) or --clear."
+                )
+            saved = save_deploy_config(root, updates, clear_keys=clear_keys)
+            cmd_info = build_deploy_commands(root, probe_gce_metadata=False)
+            payload = {
+                "ok": True,
+                "status": "ok",
+                "action": "set",
+                "deploy_file": str(deploy_config_path(root)),
+                "updated_keys": sorted(updates.keys()),
+                "cleared_keys": sorted(clear_keys),
+                "saved_config": saved,
+                **cmd_info,
+            }
+            return EXIT_OK, payload, False
+        raise _CLIUsageError(f"Unsupported deploy action: {action!r}")
+
     if cmd == "feedback":
         hub_override: str | None = "" if args.local else None
         tok_override: str | None = "" if args.local else None
@@ -1690,6 +1881,8 @@ def _render_human(args: argparse.Namespace, payload: dict[str, Any]) -> None:
         _print_secrets_human(args.secrets_action, payload)
     elif cmd == "users":
         _print_users_human(payload)
+    elif cmd == "deploy":
+        _print_deploy_human(payload)
     elif cmd == "feedback":
         if args.feedback_action == "resolve":
             _print_feedback_resolve_human(payload)

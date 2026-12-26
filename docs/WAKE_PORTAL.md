@@ -12,7 +12,27 @@ If you host Toolbox on an **on-demand GCE VM** that auto-stops after idle inacti
 
 ---
 
-## Fastest Path: Secret-Safe `./setup.sh wake-setup` & `./setup.sh push-setup`
+## Fastest Path: Deploy Coordinates Registry (`./setup.sh deploy`) + Secret-Safe `wake-setup` & `push-setup`
+
+Record your non-secret cloud deployment coordinates once in gitignored, secret-checked, backup-safe **`.setup/deploy.json`** so `./setup.sh deploy --json`, `./setup.sh wake-setup --json`, `./setup.sh push-setup --json`, and `ops/generated/` always emit exact, ready-to-copy-paste Cloud Run, Cloudflare Worker, and Tunnel commands (zero `<YOUR_PROJECT>` or hardcoded `wake-hub-router` placeholders):
+
+```bash
+# Auto-discover GCE metadata, answers.json, ops/generated/worker-deploy.sh, and cloudflared tunnel ID
+./setup.sh deploy init --json
+
+# Record your exact Cloud Run service/region, Worker name, KV namespace ID, and secret names (never secret values!)
+./setup.sh deploy set \
+  --gcp-project YOUR_PROJECT \
+  --cloud-run-service YOUR_CLOUD_RUN_SERVICE \
+  --cloud-run-region us-central1 \
+  --worker-name YOUR_WORKER_NAME \
+  --push-kv-id YOUR_KV_NAMESPACE_ID \
+  --vapid-subject mailto:you@example.com \
+  --json
+
+# Print discovered coordinates, any missing fields, and ready-to-copy-paste deploy commands
+./setup.sh deploy --json
+```
 
 Use the built-in secret-safe CLI helpers so `SYNC_TOKEN`, `VAPID_PRIVATE_KEY`, and `PUSH_API_TOKEN` are **never** printed to stdout or pasted into chat, and `APP_ROUTES` automatically merges every configured app from `catalog.json` (+ `catalog.local.json`):
 

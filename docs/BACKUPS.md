@@ -12,7 +12,7 @@ Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt dat
    - App-specific uploads include `study` (`data/users/*/topics/**`), `travel` (`data/trips/**`), `portfolio` (`data/users/*/statements/**`), `health` (`data/users/*/lab-files/**`), and `giving` (`data/users/*/org-docs/**`).
    - Ephemeral directories and WAL sidecars (`workspace/`, `parse-jobs/`, `categorize-jobs/`, `gemini-state/`, `tts/`, `recordings/`, `*.db-wal`, `*.db-shm`) are excluded automatically.
 3. **Toolbox configuration, rendered ops & local repo overlay (`toolbox-git-overlay/`):**
-   - Non-secret `.setup/` files (`answers.json`, `backup.json`).
+   - Non-secret `.setup/` files (`answers.json`, `backup.json`, `deploy.json`).
    - Optional gitignored **`catalog.local.json`** (custom local apps & port/metadata overrides).
    - Non-secret rendered **`ops/generated/`** files (systemd units, `cloudflared-config.yml`, `apply-host.sh`, `worker-deploy.sh`, `apps.json` — automatically filtering out any `.env`, `*.env`, `*.key`, `*.pem`, `*.p12`, `*.age`, `*secret*`, `*token*`, or `*credential*` files).
    - Allowlist JSON files from the **effective `allowlist_dir`** (resolved in order: `allowlist_dir` in `.setup/answers.json` → parent of `ALLOWLIST_FILE` in configured app `.env` files → `/var/lib/wake-hub/allowlists` when `wake_mode == "gce"` → `~/.config/toolbox/allowlists`).
@@ -128,7 +128,7 @@ All four backends support **both** `./setup.sh backup` and `./setup.sh restore` 
 # saves .pre-restore-<ts> copy, restores DB + files, and restarts)
 ./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --app spending --json
 
-# Restore apps AND toolbox overlay (.setup/answers.json, .setup/backup.json, catalog.local.json,
+# Restore apps AND toolbox overlay (.setup/{answers,backup,deploy}.json, catalog.local.json,
 # and effective allowlist JSONs — saving .pre-restore-<ts> copies of existing files)
 ./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --restore-overlay --json
 

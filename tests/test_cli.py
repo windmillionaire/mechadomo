@@ -768,6 +768,7 @@ def test_users_backup_restore_update_and_subcommand_help(
         "dev",
         "wake-setup",
         "push-setup",
+        "deploy",
     ):
         rc_h = suite_cli.main([cmd, "--help"], root_dir=root)
         assert rc_h == 0

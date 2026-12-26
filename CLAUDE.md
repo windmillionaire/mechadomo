@@ -8,7 +8,9 @@ Bundled project skills live in [`.agents/skills/`](.agents/skills/) (also symlin
 - `toolbox-install` — Guided setup, `schema`, `install --dry-run`, localhost browser vault (`./setup.sh secrets [start|status]`), rootless `systemd --user` + `ops/generated/apply-host.sh`, `doctor`, `users`, `backup`/`restore`, and `update`
 - `toolbox-customize` — Privacy-safe CSV parser loop (`inspect-csv`, `scaffold`, `dry-run`, `test-hooks`, `apply-config`), `data/custom_prompt.md`, `<!-- toolbox:user-notes -->`, `custom_tax_rules.json`, sandbox extensions, `feedback`, and `./setup.sh scaffold`
 - `toolbox-ux` — Editorial Jewel design tokens, catalog-driven `⊞` Suite Switcher, split-pane layout, zero-leak proposal streaming, and accessibility contract
-- `toolbox-hosting` — Host architecture, `packages/toolbox-core` contract, rootless `systemd --user`, Cloudflare Tunnel, `wake-setup`/`push-setup`, and WAL-safe backups
+- `toolbox-hosting` — Host architecture, `packages/toolbox-core` contract, rootless `systemd --user`, Cloudflare Tunnel, non-secret deploy coordinates (`./setup.sh deploy --json` backed by `.setup/deploy.json`), `wake-setup`/`push-setup`, and WAL-safe backups
+
+> **Cloud Deploys:** Before emitting any Cloud Run (`portal/`), Cloudflare Worker (`worker/`), or Tunnel deploy command, run `./setup.sh deploy --json` (backed by gitignored `.setup/deploy.json`) to get exact ready-to-copy-paste commands instead of guessing names or placeholders.
 
 ## Mandatory Safety & Hygiene Rules
 

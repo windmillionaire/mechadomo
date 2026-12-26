@@ -7,7 +7,9 @@ Follow the always-on rules in [`.agents/rules/toolbox-rules.md`](../.agents/rule
 - `toolbox-install` ([`.agents/skills/toolbox-install/SKILL.md`](../.agents/skills/toolbox-install/SKILL.md)) — Guided setup, `schema`, `install --dry-run`, localhost browser secret vault, rootless `systemd --user` + `ops/generated/apply-host.sh`, `doctor`, `users`, `backup`/`restore`, and `update`
 - `toolbox-customize` ([`.agents/skills/toolbox-customize/SKILL.md`](../.agents/skills/toolbox-customize/SKILL.md)) — Privacy-safe CSV parser loop (`inspect-csv`, `scaffold`, `dry-run`, `test-hooks`, `apply-config`), `data/custom_prompt.md`, `<!-- toolbox:user-notes -->`, `custom_tax_rules.json`, sandbox overrides, `feedback`, and `./setup.sh scaffold`
 - `toolbox-ux` ([`.agents/skills/toolbox-ux/SKILL.md`](../.agents/skills/toolbox-ux/SKILL.md)) — Editorial Jewel design tokens, catalog-driven `⊞` Suite Switcher, split-pane layout, zero-leak proposal streaming, and accessibility contract
-- `toolbox-hosting` ([`.agents/skills/toolbox-hosting/SKILL.md`](../.agents/skills/toolbox-hosting/SKILL.md)) — Host architecture, `packages/toolbox-core` contract, rootless `systemd --user`, Cloudflare Tunnel, `wake-setup`/`push-setup`, and WAL-safe backups
+- `toolbox-hosting` ([`.agents/skills/toolbox-hosting/SKILL.md`](../.agents/skills/toolbox-hosting/SKILL.md)) — Host architecture, `packages/toolbox-core` contract, rootless `systemd --user`, Cloudflare Tunnel, non-secret deploy coordinates (`./setup.sh deploy --json` backed by `.setup/deploy.json`), `wake-setup`/`push-setup`, and WAL-safe backups
+
+> **Cloud Deploys:** Always run `./setup.sh deploy --json` (backed by gitignored `.setup/deploy.json`) before emitting Cloud Run (`portal/`), Cloudflare Worker (`worker/`), or Tunnel deploy commands so you output exact ready-to-copy-paste commands instead of guessing names or placeholders.
 
 ## Mandatory Safety & Hygiene Rules
 

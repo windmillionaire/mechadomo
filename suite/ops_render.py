@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from suite.catalog import AppSpec, Catalog, discover_configured_apps
+from suite.deploy_config import load_deploy_config
 from suite.envfile import parse_env_file
 
 _TUNNEL_PLACEHOLDER = "REPLACE_WITH_TUNNEL_UUID"
@@ -657,10 +658,20 @@ def render_ops_files(
 
     # 3. Unified Cloudflare Tunnel ingress config + optional Wake Portal artifacts
     if hosting_mode == "domain" and base_domain and all_apps:
-        tunnel_uuid, creds_file = _extract_existing_tunnel_config(
+        deploy_cfg = load_deploy_config(root)
+        existing_tunnel, existing_creds = _extract_existing_tunnel_config(
             out_dir,
             cloudflared_system_config=cloudflared_system_config,
         )
+        deploy_tunnel = deploy_cfg.get("cloudflared_tunnel_id", "").strip()
+        if deploy_tunnel and _TUNNEL_PLACEHOLDER not in deploy_tunnel:
+            tunnel_uuid = deploy_tunnel
+            if existing_tunnel == deploy_tunnel and _TUNNEL_PLACEHOLDER not in existing_creds:
+                creds_file = existing_creds
+            else:
+                creds_file = f"/etc/cloudflared/{deploy_tunnel}.json"
+        else:
+            tunnel_uuid, creds_file = existing_tunnel, existing_creds
         ingress_lines = [
             "# Copy or merge into /etc/cloudflared/config.yml after creating a Cloudflare Tunnel",
             f"tunnel: {tunnel_uuid}",
@@ -707,6 +718,10 @@ def render_ops_files(
             effective_wake = (wake_origin or f"https://wake.{base_domain}").rstrip("/") + "/"
             ws_path = out_dir / "worker-deploy.sh"
             preserved_vars = _extract_preserved_worker_vars(ws_path)
+            if deploy_cfg.get("cloudflare_worker_name"):
+                preserved_vars["WORKER_NAME"] = deploy_cfg["cloudflare_worker_name"]
+            if deploy_cfg.get("push_kv_id"):
+                preserved_vars["PUSH_KV_ID"] = deploy_cfg["push_kv_id"]
             ws_lines = [
                 "#!/usr/bin/env bash",
                 "set -euo pipefail",
