@@ -1,0 +1,403 @@
+"""Tests for unified process lifecycle control and clean app removal (`suite/process_ctl.py`)."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from suite.envfile import parse_env_file
+from suite.process_ctl import (
+    logs_app,
+    reload_apps,
+    remove_apps,
+    restart_apps,
+    start_apps,
+    status_apps,
+    stop_apps,
+)
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_mini_toolbox(tmp_path: Path) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(REPO_ROOT / "catalog.json", tmp_path / "catalog.json")
+    (tmp_path / "host").mkdir()
+    (tmp_path / "docker").mkdir()
+    (tmp_path / "host" / "setup-firewall.sh").write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    (tmp_path / "docker" / "agent.Dockerfile").write_text("FROM scratch\n", encoding="utf-8")
+    for app_dir in (
+        "study-studio",
+        "travel-planner",
+        "portfolio-planner",
+        "spending-tracker",
+        "health-tracker",
+        "focus-lab",
+        "language-lab",
+        "giving-planner",
+        "tax-checkup",
+    ):
+        (tmp_path / "apps" / app_dir).mkdir(parents=True)
+    return tmp_path
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _install_fake_local_health_app(root: Path, app_subdir: str, port_env: str, port: int) -> None:
+    app_dir = root / "apps" / app_subdir
+    (app_dir / ".env").write_text(f"{port_env}={port}\n", encoding="utf-8")
+    os.chmod(app_dir / ".env", 0o600)
+
+    # Create a tiny Python module `app/run_server.py` serving /healthz on the configured port
+    pkg_dir = app_dir / "app"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    (pkg_dir / "run_server.py").write_text(
+        f"""
+import json, os, signal, sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+port = {port}
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path == "/healthz":
+            body = json.dumps({{"ok": True}}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        else:
+            self.send_response(404)
+            self.end_headers()
+    def log_message(self, fmt, *args):
+        print("REQ", fmt % args, flush=True)
+
+print(f"BOOTING_TEST_SERVER pid={{os.getpid()}} port={{port}}", flush=True)
+httpd = HTTPServer(("127.0.0.1", port), Handler)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+httpd.serve_forever()
+""",
+        encoding="utf-8",
+    )
+
+    venv_bin = app_dir / ".venv" / "bin"
+    venv_bin.mkdir(parents=True, exist_ok=True)
+    (venv_bin / "python").symlink_to(sys.executable)
+
+
+def test_local_start_status_logs_restart_reload_stop_lifecycle(tmp_path: Path) -> None:
+    root = _make_mini_toolbox(tmp_path / "repo")
+    empty_sd = tmp_path / "empty_sd"
+    empty_sd.mkdir()
+    port = _free_port()
+    _install_fake_local_health_app(root, "focus-lab", "FOCUS_PORT", port)
+
+    try:
+        start_res = start_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        assert start_res["ok"] is True
+        pid1 = start_res["apps"]["focus"]["pid"]
+        assert isinstance(pid1, int) and pid1 > 0
+        assert (root / ".setup" / "pids" / "focus.pid").is_file()
+
+        # Reload verifies healthz polling succeeds on the effective port and swaps PID
+        reload_res = reload_apps(
+            root,
+            ["focus"],
+            health_timeout=5.0,
+            user_systemd_dir=empty_sd,
+            system_systemd_dir=empty_sd,
+        )
+        assert reload_res["ok"] is True
+        assert reload_res["apps"]["focus"]["restarted"] is True
+        assert reload_res["apps"]["focus"]["healthy"] is True
+        assert reload_res["apps"]["focus"]["ports"] == {port: True}
+        pid2 = reload_res["apps"]["focus"]["pid"]
+        assert pid2 != pid1
+
+        st = status_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        assert st["ok"] is True
+        assert st["apps"]["focus"]["scope"] == "local"
+        assert st["apps"]["focus"]["running"] is True
+        assert st["apps"]["focus"]["healthy"] is True
+
+        lg = logs_app(root, "focus", lines=20, user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        assert lg["ok"] is True
+        assert lg["scope"] == "local"
+        assert "BOOTING_TEST_SERVER" in lg["text"]
+
+        re_res = restart_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        assert re_res["ok"] is True
+        assert re_res["apps"]["focus"]["pid"] != pid2
+    finally:
+        stop_res = stop_apps(root, ["focus"], user_systemd_dir=empty_sd, system_systemd_dir=empty_sd)
+        assert stop_res["ok"] is True
+        assert not (root / ".setup" / "pids" / "focus.pid").exists()
+
+
+def test_reload_apps_blocks_broken_custom_hook_and_retries_healthz(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import suite.process_ctl as pc
+
+    monkeypatch.setattr(pc.sys, "platform", "linux")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    user_sd = tmp_path / "user_sd"
+    sys_sd = tmp_path / "sys_sd"
+    user_sd.mkdir()
+    sys_sd.mkdir()
+    (user_sd / "spending-tracker.service").write_text("[Unit]\n", encoding="utf-8")
+    (root / "apps" / "spending-tracker" / ".env").write_text("SPENDING_PORT=19111\n", encoding="utf-8")
+
+    # Broken custom hook must block restart
+    data_dir = root / "apps" / "spending-tracker" / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "custom_parsers.py").write_text("CUSTOM_TRANSFER_PATTERNS = ['[broken']\n", encoding="utf-8")
+
+    systemctl_calls: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], *, timeout: float = 15.0) -> tuple[int, str, str]:
+        systemctl_calls.append(cmd)
+        return 0, "active", ""
+
+    monkeypatch.setattr(pc, "_run_cmd", _fake_run)
+
+    bad_reload = reload_apps(
+        root,
+        ["spending"],
+        health_timeout=1.0,
+        poll_interval=0.05,
+        health_prober=lambda p: True,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+    )
+    assert bad_reload["ok"] is False
+    assert bad_reload["apps"]["spending"]["status"] == "hook_error"
+    assert bad_reload["apps"]["spending"]["restarted"] is False
+    assert systemctl_calls == []
+
+    # Valid custom hook restarts via systemd --user and retries healthz until healthy
+    (data_dir / "custom_parsers.py").write_text("CUSTOM_TRANSFER_PATTERNS = [r'^ACH TRANSFER']\n", encoding="utf-8")
+    probes: list[int] = []
+
+    def _flaky_healthz(port: int) -> bool:
+        probes.append(port)
+        return len(probes) >= 3
+
+    good_reload = reload_apps(
+        root,
+        ["spending"],
+        health_timeout=2.0,
+        poll_interval=0.02,
+        health_prober=_flaky_healthz,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+    )
+    assert good_reload["ok"] is True
+    assert good_reload["apps"]["spending"]["hook"]["status"] == "ok"
+    assert good_reload["apps"]["spending"]["restarted"] is True
+    assert good_reload["apps"]["spending"]["healthy"] is True
+    assert probes == [19111, 19111, 19111]
+    assert ["systemctl", "--user", "restart", "spending-tracker.service"] in systemctl_calls
+
+
+def test_user_and_system_scope_dispatch(tmp_path: Path, monkeypatch: Any) -> None:
+    import suite.process_ctl as pc
+
+    monkeypatch.setattr(pc.sys, "platform", "linux")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    user_sd = tmp_path / "user_sd"
+    sys_sd = tmp_path / "sys_sd"
+    user_sd.mkdir()
+    sys_sd.mkdir()
+    (user_sd / "study-studio.service").write_text("[Unit]\n", encoding="utf-8")
+    (sys_sd / "focus.service").write_text("[Unit]\n", encoding="utf-8")
+    (root / "apps" / "study-studio" / ".env").write_text("STUDIO_PORT=8080\n", encoding="utf-8")
+    (root / "apps" / "focus-lab" / ".env").write_text("FOCUS_PORT=8130\n", encoding="utf-8")
+
+    cmds: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], *, timeout: float = 15.0) -> tuple[int, str, str]:
+        cmds.append(cmd)
+        if cmd[0] == "sudo":
+            return 1, "", "sudo: password required"
+        if cmd[0] == "journalctl":
+            return 0, "line1\nline2", ""
+        return 0, "active", ""
+
+    monkeypatch.setattr(pc, "_run_cmd", _fake_run)
+
+    # User scope runs without sudo
+    st_user = start_apps(root, ["study"], user_systemd_dir=user_sd, system_systemd_dir=sys_sd)
+    assert st_user["ok"] is True
+    assert ["systemctl", "--user", "start", "study-studio.service"] in cmds
+    lg_user = logs_app(root, "study", lines=10, user_systemd_dir=user_sd, system_systemd_dir=sys_sd)
+    assert lg_user["ok"] is True
+    assert lg_user["lines"] == ["line1", "line2"]
+    assert ["journalctl", "--user", "-u", "study-studio.service", "-n", "10", "--no-pager"] in cmds
+
+    # System scope returns needs_action when sudo -n fails
+    st_sys = start_apps(root, ["focus"], user_systemd_dir=user_sd, system_systemd_dir=sys_sd)
+    assert st_sys["ok"] is False
+    assert st_sys["status"] == "needs_action"
+    assert st_sys["apps"]["focus"]["command"] == "sudo systemctl start focus.service"
+
+
+def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import suite.process_ctl as pc
+
+    monkeypatch.setattr(pc.sys, "platform", "linux")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    user_sd = tmp_path / "user_sd"
+    sys_sd = tmp_path / "sys_sd"
+    al_dir = tmp_path / "allowlists"
+    user_sd.mkdir()
+    sys_sd.mkdir()
+    al_dir.mkdir()
+
+    # Seed portfolio, spending, tax with DBs, allowlists, bridges, user units, and real Tunnel UUID
+    for key, subdir, svc, env_text in (
+        (
+            "portfolio",
+            "portfolio-planner",
+            "portfolio-planner.service",
+            (
+                "PORTFOLIO_ORIGIN=https://portfolio.example.com\nBASE_DOMAIN=example.com\n"
+                f"ALLOWLIST_FILE={al_dir / 'portfolio.json'}\nINTERNAL_CONTEXT_TOKEN=ptok123\n"
+            ),
+        ),
+        (
+            "spending",
+            "spending-tracker",
+            "spending-tracker.service",
+            (
+                "SPENDING_ORIGIN=https://spending.example.com\nBASE_DOMAIN=example.com\n"
+                f"ALLOWLIST_FILE={al_dir / 'spending.json'}\nINTERNAL_CONTEXT_TOKEN=stok456\n"
+                "PORTFOLIO_BRIDGE_URL=http://127.0.0.1:8100/internal/context\nPORTFOLIO_BRIDGE_TOKEN=ptok123\n"
+            ),
+        ),
+        (
+            "tax",
+            "tax-checkup",
+            "tax-checkup.service",
+            (
+                "TAX_ORIGIN=https://tax.example.com\nBASE_DOMAIN=example.com\n"
+                f"ALLOWLIST_FILE={al_dir / 'tax.json'}\n"
+                "PORTFOLIO_BRIDGE_URL=http://127.0.0.1:8100/internal/context\nPORTFOLIO_BRIDGE_TOKEN=ptok123\n"
+                "SPENDING_BRIDGE_URL=http://127.0.0.1:8110/internal/context\nSPENDING_BRIDGE_TOKEN=stok456\n"
+            ),
+        ),
+    ):
+        app_dir = root / "apps" / subdir
+        (app_dir / ".env").write_text(env_text, encoding="utf-8")
+        os.chmod(app_dir / ".env", 0o600)
+        (app_dir / "data").mkdir(parents=True, exist_ok=True)
+        (app_dir / "data" / f"{key}.db").write_bytes(b"sqlite-test-bytes")
+        (al_dir / f"{key}.json").write_text(json.dumps({"admins": ["alice@example.com"], "members": []}), encoding="utf-8")
+        (user_sd / svc).write_text("[Unit]\n", encoding="utf-8")
+
+    out_dir = root / "ops" / "generated"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "cloudflared-config.yml").write_text(
+        "tunnel: aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee\n"
+        "credentials-file: /etc/cloudflared/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.json\n",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(pc, "_run_cmd", lambda cmd, timeout=15.0: (0, "", ""))
+
+    # 1. Remove portfolio with delete_data=False (default) -> MUST preserve portfolio.db!
+    res = remove_apps(
+        root,
+        ["portfolio"],
+        delete_data=False,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+        cloudflared_system_config=tmp_path / "nonexistent_cf.yml",
+    )
+    assert res["ok"] is True
+    assert res["remaining_apps"] == ["spending", "tax"]
+    assert not (user_sd / "portfolio-planner.service").exists()
+    assert not (al_dir / "portfolio.json").exists()
+    assert (al_dir / "spending.json").is_file()
+    assert not (root / "apps" / "portfolio-planner" / ".env").exists()
+    assert (root / "apps" / "portfolio-planner" / "data" / "portfolio.db").is_file()
+    assert res["apps"]["portfolio"]["data_preserved"] is True
+
+    # Dangling PORTFOLIO_BRIDGE_* stripped from spending & tax, while SPENDING_BRIDGE_* preserved in tax!
+    s_env = parse_env_file(root / "apps" / "spending-tracker" / ".env")
+    t_env = parse_env_file(root / "apps" / "tax-checkup" / ".env")
+    assert "PORTFOLIO_BRIDGE_URL" not in s_env
+    assert "PORTFOLIO_BRIDGE_TOKEN" not in s_env
+    assert "PORTFOLIO_BRIDGE_URL" not in t_env
+    assert "PORTFOLIO_BRIDGE_TOKEN" not in t_env
+    assert t_env["SPENDING_BRIDGE_TOKEN"] == "stok456"
+    assert res["bridges_cleaned"]["spending"] == ["PORTFOLIO_BRIDGE_TOKEN", "PORTFOLIO_BRIDGE_URL"]
+    assert res["bridges_cleaned"]["tax"] == ["PORTFOLIO_BRIDGE_TOKEN", "PORTFOLIO_BRIDGE_URL"]
+
+    # ops/generated/ re-rendered across remaining apps, stale unit pruned, Tunnel UUID preserved
+    assert not (out_dir / "portfolio-planner.service").exists()
+    cf = (out_dir / "cloudflared-config.yml").read_text(encoding="utf-8")
+    assert "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in cf
+    assert "portfolio.example.com" not in cf
+    assert "spending.example.com" in cf
+    assert "tax.example.com" in cf
+
+    # 2. Remove spending with delete_data=True -> deletes SQLite DB + sidecars!
+    (root / "apps" / "spending-tracker" / "data" / "spending.db-wal").write_bytes(b"wal")
+    res2 = remove_apps(
+        root,
+        ["spending"],
+        delete_data=True,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+        cloudflared_system_config=tmp_path / "nonexistent_cf.yml",
+    )
+    assert res2["ok"] is True
+    assert not (root / "apps" / "spending-tracker" / "data" / "spending.db").exists()
+    assert not (root / "apps" / "spending-tracker" / "data" / "spending.db-wal").exists()
+    assert "SPENDING_BRIDGE_TOKEN" not in parse_env_file(root / "apps" / "tax-checkup" / ".env")
+
+
+def test_remove_apps_system_scope_emits_apply_step_when_sudo_needed(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import suite.process_ctl as pc
+
+    monkeypatch.setattr(pc.sys, "platform", "linux")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    user_sd = tmp_path / "user_sd"
+    sys_sd = tmp_path / "sys_sd"
+    user_sd.mkdir()
+    sys_sd.mkdir()
+    (sys_sd / "focus.service").write_text("[Unit]\n", encoding="utf-8")
+    (root / "apps" / "focus-lab" / ".env").write_text("FOCUS_PORT=8130\n", encoding="utf-8")
+
+    monkeypatch.setattr(pc, "_run_cmd", lambda cmd, timeout=15.0: (1, "", "sudo: password required"))
+
+    res = remove_apps(
+        root,
+        ["focus"],
+        delete_data=False,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+    )
+    assert res["ok"] is False
+    assert res["status"] == "needs_action"
+    assert len(res["apply_steps"]) == 1
+    assert "sudo systemctl disable --now focus.service" in res["apply_steps"][0]
+    assert "sudo systemctl daemon-reload" in res["apply_steps"][0]
+    assert subprocess.run(["bash", "-n", str(root / "ops" / "generated" / "apply-host.sh")], check=False).returncode == 0

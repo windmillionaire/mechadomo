@@ -1,4 +1,5 @@
-# Copy to /etc/cloudflared/config.yml on your VM
+# Copy to /etc/cloudflared/config.yml on your VM (or use the tailored
+# ops/generated/cloudflared-config.yml rendered by ./setup.sh).
 tunnel: REPLACE_WITH_TUNNEL_UUID
 credentials-file: /etc/cloudflared/REPLACE_WITH_TUNNEL_UUID.json
 
@@ -7,8 +8,20 @@ ingress:
     service: http://127.0.0.1:8080
   - hostname: artifacts.example.com
     service: http://127.0.0.1:8081
-  - hostname: app2.example.com
+  - hostname: travel.example.com
     service: http://127.0.0.1:8090
-  - hostname: app2-artifacts.example.com
-    service: http://127.0.0.1:8091
+  - hostname: portfolio.example.com
+    service: http://127.0.0.1:8100
+  - hostname: spending.example.com
+    service: http://127.0.0.1:8110
+  - hostname: health.example.com
+    service: http://127.0.0.1:8120
+  - hostname: focus.example.com
+    service: http://127.0.0.1:8130
+  - hostname: language.example.com
+    service: http://127.0.0.1:8140
+  - hostname: giving.example.com
+    service: http://127.0.0.1:8150
+  - hostname: tax.example.com
+    service: http://127.0.0.1:8160
   - service: http_status:404

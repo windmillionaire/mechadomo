@@ -32,8 +32,8 @@ is_busy() {
     return 0
   fi
 
-  # Any hosted app touching /run/<app>/last-active in the last 10 minutes
-  for path in /run/*/last-active; do
+  # Any hosted app touching /run/<app>/last-active or /run/user/<uid>/<app>/last-active in the last 10 minutes
+  for path in /run/*/last-active /run/user/*/*/last-active; do
     if [ -f "$path" ] && [ -n "$(find "$path" -mmin -10 -print -quit 2>/dev/null)" ]; then
       return 0
     fi
@@ -60,11 +60,16 @@ is_busy() {
   fi
 
   # Active interactive tooling or builds
-  if pgrep -x 'agy|gcloud|pytest|make' >/dev/null 2>&1; then
+  if pgrep -x 'agy|gcloud|pytest|make|claude|codex|gemini|cursor|docker|uv|npm' >/dev/null 2>&1; then
     return 0
   fi
 
-  for dir in /home/*/.gemini/antigravity /home/*/.gemini/antigravity-cli; do
+  for dir in \
+    /home/*/.gemini/antigravity \
+    /home/*/.gemini/antigravity-cli \
+    /home/*/.claude \
+    /home/*/.codex \
+    /home/*/.cursor-server; do
     if [ -d "$dir" ] && [ -n "$(find "$dir" -maxdepth 4 -type f -mmin -10 -print -quit 2>/dev/null)" ]; then
       return 0
     fi

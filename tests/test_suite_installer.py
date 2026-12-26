@@ -23,6 +23,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def _make_mini_toolbox(tmp_path: Path) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
     shutil.copy2(REPO_ROOT / "catalog.json", tmp_path / "catalog.json")
     (tmp_path / "host").mkdir()
     (tmp_path / "docker").mkdir()
@@ -447,3 +448,827 @@ def test_switching_local_to_domain_clears_dev_bypass_even_when_omitted(tmp_path:
     for app_key in ("study", "tax"):
         bypass_checks = [c for c in doc["apps"][app_key]["checks"] if c["name"] == "dev_bypass"]
         assert bypass_checks == []
+
+
+def test_answers_schema_matches_allowed_keys_and_choices() -> None:
+    from suite.agent_mode import _ALLOWED_NON_SECRET_KEYS, get_answers_schema
+
+    schema = get_answers_schema(REPO_ROOT)
+    assert schema["ok"] is True
+    assert schema["additionalProperties"] is False
+    props = schema["properties"]
+    assert set(props.keys()) == set(_ALLOWED_NON_SECRET_KEYS)
+    assert props["service_scope"]["choices"] == ["auto", "user", "system", "local"]
+    assert props["hosting_mode"]["choices"] == ["local", "domain"]
+    assert "study" in props["apps"]["choices"]
+    assert "enable_cross_app_bridges" in props
+    assert "skip_image_build" in props
+    assert "GEMINI_API_KEY" not in props
+    assert "API_KEY" in schema["forbidden_secret_markers"]
+
+
+def test_service_scope_auto_resolution(tmp_path: Path) -> None:
+    from suite.catalog import load_catalog
+    from suite.ops_render import resolve_service_scope
+
+    cat = load_catalog(REPO_ROOT)
+    empty_sys = tmp_path / "sys_empty"
+    empty_sys.mkdir()
+    existing_sys = tmp_path / "sys_legacy"
+    existing_sys.mkdir()
+    (existing_sys / "study-studio.service").write_text("[Unit]\n", encoding="utf-8")
+
+    assert resolve_service_scope("auto", hosting_mode="domain", catalog=cat, platform_name="darwin", system_systemd_dir=empty_sys) == "local"
+    assert resolve_service_scope("auto", hosting_mode="local", catalog=cat, platform_name="linux", system_systemd_dir=empty_sys) == "local"
+    assert resolve_service_scope("auto", hosting_mode="domain", catalog=cat, platform_name="linux", system_systemd_dir=empty_sys) == "user"
+    assert resolve_service_scope("auto", hosting_mode="domain", catalog=cat, platform_name="linux", system_systemd_dir=existing_sys) == "system"
+    assert resolve_service_scope("user", hosting_mode="local", catalog=cat, platform_name="linux", system_systemd_dir=existing_sys) == "user"
+
+    # Invalid service_scope rejected via answers loader
+    root = _make_mini_toolbox(tmp_path / "repo")
+    bad = tmp_path / "bad_scope.json"
+    bad.write_text(
+        json.dumps(
+            {
+                "apps": ["study"],
+                "hosting_mode": "local",
+                "service_scope": "invalid-scope",
+                "admin_emails": ["alice@example.com"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    code, payload = run_agent_install(root, answers_path=bad, check_docker=False, bootstrap_venvs=False)
+    assert code == EXIT_INVALID_ANSWERS
+    assert payload["status"] == "error"
+
+
+def test_ops_render_user_systemd_spaces_tunnel_uuid_worker_vars_gce_and_apply_host(tmp_path: Path) -> None:
+    import subprocess
+
+    from suite.catalog import load_catalog
+    from suite.ops_render import render_ops_files
+
+    spaced_root = _make_mini_toolbox(tmp_path / "my toolbox repo")
+    (spaced_root / "host" / "allowlist_sync.py").write_text("#!/usr/bin/env python3\n", encoding="utf-8")
+    (spaced_root / "host" / "devbox-idle-shutdown").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    cat = load_catalog(spaced_root)
+
+    # Seed pre-existing study app with custom port + stale travel service in ops/generated/
+    (spaced_root / "apps" / "study-studio" / ".env").write_text(
+        "STUDIO_PORT=18080\nARTIFACT_PORT=18081\nADMIN_EMAILS=alice@example.com\n",
+        encoding="utf-8",
+    )
+    out_dir = spaced_root / "ops" / "generated"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    (out_dir / "travel-planner.service").write_text("stale unit\n", encoding="utf-8")
+
+    # Seed existing cloudflared config with real Tunnel UUID and worker-deploy.sh with PUSH_KV_ID/DISABLE_PUSH
+    fake_cf_sys = tmp_path / "etc_cloudflared.yml"
+    fake_cf_sys.write_text(
+        "tunnel: 11111111-2222-3333-4444-555555555555\n"
+        "credentials-file: /etc/cloudflared/11111111-2222-3333-4444-555555555555.json\n",
+        encoding="utf-8",
+    )
+    (out_dir / "worker-deploy.sh").write_text(
+        "#!/usr/bin/env bash\n"
+        "PUSH_KV_ID=kv-ns-99999 \\\n"
+        "DISABLE_PUSH=1 \\\n"
+        "npm run deploy\n",
+        encoding="utf-8",
+    )
+
+    render_ops_files(
+        spaced_root,
+        cat,
+        selected_apps=["spending"],
+        hosting_mode="domain",
+        base_domain="example.com",
+        wake_mode="gce",
+        wake_origin="https://wake.example.com",
+        app_access={"spending": {"admins": ["alice@example.com"], "members": ["bob@example.com"]}},
+        backup_cfg={"enabled": True, "backend": "local", "target": str(tmp_path / "bk")},
+        service_scope="user",
+        cloudflared_system_config=fake_cf_sys,
+    )
+
+    # Stale travel unit pruned; union includes both study (discovered) and spending (selected)
+    assert not (out_dir / "travel-planner.service").exists()
+    study_unit = (out_dir / "study-studio.service").read_text(encoding="utf-8")
+    spending_unit = (out_dir / "spending-tracker.service").read_text(encoding="utf-8")
+    for unit_text in (study_unit, spending_unit):
+        assert "User=" not in unit_text
+        assert "Group=" not in unit_text
+        assert "WantedBy=default.target" in unit_text
+        assert "Requires=docker.service" not in unit_text
+        assert "%t/" in unit_text
+        assert f'ExecStart="{spaced_root}/apps/' in unit_text
+
+    # When systemd-analyze is installed, verify the generated user unit with spaces parses cleanly
+    if shutil.which("systemd-analyze"):
+        py_stub = spaced_root / "apps" / "study-studio" / ".venv" / "bin" / "python"
+        py_stub.parent.mkdir(parents=True, exist_ok=True)
+        py_stub.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+        py_stub.chmod(0o755)
+        verify = subprocess.run(
+            ["systemd-analyze", "--user", "verify", str(out_dir / "study-studio.service")],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert verify.returncode == 0, f"systemd-analyze failed: {verify.stderr}"
+
+    # Tunnel UUID preserved + unioned apps + effective custom ports for study
+    cf_text = (out_dir / "cloudflared-config.yml").read_text(encoding="utf-8")
+    assert "tunnel: 11111111-2222-3333-4444-555555555555" in cf_text
+    assert "credentials-file: /etc/cloudflared/11111111-2222-3333-4444-555555555555.json" in cf_text
+    assert "http://127.0.0.1:18080" in cf_text
+    assert "http://127.0.0.1:18081" in cf_text
+    assert "spending.example.com" in cf_text
+
+    # worker-deploy.sh preserved PUSH_KV_ID & DISABLE_PUSH and quoted repo path with spaces
+    wd_text = (out_dir / "worker-deploy.sh").read_text(encoding="utf-8")
+    assert "PUSH_KV_ID=kv-ns-99999" in wd_text
+    assert "DISABLE_PUSH=1" in wd_text
+    assert "study.example.com" in wd_text
+    assert "spending.example.com" in wd_text
+    assert subprocess.run(["bash", "-n", str(out_dir / "worker-deploy.sh")], check=False).returncode == 0
+    assert subprocess.run(["bash", "-n", str(out_dir / "toolbox-pre-shutdown-backup")], check=False).returncode == 0
+
+    # apps.json covers union and inherited study admins
+    apps_json = json.loads((out_dir / "apps.json").read_text(encoding="utf-8"))
+    assert set(apps_json["apps"].keys()) == {"study", "spending"}
+    assert apps_json["apps"]["study"]["admins"] == ["alice@example.com"]
+
+    # GCE Wake units rendered with real host user (zero YOUR_USER placeholders)
+    sync_svc = (out_dir / "wake-hub-sync.service").read_text(encoding="utf-8")
+    assert "YOUR_USER" not in sync_svc
+    assert (out_dir / "wake-hub-sync.timer").is_file()
+    assert (out_dir / "devbox-idle-shutdown.service").is_file()
+    assert (out_dir / "devbox-idle-shutdown.timer").is_file()
+
+    # apply-host.sh is chmod 0755, passes bash -n, contains ONLY install/systemctl commands, no Python, no user app units
+    apply_sh = out_dir / "apply-host.sh"
+    assert stat.S_IMODE(apply_sh.stat().st_mode) == 0o755
+    assert subprocess.run(["bash", "-n", str(apply_sh)], check=False).returncode == 0
+    apply_text = apply_sh.read_text(encoding="utf-8")
+    assert "study-sandbox-firewall.service" in apply_text
+    assert "/usr/local/bin/toolbox-pre-shutdown-backup" in apply_text
+    assert "suite-backup.timer" in apply_text
+    assert "wake-hub-sync.timer" in apply_text
+    assert "devbox-idle-shutdown.timer" in apply_text
+    assert "spending-tracker.service" not in apply_text  # user-scoped, not installed to /etc/systemd/system
+    for line in apply_text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#") or stripped == "set -euo pipefail":
+            continue
+        assert stripped.startswith(("install -m ", "systemctl ")), f"Unexpected command in apply-host.sh: {stripped}"
+        assert "python" not in stripped.lower()
+
+    # Re-render in system scope and confirm app units ARE included in apply-host.sh
+    render_ops_files(
+        spaced_root,
+        cat,
+        selected_apps=["spending"],
+        hosting_mode="domain",
+        base_domain="example.com",
+        wake_mode="none",
+        service_scope="system",
+        cloudflared_system_config=fake_cf_sys,
+    )
+    apply_sys = (out_dir / "apply-host.sh").read_text(encoding="utf-8")
+    assert "/etc/systemd/system/spending-tracker.service" in apply_sys
+    assert "/etc/systemd/system/study-studio.service" in apply_sys
+    assert not (out_dir / "wake-hub-sync.timer").exists()
+
+
+def test_rootless_user_systemd_install_zero_sudo_and_incremental_add(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import subprocess as sp
+
+    import suite.agent_mode as am
+
+    monkeypatch.setattr(am.sys, "platform", "linux")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    user_sd = tmp_path / "user_systemd"
+    sys_sd = tmp_path / "sys_systemd"
+    sys_sd.mkdir()
+    allowlist_dir = tmp_path / "allowlists"
+
+    commands_seen: list[list[str]] = []
+
+    def _fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> sp.CompletedProcess[str]:
+        commands_seen.append(list(cmd))
+        if cmd[:2] == ["loginctl", "enable-linger"]:
+            return sp.CompletedProcess(cmd, 1, stdout="", stderr="Access denied")
+        return sp.CompletedProcess(cmd, 0, stdout="active\n", stderr="")
+
+    monkeypatch.setattr(am.subprocess, "run", _fake_run)
+    monkeypatch.setattr(am.shutil, "which", lambda name: f"/usr/bin/{name}" if name in {"systemctl", "loginctl"} else None)
+
+    ans1 = tmp_path / "a1.json"
+    ans1.write_text(
+        json.dumps(
+            {
+                "apps": ["study"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "service_scope": "auto",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "setup_firewall": False,
+                "build_image": False,
+                "systemd_installed": True,  # legacy sticky trap must be IGNORED!
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef",
+                "google_oauth_client_id": "1234567890-abc.apps.googleusercontent.com",
+            }
+        )
+
+    code1, payload1 = run_agent_install(
+        root,
+        answers_path=ans1,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+    )
+    assert code1 == EXIT_OK
+    assert payload1["service_scope"] == "user"
+    assert (user_sd / "study-studio.service").is_file()
+    assert not any(cmd[0] == "sudo" for cmd in commands_seen)
+    assert ["systemctl", "--user", "daemon-reload"] in commands_seen
+    assert ["systemctl", "--user", "enable", "--now", "study-studio.service"] in commands_seen
+    assert payload1["linger_enabled"] is False
+    assert any("enable-linger" in w for w in payload1["warnings"])
+
+    # Now add a second app (spending) with legacy sticky systemd_installed: true -> MUST still install & enable!
+    commands_seen.clear()
+    ans2 = tmp_path / "a2.json"
+    ans2.write_text(
+        json.dumps(
+            {
+                "apps": ["spending"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "service_scope": "auto",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "setup_firewall": False,
+                "build_image": False,
+                "systemd_installed": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _vault_should_not_run(**kwargs: Any) -> VaultSubmitResult:
+        raise AssertionError("Vault should have been skipped via sibling secret reuse!")
+
+    code2, payload2 = run_agent_install(
+        root,
+        answers_path=ans2,
+        vault_runner=_vault_should_not_run,
+        check_docker=False,
+        bootstrap_venvs=False,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+    )
+    assert code2 == EXIT_OK
+    assert payload2["service_scope"] == "user"
+    assert "spending-tracker.service" in payload2["user_services_installed"]
+    assert (user_sd / "spending-tracker.service").is_file()
+    assert ["systemctl", "--user", "enable", "--now", "spending-tracker.service"] in commands_seen
+    assert not any(cmd[0] == "sudo" for cmd in commands_seen)
+
+
+def test_system_scope_live_check_emits_single_apply_host_action(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import subprocess as sp
+
+    import suite.agent_mode as am
+
+    monkeypatch.setattr(am.sys, "platform", "linux")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    sys_sd = tmp_path / "sys_systemd"
+    sys_sd.mkdir()
+    # Pre-seed a legacy system unit so auto resolves to "system"
+    (sys_sd / "study-studio.service").write_text("[Unit]\nDescription=old\n", encoding="utf-8")
+
+    def _fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> sp.CompletedProcess[str]:
+        if cmd[0] == "sudo":
+            return sp.CompletedProcess(cmd, 1, stdout="", stderr="sudo: a password is required")
+        return sp.CompletedProcess(cmd, 3, stdout="inactive\n", stderr="")
+
+    monkeypatch.setattr(am.subprocess, "run", _fake_run)
+
+    ans = tmp_path / "sys_ans.json"
+    ans.write_text(
+        json.dumps(
+            {
+                "apps": ["study"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "allowlist_dir": str(tmp_path / "allowlists"),
+                "admin_emails": ["alice@example.com"],
+                "build_image": False,
+                "setup_firewall": True,
+                "firewall_configured": True,  # sticky trap ignored!
+                "systemd_installed": True,    # sticky trap ignored!
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef",
+                "google_oauth_client_id": "1234567890-abc.apps.googleusercontent.com",
+            }
+        )
+
+    code, payload = run_agent_install(
+        root,
+        answers_path=ans,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+        system_systemd_dir=sys_sd,
+    )
+    assert code == EXIT_NEEDS_INPUT
+    assert payload["status"] == "needs_action"
+    assert payload["action"] == "apply_host_ops"
+    assert any("apply-host.sh" in step for step in payload["instructions"])
+    assert payload["resume_answers_hint"] == {}
+
+
+def test_incremental_sibling_secret_reuse_union_bridges_base_domain_and_empty_wake_origin(
+    tmp_path: Path,
+) -> None:
+    root = _make_mini_toolbox(tmp_path / "repo")
+    allowlist_dir = tmp_path / "allowlists"
+    ans1 = tmp_path / "ans1.json"
+    ans1.write_text(
+        json.dumps(
+            {
+                "apps": ["portfolio"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "wake_mode": "none",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeSharedKey1234567890abcdef",
+                "google_oauth_client_id": "9999999999-xyz.apps.googleusercontent.com",
+            }
+        )
+
+    code1, _ = run_agent_install(
+        root,
+        answers_path=ans1,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code1 == EXIT_OK
+    p_env = parse_env_file(root / "apps" / "portfolio-planner" / ".env")
+    assert p_env["BASE_DOMAIN"] == "example.com"
+    assert p_env["WAKE_ORIGIN"] == ""
+
+    # Second install adds ONLY spending using enable_cross_app_bridges alias, omitting allowlist_dir
+    ans2 = tmp_path / "ans2.json"
+    ans2.write_text(
+        json.dumps(
+            {
+                "apps": ["spending"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "wake_mode": "none",
+                "admin_emails": ["alice@example.com"],
+                "enable_cross_app_bridges": True,
+                "member_monthly_token_limit": 250000,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    vault_called = []
+
+    def _fail_if_vault(**kwargs: Any) -> VaultSubmitResult:
+        vault_called.append(True)
+        return _fake_vault(**kwargs)
+
+    code2, payload2 = run_agent_install(
+        root,
+        answers_path=ans2,
+        vault_runner=_fail_if_vault,
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code2 == EXIT_OK
+    assert vault_called == []
+    assert payload2["bridges_wired"] == ["portfolio->spending"]
+    assert payload2["secrets_reused"]["GEMINI_API_KEY"]["from_app"] == "portfolio"
+    assert payload2["secrets_reused"]["GOOGLE_OAUTH_CLIENT_ID"]["from_app"] == "portfolio"
+    assert any("https://spending.example.com" in s for s in payload2["next_steps"])
+    assert any("cloudflared tunnel route dns" in s and "spending.example.com" in s for s in payload2["next_steps"])
+
+    s_env = parse_env_file(root / "apps" / "spending-tracker" / ".env")
+    p_env2 = parse_env_file(root / "apps" / "portfolio-planner" / ".env")
+    assert s_env["GEMINI_API_KEY"] == "AIzaSyFakeSharedKey1234567890abcdef"
+    assert s_env["GOOGLE_OAUTH_CLIENT_ID"] == "9999999999-xyz.apps.googleusercontent.com"
+    assert len(s_env["APP_SECRET_KEY"]) == 64
+    assert s_env["APP_SECRET_KEY"] != p_env2["APP_SECRET_KEY"]
+    assert s_env["PORTFOLIO_BRIDGE_TOKEN"] == p_env2["INTERNAL_CONTEXT_TOKEN"]
+    assert s_env["BASE_DOMAIN"] == "example.com"
+    assert s_env["WAKE_ORIGIN"] == ""
+    # Inherited sibling allowlist_dir so Suite Switcher sees both apps!
+    assert (allowlist_dir / "spending.json").is_file()
+
+    # rotate_secrets: true MUST open vault instead of reusing
+    ans3 = tmp_path / "ans3.json"
+    ans3.write_text(
+        json.dumps(
+            {
+                "apps": ["spending"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "wake_mode": "none",
+                "admin_emails": ["alice@example.com"],
+                "rotate_secrets": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    code3, _ = run_agent_install(
+        root,
+        answers_path=ans3,
+        vault_runner=_fail_if_vault,
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code3 == EXIT_OK
+    assert len(vault_called) == 1
+
+
+def test_dry_run_plan_computes_exact_changes_without_mutating_disk(tmp_path: Path) -> None:
+    root = _make_mini_toolbox(tmp_path / "repo")
+    allowlist_dir = tmp_path / "allowlists"
+    ans = tmp_path / "plan.json"
+    ans.write_text(
+        json.dumps(
+            {
+                "apps": ["portfolio", "spending"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "wake_mode": "none",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "enable_cross_app_bridges": True,
+                "skip_image_build": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    code, payload = run_agent_install(
+        root,
+        answers_path=ans,
+        dry_run=True,
+        check_docker=False,
+        bootstrap_venvs=False,
+        system_systemd_dir=tmp_path / "sys_empty",
+    )
+    assert code == EXIT_OK
+    assert payload["dry_run"] is True
+    assert payload["status"] == "dry_run"
+    assert payload["bridges_wired"] == ["portfolio->spending"]
+    assert "GEMINI_API_KEY" in payload["secrets"]["missing"]
+    assert "GOOGLE_OAUTH_CLIENT_ID" in payload["secrets"]["missing"]
+    assert payload["secrets"]["vault_required"] is True
+    assert "BASE_DOMAIN" in payload["env_plan"]["portfolio"]["set_keys"]
+    assert "WAKE_ORIGIN" in payload["env_plan"]["portfolio"]["clear_keys"]
+    assert "PORTFOLIO_BRIDGE_URL" in payload["env_plan"]["spending"]["set_keys"]
+    assert any(p.endswith("apply-host.sh") for p in payload["ops_files"])
+    assert any(p.endswith("cloudflared-config.yml") for p in payload["ops_files"])
+
+    # Verify ZERO mutations on disk
+    assert not (root / "apps" / "portfolio-planner" / ".env").exists()
+    assert not (root / "apps" / "spending-tracker" / ".env").exists()
+    assert not allowlist_dir.exists()
+    assert not (root / "ops" / "generated").exists()
+
+
+def test_macos_activity_file_and_firewall_warning(tmp_path: Path, monkeypatch: Any) -> None:
+    import suite.agent_mode as am
+
+    monkeypatch.setattr(am.sys, "platform", "darwin")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    ans = tmp_path / "mac.json"
+    ans.write_text(
+        json.dumps(
+            {
+                "apps": ["study"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(tmp_path / "allowlists"),
+                "admin_emails": ["alice@example.com"],
+                "local_dev_bypass": True,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"]({"gemini_api_key": "AIzaSyFakeMacKey1234567890abcdef"})
+
+    code, payload = run_agent_install(
+        root,
+        answers_path=ans,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+    assert payload["service_scope"] == "local"
+    study_env = parse_env_file(root / "apps" / "study-studio" / ".env")
+    assert not study_env["STUDY_ACTIVITY_FILE"].startswith("/run/")
+    assert study_env["STUDY_ACTIVITY_FILE"].endswith("data/.last-active")
+    assert any("iptables" in w.lower() for w in payload["warnings"])
+
+
+def test_docker_build_redirects_stdout_to_stderr_and_skip_image_build(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import subprocess as sp
+    import sys
+
+    import suite.agent_mode as am
+
+    captured_kwargs: list[dict[str, Any]] = []
+
+    def _fake_run(cmd: list[str], *args: Any, **kwargs: Any) -> sp.CompletedProcess[str]:
+        captured_kwargs.append(kwargs)
+        return sp.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(am.subprocess, "run", _fake_run)
+    am.build_agent_image(REPO_ROOT)
+    assert captured_kwargs and captured_kwargs[0].get("stdout") is sys.stderr
+
+    # Verify skip_image_build skips docker_runner
+    root = _make_mini_toolbox(tmp_path / "repo")
+    ans = tmp_path / "skip_build.json"
+    ans.write_text(
+        json.dumps(
+            {
+                "apps": ["focus"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(tmp_path / "allowlists"),
+                "admin_emails": ["alice@example.com"],
+                "local_dev_bypass": True,
+                "skip_image_build": True,
+                "setup_firewall": False,
+                "install_systemd": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    built = []
+    code, payload = run_agent_install(
+        root,
+        answers_path=ans,
+        vault_runner=lambda **kw: kw["on_submit"]({"gemini_api_key": "AIzaSyFakeSkipKey1234567890abcdef"}),
+        key_prober=lambda k: (True, "ok"),
+        docker_runner=lambda r, c: built.append(True),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+    assert built == []
+    assert payload["image_built"] is False
+
+
+def test_users_atomic_validation_demotion_and_install_preserves_members(tmp_path: Path) -> None:
+    from suite.agent_mode import EXIT_ERROR
+
+    root = _make_mini_toolbox(tmp_path / "repo")
+    allowlist_dir = tmp_path / "allowlists"
+    ans = tmp_path / "ans.json"
+    ans.write_text(
+        json.dumps(
+            {
+                "apps": ["study", "spending"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "app_access": {
+                    "study": {"admins": ["alice@example.com", "bob@example.com"], "members": []},
+                    "spending": {"admins": ["alice@example.com"], "members": []},
+                },
+                "local_dev_bypass": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    code, _ = run_agent_install(
+        root,
+        answers_path=ans,
+        vault_runner=lambda **kw: kw["on_submit"]({"gemini_api_key": "AIzaSyFakeUserKey1234567890abcdef"}),
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+
+    # 1. Atomic validation: removing alice from BOTH study (2 admins) and spending (1 admin) MUST fail WITHOUT mutating study!
+    rc_rm, _ = run_agent_users(root, action="remove", emails=["alice@example.com"], apps=["study", "spending"])
+    assert rc_rm == EXIT_ERROR
+    study_al = json.loads((allowlist_dir / "study.json").read_text(encoding="utf-8"))
+    assert "alice@example.com" in study_al["admins"]
+
+    # 2. Admin -> member demotion works cleanly when another admin remains, and refuses atomically on last admin
+    rc_demote_fail, _ = run_agent_users(root, action="add", emails=["alice@example.com"], apps=["study", "spending"], role="member")
+    assert rc_demote_fail == EXIT_ERROR
+    study_al2 = json.loads((allowlist_dir / "study.json").read_text(encoding="utf-8"))
+    assert "alice@example.com" in study_al2["admins"]
+
+    rc_demote_ok, res_demote = run_agent_users(root, action="add", emails=["bob@example.com"], apps=["study"], role="member")
+    assert rc_demote_ok == EXIT_OK
+    assert res_demote["apps"]["study"]["admins"] == ["alice@example.com"]
+    assert res_demote["apps"]["study"]["members"] == ["bob@example.com"]
+
+    # 3. Add carol via users add, then re-run install with original answers.json -> carol MUST be preserved!
+    rc_add, _ = run_agent_users(root, action="add", emails=["carol@example.com"], apps=["spending"], role="member")
+    assert rc_add == EXIT_OK
+
+    code_rerun, _ = run_agent_install(
+        root,
+        answers_path=ans,
+        vault_runner=lambda **kw: (_ for _ in ()).throw(AssertionError("Vault should not reopen")),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code_rerun == EXIT_OK
+    spending_al = json.loads((allowlist_dir / "spending.json").read_text(encoding="utf-8"))
+    assert "carol@example.com" in spending_al["members"]
+
+
+def test_doctor_effective_ports_scopes_hooks_cloudflared_backup_and_wake_timers(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import os
+
+    import suite.doctor as doc_mod
+
+    monkeypatch.setattr(doc_mod.sys, "platform", "linux")
+    root = _make_mini_toolbox(tmp_path / "repo")
+    allowlist_dir = tmp_path / "allowlists"
+    allowlist_dir.mkdir()
+    (allowlist_dir / "study.json").write_text(json.dumps({"admins": ["alice@example.com"], "members": []}), encoding="utf-8")
+    (allowlist_dir / "spending.json").write_text(json.dumps({"admins": ["alice@example.com"], "members": []}), encoding="utf-8")
+
+    # Configure study with custom ports in .env and spending with Wake + custom hook
+    study_env = root / "apps" / "study-studio" / ".env"
+    study_env.write_text(
+        f"STUDY_ORIGIN=https://study.example.com\n"
+        f"BASE_DOMAIN=example.com\n"
+        f"STUDIO_PORT=19080\n"
+        f"ARTIFACT_PORT=19081\n"
+        f"WAKE_ORIGIN=https://wake.example.com\n"
+        f"ALLOWLIST_FILE={allowlist_dir / 'study.json'}\n"
+        f"APP_SECRET_KEY={'a' * 64}\n"
+        f"GEMINI_API_KEY=AIzaSyFakeDoctorKey1234567890abcdef\n"
+        f"GOOGLE_OAUTH_CLIENT_ID=123456-abc.apps.googleusercontent.com\n",
+        encoding="utf-8",
+    )
+    os.chmod(study_env, 0o600)
+
+    spending_env = root / "apps" / "spending-tracker" / ".env"
+    spending_env.write_text(
+        f"SPENDING_ORIGIN=https://spending.example.com\n"
+        f"BASE_DOMAIN=example.com\n"
+        f"SPENDING_PORT=19110\n"
+        f"ALLOWLIST_FILE={allowlist_dir / 'spending.json'}\n"
+        f"APP_SECRET_KEY={'b' * 64}\n"
+        f"GEMINI_API_KEY=AIzaSyFakeDoctorKey1234567890abcdef\n"
+        f"GOOGLE_OAUTH_CLIENT_ID=123456-abc.apps.googleusercontent.com\n",
+        encoding="utf-8",
+    )
+    os.chmod(spending_env, 0o600)
+
+    # Set up user unit for study, system unit for spending, backup config + timer + hook, and Wake timers
+    user_sd = tmp_path / "user_sd"
+    sys_sd = tmp_path / "sys_sd"
+    user_sd.mkdir()
+    sys_sd.mkdir()
+    (user_sd / "study-studio.service").write_text("[Unit]\n", encoding="utf-8")
+    (sys_sd / "spending-tracker.service").write_text("[Unit]\n", encoding="utf-8")
+    (sys_sd / "suite-backup.timer").write_text("[Timer]\n", encoding="utf-8")
+    (sys_sd / "wake-hub-sync.timer").write_text("[Timer]\n", encoding="utf-8")
+    (sys_sd / "devbox-idle-shutdown.timer").write_text("[Timer]\n", encoding="utf-8")
+
+    pre_hook = tmp_path / "toolbox-pre-shutdown-backup"
+    pre_hook.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    os.chmod(pre_hook, 0o755)
+    (root / ".setup").mkdir()
+    (root / ".setup" / "backup.json").write_text(json.dumps({"enabled": True, "backend": "local", "target": "/tmp/b"}), encoding="utf-8")
+
+    # Add a BROKEN custom hook to spending -> doctor must flag custom_hooks error
+    sp_data = root / "apps" / "spending-tracker" / "data"
+    sp_data.mkdir(parents=True, exist_ok=True)
+    (sp_data / "custom_parsers.py").write_text("CUSTOM_TRANSFER_PATTERNS = ['[unclosed']\n", encoding="utf-8")
+
+    report = run_doctor(
+        root,
+        apps=["study", "spending"],
+        check_runtime=False,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+        pre_shutdown_hook_path=pre_hook,
+    )
+    assert report["service_scope"] == "mixed"
+    assert report["apps"]["study"]["ports"] == [19080, 19081]
+    assert report["apps"]["study"]["service_scope"] == "user"
+    assert report["apps"]["spending"]["ports"] == [19110]
+    assert report["apps"]["spending"]["service_scope"] == "system"
+
+    sp_checks = {c["name"]: c for c in report["apps"]["spending"]["checks"]}
+    assert sp_checks["custom_hooks"]["status"] == "error"
+    assert report["apps"]["spending"]["ok"] is False
+
+    shared = {c["name"]: c for c in report["shared_checks"]}
+    assert "cloudflared" in shared
+    assert shared["backup_timer"]["status"] == "ok"
+    assert shared["pre_shutdown_backup_hook"]["status"] == "ok"
+    assert shared["wake_hub_sync_timer"]["status"] == "ok"
+    assert shared["idle_shutdown_timer"]["status"] == "ok"
+
+    # Fix custom hook -> custom_hooks becomes ok
+    (sp_data / "custom_parsers.py").write_text("CUSTOM_TRANSFER_PATTERNS = [r'^TRANSFER']\n", encoding="utf-8")
+    report2 = run_doctor(
+        root,
+        apps=["spending"],
+        check_runtime=False,
+        user_systemd_dir=user_sd,
+        system_systemd_dir=sys_sd,
+        pre_shutdown_hook_path=pre_hook,
+    )
+    sp_checks2 = {c["name"]: c for c in report2["apps"]["spending"]["checks"]}
+    assert sp_checks2["custom_hooks"]["status"] == "ok"
+
+
+def test_host_scripts_and_cloudflared_example() -> None:
+    idle_text = (REPO_ROOT / "host" / "devbox-idle-shutdown").read_text(encoding="utf-8")
+    assert "/run/user/*/*/last-active" in idle_text
+    for tool in ("claude", "codex", "gemini", "cursor", "docker", "uv", "npm"):
+        assert tool in idle_text
+    for folder in ("/.claude", "/.codex", "/.cursor-server"):
+        assert folder in idle_text
+
+    fw_text = (REPO_ROOT / "host" / "setup-firewall.sh").read_text(encoding="utf-8")
+    assert "SANDBOX_NET:-study_sandbox_net" in fw_text
+    assert "SANDBOX_BRIDGE:-br-study-sbx" in fw_text
+    assert "SANDBOX_SUBNET:-172.30.0.0/24" in fw_text
+
+    cf_example = (REPO_ROOT / "host" / "cloudflared-config.example.yml").read_text(encoding="utf-8")
+    assert "app2" not in cf_example
+    for host in ("study.example.com", "artifacts.example.com", "portfolio.example.com", "spending.example.com", "tax.example.com"):
+        assert host in cf_example

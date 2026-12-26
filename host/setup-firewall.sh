@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-NET_NAME="study_sandbox_net"
-BRIDGE_NAME="br-study-sbx"
-SUBNET="172.30.0.0/24"
+NET_NAME="${SANDBOX_NET:-study_sandbox_net}"
+BRIDGE_NAME="${SANDBOX_BRIDGE:-br-study-sbx}"
+SUBNET="${SANDBOX_SUBNET:-172.30.0.0/24}"
 
 if ! docker network inspect "$NET_NAME" >/dev/null 2>&1; then
   docker network create \
