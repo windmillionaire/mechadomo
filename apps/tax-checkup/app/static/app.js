@@ -370,9 +370,10 @@ function renderSuiteSwitcher() {
   const footer = $("suite-popover-footer");
   const appsSec = $("suite-apps-section");
   const suite = state.suite;
-  const apps = suite?.suite_apps || [];
+  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
+  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isMobile = window.matchMedia("(max-width: 960px)").matches;
-  btn.hidden = apps.length === 0 && !isMobile;
+  btn.hidden = apps.length === 0 && !wakeOrigin && !isMobile;
   appsSec.hidden = apps.length === 0;
   list.replaceChildren();
   const isDark = darkMedia.matches;
@@ -385,25 +386,27 @@ function renderSuiteSwitcher() {
     if (app.current) a.setAttribute("aria-current", "page");
     const dot = document.createElement("span");
     dot.className = "suite-dot";
-    dot.style.background = isDark ? app.color_dark : app.color_light;
+    dot.style.background = isDark
+      ? app.color_dark || app.accent_dark || "#9aa3b2"
+      : app.color_light || app.accent || "#5c626b";
     const name = document.createElement("span");
-    name.textContent = app.name;
+    name.textContent = app.name || app.key;
     a.append(dot, name);
     li.append(a);
     list.append(li);
   }
 
   footer.replaceChildren();
-  if (suite?.wake_origin) {
+  if (wakeOrigin) {
     const hub = document.createElement("a");
     hub.className = "suite-app-link";
-    hub.href = suite.wake_origin;
+    hub.href = wakeOrigin;
     hub.textContent = "Wake Hub ↗";
     footer.append(hub);
-    if (suite.is_admin) {
+    if (suite?.is_admin) {
       const adm = document.createElement("a");
       adm.className = "suite-app-link";
-      adm.href = `${suite.wake_origin}/admin`;
+      adm.href = `${wakeOrigin}/admin`;
       adm.textContent = "Manage Allowlists ↗";
       footer.append(adm);
     }

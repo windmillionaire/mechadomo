@@ -8,7 +8,6 @@ from datetime import UTC, date, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from PIL import Image, ImageOps
 
@@ -20,7 +19,7 @@ except ImportError:
     pass
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -37,7 +36,15 @@ from app.prompts import (
     export_advisor_workspace,
     extract_proposals_from_response,
 )
-from app.tax_engine import compute_tax_return, run_what_if_scenario, simulate_daf_bunching
+from app.tax_engine import (
+    compute_tax_return,
+    list_supported_tax_years,
+    run_what_if_scenario,
+    simulate_daf_bunching,
+)
+from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("tax_checkup.main")
 
@@ -368,12 +375,7 @@ class ChatStreamRequest(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    try:
-        p = settings.activity_touch_path
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.touch(exist_ok=True)
-    except OSError:
-        pass
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _sse(event_type: str, payload: dict[str, Any]) -> str:
@@ -461,26 +463,7 @@ def create_tax_app(
     app.state.db = db
     app.state.runner = agy_runner
 
-    allowed_origin_parsed = urlparse(cfg.tax_origin)
-
-    @app.middleware("http")
-    async def csrf_and_security_headers(request: Request, call_next):
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
-            origin = request.headers.get("origin")
-            if origin:
-                parsed = urlparse(origin)
-                req_host = request.headers.get("host", "")
-                same_configured = (
-                    parsed.scheme == allowed_origin_parsed.scheme
-                    and parsed.netloc == allowed_origin_parsed.netloc
-                )
-                same_host = parsed.netloc == req_host
-                if not (same_configured or same_host):
-                    return PlainTextResponse("Cross-origin request blocked.", status_code=403)
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "same-origin")
-        return response
+    install_origin_csrf_middleware(app, get_allowed_origins=(cfg.tax_origin,))
 
     def get_current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE)
@@ -521,6 +504,8 @@ def create_tax_app(
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="tax",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
         )
 
     def _public_boot_config() -> dict[str, Any]:
@@ -528,6 +513,8 @@ def create_tax_app(
             "app_name": "Tax Checkup",
             "google_oauth_client_id": cfg.google_oauth_client_id,
             "wake_origin": cfg.wake_origin,
+            "base_domain": cfg.base_domain,
+            "has_wake_hub": bool(cfg.wake_origin),
             "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
             "dev_bypass_email": cfg.dev_bypass_email if (cfg.dev_bypass_email and not cfg.secure_cookies) else "",
             "bridges_configured": {
@@ -560,6 +547,7 @@ def create_tax_app(
             giving_bridge=bridges.get("giving"),
             spending_bridge=bridges.get("spending"),
             side_entities=entities,
+            data_dir=cfg.data_dir,
         )
 
         # Prior year comparison (full line-by-line if prior year has entries, or summary-only from profile safe-harbor fields)
@@ -577,6 +565,7 @@ def create_tax_app(
                 income_items=prior_income,
                 deduction_items=db.list_deductions(uid, tax_year - 1),
                 tax_payments=db.list_payments(uid, tax_year - 1),
+                data_dir=cfg.data_dir,
             )
             p_inc, c_inc = prior_comp["income"], comp["income"]
             p_ded, c_ded = prior_comp["deductions"], comp["deductions"]
@@ -672,6 +661,7 @@ def create_tax_app(
             annual_giving_usd=default_ann_giving,
             bunch_years=3,
             stock_basis_ratio=0.25,
+            data_dir=cfg.data_dir,
         )
 
         # Evaluate saved scenarios deterministically
@@ -683,12 +673,17 @@ def create_tax_app(
                 deduction_items=deduction_items,
                 tax_payments=payments,
                 params=sc["params"],
+                data_dir=cfg.data_dir,
             )
             evaluated_scenarios.append({**sc, "deltas": res["deltas"]})
 
+        available_years = sorted(
+            set(db.list_available_years(uid)) | set(list_supported_tax_years(cfg.data_dir)),
+            reverse=True,
+        )
         return {
             "tax_year": tax_year,
-            "available_years": db.list_available_years(uid),
+            "available_years": available_years,
             "is_sample_data": db.is_sample_active(uid, tax_year),
             "has_any_income": len(income_items) > 0,
             "profile": profile,
@@ -1203,6 +1198,7 @@ def create_tax_app(
             income_items=db.list_income(uid, yr),
             deduction_items=db.list_deductions(uid, yr),
             tax_payments=db.list_payments(uid, yr),
+            data_dir=cfg.data_dir,
         )
 
         seeded_next_year = None
@@ -1319,6 +1315,7 @@ def create_tax_app(
             annual_giving_usd=body.annual_giving_usd,
             bunch_years=body.bunch_years,
             stock_basis_ratio=body.stock_basis_ratio,
+            data_dir=cfg.data_dir,
         )
 
     @app.post("/api/what-if")
@@ -1330,6 +1327,7 @@ def create_tax_app(
             deduction_items=db.list_deductions(uid, body.tax_year),
             tax_payments=db.list_payments(uid, body.tax_year),
             params=body.model_dump(),
+            data_dir=cfg.data_dir,
         )
 
     @app.post("/api/scenarios")
@@ -1522,6 +1520,7 @@ def create_tax_app(
                 deduction_items=adj_ded,
                 tax_payments=adj_pay,
                 side_entities=state["side_entities"],
+                data_dir=cfg.data_dir,
             )
             adjacent_years[str(adj_yr)] = {
                 "profile": {
@@ -1582,9 +1581,11 @@ def create_tax_app(
             bridges=state["bridges"],
             client_context=body.context,
             attachments=valid_attachments,
+            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
         model, effort = cfg.effective_models_for_role(role)
         turn_id = new_id("turn")[-8:]
+        active_tab = str((body.context or {}).get("active_tab") or "")
 
         async def event_gen():
             yield _sse("meta", {"thread_id": tid, "model": model})
@@ -1599,6 +1600,7 @@ def create_tax_app(
                 conversation_id=thr.get("agy_conversation_id") or "",
                 model=model,
                 effort=effort,
+                active_tab=active_tab,
             ):
                 etype = ev.get("type")
                 if etype == "delta":

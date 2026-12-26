@@ -1,13 +1,9 @@
 from __future__ import annotations
 
-import logging
 from typing import Any
 
-import requests
-
 from app.config import Settings
-
-logger = logging.getLogger("spending_tracker.portfolio_bridge")
+from toolbox_core.bridges import fetch_internal_bridge
 
 
 def fetch_portfolio_context(settings: Settings, email: str) -> dict[str, Any]:
@@ -22,40 +18,29 @@ def fetch_portfolio_context(settings: Settings, email: str) -> dict[str, Any]:
             "reason": "Portfolio Planner bridge is not configured.",
         }
 
-    try:
-        resp = requests.get(
-            url,
-            params={"email": email.strip().lower()},
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=3.0,
-        )
-        if resp.status_code != 200:
-            logger.warning("Portfolio bridge HTTP %s for %s", resp.status_code, email)
-            return {
-                "configured": True,
-                "connected": False,
-                "found": False,
-                "reason": f"Portfolio Planner returned HTTP {resp.status_code}.",
-            }
-        data = resp.json()
-        if not isinstance(data, dict) or not data.get("found"):
-            return {
-                "configured": True,
-                "connected": True,
-                "found": False,
-                "reason": "No matching user data found in Portfolio Planner yet.",
-            }
-        return {
-            "configured": True,
-            "connected": True,
-            "found": True,
-            **data,
-        }
-    except Exception as exc:
-        logger.warning("Portfolio bridge unreachable: %s", exc)
+    data = fetch_internal_bridge(
+        url,
+        token,
+        params={"email": email.strip().lower()},
+        timeout=3.0,
+    )
+    if data is None:
         return {
             "configured": True,
             "connected": False,
             "found": False,
             "reason": "Portfolio Planner is currently unreachable.",
         }
+    if not data.get("found"):
+        return {
+            "configured": True,
+            "connected": True,
+            "found": False,
+            "reason": "No matching user data found in Portfolio Planner yet.",
+        }
+    return {
+        "configured": True,
+        "connected": True,
+        "found": True,
+        **data,
+    }

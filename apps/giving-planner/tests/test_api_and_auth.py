@@ -438,3 +438,147 @@ def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monke
     assert captured["traces_sampler"]({"asgi_scope": {"path": "/api/overview"}}) == 0.05
     assert _traces_sampler({"asgi_scope": {"path": "/healthz"}}, 0.05) == 0.0
 
+
+def test_origin_csrf_rejection_and_security_headers(tmp_path: Path) -> None:
+    client = _make_app(tmp_path)
+    login = client.post("/api/auth/dev-login")
+    assert login.status_code == 200
+    assert login.headers.get("x-content-type-options") == "nosniff"
+    assert login.headers.get("referrer-policy") == "same-origin"
+
+    # Cross-origin mutating requests are blocked with 403
+    bad_origin = client.post(
+        "/api/causes",
+        json={"name": "Cross Origin Cause", "target_pct": 10.0},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_origin.status_code == 403
+
+    bad_referer = client.patch(
+        "/api/settings",
+        json={"daf_provider": "Evil"},
+        headers={"Referer": "https://evil.example/page"},
+    )
+    assert bad_referer.status_code == 403
+
+    # Same-origin mutating request succeeds cleanly
+    ok_res = client.post(
+        "/api/causes",
+        json={"name": "Same Origin Cause", "target_pct": 10.0},
+        headers={"Origin": "http://127.0.0.1:8150"},
+    )
+    assert ok_res.status_code == 201
+
+
+def test_suite_switcher_base_domain_local_custom_prompt_and_sandbox_isolation(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from app.agent_runner import DockerAgyRunner
+    from app.config import get_suite_apps_for_user
+    from app.prompts import build_advisor_prompt
+    from toolbox_core.overrides import load_custom_prompt
+
+    al_dir = tmp_path / "allowlists"
+    al_dir.mkdir()
+    (al_dir / "giving.json").write_text(
+        json.dumps({"admins": ["alice@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+    (al_dir / "portfolio.json").write_text(
+        json.dumps({"admins": ["alice@example.com"], "members": []}),
+        encoding="utf-8",
+    )
+
+    # Domain mode without Wake Hub (wake_origin="" + base_domain="example.org")
+    no_wake = get_suite_apps_for_user(
+        email="alice@example.com",
+        allowlist_file=al_dir / "giving.json",
+        wake_origin="",
+        base_domain="example.org",
+        current_app_key="giving",
+    )
+    assert no_wake["wake_origin"] == ""
+    assert [a["url"] for a in no_wake["suite_apps"]] == [
+        "https://portfolio.example.org",
+        "https://giving.example.org",
+    ]
+
+    # Local mode (no wake_origin, no base_domain)
+    local_suite = get_suite_apps_for_user(
+        email="alice@example.com",
+        allowlist_file=al_dir / "giving.json",
+        wake_origin="",
+        current_app_key="giving",
+    )
+    assert local_suite["wake_origin"] == ""
+    assert [a["key"] for a in local_suite["suite_apps"]] == ["portfolio", "giving"]
+    assert all(a["url"].startswith("http://127.0.0.1:") for a in local_suite["suite_apps"])
+
+    # custom_prompt.md wiring
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    (data_dir / "custom_prompt.md").write_text(
+        "Prioritize GiveWell top charities and flag reserves > 24 months.",
+        encoding="utf-8",
+    )
+    custom = load_custom_prompt(data_dir)
+    prompt = build_advisor_prompt(
+        user_message="Audit my grants",
+        overview={"timeframe_label": "12M", "date_from": "2026-01-01", "date_to": "2026-12-31", "channel": "all"},
+        causes=[],
+        settings={},
+        portfolio_context=None,
+        client_context={"active_tab": "overview"},
+        custom_prompt=custom,
+    )
+    assert "## Custom User Instructions" in prompt
+    assert "Prioritize GiveWell top charities" in prompt
+
+    # Admin OAuth isolation & Docker sandbox args
+    src_admin = tmp_path / "admin-gemini"
+    (src_admin / "antigravity-cli").mkdir(parents=True)
+    (src_admin / "antigravity-cli" / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    monkeypatch.setenv("TOOLBOX_SANDBOX_CPUS", "2.0")
+
+    cfg = Settings(
+        root_dir=tmp_path,
+        data_dir=data_dir,
+        giving_origin="http://127.0.0.1:8150",
+        wake_origin="",
+        google_oauth_client_id="",
+        app_secret_key="test-secret-key-giving-0123456789abcdef",
+        admin_emails=frozenset({"alice@example.com"}),
+        member_emails=frozenset(),
+        gemini_api_key="",
+        member_default_model="gemini-helium-high",
+        member_default_effort="high",
+        admin_default_model="gemini-4-neon-medium",
+        admin_default_effort="medium",
+        member_monthly_token_limit=0,
+        admin_gemini_dir=src_admin,
+        agent_image="study-agent:latest",
+        sandbox_network="study_sandbox_net",
+        activity_touch_path=tmp_path / "last-active",
+        dev_bypass_email="",
+        admin_auth_mode="antigravity",
+    )
+    runner = DockerAgyRunner(cfg)
+    cmd, env_file, auth_mode = runner._build_docker_cmd(
+        container_name="app-run-giving-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=tmp_path / "ws",
+        prompt="hello",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert auth_mode == "subscription"
+    assert env_file is None
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--cpus=2.0" in cmd
+    gemini_mount = next(a for a in cmd if a.endswith(":/home/student/.gemini"))
+    assert str(src_admin) not in gemini_mount
+    isolated_dir = Path(gemini_mount.split(":", 1)[0])
+    assert (isolated_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+
+

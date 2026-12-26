@@ -395,8 +395,8 @@ function renderSuiteSwitcher() {
   const btn = $("suite-switcher-btn");
   const list = $("suite-app-list");
   const footer = $("suite-popover-footer");
-  const apps = state.suite?.suite_apps || [];
-  const wakeOrigin = state.suite?.wake_origin || "";
+  const apps = Array.isArray(state.suite?.suite_apps) ? state.suite.suite_apps : [];
+  const wakeOrigin = String(state.suite?.wake_origin || "").trim().replace(/\/+$/, "");
 
   // Always show on mobile so Advisor & Sign Out live in popover, or on desktop when suite apps exist
   btn.hidden = !mobileMedia.matches && apps.length === 0 && !wakeOrigin;
@@ -411,9 +411,11 @@ function renderSuiteSwitcher() {
     if (app.current) a.setAttribute("aria-current", "page");
     const dot = document.createElement("span");
     dot.className = "suite-dot";
-    dot.style.background = isDark ? app.color_dark : app.color_light;
+    dot.style.background = isDark
+      ? app.color_dark || app.accent_dark || "#9aa3b2"
+      : app.color_light || app.accent || "#5c626b";
     const lbl = document.createElement("span");
-    lbl.textContent = app.name;
+    lbl.textContent = app.name || app.key;
     a.append(dot, lbl);
     li.append(a);
     list.append(li);

@@ -1,44 +1,27 @@
 from __future__ import annotations
 
-import json
 import logging
 import os
-import re
-import subprocess
-import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
+from toolbox_core.config import (
+    AllowlistPolicyCache,
+    build_suite_switcher_payload,
+    default_activity_file,
+    load_catalog_suite_apps,
+    touch_activity,
+    validate_https_runtime,
+)
+from toolbox_core.config import (
+    derive_suite_app_url as _core_derive_suite_app_url,
+)
+from toolbox_core.runtime import detect_git_release
+
 logger = logging.getLogger("tax_checkup.config")
-
-_SUITE_APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
-
-KNOWN_SUITE_APPS: dict[str, dict[str, Any]] = {
-    "focus":     {"name": "Focus",     "color_light": "#4a3b96", "color_dark": "#a89cf2", "order": 1},
-    "health":    {"name": "Health",    "color_light": "#11645c", "color_dark": "#5cd3c5", "order": 2},
-    "portfolio": {"name": "Portfolio", "color_light": "#1e663b", "color_dark": "#6ed494", "order": 3},
-    "spending":  {"name": "Spending",  "color_light": "#7d2e5c", "color_dark": "#e38ec0", "order": 4},
-    "study":     {"name": "Study",     "color_light": "#1e4e79", "color_dark": "#6cb2eb", "order": 5},
-    "travel":    {"name": "Travel",    "color_light": "#a84624", "color_dark": "#f09471", "order": 6},
-    "language":  {"name": "Language",  "color_light": "#8f510c", "color_dark": "#f0b35c", "order": 7},
-    "giving":    {"name": "Giving",    "color_light": "#4a6318", "color_dark": "#add468", "order": 8},
-    "tax":       {"name": "Tax",       "color_light": "#96233a", "color_dark": "#f08da0", "order": 9},
-}
-
-
-class _AllowlistCache:
-    def __init__(self) -> None:
-        self.lock = threading.Lock()
-        self.mtime_ns: int | None = None
-        self.size: int | None = None
-        self.admins: frozenset[str] | None = None
-        self.members: frozenset[str] | None = None
-        self.limits: dict[str, int | float] = {}
-        self.model_defaults: dict[str, str] = {}
 
 
 def _csv_emails(raw: str | None) -> frozenset[str]:
@@ -48,41 +31,23 @@ def _csv_emails(raw: str | None) -> frozenset[str]:
 
 
 def _detect_release(root: Path) -> str:
-    explicit = os.environ.get("SENTRY_RELEASE", "").strip()
-    if explicit:
-        return explicit
-    try:
-        sha = subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=root,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=2,
-        ).strip()
-        if sha:
-            return f"tax-checkup@{sha}"
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return "tax-checkup@0.1.0"
+    return detect_git_release("tax-checkup", root)
 
 
-def derive_suite_app_url(wake_origin: str, app_key: str) -> str:
-    """Derive https://<app_key>.<base-domain> from WAKE_ORIGIN (replacing leading 'wake.')."""
-    clean = (wake_origin or "").strip().rstrip("/")
-    key = (app_key or "").strip().lower()
-    if not clean or not _SUITE_APP_KEY_RE.match(key):
-        return ""
-    parsed = urlsplit(clean)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-        return ""
-    host = parsed.hostname.lower()
-    if not host.startswith("wake."):
-        return ""
-    base_domain = host[len("wake.") :]
-    if not base_domain or "." not in base_domain:
-        return ""
-    port = f":{parsed.port}" if parsed.port else ""
-    return f"{parsed.scheme}://{key}.{base_domain}{port}"
+def derive_suite_app_url(
+    wake_origin: str,
+    app_key: str,
+    *,
+    base_domain: str = "",
+    root_dir: Path | str | None = None,
+) -> str:
+    """Derive a suite app URL from BASE_DOMAIN, WAKE_ORIGIN, or local catalog port."""
+    return _core_derive_suite_app_url(
+        app_key,
+        wake_origin=wake_origin,
+        base_domain=base_domain,
+        root_dir=root_dir,
+    )
 
 
 def get_suite_apps_for_user(
@@ -90,75 +55,21 @@ def get_suite_apps_for_user(
     allowlist_file: Path | str | None,
     wake_origin: str,
     current_app_key: str,
+    *,
+    base_domain: str = "",
+    root_dir: Path | str | None = None,
+    user_role: str = "",
 ) -> dict[str, Any]:
-    """Scan sibling allowlist JSONs and return only apps the user is authorized to open."""
-    clean_wake = (wake_origin or "").strip().rstrip("/")
-    norm_email = (email or "").strip().lower()
-    cur_key = (current_app_key or "").strip().lower()
-    empty = {"suite_apps": [], "wake_origin": clean_wake, "is_admin": False}
-    if not norm_email or not allowlist_file:
-        return empty
-
-    allowlist_dir = Path(allowlist_file).expanduser().parent
-    if not allowlist_dir.is_dir():
-        return empty
-
-    try:
-        candidates = sorted(allowlist_dir.glob("*.json"))
-    except OSError:
-        return empty
-
-    apps: list[dict[str, Any]] = []
-    is_admin = False
-    for path in candidates:
-        if path.name.startswith("."):
-            continue
-        key = path.stem.lower()
-        if not _SUITE_APP_KEY_RE.match(key):
-            continue
-        try:
-            doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(doc, dict):
-            continue
-
-        admins = {str(e).strip().lower() for e in (doc.get("admins") or []) if str(e).strip()}
-        members = {str(e).strip().lower() for e in (doc.get("members") or []) if str(e).strip()}
-        if norm_email not in admins and norm_email not in members:
-            continue
-
-        role = "admin" if norm_email in admins else "member"
-        if role == "admin":
-            is_admin = True
-
-        url = derive_suite_app_url(clean_wake, key)
-        if not url:
-            continue
-
-        meta = KNOWN_SUITE_APPS.get(key)
-        apps.append(
-            {
-                "key": key,
-                "name": meta["name"] if meta else key.replace("-", " ").title(),
-                "url": url,
-                "color_light": meta["color_light"] if meta else "#5c626b",
-                "color_dark": meta["color_dark"] if meta else "#9aa3b2",
-                "current": key == cur_key,
-                "role": role,
-                "_sort": (meta["order"] if meta else 999, key),
-            }
-        )
-
-    apps.sort(key=lambda item: item["_sort"])
-    for item in apps:
-        item.pop("_sort", None)
-
-    return {
-        "suite_apps": apps,
-        "wake_origin": clean_wake,
-        "is_admin": is_admin,
-    }
+    """Scan sibling allowlist JSONs (or local app .env files) and return visible suite apps."""
+    return build_suite_switcher_payload(
+        email=email,
+        current_app_key=current_app_key,
+        allowlist_file=allowlist_file,
+        wake_origin=wake_origin,
+        base_domain=base_domain,
+        root_dir=root_dir,
+        user_role=user_role,
+    )
 
 
 @dataclass(frozen=True)
@@ -201,9 +112,31 @@ class Settings:
     sentry_environment: str = "development"
     sentry_release: str = "tax-checkup@0.1.0"
     allowlist_file: Path | None = None
-    _allowlist_cache: _AllowlistCache = field(
-        default_factory=_AllowlistCache, init=False, repr=False, compare=False
-    )
+    base_domain: str = ""
+    _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        cache = AllowlistPolicyCache(
+            self.allowlist_file,
+            fallback_admins=self.admin_emails,
+            fallback_members=self.member_emails,
+            fallback_limits={
+                "member_monthly_token_limit": self.member_monthly_token_limit,
+                "member_monthly_usd_limit": self.member_monthly_usd_limit,
+                "app_monthly_token_limit": self.app_monthly_token_limit,
+                "app_monthly_usd_limit": self.app_monthly_usd_limit,
+            },
+            fallback_model_defaults={
+                "admin_chat": self.admin_chat_model,
+                "admin_heavy": self.admin_heavy_model,
+                "member_chat": self.member_chat_model,
+                "member_heavy": self.member_heavy_model,
+                "admin_default_model": self.admin_default_model,
+                "member_default_model": self.member_default_model,
+            },
+            admin_auth_mode=self.admin_auth_mode,
+        )
+        object.__setattr__(self, "_policy_cache", cache)
 
     @property
     def db_path(self) -> Path:
@@ -225,128 +158,19 @@ class Settings:
     def effective_policy(
         self,
     ) -> tuple[frozenset[str], frozenset[str], dict[str, int | float], dict[str, str]]:
-        if self.allowlist_file is None:
-            return self.admin_emails, self.member_emails, {}, {}
-        cache = self._allowlist_cache
-        with cache.lock:
-            try:
-                st = self.allowlist_file.stat()
-            except OSError as exc:
-                logger.warning("Allowlist file %s unavailable: %s", self.allowlist_file, exc)
-                if cache.admins is not None and cache.members is not None:
-                    return cache.admins, cache.members, dict(cache.limits), dict(cache.model_defaults)
-                return self.admin_emails, self.member_emails, {}, {}
-
-            if (
-                cache.mtime_ns == st.st_mtime_ns
-                and cache.size == st.st_size
-                and cache.admins is not None
-                and cache.members is not None
-            ):
-                return cache.admins, cache.members, dict(cache.limits), dict(cache.model_defaults)
-
-            try:
-                raw = json.loads(self.allowlist_file.read_text(encoding="utf-8"))
-                if not isinstance(raw, dict):
-                    raise TypeError("Allowlist JSON root must be an object.")
-                raw_admins = raw.get("admins", [])
-                raw_members = raw.get("members", [])
-                if not isinstance(raw_admins, list) or not isinstance(raw_members, list):
-                    raise TypeError("Allowlist JSON 'admins' and 'members' must be lists.")
-                admins = frozenset(str(e).strip().lower() for e in raw_admins if str(e).strip())
-                members = (
-                    frozenset(str(e).strip().lower() for e in raw_members if str(e).strip()) - admins
-                )
-                raw_limits = raw.get("limits") if isinstance(raw.get("limits"), dict) else {}
-                limits: dict[str, int | float] = {}
-                for k in ("member_monthly_token_limit", "app_monthly_token_limit"):
-                    if k in raw_limits and raw_limits[k] not in (None, ""):
-                        limits[k] = max(0, int(raw_limits[k]))
-                for k in ("member_monthly_usd_limit", "app_monthly_usd_limit"):
-                    if k in raw_limits and raw_limits[k] not in (None, ""):
-                        limits[k] = max(0.0, float(raw_limits[k]))
-                raw_defaults = (
-                    raw.get("model_defaults") if isinstance(raw.get("model_defaults"), dict) else {}
-                )
-                model_defaults: dict[str, str] = {
-                    str(k): str(v).strip()
-                    for k, v in raw_defaults.items()
-                    if k in {"admin_chat", "admin_heavy", "member_chat", "member_heavy"}
-                    and str(v or "").strip()
-                }
-                raw_legacy_models = raw.get("models") if isinstance(raw.get("models"), dict) else {}
-                for k in (
-                    "admin_default_model",
-                    "admin_default_effort",
-                    "member_default_model",
-                    "member_default_effort",
-                ):
-                    if raw_legacy_models.get(k):
-                        model_defaults[k] = str(raw_legacy_models[k]).strip()
-                cache.mtime_ns = st.st_mtime_ns
-                cache.size = st.st_size
-                cache.admins = admins
-                cache.members = members
-                cache.limits = limits
-                cache.model_defaults = model_defaults
-                return admins, members, dict(limits), dict(model_defaults)
-            except Exception as exc:
-                logger.warning("Failed to parse allowlist file %s: %s", self.allowlist_file, exc)
-                if cache.admins is not None and cache.members is not None:
-                    return cache.admins, cache.members, dict(cache.limits), dict(cache.model_defaults)
-                return self.admin_emails, self.member_emails, {}, {}
+        return self._policy_cache.effective_policy()
 
     def role_for_email(self, email: str) -> str | None:
-        norm = email.strip().lower()
-        admins, members, _, _ = self.effective_policy()
-        if norm in admins:
-            return "admin"
-        if norm in members:
-            return "member"
-        return None
+        return self._policy_cache.role_for_email(email)
 
     def effective_limits(self) -> dict[str, int | float]:
-        _, _, file_limits, _ = self.effective_policy()
-        return {
-            "member_monthly_token_limit": int(
-                file_limits.get("member_monthly_token_limit", self.member_monthly_token_limit)
-            ),
-            "member_monthly_usd_limit": float(
-                file_limits.get("member_monthly_usd_limit", self.member_monthly_usd_limit)
-            ),
-            "app_monthly_token_limit": int(
-                file_limits.get("app_monthly_token_limit", self.app_monthly_token_limit)
-            ),
-            "app_monthly_usd_limit": float(
-                file_limits.get("app_monthly_usd_limit", self.app_monthly_usd_limit)
-            ),
-        }
+        return self._policy_cache.effective_limits()
 
     def effective_model_defaults(self) -> dict[str, str]:
-        _, _, _, file_models = self.effective_policy()
-        admin_fallback = (
-            file_models.get("admin_default_model")
-            or self.admin_default_model
-            or "gemini-4-neon-medium"
-        )
-        member_fallback = (
-            file_models.get("member_default_model")
-            or self.member_default_model
-            or "gemini-helium-high"
-        )
-        return {
-            "admin_chat": file_models.get("admin_chat") or self.admin_chat_model or admin_fallback,
-            "admin_heavy": file_models.get("admin_heavy") or self.admin_heavy_model or admin_fallback,
-            "member_chat": file_models.get("member_chat") or self.member_chat_model or member_fallback,
-            "member_heavy": file_models.get("member_heavy") or self.member_heavy_model or member_fallback,
-        }
+        return self._policy_cache.effective_model_defaults()
 
     def resolve_auto_model(self, role: str, workflow: str = "chat") -> str:
-        defaults = self.effective_model_defaults()
-        is_admin_sub = role == "admin" and self.admin_auth_mode != "api_key"
-        if is_admin_sub:
-            return defaults["admin_chat"] if workflow == "chat" else defaults["admin_heavy"]
-        return defaults["member_chat"] if workflow == "chat" else defaults["member_heavy"]
+        return self._policy_cache.resolve_auto_model(role, heavy=(workflow != "chat"))
 
     def effective_models_for_role(self, role: str, workflow: str = "chat") -> tuple[str, str]:
         _, _, _, overrides = self.effective_policy()
@@ -376,11 +200,12 @@ class Settings:
         return model, effort
 
     def validate_runtime(self) -> None:
-        weak_keys = {"", "replace-me", "dev-only-tax-secret"}
-        if self.secure_cookies and (self.app_secret_key in weak_keys or len(self.app_secret_key) < 16):
-            raise RuntimeError("APP_SECRET_KEY must be set to a random secret in .env on HTTPS.")
-        if self.secure_cookies and self.dev_bypass_email:
-            raise RuntimeError("Refusing to start on HTTPS with TAX_DEV_BYPASS_EMAIL enabled.")
+        validate_https_runtime(
+            self.app_secret_key,
+            self.secure_cookies,
+            self.dev_bypass_email,
+            dev_bypass_env_name="TAX_DEV_BYPASS_EMAIL",
+        )
 
 
 def load_settings(root_dir: Path | None = None) -> Settings:
@@ -392,12 +217,17 @@ def load_settings(root_dir: Path | None = None) -> Settings:
 
     raw_allowlist = os.environ.get("ALLOWLIST_FILE", "").strip()
     allowlist_file = Path(raw_allowlist).expanduser() if raw_allowlist else None
+    activity_raw = os.environ.get("TAX_ACTIVITY_FILE", "").strip()
+    activity_touch_path = (
+        Path(activity_raw).expanduser() if activity_raw else default_activity_file("tax-checkup")
+    )
 
     return Settings(
         root_dir=root,
         data_dir=data_dir,
         tax_origin=os.environ.get("TAX_ORIGIN", "http://127.0.0.1:8160").strip().rstrip("/"),
         wake_origin=os.environ.get("WAKE_ORIGIN", "").strip().rstrip("/"),
+        base_domain=os.environ.get("BASE_DOMAIN", "").strip(),
         google_oauth_client_id=os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
         app_secret_key=os.environ.get("APP_SECRET_KEY", "dev-only-tax-secret").strip(),
         admin_emails=_csv_emails(os.environ.get("ADMIN_EMAILS")),
@@ -419,9 +249,7 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         admin_gemini_dir=Path(os.environ.get("ADMIN_GEMINI_DIR", "~/.gemini-study-admin")).expanduser(),
         agent_image=os.environ.get("TAX_AGENT_IMAGE", "study-agent:latest").strip(),
         sandbox_network=os.environ.get("TAX_SANDBOX_NETWORK", "study_sandbox_net").strip(),
-        activity_touch_path=Path(
-            os.environ.get("TAX_ACTIVITY_FILE", "/run/tax-checkup/last-active")
-        ).expanduser(),
+        activity_touch_path=activity_touch_path,
         dev_bypass_email=os.environ.get("TAX_DEV_BYPASS_EMAIL", "").strip().lower(),
         portfolio_bridge_url=os.environ.get("PORTFOLIO_BRIDGE_URL", "").strip(),
         portfolio_bridge_token=os.environ.get("PORTFOLIO_BRIDGE_TOKEN", "").strip(),
@@ -435,3 +263,13 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         sentry_release=_detect_release(root),
         allowlist_file=allowlist_file,
     )
+
+
+__all__ = [
+    "Settings",
+    "derive_suite_app_url",
+    "get_suite_apps_for_user",
+    "load_catalog_suite_apps",
+    "load_settings",
+    "touch_activity",
+]

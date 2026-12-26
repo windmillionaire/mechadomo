@@ -642,4 +642,58 @@ def test_internal_context_bridge_for_tax_checkup(tmp_path: Path) -> None:
     assert by_dt_2025["2026-05-01"]["inferred_payment_type"] == "refund"
 
 
+def test_custom_prompt_override_and_sandbox_oauth_isolation(tmp_path: Path, monkeypatch) -> None:
+    from app.agent_runner import DockerAgyRunner
+    from toolbox_core.overrides import load_custom_prompt
+
+    cfg = _make_settings(tmp_path)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.data_dir / "custom_prompt.md").write_text(
+        "Always report spend in both monthly and annual terms.",
+        encoding="utf-8",
+    )
+    loaded = load_custom_prompt(cfg.data_dir)
+    assert "monthly and annual terms" in loaded
+
+    prompt = build_advisor_prompt(
+        user_message="How am I tracking?",
+        overview={"timeframe_label": "12M", "date_from": "2026-01-01", "date_to": "2026-12-31", "scope": "combined"},
+        all_time_overview={"total_all_transactions": 0},
+        accounts=[],
+        categories=[],
+        user_settings={},
+        portfolio_context=None,
+        client_context={"active_tab": "overview"},
+        custom_prompt=loaded,
+    )
+    assert "## Custom User Instructions" in prompt
+    assert "Always report spend in both monthly and annual terms." in prompt
+
+    # Admin OAuth credentials are isolated per-user instead of mounting admin_gemini_dir directly
+    src_cli = cfg.admin_gemini_dir / "antigravity-cli"
+    src_cli.mkdir(parents=True, exist_ok=True)
+    (src_cli / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "3g")
+
+    runner = DockerAgyRunner(cfg)
+    cmd, env_file, auth_mode = runner._build_docker_cmd(
+        container_name="app-run-spending-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=tmp_path / "ws",
+        prompt="hello",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert auth_mode == "subscription"
+    assert env_file is None
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=3g" in cmd
+    gemini_mount = next(a for a in cmd if a.endswith(":/home/student/.gemini"))
+    assert str(cfg.admin_gemini_dir) not in gemini_mount
+    isolated_dir = Path(gemini_mount.split(":", 1)[0])
+    assert (isolated_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+
+
+
 

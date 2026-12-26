@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from app.privacy import scrub_text
+from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
 
 _PROPOSAL_FENCE_RE = re.compile(
     r"```tax-proposal[ \t]*(?:\r?\n|\s*)(.*?)\s*```",
@@ -184,6 +185,7 @@ def build_advisor_prompt(
     bridges: dict[str, dict[str, Any]],
     client_context: dict[str, Any] | None = None,
     attachments: list[str] | None = None,
+    custom_prompt: str = "",
 ) -> str:
     inc = computation["income"]
     ded = computation["deductions"]
@@ -218,6 +220,9 @@ def build_advisor_prompt(
     ]
     alert_lines = [f"- [{a['severity'].upper()}] {a['title']}: {a['detail']}" for a in computation.get("alerts") or []]
     active_tab = (client_context or {}).get("active_tab", "overview")
+    custom_section = ""
+    if (custom_prompt or "").strip():
+        custom_section = f"\n## Custom User Instructions\n{custom_prompt.strip()}\n"
     att_section = ""
     if attachments:
         att_list = "\n".join(f"- `/workspace/attachments/{name}`" for name in attachments)
@@ -284,7 +289,7 @@ When your advice naturally translates into adding, fixing, relabeling, moving ac
 16. `"save_scenario"`: `{{"proposal_type": "save_scenario", "title": "...", "summary": "...", "payload": {{"name": "Scenario name", "params": {{"extra_daf_stock_usd": 50000, "extra_ltcg_usd": 0, "residency_mode": "ca_full"}}, "notes": "..."}}}}`
 17. `"update_tax_notes"`: `{{"proposal_type": "update_tax_notes", "title": "...", "summary": "...", "payload": {{"mode": "append|replace", "tax_notes": "..."}}}}`
 
-{att_section}
+{att_section}{custom_section}
 ## User Question
 {user_message or 'Please analyze the attached screenshot(s).'}
 """
@@ -326,81 +331,8 @@ def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]
     return cleaned, proposals
 
 
-class StreamingProposalSanitizer:
+class StreamingProposalSanitizer(_CoreStreamingProposalSanitizer):
     """Strips ```tax-proposal ... ``` blocks and partial opening fences from live SSE streams."""
 
-    _TITLE_RE = re.compile(r'"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"')
-
     def __init__(self, fence_tag: str = "tax-proposal") -> None:
-        self.fence_tag = fence_tag.strip().lower()
-        self._marker = f"```{self.fence_tag}"
-        escaped = re.escape(self.fence_tag)
-        self._complete_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{))[\s\S]*?```",
-            re.IGNORECASE,
-        )
-        self._open_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{|$))",
-            re.IGNORECASE,
-        )
-        self._raw = ""
-        self._emitted_len = 0
-        self._last_event: tuple[bool, int, tuple[str, ...]] = (False, 0, ())
-
-    @classmethod
-    def _peek_title(cls, block: str) -> str:
-        m = cls._TITLE_RE.search(block)
-        if not m:
-            return ""
-        try:
-            return str(json.loads(f'"{m.group(1)}"')).strip()
-        except json.JSONDecodeError:
-            return m.group(1).strip()
-
-    def _sanitize(self, *, is_final: bool = False) -> tuple[str, dict[str, Any] | None]:
-        titles: list[str] = []
-        pending = 0
-        building = False
-
-        def _strip_complete(match: re.Match[str]) -> str:
-            nonlocal pending
-            pending += 1
-            t = self._peek_title(match.group(0))
-            if t:
-                titles.append(t)
-            return ""
-
-        cleaned = self._complete_re.sub(_strip_complete, self._raw)
-        open_m = self._open_re.search(cleaned)
-        if open_m:
-            tail = cleaned[open_m.start() :]
-            t = self._peek_title(tail)
-            if t:
-                titles.append(t)
-            cleaned = cleaned[: open_m.start()]
-            building = True
-            pending += 1
-        elif not is_final:
-            lower = cleaned.lower()
-            max_len = min(len(self._marker), len(cleaned))
-            for k in range(max_len, 0, -1):
-                if self._marker.startswith(lower[-k:]):
-                    cleaned = cleaned[: len(cleaned) - k]
-                    if k >= min(6, len(self._marker)):
-                        building = True
-                    break
-
-        ev_sig = (building or pending > 0, pending, tuple(titles))
-        proposal_event: dict[str, Any] | None = None
-        if ev_sig[0] and ev_sig != self._last_event:
-            self._last_event = ev_sig
-            proposal_event = {
-                "building": True,
-                "count": max(1, pending),
-                "titles": list(titles),
-            }
-        return cleaned, proposal_event
-
-    def feed_snapshot(self, accumulated: str) -> tuple[str, dict[str, Any] | None]:
-        self._raw = accumulated or ""
-        return self._sanitize(is_final=False)
+        super().__init__(fence_tag)

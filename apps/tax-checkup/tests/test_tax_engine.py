@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
 from app.tax_engine import (
     compute_nyc_pied_a_terre,
     compute_tax_return,
+    get_custom_tax_rule_errors,
+    list_supported_tax_years,
     run_what_if_scenario,
     simulate_daf_bunching,
 )
+from toolbox_core.overrides import clear_override_caches, get_override_errors
 
 
 def test_2026_obbba_salt_cap_phasedown_and_charity_floor() -> None:
@@ -177,3 +183,148 @@ def test_refund_rows_never_reduce_safe_harbor_paid_totals() -> None:
     assert res["california"]["paid_total_usd"] == 12_000.0
     assert res["california"]["refunds_received_usd"] == 5_000.0
     assert res["summary"]["total_refunds_received_usd"] == 25_000.0
+
+
+def test_custom_tax_rules_json_adds_future_year_and_overrides_brackets(tmp_path: Path) -> None:
+    clear_override_caches()
+    rules_file = tmp_path / "custom_tax_rules.json"
+    rules_file.write_text(
+        json.dumps(
+            {
+                "federal": {
+                    "2028": {
+                        "standard_deduction": {"single": 18000.0, "mfj": 36000.0},
+                        "salt_cap": {"single": 45000.0, "mfj": 45000.0},
+                        "salt_phaseout_start": {"single": 520000.0, "mfj": 520000.0},
+                        "ordinary_brackets": {
+                            "single": [
+                                [15000.0, 0.10],
+                                [60000.0, 0.12],
+                                [120000.0, 0.22],
+                                [220000.0, 0.24],
+                                [280000.0, 0.32],
+                                [700000.0, 0.35],
+                                [None, 0.37],
+                            ]
+                        },
+                    },
+                    "2026": {
+                        "standard_deduction": {"single": 17000.0},
+                    },
+                },
+                "ca": {
+                    "2028": {
+                        "standard_deduction": {"single": 6500.0},
+                        "sdi_rate": 0.015,
+                    }
+                },
+                "ny": {
+                    "2028": {
+                        "standard_deduction": {"single": 8500.0},
+                    }
+                },
+                "nyc": {
+                    "2028": {
+                        "single": [
+                            [15000.0, 0.03],
+                            [None, 0.04],
+                        ]
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert 2028 in list_supported_tax_years(tmp_path)
+    assert get_custom_tax_rule_errors(tmp_path) == {}
+
+    # 1. Extra future tax year 2028 uses overridden Federal, CA, and NYC parameters cleanly
+    res_2028_ca = compute_tax_return(
+        profile={"tax_year": 2028, "filing_status": "single", "residency_mode": "ca_full", "nyc_resident": False},
+        income_items=[{"category": "w2", "label": "Salary", "amount_usd": 200_000.0}],
+        deduction_items=[
+            {"category": "state_income_tax", "label": "State Tax", "amount_usd": 30_000.0},
+            {"category": "property_tax", "label": "Prop Tax", "amount_usd": 15_000.0},
+        ],
+        tax_payments=[],
+        data_dir=tmp_path,
+    )
+    assert res_2028_ca["rules_projected"] is False
+    assert res_2028_ca["deductions"]["fed_standard_usd"] == 18_000.0
+    assert res_2028_ca["deductions"]["salt_base_cap_usd"] == 45_000.0
+    assert res_2028_ca["deductions"]["allowed_salt_usd"] == 45_000.0
+    assert res_2028_ca["california"]["sdi_payroll_info_usd"] == round(200_000.0 * 0.015, 2)
+    assert res_2028_ca["deductions"]["ca_standard_usd"] == 6_500.0
+
+    # Verify custom 2028 NYC resident brackets (3% up to $15k, 4% above)
+    res_2028_ny = compute_tax_return(
+        profile={"tax_year": 2028, "filing_status": "single", "residency_mode": "ny_full", "nyc_resident": True},
+        income_items=[{"category": "w2", "label": "Salary", "amount_usd": 108_500.0}],
+        deduction_items=[],
+        tax_payments=[],
+        data_dir=tmp_path,
+    )
+    assert res_2028_ny["deductions"]["ny_standard_usd"] == 8_500.0
+    # NY taxable = 108,500 - 8,500 = 100,000 -> NYC = 15,000 * 0.03 + 85,000 * 0.04 = 450 + 3,400 = 3,850
+    assert res_2028_ny["new_york"]["nyc_tax_usd"] == 3_850.0
+
+    # 2. Partial override on existing year (2026) keeps unmodified built-in fields intact
+    res_2026 = compute_tax_return(
+        profile={"tax_year": 2026, "filing_status": "single", "residency_mode": "ca_full"},
+        income_items=[{"category": "w2", "label": "Salary", "amount_usd": 100_000.0}],
+        deduction_items=[],
+        tax_payments=[],
+        data_dir=tmp_path,
+    )
+    assert res_2026["deductions"]["fed_standard_usd"] == 17_000.0
+    assert res_2026["deductions"]["salt_base_cap_usd"] == 40_400.0  # inherited from built-in 2026
+
+
+def test_custom_tax_rules_invalid_json_and_schema_gracefully_ignored_and_reported(tmp_path: Path) -> None:
+    clear_override_caches()
+    rules_file = tmp_path / "custom_tax_rules.json"
+
+    # 1. Invalid JSON syntax falls back to built-in rules and records an override error
+    rules_file.write_text("{not valid json", encoding="utf-8")
+    res_bad_json = compute_tax_return(
+        profile={"tax_year": 2026, "filing_status": "single", "residency_mode": "ca_full"},
+        income_items=[{"category": "w2", "label": "Salary", "amount_usd": 100_000.0}],
+        deduction_items=[],
+        tax_payments=[],
+        data_dir=tmp_path,
+    )
+    assert res_bad_json["deductions"]["fed_standard_usd"] == 16_100.0  # built-in 2026 fallback
+    errs = get_override_errors(tmp_path)
+    assert "custom_tax_rules.json" in errs
+    assert "Invalid JSON" in errs["custom_tax_rules.json"]
+    assert get_custom_tax_rule_errors(tmp_path) == errs
+
+    # 2. Structurally invalid schema (rate > 1.0) is also gracefully ignored and reported
+    clear_override_caches()
+    rules_file.write_text(
+        json.dumps(
+            {
+                "federal": {
+                    "2028": {
+                        "ordinary_brackets": {
+                            "single": [[50000.0, 1.5], [None, 0.37]],
+                        }
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    res_bad_schema = compute_tax_return(
+        profile={"tax_year": 2028, "filing_status": "single", "residency_mode": "ca_full"},
+        income_items=[{"category": "w2", "label": "Salary", "amount_usd": 100_000.0}],
+        deduction_items=[],
+        tax_payments=[],
+        data_dir=tmp_path,
+    )
+    assert res_bad_schema["deductions"]["fed_standard_usd"] == 16_500.0  # falls back cleanly to 2027 built-in
+    schema_errs = get_custom_tax_rule_errors(tmp_path)
+    assert "custom_tax_rules.json" in schema_errs
+    assert "Validation error" in schema_errs["custom_tax_rules.json"]
+

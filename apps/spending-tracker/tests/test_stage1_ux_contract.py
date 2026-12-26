@@ -44,8 +44,10 @@ def _login(client: TestClient, email: str) -> dict:
 def test_derive_suite_app_url_and_allowlist_filtering(tmp_path: Path) -> None:
     assert derive_suite_app_url("https://wake.example.com", "spending") == "https://spending.example.com"
     assert derive_suite_app_url("https://wake.example.com:8443/", "portfolio") == "https://portfolio.example.com:8443"
-    assert derive_suite_app_url("https://notwake.example.com", "spending") == ""
-    assert derive_suite_app_url("", "spending") == ""
+    # Domain mode without Wake Hub (BASE_DOMAIN set, WAKE_ORIGIN empty)
+    assert derive_suite_app_url("", "spending", base_domain="example.com") == "https://spending.example.com"
+    # Local mode fallback (no WAKE_ORIGIN and no BASE_DOMAIN -> catalog port on 127.0.0.1)
+    assert derive_suite_app_url("", "spending") == "http://127.0.0.1:8110"
 
     al_dir = tmp_path / "allowlists"
     al_dir.mkdir()
@@ -74,13 +76,40 @@ def test_derive_suite_app_url_and_allowlist_filtering(tmp_path: Path) -> None:
     )
     assert alice_suite["is_admin"] is True
     assert alice_suite["wake_origin"] == "https://wake.example.com"
-    assert [a["key"] for a in alice_suite["suite_apps"]] == ["focus", "portfolio", "spending"]
+    assert [a["key"] for a in alice_suite["suite_apps"]] == ["portfolio", "spending", "focus"]
     assert [a["url"] for a in alice_suite["suite_apps"]] == [
-        "https://focus.example.com",
         "https://portfolio.example.com",
         "https://spending.example.com",
+        "https://focus.example.com",
     ]
-    assert [a["current"] for a in alice_suite["suite_apps"]] == [False, False, True]
+    assert [a["current"] for a in alice_suite["suite_apps"]] == [False, True, False]
+
+    # Domain mode without Wake Hub: sibling apps render cleanly with empty wake_origin
+    domain_no_wake = get_suite_apps_for_user(
+        email="alice@example.com",
+        allowlist_file=al_dir / "spending.json",
+        wake_origin="",
+        base_domain="example.org",
+        current_app_key="spending",
+    )
+    assert domain_no_wake["wake_origin"] == ""
+    assert [a["url"] for a in domain_no_wake["suite_apps"]] == [
+        "https://portfolio.example.org",
+        "https://spending.example.org",
+        "https://focus.example.org",
+    ]
+
+    # Local mode (no wake_origin, no base_domain): resolves loopback ports
+    local_suite = get_suite_apps_for_user(
+        email="bob@example.com",
+        allowlist_file=al_dir / "spending.json",
+        wake_origin="",
+        current_app_key="spending",
+    )
+    assert local_suite["wake_origin"] == ""
+    assert local_suite["is_admin"] is False
+    assert [a["key"] for a in local_suite["suite_apps"]] == ["portfolio", "spending"]
+    assert all(a["url"].startswith("http://127.0.0.1:") for a in local_suite["suite_apps"])
 
     bob_suite = get_suite_apps_for_user(
         email="bob@example.com",

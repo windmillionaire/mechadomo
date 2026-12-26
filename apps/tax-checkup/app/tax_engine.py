@@ -1,7 +1,13 @@
 from __future__ import annotations
 
+import copy
+import math
+import os
 from datetime import date
+from pathlib import Path
 from typing import Any
+
+from toolbox_core.overrides import get_override_errors, load_custom_json
 
 # ── Tax-Year-Versioned Deterministic Rules (2025, 2026, 2027 Projected) ──────
 #
@@ -394,6 +400,320 @@ NYC_RESIDENT_BRACKETS: dict[str, list[Bracket]] = {
 }
 
 
+CUSTOM_TAX_RULES_FILENAME = "custom_tax_rules.json"
+_VALID_STATUSES = ("single", "mfj", "hoh", "mfs")
+_FEDERAL_STATUS_MAPS = (
+    "standard_deduction",
+    "salt_cap",
+    "salt_floor",
+    "salt_phaseout_start",
+    "non_itemizer_charity_cap",
+    "niit_threshold",
+)
+_FEDERAL_BRACKET_MAPS = ("ordinary_brackets", "ltcg_brackets")
+_CA_STATUS_MAPS = ("standard_deduction", "exemption_credit", "itemized_phaseout_start")
+_NY_STATUS_MAPS = ("standard_deduction",)
+
+
+def _default_data_dir() -> Path:
+    raw = os.environ.get("TAX_DATA_DIR", "").strip()
+    if raw:
+        return Path(raw).expanduser().resolve()
+    return (Path(__file__).resolve().parents[1] / "data").resolve()
+
+
+def _parse_year_key(raw_key: Any, *, section: str) -> int:
+    text = str(raw_key).strip()
+    if not text.isdigit() or len(text) != 4:
+        raise ValueError(f"{section}: invalid tax year key {raw_key!r}")
+    year = int(text)
+    if year < 2020 or year > 2100:
+        raise ValueError(f"{section}: tax year {year} out of supported range (2020-2100)")
+    return year
+
+
+def _parse_non_neg_float(raw: Any, *, label: str) -> float:
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        raise ValueError(f"{label}: expected number, got {type(raw).__name__}")
+    val = float(raw)
+    if not math.isfinite(val) or val < 0.0:
+        raise ValueError(f"{label}: expected finite non-negative number, got {raw!r}")
+    return val
+
+
+def _parse_rate(raw: Any, *, label: str) -> float:
+    val = _parse_non_neg_float(raw, label=label)
+    if val > 1.0:
+        raise ValueError(f"{label}: rate must be between 0.0 and 1.0, got {val}")
+    return val
+
+
+def _parse_status_map(
+    raw: Any,
+    *,
+    valid_statuses: tuple[str, ...] = _VALID_STATUSES,
+    label: str,
+) -> dict[str, float]:
+    if not isinstance(raw, bool) and isinstance(raw, (int, float)):
+        val = _parse_non_neg_float(raw, label=label)
+        return {st: val for st in valid_statuses}
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"{label}: expected non-empty object mapping filing statuses to numbers")
+    out: dict[str, float] = {}
+    for k, v in raw.items():
+        st = str(k).strip().lower()
+        if st not in valid_statuses:
+            raise ValueError(f"{label}: unsupported filing status {k!r}")
+        out[st] = _parse_non_neg_float(v, label=f"{label}.{st}")
+    return out
+
+
+def _parse_bracket_list(raw: Any, *, label: str) -> list[Bracket]:
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(f"{label}: expected non-empty list of [upper, rate] brackets")
+    out: list[Bracket] = []
+    prev_upper = 0.0
+    for idx, entry in enumerate(raw):
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ValueError(f"{label}[{idx}]: expected [upper, rate] pair")
+        upper_raw, rate_raw = entry
+        if upper_raw is None or (
+            isinstance(upper_raw, str) and upper_raw.strip().lower() in {"inf", "+inf", "infinity", "+infinity"}
+        ):
+            upper = INF
+        else:
+            upper = _parse_non_neg_float(upper_raw, label=f"{label}[{idx}].upper")
+            if upper <= 0.0:
+                raise ValueError(f"{label}[{idx}].upper: must be > 0")
+        if prev_upper == INF or upper <= prev_upper:
+            raise ValueError(f"{label}[{idx}].upper: bracket bounds must be strictly increasing")
+        rate = _parse_rate(rate_raw, label=f"{label}[{idx}].rate")
+        out.append((upper, rate))
+        prev_upper = upper
+    return out
+
+
+def _parse_bracket_map(
+    raw: Any,
+    *,
+    valid_statuses: tuple[str, ...] = _VALID_STATUSES,
+    label: str,
+) -> dict[str, list[Bracket]]:
+    if not isinstance(raw, dict) or not raw:
+        raise ValueError(f"{label}: expected non-empty object mapping filing statuses to bracket lists")
+    out: dict[str, list[Bracket]] = {}
+    for k, v in raw.items():
+        st = str(k).strip().lower()
+        if st not in valid_statuses:
+            raise ValueError(f"{label}: unsupported filing status {k!r}")
+        out[st] = _parse_bracket_list(v, label=f"{label}.{st}")
+    return out
+
+
+def _parse_and_validate_custom_rules(
+    raw: Any,
+) -> tuple[
+    dict[int, dict[str, Any]],
+    dict[int, dict[str, Any]],
+    dict[int, dict[str, Any]],
+    dict[str, list[Bracket]],
+    dict[int, dict[str, list[Bracket]]],
+]:
+    if not isinstance(raw, dict):
+        raise ValueError("custom_tax_rules.json root must be a JSON object")
+
+    fed_parsed: dict[int, dict[str, Any]] = {}
+    if "federal" in raw and raw["federal"] is not None:
+        if not isinstance(raw["federal"], dict):
+            raise ValueError("federal must be an object keyed by 4-digit tax year")
+        for yr_key, yr_val in raw["federal"].items():
+            yr = _parse_year_key(yr_key, section="federal")
+            if not isinstance(yr_val, dict):
+                raise ValueError(f"federal.{yr}: expected object")
+            clean: dict[str, Any] = {}
+            if "projected" in yr_val:
+                if not isinstance(yr_val["projected"], bool):
+                    raise ValueError(f"federal.{yr}.projected: expected boolean")
+                clean["projected"] = yr_val["projected"]
+            for field_name in _FEDERAL_STATUS_MAPS:
+                if field_name in yr_val and yr_val[field_name] is not None:
+                    clean[field_name] = _parse_status_map(
+                        yr_val[field_name], label=f"federal.{yr}.{field_name}"
+                    )
+            for field_name in _FEDERAL_BRACKET_MAPS:
+                if field_name in yr_val and yr_val[field_name] is not None:
+                    clean[field_name] = _parse_bracket_map(
+                        yr_val[field_name], label=f"federal.{yr}.{field_name}"
+                    )
+            for rate_field in ("salt_phaseout_rate", "charitable_agi_floor_pct"):
+                if rate_field in yr_val and yr_val[rate_field] is not None:
+                    clean[rate_field] = _parse_rate(
+                        yr_val[rate_field], label=f"federal.{yr}.{rate_field}"
+                    )
+            if "itemized_top_rate_cap" in yr_val:
+                cap_raw = yr_val["itemized_top_rate_cap"]
+                clean["itemized_top_rate_cap"] = (
+                    None
+                    if cap_raw is None
+                    else _parse_rate(cap_raw, label=f"federal.{yr}.itemized_top_rate_cap")
+                )
+            fed_parsed[yr] = clean
+
+    ca_parsed: dict[int, dict[str, Any]] = {}
+    if "ca" in raw and raw["ca"] is not None:
+        if not isinstance(raw["ca"], dict):
+            raise ValueError("ca must be an object keyed by 4-digit tax year")
+        for yr_key, yr_val in raw["ca"].items():
+            yr = _parse_year_key(yr_key, section="ca")
+            if not isinstance(yr_val, dict):
+                raise ValueError(f"ca.{yr}: expected object")
+            clean = {}
+            for field_name in _CA_STATUS_MAPS:
+                if field_name in yr_val and yr_val[field_name] is not None:
+                    clean[field_name] = _parse_status_map(
+                        yr_val[field_name], label=f"ca.{yr}.{field_name}"
+                    )
+            if "sdi_rate" in yr_val and yr_val["sdi_rate"] is not None:
+                clean["sdi_rate"] = _parse_rate(yr_val["sdi_rate"], label=f"ca.{yr}.sdi_rate")
+            if "brackets" in yr_val and yr_val["brackets"] is not None:
+                clean["brackets"] = _parse_bracket_map(
+                    yr_val["brackets"], label=f"ca.{yr}.brackets"
+                )
+            ca_parsed[yr] = clean
+
+    ny_parsed: dict[int, dict[str, Any]] = {}
+    if "ny" in raw and raw["ny"] is not None:
+        if not isinstance(raw["ny"], dict):
+            raise ValueError("ny must be an object keyed by 4-digit tax year")
+        for yr_key, yr_val in raw["ny"].items():
+            yr = _parse_year_key(yr_key, section="ny")
+            if not isinstance(yr_val, dict):
+                raise ValueError(f"ny.{yr}: expected object")
+            clean = {}
+            for field_name in _NY_STATUS_MAPS:
+                if field_name in yr_val and yr_val[field_name] is not None:
+                    clean[field_name] = _parse_status_map(
+                        yr_val[field_name], label=f"ny.{yr}.{field_name}"
+                    )
+            if "brackets" in yr_val and yr_val["brackets"] is not None:
+                clean["brackets"] = _parse_bracket_map(
+                    yr_val["brackets"], label=f"ny.{yr}.brackets"
+                )
+            ny_parsed[yr] = clean
+
+    nyc_flat: dict[str, list[Bracket]] = {}
+    nyc_by_year: dict[int, dict[str, list[Bracket]]] = {}
+    for nyc_key in ("nyc_resident_brackets", "nyc"):
+        block = raw.get(nyc_key)
+        if block is None:
+            continue
+        if not isinstance(block, dict):
+            raise ValueError(f"{nyc_key} must be an object")
+        if not block:
+            continue
+        first_keys = {str(k).strip().lower() for k in block}
+        if first_keys.issubset(set(_VALID_STATUSES)):
+            nyc_flat.update(_parse_bracket_map(block, label=nyc_key))
+        else:
+            for yr_key, yr_val in block.items():
+                yr = _parse_year_key(yr_key, section=nyc_key)
+                if not isinstance(yr_val, dict):
+                    raise ValueError(f"{nyc_key}.{yr}: expected object")
+                bmap = yr_val["brackets"] if "brackets" in yr_val else yr_val
+                nyc_by_year[yr] = _parse_bracket_map(bmap, label=f"{nyc_key}.{yr}")
+
+    return fed_parsed, ca_parsed, ny_parsed, nyc_flat, nyc_by_year
+
+
+def _validate_custom_tax_rules(raw: Any) -> None:
+    _parse_and_validate_custom_rules(raw)
+
+
+def load_effective_tax_rules(
+    data_dir: Path | str | None = None,
+) -> tuple[
+    dict[int, dict[str, Any]],
+    dict[int, dict[str, Any]],
+    dict[int, dict[str, Any]],
+    dict[int, dict[str, list[Bracket]]],
+]:
+    """Load built-in tax rules merged with optional ``<data_dir>/custom_tax_rules.json``."""
+    resolved_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else _default_data_dir()
+    custom = load_custom_json(
+        resolved_dir,
+        CUSTOM_TAX_RULES_FILENAME,
+        expected_type=dict,
+        validator=_validate_custom_tax_rules,
+    )
+    if not custom:
+        return (
+            FEDERAL_RULES,
+            CA_RULES,
+            NY_RULES,
+            {yr: NYC_RESIDENT_BRACKETS for yr in FEDERAL_RULES},
+        )
+
+    fed_over, ca_over, ny_over, nyc_flat, nyc_over = _parse_and_validate_custom_rules(custom)
+
+    fed_rules = copy.deepcopy(FEDERAL_RULES)
+    for yr, patch in sorted(fed_over.items()):
+        is_new = yr not in fed_rules
+        merged = copy.deepcopy(_year_rules(fed_rules, yr))
+        if is_new and "projected" not in patch:
+            merged["projected"] = False
+        for k, v in patch.items():
+            if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        fed_rules[yr] = merged
+
+    ca_rules = copy.deepcopy(CA_RULES)
+    for yr, patch in sorted(ca_over.items()):
+        merged = copy.deepcopy(_year_rules(ca_rules, yr))
+        for k, v in patch.items():
+            if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        ca_rules[yr] = merged
+
+    ny_rules = copy.deepcopy(NY_RULES)
+    for yr, patch in sorted(ny_over.items()):
+        merged = copy.deepcopy(_year_rules(ny_rules, yr))
+        for k, v in patch.items():
+            if isinstance(v, dict) and isinstance(merged.get(k), dict):
+                merged[k] = {**merged[k], **v}
+            else:
+                merged[k] = v
+        ny_rules[yr] = merged
+
+    base_nyc = copy.deepcopy(NYC_RESIDENT_BRACKETS)
+    if nyc_flat:
+        base_nyc.update(nyc_flat)
+    all_years = sorted(set(fed_rules) | set(ca_rules) | set(ny_rules) | set(nyc_over))
+    nyc_rules: dict[int, dict[str, list[Bracket]]] = {}
+    for yr in all_years:
+        yr_nyc = copy.deepcopy(base_nyc)
+        if yr in nyc_over:
+            yr_nyc.update(nyc_over[yr])
+        nyc_rules[yr] = yr_nyc
+
+    return fed_rules, ca_rules, ny_rules, nyc_rules
+
+
+def list_supported_tax_years(data_dir: Path | str | None = None) -> list[int]:
+    """Return sorted tax years supported by built-in tables plus any ``custom_tax_rules.json``."""
+    fed_rules, ca_rules, ny_rules, nyc_rules = load_effective_tax_rules(data_dir)
+    return sorted(set(fed_rules) | set(ca_rules) | set(ny_rules) | set(nyc_rules))
+
+
+def get_custom_tax_rule_errors(data_dir: Path | str | None = None) -> dict[str, str]:
+    """Return any parse or validation errors recorded for ``custom_tax_rules.json``."""
+    resolved_dir = Path(data_dir).expanduser().resolve() if data_dir is not None else _default_data_dir()
+    return get_override_errors(resolved_dir)
+
+
 def _year_rules(table: dict[int, dict[str, Any]], tax_year: int) -> dict[str, Any]:
     if tax_year in table:
         return table[tax_year]
@@ -559,6 +879,7 @@ def compute_tax_return(
     giving_bridge: dict[str, Any] | None = None,
     spending_bridge: dict[str, Any] | None = None,
     side_entities: list[dict[str, Any]] | None = None,
+    data_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """
     Pure deterministic Federal + California + New York State + NYC 1040 calculator.
@@ -571,9 +892,11 @@ def compute_tax_return(
     nyc_resident = bool(profile.get("nyc_resident", True))
     move_date_str = str(profile.get("move_date") or "").strip()
 
-    fed_r = _year_rules(FEDERAL_RULES, tax_year)
-    ca_r = _year_rules(CA_RULES, tax_year)
-    ny_r = _year_rules(NY_RULES, tax_year)
+    fed_table, ca_table, ny_table, nyc_table = load_effective_tax_rules(data_dir)
+    fed_r = _year_rules(fed_table, tax_year)
+    ca_r = _year_rules(ca_table, tax_year)
+    ny_r = _year_rules(ny_table, tax_year)
+    nyc_brackets = _year_rules(nyc_table, tax_year)
 
     # ── 1. Aggregate Income & State Sourcing ──────────────────────────────────
     ca_default_share, ny_default_share, eff_ca_days, eff_ny_days = (
@@ -929,7 +1252,7 @@ def compute_tax_return(
         ny_recapture_wy = round(max(0.0, (flat_at_top - ny_base_tax_wy) * recap_frac * 0.5), 2)
     ny_full_year_tax = round(ny_base_tax_wy + ny_recapture_wy, 2)
 
-    nyc_full_year_tax, nyc_marginal, _ = _progressive_tax(ny_taxable_worldwide, NYC_RESIDENT_BRACKETS[status])
+    nyc_full_year_tax, nyc_marginal, _ = _progressive_tax(ny_taxable_worldwide, nyc_brackets[status])
 
     if residency_mode == "ny_full":
         ny_source_ratio = 1.0
@@ -1310,6 +1633,7 @@ def simulate_daf_bunching(
     annual_giving_usd: float,
     bunch_years: int = 3,
     stock_basis_ratio: float = 0.25,
+    data_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """
     Compare 3 multi-year charitable strategies deterministically:
@@ -1344,6 +1668,7 @@ def simulate_daf_bunching(
             income_items=income_items,
             deduction_items=deds,
             tax_payments=tax_payments,
+            data_dir=data_dir,
         )
 
     # Zero-giving baseline for each residency so we measure exact incremental tax reduction
@@ -1432,6 +1757,7 @@ def run_what_if_scenario(
     deduction_items: list[dict[str, Any]],
     tax_payments: list[dict[str, Any]],
     params: dict[str, Any],
+    data_dir: Path | str | None = None,
 ) -> dict[str, Any]:
     """Deterministic side-by-side comparison of baseline vs. custom What-If levers."""
     baseline = compute_tax_return(
@@ -1439,6 +1765,7 @@ def run_what_if_scenario(
         income_items=income_items,
         deduction_items=deduction_items,
         tax_payments=tax_payments,
+        data_dir=data_dir,
     )
 
     p2 = dict(profile)
@@ -1507,6 +1834,7 @@ def run_what_if_scenario(
         income_items=inc2,
         deduction_items=ded2,
         tax_payments=tax_payments,
+        data_dir=data_dir,
     )
 
     delta_fed = round(scenario["federal"]["total_tax_usd"] - baseline["federal"]["total_tax_usd"], 2)

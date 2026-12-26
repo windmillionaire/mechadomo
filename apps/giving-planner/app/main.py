@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import hmac
 import io
 import json
 import logging
@@ -50,6 +49,10 @@ from app.prompts import (
     extract_proposals_from_response,
 )
 from app.propublica import ProPublicaError, fetch_org_990, search_nonprofits
+from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.bridges import verify_internal_bridge_request
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("giving_planner.main")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
@@ -226,11 +229,7 @@ class AdvisorMessageRequest(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    try:
-        settings.activity_touch_path.parent.mkdir(parents=True, exist_ok=True)
-        settings.activity_touch_path.write_text(str(int(time.time())), encoding="utf-8")
-    except OSError:
-        pass
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _estimate_cost_usd(usage: dict[str, int], model: str) -> float:
@@ -255,6 +254,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     app.state.db = db
     app.state.runner = runner
 
+    install_origin_csrf_middleware(app, get_allowed_origins=(cfg.giving_origin,))
+
     def _public_boot_config() -> dict[str, Any]:
         return {
             "app_key": "giving",
@@ -262,6 +263,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             "google_oauth_client_id": cfg.google_oauth_client_id,
             "dev_bypass_enabled": bool(not cfg.secure_cookies and cfg.dev_bypass_email),
             "wake_origin": cfg.wake_origin,
+            "base_domain": cfg.base_domain,
+            "has_wake_hub": bool(cfg.wake_origin),
             "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
             "sentry_environment": cfg.sentry_environment,
             "sentry_release": cfg.sentry_release,
@@ -280,14 +283,14 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         )
 
     def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
-        suite = get_suite_apps_for_user(
+        return get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="giving",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
         )
-        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
-        return suite
 
     def get_current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE, "")
@@ -401,18 +404,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         tax_year: int | None = Query(default=None),
     ) -> dict[str, Any]:
         """Read-only localhost charitable giving summary bridge for sibling apps (e.g., Tax Checkup)."""
-        if not cfg.internal_context_token:
-            raise HTTPException(status_code=404, detail="Internal context bridge is disabled.")
-        if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
-            raise HTTPException(status_code=403, detail="External proxy access forbidden.")
-        auth_hdr = request.headers.get("authorization", "")
-        token = (
-            auth_hdr[7:].strip()
-            if auth_hdr.lower().startswith("bearer ")
-            else request.headers.get("x-internal-token", "").strip()
-        )
-        if not token or not hmac.compare_digest(token, cfg.internal_context_token):
-            raise HTTPException(status_code=403, detail="Invalid internal bridge token.")
+        verify_internal_bridge_request(request, cfg.internal_context_token)
 
         norm_email = email.strip().lower()
         user = db.get_user_by_email(norm_email)
@@ -1670,9 +1662,11 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             settings=user_settings,
             portfolio_context=p_ctx,
             client_context=body.client_context,
+            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
         model, effort = cfg.effective_models_for_role(user["role"])
         turn_id = uuid.uuid4().hex[:10]
+        active_tab = str((body.client_context or {}).get("active_tab") or "")
 
         def _sse(event_name: str, data: dict[str, Any]) -> str:
             return f"event: {event_name}\ndata: {json.dumps(data)}\n\n"
@@ -1691,6 +1685,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                     conversation_id=thread.get("conversation_id") or "",
                     model=model,
                     effort=effort,
+                    active_tab=active_tab,
                 ):
                     etype = ev.get("type")
                     if etype == "delta":

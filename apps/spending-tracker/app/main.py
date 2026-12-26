@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import hmac
 import io
 import json
 import logging
@@ -12,10 +11,9 @@ import time
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -40,6 +38,10 @@ from app.prompts import (
     extract_proposals_from_response,
 )
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
+from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.bridges import verify_internal_bridge_request
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("spending_tracker.main")
 
@@ -184,12 +186,7 @@ class ClearDataRequest(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    try:
-        p = settings.activity_touch_path
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.touch(exist_ok=True)
-    except OSError:
-        pass
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _sse(event_type: str, payload: dict[str, Any]) -> str:
@@ -630,26 +627,7 @@ def create_spending_app(
     app.state.duplicate_reviewer = dup_reviewer
     app.state.duplicate_review_manager = dup_review_manager
 
-    allowed_origin_parsed = urlparse(cfg.spending_origin)
-
-    @app.middleware("http")
-    async def csrf_and_security_headers(request: Request, call_next):
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
-            origin = request.headers.get("origin")
-            if origin:
-                parsed = urlparse(origin)
-                req_host = request.headers.get("host", "")
-                same_configured = (
-                    parsed.scheme == allowed_origin_parsed.scheme
-                    and parsed.netloc == allowed_origin_parsed.netloc
-                )
-                same_host = parsed.netloc == req_host
-                if not (same_configured or same_host):
-                    return PlainTextResponse("Cross-origin request blocked.", status_code=403)
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "same-origin")
-        return response
+    install_origin_csrf_middleware(app, get_allowed_origins=(cfg.spending_origin,))
 
     def get_current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE)
@@ -689,6 +667,8 @@ def create_spending_app(
             "app_name": "Spending Tracker",
             "google_oauth_client_id": cfg.google_oauth_client_id,
             "wake_origin": cfg.wake_origin,
+            "base_domain": cfg.base_domain,
+            "has_wake_hub": bool(cfg.wake_origin),
             "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
             "dev_bypass_email": cfg.dev_bypass_email if (cfg.dev_bypass_email and not cfg.secure_cookies) else "",
             "categorize_model": cfg.categorize_model,
@@ -712,18 +692,7 @@ def create_spending_app(
         tax_year: int | None = Query(default=None),
     ) -> dict[str, Any]:
         """Read-only localhost tax/LLC cashflow bridge for sibling apps (e.g., Tax Checkup)."""
-        if not cfg.internal_context_token:
-            raise HTTPException(status_code=404, detail="Internal context bridge is disabled.")
-        if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
-            raise HTTPException(status_code=403, detail="External proxy access forbidden.")
-        auth_hdr = request.headers.get("authorization", "")
-        token = (
-            auth_hdr[7:].strip()
-            if auth_hdr.lower().startswith("bearer ")
-            else request.headers.get("x-internal-token", "").strip()
-        )
-        if not token or not hmac.compare_digest(token, cfg.internal_context_token):
-            raise HTTPException(status_code=403, detail="Invalid internal bridge token.")
+        verify_internal_bridge_request(request, cfg.internal_context_token)
 
         norm_email = email.strip().lower()
         user = db.get_user_by_email(norm_email)
@@ -1024,8 +993,9 @@ def create_spending_app(
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="spending",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
         )
-        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
         return {"user": user, "suite": suite}
 
     # ── Overview & Portfolio Context Bridge ───────────────────────────────────
@@ -2065,10 +2035,12 @@ def create_spending_app(
             user_settings=user_settings,
             portfolio_context=portfolio_ctx,
             client_context=body.context,
+            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
         model = cfg.resolve_auto_model(user["role"], workflow="chat")
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         turn_id = new_id("trn")
+        active_tab = str((body.context or {}).get("active_tab") or "")
 
         async def event_gen():
             sanitizer = StreamingProposalSanitizer("spending-proposal")
@@ -2083,6 +2055,7 @@ def create_spending_app(
                 conversation_id=thread.get("agy_conversation_id") or "",
                 model=model,
                 effort=effort,
+                active_tab=active_tab,
             ):
                 if ev["type"] == "delta":
                     safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")

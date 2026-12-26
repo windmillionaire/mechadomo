@@ -717,3 +717,113 @@ def test_allowlist_model_defaults_and_static_html_script_tag(tmp_path: Path) -> 
     assert "</script></script>" not in html
 
 
+def test_suite_switcher_modes_custom_prompt_sandbox_isolation_and_custom_tax_year_api(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from dataclasses import replace
+
+    from app.agent_runner import DockerAgyRunner
+    from app.config import get_suite_apps_for_user
+    from app.prompts import build_advisor_prompt
+    from app.tax_engine import compute_tax_return
+    from toolbox_core.overrides import clear_override_caches, load_custom_prompt
+
+    clear_override_caches()
+
+    # 1. Suite Switcher in domain-without-wake and local modes
+    al_dir = tmp_path / "allowlists"
+    al_dir.mkdir()
+    (al_dir / "tax.json").write_text(json.dumps({"admins": ["alice@example.com"], "members": []}), encoding="utf-8")
+    (al_dir / "giving.json").write_text(json.dumps({"admins": ["alice@example.com"], "members": []}), encoding="utf-8")
+
+    no_wake = get_suite_apps_for_user(
+        email="alice@example.com",
+        allowlist_file=al_dir / "tax.json",
+        wake_origin="",
+        base_domain="example.org",
+        current_app_key="tax",
+    )
+    assert no_wake["wake_origin"] == ""
+    assert [a["url"] for a in no_wake["suite_apps"]] == [
+        "https://giving.example.org",
+        "https://tax.example.org",
+    ]
+
+    local_suite = get_suite_apps_for_user(
+        email="alice@example.com",
+        allowlist_file=al_dir / "tax.json",
+        wake_origin="",
+        current_app_key="tax",
+    )
+    assert local_suite["wake_origin"] == ""
+    assert [a["key"] for a in local_suite["suite_apps"]] == ["giving", "tax"]
+    assert all(a["url"].startswith("http://127.0.0.1:") for a in local_suite["suite_apps"])
+
+    # 2. custom_prompt.md & custom_tax_rules.json wired through app data_dir
+    cfg = replace(_make_settings(tmp_path, allowlist_file=al_dir / "tax.json"), admin_auth_mode="antigravity")
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.data_dir / "custom_prompt.md").write_text(
+        "Always highlight CA vs NYC marginal rate spread.",
+        encoding="utf-8",
+    )
+    (cfg.data_dir / "custom_tax_rules.json").write_text(
+        json.dumps({"federal": {"2028": {"standard_deduction": {"single": 18250.0}}}}),
+        encoding="utf-8",
+    )
+
+    custom = load_custom_prompt(cfg.data_dir)
+    comp = compute_tax_return(
+        profile={"tax_year": 2028, "filing_status": "single", "residency_mode": "ca_full"},
+        income_items=[],
+        deduction_items=[],
+        tax_payments=[],
+        data_dir=cfg.data_dir,
+    )
+    prompt = build_advisor_prompt(
+        user_message="Compare 2028 options",
+        tax_year=2028,
+        computation=comp,
+        profile={"filing_status": "single", "residency_mode": "ca_full"},
+        side_entities=[],
+        bridges={},
+        custom_prompt=custom,
+    )
+    assert "## Custom User Instructions" in prompt
+    assert "CA vs NYC marginal rate spread" in prompt
+
+    # API overview exposes 2028 in available_years and applies custom_tax_rules.json
+    client = TestClient(create_tax_app(cfg))
+    _login(client, "alice@example.com")
+    ov_2028 = client.get("/api/overview?tax_year=2028")
+    assert ov_2028.status_code == 200
+    body = ov_2028.json()
+    assert 2028 in body["available_years"]
+    assert body["computation"]["deductions"]["fed_standard_usd"] == 18_250.0
+
+    # 3. Admin OAuth isolation & Docker sandbox args
+    src_cli = cfg.admin_gemini_dir / "antigravity-cli"
+    src_cli.mkdir(parents=True, exist_ok=True)
+    (src_cli / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "4g")
+
+    runner = DockerAgyRunner(cfg)
+    cmd, env_file, auth_mode = runner._build_docker_cmd(
+        container_name="app-run-tax-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=tmp_path / "ws",
+        prompt="hello",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert auth_mode == "subscription"
+    assert env_file is None
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=4g" in cmd
+    gemini_mount = next(a for a in cmd if a.endswith(":/home/student/.gemini"))
+    assert str(cfg.admin_gemini_dir) not in gemini_mount
+    isolated_dir = Path(gemini_mount.split(":", 1)[0])
+    assert (isolated_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+
+
+

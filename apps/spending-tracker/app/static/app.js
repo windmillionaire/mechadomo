@@ -1301,8 +1301,8 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     const dot = document.createElement("span");
     dot.className = "suite-dot";
     dot.setAttribute("aria-hidden", "true");
-    dot.style.setProperty("--dot-light", app.color_light || "#5c626b");
-    dot.style.setProperty("--dot-dark", app.color_dark || "#9aa3b2");
+    dot.style.setProperty("--dot-light", app.color_light || app.accent || "#5c626b");
+    dot.style.setProperty("--dot-dark", app.color_dark || app.accent_dark || "#9aa3b2");
 
     const name = document.createElement("span");
     name.className = "suite-app-name";

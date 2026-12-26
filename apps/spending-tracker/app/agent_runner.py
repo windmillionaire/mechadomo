@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import os
 import shutil
@@ -13,83 +12,13 @@ from typing import Any
 
 from app.config import Settings
 from app.prompts import build_categorize_chunk_prompt, extract_categorize_json
-
-_SUITE_FEEDBACK_MOD: Any = False
-
-
-def _load_suite_feedback() -> Any:
-    global _SUITE_FEEDBACK_MOD
-    if _SUITE_FEEDBACK_MOD is not False:
-        return _SUITE_FEEDBACK_MOD
-    candidate = Path(__file__).resolve().parents[3] / "suite" / "feedback.py"
-    if not candidate.is_file():
-        _SUITE_FEEDBACK_MOD = None
-        return None
-    spec = importlib.util.spec_from_file_location("_toolbox_suite_feedback", candidate)
-    if spec is None or spec.loader is None:
-        _SUITE_FEEDBACK_MOD = None
-        return None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    _SUITE_FEEDBACK_MOD = mod
-    return mod
-
-
-def _summarize_tool_step(step: dict[str, Any]) -> dict[str, Any]:
-    tool_name = str(step.get("tool_name") or (step.get("tool_info") or {}).get("name") or "tool")
-    info = step.get("tool_info") or {}
-    params = info.get("parameters") or {}
-    detail = ""
-    for key in ("Path", "path", "CommandLine", "query", "url"):
-        val = params.get(key)
-        if isinstance(val, str) and val.strip():
-            detail = val.strip()
-            break
-    if len(detail) > 140:
-        detail = detail[:137] + "..."
-    return {
-        "index": step.get("step_index", 0),
-        "state": step.get("state", "DONE"),
-        "tool": tool_name,
-        "detail": detail,
-        "duration": round(float(step.get("duration_seconds") or 0.0), 2),
-        "has_error": bool(info.get("error")),
-    }
-
-
-def _normalize_usage(raw: dict[str, Any] | None) -> dict[str, int]:
-    u = raw or {}
-    return {
-        "input_tokens": int(u.get("input_tokens") or 0),
-        "output_tokens": int(u.get("output_tokens") or 0),
-        "cached_tokens": int(u.get("cache_read_tokens") or u.get("cached_tokens") or 0),
-    }
-
-
-def _prepare_isolated_oauth_dir(src_gemini_dir: Path, dst_gemini_dir: Path) -> None:
-    """
-    Create a lightweight per-worker copy of OAuth credentials & config so parallel
-    subscription containers never contend on conversation_summaries.db or cli.log.
-    """
-    dst_cli = dst_gemini_dir / "antigravity-cli"
-    dst_cfg = dst_gemini_dir / "config"
-    dst_cli.mkdir(parents=True, exist_ok=True)
-    dst_cfg.mkdir(parents=True, exist_ok=True)
-
-    src_cli = src_gemini_dir / "antigravity-cli"
-    for fname in ("antigravity-oauth-token-unified", "antigravity-oauth-token-unified-session", "installation_id", "jetski_state.pbtxt"):
-        sp = src_cli / fname
-        if sp.is_file():
-            dp = dst_cli / fname
-            shutil.copy2(sp, dp)
-            os.chmod(dp, 0o600)
-
-    src_cfg = src_gemini_dir / "config"
-    for fname in ("config.json", ".migrated", "mcp_config.json"):
-        sp = src_cfg / fname
-        if sp.is_file():
-            dp = dst_cfg / fname
-            shutil.copy2(sp, dp)
+from toolbox_core.sandbox import (
+    build_docker_sandbox_args,
+    load_suite_feedback,
+    normalize_usage,
+    prepare_isolated_oauth_dir,
+    summarize_tool_step,
+)
 
 
 class DockerAgyRunner:
@@ -160,11 +89,8 @@ class DockerAgyRunner:
         if use_admin_oauth:
             src_gemini_dir = self.settings.admin_gemini_dir
             src_gemini_dir.mkdir(parents=True, exist_ok=True)
-            if isolate_gemini_dir is not None:
-                _prepare_isolated_oauth_dir(src_gemini_dir, isolate_gemini_dir)
-                gemini_dir = isolate_gemini_dir
-            else:
-                gemini_dir = src_gemini_dir
+            gemini_dir = isolate_gemini_dir or (self.settings.users_dir / user_id / "gemini-state" / "admin")
+            prepare_isolated_oauth_dir(src_gemini_dir, gemini_dir)
             agy_settings: dict[str, Any] = {
                 "showThinking": True,
                 "disableSlashCommands": True,
@@ -195,39 +121,24 @@ class DockerAgyRunner:
                 handle.write(f"GEMINI_API_KEY={self.settings.gemini_api_key}\n")
 
         workspace_dir.mkdir(parents=True, exist_ok=True)
-        cmd = [
-            "docker",
-            "run",
-            "--rm",
-            "--init",
-            "--name",
-            container_name,
-            "--label",
-            "wake-hub.keep-awake=true",
-            "--network",
-            self.settings.sandbox_network,
-            "--dns",
-            "1.1.1.1",
-            "--dns",
-            "8.8.8.8",
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges",
-            f"--memory={memory}",
-            f"--cpus={cpus}",
-            "--pids-limit=256",
-            "-v",
-            f"{workspace_dir}:/workspace",
-            "-v",
-            f"{gemini_dir}:/home/student/.gemini",
+        mounts: list[tuple[Path, str]] = [
+            (workspace_dir, "/workspace"),
+            (gemini_dir, "/home/student/.gemini"),
         ]
         if feedback_dir is not None:
-            cmd.extend(["-v", f"{feedback_dir}:/feedback"])
-        if env_file_path is not None:
-            cmd.extend(["--env-file", str(env_file_path)])
+            mounts.append((feedback_dir, "/feedback"))
 
+        cmd = build_docker_sandbox_args(
+            container_name=container_name,
+            image=self.settings.agent_image,
+            network=self.settings.sandbox_network,
+            memory=memory,
+            cpus=cpus,
+            mounts=mounts,
+            env_file=env_file_path,
+        )
         cmd.extend(
             [
-                self.settings.agent_image,
                 "agy",
                 "-p",
                 prompt,
@@ -266,6 +177,7 @@ class DockerAgyRunner:
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
+        active_tab: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         if scope_key in self._active_containers:
             yield {"type": "error", "error": "Another AI advisor turn is already running for your workspace."}
@@ -279,7 +191,7 @@ class DockerAgyRunner:
             "turn_id": turn_id,
         }
         env_file_path: Path | None = None
-        fb_mod = _load_suite_feedback()
+        fb_mod = load_suite_feedback()
         feedback_dir: Path | None = None
         resolved_model = model
 
@@ -359,7 +271,7 @@ class DockerAgyRunner:
                         accumulated += str(su["text_delta"])
                         yield {"type": "delta", "content": accumulated}
                     elif step_type == "tool":
-                        step_summary = _summarize_tool_step(su)
+                        step_summary = summarize_tool_step(su)
                         idx = int(step_summary.get("index") or len(steps_by_idx))
                         is_new = idx not in steps_by_idx
                         steps_by_idx[idx] = step_summary
@@ -371,7 +283,7 @@ class DockerAgyRunner:
                         conv_id = str(res["conversation_id"])
                     if isinstance(res.get("response"), str) and res["response"]:
                         final_text = res["response"]
-                    usage = _normalize_usage(res.get("usage"))
+                    usage = normalize_usage(res.get("usage"))
                     if res.get("status") == "ERROR" or res.get("error"):
                         result_error = str(res.get("error") or "Agent returned an error.")
 
@@ -417,6 +329,7 @@ class DockerAgyRunner:
                     release=self.settings.sentry_release,
                     model=resolved_model,
                     user_role=user_role,
+                    active_tab=active_tab,
                 )
             if env_file_path is not None:
                 try:
@@ -549,7 +462,7 @@ class DockerAgyRunner:
                             if step_type == "agent_response" and su.get("text_delta"):
                                 accumulated += str(su["text_delta"])
                             elif step_type == "tool":
-                                s = _summarize_tool_step(su)
+                                s = summarize_tool_step(su)
                                 sidx = int(s.get("index") or 0)
                                 if sidx not in seen_tool_idx and (
                                     "search" in s["tool"].lower() or "web" in s["tool"].lower()
@@ -568,7 +481,7 @@ class DockerAgyRunner:
                             res = ev.get("result") or {}
                             if isinstance(res.get("response"), str) and res["response"]:
                                 final_text = res["response"]
-                            u = _normalize_usage(res.get("usage"))
+                            u = normalize_usage(res.get("usage"))
                             agg_usage["input_tokens"] += u["input_tokens"]
                             agg_usage["output_tokens"] += u["output_tokens"]
                             agg_usage["cached_tokens"] += u["cached_tokens"]

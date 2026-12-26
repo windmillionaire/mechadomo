@@ -20,6 +20,7 @@ dependencies = [
     "sentry-sdk>=3.0.0",
     "pypdf>=5.0.0",
     "pillow>=11.0.0",
+    "toolbox-core",
 ]
 
 [project.optional-dependencies]
@@ -37,12 +38,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.ruff]
-line-length = 110
-target-version = "py312"
-
-[tool.ruff.lint]
-select = ["E", "F", "B", "I", "UP"]
-ignore = ["E501"]
+extend = "../../ruff.toml"
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends", "fastapi.File"]
