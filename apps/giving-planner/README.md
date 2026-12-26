@@ -15,6 +15,6 @@ Private, self-hosted Donor-Advised Fund (DAF) & charitable giving planner in the
 ```bash
 cd apps/giving-planner
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ../../packages/toolbox-core -e ".[dev]"
 GIVING_DEV_BYPASS_EMAIL=demo@example.com .venv/bin/python -m app.run_server
 ```

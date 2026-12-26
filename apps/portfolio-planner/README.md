@@ -30,7 +30,7 @@ Private, self-hosted asset allocation, tax-aware rebalancing, and What-If / flye
 
 ```bash
 uv venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install --python .venv/bin/python -e ../../packages/toolbox-core -e ".[dev]"
 cp .env.example .env
 # Edit .env (for local HTTP testing you can set PORTFOLIO_DEV_BYPASS_EMAIL=you@example.com)
 .venv/bin/python -m app.run_server

@@ -3,7 +3,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "toolbox-core"
+name = "personal-toolbox-core"
 version = "0.1.0"
 description = "Shared runtime, auth, config, sandbox, bridge, override, and hygiene helpers for Personal Toolbox apps"
 requires-python = ">=3.12"

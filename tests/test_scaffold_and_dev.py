@@ -64,6 +64,10 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
 
     # Actually run the generated test_app.py (including assert_ux_and_autofill_hygiene!)
     meals_dir = root / "apps" / "meals"
+    meals_pyproject = (meals_dir / "pyproject.toml").read_text(encoding="utf-8")
+    assert '"personal-toolbox-core>=0.1.0"' in meals_pyproject
+    assert "[tool.uv.sources]" in meals_pyproject
+    assert 'personal-toolbox-core = { path = "../../packages/toolbox-core", editable = true }' in meals_pyproject
     env = dict(os.environ)
     env["PYTHONPATH"] = os.pathsep.join([str(meals_dir), str(REPO_ROOT / "packages" / "toolbox-core")])
     proc = subprocess.run(
@@ -263,7 +267,8 @@ def test_extensible_docker_sandbox_and_toolbox_core_venv_install(
     with pytest.raises(agent_mode.SetupError, match="Unsafe package"):
         agent_mode.build_agent_image(root)
 
-    # 3. Verify _ensure_app_venv editable-installs packages/toolbox-core with --no-deps
+    # 3. Verify _ensure_app_venv installs local packages/toolbox-core together with .[dev] on fresh venvs
+    #    and backfills pre-existing venvs with --no-deps
     venv_root = tmp_path / "venv_repo"
     app_dir = venv_root / "apps" / "demo-app"
     venv_py = app_dir / ".venv" / "bin" / "python"
@@ -271,13 +276,45 @@ def test_extensible_docker_sandbox_and_toolbox_core_venv_install(
     venv_py.write_text("#!/bin/sh\n", encoding="utf-8")
     core_dir = venv_root / "packages" / "toolbox-core"
     core_dir.mkdir(parents=True)
-    (core_dir / "pyproject.toml").write_text("[project]\nname='toolbox-core'\n", encoding="utf-8")
+    (core_dir / "pyproject.toml").write_text("[project]\nname='personal-toolbox-core'\n", encoding="utf-8")
 
+    # 3a. Fresh venv: fastapi missing -> single install passes -e <core_dir> BEFORE -e .[dev]
+    fresh_cmds: list[list[str]] = []
+
+    def _fake_fresh_venv_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        fresh_cmds.append(list(cmd))
+        if len(cmd) >= 3 and cmd[1] == "-c" and cmd[2] == "import fastapi":
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ModuleNotFoundError")
+        if len(cmd) >= 3 and cmd[1] == "-c" and "toolbox_core" in cmd[2]:
+            return subprocess.CompletedProcess(
+                cmd, 0, stdout=str(core_dir.resolve() / "toolbox_core" / "__init__.py") + "\n", stderr=""
+            )
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(agent_mode.subprocess, "run", _fake_fresh_venv_run)
+    monkeypatch.setattr(agent_mode.shutil, "which", lambda name: "/usr/bin/uv" if name == "uv" else None)
+
+    agent_mode._ensure_app_venv(app_dir, root_dir=venv_root)
+    fresh_install_cmds = [c for c in fresh_cmds if "install" in c]
+    assert len(fresh_install_cmds) == 1
+    assert fresh_install_cmds[0] == [
+        "uv",
+        "pip",
+        "install",
+        "--quiet",
+        "--python",
+        str(venv_py),
+        "-e",
+        str(core_dir),
+        "-e",
+        ".[dev]",
+    ]
+
+    # 3b. Pre-existing venv: fastapi installed, toolbox_core NOT installed yet -> --no-deps -e <core_dir>
     venv_cmds: list[list[str]] = []
 
     def _fake_venv_run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess[str]:
         venv_cmds.append(list(cmd))
-        # Simulate fastapi installed, toolbox_core NOT installed yet
         if len(cmd) >= 3 and cmd[1] == "-c" and "toolbox_core" in cmd[2]:
             return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="ModuleNotFoundError")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")

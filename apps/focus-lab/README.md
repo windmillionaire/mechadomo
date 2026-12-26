@@ -17,7 +17,7 @@ Personal notebook for logging timestamped focus, mood, energy, activity, and med
 
 ```bash
 uv venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install --python .venv/bin/python -e ../../packages/toolbox-core -e ".[dev]"
 cp .env.example .env
 .venv/bin/ruff check app tests
 node --check app/static/markdown.js && node --check app/static/offline_queue.js && node --check app/static/charts.js && node --check app/static/app.js && node --check app/static/sw.js

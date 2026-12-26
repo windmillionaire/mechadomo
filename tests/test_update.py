@@ -49,7 +49,7 @@ def _make_update_fixture(tmp_path: Path, *, with_core_pkg: bool = False) -> Path
     if with_core_pkg:
         core_dir = root / "packages" / "toolbox-core"
         core_dir.mkdir(parents=True)
-        (core_dir / "pyproject.toml").write_text("[project]\nname='toolbox-core'\n", encoding="utf-8")
+        (core_dir / "pyproject.toml").write_text("[project]\nname='personal-toolbox-core'\n", encoding="utf-8")
 
     return root
 

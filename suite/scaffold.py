@@ -77,7 +77,7 @@ def _render_pyproject(key: str, name: str) -> str:
         '    "itsdangerous>=2.2.0,<3.0",\n'
         '    "google-auth>=2.35.0,<3.0",\n'
         '    "requests>=2.32.0,<3.0",\n'
-        '    "toolbox-core>=0.1.0",\n'
+        '    "personal-toolbox-core>=0.1.0",\n'
         "]\n\n"
         "[project.optional-dependencies]\n"
         "dev = [\n"
@@ -85,6 +85,8 @@ def _render_pyproject(key: str, name: str) -> str:
         '    "httpx>=0.27.0,<1.0",\n'
         '    "ruff>=0.6.0",\n'
         "]\n\n"
+        "[tool.uv.sources]\n"
+        'personal-toolbox-core = { path = "../../packages/toolbox-core", editable = true }\n\n'
         "[tool.setuptools.packages.find]\n"
         'include = ["app*"]\n\n'
         "[tool.pytest.ini_options]\n"

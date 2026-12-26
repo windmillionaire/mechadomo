@@ -757,22 +757,26 @@ def _ensure_app_venv(app_dir: Path, root_dir: Path | None = None) -> None:
             )
         if proc.returncode != 0:
             raise SetupError(f"Failed creating .venv for {app_dir.name}: {proc.stderr.strip()}")
-    # Install editable package if fastapi isn't importable yet
+    repo_root = (root_dir or app_dir.resolve().parents[1]).resolve()
+    core_dir = repo_root / "packages" / "toolbox-core"
+    has_core = (core_dir / "pyproject.toml").is_file()
+
+    # Install local packages/toolbox-core + app editable package together when fastapi isn't importable yet
+    # so personal-toolbox-core always resolves locally before any PyPI lookup.
     chk = subprocess.run([str(venv_py), "-c", "import fastapi"], capture_output=True, check=False)
     if chk.returncode != 0:
+        install_specs = ["-e", str(core_dir), "-e", ".[dev]"] if has_core else ["-e", ".[dev]"]
         cmd = (
-            ["uv", "pip", "install", "--quiet", "--python", str(venv_py), "-e", ".[dev]"]
+            ["uv", "pip", "install", "--quiet", "--python", str(venv_py), *install_specs]
             if has_uv
-            else [str(venv_py), "-m", "pip", "install", "--quiet", "-e", ".[dev]"]
+            else [str(venv_py), "-m", "pip", "install", "--quiet", *install_specs]
         )
         proc = subprocess.run(cmd, cwd=app_dir, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise SetupError(f"Failed installing dependencies for {app_dir.name}: {proc.stderr.strip()[:300]}")
 
-    # Ensure shared editable toolbox-core package is installed into the app venv
-    repo_root = (root_dir or app_dir.resolve().parents[1]).resolve()
-    core_dir = repo_root / "packages" / "toolbox-core"
-    if (core_dir / "pyproject.toml").is_file():
+    # Ensure shared editable personal-toolbox-core package is installed into pre-existing app venvs
+    if has_core:
         core_chk = subprocess.run(
             [
                 str(venv_py),
@@ -804,7 +808,7 @@ def _ensure_app_venv(app_dir: Path, root_dir: Path | None = None) -> None:
             core_proc = subprocess.run(core_cmd, cwd=repo_root, capture_output=True, text=True, check=False)
             if core_proc.returncode != 0:
                 raise SetupError(
-                    f"Failed installing toolbox-core into {app_dir.name} .venv: "
+                    f"Failed installing personal-toolbox-core into {app_dir.name} .venv: "
                     f"{(core_proc.stderr or core_proc.stdout).strip()[:300]}"
                 )
 

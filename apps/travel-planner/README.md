@@ -13,7 +13,7 @@ Collaborative, exploratory multi-stage travel workbench & offline pocket itinera
 
 ```bash
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ../../packages/toolbox-core -e ".[dev]"
 cp .env.example .env
 # Edit .env with your Google OAuth Client ID, APP_SECRET_KEY, and GEMINI_API_KEY
 .venv/bin/python -m app.run_server

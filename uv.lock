@@ -8,6 +8,12 @@ resolution-markers = [
     "python_full_version < '3.14'",
 ]
 
+[manifest]
+members = [
+    "personal-toolbox-core",
+    "toolbox",
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.7"
@@ -743,6 +749,33 @@ wheels = [
 ]
 
 [[package]]
+name = "personal-toolbox-core"
+version = "0.1.0"
+source = { editable = "packages/toolbox-core" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "google-auth" },
+    { name = "itsdangerous" },
+    { name = "pydantic" },
+    { name = "python-dotenv" },
+    { name = "requests" },
+    { name = "sentry-sdk" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.115.0" },
+    { name = "google-auth", specifier = ">=2.30.0" },
+    { name = "itsdangerous", specifier = ">=2.2.0" },
+    { name = "pydantic", specifier = ">=2.0.0" },
+    { name = "python-dotenv", specifier = ">=1.0.1" },
+    { name = "requests", specifier = ">=2.31.0" },
+    { name = "sentry-sdk", specifier = ">=3.0.0" },
+    { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0" },
+]
+
+[[package]]
 name = "pluggy"
 version = "1.7.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1071,6 +1104,19 @@ wheels = [
 ]
 
 [[package]]
+name = "sentry-sdk"
+version = "3.1.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "certifi" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/0c/35/9e197be685a532adcb86a4cf7f791b2a590e072b9b65389429e5fdec9c47/sentry_sdk-3.1.0.tar.gz", hash = "sha256:f1c58b825e0399a75b79b624011ad68df74569c4da6b7095d938d5b04639668b", size = 901765, upload-time = "2026-12-10T09:07:44.605Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/73/e0/613112f430dbb739b3e467ce4211092402f7dcd46f2c656ef2bbcdf136cb/sentry_sdk-3.1.0-py3-none-any.whl", hash = "sha256:9fb72ef170a4f59c82e7f4ff01232beefc0160c1cd0eca713c4dac4e0d2a0687", size = 482897, upload-time = "2026-12-10T09:07:43.418Z" },
+]
+
+[[package]]
 name = "starlette"
 version = "1.11.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1088,38 +1134,48 @@ name = "toolbox"
 version = "0.2.0"
 source = { editable = "." }
 dependencies = [
+    { name = "python-dotenv" },
+    { name = "requests" },
+]
+
+[package.optional-dependencies]
+dev = [
     { name = "fastapi" },
     { name = "google-auth" },
     { name = "google-cloud-compute" },
     { name = "google-cloud-storage" },
     { name = "httpx" },
     { name = "itsdangerous" },
-    { name = "python-dotenv" },
-    { name = "requests" },
-    { name = "uvicorn", extra = ["standard"] },
-]
-
-[package.optional-dependencies]
-dev = [
     { name = "pytest" },
     { name = "ruff" },
+    { name = "uvicorn", extra = ["standard"] },
+]
+portal = [
+    { name = "fastapi" },
+    { name = "google-auth" },
+    { name = "google-cloud-compute" },
+    { name = "google-cloud-storage" },
+    { name = "httpx" },
+    { name = "itsdangerous" },
+    { name = "uvicorn", extra = ["standard"] },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "fastapi", specifier = ">=0.115.0,<1.0" },
-    { name = "google-auth", specifier = ">=2.35.0,<3.0" },
-    { name = "google-cloud-compute", specifier = ">=1.20.0,<2.0" },
-    { name = "google-cloud-storage", specifier = ">=2.18.0,<3.0" },
-    { name = "httpx", specifier = ">=0.27.0,<1.0" },
-    { name = "itsdangerous", specifier = ">=2.2.0,<3.0" },
+    { name = "fastapi", marker = "extra == 'portal'", specifier = ">=0.115.0,<1.0" },
+    { name = "google-auth", marker = "extra == 'portal'", specifier = ">=2.35.0,<3.0" },
+    { name = "google-cloud-compute", marker = "extra == 'portal'", specifier = ">=1.20.0,<2.0" },
+    { name = "google-cloud-storage", marker = "extra == 'portal'", specifier = ">=2.18.0,<3.0" },
+    { name = "httpx", marker = "extra == 'portal'", specifier = ">=0.27.0,<1.0" },
+    { name = "itsdangerous", marker = "extra == 'portal'", specifier = ">=2.2.0,<3.0" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0" },
     { name = "python-dotenv", specifier = ">=1.0.1,<2.0" },
     { name = "requests", specifier = ">=2.32.0,<3.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6.0" },
-    { name = "uvicorn", extras = ["standard"], specifier = ">=0.30.0,<1.0" },
+    { name = "toolbox", extras = ["portal"], marker = "extra == 'dev'" },
+    { name = "uvicorn", extras = ["standard"], marker = "extra == 'portal'", specifier = ">=0.30.0,<1.0" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["portal", "dev"]
 
 [[package]]
 name = "typing-extensions"

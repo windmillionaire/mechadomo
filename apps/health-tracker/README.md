@@ -23,7 +23,7 @@ Privacy-first personal health quick-tracker, screenshot & bloodwork PDF extracto
 
 ```bash
 uv venv
-uv pip install --python .venv/bin/python -e ".[dev]"
+uv pip install --python .venv/bin/python -e ../../packages/toolbox-core -e ".[dev]"
 cp .env.example .env
 # For local HTTP testing you can set HEALTH_DEV_BYPASS_EMAIL=you@example.com
 .venv/bin/python -m app.run_server

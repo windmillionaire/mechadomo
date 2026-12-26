@@ -15,6 +15,6 @@ Private, self-hosted Federal + California + New York / NYC 1040 tax planning wor
 ```bash
 cd apps/tax-checkup
 python3 -m venv .venv
-.venv/bin/pip install -e ".[dev]"
+.venv/bin/pip install -e ../../packages/toolbox-core -e ".[dev]"
 TAX_DEV_BYPASS_EMAIL=demo@example.com .venv/bin/python -m app.run_server
 ```
