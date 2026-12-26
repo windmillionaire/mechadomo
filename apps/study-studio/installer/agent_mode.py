@@ -361,6 +361,13 @@ def render_ops_files(
 def build_agent_image(root: Path, *, image_name: str = "study-agent:latest") -> None:
     """Build the sandboxed agent container image matching the current host UID/GID."""
     _, _, uid, gid = _resolve_host_user_group()
+    dockerfile = root / "docker" / "agent.Dockerfile"
+    context_dir = root
+    if not dockerfile.is_file():
+        monorepo_dockerfile = root.parent.parent / "docker" / "agent.Dockerfile"
+        if monorepo_dockerfile.is_file():
+            dockerfile = monorepo_dockerfile
+            context_dir = root.parent.parent
     cmd = [
         "docker",
         "build",
@@ -369,10 +376,10 @@ def build_agent_image(root: Path, *, image_name: str = "study-agent:latest") -> 
         "--build-arg",
         f"HOST_GID={gid}",
         "-f",
-        str(root / "docker" / "agent.Dockerfile"),
+        str(dockerfile),
         "-t",
         image_name,
-        str(root),
+        str(context_dir),
     ]
     proc = subprocess.run(cmd, check=False)
     if proc.returncode != 0:

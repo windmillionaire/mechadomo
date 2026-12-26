@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 _logger = logging.getLogger(__name__)
-_CUSTOM_CACHE: dict[str, Any] = {"path": None, "mtime": None, "data": None}
+_CUSTOM_CACHE: dict[str, Any] = {"path": None, "mtime": None, "data": None, "errors": ()}
 
 
 def _load_custom_parsers() -> dict[str, Any]:
@@ -24,45 +24,126 @@ def _load_custom_parsers() -> dict[str, Any]:
         else Path(__file__).resolve().parents[1] / "data" / "custom_parsers.py"
     )
     if not path.is_file():
-        _CUSTOM_CACHE.update({"path": str(path), "mtime": None, "data": {}})
+        _CUSTOM_CACHE.update({"path": str(path), "mtime": None, "data": {}, "errors": ()})
         return {}
     try:
         mtime = path.stat().st_mtime_ns
-    except OSError:
+    except OSError as exc:
+        err = f"Unable to stat custom parsers {path}: {exc}"
+        _CUSTOM_CACHE.update({"path": str(path), "mtime": None, "data": {}, "errors": (err,)})
         return {}
     if _CUSTOM_CACHE["path"] == str(path) and _CUSTOM_CACHE["mtime"] == mtime and _CUSTOM_CACHE["data"] is not None:
         return _CUSTOM_CACHE["data"]
-    data: dict[str, Any] = {}
+
+    data: dict[str, Any] = {
+        "dialects": [],
+        "transfers": [],
+        "prefixes": [],
+        "hints": {"personal": [], "llc": []},
+    }
+    errors: list[str] = []
+
     try:
         spec = importlib.util.spec_from_file_location("spending_custom_parsers", path)
-        if spec and spec.loader:
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            raw_dialects = getattr(mod, "CUSTOM_CSV_DIALECTS", ()) or ()
-            data["dialects"] = [
-                d for d in raw_dialects if isinstance(d, dict) and callable(d.get("match")) and callable(d.get("parse_row"))
-            ]
-            raw_xfers = getattr(mod, "CUSTOM_TRANSFER_PATTERNS", ()) or ()
-            data["transfers"] = [
-                p if isinstance(p, re.Pattern) else re.compile(str(p), re.IGNORECASE) for p in raw_xfers
-            ]
-            raw_prefixes = getattr(mod, "CUSTOM_NOISE_PREFIXES", ()) or ()
-            data["prefixes"] = [
-                p if isinstance(p, re.Pattern) else re.compile(str(p), re.IGNORECASE) for p in raw_prefixes
-            ]
-            raw_hints = getattr(mod, "CUSTOM_MERCHANT_HINTS", {}) or {}
-            hints: dict[str, list[tuple[re.Pattern[str], str]]] = {"personal": [], "llc": []}
-            if isinstance(raw_hints, dict):
-                for scope in ("personal", "llc"):
-                    for pat, slug in raw_hints.get(scope, ()) or ():
+        if not spec or not spec.loader:
+            msg = f"Could not create module spec for custom parsers at {path}."
+            _logger.warning("%s", msg)
+            errors.append(msg)
+            _CUSTOM_CACHE.update({"path": str(path), "mtime": mtime, "data": {}, "errors": tuple(errors)})
+            return {}
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+    except Exception as exc:
+        msg = f"Failed to load custom parsers from {path}: {exc}"
+        _logger.warning("%s", msg)
+        errors.append(msg)
+        _CUSTOM_CACHE.update({"path": str(path), "mtime": mtime, "data": {}, "errors": tuple(errors)})
+        return {}
+
+    # 1. CUSTOM_CSV_DIALECTS (isolated)
+    try:
+        raw_dialects = getattr(mod, "CUSTOM_CSV_DIALECTS", ()) or ()
+        dialects: list[dict[str, Any]] = []
+        for idx, d in enumerate(raw_dialects):
+            if isinstance(d, dict) and callable(d.get("match")) and callable(d.get("parse_row")):
+                dialects.append(d)
+            else:
+                msg = f"CUSTOM_CSV_DIALECTS[{idx}] is missing callable 'match'/'parse_row'."
+                _logger.warning("%s", msg)
+                errors.append(msg)
+        data["dialects"] = dialects
+    except Exception as exc:
+        msg = f"Failed to load CUSTOM_CSV_DIALECTS: {exc}"
+        _logger.warning("%s", msg)
+        errors.append(msg)
+
+    # 2. CUSTOM_TRANSFER_PATTERNS (isolated per pattern)
+    try:
+        raw_xfers = getattr(mod, "CUSTOM_TRANSFER_PATTERNS", ()) or ()
+        transfers: list[re.Pattern[str]] = []
+        for idx, p in enumerate(raw_xfers):
+            try:
+                transfers.append(p if isinstance(p, re.Pattern) else re.compile(str(p), re.IGNORECASE))
+            except (re.error, TypeError) as exc:
+                msg = f"Invalid CUSTOM_TRANSFER_PATTERNS[{idx}] ({p!r}): {exc}"
+                _logger.warning("%s", msg)
+                errors.append(msg)
+        data["transfers"] = transfers
+    except Exception as exc:
+        msg = f"Failed to load CUSTOM_TRANSFER_PATTERNS: {exc}"
+        _logger.warning("%s", msg)
+        errors.append(msg)
+
+    # 3. CUSTOM_NOISE_PREFIXES (isolated per pattern)
+    try:
+        raw_prefixes = getattr(mod, "CUSTOM_NOISE_PREFIXES", ()) or ()
+        prefixes: list[re.Pattern[str]] = []
+        for idx, p in enumerate(raw_prefixes):
+            try:
+                prefixes.append(p if isinstance(p, re.Pattern) else re.compile(str(p), re.IGNORECASE))
+            except (re.error, TypeError) as exc:
+                msg = f"Invalid CUSTOM_NOISE_PREFIXES[{idx}] ({p!r}): {exc}"
+                _logger.warning("%s", msg)
+                errors.append(msg)
+        data["prefixes"] = prefixes
+    except Exception as exc:
+        msg = f"Failed to load CUSTOM_NOISE_PREFIXES: {exc}"
+        _logger.warning("%s", msg)
+        errors.append(msg)
+
+    # 4. CUSTOM_MERCHANT_HINTS (isolated per hint entry)
+    try:
+        raw_hints = getattr(mod, "CUSTOM_MERCHANT_HINTS", {}) or {}
+        hints: dict[str, list[tuple[re.Pattern[str], str]]] = {"personal": [], "llc": []}
+        if isinstance(raw_hints, dict):
+            for scope in ("personal", "llc"):
+                for idx, entry in enumerate(raw_hints.get(scope, ()) or ()):
+                    try:
+                        pat, slug = entry
                         rx = pat if isinstance(pat, re.Pattern) else re.compile(str(pat), re.IGNORECASE)
                         hints[scope].append((rx, str(slug)))
-            data["hints"] = hints
+                    except (re.error, TypeError, ValueError) as exc:
+                        msg = f"Invalid CUSTOM_MERCHANT_HINTS[{scope!r}][{idx}] ({entry!r}): {exc}"
+                        _logger.warning("%s", msg)
+                        errors.append(msg)
+        else:
+            msg = "CUSTOM_MERCHANT_HINTS must be a dict keyed by 'personal'/'llc'."
+            _logger.warning("%s", msg)
+            errors.append(msg)
+        data["hints"] = hints
     except Exception as exc:
-        _logger.warning("Failed to load custom parsers from %s: %s", path, exc)
-        data = {}
-    _CUSTOM_CACHE.update({"path": str(path), "mtime": mtime, "data": data})
+        msg = f"Failed to load CUSTOM_MERCHANT_HINTS: {exc}"
+        _logger.warning("%s", msg)
+        errors.append(msg)
+
+    _CUSTOM_CACHE.update({"path": str(path), "mtime": mtime, "data": data, "errors": tuple(errors)})
     return data
+
+
+def get_custom_hook_errors() -> list[str]:
+    """Return any load/validation errors from data/custom_parsers.py."""
+    _load_custom_parsers()
+    return list(_CUSTOM_CACHE["errors"])
 
 # ── PII Scrubbing (before anything ever touches AI) ───────────────────────────
 

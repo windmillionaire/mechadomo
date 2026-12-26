@@ -260,7 +260,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             "app_key": "giving",
             "app_name": "Giving Planner",
             "google_oauth_client_id": cfg.google_oauth_client_id,
-            "dev_bypass_enabled": bool(cfg.dev_bypass_email),
+            "dev_bypass_enabled": bool(not cfg.secure_cookies and cfg.dev_bypass_email),
             "wake_origin": cfg.wake_origin,
             "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
             "sentry_environment": cfg.sentry_environment,
@@ -299,8 +299,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         user = db.get_user(str(data["uid"]))
         if not user:
             raise HTTPException(status_code=401, detail="User not found.")
-        # Enforce live-reloading allowlist on every request (except active dev bypass match)
-        if cfg.dev_bypass_email and user["email"] == cfg.dev_bypass_email:
+        # Enforce live-reloading allowlist on every request (except active local HTTP dev bypass match)
+        if not cfg.secure_cookies and cfg.dev_bypass_email and user["email"] == cfg.dev_bypass_email:
             role = "admin"
         else:
             role = cfg.role_for_email(user["email"])
@@ -471,7 +471,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/auth/dev-login")
     def auth_dev_login(response: Response) -> dict[str, Any]:
-        if not cfg.dev_bypass_email:
+        if cfg.secure_cookies or not cfg.dev_bypass_email:
             raise HTTPException(status_code=403, detail="Local dev bypass login is disabled.")
         user = db.upsert_user(
             email=cfg.dev_bypass_email,

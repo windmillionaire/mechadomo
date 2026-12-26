@@ -325,7 +325,7 @@ def create_language_app(
             headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
         )
 
-    @app.get("/api/config")
+    @app.get("/api/public-config")
     def public_config() -> dict[str, Any]:
         return {
             "app": "language-lab",
@@ -351,6 +351,7 @@ def create_language_app(
         _set_session_cookie(response, user)
         return {"ok": True, "user": user}
 
+    @app.post("/api/auth/dev-login")
     @app.post("/api/auth/dev")
     def auth_dev(response: Response, request: Request) -> dict[str, Any]:
         _require_csrf(request)
@@ -870,6 +871,79 @@ def create_language_app(
 
     # ── YouTube Immersion Watch Tab ──
 
+    _LANG_DISPLAY_NAMES: dict[str, str] = {
+        "es": "Spanish",
+        "fr": "French",
+        "ja": "Japanese",
+        "de": "German",
+        "it": "Italian",
+        "pt": "Portuguese",
+        "ko": "Korean",
+        "zh": "Chinese",
+        "nl": "Dutch",
+        "ca": "Catalan",
+        "sv": "Swedish",
+        "pl": "Polish",
+        "ru": "Russian",
+        "ar": "Arabic",
+        "hi": "Hindi",
+        "el": "Greek",
+        "tr": "Turkish",
+        "vi": "Vietnamese",
+        "th": "Thai",
+        "en": "English",
+    }
+
+    def _extract_region_code(dialect: str) -> str:
+        clean = (dialect or "").strip()
+        if "-" not in clean:
+            return ""
+        part = clean.rsplit("-", 1)[-1].upper()
+        return part if len(part) == 2 and part.isalpha() else ""
+
+    def _suggested_youtube_queries_for_profile(prof: dict[str, Any]) -> list[dict[str, str]]:
+        preset = PRESET_CATALOG.get(prof.get("preset_key") or "")
+        if preset:
+            return list(preset.get("youtube_queries") or [])
+
+        lang = (prof.get("target_lang") or "es").strip().lower()[:2] or "es"
+        region = _extract_region_code(prof.get("listening_dialect") or "") or _extract_region_code(
+            prof.get("spoken_dialect") or ""
+        )
+        lang_name = _LANG_DISPLAY_NAMES.get(lang, str(prof.get("name") or lang).strip() or lang)
+        cefr = str(prof.get("cefr_level") or "A2").strip().upper()
+        level = "beginner" if cefr.startswith("A") else ("advanced" if cefr.startswith("C") else "intermediate")
+        goal = str(prof.get("goal_title") or "").strip()
+
+        queries: list[dict[str, str]] = [
+            {
+                "topic": goal or f"Comprehensible {lang_name}",
+                "query": " ".join(part for part in ("comprehensible input", lang_name, level, goal) if part),
+                "region": region,
+                "lang": lang,
+            }
+        ]
+        interests = [str(it).strip() for it in (prof.get("interests") or []) if str(it).strip()]
+        for interest in interests[:3]:
+            queries.append(
+                {
+                    "topic": interest[:48],
+                    "query": f"{lang_name} {interest} vlog",
+                    "region": region,
+                    "lang": lang,
+                }
+            )
+        if not interests:
+            queries.append(
+                {
+                    "topic": "Everyday Conversation",
+                    "query": f"{lang_name} everyday conversation vlog",
+                    "region": region,
+                    "lang": lang,
+                }
+            )
+        return queries
+
     @app.get("/api/videos")
     def list_videos(
         status: str = Query(default="all"),
@@ -877,11 +951,10 @@ def create_language_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         prof = db.get_active_profile(user["id"])
-        preset = PRESET_CATALOG.get(prof.get("preset_key") or "") or PRESET_CATALOG["barcelona_from_mx"]
         return {
             "profile_id": prof["id"],
             "youtube_search_configured": bool(cfg.youtube_api_key),
-            "suggested_queries": preset.get("youtube_queries") or [],
+            "suggested_queries": _suggested_youtube_queries_for_profile(prof),
             "videos": db.list_videos(user["id"], prof["id"], status=status, topic_tag=topic_tag),
         }
 
@@ -891,12 +964,13 @@ def create_language_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         prof = db.get_active_profile(user["id"])
-        preset = PRESET_CATALOG.get(prof.get("preset_key") or "") or PRESET_CATALOG["barcelona_from_mx"]
-        queries = preset.get("youtube_queries") or []
+        queries = _suggested_youtube_queries_for_profile(prof)
         chosen_query = body.query.strip()
         topic = body.topic_tag.strip()
-        region = (prof.get("listening_dialect") or "es-ES").split("-")[-1].upper()[:2]
-        lang = (prof.get("target_lang") or "es").lower()[:2]
+        region = _extract_region_code(prof.get("listening_dialect") or "") or _extract_region_code(
+            prof.get("spoken_dialect") or ""
+        )
+        lang = (prof.get("target_lang") or "es").strip().lower()[:2]
 
         if not chosen_query and queries:
             q0 = queries[0]

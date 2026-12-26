@@ -136,6 +136,10 @@ class _FakeTTS(GeminiTTSClient):
 
 
 class _FakeYouTube(YouTubeCurator):
+    def __init__(self, settings: Settings) -> None:
+        super().__init__(settings)
+        self.search_calls: list[dict[str, Any]] = []
+
     def fetch_video_metadata(self, youtube_id: str) -> dict[str, Any]:
         return {
             "youtube_id": youtube_id,
@@ -146,6 +150,7 @@ class _FakeYouTube(YouTubeCurator):
         }
 
     def search_curated_videos(self, **kwargs: Any) -> list[dict[str, Any]]:
+        self.search_calls.append(dict(kwargs))
         if not self.settings.youtube_api_key:
             raise AudioCoachError("Missing YT key", status_code=503)
         return [
@@ -236,7 +241,7 @@ def _signed_in_client(tmp_path: Path, *, youtube_api_key: str = "yt-test-key") -
         runner=_FakeRunner(),  # type: ignore[arg-type]
     )
     client = TestClient(app)
-    resp = client.post("/api/auth/dev")
+    resp = client.post("/api/auth/dev-login")
     assert resp.status_code == 200
     return client, coach, tts
 
@@ -531,4 +536,67 @@ def test_timezone_local_midnight_review_cap_and_streak(tmp_path: Path, monkeypat
     exp = client.get("/api/export?format=json")
     assert exp.status_code == 200
     assert "language-lab-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+
+
+def test_public_config_endpoint_dev_login_alias_and_custom_profile_video_queries(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path, youtube_api_key="yt-custom-key")
+    yt = _FakeYouTube(settings)
+    app = create_language_app(
+        settings,
+        audio_coach=_FakeAudioCoach(settings),
+        tts_client=_FakeTTS(settings),
+        youtube_curator=yt,
+        runner=_FakeRunner(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+
+    # /api/public-config replaces /api/config (Cloudflare WAF compatibility)
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    assert pub.json()["app"] == "language-lab"
+    assert pub.json()["dev_bypass_enabled"] is True
+    assert client.get("/api/config").status_code == 404
+
+    # Both /api/auth/dev-login and compatibility alias /api/auth/dev work locally
+    assert client.post("/api/auth/dev").status_code == 200
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    # Create a custom German profile (preset_key == "custom")
+    created = client.post(
+        "/api/profiles",
+        json={
+            "preset_key": "custom",
+            "name": "German — Berlin Trip",
+            "target_lang": "de",
+            "spoken_dialect": "de-DE",
+            "listening_dialect": "de-DE",
+            "cefr_level": "B1",
+            "goal_title": "Berlin Trip",
+            "interests": ["bakeries", "train travel"],
+        },
+    )
+    assert created.status_code == 200
+    prof = created.json()["profile"]
+    assert prof["preset_key"] == "custom"
+    assert prof["target_lang"] == "de"
+
+    # /api/videos must NOT fall back to Barcelona Spanish queries
+    vids = client.get("/api/videos").json()
+    queries = vids["suggested_queries"]
+    assert len(queries) >= 2
+    assert all(q["lang"] == "de" and q["region"] == "DE" for q in queries)
+    assert all("barcelona" not in q["query"].lower() and "tapas" not in q["query"].lower() for q in queries)
+    assert any("german" in q["query"].lower() and "berlin trip" in q["query"].lower() for q in queries)
+    assert any("bakeries" in q["query"].lower() for q in queries)
+
+    # /api/videos/curate with empty query uses the custom profile's language, region, and query
+    cur = client.post("/api/videos/curate", json={})
+    assert cur.status_code == 200
+    assert len(yt.search_calls) == 1
+    call = yt.search_calls[0]
+    assert call["relevance_language"] == "de"
+    assert call["region_code"] == "DE"
+    assert "german" in call["query"].lower()
+    assert "barcelona" not in call["query"].lower()
+
 

@@ -2425,7 +2425,7 @@ function initAdvisorResizer() {
 function wireEvents() {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      await apiJson("/api/auth/dev", { method: "POST" });
+      await apiJson("/api/auth/dev-login", { method: "POST" });
       await bootAuthenticated();
     } catch (err) {
       $("auth-error").textContent = err.message;
@@ -2993,7 +2993,7 @@ async function init() {
     await bootAuthenticated();
   } catch {
     try {
-      state.config = await apiJson("/api/config");
+      state.config = await apiJson("/api/public-config");
     } catch {
       // ignore
     }

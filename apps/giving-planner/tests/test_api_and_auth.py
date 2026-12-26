@@ -298,3 +298,143 @@ def test_zero_leak_streaming_sanitizer_and_proposal_apply(tmp_path: Path) -> Non
     orgs2 = client.get("/api/orgs").json()
     grid_org = next(o for o in orgs2 if o["name"] == "Clean Grid Policy Lab")
     assert grid_org["cause_slug"] == "global_livelihoods"
+
+
+def test_https_runtime_guard_and_dev_bypass_blocked(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    import pytest
+
+    base = Settings(
+        root_dir=tmp_path,
+        data_dir=tmp_path / "data",
+        giving_origin="https://giving.example.com",
+        wake_origin="https://wake.example.com",
+        google_oauth_client_id="",
+        app_secret_key="dev-only-giving-secret",
+        admin_emails=frozenset({"alice@example.com"}),
+        member_emails=frozenset(),
+        gemini_api_key="",
+        member_default_model="gemini-helium-high",
+        member_default_effort="high",
+        admin_default_model="gemini-4-neon-medium",
+        admin_default_effort="medium",
+        member_monthly_token_limit=0,
+        admin_gemini_dir=tmp_path / "gemini-admin",
+        agent_image="study-agent:latest",
+        sandbox_network="study_sandbox_net",
+        activity_touch_path=tmp_path / "run" / "last-active",
+        dev_bypass_email="alice@example.com",
+    )
+    # Default secret must be rejected on HTTPS even when dev_bypass_email is set
+    with pytest.raises(RuntimeError, match="APP_SECRET_KEY"):
+        base.validate_runtime()
+
+    # Short secret rejected on HTTPS
+    short_key = replace(base, app_secret_key="too-short", dev_bypass_email="")
+    with pytest.raises(RuntimeError, match="APP_SECRET_KEY"):
+        short_key.validate_runtime()
+
+    # Strong secret + dev_bypass_email still rejected on HTTPS
+    with_bypass = replace(base, app_secret_key="a-very-strong-random-secret-key-0123456789")
+    with pytest.raises(RuntimeError, match="GIVING_DEV_BYPASS_EMAIL"):
+        with_bypass.validate_runtime()
+
+    # Strong secret + no dev_bypass_email succeeds
+    ok_https = replace(
+        base,
+        app_secret_key="a-very-strong-random-secret-key-0123456789",
+        dev_bypass_email="",
+    )
+    ok_https.validate_runtime()
+
+    # Runtime endpoints also refuse dev bypass on HTTPS origins
+    https_client = TestClient(create_giving_app(with_bypass))
+    pub = https_client.get("/api/public-config").json()
+    assert pub["dev_bypass_enabled"] is False
+    assert https_client.post("/api/auth/dev-login").status_code == 403
+
+
+def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    import sentry_sdk
+
+    from app.sentry_setup import _traces_sampler, init_sentry
+
+    al_file = tmp_path / "giving.json"
+    al_file.write_text(
+        json.dumps(
+            {
+                "admins": ["alice@example.com"],
+                "members": ["bob@example.com"],
+                "model_defaults": {
+                    "admin_chat": "gemini-4-neon-high",
+                    "admin_heavy": "gemini-4-neon-xhigh",
+                    "member_chat": "gemini-helium-medium",
+                    "member_heavy": "gemini-4-neon-high",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = Settings(
+        root_dir=tmp_path,
+        data_dir=tmp_path / "data",
+        giving_origin="http://127.0.0.1:8150",
+        wake_origin="https://wake.example.com",
+        google_oauth_client_id="",
+        app_secret_key="test-secret-key-giving-0123456789abcdef",
+        admin_emails=frozenset({"alice@example.com"}),
+        member_emails=frozenset({"bob@example.com"}),
+        gemini_api_key="",
+        member_default_model="gemini-helium-high",
+        member_default_effort="high",
+        admin_default_model="gemini-4-neon-medium",
+        admin_default_effort="medium",
+        member_monthly_token_limit=0,
+        admin_gemini_dir=tmp_path / "gemini-admin",
+        agent_image="study-agent:latest",
+        sandbox_network="study_sandbox_net",
+        activity_touch_path=tmp_path / "run" / "last-active",
+        dev_bypass_email="",
+        allowlist_file=al_file,
+        sentry_backend_dsn="https://public@example.ingest.sentry.io/1",
+    )
+    defaults = cfg.effective_model_defaults()
+    assert defaults == {
+        "admin_chat": "gemini-4-neon-high",
+        "admin_heavy": "gemini-4-neon-xhigh",
+        "member_chat": "gemini-helium-medium",
+        "member_heavy": "gemini-4-neon-high",
+    }
+    assert cfg.effective_models_for_role("admin") == ("gemini-4-neon-high", "high")
+    assert cfg.effective_models_for_role("admin", workflow="heavy") == ("gemini-4-neon-xhigh", "xhigh")
+    assert cfg.effective_models_for_role("member") == ("gemini-helium-medium", "medium")
+    assert cfg.resolve_auto_model("member", workflow="heavy") == "gemini-4-neon-high"
+
+    # Legacy "models" key fallback still works when "model_defaults" is omitted
+    legacy_file = tmp_path / "giving_legacy.json"
+    legacy_file.write_text(
+        json.dumps(
+            {
+                "admins": ["alice@example.com"],
+                "members": [],
+                "models": {"admin_default_model": "gemini-4-neon-low", "admin_default_effort": "low"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy_cfg = replace(cfg, allowlist_file=legacy_file)
+    assert legacy_cfg.effective_models_for_role("admin") == ("gemini-4-neon-low", "low")
+
+    # Sentry uses data_collection={"user_info": False} and drops /healthz traces
+    captured: dict = {}
+    monkeypatch.setattr(sentry_sdk, "init", lambda **kw: captured.update(kw))
+    assert init_sentry(cfg) is True
+    assert "send_default_pii" not in captured
+    assert captured["data_collection"] == {"user_info": False}
+    assert captured["traces_sampler"]({"asgi_scope": {"path": "/healthz"}}) == 0.0
+    assert captured["traces_sampler"]({"asgi_scope": {"path": "/api/overview"}}) == 0.05
+    assert _traces_sampler({"asgi_scope": {"path": "/healthz"}}, 0.05) == 0.0
+

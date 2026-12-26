@@ -191,6 +191,10 @@ class Settings:
     member_monthly_usd_limit: float = 0.0
     app_monthly_token_limit: int = 0
     app_monthly_usd_limit: float = 0.0
+    admin_chat_model: str = ""
+    admin_heavy_model: str = ""
+    member_chat_model: str = ""
+    member_heavy_model: str = ""
     admin_auth_mode: str = "api_key"
     sentry_backend_dsn: str = ""
     sentry_frontend_dsn: str = ""
@@ -261,16 +265,24 @@ class Settings:
                 for k in ("member_monthly_usd_limit", "app_monthly_usd_limit"):
                     if k in raw_limits and raw_limits[k] not in (None, ""):
                         limits[k] = max(0.0, float(raw_limits[k]))
-                raw_models = raw.get("models") if isinstance(raw.get("models"), dict) else {}
-                model_defaults: dict[str, str] = {}
+                raw_defaults = (
+                    raw.get("model_defaults") if isinstance(raw.get("model_defaults"), dict) else {}
+                )
+                model_defaults: dict[str, str] = {
+                    str(k): str(v).strip()
+                    for k, v in raw_defaults.items()
+                    if k in {"admin_chat", "admin_heavy", "member_chat", "member_heavy"}
+                    and str(v or "").strip()
+                }
+                raw_legacy_models = raw.get("models") if isinstance(raw.get("models"), dict) else {}
                 for k in (
                     "admin_default_model",
                     "admin_default_effort",
                     "member_default_model",
                     "member_default_effort",
                 ):
-                    if raw_models.get(k):
-                        model_defaults[k] = str(raw_models[k]).strip()
+                    if raw_legacy_models.get(k):
+                        model_defaults[k] = str(raw_legacy_models[k]).strip()
                 cache.mtime_ns = st.st_mtime_ns
                 cache.size = st.st_size
                 cache.admins = admins
@@ -310,14 +322,57 @@ class Settings:
             ),
         }
 
-    def effective_models_for_role(self, role: str) -> tuple[str, str]:
+    def effective_model_defaults(self) -> dict[str, str]:
+        _, _, _, file_models = self.effective_policy()
+        admin_fallback = (
+            file_models.get("admin_default_model")
+            or self.admin_default_model
+            or "gemini-4-neon-medium"
+        )
+        member_fallback = (
+            file_models.get("member_default_model")
+            or self.member_default_model
+            or "gemini-helium-high"
+        )
+        return {
+            "admin_chat": file_models.get("admin_chat") or self.admin_chat_model or admin_fallback,
+            "admin_heavy": file_models.get("admin_heavy") or self.admin_heavy_model or admin_fallback,
+            "member_chat": file_models.get("member_chat") or self.member_chat_model or member_fallback,
+            "member_heavy": file_models.get("member_heavy") or self.member_heavy_model or member_fallback,
+        }
+
+    def resolve_auto_model(self, role: str, workflow: str = "chat") -> str:
+        defaults = self.effective_model_defaults()
+        is_admin_sub = role == "admin" and self.admin_auth_mode != "api_key"
+        if is_admin_sub:
+            return defaults["admin_chat"] if workflow == "chat" else defaults["admin_heavy"]
+        return defaults["member_chat"] if workflow == "chat" else defaults["member_heavy"]
+
+    def effective_models_for_role(self, role: str, workflow: str = "chat") -> tuple[str, str]:
         _, _, _, overrides = self.effective_policy()
+        is_heavy = workflow != "chat"
         if role == "admin":
-            model = overrides.get("admin_default_model") or self.admin_default_model
+            key = "admin_heavy" if is_heavy else "admin_chat"
+            model = (
+                overrides.get(key)
+                or (self.admin_heavy_model if is_heavy else self.admin_chat_model)
+                or overrides.get("admin_default_model")
+                or self.admin_default_model
+            )
             effort = overrides.get("admin_default_effort") or self.admin_default_effort
         else:
-            model = overrides.get("member_default_model") or self.member_default_model
+            key = "member_heavy" if is_heavy else "member_chat"
+            model = (
+                overrides.get(key)
+                or (self.member_heavy_model if is_heavy else self.member_chat_model)
+                or overrides.get("member_default_model")
+                or self.member_default_model
+            )
             effort = overrides.get("member_default_effort") or self.member_default_effort
+        for tier in ("low", "medium", "high", "xhigh"):
+            if model.endswith(f"-{tier}"):
+                effort = tier
+                break
         return model, effort
 
     def validate_runtime(self) -> None:
@@ -356,6 +411,10 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         member_monthly_usd_limit=max(0.0, float(os.environ.get("MEMBER_MONTHLY_USD_LIMIT", "0") or 0.0)),
         app_monthly_token_limit=max(0, int(os.environ.get("APP_MONTHLY_TOKEN_LIMIT", "0") or 0)),
         app_monthly_usd_limit=max(0.0, float(os.environ.get("APP_MONTHLY_USD_LIMIT", "0") or 0.0)),
+        admin_chat_model=os.environ.get("ADMIN_CHAT_MODEL", "").strip(),
+        admin_heavy_model=os.environ.get("ADMIN_HEAVY_MODEL", "").strip(),
+        member_chat_model=os.environ.get("MEMBER_CHAT_MODEL", "").strip(),
+        member_heavy_model=os.environ.get("MEMBER_HEAVY_MODEL", "").strip(),
         admin_auth_mode=os.environ.get("ADMIN_AUTH_MODE", "api_key").strip().lower(),
         admin_gemini_dir=Path(os.environ.get("ADMIN_GEMINI_DIR", "~/.gemini-study-admin")).expanduser(),
         agent_image=os.environ.get("TAX_AGENT_IMAGE", "study-agent:latest").strip(),

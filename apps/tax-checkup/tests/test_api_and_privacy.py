@@ -667,3 +667,53 @@ def test_spending_bridge_auto_creates_and_updates_hobby_llc(tmp_path: Path) -> N
     assert len(ents2) == 1
     assert ents2[0]["expenses_usd"] == 2_900.0
 
+
+def test_allowlist_model_defaults_and_static_html_script_tag(tmp_path: Path) -> None:
+    al_file = tmp_path / "tax.json"
+    al_file.write_text(
+        json.dumps(
+            {
+                "admins": ["alice@example.com"],
+                "members": ["bob@example.com"],
+                "model_defaults": {
+                    "admin_chat": "gemini-4-neon-high",
+                    "admin_heavy": "gemini-4-neon-xhigh",
+                    "member_chat": "gemini-helium-medium",
+                    "member_heavy": "gemini-4-neon-high",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    cfg = _make_settings(tmp_path, allowlist_file=al_file)
+    assert cfg.effective_model_defaults() == {
+        "admin_chat": "gemini-4-neon-high",
+        "admin_heavy": "gemini-4-neon-xhigh",
+        "member_chat": "gemini-helium-medium",
+        "member_heavy": "gemini-4-neon-high",
+    }
+    assert cfg.effective_models_for_role("admin") == ("gemini-4-neon-high", "high")
+    assert cfg.effective_models_for_role("admin", workflow="heavy") == ("gemini-4-neon-xhigh", "xhigh")
+    assert cfg.effective_models_for_role("member") == ("gemini-helium-medium", "medium")
+    assert cfg.resolve_auto_model("member", workflow="heavy") == "gemini-4-neon-high"
+
+    # Legacy "models" key fallback
+    legacy_al = tmp_path / "tax_legacy.json"
+    legacy_al.write_text(
+        json.dumps(
+            {
+                "admins": ["alice@example.com"],
+                "members": [],
+                "models": {"admin_default_model": "gemini-4-neon-low", "admin_default_effort": "low"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    legacy_cfg = _make_settings(tmp_path, allowlist_file=legacy_al)
+    assert legacy_cfg.effective_models_for_role("admin") == ("gemini-4-neon-low", "low")
+
+    # No stray duplicate </script> tag in index.html
+    html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "</script></script>" not in html
+
+

@@ -14,7 +14,7 @@ from typing import Any
 from pypdf import PdfReader
 
 _logger = logging.getLogger(__name__)
-_CUSTOM_BROKER_CACHE: dict[str, Any] = {"path": None, "mtime": None, "parsers": ()}
+_CUSTOM_BROKER_CACHE: dict[str, Any] = {"path": None, "mtime": None, "parsers": (), "errors": ()}
 
 
 def _load_custom_broker_parsers() -> tuple[Any, ...]:
@@ -26,27 +26,55 @@ def _load_custom_broker_parsers() -> tuple[Any, ...]:
         else Path(__file__).resolve().parents[1] / "data" / "custom_broker_parsers.py"
     )
     if not path.is_file():
-        _CUSTOM_BROKER_CACHE.update({"path": str(path), "mtime": None, "parsers": ()})
+        _CUSTOM_BROKER_CACHE.update({"path": str(path), "mtime": None, "parsers": (), "errors": ()})
         return ()
     try:
         mtime = path.stat().st_mtime_ns
-    except OSError:
+    except OSError as exc:
+        err = f"Unable to stat custom broker parsers {path}: {exc}"
+        _CUSTOM_BROKER_CACHE.update({"path": str(path), "mtime": None, "parsers": (), "errors": (err,)})
         return ()
     if _CUSTOM_BROKER_CACHE["path"] == str(path) and _CUSTOM_BROKER_CACHE["mtime"] == mtime:
         return _CUSTOM_BROKER_CACHE["parsers"]
     loaded: list[Any] = []
+    errors: list[str] = []
     try:
         spec = importlib.util.spec_from_file_location("portfolio_custom_broker_parsers", path)
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             raw = getattr(mod, "CUSTOM_BROKER_CSV_PARSERS", ()) or ()
-            loaded = [fn for fn in raw if callable(fn)]
+            if isinstance(raw, (list, tuple)):
+                for idx, fn in enumerate(raw):
+                    if callable(fn):
+                        loaded.append(fn)
+                    else:
+                        msg = f"CUSTOM_BROKER_CSV_PARSERS[{idx}] is not callable: {fn!r}"
+                        _logger.warning("%s", msg)
+                        errors.append(msg)
+            else:
+                msg = "CUSTOM_BROKER_CSV_PARSERS must be a list or tuple of callables."
+                _logger.warning("%s", msg)
+                errors.append(msg)
+        else:
+            msg = f"Could not create module spec for custom broker parsers at {path}."
+            _logger.warning("%s", msg)
+            errors.append(msg)
     except Exception as exc:  # noqa: BLE001
-        _logger.warning("Failed to load custom broker parsers from %s: %s", path, exc)
+        msg = f"Failed to load custom broker parsers from {path}: {exc}"
+        _logger.warning("%s", msg)
+        errors.append(msg)
     result = tuple(loaded)
-    _CUSTOM_BROKER_CACHE.update({"path": str(path), "mtime": mtime, "parsers": result})
+    _CUSTOM_BROKER_CACHE.update(
+        {"path": str(path), "mtime": mtime, "parsers": result, "errors": tuple(errors)}
+    )
     return result
+
+
+def get_custom_hook_errors() -> list[str]:
+    """Return any load/validation errors from data/custom_broker_parsers.py."""
+    _load_custom_broker_parsers()
+    return list(_CUSTOM_BROKER_CACHE["errors"])
 
 # ── PII Scrubbing ─────────────────────────────────────────────────────────────
 
@@ -426,23 +454,215 @@ def _account_name_from_filename(filename: str) -> str:
     return stem
 
 
+def _decode_csv_bytes(raw_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "latin-1"):
+        try:
+            return raw_bytes.decode(enc)
+        except UnicodeDecodeError:
+            continue
+    return raw_bytes.decode("utf-8", errors="replace")
+
+
+def _merge_redactions(target: dict[str, int], extra: dict[str, int]) -> None:
+    for key, count in extra.items():
+        if count > 0:
+            target[key] = target.get(key, 0) + int(count)
+
+
+def _coerce_optional_float(raw: Any) -> float | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+        return float(raw)
+    return parse_money(raw)
+
+
+def _normalize_custom_csv_result(
+    custom_result: dict[str, Any], raw_bytes: bytes, filename: str
+) -> dict[str, Any]:
+    """Normalize custom broker parser output to canonical import schema and scrub PII."""
+    text = _decode_csv_bytes(raw_bytes)
+    default_preview, default_redactions = scrub_pii(text[:2500])
+    default_institution = _detect_institution(text, filename)
+    default_date = _extract_date_from_text(text)
+
+    redactions: dict[str, int] = dict(default_redactions)
+    raw_redactions = custom_result.get("pii_redactions")
+    if isinstance(raw_redactions, dict):
+        for k, v in raw_redactions.items():
+            try:
+                iv = int(v)
+            except (TypeError, ValueError):
+                continue
+            if iv > 0:
+                redactions[str(k)] = max(redactions.get(str(k), 0), iv)
+
+    if custom_result.get("scrubbed_preview") is not None:
+        scrubbed_preview, preview_redactions = scrub_pii(str(custom_result.get("scrubbed_preview") or "")[:2500])
+        _merge_redactions(redactions, preview_redactions)
+    else:
+        scrubbed_preview = default_preview
+
+    top_inst_raw = str(custom_result.get("institution") or default_institution).strip() or "Brokerage"
+    top_institution, inst_redactions = scrub_pii(top_inst_raw)
+    _merge_redactions(redactions, inst_redactions)
+    top_institution = top_institution.strip() or "Brokerage"
+
+    top_as_of_date = str(
+        custom_result.get("as_of_date") or custom_result.get("statement_date") or default_date
+    ).strip()[:10] or default_date
+
+    norm_accounts: list[dict[str, Any]] = []
+    for raw_acct in custom_result.get("accounts") or []:
+        if not isinstance(raw_acct, dict):
+            continue
+        raw_acct_name = str(
+            raw_acct.get("account_name") or raw_acct.get("name") or f"{top_institution} Account"
+        ).strip()
+        acct_name, name_redactions = scrub_pii(raw_acct_name)
+        _merge_redactions(redactions, name_redactions)
+        acct_name = acct_name.strip() or f"{top_institution} Account"
+
+        raw_acct_inst = str(raw_acct.get("institution") or top_institution).strip()
+        acct_inst, a_inst_redactions = scrub_pii(raw_acct_inst)
+        _merge_redactions(redactions, a_inst_redactions)
+        acct_inst = acct_inst.strip() or top_institution
+
+        raw_mask = str(
+            raw_acct.get("account_mask") or raw_acct.get("account_number_mask") or ""
+        ).strip()
+        if raw_mask and not raw_mask.startswith("*") and len(re.sub(r"[^A-Za-z0-9]", "", raw_mask)) > 4:
+            redactions["account_numbers"] = redactions.get("account_numbers", 0) + 1
+        acct_mask = mask_account_number(raw_mask) if raw_mask else ""
+
+        inferred_type, inferred_bucket = infer_account_classification(
+            acct_name, str(raw_acct.get("account_type") or "")
+        )
+        acct_type = str(raw_acct.get("account_type") or inferred_type).strip() or inferred_type
+        tax_bucket = str(raw_acct.get("tax_bucket") or inferred_bucket).strip() or inferred_bucket
+
+        lbl_l = acct_name.lower()
+        is_daf_like = any(k in lbl_l for k in ("charitable", "donor-advised", "donor advised")) or bool(
+            re.search(r"\bdaf\b", lbl_l)
+        )
+        is_auto = (
+            bool(raw_acct["is_auto_rebalancing"])
+            if "is_auto_rebalancing" in raw_acct
+            else any(k in lbl_l for k in ("intelligent portfolio", "robo", "automated", "managed"))
+        )
+        include_in_import = (
+            bool(raw_acct["include_in_import"])
+            if "include_in_import" in raw_acct
+            else not is_daf_like
+        )
+        acct_as_of = str(
+            raw_acct.get("as_of_date") or raw_acct.get("statement_date") or top_as_of_date
+        ).strip()[:10] or top_as_of_date
+
+        norm_holdings: list[dict[str, Any]] = []
+        for raw_h in raw_acct.get("holdings") or []:
+            if not isinstance(raw_h, dict):
+                continue
+            raw_ticker = str(raw_h.get("ticker") or raw_h.get("symbol") or "").replace("*", "").strip().upper()
+            raw_h_name = str(raw_h.get("name") or raw_h.get("description") or raw_ticker or "Holding").strip()
+            clean_h_name, h_redactions = scrub_pii(raw_h_name)
+            _merge_redactions(redactions, h_redactions)
+            clean_h_name = clean_h_name.strip() or raw_ticker or "Holding"
+
+            shares = _coerce_optional_float(raw_h.get("shares") if "shares" in raw_h else raw_h.get("quantity"))
+            price = _coerce_optional_float(raw_h.get("price_usd") if "price_usd" in raw_h else raw_h.get("price"))
+            mv = _coerce_optional_float(
+                raw_h.get("market_value_usd") if "market_value_usd" in raw_h else raw_h.get("market_value")
+            )
+            if mv is None and shares is not None and price is not None:
+                mv = round(shares * price, 2)
+            if mv is None:
+                mv = 0.0
+            basis = _coerce_optional_float(
+                raw_h.get("cost_basis_usd") if "cost_basis_usd" in raw_h else raw_h.get("cost_basis")
+            )
+
+            if raw_h.get("is_cash") is not None:
+                is_cash = bool(raw_h["is_cash"])
+            else:
+                is_cash = (
+                    raw_ticker in _CASH_SYMBOLS
+                    or any(
+                        k in clean_h_name.lower()
+                        for k in (
+                            "money market",
+                            "cash & cash",
+                            "cash and cash",
+                            "core position",
+                            "settlement fund",
+                            "bank sweep",
+                        )
+                    )
+                    or raw_ticker.startswith("CASH")
+                )
+
+            ticker = "" if (is_cash and raw_ticker in {"CASH", "CASH & CASH INVESTMENTS", "CORE"}) else raw_ticker
+            if is_cash and not clean_h_name:
+                clean_h_name = ticker or "Cash & Money Market"
+
+            norm_holdings.append(
+                {
+                    "ticker": ticker,
+                    "name": clean_h_name,
+                    "shares": shares,
+                    "price_usd": price,
+                    "market_value_usd": round(mv, 2),
+                    "cost_basis_usd": None if basis is None else round(basis, 2),
+                    "has_short_term_lots": bool(raw_h.get("has_short_term_lots", False)),
+                    "is_cash": is_cash,
+                }
+            )
+
+        computed_total = round(sum(float(h["market_value_usd"]) for h in norm_holdings), 2)
+        reported_total = _coerce_optional_float(raw_acct.get("reported_total_usd"))
+        if reported_total is None:
+            reported_total = computed_total
+        else:
+            reported_total = round(reported_total, 2)
+
+        norm_accounts.append(
+            {
+                "account_name": acct_name,
+                "institution": acct_inst,
+                "account_mask": acct_mask,
+                "account_type": acct_type,
+                "tax_bucket": tax_bucket,
+                "is_auto_rebalancing": is_auto,
+                "include_in_import": include_in_import,
+                "as_of_date": acct_as_of,
+                "reported_total_usd": reported_total,
+                "computed_total_usd": computed_total,
+                "holdings": norm_holdings,
+            }
+        )
+
+    return {
+        "institution": top_institution,
+        "as_of_date": top_as_of_date,
+        "accounts": norm_accounts,
+        "scrubbed_preview": scrubbed_preview,
+        "pii_redactions": redactions,
+        "warnings": [str(w) for w in (custom_result.get("warnings") or [])],
+        "parser_mode": str(custom_result.get("parser_mode") or "custom_csv"),
+    }
+
+
 def parse_csv_statement(raw_bytes: bytes, filename: str = "statement.csv") -> dict[str, Any]:
     """Deterministically parse brokerage position CSVs (including Schwab All-Accounts multi-section exports) locally."""
     for custom_fn in _load_custom_broker_parsers():
         try:
             custom_result = custom_fn(raw_bytes, filename)
             if isinstance(custom_result, dict) and custom_result.get("accounts") is not None:
-                return custom_result
+                return _normalize_custom_csv_result(custom_result, raw_bytes, filename)
         except Exception as exc:  # noqa: BLE001
             _logger.warning("Custom broker parser %s failed: %s", getattr(custom_fn, "__name__", custom_fn), exc)
 
-    text = ""
-    for enc in ("utf-8-sig", "utf-8", "latin-1"):
-        try:
-            text = raw_bytes.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
+    text = _decode_csv_bytes(raw_bytes)
     if not text.strip():
         raise ValueError("CSV file is empty.")
 

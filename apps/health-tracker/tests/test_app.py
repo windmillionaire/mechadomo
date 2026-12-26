@@ -2780,6 +2780,61 @@ def test_android_web_share_target_manifest_sw_and_fallback(tmp_path: Path) -> No
     assert "drainPendingShares({ mode: \"online\" })" in app_js
 
 
+def test_push_keygen_cli_write_env_and_secret_safety(tmp_path: Path, capsys) -> None:
+    import stat
+
+    from app.push_keygen import main as keygen_main
+
+    # 1. Default invocation without flags warns and refuses to print secrets
+    rc_default = keygen_main([])
+    captured_default = capsys.readouterr()
+    assert rc_default == 2
+    assert "VAPID_PRIVATE_KEY=" not in captured_default.out
+    assert "PUSH_API_TOKEN=" not in captured_default.out
+    assert "--write-env" in captured_default.err
+
+    # 2. --write-env writes 0600 file and prints ONLY VAPID_PUBLIC_KEY + confirmation (never private key or token!)
+    env_file = tmp_path / "push-secrets.env"
+    rc_write = keygen_main(["--write-env", str(env_file)])
+    captured_write = capsys.readouterr()
+    assert rc_write == 0
+    assert env_file.is_file()
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+    kv = {}
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.strip().startswith("#"):
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+    assert set(kv.keys()) == {"VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUSH_API_TOKEN"}
+    assert len(kv["PUSH_API_TOKEN"]) == 64
+    assert kv["VAPID_PUBLIC_KEY"] in captured_write.out
+    assert str(env_file) in captured_write.out
+    assert kv["VAPID_PRIVATE_KEY"] not in captured_write.out
+    assert kv["VAPID_PRIVATE_KEY"] not in captured_write.err
+    assert kv["PUSH_API_TOKEN"] not in captured_write.out
+    assert kv["PUSH_API_TOKEN"] not in captured_write.err
+
+    # 3. Re-running --write-env preserves unrelated lines in an existing file and keeps 0600
+    env_file.write_text("# Keep comment\nEXISTING_VAR=hello\n" + env_file.read_text(encoding="utf-8"), encoding="utf-8")
+    assert keygen_main(["--write-env", str(env_file)]) == 0
+    _ = capsys.readouterr()
+    updated_text = env_file.read_text(encoding="utf-8")
+    assert "# Keep comment" in updated_text
+    assert "EXISTING_VAR=hello" in updated_text
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+    # 4. --print-secrets prints full credentials with stderr warning
+    rc_print = keygen_main(["--print-secrets"])
+    captured_print = capsys.readouterr()
+    assert rc_print == 0
+    assert "VAPID_PUBLIC_KEY=" in captured_print.out
+    assert "VAPID_PRIVATE_KEY=" in captured_print.out
+    assert "PUSH_API_TOKEN=" in captured_print.out
+    assert "Warning:" in captured_print.err
+
+
+
 
 
 

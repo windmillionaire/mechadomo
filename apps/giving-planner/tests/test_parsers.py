@@ -139,3 +139,87 @@ def test_scrub_text_redacts_pii() -> None:
     assert "123456789012" not in cleaned
     assert "****9012" in cleaned
     assert "20261201" in cleaned
+
+
+def test_custom_giving_dialect_normalization_pii_scrubbing_and_hook_errors(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from app.parsers import get_custom_hook_errors
+
+    hook = tmp_path / "custom_parsers.py"
+    hook.write_text(
+        """
+CUSTOM_GIVING_DIALECTS = [
+    {
+        "name": "minimal_daf",
+        "match": lambda cols: {"dt", "kind", "payee", "amt", "note"}.issubset(cols),
+        "parse_row": lambda r: (
+            {
+                "kind": "contribution",
+                "contrib_date": r["dt"],
+                "fmv_usd": r["amt"],
+                "symbol": "vti",
+                "asset_description": r["note"],
+                "memo": f"Contact donor@example.com 555-222-3333",
+            }
+            if r["kind"] == "contrib"
+            else {
+                "kind": "grant",
+                "grant_date": r["dt"],
+                "org_name": r["payee"],
+                "amount_usd": r["amt"],
+                "designation": r["note"],
+                "memo": "SSN 123-45-6789 acct 987654321012",
+            }
+        ),
+    }
+]
+""",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GIVING_CUSTOM_PARSERS_FILE", str(hook))
+    assert get_custom_hook_errors() == []
+
+    csv_text = (
+        "Dt,Kind,Payee,Amt,Note\n"
+        '12/01/2026,grant,Local Food Bank (alice@example.com),"$250.00",For Pantry 555-999-8888\n'
+        '12/02/2026,contrib,N/A,"$1,500.00",Journaled from acct 111122223333\n'
+    )
+    res = parse_giving_csv(csv_text)
+    assert res["detected_format"] == "custom:minimal_daf"
+    assert len(res["grants"]) == 1
+    assert len(res["contributions"]) == 1
+
+    g = res["grants"][0]
+    assert g["grant_date"] == "2026-12-01"
+    assert g["amount_usd"] == 250.0
+    assert g["channel"] == "daf"
+    assert g["status"] == "approved"
+    assert g["paid_date"] == ""
+    assert g["ein"] == ""
+    assert "alice@example.com" not in g["org_name"]
+    assert "555-999-8888" not in g["designation"]
+    assert "123-45-6789" not in g["memo"]
+    assert "987654321012" not in g["memo"]
+    assert "****1012" in g["memo"]
+
+    c = res["contributions"][0]
+    assert c["contrib_date"] == "2026-12-02"
+    assert c["raw_date"] == "2026-12-02"
+    assert c["date_estimated"] is False
+    assert c["symbol"] == "VTI"
+    assert c["asset_kind"] == "stock"
+    assert c["fmv_usd"] == 1500.0
+    assert "111122223333" not in c["asset_description"]
+    assert "****3333" in c["asset_description"]
+    assert "donor@example.com" not in c["memo"]
+    assert "555-222-3333" not in c["memo"]
+
+    # Broken hook file surfaces error via get_custom_hook_errors() without crashing built-in parsing
+    bad_hook = tmp_path / "broken_parsers.py"
+    bad_hook.write_text("def broken(:\n", encoding="utf-8")
+    monkeypatch.setenv("GIVING_CUSTOM_PARSERS_FILE", str(bad_hook))
+    errs = get_custom_hook_errors()
+    assert len(errs) == 1
+    assert "broken_parsers.py" in errs[0]
+

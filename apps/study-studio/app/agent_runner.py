@@ -147,6 +147,7 @@ class DockerAgyRunner:
             cmd = [
                 "docker", "run", "--rm", "--init",
                 "--name", container_name,
+                "--label", "wake-hub.keep-awake=true",
                 "--network", self.settings.sandbox_network,
                 "--dns", "1.1.1.1", "--dns", "8.8.8.8",
                 "--cap-drop=ALL",

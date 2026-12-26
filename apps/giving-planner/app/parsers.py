@@ -14,7 +14,7 @@ from typing import Any
 from app.db import normalize_ein, normalize_org_key
 
 _logger = logging.getLogger("giving_planner.parsers")
-_CUSTOM_CACHE: dict[str, Any] = {"path": None, "mtime": None, "data": None}
+_CUSTOM_CACHE: dict[str, Any] = {"path": None, "mtime": None, "data": None, "errors": ()}
 
 
 def _load_custom_parsers() -> dict[str, Any]:
@@ -26,31 +26,145 @@ def _load_custom_parsers() -> dict[str, Any]:
         else Path(__file__).resolve().parents[1] / "data" / "custom_parsers.py"
     )
     if not path.is_file():
-        _CUSTOM_CACHE.update({"path": str(path), "mtime": None, "data": {}})
+        _CUSTOM_CACHE.update({"path": str(path), "mtime": None, "data": {}, "errors": ()})
         return {}
     try:
         mtime = path.stat().st_mtime_ns
-    except OSError:
+    except OSError as exc:
+        err = f"Unable to stat custom parsers {path}: {exc}"
+        _CUSTOM_CACHE.update({"path": str(path), "mtime": None, "data": {}, "errors": (err,)})
         return {}
     if _CUSTOM_CACHE["path"] == str(path) and _CUSTOM_CACHE["mtime"] == mtime and _CUSTOM_CACHE["data"] is not None:
         return _CUSTOM_CACHE["data"]
     data: dict[str, Any] = {}
+    errors: list[str] = []
     try:
         spec = importlib.util.spec_from_file_location("giving_custom_parsers", path)
         if spec and spec.loader:
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
-            raw_dialects = getattr(mod, "CUSTOM_GIVING_DIALECTS", ()) or getattr(mod, "CUSTOM_CSV_DIALECTS", ()) or ()
-            data["dialects"] = [
-                d
-                for d in raw_dialects
-                if isinstance(d, dict) and callable(d.get("match")) and callable(d.get("parse_row"))
-            ]
+            raw_dialects = getattr(mod, "CUSTOM_GIVING_DIALECTS", None)
+            if raw_dialects is None:
+                raw_dialects = getattr(mod, "CUSTOM_CSV_DIALECTS", ()) or ()
+            dialects: list[dict[str, Any]] = []
+            for idx, d in enumerate(raw_dialects or ()):
+                if isinstance(d, dict) and callable(d.get("match")) and callable(d.get("parse_row")):
+                    dialects.append(d)
+                else:
+                    msg = f"Custom giving dialect at index {idx} is missing callable 'match'/'parse_row'."
+                    _logger.warning("%s", msg)
+                    errors.append(msg)
+            data["dialects"] = dialects
+        else:
+            msg = f"Could not create module spec for custom parsers at {path}."
+            _logger.warning("%s", msg)
+            errors.append(msg)
     except Exception as exc:
-        _logger.warning("Failed to load custom parsers from %s: %s", path, exc)
+        msg = f"Failed to load custom parsers from {path}: {exc}"
+        _logger.warning("%s", msg)
+        errors.append(msg)
         data = {}
-    _CUSTOM_CACHE.update({"path": str(path), "mtime": mtime, "data": data})
+    _CUSTOM_CACHE.update({"path": str(path), "mtime": mtime, "data": data, "errors": tuple(errors)})
     return data
+
+
+def get_custom_hook_errors() -> list[str]:
+    """Return any load/validation errors from data/custom_parsers.py."""
+    _load_custom_parsers()
+    return list(_CUSTOM_CACHE["errors"])
+
+
+def _normalize_custom_grant_row(parsed: dict[str, Any]) -> dict[str, Any] | None:
+    gdate = parse_date(parsed.get("grant_date") or parsed.get("date"))
+    amt_raw = parsed.get("amount_usd") if parsed.get("amount_usd") is not None else parsed.get("amount")
+    if isinstance(amt_raw, (int, float)) and not isinstance(amt_raw, bool):
+        amt: float | None = float(amt_raw)
+    else:
+        amt = parse_money(amt_raw)
+    raw_org = str(parsed.get("org_name") or parsed.get("organization") or parsed.get("charity") or "")
+    org_name = " ".join(scrub_text(raw_org).split())[:160]
+    if not gdate or not org_name or amt is None or amt == 0:
+        return None
+    paid_dt = parse_date(parsed.get("paid_date")) or ""
+    ch_raw = str(parsed.get("channel") or "daf").strip().lower()
+    if ch_raw in {"daf", "direct", "employer_match"}:
+        channel = ch_raw
+    elif "direct" in ch_raw or "card" in ch_raw:
+        channel = "direct"
+    elif "match" in ch_raw:
+        channel = "employer_match"
+    else:
+        channel = "daf"
+    return {
+        "grant_date": gdate,
+        "paid_date": paid_dt,
+        "org_name": org_name,
+        "ein": normalize_ein(str(parsed.get("ein") or "")),
+        "amount_usd": round(abs(amt), 2),
+        "channel": channel,
+        "status": _norm_grant_status(str(parsed.get("status") or "approved")),
+        "designation": scrub_text(str(parsed.get("designation") or ""))[:300],
+        "external_ref": scrub_text(str(parsed.get("external_ref") or ""))[:80],
+        "memo": scrub_text(str(parsed.get("memo") or ""))[:300],
+    }
+
+
+def _normalize_custom_contribution_row(
+    parsed: dict[str, Any], *, as_of_date: str | None
+) -> dict[str, Any] | None:
+    raw_dt_in = parsed.get("contrib_date") or parsed.get("date")
+    parsed_dt = parse_date(raw_dt_in)
+    fmv_raw = parsed.get("fmv_usd") if parsed.get("fmv_usd") is not None else parsed.get("amount")
+    if isinstance(fmv_raw, (int, float)) and not isinstance(fmv_raw, bool):
+        fmv: float | None = float(fmv_raw)
+    else:
+        fmv = parse_money(fmv_raw)
+    if fmv is None or fmv == 0:
+        return None
+    fallback_dt = as_of_date or date.today().isoformat()
+    if not parsed_dt or parsed_dt in _SENTINEL_DATES:
+        contrib_dt = fallback_dt
+        raw_date_val = parse_date(parsed.get("raw_date")) or parsed_dt or "2001-01-01"
+        date_estimated = True if "date_estimated" not in parsed else bool(parsed["date_estimated"])
+    else:
+        contrib_dt = parsed_dt
+        raw_date_val = parse_date(parsed.get("raw_date")) or parsed_dt
+        date_estimated = bool(parsed.get("date_estimated", False))
+
+    symbol = str(parsed.get("symbol") or "").strip().upper()[:20]
+    asset_desc = scrub_text(str(parsed.get("asset_description") or parsed.get("description") or ""))[:160]
+    asset_source = scrub_text(str(parsed.get("asset_source") or ""))[:60]
+    asset_kind = str(parsed.get("asset_kind") or "").strip().lower() or _norm_asset_kind("", symbol, asset_desc)
+
+    shares_raw = parsed.get("shares")
+    if isinstance(shares_raw, (int, float)) and not isinstance(shares_raw, bool):
+        shares: float | None = float(shares_raw)
+    else:
+        shares = parse_float(shares_raw)
+
+    basis_raw = parsed.get("cost_basis_usd")
+    if isinstance(basis_raw, (int, float)) and not isinstance(basis_raw, bool):
+        basis: float | None = abs(float(basis_raw))
+    else:
+        parsed_basis = parse_money(basis_raw)
+        basis = abs(parsed_basis) if parsed_basis is not None else None
+
+    status = str(parsed.get("status") or "complete").strip().lower()[:40] or "complete"
+    return {
+        "contrib_date": contrib_dt,
+        "raw_date": raw_date_val,
+        "date_estimated": date_estimated,
+        "asset_kind": asset_kind,
+        "asset_source": asset_source,
+        "symbol": symbol,
+        "asset_description": asset_desc,
+        "shares": shares,
+        "fmv_usd": round(abs(fmv), 2),
+        "cost_basis_usd": basis,
+        "status": status,
+        "external_ref": scrub_text(str(parsed.get("external_ref") or ""))[:80],
+        "memo": scrub_text(str(parsed.get("memo") or ""))[:300],
+    }
 
 
 # ── PII Scrubbing ────────────────────────────────────────────────────────────
@@ -451,15 +565,30 @@ def parse_giving_csv(
             continue
 
         if custom_dialect is not None:
-            parsed = custom_dialect["parse_row"](rec)
-            if not parsed:
+            try:
+                parsed = custom_dialect["parse_row"](rec)
+            except Exception as exc:
+                _logger.warning("Custom giving parser row failed: %s", exc)
                 rows_skipped += 1
                 continue
-            kind = str(parsed.get("kind") or "grant").lower()
+            if not isinstance(parsed, dict) or not parsed:
+                rows_skipped += 1
+                continue
+            kind = str(parsed.get("kind") or "grant").strip().lower()
             if kind == "contribution":
-                contribs_raw.append(parsed)
+                norm_c = _normalize_custom_contribution_row(parsed, as_of_date=as_of_date)
+                if not norm_c:
+                    rows_skipped += 1
+                    continue
+                if norm_c.get("date_estimated"):
+                    estimated_date_count += 1
+                contribs_raw.append(norm_c)
             else:
-                grants_raw.append(parsed)
+                norm_g = _normalize_custom_grant_row(parsed)
+                if not norm_g:
+                    rows_skipped += 1
+                    continue
+                grants_raw.append(norm_g)
             continue
 
         if fmt == "mapped_csv" and cmap:
