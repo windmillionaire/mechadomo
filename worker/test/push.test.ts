@@ -462,4 +462,92 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		expect(customPayload.badge).toBe("/static/badge-96.png");
 		expect(customPayload.tag).toBe("focus-custom");
 	});
+
+	it("lists active user subscriptions and injects daily-summary body into scheduled pushes", async () => {
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+
+		await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/subscriptions/sub_rundown_01", {
+				method: "PUT",
+				headers: {
+					Authorization: "Bearer test-push-secret-token",
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					app_key: "health",
+					user_key: "usr_rundown_1",
+					endpoint: "https://fcm.googleapis.com/fcm/send/rundown-1",
+					p256dh: keys.p256dh,
+					auth: keys.auth,
+					device_label: "Android PWA",
+					timezone: "UTC",
+					enabled: true,
+					reminders: [
+						{
+							id: "evening",
+							enabled: true,
+							time: "20:30",
+							title: "Evening Health Check-In",
+							body: "Default fallback body.",
+							url: "/#tab=today&checkin=1",
+							skip_if_done: true,
+							done_slot: "evening",
+						},
+					],
+				}),
+			}),
+			env,
+		);
+
+		const listResp = await worker.fetch(
+			new Request(
+				"https://health.example.com/_toolbox/push/subscriptions?app_key=health&user_key=usr_rundown_1",
+				{ headers: { Authorization: "Bearer test-push-secret-token" } },
+			),
+			env,
+		);
+		expect(listResp.status).toBe(200);
+		const listed = await listResp.json<{ ok: boolean; sub_ids: Array<string>; count: number }>();
+		expect(listed.sub_ids).toEqual(["sub_rundown_01"]);
+		expect(listed.count).toBe(1);
+
+		const sumResp = await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/daily-summary", {
+				method: "POST",
+				headers: {
+					Authorization: "Bearer test-push-secret-token",
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					app_key: "health",
+					user_key: "usr_rundown_1",
+					slot: "evening",
+					local_date: "2026-06-20",
+					body: "Today: 3 meals (~1,800 kcal), 30m walk. How was your energy (1–5)?",
+				}),
+			}),
+			env,
+		);
+		expect(sumResp.status).toBe(200);
+
+		const webpushMod = await import("../src/webpush.ts");
+		const sendSpy = vi.spyOn(webpushMod, "sendWebPush").mockResolvedValue({
+			ok: true,
+			status: 201,
+			expired: false,
+		});
+
+		const runWithSummary = await runScheduledPushCheck(env, new Date("2026-06-20T20:35:00Z"));
+		expect(runWithSummary.sent).toBe(1);
+		expect(sendSpy.mock.calls[0][0].payload.body).toBe(
+			"Today: 3 meals (~1,800 kcal), 30m walk. How was your energy (1–5)?",
+		);
+		expect(sendSpy.mock.calls[0][0].urgency).toBe("high");
+
+		// Next day without a summary falls back to default rule body
+		const runFallback = await runScheduledPushCheck(env, new Date("2026-06-21T20:35:00Z"));
+		expect(runFallback.sent).toBe(1);
+		expect(sendSpy.mock.calls[1][0].payload.body).toBe("Default fallback body.");
+	});
 });

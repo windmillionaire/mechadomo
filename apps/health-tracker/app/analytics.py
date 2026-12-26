@@ -846,7 +846,7 @@ def compute_routine_and_nudges(
         "sleep_days": _cnt(lambda r: r.get("sleep_hours") is not None),
         "meal_days": _cnt(lambda r: (r.get("meal_count") or 0) > 0),
         "activity_days": _cnt(lambda r: (r.get("active_min") or 0) > 0),
-        "checkin_days": _cnt(lambda r: r.get("energy") is not None or r.get("mood") is not None),
+        "checkin_days": _cnt(lambda r: r.get("energy") is not None),
     }
 
     today_entries = [e for e in entries if str(e.get("local_date") or "")[:10] == today_str]
@@ -862,16 +862,8 @@ def compute_routine_and_nudges(
         and (e.get("meal_slot") == "dinner" or _hour_of(str(e.get("occurred_at") or "")) >= 17)
         for e in today_entries
     )
-    checkin_complete = (
-        today_rec.get("energy") is not None
-        and today_rec.get("mood") is not None
-        and today_rec.get("stress") is not None
-    )
-    checkin_any = (
-        today_rec.get("energy") is not None
-        or today_rec.get("mood") is not None
-        or today_rec.get("stress") is not None
-    )
+    checkin_complete = today_rec.get("energy") is not None
+    checkin_any = today_rec.get("energy") is not None
 
     due_med_stacks = [
         st
@@ -891,20 +883,37 @@ def compute_routine_and_nudges(
     )
     is_evening = local_hour >= 18
 
+    meds_taken_today = [
+        f"{m['name']} {m.get('dose') or ''}".strip()
+        for st in med_stacks
+        for m in (st.get("meds") or [])
+        if m.get("taken")
+    ]
+
     today_summary = {
         "date": today_str,
         "local_hour": local_hour,
         "has_bp_am": has_bp_am,
         "has_bp_pm": has_bp_pm,
         "has_bp_any": has_bp_any,
+        "bp_systolic": today_rec.get("bp_systolic"),
+        "bp_diastolic": today_rec.get("bp_diastolic"),
         "has_weight": has_weight,
+        "weight_lb": today_rec.get("weight_lb"),
         "has_sleep": has_sleep,
+        "sleep_hours": today_rec.get("sleep_hours"),
+        "energy": today_rec.get("energy"),
         "meal_count": int(today_rec.get("meal_count") or 0),
+        "kcal_est": int(round(today_rec.get("kcal_est") or 0)),
+        "protein_g": round(float(today_rec.get("protein_g") or 0), 1),
+        "fiber_g": round(float(today_rec.get("fiber_g") or 0), 1),
+        "sodium_mg": int(round(today_rec.get("sodium_mg") or 0)),
         "has_dinner": has_dinner,
         "active_min": int(today_rec.get("active_min") or 0),
         "walk_min": int(today_rec.get("walk_min") or 0),
         "caffeine_mg": int(today_rec.get("caffeine_mg") or 0),
         "std_drinks": float(today_rec.get("std_drinks") or 0),
+        "meds_taken": meds_taken_today,
         "checkin_complete": checkin_complete,
         "checkin_any": checkin_any,
         "entries_logged": [
@@ -1100,19 +1109,6 @@ def compute_routine_and_nudges(
                 }
             )
 
-    # 7. Subjective 1-5 check-in in evening if tracked and unset
-    if is_evening and not checkin_any and (routine_baseline["checkin_days"] >= 3 or routine_baseline["logged_days"] >= 3):
-        _add_nudge(
-            {
-                "id": "subjective_checkin",
-                "label": "Rate energy / mood / stress",
-                "action": "focus_checkin",
-                "tone": "neutral",
-                "source": "routine",
-                "dismiss_key": f"{today_str}:subjective_checkin",
-            }
-        )
-
     return {
         "routine_baseline": routine_baseline,
         "today_summary": today_summary,
@@ -1126,6 +1122,71 @@ def compute_routine_and_nudges(
             "has_messages": checkin_thread_msg_count > 0,
         },
     }
+
+
+def build_evening_push_rundown(dashboard: dict[str, Any]) -> str:
+    """Build a compact (<=250 char) evening push notification body with today's rundown & wrap-up questions."""
+    ts = dashboard.get("today_summary") or {}
+    rb = dashboard.get("routine_baseline") or {}
+    parts: list[str] = []
+
+    meals = int(ts.get("meal_count") or 0)
+    kcal = int(ts.get("kcal_est") or 0)
+    if meals > 0:
+        meal_lbl = f"{meals} meal" if meals == 1 else f"{meals} meals"
+        parts.append(f"{meal_lbl} (~{kcal:,} kcal)" if kcal > 0 else meal_lbl)
+
+    active_min = int(ts.get("active_min") or 0)
+    if active_min > 0:
+        parts.append(f"{active_min}m active")
+
+    if ts.get("bp_systolic") is not None and ts.get("bp_diastolic") is not None:
+        parts.append(f"BP {round(float(ts['bp_systolic']))}/{round(float(ts['bp_diastolic']))}")
+
+    if ts.get("sleep_hours") is not None:
+        sh = round(float(ts["sleep_hours"]), 1)
+        parts.append(f"{sh:g}h sleep")
+
+    if ts.get("weight_lb") is not None:
+        parts.append(f"{round(float(ts['weight_lb']), 1):g} lb")
+
+    std_drinks = float(ts.get("std_drinks") or 0)
+    if std_drinks > 0:
+        drk = f"{std_drinks:g}"
+        parts.append(f"{drk} {'drink' if std_drinks == 1 else 'drinks'}")
+
+    rundown = f"Today: {', '.join(parts)}." if parts else "Nothing logged yet today."
+
+    asks: list[str] = []
+    due_meds = ts.get("due_med_stacks") or []
+    evening_meds = [m for m in due_meds if m.get("slot") in {"evening", "bedtime", "weekly"}]
+    if evening_meds:
+        asks.append(evening_meds[0]["label"].replace(" Medications", " meds").lower())
+    if meals > 0 and not ts.get("has_dinner"):
+        asks.append("dinner")
+    if int(rb.get("bp_pm_days") or 0) >= 3 and not ts.get("has_bp_pm"):
+        asks.append("evening BP")
+
+    needs_energy = ts.get("energy") is None
+    if needs_energy and asks:
+        question = f"Any {' / '.join(asks[:2])}? How was your energy (1–5)?"
+    elif needs_energy:
+        question = "How was your energy today (1–5)? Tap to wrap up."
+    elif asks:
+        question = f"Still open: {', '.join(asks[:2])}. Tap to wrap up."
+    else:
+        question = "Tap for your full rundown & evening wrap-up."
+
+    full = f"{rundown} {question}".strip()
+    if len(full) <= 250:
+        return full
+    # Trim rundown items from the end while keeping the question intact
+    while len(parts) > 1:
+        parts.pop()
+        candidate = f"Today: {', '.join(parts)}. {question}".strip()
+        if len(candidate) <= 250:
+            return candidate
+    return full[:249].rstrip() + "…"
 
 
 def compute_dashboard(

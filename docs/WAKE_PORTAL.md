@@ -175,4 +175,6 @@ One KV namespace and one VAPID keypair serve the entire suite (`app_key`: `healt
    ./setup.sh reload --app health --json
    ```
    *(`PUSH_WORKER_URL` defaults to `HEALTH_ORIGIN` automatically on HTTPS.)*
-   Open **Meds, Labs & Profile → Push Reminders**, tap **Enable on This Device**, and tap **Send Test Notification**. On iOS/iPadOS, add Health to the Home Screen first (**Share → Add to Home Screen**) before enabling notifications.
+   Open **Settings → Push Reminders**, tap **Enable on This Device**, and tap **Send Test Notification**. On iOS/iPadOS, add Health to the Home Screen first (**Share → Add to Home Screen**) before enabling notifications.
+
+   > **Subscription lifecycle & troubleshooting:** Routine `sw.js` or app updates keep your existing push subscription intact. However, **installing/reinstalling a Home Screen PWA (Android WebAPK or iOS PWA)**, **clearing browser/site data**, **rotating `VAPID_PUBLIC_KEY`/`VAPID_PRIVATE_KEY`**, or routine FCM/APNs token expiration (`404`/`410`) invalidates the old endpoint (and the Worker cron removes expired entries from `PUSH_KV`). Health Tracker reconciles active Worker subscriptions automatically and self-heals drifted tokens on the next app open, or you can open **Settings → Push Reminders** and tap **Enable on This Device** → **Send Test Notification** to verify delivery anytime.

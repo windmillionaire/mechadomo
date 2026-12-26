@@ -18,7 +18,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from app.agent_runner import DockerAgyRunner
-from app.analytics import build_daily_series, build_doctor_summary, compute_dashboard
+from app.analytics import (
+    build_daily_series,
+    build_doctor_summary,
+    build_evening_push_rundown,
+    compute_dashboard,
+)
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id
@@ -587,6 +592,52 @@ def create_health_app(
             daemon=True,
         ).start()
 
+    def _compute_live_evening_rundown(uid: str, tz_name: str) -> tuple[str, str]:
+        now_local = now_in_tz(tz_name)
+        ref_today = now_local.date()
+        today_s = ref_today.isoformat()
+        profile = db.get_profile(uid)
+        checkin_thread = db.get_checkin_thread(uid, today_s)
+        checkin_msg_cnt = len(db.list_messages(uid, checkin_thread["id"])) if checkin_thread else 0
+        dash = compute_dashboard(
+            profile=profile,
+            entries=db.list_entries(uid, limit=250),
+            vitals=db.list_vitals(uid, limit=250),
+            meds=db.list_meds(uid),
+            med_events=db.list_med_events(uid, limit=250),
+            labs=[],
+            interventions=db.list_interventions(uid),
+            checkins=db.list_intervention_checkins(uid),
+            days=14,
+            today=ref_today,
+            local_hour=now_local.hour,
+            checkin_thread=checkin_thread,
+            checkin_thread_msg_count=checkin_msg_cnt,
+        )
+        return today_s, build_evening_push_rundown(dash)
+
+    def _fire_push_daily_summary(uid: str, tz_name: str) -> None:
+        updater = getattr(push, "update_daily_summary_safe", None)
+        if not push.configured or not callable(updater):
+            return
+        if not db.list_push_subscriptions(uid):
+            return
+
+        def _worker() -> None:
+            try:
+                today_s, rundown = _compute_live_evening_rundown(uid, tz_name)
+                updater(
+                    user_id=uid,
+                    slot="evening",
+                    local_date=today_s,
+                    title="Evening Health Check-In",
+                    body=rundown,
+                )
+            except Exception as exc:
+                logger.debug("Push daily-summary computation skipped: %s", exc)
+
+        threading.Thread(target=_worker, daemon=True).start()
+
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
     def _current_user(request: Request) -> dict[str, Any]:
@@ -1134,7 +1185,7 @@ def create_health_app(
         for v in committed.get("vitals") or []:
             vt = v.get("vital_type")
             vdate = str(v.get("local_date") or eff_date)[:10]
-            if vt == "checkin":
+            if vt == "checkin" and v.get("energy") is not None:
                 _fire_push_mark_done(uid, "evening", vdate)
             elif vt in {"bp", "weight"} and (
                 v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
@@ -1146,6 +1197,8 @@ def create_health_app(
             + len(committed["med_events"])
             + len(committed["labs"])
         )
+        if total_saved > 0:
+            _fire_push_daily_summary(uid, tz)
         summary_txt = final_parsed.get("summary") or ""
         if has_file and total_saved == 0:
             logger.warning(
@@ -1258,24 +1311,31 @@ def create_health_app(
     def create_entry(
         request: Request, req: EntryCreateRequest, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
+        tz = _user_tz(request, user["id"])
         data = req.model_dump()
         if not data.get("local_date"):
-            data["local_date"] = today_iso_in_tz(_user_tz(request, user["id"]))
-        return db.create_entry(user["id"], data)
+            data["local_date"] = today_iso_in_tz(tz)
+        created = db.create_entry(user["id"], data)
+        _fire_push_daily_summary(user["id"], tz)
+        return created
 
     @app.patch("/api/entries/{entry_id}")
     def update_entry(
-        entry_id: str, req: EntryUpdateRequest, user: dict[str, Any] = Depends(_current_user)
+        request: Request, entry_id: str, req: EntryUpdateRequest, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
         updated = db.update_entry(user["id"], entry_id, req.model_dump(exclude_none=True))
         if not updated:
             raise HTTPException(status_code=404, detail="Entry not found.")
+        _fire_push_daily_summary(user["id"], _user_tz(request, user["id"]))
         return updated
 
     @app.delete("/api/entries/{entry_id}")
-    def delete_entry(entry_id: str, user: dict[str, Any] = Depends(_current_user)) -> dict[str, bool]:
+    def delete_entry(
+        request: Request, entry_id: str, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, bool]:
         if not db.delete_entry(user["id"], entry_id):
             raise HTTPException(status_code=404, detail="Entry not found.")
+        _fire_push_daily_summary(user["id"], _user_tz(request, user["id"]))
         return {"ok": True}
 
     # ── Vitals CRUD ───────────────────────────────────────────────────────────
@@ -1303,7 +1363,8 @@ def create_health_app(
                 status_code=400,
                 detail="Blood pressure readings require both systolic and diastolic values.",
             )
-        today_s = today_iso_in_tz(_user_tz(request, user["id"]))
+        tz = _user_tz(request, user["id"])
+        today_s = today_iso_in_tz(tz)
         if req.vital_type == "checkin":
             ld = (req.local_date or today_s)[:10]
             rec = req.recorded_at or f"{ld}T12:00"
@@ -1316,7 +1377,9 @@ def create_health_app(
                 stress=req.stress,
                 notes=req.notes,
             )
-            _fire_push_mark_done(user["id"], "evening", ld)
+            if req.energy is not None:
+                _fire_push_mark_done(user["id"], "evening", ld)
+            _fire_push_daily_summary(user["id"], tz)
             return row
         data = req.model_dump()
         if not data.get("local_date"):
@@ -1326,21 +1389,26 @@ def create_health_app(
             req.time_of_day == "am" or str(row.get("recorded_at") or "")[11:13] < "12"
         ):
             _fire_push_mark_done(user["id"], "morning", str(row["local_date"])[:10])
+        _fire_push_daily_summary(user["id"], tz)
         return row
 
     @app.patch("/api/vitals/{vital_id}")
     def update_vital(
-        vital_id: str, req: VitalUpdateRequest, user: dict[str, Any] = Depends(_current_user)
+        request: Request, vital_id: str, req: VitalUpdateRequest, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
         updated = db.update_vital(user["id"], vital_id, req.model_dump(exclude_none=True))
         if not updated:
             raise HTTPException(status_code=404, detail="Vital not found.")
+        _fire_push_daily_summary(user["id"], _user_tz(request, user["id"]))
         return updated
 
     @app.delete("/api/vitals/{vital_id}")
-    def delete_vital(vital_id: str, user: dict[str, Any] = Depends(_current_user)) -> dict[str, bool]:
+    def delete_vital(
+        request: Request, vital_id: str, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, bool]:
         if not db.delete_vital(user["id"], vital_id):
             raise HTTPException(status_code=404, detail="Vital not found.")
+        _fire_push_daily_summary(user["id"], _user_tz(request, user["id"]))
         return {"ok": True}
 
     # ── Medications & Supplements ─────────────────────────────────────────────
@@ -1428,7 +1496,8 @@ def create_health_app(
     def log_med_stack(
         request: Request, req: MedStackLogRequest, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
-        ld = req.local_date or today_iso_in_tz(_user_tz(request, user["id"]))
+        tz = _user_tz(request, user["id"])
+        ld = req.local_date or today_iso_in_tz(tz)
         taken_at = req.taken_at or f"{ld}T08:00"
         events = db.log_med_stack(
             user["id"],
@@ -1439,21 +1508,28 @@ def create_health_app(
         )
         if req.schedule_slot == "morning" and events:
             _fire_push_mark_done(user["id"], "morning", ld)
+        _fire_push_daily_summary(user["id"], tz)
         return {"ok": True, "events": events}
 
     @app.post("/api/med-events")
     def create_med_event(
         request: Request, req: MedEventCreateRequest, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
+        tz = _user_tz(request, user["id"])
         data = req.model_dump()
         if not data.get("local_date"):
-            data["local_date"] = today_iso_in_tz(_user_tz(request, user["id"]))
-        return db.log_med_event(user["id"], data)
+            data["local_date"] = today_iso_in_tz(tz)
+        ev = db.log_med_event(user["id"], data)
+        _fire_push_daily_summary(user["id"], tz)
+        return ev
 
     @app.delete("/api/med-events/{event_id}")
-    def delete_med_event(event_id: str, user: dict[str, Any] = Depends(_current_user)) -> dict[str, bool]:
+    def delete_med_event(
+        request: Request, event_id: str, user: dict[str, Any] = Depends(_current_user)
+    ) -> dict[str, bool]:
         if not db.delete_med_event(user["id"], event_id):
             raise HTTPException(status_code=404, detail="Med event not found.")
+        _fire_push_daily_summary(user["id"], _user_tz(request, user["id"]))
         return {"ok": True}
 
     # ── Labs ──────────────────────────────────────────────────────────────────
@@ -1982,6 +2058,7 @@ def create_health_app(
             if today_chk_thr:
                 db.mark_checkin_thread_completed(uid, today_chk_thr["id"])
             _fire_push_mark_done(uid, "evening", eff_date)
+            _fire_push_daily_summary(uid, tz)
 
             result["logged"] = {
                 **committed,
@@ -2218,6 +2295,18 @@ def create_health_app(
         uid = user["id"]
         prefs = db.get_push_preferences(uid)
         subs = db.list_push_subscriptions(uid)
+        pruned_expired = 0
+        lister = getattr(push, "list_active_sub_ids", None)
+        if push.configured and subs and callable(lister):
+            active_ids = lister(user_id=uid)
+            if active_ids is not None:
+                for s in subs:
+                    sid = str(s.get("sub_id") or "")
+                    if sid and sid not in active_ids:
+                        db.delete_push_subscription(uid, sub_id=sid)
+                        pruned_expired += 1
+                if pruned_expired:
+                    subs = db.list_push_subscriptions(uid)
         tz = _user_tz(request, uid)
         return {
             "configured": push.configured,
@@ -2225,6 +2314,7 @@ def create_health_app(
             "effective_timezone": tz,
             "preferences": prefs,
             "subscriptions_count": len(subs),
+            "pruned_expired": pruned_expired,
             "devices": [
                 {
                     "sub_id": s["sub_id"],
@@ -2262,6 +2352,7 @@ def create_health_app(
                 synced = True
             except PushClientError as exc:
                 raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            _fire_push_daily_summary(uid, tz)
         return {
             "ok": True,
             "sub_id": sub_id,
@@ -2287,6 +2378,7 @@ def create_health_app(
                     synced_count += 1
                 except PushClientError as exc:
                     raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            _fire_push_daily_summary(uid, tz)
         return {
             "ok": True,
             "preferences": prefs,
@@ -2312,6 +2404,7 @@ def create_health_app(
 
     @app.post("/api/push/test")
     def send_test_push(
+        request: Request,
         req: PushTestRequest | None = None,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
@@ -2323,8 +2416,15 @@ def create_health_app(
                 detail="No subscribed device yet. Enable notifications on this device first.",
             )
         target_sub_id = (req.sub_id if req else "").strip()
+        tz = _user_tz(request, uid)
+        _, rundown = _compute_live_evening_rundown(uid, tz)
         try:
-            res = push.send_test(user_id=uid, sub_id=target_sub_id)
+            res = push.send_test(
+                user_id=uid,
+                sub_id=target_sub_id,
+                title="Evening Health Check-In",
+                body=rundown,
+            )
         except PushClientError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         # Clean up any locally stored subscriptions reported expired by push service

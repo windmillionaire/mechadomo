@@ -3,7 +3,7 @@
  * - Handles Web Push notifications (Android Chrome, Desktop, and iOS 16.4+ Home Screen PWA).
  * - Handles Android Web Share Target (POST /share-target) locally with exact share-time timestamps.
  */
-const SHELL_CACHE = "health-tracker-shell-v30";
+const SHELL_CACHE = "health-tracker-shell-v32";
 const DATA_CACHE = "health-tracker-data-v1";
 const SHARE_CACHE = "health-tracker-share-v1";
 const MAX_SHARE_FILES = 10;
@@ -17,11 +17,11 @@ const SHELL_ASSETS = [
   "/static/icon-192.png",
   "/static/icon-512.png",
   "/static/badge-96.png",
-  "/static/styles.css?v=24",
+  "/static/styles.css?v=25",
   "/static/markdown.js?v=3",
   "/static/offline_queue.js?v=2",
   "/static/charts.js?v=4",
-  "/static/app.js?v=21",
+  "/static/app.js?v=23",
 ];
 
 self.addEventListener("install", (event) => {
@@ -52,7 +52,7 @@ self.addEventListener("push", (event) => {
   // Always display a visible notification (strictly required by iOS Safari & Chrome userVisibleOnly)
   let data = {
     title: "Health Tracker",
-    body: "Time for your daily health check-in.",
+    body: "Tap for today's rundown & energy check-in.",
     url: "/#tab=today&checkin=1",
     tag: "health-reminder",
     icon: "/static/icon-192.png",
@@ -114,6 +114,37 @@ self.addEventListener("notificationclick", (event) => {
     }
     if (self.clients.openWindow) {
       await self.clients.openWindow(targetUrl);
+    }
+  })());
+});
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil((async () => {
+    try {
+      let sub = event.newSubscription || null;
+      if (!sub) {
+        const appServerKey = event.oldSubscription?.options?.applicationServerKey;
+        if (!appServerKey) return;
+        sub = await self.registration.pushManager.subscribe({
+          userVisibleOnly: true,
+          applicationServerKey: appServerKey,
+        });
+      }
+      const json = sub.toJSON();
+      if (!json?.endpoint || !json?.keys?.p256dh || !json?.keys?.auth) return;
+      await fetch("/api/push/subscribe", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          endpoint: json.endpoint,
+          p256dh: json.keys.p256dh,
+          auth: json.keys.auth,
+          device_label: "PWA (auto-refreshed)",
+        }),
+      });
+    } catch {
+      /* app will also self-heal on next open */
     }
   })());
 });

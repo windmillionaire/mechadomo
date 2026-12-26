@@ -76,6 +76,21 @@ interface MarkDoneBody {
 	local_date?: string;
 }
 
+interface DailySummaryBody {
+	app_key?: string;
+	user_key?: string;
+	slot?: string;
+	local_date?: string;
+	title?: string;
+	body?: string;
+}
+
+interface StoredDailySummary {
+	title?: string;
+	body: string;
+	updated_at?: string;
+}
+
 interface TestPushBody {
 	app_key?: string;
 	user_key?: string;
@@ -362,6 +377,10 @@ function sentKvKey(subId: string, ruleId: string, localDate: string): string {
 	return `sent:${subId}:${ruleId}:${localDate}`;
 }
 
+function summaryKvKey(appKey: string, userKey: string, slot: string, localDate: string): string {
+	return `summary:${appKey}:${userKey}:${slot}:${localDate}`;
+}
+
 function getVapidConfig(env: PushEnv): VapidConfig | null {
 	const publicKey = (env.VAPID_PUBLIC_KEY || "").trim();
 	const privateKey = (env.VAPID_PRIVATE_KEY || "").trim();
@@ -422,6 +441,18 @@ export async function handlePushRequest(
 
 	if (!env.PUSH_KV) {
 		return jsonResponse({ error: "PUSH_KV namespace binding is missing on Worker." }, 503);
+	}
+
+	// GET /_toolbox/push/subscriptions?app_key=...&user_key=...
+	if (request.method === "GET" && subPath === "subscriptions") {
+		const appKey = (url.searchParams.get("app_key") || appKeyFromHost || "").trim().toLowerCase();
+		const userKey = (url.searchParams.get("user_key") || "").trim();
+		if (!APP_KEY_RE.test(appKey) || !USER_KEY_RE.test(userKey)) {
+			return jsonResponse({ error: "Valid app_key and user_key are required." }, 400);
+		}
+		const all = await listAllSubscriptions(env.PUSH_KV, `sub:${appKey}:`);
+		const subIds = all.filter((e) => e.sub.user_key === userKey).map((e) => e.sub.sub_id);
+		return jsonResponse({ ok: true, sub_ids: subIds, count: subIds.length });
 	}
 
 	// PUT/DELETE /_toolbox/push/subscriptions/:subId
@@ -523,6 +554,48 @@ export async function handlePushRequest(
 			expirationTtl: EPHEMERAL_TTL_SECONDS,
 		});
 		return jsonResponse({ ok: true, marked: true });
+	}
+
+	// POST /_toolbox/push/daily-summary
+	if (request.method === "POST" && subPath === "daily-summary") {
+		let body: DailySummaryBody;
+		try {
+			body = await request.json<DailySummaryBody>();
+		} catch {
+			return jsonResponse({ error: "Invalid JSON body." }, 400);
+		}
+		const appKey = String(body.app_key || appKeyFromHost || "")
+			.trim()
+			.toLowerCase();
+		const userKey = String(body.user_key || "").trim();
+		const slot = String(body.slot || "")
+			.trim()
+			.toLowerCase();
+		const localDate = String(body.local_date || "").trim();
+		const msgBody = String(body.body || "")
+			.trim()
+			.slice(0, 260);
+		const title = String(body.title || "")
+			.trim()
+			.slice(0, 120);
+		if (
+			!APP_KEY_RE.test(appKey) ||
+			!USER_KEY_RE.test(userKey) ||
+			!SLOT_RE.test(slot) ||
+			!ISO_DATE_RE.test(localDate) ||
+			!msgBody
+		) {
+			return jsonResponse({ error: "Invalid daily-summary payload." }, 400);
+		}
+		const record: StoredDailySummary = {
+			...(title ? { title } : null),
+			body: msgBody,
+			updated_at: new Date().toISOString(),
+		};
+		await env.PUSH_KV.put(summaryKvKey(appKey, userKey, slot, localDate), JSON.stringify(record), {
+			expirationTtl: EPHEMERAL_TTL_SECONDS,
+		});
+		return jsonResponse({ ok: true, saved: true });
 	}
 
 	// POST /_toolbox/push/test
@@ -690,13 +763,26 @@ export async function runScheduledPushCheck(
 				}
 			}
 
+			let effectiveTitle = rule.title;
+			let effectiveBody = rule.body;
+			const dailySummary = await env.PUSH_KV.get<StoredDailySummary>(
+				summaryKvKey(sub.app_key, sub.user_key, rule.id, dueDate),
+				"json",
+			);
+			if (dailySummary && typeof dailySummary.body === "string" && dailySummary.body.trim()) {
+				effectiveBody = dailySummary.body.trim().slice(0, 260);
+				if (typeof dailySummary.title === "string" && dailySummary.title.trim()) {
+					effectiveTitle = dailySummary.title.trim().slice(0, 120);
+				}
+			}
+
 			const res = await sendWebPush({
 				endpoint: sub.endpoint,
 				p256dh: sub.p256dh,
 				auth: sub.auth,
 				payload: {
-					title: rule.title,
-					body: rule.body,
+					title: effectiveTitle,
+					body: effectiveBody,
 					url: rule.url || "/",
 					tag: rule.tag || `${sub.app_key}-${rule.id}`,
 					app_key: sub.app_key,
@@ -708,7 +794,7 @@ export async function runScheduledPushCheck(
 				vapidPrivateKey: vapid.privateKey,
 				vapidSubject: vapid.subject,
 				ttlSeconds: 3600,
-				urgency: "normal",
+				urgency: "high",
 				topic: `${sub.app_key}-${rule.id}`,
 			});
 
@@ -716,6 +802,16 @@ export async function runScheduledPushCheck(
 				await env.PUSH_KV.delete(key);
 				summary.expired_removed += 1;
 				subExpired = true;
+				console.warn(
+					JSON.stringify({
+						event: "push_subscription_expired",
+						app_key: sub.app_key,
+						rule_id: rule.id,
+						sub_id: sub.sub_id,
+						status: res.status,
+						error: res.error,
+					}),
+				);
 			} else if (res.ok) {
 				await env.PUSH_KV.put(sentKey, "1", { expirationTtl: EPHEMERAL_TTL_SECONDS });
 				summary.sent += 1;

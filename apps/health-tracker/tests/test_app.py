@@ -1085,22 +1085,30 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v30 sync
-    assert '/static/styles.css?v=24"' in html
-    assert '/static/app.js?v=21"' in html
+    # Cache busting & SW v32 sync
+    assert '/static/styles.css?v=25"' in html
+    assert '/static/app.js?v=23"' in html
     assert 'from "./charts.js?v=4"' in app_js
     assert 'from "./offline_queue.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v30"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v32"' in sw_js
     for asset in (
-        '"/static/styles.css?v=24"',
+        '"/static/styles.css?v=25"',
         '"/static/markdown.js?v=3"',
         '"/static/offline_queue.js?v=2"',
         '"/static/charts.js?v=4"',
-        '"/static/app.js?v=21"',
+        '"/static/app.js?v=23"',
         '"/static/icon-192.png"',
         '"/static/badge-96.png"',
     ):
         assert asset in sw_js
+
+    # Dedicated Settings tab puts Push Reminders at top (before Profile) and hides in print
+    assert 'id="tab-settings"' in html
+    assert 'id="panel-settings"' in html
+    settings_html = html[html.index('id="panel-settings"') :]
+    assert settings_html.index('id="push-card"') < settings_html.index('id="profile-form"')
+    assert "#panel-settings" in css
+    assert '"settings"' in app_js
     # Chromium text-box-trim anonymous-flex-item guard for text-only buttons
     assert ".btn:not(.btn-icon):not(:has(*))" in css
     assert "align-content: center;" in css
@@ -1721,15 +1729,17 @@ def test_meds_and_checkin_editorial_polish() -> None:
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Card & accessible check-in rating groups in index.html
+    # Medications card in index.html (inline 1-5 Energy/Mood/Stress block removed — Energy tracked in Evening Check-In)
     assert 'id="meds-checkin-card"' in html
+    assert "<h3>Medications</h3>" in html
     for field in ("energy", "mood", "stress"):
-        assert f'aria-labelledby="checkin-{field}-label" data-checkin-field="{field}"' in html
+        assert f'data-checkin-field="{field}"' not in html
+    assert "<h3>Daily Energy (1–5)</h3>" in html
 
     # renderMedStacks uses compact .tl-type-badge schedule badges, single-line 1-med rows,
     # rectangular toggle chips, and zero giant oval status pills or redundant "Every Friday" copy
     ms_start = app_js.index("function renderMedStacks(")
-    ms_end = app_js.index("function renderCheckinPills(")
+    ms_end = app_js.index("function prevIsoDateStr(")
     ms_body = app_js[ms_start:ms_end]
     assert "createMedScheduleBadge(" in ms_body
     assert "med-stack-single" in ms_body
@@ -2486,22 +2496,53 @@ class FakePushClient:
         self.synced: list[dict[str, Any]] = []
         self.deleted: list[str] = []
         self.marked_done: list[dict[str, Any]] = []
+        self.daily_summaries: list[dict[str, Any]] = []
+        self.active_sub_ids: set[str] | None = None
         self.test_calls: list[dict[str, Any]] = []
         self.test_response: dict[str, Any] = {"ok": True, "sent": 1, "total": 1, "results": []}
 
     def sync_subscription(self, **kwargs: Any) -> dict[str, Any]:
         self.synced.append(kwargs)
+        sub = kwargs.get("sub") or {}
+        if self.active_sub_ids is not None and sub.get("sub_id"):
+            self.active_sub_ids.add(str(sub["sub_id"]))
         return {"ok": True}
 
     def delete_subscription(self, *, sub_id: str) -> None:
         self.deleted.append(sub_id)
+        if self.active_sub_ids is not None:
+            self.active_sub_ids.discard(sub_id)
+
+    def list_active_sub_ids(self, *, user_id: str) -> set[str] | None:
+        return set(self.active_sub_ids) if self.active_sub_ids is not None else None
 
     def mark_done_safe(self, *, user_id: str, slot: str, local_date: str) -> bool:
         self.marked_done.append({"user_id": user_id, "slot": slot, "local_date": local_date})
         return True
 
-    def send_test(self, *, user_id: str, sub_id: str = "") -> dict[str, Any]:
-        self.test_calls.append({"user_id": user_id, "sub_id": sub_id})
+    def update_daily_summary_safe(
+        self,
+        *,
+        user_id: str,
+        slot: str,
+        local_date: str,
+        body: str,
+        title: str = "",
+    ) -> bool:
+        self.daily_summaries.append(
+            {"user_id": user_id, "slot": slot, "local_date": local_date, "title": title, "body": body}
+        )
+        return True
+
+    def send_test(
+        self,
+        *,
+        user_id: str,
+        sub_id: str = "",
+        title: str | None = None,
+        body: str | None = None,
+    ) -> dict[str, Any]:
+        self.test_calls.append({"user_id": user_id, "sub_id": sub_id, "title": title, "body": body})
         return self.test_response
 
 
@@ -2627,7 +2668,12 @@ def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeyp
     ]
     assert any(e.get("type") == "done" for e in events1)
     assert len(runner.turn_calls) == 1
-    assert "My 14-Day Usual Logging Rhythm" in runner.turn_calls[0]["prompt"]
+    checkin_prompt = runner.turn_calls[0]["prompt"]
+    assert "My 14-Day Usual Logging Rhythm" in checkin_prompt
+    assert "Today's Rundown" in checkin_prompt
+    assert "Today's Energy" in checkin_prompt
+    assert "not** ask for Mood or Stress" in checkin_prompt
+    assert "subjective_checkin" not in nudge_ids
     thread_id = next(e["thread"]["id"] for e in events1 if e.get("type") == "thread")
 
     # 2. Second click on same day reuses existing check-in thread without new LLM turn
@@ -2738,13 +2784,32 @@ def test_push_endpoints_and_keygen(tmp_path: Path) -> None:
     assert pref_resp.json()["preferences"]["evening_time"] == "21:00"
     assert pref_resp.json()["preferences"]["morning_enabled"] is True
 
-    # Send test notification
+    # Send test notification -> includes live daily rundown + energy prompt
     test_resp = client.post("/api/push/test", headers=hdrs, json={})
     assert test_resp.status_code == 200
     assert test_resp.json()["sent"] == 1
     assert len(fake_push.test_calls) == 1
+    assert "energy" in str(fake_push.test_calls[0]["body"] or "").lower()
 
-    # Unsubscribe removes locally and deletes from Worker
+    # Reconcile KV-pruned expired subscription on GET /api/push/settings
+    fake_push.active_sub_ids = set()
+    reconciled = client.get("/api/push/settings", headers=hdrs).json()
+    assert reconciled["pruned_expired"] == 1
+    assert reconciled["subscriptions_count"] == 0
+
+    # Re-subscribe & unsubscribe cleanly
+    sub2 = client.post(
+        "/api/push/subscribe",
+        headers=hdrs,
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/device-token-fresh",
+            "p256dh": "BTestP256dhKeyValue1234567890",
+            "auth": "TestAuthSecret123",
+            "device_label": "Android PWA",
+        },
+    )
+    assert sub2.status_code == 200
+    sub_id = sub2.json()["sub_id"]
     unsub = client.delete(f"/api/push/subscribe?sub_id={sub_id}", headers=hdrs)
     assert unsub.status_code == 200
     assert unsub.json()["removed"] == 1
@@ -2955,6 +3020,76 @@ def test_custom_prompt_override_and_sandbox_isolation(tmp_path: Path, monkeypatc
     assert f"{src_admin}:/home/student/.gemini" not in cmd
     assert (iso_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
     assert not (iso_dir / "conversation_summaries.db").exists()
+
+
+def test_evening_push_rundown_formatter_and_sw_self_heal() -> None:
+    from app.analytics import build_evening_push_rundown
+    from app.prompts import build_daily_checkin_prompt
+
+    prompt_no_energy = build_daily_checkin_prompt(
+        profile={"goals_text": "Stay steady", "health_notes": ""},
+        dashboard={
+            "today": "2026-12-26",
+            "kpis": {},
+            "today_summary": {"meal_count": 2, "kcal_est": 1400, "energy": None},
+            "routine_baseline": {"window_days": 14, "logged_days": 5},
+        },
+        current_time_str="20:30",
+    )
+    assert "Today's Rundown" in prompt_no_energy
+    assert "Always ask for today's Energy level (1–5)" in prompt_no_energy
+    assert "not** ask for Mood or Stress" in prompt_no_energy
+
+    empty_msg = build_evening_push_rundown({"today_summary": {}, "routine_baseline": {}})
+    assert "Nothing logged yet today." in empty_msg
+    assert "energy" in empty_msg.lower()
+    assert len(empty_msg) <= 250
+
+    busy_msg = build_evening_push_rundown(
+        {
+            "today_summary": {
+                "meal_count": 2,
+                "kcal_est": 1340,
+                "active_min": 35,
+                "bp_systolic": 124.0,
+                "bp_diastolic": 79.0,
+                "sleep_hours": 7.4,
+                "weight_lb": 200.2,
+                "has_dinner": False,
+                "energy": None,
+                "due_med_stacks": [{"slot": "evening", "label": "Evening Medications", "remaining": 1}],
+            },
+            "routine_baseline": {"bp_pm_days": 5},
+        }
+    )
+    assert "2 meals (~1,340 kcal)" in busy_msg
+    assert "35m active" in busy_msg
+    assert "BP 124/79" in busy_msg
+    assert "7.4h sleep" in busy_msg
+    assert "energy (1–5)" in busy_msg.lower()
+    assert len(busy_msg) <= 250
+
+    done_energy_msg = build_evening_push_rundown(
+        {
+            "today_summary": {
+                "meal_count": 3,
+                "kcal_est": 1900,
+                "has_dinner": True,
+                "energy": 4,
+            },
+            "routine_baseline": {},
+        }
+    )
+    assert "How was your energy" not in done_energy_msg
+    assert "3 meals" in done_energy_msg
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    assert 'addEventListener("pushsubscriptionchange"' in sw_js
+    assert "subscribeFreshPushEndpoint" in app_js
+    assert "subIdForEndpoint" in app_js
+
 
 
 

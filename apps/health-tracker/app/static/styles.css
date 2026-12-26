@@ -4396,7 +4396,7 @@ thead th {
     border: 0 !important;
     padding: 0 !important;
   }
-  #panel-today, #panel-playbook, #panel-trends, #panel-meds {
+  #panel-today, #panel-playbook, #panel-trends, #panel-meds, #panel-settings {
     display: none !important;
   }
   #panel-doctor {

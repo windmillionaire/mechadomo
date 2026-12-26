@@ -15,7 +15,7 @@ import {
 const LB_PER_KG = 2.20462;
 const CM_PER_IN = 2.54;
 const KM_PER_MI = 1.60934;
-const VALID_TABS = ["today", "playbook", "trends", "meds", "doctor"];
+const VALID_TABS = ["today", "playbook", "trends", "meds", "doctor", "settings"];
 const VALID_DAYS = new Set([14, 30, 90]);
 const LOWER_IS_BETTER_METRICS = new Set(["bp_systolic", "bp_diastolic", "weight_lb", "stress", "glucose_mg_dl"]);
 
@@ -63,6 +63,7 @@ const state = {
   pushConfig: null,
   pushSubscribedOnThisDevice: false,
   pushCurrentEndpoint: "",
+  pushAutoResyncAttempted: false,
   pendingAutoCheckin: false,
 };
 
@@ -716,7 +717,7 @@ function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       focusSearch();
       return;
     }
-    if (/^[1-5]$/.test(e.key) && typeof onTabIndex === "function") {
+    if (/^[1-6]$/.test(e.key) && typeof onTabIndex === "function") {
       e.preventDefault();
       onTabIndex(Number(e.key) - 1);
     }
@@ -1792,7 +1793,6 @@ function renderAll() {
   renderDailyGuardrails(dash.kpis || {}, dash.interventions || [], isEmpty);
   renderDailyPlaybook(dash.interventions || []);
   renderMedStacks(dash.med_stacks || [], dash.prn_meds || []);
-  renderCheckinPills(dash.today_checkin || {});
   renderTimeline();
   renderPlaybookTab(dash.interventions || [], state.protocols || []);
   renderTrendsTab(dash);
@@ -1968,13 +1968,11 @@ function renderOmniNudges(nudges) {
     actBtn.type = "button";
     actBtn.className = "nudge-chip-action";
     actBtn.title =
-      nudge.action === "open_checkin"
+      nudge.action === "open_checkin" || nudge.action === "focus_checkin"
         ? "Open AI Advisor Evening Check-In"
         : nudge.action === "log_med_stack"
           ? `1-tap mark ${nudge.label}`
-          : nudge.action === "focus_checkin"
-            ? "Jump to 1–5 Energy / Mood / Stress check-in"
-            : `Prefill "${nudge.prefill_text || ""}" in Quick Omni-Log`;
+          : `Prefill "${nudge.prefill_text || ""}" in Quick Omni-Log`;
 
     const dot = document.createElement("span");
     dot.className = "nudge-chip-dot";
@@ -1985,14 +1983,10 @@ function renderOmniNudges(nudges) {
     actBtn.append(dot, lbl);
 
     actBtn.addEventListener("click", async () => {
-      if (nudge.action === "open_checkin") {
+      if (nudge.action === "open_checkin" || nudge.action === "focus_checkin") {
         await startOrOpenDailyCheckin();
       } else if (nudge.action === "prefill_omni") {
         prefillOmniInput(nudge.prefill_text || "");
-      } else if (nudge.action === "focus_checkin") {
-        const card = $("meds-checkin-card");
-        card?.scrollIntoView({ block: "center", behavior: "smooth" });
-        card?.querySelector('[data-checkin-field="energy"] button')?.focus();
       } else if (nudge.action === "log_med_stack") {
         actBtn.disabled = true;
         try {
@@ -2887,16 +2881,6 @@ function renderMedStacks(stacks, prnMeds = []) {
 
     row.append(main, actions);
     list.append(row);
-  }
-}
-
-function renderCheckinPills(todayCheckin) {
-  for (const group of document.querySelectorAll(".rating-pills[data-checkin-field]")) {
-    const field = group.dataset.checkinField;
-    const val = todayCheckin[field];
-    for (const btn of group.querySelectorAll("button")) {
-      btn.setAttribute("aria-pressed", String(Number(btn.dataset.val) === Math.round(Number(val || 0))));
-    }
   }
 }
 
@@ -4159,17 +4143,13 @@ function renderTrendsTab(dash) {
   });
 
   renderLineChart($("chart-checkin"), series, {
-    ariaLabel: "Daily check-in ratings trend",
+    ariaLabel: "Daily energy ratings trend",
     unit: "/5",
     yMin: 1,
     yMax: 5,
     markers,
-    emptyText: "Tap Energy, Mood, or Stress on Today to chart daily check-ins.",
-    lines: [
-      { key: "energy", label: "Energy", color: "var(--ok)", width: 2.1 },
-      { key: "mood", label: "Mood", color: "var(--accent)", width: 2.0 },
-      { key: "stress", label: "Stress", color: "var(--warm)", width: 2.0, dashed: true },
-    ],
+    emptyText: "Log your Energy (1–5) during Evening Check-In to chart daily trends.",
+    lines: [{ key: "energy", label: "Energy", color: "var(--ok)", width: 2.1 }],
   });
 
   // Saved weekly reviews
@@ -6786,13 +6766,83 @@ async function getCurrentBrowserPushSubscription() {
   }
 }
 
+async function subIdForEndpoint(endpoint) {
+  const clean = String(endpoint || "").trim();
+  if (!clean || !window.crypto?.subtle) return "";
+  try {
+    const digest = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(clean));
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    return `sub_${hex.slice(0, 28)}`;
+  } catch {
+    return "";
+  }
+}
+
+async function subscribeFreshPushEndpoint(vapidPublicKey, existingSub = null) {
+  const reg = await navigator.serviceWorker.ready;
+  if (existingSub) {
+    try {
+      await existingSub.unsubscribe();
+    } catch {
+      /* ignore stale unsubscribe error */
+    }
+  }
+  const freshSub = await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(vapidPublicKey),
+  });
+  const json = freshSub.toJSON();
+  await apiJson("/api/push/subscribe", {
+    method: "POST",
+    body: JSON.stringify({
+      endpoint: json.endpoint,
+      p256dh: json.keys?.p256dh || "",
+      auth: json.keys?.auth || "",
+      device_label: detectDeviceLabel(),
+    }),
+  });
+  return freshSub;
+}
+
 async function loadPushConfig() {
   try {
-    const cfg = await apiJson("/api/push/settings");
+    let cfg = await apiJson("/api/push/settings");
     state.pushConfig = cfg;
-    const browserSub = await getCurrentBrowserPushSubscription();
-    state.pushSubscribedOnThisDevice = Boolean(browserSub);
-    state.pushCurrentEndpoint = browserSub?.endpoint || "";
+    let browserSub = await getCurrentBrowserPushSubscription();
+    let localSubId = browserSub?.endpoint ? await subIdForEndpoint(browserSub.endpoint) : "";
+    let serverSubIds = new Set((cfg?.devices || []).map((d) => String(d.sub_id || "")));
+
+    // Self-heal rotated or expired browser subscriptions (e.g. after Android PWA install or FCM 410)
+    const needsResync = Boolean(
+      browserSub &&
+        cfg?.configured &&
+        cfg?.vapid_public_key &&
+        "Notification" in window &&
+        Notification.permission === "granted" &&
+        localSubId &&
+        !serverSubIds.has(localSubId) &&
+        !state.pushAutoResyncAttempted,
+    );
+    if (needsResync) {
+      state.pushAutoResyncAttempted = true;
+      try {
+        browserSub = await subscribeFreshPushEndpoint(cfg.vapid_public_key, browserSub);
+        localSubId = browserSub?.endpoint ? await subIdForEndpoint(browserSub.endpoint) : "";
+        cfg = await apiJson("/api/push/settings");
+        state.pushConfig = cfg;
+        serverSubIds = new Set((cfg?.devices || []).map((d) => String(d.sub_id || "")));
+        showToast("Push notifications reconnected on this device", { tone: "ok" });
+      } catch {
+        /* leave unsubscribed state visible so user can re-enable manually */
+      }
+    }
+
+    const registeredOnServer = Boolean(browserSub && (!localSubId || serverSubIds.has(localSubId)));
+    state.pushSubscribedOnThisDevice = registeredOnServer;
+    state.pushCurrentEndpoint = registeredOnServer ? browserSub?.endpoint || "" : "";
+    if (!registeredOnServer && Number(cfg?.pruned_expired || 0) > 0) {
+      showToast("A push subscription expired — open Settings to re-enable Push Reminders.", { tone: "warm" });
+    }
     renderPushCard();
   } catch (err) {
     const pill = $("push-status-pill");
@@ -6921,23 +6971,24 @@ async function enablePushOnThisDevice() {
       return;
     }
     const reg = await navigator.serviceWorker.ready;
-    let sub = await reg.pushManager.getSubscription();
-    if (!sub) {
-      sub = await reg.pushManager.subscribe({
-        userVisibleOnly: true,
-        applicationServerKey: urlBase64ToUint8Array(state.pushConfig.vapid_public_key),
+    const existingSub = await reg.pushManager.getSubscription();
+    const existingSubId = existingSub?.endpoint ? await subIdForEndpoint(existingSub.endpoint) : "";
+    const serverSubIds = new Set((state.pushConfig?.devices || []).map((d) => String(d.sub_id || "")));
+    // Always mint a fresh push token when existing browser subscription isn't active on the server
+    if (!existingSub || (existingSubId && !serverSubIds.has(existingSubId))) {
+      await subscribeFreshPushEndpoint(state.pushConfig.vapid_public_key, existingSub);
+    } else {
+      const json = existingSub.toJSON();
+      await apiJson("/api/push/subscribe", {
+        method: "POST",
+        body: JSON.stringify({
+          endpoint: json.endpoint,
+          p256dh: json.keys?.p256dh || "",
+          auth: json.keys?.auth || "",
+          device_label: detectDeviceLabel(),
+        }),
       });
     }
-    const json = sub.toJSON();
-    await apiJson("/api/push/subscribe", {
-      method: "POST",
-      body: JSON.stringify({
-        endpoint: json.endpoint,
-        p256dh: json.keys?.p256dh || "",
-        auth: json.keys?.auth || "",
-        device_label: detectDeviceLabel(),
-      }),
-    });
     setText("push-save-status", "Notifications enabled on this device!");
     showToast("Push notifications enabled on this device", { tone: "ok" });
     await loadPushConfig();
@@ -7228,7 +7279,11 @@ function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
     btn.setAttribute("aria-selected", String(isSel));
     if (isSel) activeBtn = btn;
   }
-  activeBtn?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  try {
+    activeBtn?.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+  } catch {
+    activeBtn?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
   for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
     panel.hidden = panel.id !== `panel-${safeTab}`;
   }
@@ -7237,6 +7292,8 @@ function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
   }
   if (safeTab === "doctor" && state.user) {
     loadDoctorSummary();
+  } else if (safeTab === "settings" && state.user) {
+    loadPushConfig();
   }
 }
 
@@ -7663,29 +7720,6 @@ function wireEvents() {
       );
     }
   });
-
-  // 1-5 Check-in pills (tap any single rating anytime — upserts today's check-in)
-  for (const group of document.querySelectorAll(".rating-pills[data-checkin-field]")) {
-    group.addEventListener("click", async (e) => {
-      const btn = e.target.closest("button[data-val]");
-      if (!btn) return;
-      const field = group.dataset.checkinField;
-      const val = Number(btn.dataset.val);
-      const payload = {
-        vital_type: "checkin",
-        local_date: localIsoDate(),
-        recorded_at: localIsoDatetime(),
-        [field]: val,
-      };
-      try {
-        await apiJson("/api/vitals", { method: "POST", body: JSON.stringify(payload) });
-        setText("checkin-status", `Saved ${field}: ${val}/5`);
-        await loadAllData();
-      } catch (err) {
-        showToast(`Could not save check-in: ${err.message}`, { tone: "danger" });
-      }
-    });
-  }
 
   // Timeline filters, search, date range & pagination
   $("timeline-filters").addEventListener("click", (e) => {

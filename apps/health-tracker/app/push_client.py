@@ -48,7 +48,7 @@ def build_health_reminder_rules(prefs: dict[str, Any]) -> list[dict[str, Any]]:
                 "enabled": True,
                 "time": str(prefs.get("evening_time") or "20:30"),
                 "title": "Evening Health Check-In",
-                "body": "Wrap up today's log or catch anything you missed with your AI Advisor.",
+                "body": "Tap for today's rundown, rate your energy (1–5), and catch anything you missed.",
                 "url": "/#tab=today&checkin=1",
                 "tag": "health-evening-checkin",
                 "skip_if_done": skip_if_done,
@@ -148,6 +148,28 @@ class WorkerPushClient:
         except requests.RequestException as exc:
             logger.warning("Push subscription delete failed: %s", exc)
 
+    def list_active_sub_ids(self, *, user_id: str) -> set[str] | None:
+        """Return live subscription IDs stored in Worker KV for this user, or None if unreachable."""
+        if not self.configured:
+            return None
+        url = f"{self.base_url}/_toolbox/push/subscriptions"
+        params = {
+            "app_key": self.app_key,
+            "user_key": opaque_user_key(user_id, self.settings.app_secret_key),
+        }
+        try:
+            resp = requests.get(url, headers=self._headers(), params=params, timeout=4.0)
+            if not resp.ok:
+                return None
+            data = resp.json()
+            raw_ids = data.get("sub_ids") if isinstance(data, dict) else None
+            if not isinstance(raw_ids, list):
+                return None
+            return {str(sid) for sid in raw_ids if sid}
+        except (requests.RequestException, ValueError) as exc:
+            logger.debug("Push subscription reconciliation skipped: %s", exc)
+            return None
+
     def mark_done_safe(self, *, user_id: str, slot: str, local_date: str) -> bool:
         """Fire-and-forget safe ping so the Worker skips today's reminder if already done."""
         if not self.configured:
@@ -166,14 +188,50 @@ class WorkerPushClient:
             logger.debug("Push mark-done ping skipped (%s): %s", slot, exc)
             return False
 
-    def send_test(self, *, user_id: str, sub_id: str = "") -> dict[str, Any]:
+    def update_daily_summary_safe(
+        self,
+        *,
+        user_id: str,
+        slot: str,
+        local_date: str,
+        body: str,
+        title: str = "",
+    ) -> bool:
+        """Fire-and-forget safe sync of today's rundown text so scheduled pushes include it even while asleep."""
+        if not self.configured or not body.strip():
+            return False
+        url = f"{self.base_url}/_toolbox/push/daily-summary"
+        payload: dict[str, Any] = {
+            "app_key": self.app_key,
+            "user_key": opaque_user_key(user_id, self.settings.app_secret_key),
+            "slot": slot,
+            "local_date": local_date[:10],
+            "body": body.strip()[:260],
+        }
+        if title.strip():
+            payload["title"] = title.strip()[:120]
+        try:
+            resp = requests.post(url, headers=self._headers(), json=payload, timeout=4.0)
+            return bool(resp.ok)
+        except requests.RequestException as exc:
+            logger.debug("Push daily-summary sync skipped (%s): %s", slot, exc)
+            return False
+
+    def send_test(
+        self,
+        *,
+        user_id: str,
+        sub_id: str = "",
+        title: str | None = None,
+        body: str | None = None,
+    ) -> dict[str, Any]:
         self._require_configured()
         url = f"{self.base_url}/_toolbox/push/test"
         payload: dict[str, Any] = {
             "app_key": self.app_key,
             "user_key": opaque_user_key(user_id, self.settings.app_secret_key),
-            "title": "Health Tracker Notifications Ready",
-            "body": "Tap anytime to open your Evening Check-In.",
+            "title": (title or "Evening Health Check-In").strip()[:120],
+            "body": (body or "Tap anytime for today's rundown & energy check-in.").strip()[:260],
             "url": "/#tab=today&checkin=1",
         }
         if sub_id:
