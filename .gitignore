@@ -8,6 +8,7 @@ __pycache__/
 .env.*
 !.env.example
 .setup/
+catalog.local.json
 data/
 ops/generated/
 worker/node_modules/

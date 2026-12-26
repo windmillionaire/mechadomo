@@ -1,12 +1,23 @@
-"""Tests for catalog.json integrity, portal accent parity, bundled agent skills, and public-repo hygiene."""
+"""Tests for catalog.json integrity, overlays, ports, optional secrets, and public-repo hygiene."""
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
 import subprocess
+import tomllib
 from pathlib import Path
 
-from suite.catalog import build_catalog_report, load_catalog
+import pytest
+
+from suite.catalog import (
+    build_catalog_report,
+    catalog_optional_secrets,
+    catalog_summary,
+    get_effective_ports,
+    load_catalog,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -46,13 +57,75 @@ _PLACEHOLDER_EMAIL_LOCALS = frozenset(
 )
 
 
+def _sample_custom_app(
+    *,
+    port: int = 8170,
+    subdomain: str = "notes",
+    service_name: str = "notes-lab",
+    runtime_dir: str = "notes-lab",
+    env_prefix: str = "NOTES",
+    extra: dict | None = None,
+) -> dict:
+    entry = {
+        "name": "Notes Lab",
+        "tagline": "Custom local overlay app",
+        "category": "productivity",
+        "path": "apps/notes-lab",
+        "group": "advisor",
+        "accent": {"name": "Slate", "light": "#334155", "dark": "#94a3b8"},
+        "ports": {"main": port},
+        "subdomains": {"main": subdomain},
+        "env_prefix": env_prefix,
+        "origin_env": f"{env_prefix}_ORIGIN",
+        "port_env": f"{env_prefix}_PORT",
+        "run_module": "app.run_server",
+        "service_name": service_name,
+        "runtime_dir": runtime_dir,
+        "activity_env": f"{env_prefix}_ACTIVITY_FILE",
+        "dev_bypass_env": f"{env_prefix}_DEV_BYPASS_EMAIL",
+        "agent_image_env": f"{env_prefix}_AGENT_IMAGE",
+        "sandbox_network_env": f"{env_prefix}_SANDBOX_NETWORK",
+        "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+        "optional_secrets": [],
+        "backup": {"sqlite_db": "data/notes.db", "include_globs": ["data/custom_*"], "exclude_globs": []},
+        "customization_hooks": [],
+    }
+    if extra:
+        entry.update(extra)
+    return entry
+
+
 def test_catalog_loads_all_nine_apps_and_paths_exist() -> None:
+    raw = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
+    for key, entry in raw["apps"].items():
+        assert "consumes_bridge" not in entry, f"{key} should use unified consumes_bridges list"
+
     cat = load_catalog(ROOT)
-    assert set(cat.apps.keys()) == {"study", "travel", "portfolio", "spending", "health", "focus", "language", "giving", "tax"}
+    assert set(cat.apps.keys()) == {
+        "study",
+        "travel",
+        "portfolio",
+        "spending",
+        "health",
+        "focus",
+        "language",
+        "giving",
+        "tax",
+    }
     for key, spec in cat.apps.items():
         assert spec.app_dir(ROOT).is_dir(), f"Missing app dir for {key}: {spec.path}"
         assert (spec.app_dir(ROOT) / "pyproject.toml").is_file()
         assert (spec.app_dir(ROOT) / "tests" / "test_autofill_hygiene.py").is_file()
+        assert "data/custom_*" in spec.backup.include_globs, f"{key} missing data/custom_* backup glob"
+
+    study = cat.get("study")
+    assert study.extra_port_envs == {"artifacts": "ARTIFACT_PORT"}
+    assert study.ports == {"main": 8080, "artifacts": 8081}
+
+    health = cat.get("health")
+    assert "PUSH_API_TOKEN" in health.optional_secrets
+    assert "VAPID_PUBLIC_KEY" in health.optional_envs
+    assert "PUSH_WORKER_URL" in health.optional_envs
 
 
 def test_catalog_accent_keys_match_portal_static_assets() -> None:
@@ -70,14 +143,200 @@ def test_catalog_accent_keys_match_portal_static_assets() -> None:
 
 def test_catalog_report_lists_modules_and_bridges() -> None:
     report = build_catalog_report(ROOT, check_runtime=False)
+    assert catalog_summary is build_catalog_report
     assert report["status"] == "ok"
     assert len(report["apps"]) == 9
     spending = next(a for a in report["apps"] if a["key"] == "spending")
-    assert spending["optional_bridge_from"] == "portfolio"
+    assert spending["optional_bridges_from"] == ["portfolio"]
+    assert "optional_bridge_from" not in spending
     giving = next(a for a in report["apps"] if a["key"] == "giving")
-    assert giving["optional_bridge_from"] == "portfolio"
+    assert giving["optional_bridges_from"] == ["portfolio"]
+    assert "optional_bridge_from" not in giving
     tax = next(a for a in report["apps"] if a["key"] == "tax")
     assert tax["optional_bridges_from"] == ["portfolio", "giving", "spending"]
+    health = next(a for a in report["apps"] if a["key"] == "health")
+    assert "PUSH_API_TOKEN" in health["optional_secrets"]
+    assert "VAPID_PUBLIC_KEY" in health["optional_envs"]
+
+
+def test_catalog_local_overlay_merges_overrides_and_supports_legacy_singular_bridge(
+    tmp_path: Path,
+) -> None:
+    shutil.copy2(ROOT / "catalog.json", tmp_path / "catalog.json")
+    local_overlay = {
+        "apps": {
+            "study": {
+                "ports": {"main": 9080},
+            },
+            "notes": _sample_custom_app(
+                extra={
+                    "optional_secrets": ["CUSTOM_NOTES_API_KEY"],
+                    "consumes_bridge": {
+                        "from_app": "portfolio",
+                        "url_env": "PORTFOLIO_BRIDGE_URL",
+                        "token_env": "PORTFOLIO_BRIDGE_TOKEN",
+                    },
+                }
+            ),
+        }
+    }
+    (tmp_path / "catalog.local.json").write_text(json.dumps(local_overlay), encoding="utf-8")
+
+    cat = load_catalog(tmp_path)
+    assert "notes" in cat.apps
+    # Nested dict merge keeps artifacts port alongside overridden main port
+    assert cat.get("study").ports == {"main": 9080, "artifacts": 8081}
+
+    notes = cat.get("notes")
+    assert [b.from_app for b in notes.consumes_bridges] == ["portfolio"]
+    assert [b.from_app for b in notes.all_consumed_bridges()] == ["portfolio"]
+    assert notes.consumes_bridge is not None and notes.consumes_bridge.from_app == "portfolio"
+
+    report = build_catalog_report(tmp_path, check_runtime=False)
+    notes_rep = next(a for a in report["apps"] if a["key"] == "notes")
+    assert notes_rep["optional_bridges_from"] == ["portfolio"]
+    assert notes_rep["optional_secrets"] == ["CUSTOM_NOTES_API_KEY"]
+
+
+def test_catalog_validates_bridge_provider_and_unique_identifiers(tmp_path: Path) -> None:
+    shutil.copy2(ROOT / "catalog.json", tmp_path / "catalog.json")
+
+    # 1. Consuming a bridge from an app that does not define provides_bridge must fail
+    (tmp_path / "catalog.local.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "notes": _sample_custom_app(
+                        extra={
+                            "consumes_bridges": [
+                                {
+                                    "from_app": "study",
+                                    "url_env": "STUDY_BRIDGE_URL",
+                                    "token_env": "STUDY_BRIDGE_TOKEN",
+                                }
+                            ]
+                        }
+                    )
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="provides_bridge"):
+        load_catalog(tmp_path)
+
+    # 2. Duplicate service_name must fail
+    (tmp_path / "catalog.local.json").write_text(
+        json.dumps({"apps": {"notes": _sample_custom_app(service_name="study-studio")}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate service_name"):
+        load_catalog(tmp_path)
+
+    # 3. Duplicate runtime_dir must fail
+    (tmp_path / "catalog.local.json").write_text(
+        json.dumps({"apps": {"notes": _sample_custom_app(runtime_dir="travel-planner")}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate runtime_dir"):
+        load_catalog(tmp_path)
+
+    # 4. Duplicate env_prefix (case-insensitive) must fail
+    (tmp_path / "catalog.local.json").write_text(
+        json.dumps({"apps": {"notes": _sample_custom_app(env_prefix="study")}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Duplicate env_prefix"):
+        load_catalog(tmp_path)
+
+
+def test_get_effective_ports_reads_env_overrides_and_falls_back_cleanly(tmp_path: Path) -> None:
+    shutil.copy2(ROOT / "catalog.json", tmp_path / "catalog.json")
+    study_dir = tmp_path / "apps" / "study-studio"
+    study_dir.mkdir(parents=True)
+
+    cat = load_catalog(tmp_path)
+    study = cat.get("study")
+
+    # No .env -> catalog defaults
+    assert get_effective_ports(study, tmp_path) == {"main": 8080, "artifacts": 8081}
+
+    # Valid .env overrides reflected in both helper and catalog report
+    (study_dir / ".env").write_text("STUDIO_PORT=9180\nARTIFACT_PORT=9181\n", encoding="utf-8")
+    assert get_effective_ports(study, tmp_path) == {"main": 9180, "artifacts": 9181}
+    report = build_catalog_report(tmp_path, check_runtime=False)
+    study_rep = next(a for a in report["apps"] if a["key"] == "study")
+    assert study_rep["ports"] == {"main": 9180, "artifacts": 9181}
+
+    # Malformed / out-of-range .env ports gracefully fall back to defaults
+    (study_dir / ".env").write_text("STUDIO_PORT=abc\nARTIFACT_PORT=70000\n", encoding="utf-8")
+    assert get_effective_ports(study, tmp_path) == {"main": 8080, "artifacts": 8081}
+
+
+def test_catalog_optional_secrets_deduplicates_across_selected_apps(tmp_path: Path) -> None:
+    shutil.copy2(ROOT / "catalog.json", tmp_path / "catalog.json")
+    (tmp_path / "catalog.local.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "notes": _sample_custom_app(
+                        extra={"optional_secrets": ["TIINGO_API_KEY", "CUSTOM_FEED_KEY"]}
+                    )
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    cat = load_catalog(tmp_path)
+    assert catalog_optional_secrets(cat, ["study", "focus"]) == []
+    assert catalog_optional_secrets(cat, ["portfolio", "language", "health"]) == [
+        "TIINGO_API_KEY",
+        "YOUTUBE_API_KEY",
+        "PUSH_API_TOKEN",
+    ]
+    assert catalog_optional_secrets(cat, ["portfolio", "notes", "language"]) == [
+        "TIINGO_API_KEY",
+        "CUSTOM_FEED_KEY",
+        "YOUTUBE_API_KEY",
+    ]
+
+
+def test_pyproject_slim_dependencies_and_setup_sh_python_pin() -> None:
+    pyproject = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    project = pyproject["project"]
+    assert "six" not in project["description"].lower()
+
+    core_deps = [d.lower() for d in project["dependencies"]]
+    for heavy in (
+        "fastapi",
+        "uvicorn",
+        "google-cloud-compute",
+        "google-cloud-storage",
+        "google-auth",
+        "httpx",
+        "itsdangerous",
+    ):
+        assert not any(d.startswith(heavy) for d in core_deps), f"{heavy} should be in [portal], not core deps"
+
+    opt_deps = project["optional-dependencies"]
+    portal_deps = [d.lower() for d in opt_deps["portal"]]
+    for heavy in (
+        "fastapi",
+        "uvicorn",
+        "google-cloud-compute",
+        "google-cloud-storage",
+        "google-auth",
+        "httpx",
+        "itsdangerous",
+    ):
+        assert any(d.startswith(heavy) for d in portal_deps), f"{heavy} missing from [portal] extra"
+    assert "toolbox[portal]" in opt_deps["dev"]
+
+    setup_sh = (ROOT / "setup.sh").read_text(encoding="utf-8")
+    assert ".python-version" in setup_sh
+    assert "uv venv --python" in setup_sh
+    proc = subprocess.run(["sh", "-n", str(ROOT / "setup.sh")], capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_bundled_agent_skills_and_public_repo_hygiene() -> None:
@@ -115,10 +374,16 @@ def test_bundled_agent_skills_and_public_repo_hygiene() -> None:
             )
             assert is_placeholder, f"Non-placeholder email {match.group(0)!r} found in {rel}"
 
-    # Verify git never tracks .env files, .setup/, or SQLite database files
+    # Verify git never tracks .env files, .setup/, catalog.local.json, or SQLite database files
     tracked = subprocess.check_output(["git", "ls-files"], cwd=ROOT, text=True).splitlines()
     for rel_path in tracked:
         name = Path(rel_path).name
-        assert name not in {".env", ".env.local"}, f"Tracked secret env file: {rel_path}"
+        assert name not in {".env", ".env.local", "catalog.local.json"}, f"Tracked secret/local file: {rel_path}"
         assert not rel_path.startswith(".setup/"), f"Tracked .setup file: {rel_path}"
         assert not rel_path.endswith(".db"), f"Tracked database file: {rel_path}"
+
+    gitignore_lines = {
+        line.strip() for line in (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    }
+    assert "catalog.local.json" in gitignore_lines
+    assert ".setup/" in gitignore_lines

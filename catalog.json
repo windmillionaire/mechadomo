@@ -35,6 +35,9 @@
         "artifacts": "ARTIFACT_ORIGIN"
       },
       "port_env": "STUDIO_PORT",
+      "extra_port_envs": {
+        "artifacts": "ARTIFACT_PORT"
+      },
       "run_module": "app.run_servers",
       "service_name": "study-studio",
       "runtime_dir": "study-studio",
@@ -46,7 +49,7 @@
       "optional_secrets": [],
       "backup": {
         "sqlite_db": "data/studio.db",
-        "include_globs": ["data/users/*/topics/**"],
+        "include_globs": ["data/users/*/topics/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["study_levels", "token_caps"]
@@ -82,7 +85,7 @@
       "optional_secrets": [],
       "backup": {
         "sqlite_db": "data/travel.db",
-        "include_globs": ["data/trips/**"],
+        "include_globs": ["data/trips/**", "data/custom_*"],
         "exclude_globs": ["data/users/**"]
       },
       "customization_hooks": ["trip_templates", "caps_and_models"]
@@ -123,7 +126,7 @@
       },
       "backup": {
         "sqlite_db": "data/portfolio.db",
-        "include_globs": ["data/users/*/statements/**", "data/custom_*.py"],
+        "include_globs": ["data/users/*/statements/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["brokerage_csv_parsers", "asset_targets_and_ips"]
@@ -162,14 +165,16 @@
         "token_env": "INTERNAL_CONTEXT_TOKEN",
         "url_template": "http://127.0.0.1:{port}/internal/context"
       },
-      "consumes_bridge": {
-        "from_app": "portfolio",
-        "url_env": "PORTFOLIO_BRIDGE_URL",
-        "token_env": "PORTFOLIO_BRIDGE_TOKEN"
-      },
+      "consumes_bridges": [
+        {
+          "from_app": "portfolio",
+          "url_env": "PORTFOLIO_BRIDGE_URL",
+          "token_env": "PORTFOLIO_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/spending.db",
-        "include_globs": ["data/custom_*.py"],
+        "include_globs": ["data/custom_*"],
         "exclude_globs": [
           "data/users/*/workspace/**",
           "data/users/*/categorize-jobs/**",
@@ -210,10 +215,11 @@
       "agent_image_env": "HEALTH_AGENT_IMAGE",
       "sandbox_network_env": "HEALTH_SANDBOX_NETWORK",
       "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
-      "optional_secrets": [],
+      "optional_secrets": ["PUSH_API_TOKEN"],
+      "optional_envs": ["PUSH_WORKER_URL", "VAPID_PUBLIC_KEY"],
       "backup": {
         "sqlite_db": "data/health.db",
-        "include_globs": ["data/users/*/lab-files/**"],
+        "include_globs": ["data/users/*/lab-files/**", "data/custom_*"],
         "exclude_globs": ["data/users/*/parse-jobs/**", "data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["daily_habits_and_metrics"]
@@ -249,7 +255,7 @@
       "optional_secrets": [],
       "backup": {
         "sqlite_db": "data/focus.db",
-        "include_globs": [],
+        "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/**"]
       },
       "customization_hooks": ["context_tags_and_experiment_deck"]
@@ -285,7 +291,7 @@
       "optional_secrets": ["YOUTUBE_API_KEY"],
       "backup": {
         "sqlite_db": "data/language.db",
-        "include_globs": [],
+        "include_globs": ["data/custom_*"],
         "exclude_globs": [
           "data/users/*/workspace/**",
           "data/users/*/gemini-state/**",
@@ -329,14 +335,16 @@
         "token_env": "INTERNAL_CONTEXT_TOKEN",
         "url_template": "http://127.0.0.1:{port}/internal/context"
       },
-      "consumes_bridge": {
-        "from_app": "portfolio",
-        "url_env": "PORTFOLIO_BRIDGE_URL",
-        "token_env": "PORTFOLIO_BRIDGE_TOKEN"
-      },
+      "consumes_bridges": [
+        {
+          "from_app": "portfolio",
+          "url_env": "PORTFOLIO_BRIDGE_URL",
+          "token_env": "PORTFOLIO_BRIDGE_TOKEN"
+        }
+      ],
       "backup": {
         "sqlite_db": "data/giving.db",
-        "include_globs": ["data/custom_*.py", "data/users/*/org-docs/**"],
+        "include_globs": ["data/custom_*", "data/users/*/org-docs/**"],
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["daf_csv_parsers", "cause_buckets_and_thesis"]
@@ -389,7 +397,7 @@
       ],
       "backup": {
         "sqlite_db": "data/tax.db",
-        "include_globs": [],
+        "include_globs": ["data/custom_*"],
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["tax_year_rules", "move_checklist"]

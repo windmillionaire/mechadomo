@@ -12,11 +12,23 @@ supported_python() {
 
 if [ ! -x "$VENV_PYTHON" ]; then
     printf '%s\n' "Preparing Personal Toolbox Python environment..." >&2
+    PYTHON_PIN=""
+    if [ -f "$REPO_ROOT/.python-version" ]; then
+        PYTHON_PIN=$(tr -d ' \t\r\n' < "$REPO_ROOT/.python-version")
+    fi
     if command -v uv >/dev/null 2>&1; then
-        uv venv "$REPO_ROOT/.venv" >&2
+        if [ -n "$PYTHON_PIN" ]; then
+            uv venv --python "$PYTHON_PIN" "$REPO_ROOT/.venv" >&2
+        else
+            uv venv "$REPO_ROOT/.venv" >&2
+        fi
     else
         BOOTSTRAP_PYTHON=""
-        for CANDIDATE in python3.14 python3.13 python3.12 python3 python; do
+        CANDIDATES="python3.14 python3.13 python3.12 python3 python"
+        if [ -n "$PYTHON_PIN" ]; then
+            CANDIDATES="python${PYTHON_PIN} $CANDIDATES"
+        fi
+        for CANDIDATE in $CANDIDATES; do
             if command -v "$CANDIDATE" >/dev/null 2>&1 && supported_python "$CANDIDATE"; then
                 BOOTSTRAP_PYTHON="$CANDIDATE"
                 break
