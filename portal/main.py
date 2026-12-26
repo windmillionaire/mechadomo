@@ -8,7 +8,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from portal.auth import (
     SESSION_COOKIE,
@@ -19,7 +19,11 @@ from portal.auth import (
     verify_sync_token,
 )
 from portal.config import Settings, load_settings
-from portal.feedback_store import FeedbackStore, FeedbackValidationError
+from portal.feedback_store import (
+    INTERNAL_ADMIN_NOTES_MAX_LEN,
+    FeedbackStore,
+    FeedbackValidationError,
+)
 from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError
 from portal.vm import GCEVMController, VMController, probe_health_urls
 
@@ -57,6 +61,15 @@ class FeedbackPatchRequest(BaseModel):
     status: str | None = None
     severity: str | None = None
     category: str | None = None
+    admin_notes: str | None = None
+
+
+class InternalFeedbackPatchRequest(BaseModel):
+    """Strictly scoped internal update payload (status + PII-scrubbed admin_notes only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: str | None = None
     admin_notes: str | None = None
 
 
@@ -361,6 +374,33 @@ def create_app(
             force_refresh=True,
         )
         return {"items": items, "counts": counts}
+
+    @app.patch("/internal/feedback/{item_id}")
+    def internal_patch_feedback(
+        item_id: str,
+        body: InternalFeedbackPatchRequest,
+        request: Request,
+    ) -> dict[str, Any]:
+        if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
+            raise HTTPException(status_code=401, detail="Invalid sync token.")
+        if body.status is None and body.admin_notes is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Specify at least one of 'status' or 'admin_notes'.",
+            )
+        norm_status = body.status.strip().lower() if body.status is not None else None
+        try:
+            updated = fb_store.update_item(
+                item_id,
+                status=norm_status,
+                admin_notes=body.admin_notes,
+                max_notes_len=INTERNAL_ADMIN_NOTES_MAX_LEN,
+            )
+        except FeedbackValidationError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if updated is None:
+            raise HTTPException(status_code=404, detail="Feedback item not found.")
+        return {"ok": True, "item": updated, "counts": fb_store.load().detailed_counts()}
 
     @app.get("/api/admin/feedback")
     def admin_list_feedback(

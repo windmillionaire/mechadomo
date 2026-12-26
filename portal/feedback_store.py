@@ -35,6 +35,7 @@ OPEN_STATUSES = frozenset({"new", "triaged", "planned"})
 MERGEABLE_STATUSES = frozenset({"new", "triaged", "planned"})
 MAX_ITEMS = 1000
 MAX_SEEN_IDS_PER_ITEM = 50
+INTERNAL_ADMIN_NOTES_MAX_LEN = 1000
 
 # Defense-in-depth PII redaction patterns (mirrors host-side scrubbing)
 _SSN_RE = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
@@ -566,6 +567,7 @@ class FeedbackStore:
         severity: str | None = None,
         category: str | None = None,
         admin_notes: str | None = None,
+        max_notes_len: int = 2000,
     ) -> dict[str, Any] | None:
         if status is not None and status not in VALID_STATUSES:
             raise FeedbackValidationError(f"Invalid status: {status!r}")
@@ -573,6 +575,8 @@ class FeedbackStore:
             raise FeedbackValidationError(f"Invalid severity: {severity!r}")
         if category is not None and category not in VALID_CATEGORIES:
             raise FeedbackValidationError(f"Invalid category: {category!r}")
+
+        notes_cap = max(1, min(int(max_notes_len), 2000))
 
         def _apply(doc: dict[str, Any]) -> tuple[dict[str, Any] | None, bool]:
             for item in doc["items"]:
@@ -592,7 +596,7 @@ class FeedbackStore:
                     )
                     changed = True
                 if admin_notes is not None:
-                    cleaned = scrub_text(admin_notes, max_len=2000)
+                    cleaned = scrub_text(admin_notes, max_len=notes_cap)
                     if item.get("admin_notes", "") != cleaned:
                         item["admin_notes"] = cleaned
                         changed = True

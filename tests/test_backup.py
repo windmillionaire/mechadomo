@@ -1,57 +1,90 @@
-"""Tests for WAL-safe SQLite backups, include/exclude filters, git overlay, and verified restore."""
+"""Tests for WAL-safe SQLite backups, include/exclude filters, git overlay, flock, and verified restore."""
 
 from __future__ import annotations
 
 import contextlib
 import json
+import os
 import shutil
 import sqlite3
+import subprocess
+import sys
 from pathlib import Path
+from typing import Any
 
-from suite.backup import run_backup, run_restore
+import pytest
+
+from suite.backup import (
+    _backup_lock,
+    resolve_allowlist_dir,
+    run_backup,
+    run_restore,
+    stage_backup,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
+ALL_NINE_APP_DIRS = (
+    "study-studio",
+    "travel-planner",
+    "portfolio-planner",
+    "spending-tracker",
+    "health-tracker",
+    "focus-lab",
+    "language-lab",
+    "giving-planner",
+    "tax-checkup",
+)
 
-def _setup_backup_fixture(tmp_path: Path) -> Path:
+
+def _init_wal_db(db_path: Path, table: str, rows: list[str], *, leave_wal: bool = False) -> None:
+    conn = sqlite3.connect(db_path)
+    conn.execute("PRAGMA journal_mode = WAL;")
+    conn.execute(f"CREATE TABLE {table} (id INTEGER PRIMARY KEY, note TEXT);")
+    for idx, val in enumerate(rows):
+        if leave_wal and idx == len(rows) - 1:
+            conn.execute("PRAGMA wal_autocheckpoint = 0;")
+        conn.execute(f"INSERT INTO {table} (note) VALUES (?);", (val,))
+        conn.commit()
+    conn.close()
+
+
+def _setup_backup_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None = None) -> Path:
+    if monkeypatch is not None:
+        fake_home = tmp_path / "home"
+        fake_home.mkdir(exist_ok=True)
+        monkeypatch.setenv("HOME", str(fake_home))
+
     root = tmp_path / "toolbox"
     root.mkdir()
     shutil.copy2(REPO_ROOT / "catalog.json", root / "catalog.json")
-    for app_dir in (
-        "study-studio",
-        "travel-planner",
-        "portfolio-planner",
-        "spending-tracker",
-        "health-tracker",
-        "focus-lab",
-    ):
+    for app_dir in ALL_NINE_APP_DIRS:
         (root / "apps" / app_dir / "data").mkdir(parents=True)
 
-    # Create WAL-mode SQLite DBs with active uncheckpointed writes
-    spending_db = root / "apps" / "spending-tracker" / "data" / "spending.db"
-    conn = sqlite3.connect(spending_db)
-    conn.execute("PRAGMA journal_mode = WAL;")
-    conn.execute("CREATE TABLE tx (id INTEGER PRIMARY KEY, note TEXT);")
-    conn.execute("INSERT INTO tx (note) VALUES ('coffee');")
-    conn.commit()
-    # Keep a second uncheckpointed write while holding reader connection open to ensure WAL is non-empty
-    conn.execute("PRAGMA wal_autocheckpoint = 0;")
-    conn.execute("INSERT INTO tx (note) VALUES ('wal-only-row');")
-    conn.commit()
-    conn.close()
-
-    # Persistent files (must be backed up) vs ephemeral/secret files (must NOT be backed up)
-    (root / "apps" / "spending-tracker" / ".env").write_text("GEMINI_API_KEY=AIzaSecretValue1234567890\n", encoding="utf-8")
-    (root / "apps" / "spending-tracker" / "data" / "custom_parsers.py").write_text("# custom bank\n", encoding="utf-8")
+    # Spending Tracker: WAL DB with uncheckpointed write + custom_parsers + ephemeral workspace + .env
+    _init_wal_db(
+        root / "apps" / "spending-tracker" / "data" / "spending.db",
+        "tx",
+        ["coffee", "wal-only-row"],
+        leave_wal=True,
+    )
+    (root / "apps" / "spending-tracker" / ".env").write_text(
+        "GEMINI_API_KEY=AIzaSecretValue1234567890\n", encoding="utf-8"
+    )
+    (root / "apps" / "spending-tracker" / "data" / "custom_parsers.py").write_text(
+        "# custom bank\n", encoding="utf-8"
+    )
     (root / "apps" / "spending-tracker" / "data" / "users" / "u1" / "workspace").mkdir(parents=True)
-    (root / "apps" / "spending-tracker" / "data" / "users" / "u1" / "workspace" / "scratch.csv").write_text("ephemeral\n", encoding="utf-8")
+    (
+        root / "apps" / "spending-tracker" / "data" / "users" / "u1" / "workspace" / "scratch.csv"
+    ).write_text("ephemeral\n", encoding="utf-8")
 
-    health_db = root / "apps" / "health-tracker" / "data" / "health.db"
-    with contextlib.closing(sqlite3.connect(health_db)) as hconn:
-        hconn.execute("PRAGMA journal_mode = WAL;")
-        hconn.execute("CREATE TABLE logs (id INTEGER PRIMARY KEY, text TEXT);")
-        hconn.execute("INSERT INTO logs (text) VALUES ('walk 30m');")
-        hconn.commit()
+    # Health Tracker: WAL DB + lab PDFs + ephemeral parse-jobs + .env
+    _init_wal_db(
+        root / "apps" / "health-tracker" / "data" / "health.db",
+        "logs",
+        ["walk 30m"],
+    )
     (root / "apps" / "health-tracker" / ".env").write_text("APP_SECRET_KEY=secret\n", encoding="utf-8")
     lab_dir = root / "apps" / "health-tracker" / "data" / "users" / "u1" / "lab-files"
     lab_dir.mkdir(parents=True)
@@ -60,29 +93,74 @@ def _setup_backup_fixture(tmp_path: Path) -> Path:
     parse_dir.mkdir(parents=True)
     (parse_dir / "tmp.png").write_bytes(b"ephemeral-img")
 
+    # Language Lab: WAL DB + excluded tts/recordings + .env
+    _init_wal_db(
+        root / "apps" / "language-lab" / "data" / "language.db",
+        "cards",
+        ["hola"],
+    )
+    (root / "apps" / "language-lab" / ".env").write_text("APP_SECRET_KEY=lang-secret\n", encoding="utf-8")
+    tts_dir = root / "apps" / "language-lab" / "data" / "users" / "u1" / "tts"
+    tts_dir.mkdir(parents=True)
+    (tts_dir / "clip.mp3").write_bytes(b"ephemeral-audio")
+
+    # Giving Planner: WAL DB + custom_parsers + org-docs + excluded workspace + .env
+    _init_wal_db(
+        root / "apps" / "giving-planner" / "data" / "giving.db",
+        "grants",
+        ["food-bank"],
+    )
+    (root / "apps" / "giving-planner" / ".env").write_text("APP_SECRET_KEY=give-secret\n", encoding="utf-8")
+    (root / "apps" / "giving-planner" / "data" / "custom_parsers.py").write_text(
+        "# custom daf\n", encoding="utf-8"
+    )
+    org_docs = root / "apps" / "giving-planner" / "data" / "users" / "u1" / "org-docs"
+    org_docs.mkdir(parents=True)
+    (org_docs / "form990.pdf").write_bytes(b"%PDF-1.4 990")
+    give_ws = root / "apps" / "giving-planner" / "data" / "users" / "u1" / "workspace"
+    give_ws.mkdir(parents=True)
+    (give_ws / "scratch.txt").write_text("ephemeral\n", encoding="utf-8")
+
+    # Tax Checkup: WAL DB + excluded workspace + .env
+    _init_wal_db(
+        root / "apps" / "tax-checkup" / "data" / "tax.db",
+        "returns",
+        ["2026-draft"],
+    )
+    (root / "apps" / "tax-checkup" / ".env").write_text("APP_SECRET_KEY=tax-secret\n", encoding="utf-8")
+    tax_ws = root / "apps" / "tax-checkup" / "data" / "users" / "u1" / "workspace"
+    tax_ws.mkdir(parents=True)
+    (tax_ws / "temp.csv").write_text("ephemeral\n", encoding="utf-8")
+
     return root
 
 
-def test_wal_safe_backup_excludes_ephemeral_and_secrets_and_restores_cleanly(tmp_path: Path) -> None:
-    root = _setup_backup_fixture(tmp_path)
+def test_wal_safe_backup_excludes_ephemeral_and_secrets_and_restores_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
     dest = tmp_path / "backup_dest"
 
     res = run_backup(root, backend="local", target=str(dest))
     assert res["ok"] is True
     assert res["status"] == "ok"
-    assert set(res["apps"].keys()) == {"spending", "health"}
-    assert res["apps"]["spending"]["integrity"] == "ok"
+    assert set(res["apps"].keys()) == {"spending", "health", "language", "giving", "tax"}
+    for app_key in ("spending", "health", "language", "giving", "tax"):
+        assert res["apps"][app_key]["integrity"] == "ok"
 
     latest = dest / "latest"
     manifest = json.loads((latest / "manifest.json").read_text(encoding="utf-8"))
     assert "data/custom_parsers.py" in manifest["apps"]["spending"]["files"]
     assert "data/users/u1/lab-files/panel.pdf" in manifest["apps"]["health"]["files"]
+    assert "data/custom_parsers.py" in manifest["apps"]["giving"]["files"]
+    assert "data/users/u1/org-docs/form990.pdf" in manifest["apps"]["giving"]["files"]
 
     # Ephemeral dirs and .env secrets must NEVER be present in backup
     all_backed_paths = [p.as_posix() for p in latest.rglob("*")]
     assert not any(".env" in p for p in all_backed_paths)
     assert not any("workspace" in p for p in all_backed_paths)
     assert not any("parse-jobs" in p for p in all_backed_paths)
+    assert not any("/tts/" in p for p in all_backed_paths)
 
     # Verify WAL-only row made it into the backed-up SQLite snapshot
     backed_db = latest / "apps" / "spending" / "spending.db"
@@ -114,3 +192,404 @@ def test_wal_safe_backup_excludes_ephemeral_and_secrets_and_restores_cleanly(tmp
     with contextlib.closing(sqlite3.connect(live_db)) as after:
         notes_after = [r[0] for r in after.execute("SELECT note FROM tx ORDER BY id").fetchall()]
     assert notes_after == ["coffee", "wal-only-row"]
+
+
+def test_backup_lock_uses_persistent_flock_and_blocks_concurrent_runs(tmp_path: Path) -> None:
+    root = tmp_path / "toolbox"
+    root.mkdir()
+
+    with _backup_lock(root) as lock_path:
+        assert lock_path == root / ".setup" / "backup.lock"
+        assert lock_path.is_file()
+
+        # In-process second acquisition on a separate fd must raise immediately
+        with pytest.raises(RuntimeError, match="already running"), _backup_lock(root):
+            pass
+
+        # Cross-process acquisition must also fail immediately
+        env = {**os.environ, "PYTHONPATH": str(REPO_ROOT)}
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "from pathlib import Path; from suite.backup import _backup_lock; "
+                    f"_backup_lock(Path({str(root)!r})).__enter__()"
+                ),
+            ],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert proc.returncode != 0
+        assert "already running" in (proc.stderr + proc.stdout)
+
+    # Persistent lock file stays on disk (never unlinked), and re-acquiring succeeds cleanly
+    assert (root / ".setup" / "backup.lock").is_file()
+    with _backup_lock(root) as lock_path2:
+        assert lock_path2 == root / ".setup" / "backup.lock"
+
+
+def test_git_overlay_bundles_unpushed_commits_on_local_custom_branch_via_origin_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    remote = tmp_path / "origin.git"
+    subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+
+    git_env = {
+        **os.environ,
+        "GIT_AUTHOR_NAME": "Test User",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "Test User",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+
+    def _git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(root), *args], check=True, env=git_env, capture_output=True)
+
+    _git("init", "-b", "main")
+    _git("remote", "add", "origin", str(remote))
+    (root / "README.md").write_text("# Toolbox\n", encoding="utf-8")
+    _git("add", "README.md", "catalog.json")
+    _git("commit", "-m", "initial")
+    _git("push", "-u", "origin", "main")
+
+    # Create a local custom/* branch with NO upstream tracking branch and make 2 local commits
+    _git("checkout", "-b", "custom/my-banks")
+    (root / "custom-note.txt").write_text("bank tuning v1\n", encoding="utf-8")
+    _git("add", "custom-note.txt")
+    _git("commit", "-m", "custom commit 1")
+    (root / "custom-note.txt").write_text("bank tuning v2\n", encoding="utf-8")
+    _git("add", "custom-note.txt")
+    _git("commit", "-m", "custom commit 2")
+
+    staging = tmp_path / "staging"
+    manifest = stage_backup(root, staging, apps=["spending"])
+    overlay_dir = staging / "toolbox-git-overlay"
+    bundle = overlay_dir / "unpushed-commits.bundle"
+
+    assert bundle.is_file()
+    assert manifest["toolbox_overlay"]["git_branch"] == "custom/my-banks"
+    assert manifest["toolbox_overlay"]["unpushed_commits"] == 2
+    assert manifest["toolbox_overlay"]["unpushed_bundle_sha256"]
+
+    # Verify git bundle is valid against the repo
+    verify = subprocess.run(
+        ["git", "-C", str(root), "bundle", "verify", str(bundle)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert verify.returncode == 0, verify.stderr
+
+
+def test_overlay_captures_ops_generated_catalog_local_and_effective_allowlist_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+
+    # Custom allowlist dir configured via .setup/answers.json
+    custom_al_dir = tmp_path / "custom-allowlists"
+    custom_al_dir.mkdir()
+    (custom_al_dir / "spending.json").write_text(
+        json.dumps({"admins": ["admin@example.com"], "members": ["fam@example.com"]}),
+        encoding="utf-8",
+    )
+    (custom_al_dir / ".etag").write_text("ignored-dotfile\n", encoding="utf-8")
+
+    (root / ".setup").mkdir(parents=True)
+    (root / ".setup" / "answers.json").write_text(
+        json.dumps({"hosting_mode": "local", "allowlist_dir": str(custom_al_dir)}),
+        encoding="utf-8",
+    )
+
+    # catalog.local.json at repo root
+    (root / "catalog.local.json").write_text(
+        json.dumps({"apps": {"custom-app": {"name": "Custom"}}}),
+        encoding="utf-8",
+    )
+
+    # ops/generated/ with safe units + accidental secret file that must be excluded
+    ops_gen = root / "ops" / "generated"
+    ops_gen.mkdir(parents=True)
+    (ops_gen / "spending-tracker.service").write_text("[Unit]\nDescription=Spending\n", encoding="utf-8")
+    (ops_gen / "cloudflared-config.yml").write_text("ingress:\n  - service: http_status:404\n", encoding="utf-8")
+    (ops_gen / "accidental.env").write_text("SECRET=should-never-backup\n", encoding="utf-8")
+    (ops_gen / "tunnel.key").write_text("PRIVATE KEY\n", encoding="utf-8")
+
+    staging = tmp_path / "staging"
+    manifest = stage_backup(root, staging, apps=["spending"])
+    overlay = staging / "toolbox-git-overlay"
+
+    assert (overlay / "answers.json").is_file()
+    assert (overlay / "catalog.local.json").is_file()
+    assert (overlay / "local-allowlists" / "spending.json").is_file()
+    assert not (overlay / "local-allowlists" / ".etag").exists()
+    assert (overlay / "ops-generated" / "spending-tracker.service").is_file()
+    assert (overlay / "ops-generated" / "cloudflared-config.yml").is_file()
+    assert not (overlay / "ops-generated" / "accidental.env").exists()
+    assert not (overlay / "ops-generated" / "tunnel.key").exists()
+    assert "catalog.local.json" in manifest["toolbox_overlay"]
+    assert "spending-tracker.service" in manifest["toolbox_overlay"]["ops_generated"]
+    assert "spending.json" in manifest["toolbox_overlay"]["allowlists"]
+
+    # Also test ALLOWLIST_FILE parent fallback when answers.json has no allowlist_dir
+    (root / ".setup" / "answers.json").unlink()
+    env_al_dir = tmp_path / "env-allowlists"
+    env_al_dir.mkdir()
+    (root / "apps" / "spending-tracker" / ".env").write_text(
+        f"ALLOWLIST_FILE={env_al_dir / 'spending.json'}\n",
+        encoding="utf-8",
+    )
+    assert resolve_allowlist_dir(root) == env_al_dir.resolve()
+
+
+def test_scoped_digests_do_not_clobber_full_suite_digest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "backup_dest"
+
+    # 1. Full suite backup ("all")
+    r_all = run_backup(root, backend="local", target=str(dest))
+    assert r_all["status"] == "ok"
+    assert r_all["scope"] == "all"
+
+    # 2. Single-app backup ("spending")
+    r_sp = run_backup(root, backend="local", target=str(dest), apps=["spending"], if_changed=True)
+    assert r_sp["status"] == "ok"
+    assert r_sp["scope"] == "spending"
+
+    # 3. Full suite --if-changed must STILL see unchanged (not clobbered by --app spending!)
+    r_all_again = run_backup(root, backend="local", target=str(dest), if_changed=True)
+    assert r_all_again["status"] == "unchanged"
+    assert r_all_again["scope"] == "all"
+
+    # 4. Single-app --if-changed must ALSO see unchanged
+    r_sp_again = run_backup(root, backend="local", target=str(dest), apps=["spending"], if_changed=True)
+    assert r_sp_again["status"] == "unchanged"
+    assert r_sp_again["scope"] == "spending"
+
+    # Inspect last-backup.json stores both scopes
+    last_doc = json.loads((root / ".setup" / "last-backup.json").read_text(encoding="utf-8"))
+    assert "all" in last_doc["digests_by_scope"]
+    assert "spending" in last_doc["digests_by_scope"]
+
+
+def test_restore_sudo_n_failure_aborts_before_overwriting_db_and_supports_user_systemd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "backup_dest"
+    run_backup(root, backend="local", target=str(dest), apps=["spending"])
+
+    # Mutate live DB so we can prove restore did NOT overwrite it when sudo -n fails
+    live_db = root / "apps" / "spending-tracker" / "data" / "spending.db"
+    with contextlib.closing(sqlite3.connect(live_db)) as conn:
+        conn.execute("DELETE FROM tx;")
+        conn.execute("INSERT INTO tx (note) VALUES ('live-unmodified');")
+        conn.commit()
+
+    monkeypatch.setattr("suite.backup.shutil.which", lambda name: f"/usr/bin/{name}")
+
+    # Case 1: Active system service where `sudo -n systemctl stop` fails -> needs_action, DB untouched
+    calls_sys: list[list[str]] = []
+
+    def _fake_run_sys(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls_sys.append(list(cmd))
+        if cmd == ["systemctl", "--user", "is-active", "spending-tracker.service"]:
+            return subprocess.CompletedProcess(cmd, 3, "", "inactive")
+        if cmd == ["systemctl", "is-active", "spending-tracker.service"]:
+            return subprocess.CompletedProcess(cmd, 0, "active\n", "")
+        if cmd == ["sudo", "-n", "systemctl", "stop", "spending-tracker.service"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "sudo: a password is required")
+        raise AssertionError(f"Unexpected subprocess command: {cmd}")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_run_sys)
+
+    res_blocked = run_restore(root, source=str(dest), apps=["spending"], manage_systemd=True)
+    assert res_blocked["ok"] is False
+    assert res_blocked["status"] == "needs_action"
+    assert "sudo systemctl stop spending-tracker.service" in res_blocked["command"]
+    # Verify interactive `sudo` (without -n) was NEVER invoked
+    assert not any(c[0] == "sudo" and "-n" not in c for c in calls_sys)
+    # Verify live DB was NOT modified
+    with contextlib.closing(sqlite3.connect(live_db)) as chk:
+        assert [r[0] for r in chk.execute("SELECT note FROM tx").fetchall()] == ["live-unmodified"]
+
+    # Case 2: Active systemd --user service -> stops & restarts via `systemctl --user` with ZERO sudo
+    calls_user: list[list[str]] = []
+
+    def _fake_run_user(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls_user.append(list(cmd))
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return subprocess.CompletedProcess(cmd, 0, "active\n", "")
+        if cmd[:3] in (["systemctl", "--user", "stop"], ["systemctl", "--user", "start"]):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        raise AssertionError(f"Unexpected subprocess command: {cmd}")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_run_user)
+
+    res_user = run_restore(root, source=str(dest), apps=["spending"], manage_systemd=True)
+    assert res_user["ok"] is True
+    assert res_user["status"] == "restored"
+    assert ["systemctl", "--user", "stop", "spending-tracker.service"] in calls_user
+    assert ["systemctl", "--user", "start", "spending-tracker.service"] in calls_user
+    assert not any(c[0] == "sudo" for c in calls_user)
+    with contextlib.closing(sqlite3.connect(live_db)) as chk:
+        assert [r[0] for r in chk.execute("SELECT note FROM tx ORDER BY id").fetchall()] == [
+            "coffee",
+            "wal-only-row",
+        ]
+
+
+def test_restore_dispatches_rsync_and_rclone_sources(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    local_backup = tmp_path / "seed_backup"
+    run_backup(root, backend="local", target=str(local_backup), apps=["spending"])
+    seeded_latest = local_backup / "latest"
+
+    monkeypatch.setattr("suite.backup.shutil.which", lambda name: f"/usr/bin/{name}")
+
+    # Test rsync dispatch
+    rsync_cmds: list[list[str]] = []
+
+    def _fake_rsync(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        rsync_cmds.append(list(cmd))
+        assert cmd[0] == "rsync"
+        dst = Path(cmd[-1].rstrip("/"))
+        shutil.copytree(seeded_latest, dst, dirs_exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_rsync)
+    res_rsync = run_restore(
+        root,
+        source="backup@nas.local:/srv/toolbox-backups",
+        apps=["spending"],
+        dry_run=True,
+        manage_systemd=False,
+    )
+    assert res_rsync["ok"] is True
+    assert res_rsync["backend"] == "rsync"
+    assert rsync_cmds[0][:2] == ["rsync", "-az"]
+    assert rsync_cmds[0][2] == "backup@nas.local:/srv/toolbox-backups/latest/"
+
+    # Test rclone dispatch
+    rclone_cmds: list[list[str]] = []
+
+    def _fake_rclone(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        rclone_cmds.append(list(cmd))
+        assert cmd[0] == "rclone"
+        dst = Path(cmd[-1])
+        shutil.copytree(seeded_latest, dst, dirs_exist_ok=True)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_rclone)
+    res_rclone = run_restore(
+        root,
+        source="gdrive:toolbox-backups",
+        apps=["spending"],
+        dry_run=True,
+        manage_systemd=False,
+    )
+    assert res_rclone["ok"] is True
+    assert res_rclone["backend"] == "rclone"
+    assert rclone_cmds[0][:3] == ["rclone", "copy", "gdrive:toolbox-backups/latest"]
+
+    # Test .age archive download dispatch for rclone (copyto) and rsync
+    age_rclone_cmds: list[list[str]] = []
+
+    def _fake_rclone_age(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        age_rclone_cmds.append(list(cmd))
+        if cmd[0] == "rclone":
+            Path(cmd[-1]).write_bytes(b"fake-age")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        if cmd[0] == "age":
+            import tarfile
+
+            out_tar = Path(cmd[cmd.index("-o") + 1])
+            with tarfile.open(out_tar, "w:gz") as tf:
+                tf.add(seeded_latest, arcname="toolbox-backup")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        raise AssertionError(f"Unexpected cmd: {cmd}")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_rclone_age)
+    res_age = run_restore(
+        root,
+        source="gdrive:toolbox-backups/snapshots/backup.tar.gz.age",
+        apps=["spending"],
+        dry_run=True,
+        age_identity=str(tmp_path / "key.txt"),
+        manage_systemd=False,
+    )
+    assert res_age["ok"] is True
+    assert res_age["backend"] == "rclone"
+    assert age_rclone_cmds[0][:3] == [
+        "rclone",
+        "copyto",
+        "gdrive:toolbox-backups/snapshots/backup.tar.gz.age",
+    ]
+
+
+def test_restore_overlay_opt_in_restores_answers_allowlists_and_catalog_local(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    al_dir = tmp_path / "my-allowlists"
+    al_dir.mkdir()
+    (al_dir / "spending.json").write_text(
+        json.dumps({"admins": ["owner@example.com"], "members": ["fam@example.com"]}),
+        encoding="utf-8",
+    )
+    (root / ".setup").mkdir(parents=True)
+    (root / ".setup" / "answers.json").write_text(
+        json.dumps({"hosting_mode": "local", "allowlist_dir": str(al_dir)}),
+        encoding="utf-8",
+    )
+    (root / "catalog.local.json").write_text(
+        json.dumps({"apps": {"my-custom": {"name": "My Custom"}}}),
+        encoding="utf-8",
+    )
+
+    dest = tmp_path / "backup_dest"
+    run_backup(root, backend="local", target=str(dest), apps=["spending"])
+
+    # Delete overlay files locally
+    (root / ".setup" / "answers.json").unlink()
+    (root / "catalog.local.json").unlink()
+    (al_dir / "spending.json").unlink()
+
+    # 1. Default restore (restore_overlay=False) must NOT recreate overlay files
+    res_no_overlay = run_restore(
+        root, source=str(dest), apps=["spending"], manage_systemd=False, restore_overlay=False
+    )
+    assert res_no_overlay["ok"] is True
+    assert "restored_overlay" not in res_no_overlay
+    assert not (root / ".setup" / "answers.json").exists()
+    assert not (root / "catalog.local.json").exists()
+    assert not (al_dir / "spending.json").exists()
+
+    # 2. Dry-run with restore_overlay=True reports available overlay without mutating disk
+    dry = run_restore(
+        root, source=str(dest), apps=["spending"], dry_run=True, manage_systemd=False, restore_overlay=True
+    )
+    assert dry["overlay_available"]["answers_json"] is True
+    assert dry["overlay_available"]["catalog_local_json"] is True
+    assert "spending.json" in dry["overlay_available"]["allowlists"]
+    assert not (root / ".setup" / "answers.json").exists()
+
+    # 3. Restore with restore_overlay=True restores answers.json, catalog.local.json, and allowlists
+    res_overlay = run_restore(
+        root, source=str(dest), apps=["spending"], manage_systemd=False, restore_overlay=True
+    )
+    assert res_overlay["ok"] is True
+    assert res_overlay["restored_overlay"]["answers_json"] is True
+    assert res_overlay["restored_overlay"]["catalog_local_json"] is True
+    assert res_overlay["restored_overlay"]["allowlists"] == ["spending.json"]
+    assert json.loads((root / ".setup" / "answers.json").read_text(encoding="utf-8"))["allowlist_dir"] == str(al_dir)
+    assert json.loads((root / "catalog.local.json").read_text(encoding="utf-8"))["apps"]["my-custom"]["name"] == "My Custom"
+    assert json.loads((al_dir / "spending.json").read_text(encoding="utf-8"))["admins"] == ["owner@example.com"]

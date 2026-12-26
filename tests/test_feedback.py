@@ -10,18 +10,22 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
 from host.allowlist_sync import flush_feedback_outbox
 from portal.auth import AuthError
 from portal.config import Settings
-from portal.feedback_store import FeedbackStore
+from portal.feedback_store import INTERNAL_ADMIN_NOTES_MAX_LEN, FeedbackStore
 from portal.main import create_app
 from portal.store import AppConfigStore
 from suite.feedback import (
     append_feedback_instructions,
     create_turn_feedback_dir,
     ingest_turn_feedback,
+    list_feedback,
+    resolve_configured_allowlist_dir,
+    resolve_feedback,
     resolve_outbox_dir,
 )
 
@@ -432,3 +436,356 @@ def test_portal_static_autofill_hygiene_and_contract() -> None:
         assert "window.confirm(" not in js_text
         assert "window.prompt(" not in js_text
         assert "window.alert(" not in js_text
+
+
+def test_internal_patch_feedback_auth_validation_security_and_pii_scrubbing(tmp_path: Path) -> None:
+    client, _store = _make_portal_client(tmp_path)
+    auth_h = {"Authorization": "Bearer sync-secret-123"}
+
+    # Seed one feedback item via POST /internal/feedback
+    ev = {
+        "event_id": "ev_patch_001",
+        "app_key": "spending",
+        "category": "bug_or_parser",
+        "severity": "medium",
+        "trigger": "user_request",
+        "title": "Handle Discover CSV date column",
+        "detail": "Discover exports use Trans. Date instead of Date.",
+        "created_at": "2026-12-26T10:00:00Z",
+    }
+    assert client.post("/internal/feedback", json={"events": [ev]}, headers=auth_h).status_code == 200
+    items = client.get("/internal/feedback", headers=auth_h).json()["items"]
+    assert len(items) == 1
+    item_id = items[0]["id"]
+
+    # Missing or invalid SYNC_TOKEN rejected with 401
+    assert client.patch(f"/internal/feedback/{item_id}", json={"status": "done"}).status_code == 401
+    assert (
+        client.patch(
+            f"/internal/feedback/{item_id}",
+            json={"status": "done"},
+            headers={"Authorization": "Bearer wrong-token"},
+        ).status_code
+        == 401
+    )
+
+    # Security invariant: DELETE is NOT available on /internal/feedback and admin endpoints reject SYNC_TOKEN
+    assert client.delete(f"/internal/feedback/{item_id}", headers=auth_h).status_code == 405
+    assert client.delete(f"/api/admin/feedback/{item_id}", headers=auth_h).status_code == 403
+    assert (
+        client.delete(
+            f"/api/admin/feedback/{item_id}",
+            headers={**auth_h, **CSRF_HEADERS},
+        ).status_code
+        == 401
+    )
+    assert client.get("/api/admin/config", headers=auth_h).status_code == 401
+    assert (
+        client.put(
+            "/api/admin/config",
+            json={"apps": {}},
+            headers={**auth_h, **CSRF_HEADERS},
+        ).status_code
+        == 401
+    )
+
+    # Security invariant: disallowed fields (severity, category, title) are rejected
+    assert (
+        client.patch(
+            f"/internal/feedback/{item_id}",
+            json={"status": "done", "severity": "high"},
+            headers=auth_h,
+        ).status_code
+        == 422
+    )
+    assert (
+        client.patch(
+            f"/internal/feedback/{item_id}",
+            json={"category": "feature_idea"},
+            headers=auth_h,
+        ).status_code
+        == 422
+    )
+
+    # Empty body & invalid status rejected with 400
+    assert client.patch(f"/internal/feedback/{item_id}", json={}, headers=auth_h).status_code == 400
+    assert (
+        client.patch(
+            f"/internal/feedback/{item_id}",
+            json={"status": "archived-invalid"},
+            headers=auth_h,
+        ).status_code
+        == 400
+    )
+
+    # Unknown item_id returns 404
+    assert (
+        client.patch(
+            "/internal/feedback/fb_does_not_exist",
+            json={"status": "done"},
+            headers=auth_h,
+        ).status_code
+        == 404
+    )
+
+    # Valid PATCH scrubs PII in admin_notes and caps length at <= INTERNAL_ADMIN_NOTES_MAX_LEN (1000)
+    raw_notes = (
+        "Fixed for user@example.com with SSN 123-45-6789 and acct 123456789012. " + ("x" * 1500)
+    )
+    resp = client.patch(
+        f"/internal/feedback/{item_id}",
+        json={"status": "done", "admin_notes": raw_notes},
+        headers=auth_h,
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["item"]["status"] == "done"
+    assert body["item"]["severity"] == "medium"  # untouched
+    notes = body["item"]["admin_notes"]
+    assert "[REDACTED-EMAIL]" in notes
+    assert "[REDACTED-SSN]" in notes
+    assert "[REDACTED-NUM]" in notes
+    assert "user@example.com" not in notes
+    assert "123-45-6789" not in notes
+    assert len(notes) <= INTERNAL_ADMIN_NOTES_MAX_LEN
+    assert body["counts"]["open"] == 0
+    assert body["counts"]["by_status"]["done"] == 1
+
+
+def test_local_feedback_store_allowlist_resolution_ingest_dedupe_filter_and_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home = tmp_path / "home"
+    fake_home.mkdir()
+    monkeypatch.setenv("HOME", str(fake_home))
+    monkeypatch.delenv("WAKE_HUB_URL", raising=False)
+    monkeypatch.delenv("SYNC_TOKEN", raising=False)
+    monkeypatch.delenv("ALLOWLIST_DIR", raising=False)
+    monkeypatch.delenv("FEEDBACK_OUTBOX_DIR", raising=False)
+    monkeypatch.delenv("FEEDBACK_STORE_FILE", raising=False)
+
+    root = tmp_path / "toolbox"
+    (root / ".setup").mkdir(parents=True)
+    custom_al_dir = tmp_path / "custom-toolbox-state" / "allowlists"
+    custom_al_dir.mkdir(parents=True)
+    (root / ".setup" / "answers.json").write_text(
+        json.dumps({"wake_mode": "none", "allowlist_dir": str(custom_al_dir)}),
+        encoding="utf-8",
+    )
+
+    # Configured allowlist_dir resolved from answers.json (not hardcoded /var/lib/wake-hub)
+    assert resolve_configured_allowlist_dir(root) == custom_al_dir
+    outbox = resolve_outbox_dir(root_dir=root)
+    assert outbox == tmp_path / "custom-toolbox-state" / "feedback-outbox"
+    outbox.mkdir(parents=True)
+
+    # Spool events: 2 events with same fingerprint (should merge), 1 duplicate event_id, 1 distinct app event, 1 corrupt file
+    ev1 = {
+        "event_id": "ev_local_001",
+        "app_key": "spending",
+        "category": "missing_tool",
+        "severity": "low",
+        "trigger": "agent_observation",
+        "title": "Bulk category edit",
+        "detail": "Need bulk category assignment tool.",
+        "created_at": "2026-12-26T08:00:00Z",
+    }
+    ev1_dup = dict(ev1)
+    ev2_merge = {
+        "event_id": "ev_local_002",
+        "app_key": "spending",
+        "category": "missing_tool",
+        "severity": "high",
+        "trigger": "user_request",
+        "title": "Bulk category edit!",
+        "detail": "User asked to recategorize 20 rows at once.",
+        "user_context": "Monthly review",
+        "suggested_fix": "Add bulk_update_category proposal.",
+        "created_at": "2026-12-26T09:00:00Z",
+    }
+    ev3_other = {
+        "event_id": "ev_local_003",
+        "app_key": "tax",
+        "category": "feature_idea",
+        "severity": "medium",
+        "trigger": "agent_observation",
+        "title": "State credit comparison",
+        "detail": "Compare CA vs NY state tax credits side by side.",
+        "created_at": "2026-12-26T10:00:00Z",
+    }
+    (outbox / "01.json").write_text(json.dumps(ev1), encoding="utf-8")
+    (outbox / "02.json").write_text(json.dumps(ev1_dup), encoding="utf-8")
+    (outbox / "03.json").write_text(json.dumps(ev2_merge), encoding="utf-8")
+    (outbox / "04.json").write_text(json.dumps(ev3_other), encoding="utf-8")
+    (outbox / "05-corrupt.json").write_text("{not valid json", encoding="utf-8")
+
+    listed = list_feedback(root, status="open")
+    assert listed["ok"] is True
+    assert listed["source"] == "local"
+    assert listed["ingested"] == {"accepted": 2, "merged": 1, "deduped": 1, "rejected": 0, "quarantined": 1}
+    assert (outbox / ".corrupt" / "05-corrupt.json").is_file()
+    assert len(listed["items"]) == 2
+    assert listed["counts"]["open"] == 2
+    assert listed["counts"]["user_requests_open"] == 1
+
+    # Filter by app, category, trigger
+    sp_only = list_feedback(root, app_key="spending", category="missing_tool", trigger="user_request")
+    assert len(sp_only["items"]) == 1
+    sp_item = sp_only["items"][0]
+    assert sp_item["occurrences"] == 2
+    assert sp_item["severity"] == "high"
+    assert sp_item["trigger"] == "user_request"
+    assert sp_item["suggested_fix"] == "Add bulk_update_category proposal."
+
+    # Resolve item locally with PII in notes -> scrubbed and status updated to done
+    resolved = resolve_feedback(
+        root,
+        sp_item["id"],
+        status="done",
+        notes="Shipped fix requested by test@example.com (SSN 123-45-6789).",
+    )
+    assert resolved["ok"] is True
+    assert resolved["source"] == "local"
+    assert resolved["item"]["status"] == "done"
+    assert "[REDACTED-EMAIL]" in resolved["item"]["admin_notes"]
+    assert "[REDACTED-SSN]" in resolved["item"]["admin_notes"]
+    assert resolved["counts"]["open"] == 1
+    assert resolved["counts"]["by_status"]["done"] == 1
+
+    # Filtering by status=open now returns only the tax item; status=done returns the spending item
+    assert [it["app_key"] for it in list_feedback(root, status="open")["items"]] == ["tax"]
+    assert [it["app_key"] for it in list_feedback(root, status="done")["items"]] == ["spending"]
+
+    # Invalid status raises ValueError; unknown item_id raises KeyError
+    with pytest.raises(ValueError, match="Invalid feedback status"):
+        resolve_feedback(root, sp_item["id"], status="invalid-state")
+    with pytest.raises(KeyError):
+        resolve_feedback(root, "fb_missing_999", status="done")
+
+    # Verify fallback to app .env ALLOWLIST_FILE parent when answers.json has no allowlist_dir
+    (root / ".setup" / "answers.json").write_text(json.dumps({"wake_mode": "none"}), encoding="utf-8")
+    env_al_dir = tmp_path / "env-al"
+    env_al_dir.mkdir()
+    (root / "apps" / "spending-tracker").mkdir(parents=True)
+    (root / "apps" / "spending-tracker" / ".env").write_text(
+        f"ALLOWLIST_FILE={env_al_dir / 'spending.json'}\n",
+        encoding="utf-8",
+    )
+    assert resolve_configured_allowlist_dir(root) == env_al_dir
+
+    # And fallback to ~/.config/toolbox/allowlists when neither answers.json nor .env sets it
+    (root / "apps" / "spending-tracker" / ".env").unlink()
+    assert resolve_configured_allowlist_dir(root) == fake_home / ".config" / "toolbox" / "allowlists"
+
+
+def test_resolve_and_list_feedback_remote_wake_hub_mode(tmp_path: Path) -> None:
+    received_patches: list[tuple[str, dict[str, Any]]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            if self.headers.get("Authorization") != "Bearer tok-remote":
+                self.send_response(401)
+                self.end_headers()
+                return
+            payload = {
+                "items": [
+                    {
+                        "id": "fb_remote_1",
+                        "app_key": "portfolio",
+                        "category": "feature_idea",
+                        "severity": "medium",
+                        "trigger": "user_request",
+                        "status": "new",
+                        "title": "Bond ladder view",
+                        "detail": "Show maturity dates by year.",
+                        "occurrences": 1,
+                    }
+                ],
+                "counts": {"new": 1, "open": 1, "user_requests_open": 1, "total": 1},
+            }
+            raw = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_PATCH(self) -> None:
+            if self.headers.get("Authorization") != "Bearer tok-remote":
+                self.send_response(401)
+                self.end_headers()
+                return
+            length = int(self.headers.get("Content-Length") or 0)
+            body = json.loads(self.rfile.read(length).decode("utf-8"))
+            received_patches.append((self.path, body))
+            resp = {
+                "ok": True,
+                "item": {
+                    "id": "fb_remote_1",
+                    "status": body.get("status", "done"),
+                    "admin_notes": body.get("admin_notes", ""),
+                },
+                "counts": {"new": 0, "open": 0, "user_requests_open": 0, "total": 1},
+            }
+            raw = json.dumps(resp).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def log_message(self, format: str, *args: Any) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        hub_url = f"http://127.0.0.1:{port}"
+        outbox = tmp_path / "outbox"
+        outbox.mkdir()
+
+        listed = list_feedback(
+            tmp_path,
+            hub_url=hub_url,
+            sync_token="tok-remote",
+            outbox_dir=outbox,
+        )
+        assert listed["ok"] is True
+        assert listed["source"] == "wake_hub"
+        assert len(listed["items"]) == 1
+        assert listed["items"][0]["id"] == "fb_remote_1"
+
+        resolved = resolve_feedback(
+            tmp_path,
+            "fb_remote_1",
+            status="done",
+            notes="Implemented for dev@example.com in PR #42",
+            hub_url=hub_url,
+            sync_token="tok-remote",
+        )
+        assert resolved["ok"] is True
+        assert resolved["source"] == "wake_hub"
+        assert resolved["item"]["status"] == "done"
+        assert len(received_patches) == 1
+        path, sent_body = received_patches[0]
+        assert path == "/internal/feedback/fb_remote_1"
+        assert sent_body["status"] == "done"
+        assert "[REDACTED-EMAIL]" in sent_body["admin_notes"]
+        assert "dev@example.com" not in sent_body["admin_notes"]
+
+        # Calling resolve_feedback without notes sends only status (does not clobber existing admin_notes)
+        resolve_feedback(
+            tmp_path,
+            "fb_remote_1",
+            status="planned",
+            hub_url=hub_url,
+            sync_token="tok-remote",
+        )
+        assert len(received_patches) == 2
+        assert received_patches[1][1] == {"status": "planned"}
+    finally:
+        server.shutdown()
+        server.server_close()
