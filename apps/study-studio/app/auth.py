@@ -1,75 +1,63 @@
 from __future__ import annotations
 
-from typing import Any
-
-from google.auth.transport import requests as google_requests
-from google.oauth2 import id_token
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
-
 from app.config import Settings
+from toolbox_core.auth import (
+    DEFAULT_SESSION_MAX_AGE,
+    AuthError,
+    verify_google_id_token,
+)
+from toolbox_core.auth import (
+    TokenSigner as _CoreTokenSigner,
+)
 
 SESSION_COOKIE = "study_studio_session"
-SESSION_MAX_AGE = 14 * 24 * 3600
+SESSION_MAX_AGE = DEFAULT_SESSION_MAX_AGE
 ARTIFACT_TOKEN_MAX_AGE = 12 * 3600
 
+__all__ = [
+    "ARTIFACT_TOKEN_MAX_AGE",
+    "SESSION_COOKIE",
+    "SESSION_MAX_AGE",
+    "AuthError",
+    "TokenSigner",
+    "verify_google_credential",
+]
 
-class AuthError(Exception):
-    pass
 
-
-class TokenSigner:
+class TokenSigner(_CoreTokenSigner):
     def __init__(self, secret_key: str) -> None:
-        self._session = URLSafeTimedSerializer(secret_key, salt="study-studio-session-v1")
-        self._artifact = URLSafeTimedSerializer(secret_key, salt="study-studio-artifact-v1")
-
-    def sign_session(self, user_id: str, email: str, role: str) -> str:
-        return self._session.dumps({"uid": user_id, "email": email, "role": role})
-
-    def verify_session(self, token: str) -> dict[str, Any] | None:
-        try:
-            data = self._session.loads(token, max_age=SESSION_MAX_AGE)
-            if isinstance(data, dict) and data.get("uid") and data.get("email"):
-                return data
-        except (BadSignature, SignatureExpired):
-            return None
-        return None
+        super().__init__(
+            secret_key,
+            cookie_name=SESSION_COOKIE,
+            salt="study-studio-session-v1",
+            max_age_seconds=SESSION_MAX_AGE,
+        )
+        self._artifact = _CoreTokenSigner(
+            secret_key,
+            cookie_name=SESSION_COOKIE,
+            salt="study-studio-artifact-v1",
+            max_age_seconds=ARTIFACT_TOKEN_MAX_AGE,
+        )
 
     def sign_artifact_scope(self, user_id: str, topic_id: str) -> str:
-        return self._artifact.dumps({"u": user_id, "t": topic_id})
+        return self._artifact.sign({"u": user_id, "t": topic_id})
 
     def verify_artifact_scope(self, token: str) -> tuple[str, str] | None:
-        try:
-            data = self._artifact.loads(token, max_age=ARTIFACT_TOKEN_MAX_AGE)
-            if isinstance(data, dict) and isinstance(data.get("u"), str) and isinstance(data.get("t"), str):
-                return data["u"], data["t"]
-        except (BadSignature, SignatureExpired):
-            return None
+        data = self._artifact.verify(token, max_age=ARTIFACT_TOKEN_MAX_AGE)
+        if isinstance(data, dict) and isinstance(data.get("u"), str) and isinstance(data.get("t"), str):
+            return data["u"], data["t"]
         return None
 
 
 def verify_google_credential(credential: str, settings: Settings) -> dict[str, str]:
-    if not settings.google_oauth_client_id:
-        raise AuthError("Google Sign-In is not configured on this server yet.")
-    try:
-        info = id_token.verify_oauth2_token(
-            credential,
-            google_requests.Request(),
-            settings.google_oauth_client_id,
-        )
-    except Exception as exc:
-        raise AuthError("Invalid or expired Google Sign-In token.") from exc
-
-    if info.get("email_verified") is not True:
-        raise AuthError("Google account email is not verified.")
-
-    email = str(info.get("email") or "").strip().lower()
-    role = settings.role_for_email(email)
+    info = verify_google_id_token(credential, settings.google_oauth_client_id)
+    role = settings.role_for_email(info["email"])
     if not role:
         raise AuthError("This Google account is not on the allowlist.")
 
     return {
-        "email": email,
-        "name": str(info.get("name") or email.split("@")[0]).strip(),
-        "picture": str(info.get("picture") or "").strip(),
+        "email": info["email"],
+        "name": info["name"],
+        "picture": info["picture"],
         "role": role,
     }

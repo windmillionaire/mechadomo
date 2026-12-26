@@ -511,7 +511,8 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.me?.user) 
   initSuiteSwitcherFallbacks();
 
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
-  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
+  const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
+  const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   const isAdmin = Boolean(suite?.is_admin);
   const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
@@ -536,8 +537,8 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.me?.user) 
     const dot = document.createElement("span");
     dot.className = "suite-dot";
     dot.setAttribute("aria-hidden", "true");
-    dot.style.setProperty("--dot-light", app.color_light || "#5c626b");
-    dot.style.setProperty("--dot-dark", app.color_dark || "#9aa3b2");
+    dot.style.setProperty("--dot-light", app.color_light || app.accent || "#5c626b");
+    dot.style.setProperty("--dot-dark", app.color_dark || app.accent_dark || "#9aa3b2");
 
     const name = document.createElement("span");
     name.className = "suite-app-name";
@@ -2981,7 +2982,8 @@ async function openTripDialog(existingTrip = null) {
     if (!membersOnly.length) {
       const p = document.createElement("div");
       p.className = "muted-small";
-      const wakeOrigin = String(state.me?.suite?.wake_origin || BOOT.wakeOrigin || "").trim().replace(/\/+$/, "");
+      const rawWake = String(state.me?.suite?.wake_origin ?? BOOT.wakeOrigin ?? "").trim().replace(/\/+$/, "");
+      const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
       if (wakeOrigin) {
         p.append(document.createTextNode("No non-admin members in the app allowlist yet (manage members at "));
         const link = document.createElement("a");
@@ -2991,7 +2993,7 @@ async function openTripDialog(existingTrip = null) {
         link.textContent = "Wake Hub Admin ↗";
         p.append(link, document.createTextNode(")."));
       } else {
-        p.textContent = "No non-admin members in the app allowlist yet (manage members in Wake Hub Admin).";
+        p.textContent = "No non-admin members in the app allowlist yet (add members via ./setup.sh users or .env).";
       }
       checklist.append(p);
       return;
@@ -4623,7 +4625,8 @@ async function openUsageDialog() {
 
     const note = document.createElement("p");
     note.className = "muted-small";
-    const wakeOrigin = String(state.me?.suite?.wake_origin || BOOT.wakeOrigin || "").trim().replace(/\/+$/, "");
+    const rawWake = String(state.me?.suite?.wake_origin ?? BOOT.wakeOrigin ?? "").trim().replace(/\/+$/, "");
+    const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
     const prefixText = summaryParts.length ? `${summaryParts.join(" · ")} · ` : "No monthly API caps set · ";
     if (wakeOrigin) {
       note.append(document.createTextNode(prefixText));
@@ -4634,7 +4637,7 @@ async function openUsageDialog() {
       link.textContent = "Manage limits at Wake Hub Admin ↗";
       note.append(link);
     } else {
-      note.textContent = `${prefixText}Manage limits in Wake Hub Admin.`;
+      note.textContent = `${prefixText}Configure limits in .env or allowlist JSON.`;
     }
 
     const table = document.createElement("table");

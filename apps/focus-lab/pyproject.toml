@@ -10,6 +10,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 dependencies = [
+    "toolbox-core",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
     "google-auth>=2.38.0",
@@ -34,12 +35,7 @@ testpaths = ["tests"]
 pythonpath = ["."]
 
 [tool.ruff]
-line-length = 110
-target-version = "py312"
-
-[tool.ruff.lint]
-select = ["E", "F", "B", "I", "UP"]
-ignore = ["E501"]
+extend = "../../ruff.toml"
 
 [tool.ruff.lint.flake8-bugbear]
 extend-immutable-calls = ["fastapi.Depends"]

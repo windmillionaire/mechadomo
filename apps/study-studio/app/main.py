@@ -55,6 +55,9 @@ from app.prompts import (
 )
 from app.tz import resolve_request_tz, today_iso_in_tz
 from app.uploads import UploadError, discover_artifacts, save_upload
+from toolbox_core.auth import healthz_response
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
     ("gemini-4-neon-low", "Gemini Neon (Low)"),
@@ -289,13 +292,7 @@ class PracticeTestSubmitRequest(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    for path in (settings.activity_touch_path, settings.data_dir / ".last-active"):
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-            return
-        except OSError:
-            continue
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -357,10 +354,8 @@ def create_studio_app(
         raise HTTPException(status_code=401, detail="Sign in required.")
 
     @app.get("/healthz")
-    def healthz(response: Response) -> dict[str, bool]:
-        if cfg.wake_origin:
-            response.headers["Access-Control-Allow-Origin"] = cfg.wake_origin
-        return {"ok": True}
+    def healthz() -> Response:
+        return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -373,6 +368,8 @@ def create_studio_app(
             "studyOrigin": cfg.study_origin,
             "artifactOrigin": cfg.artifact_origin,
             "wakeOrigin": cfg.wake_origin,
+            "baseDomain": cfg.base_domain,
+            "hasWakeHub": cfg.has_wake_hub,
             "adminAuthMode": cfg.admin_auth_mode,
             "memberDefaultModel": cfg.member_default_model,
             "memberDefaultEffort": cfg.member_default_effort,
@@ -445,8 +442,9 @@ def create_studio_app(
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="study",
+            base_domain=cfg.base_domain,
+            user_role=user.get("role", ""),
         )
-        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
         return {
             "user": user,
             "usage": usage,
@@ -467,6 +465,8 @@ def create_studio_app(
             "suite": suite,
             "suite_apps": suite["suite_apps"],
             "wake_origin": suite["wake_origin"],
+            "base_domain": cfg.base_domain,
+            "has_wake_hub": cfg.has_wake_hub,
             "is_admin": suite["is_admin"],
         }
 
@@ -1046,6 +1046,7 @@ def create_studio_app(
         is_first_turn = not bool(topic["agy_conversation_id"])
         prev_level = db.last_turn_level(topic_id)
         level_changed = bool(prev_level and prev_level != topic_level)
+        custom_prompt = load_custom_prompt(cfg.data_dir)
         effective_prompt = build_turn_prompt(
             prompt_text,
             attachments,
@@ -1054,6 +1055,7 @@ def create_studio_app(
             topic_description=topic["description"] if is_first_turn else "",
             topic_level=topic_level,
             level_changed=level_changed,
+            custom_prompt=custom_prompt if is_first_turn else "",
         )
         return _stream_topic_turn(
             user=user,

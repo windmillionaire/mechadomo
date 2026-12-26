@@ -26,6 +26,7 @@ async def main() -> None:
             log_level="info",
             proxy_headers=True,
             forwarded_allow_ips="127.0.0.1",
+            timeout_graceful_shutdown=3,
         )
     )
     artifact_server = uvicorn.Server(
@@ -36,6 +37,7 @@ async def main() -> None:
             log_level="info",
             proxy_headers=True,
             forwarded_allow_ips="127.0.0.1",
+            timeout_graceful_shutdown=3,
         )
     )
     await asyncio.gather(studio_server.serve(), artifact_server.serve())

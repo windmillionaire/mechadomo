@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from toolbox_core.overrides import load_custom_prompt, merge_managed_markdown
+
 DEFAULT_STUDY_LEVEL = "college"
 
 STUDY_LEVELS: tuple[tuple[str, str, str], ...] = (
@@ -93,6 +95,8 @@ def _render_agents_md(
     topic_title: str = "",
     topic_description: str = "",
     topic_level: str = DEFAULT_STUDY_LEVEL,
+    *,
+    custom_prompt: str = "",
 ) -> str:
     title = " ".join((topic_title or "").split()).strip()
     desc = " ".join((topic_description or "").split()).strip()
@@ -104,7 +108,11 @@ def _render_agents_md(
     lines.append(f"- Target level: {lvl_label} — {lvl_guidance}")
     if desc:
         lines.append(f"- Focus / notes: {desc}")
-    return TOPIC_AGENTS_MD.rstrip() + "\n" + "\n".join(lines) + "\n"
+    rendered = TOPIC_AGENTS_MD.rstrip() + "\n" + "\n".join(lines) + "\n"
+    clean_custom = (custom_prompt or "").strip()
+    if clean_custom:
+        rendered += f"\n## Custom User Instructions\n{clean_custom}\n"
+    return rendered
 
 
 def ensure_topic_workspace(
@@ -115,13 +123,23 @@ def ensure_topic_workspace(
     topic_title: str = "",
     topic_description: str = "",
     topic_level: str = DEFAULT_STUDY_LEVEL,
+    data_dir: Path | None = None,
 ) -> Path:
     topic_dir = (users_dir / user_id / "topics" / topic_id).resolve()
     (topic_dir / "uploads").mkdir(parents=True, exist_ok=True)
     (topic_dir / "artifacts").mkdir(parents=True, exist_ok=True)
-    desired = _render_agents_md(topic_title, topic_description, topic_level)
+    effective_data_dir = data_dir if data_dir is not None else users_dir.parent
+    custom_prompt = load_custom_prompt(effective_data_dir)
+    managed = _render_agents_md(
+        topic_title,
+        topic_description,
+        topic_level,
+        custom_prompt=custom_prompt,
+    )
     agents_md = topic_dir / "AGENTS.md"
-    if not agents_md.exists() or agents_md.read_text(encoding="utf-8") != desired:
+    existing = agents_md.read_text(encoding="utf-8") if agents_md.exists() else None
+    desired = merge_managed_markdown(existing, managed)
+    if existing != desired:
         agents_md.write_text(desired, encoding="utf-8")
     return topic_dir
 
@@ -135,8 +153,12 @@ def build_turn_prompt(
     topic_description: str = "",
     topic_level: str = "",
     level_changed: bool = False,
+    custom_prompt: str = "",
 ) -> str:
     prefix_parts: list[str] = []
+    clean_custom = (custom_prompt or "").strip()
+    if clean_custom:
+        prefix_parts.append(f"[Custom workspace instructions:\n{clean_custom}]")
     title = " ".join((topic_title or "").split()).strip()
     desc = " ".join((topic_description or "").split()).strip()
     if title or desc:

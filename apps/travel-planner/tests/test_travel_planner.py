@@ -60,6 +60,7 @@ class FakeRunner:
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
+        active_tab: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         self.calls.append({
             "turn_id": turn_id,
@@ -71,6 +72,7 @@ class FakeRunner:
             "conversation_id": conversation_id,
             "model": model,
             "effort": effort,
+            "active_tab": active_tab,
             "has_trip_state": (trip_dir / "trip_state.json").is_file(),
             "has_transcript": (trip_dir / "chat_transcript.md").is_file(),
         })
@@ -1218,7 +1220,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
     assert alice_suite["suite_apps"][1]["color_light"] == "#a84624"
     assert alice_suite["suite_apps"][1]["color_dark"] == "#f09471"
 
-    # Admin sees focus, study, travel in canonical order
+    # Admin sees study, travel, focus in catalog order
     admin_suite = get_suite_apps_for_user(
         email="admin@example.com",
         allowlist_file=allow_dir / "travel.json",
@@ -1226,7 +1228,19 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
         current_app_key="travel",
     )
     assert admin_suite["is_admin"] is True
-    assert [a["key"] for a in admin_suite["suite_apps"]] == ["focus", "study", "travel"]
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "travel", "focus"]
+
+    # Domain mode without Wake Hub (BASE_DOMAIN set, WAKE_ORIGIN empty) still returns sibling apps
+    no_wake_suite = get_suite_apps_for_user(
+        email="admin@example.com",
+        allowlist_file=allow_dir / "travel.json",
+        wake_origin="",
+        base_domain="family.example.org",
+        current_app_key="travel",
+    )
+    assert no_wake_suite["wake_origin"] == ""
+    assert [a["key"] for a in no_wake_suite["suite_apps"]] == ["study", "travel", "focus"]
+    assert no_wake_suite["suite_apps"][1]["url"] == "https://travel.family.example.org"
 
     # Missing allowlist file returns clean empty suite
     empty_suite = get_suite_apps_for_user(
@@ -1251,8 +1265,25 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
 
     admin_client = _sign_in_client(app, cfg, "admin@example.com", "Admin", "admin")
     me_admin = admin_client.get("/api/me").json()
-    assert [a["key"] for a in me_admin["suite"]["suite_apps"]] == ["focus", "study", "travel"]
+    assert [a["key"] for a in me_admin["suite"]["suite_apps"]] == ["study", "travel", "focus"]
     assert me_admin["suite"]["is_admin"] is True
+    assert me_admin["has_wake_hub"] is True
+
+    # No-Wake Hub domain mode exposes baseDomain & hasWakeHub=false in boot HTML
+    no_wake_cfg = dataclasses.replace(
+        cfg,
+        wake_origin="",
+        base_domain="family.example.org",
+    )
+    no_wake_app = create_travel_app(no_wake_cfg, runner=FakeRunner())
+    no_wake_admin = _sign_in_client(no_wake_app, no_wake_cfg, "admin@example.com", "Admin", "admin")
+    idx_html = no_wake_admin.get("/").text
+    assert '"hasWakeHub": false' in idx_html
+    assert '"baseDomain": "family.example.org"' in idx_html
+    me_no_wake = no_wake_admin.get("/api/me").json()
+    assert me_no_wake["has_wake_hub"] is False
+    assert me_no_wake["suite"]["wake_origin"] == ""
+    assert [a["key"] for a in me_no_wake["suite"]["suite_apps"]] == ["study", "travel", "focus"]
 
 
 def test_stage2_reorders_date_shift_checklist_sync_and_comment_delete(tmp_path: Path) -> None:
@@ -2241,4 +2272,92 @@ def test_destination_timezones_ics_tzid_and_viewer_prompt(tmp_path: Path, monkey
     )
     assert turn_resp.status_code == 200
     assert "Current Date: 2026-12-24 (America/Los_Angeles)" in runner.calls[-1]["prompt"]
+
+
+def test_agents_md_preserves_user_notes_and_loads_custom_prompt(tmp_path: Path) -> None:
+    from app.prompts import ensure_trip_workspace
+    from toolbox_core.overrides import DEFAULT_USER_NOTES_MARKER, clear_override_caches
+
+    clear_override_caches()
+    cfg = _make_settings(tmp_path)
+    (cfg.data_dir / "custom_prompt.md").write_text(
+        "Prefer nonstop flights and walkable boutique hotels.",
+        encoding="utf-8",
+    )
+    runner = FakeRunner()
+    app = create_travel_app(cfg, runner=runner)
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={"title": "Kyoto Spring", "home_origin": "SFO"},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    agents_file = cfg.trips_dir / tid / "AGENTS.md"
+    initial = agents_file.read_text(encoding="utf-8")
+    assert "Prefer nonstop flights and walkable boutique hotels." in initial
+    assert DEFAULT_USER_NOTES_MARKER in initial
+
+    # Append custom notes below marker and regenerate workspace (e.g. patching trip title)
+    agents_file.write_text(initial + "Custom trip note: avoid red-eye flights with kids.\n", encoding="utf-8")
+    assert admin.patch(
+        f"/api/trips/{tid}",
+        headers=CSRF_HEADERS,
+        json={"title": "Kyoto & Osaka Spring"},
+    ).status_code == 200
+
+    db = Database(cfg.db_path)
+    ensure_trip_workspace(cfg.trips_dir, db, tid, data_dir=cfg.data_dir)
+    regenerated = agents_file.read_text(encoding="utf-8")
+    assert "Kyoto & Osaka Spring" in regenerated
+    assert "Custom trip note: avoid red-eye flights with kids." in regenerated
+    assert "Prefer nonstop flights and walkable boutique hotels." in regenerated
+
+    # First speaker turn also injects custom_prompt and forwards stage_context as active_tab
+    resp = admin.post(
+        f"/api/trips/{tid}/turns",
+        headers=CSRF_HEADERS,
+        json={"prompt": "Suggest flight options", "stage_context": "flights"},
+    )
+    assert resp.status_code == 200
+    assert "Prefer nonstop flights and walkable boutique hotels." in runner.calls[-1]["prompt"]
+    assert runner.calls[-1]["active_tab"] == "flights"
+
+
+def test_docker_sandbox_runner_isolates_admin_oauth_and_uses_core_args(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.agent_runner import DockerAgyRunner
+
+    cfg = _make_settings(tmp_path)
+    (cfg.admin_gemini_dir / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+    (cfg.admin_gemini_dir / "antigravity-cli" / "antigravity-oauth-token-unified").write_text(
+        "tok", encoding="utf-8"
+    )
+    (cfg.admin_gemini_dir / "antigravity-cli" / "conversation_summaries.db").write_text(
+        "sqlite-lock-risk", encoding="utf-8"
+    )
+
+    monkeypatch.setenv("TOOLBOX_SANDBOX_CPUS", "2.0")
+    runner = DockerAgyRunner(cfg)
+    trip_dir = tmp_path / "trip-ws"
+    trip_dir.mkdir()
+    cmd, env_file = runner._build_docker_cmd(
+        container_name="app-run-travel-t1",
+        user_id="u1",
+        user_role="admin",
+        trip_id="trp1",
+        trip_dir=trip_dir,
+        prompt="hello",
+    )
+    assert env_file is None
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--cpus=2.0" in cmd
+    isolated = cfg.users_dir / "u1" / "gemini-state" / "admin-oauth" / "trp1"
+    assert f"{isolated}:/home/student/.gemini" in cmd
+    assert (isolated / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (isolated / "antigravity-cli" / "conversation_summaries.db").exists()
+
 

@@ -4,116 +4,18 @@ import json
 import re
 from typing import Any
 
+from toolbox_core.sandbox import StreamingProposalSanitizer
+
+__all__ = [
+    "StreamingProposalSanitizer",
+    "build_advisor_prompt",
+    "extract_proposals_from_response",
+]
+
 _PROPOSAL_RE = re.compile(
     r"```focus-proposal[ \t]*(?:\r?\n|(?=\{))(.*?)```",
     re.DOTALL | re.IGNORECASE,
 )
-
-
-class StreamingProposalSanitizer:
-    """Strips ```<fence_tag> ... ``` blocks and partial opening fences from live SSE streams."""
-
-    _TITLE_RE = re.compile(r'"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"')
-
-    def __init__(self, fence_tag: str) -> None:
-        self.fence_tag = fence_tag.strip().lower()
-        self._marker = f"```{self.fence_tag}"
-        escaped = re.escape(self.fence_tag)
-        self._complete_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{))[\s\S]*?```",
-            re.IGNORECASE,
-        )
-        self._open_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{|$))",
-            re.IGNORECASE,
-        )
-        self._raw = ""
-        self._emitted_len = 0
-        self._last_event: tuple[bool, int, tuple[str, ...]] = (False, 0, ())
-
-    @classmethod
-    def _peek_title(cls, block: str) -> str:
-        m = cls._TITLE_RE.search(block)
-        if not m:
-            return ""
-        try:
-            return str(json.loads(f'"{m.group(1)}"')).strip()
-        except json.JSONDecodeError:
-            return m.group(1).strip()
-
-    def _sanitize(self, *, is_final: bool = False) -> tuple[str, dict[str, Any] | None]:
-        titles: list[str] = []
-        pending = 0
-        building = False
-
-        def _strip_complete(match: re.Match[str]) -> str:
-            nonlocal pending
-            pending += 1
-            t = self._peek_title(match.group(0))
-            if t:
-                titles.append(t)
-            return ""
-
-        cleaned = self._complete_re.sub(_strip_complete, self._raw)
-        open_m = self._open_re.search(cleaned)
-        if open_m:
-            tail = cleaned[open_m.start():]
-            t = self._peek_title(tail)
-            if t:
-                titles.append(t)
-            cleaned = cleaned[: open_m.start()]
-            building = True
-            pending += 1
-        elif not is_final:
-            lower = cleaned.lower()
-            max_len = min(len(self._marker), len(cleaned))
-            for k in range(max_len, 0, -1):
-                if self._marker.startswith(lower[-k:]):
-                    cleaned = cleaned[: len(cleaned) - k]
-                    if k >= min(6, len(self._marker)):
-                        building = True
-                    break
-
-        ev_sig = (building or pending > 0, pending, tuple(titles))
-        proposal_event: dict[str, Any] | None = None
-        if ev_sig != self._last_event:
-            prev_active = self._last_event[0]
-            self._last_event = ev_sig
-            if ev_sig[0]:
-                proposal_event = {
-                    "building": True,
-                    "count": max(1, pending),
-                    "titles": list(titles),
-                }
-            elif prev_active:
-                proposal_event = {
-                    "building": False,
-                    "count": 0,
-                    "titles": [],
-                }
-        return cleaned, proposal_event
-
-    def feed_chunk(self, chunk: str) -> tuple[str, dict[str, Any] | None]:
-        """Incremental mode: returns (safe_delta_text, proposal_building_event_or_None)."""
-        if not chunk:
-            return "", None
-        self._raw += chunk
-        safe, event = self._sanitize(is_final=False)
-        delta = safe[self._emitted_len :]
-        self._emitted_len = len(safe)
-        return delta, event
-
-    def flush_chunk(self) -> str:
-        """Incremental mode end-of-stream flush for any non-proposal held-back backticks."""
-        safe, _ = self._sanitize(is_final=True)
-        delta = safe[self._emitted_len :]
-        self._emitted_len = len(safe)
-        return delta
-
-    def feed_snapshot(self, accumulated: str) -> tuple[str, dict[str, Any] | None]:
-        """Cumulative mode: returns (safe_accumulated_text, event_or_None)."""
-        self._raw = accumulated or ""
-        return self._sanitize(is_final=False)
 
 
 def build_advisor_prompt(
@@ -125,6 +27,7 @@ def build_advisor_prompt(
     medications: list[dict[str, Any]] | None = None,
     facet_config: dict[str, Any] | None = None,
     is_followup: bool = False,
+    custom_prompt: str = "",
 ) -> str:
     cov = analytics.get("coverage") or {}
     avg = analytics.get("averages_window") or {}
@@ -271,16 +174,20 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
 ```
 """
 
+    clean_custom = (custom_prompt or "").strip()
+    custom_block = f"\nCustom user instructions:\n{clean_custom}\n" if clean_custom else ""
+
     if is_followup:
         return (
             "Fresh user data snapshot (full history in `/workspace/focus_snapshot.json` — never mention filenames to the user):\n"
             + "\n".join(f"- {line}" for line in summary_lines)
+            + custom_block
             + "\nRemember: keep your reply brief (2–5 short sentences), plainspoken, calm, and at most 1–2 short questions.\n\n"
             + f"User message:\n{user_message}"
         )
 
     return (
-        f"{system_block}\n\n"
+        f"{system_block}{custom_block}\n\n"
         "Current user snapshot (full history in `/workspace/focus_snapshot.json` — never mention filenames to the user):\n"
         + "\n".join(f"- {line}" for line in summary_lines)
         + f"\n\nUser message:\n{user_message}"

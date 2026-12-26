@@ -34,12 +34,14 @@ class FakeCoachRunner:
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
+        active_tab: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         self.calls.append(
             {
                 "user_id": user_id,
                 "workspace_exists": (workspace_dir / "focus_snapshot.json").is_file(),
                 "prompt": prompt,
+                "active_tab": active_tab,
             }
         )
         yield {"type": "delta", "content": self.reply_text[:40]}
@@ -545,28 +547,28 @@ def test_suite_apps_for_user_and_auth_me_exposure(tmp_path: Path) -> None:
     )
     (al_dir / "broken.json").write_text("{not valid json", encoding="utf-8")
 
-    # Member sees ONLY focus & health (never portfolio), is_admin is False
+    # Member sees ONLY health & focus (catalog order, never portfolio), is_admin is False
     member_suite = get_suite_apps_for_user(
         email="member@example.com",
         allowlist_file=al_dir / "focus.json",
         wake_origin="https://wake.example.com",
         current_app_key="focus",
     )
-    assert [a["key"] for a in member_suite["suite_apps"]] == ["focus", "health"]
-    assert member_suite["suite_apps"][0]["current"] is True
-    assert member_suite["suite_apps"][0]["url"] == "https://focus.example.com"
-    assert member_suite["suite_apps"][1]["current"] is False
+    assert [a["key"] for a in member_suite["suite_apps"]] == ["health", "focus"]
+    assert member_suite["suite_apps"][0]["current"] is False
+    assert member_suite["suite_apps"][1]["current"] is True
+    assert member_suite["suite_apps"][1]["url"] == "https://focus.example.com"
     assert member_suite["is_admin"] is False
     assert member_suite["wake_origin"] == "https://wake.example.com"
 
-    # Admin sees all 3 authorized apps + is_admin=True
+    # Admin sees all 3 authorized apps in catalog order + is_admin=True
     admin_suite = get_suite_apps_for_user(
         email="admin@example.com",
         allowlist_file=al_dir / "focus.json",
         wake_origin="https://wake.example.com",
         current_app_key="focus",
     )
-    assert [a["key"] for a in admin_suite["suite_apps"]] == ["focus", "health", "portfolio"]
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["portfolio", "health", "focus"]
     assert admin_suite["is_admin"] is True
 
     # Endpoint wiring: unauthenticated /api/auth/me MUST NOT expose suite; authenticated DOES
@@ -576,17 +578,31 @@ def test_suite_apps_for_user_and_auth_me_exposure(tmp_path: Path) -> None:
 
     unauth_me = client.get("/api/auth/me").json()
     assert unauth_me["authenticated"] is False
+    assert unauth_me["config"]["has_wake_hub"] is True
     assert "suite" not in unauth_me
 
     dev_res = client.post("/api/auth/dev-login").json()
-    assert [a["key"] for a in dev_res["suite"]["suite_apps"]] == ["focus", "health", "portfolio"]
+    assert [a["key"] for a in dev_res["suite"]["suite_apps"]] == ["portfolio", "health", "focus"]
     assert dev_res["suite"]["is_admin"] is True
 
     auth_me = client.get("/api/auth/me").json()
     assert auth_me["authenticated"] is True
-    assert [a["key"] for a in auth_me["suite"]["suite_apps"]] == ["focus", "health", "portfolio"]
+    assert [a["key"] for a in auth_me["suite"]["suite_apps"]] == ["portfolio", "health", "focus"]
     assert auth_me["suite"]["wake_origin"] == "https://wake.example.com"
     assert auth_me["suite"]["is_admin"] is True
+
+    # Domain mode without Wake Hub (BASE_DOMAIN set, WAKE_ORIGIN empty) still returns sibling apps
+    from dataclasses import replace
+
+    no_wake_cfg = replace(cfg, wake_origin="", base_domain="family.example.org")
+    no_wake_client = TestClient(create_focus_app(no_wake_cfg))
+    assert no_wake_client.post("/api/auth/dev-login").status_code == 200
+    me_no_wake = no_wake_client.get("/api/auth/me").json()
+    assert me_no_wake["config"]["base_domain"] == "family.example.org"
+    assert me_no_wake["config"]["has_wake_hub"] is False
+    assert me_no_wake["suite"]["wake_origin"] == ""
+    assert [a["key"] for a in me_no_wake["suite"]["suite_apps"]] == ["portfolio", "health", "focus"]
+    assert me_no_wake["suite"]["suite_apps"][2]["url"] == "https://focus.family.example.org"
 
 
 def test_streaming_proposal_sanitizer_zero_leak_and_sse(tmp_path: Path) -> None:
@@ -2153,6 +2169,120 @@ def test_timezone_awareness_and_travel_day_post_dose(tmp_path: Path, monkeypatch
 
     # Invalid profile timezone rejected
     assert client.patch("/api/profile", json={"timezone": "Not/A_Zone"}).status_code == 400
+
+
+def test_origin_csrf_middleware_blocks_cross_origin_and_sets_security_headers(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    # Cross-origin Origin header blocked on mutating endpoints (including auth endpoints)
+    assert (
+        client.post(
+            "/api/pulses",
+            headers={"Origin": "https://evil.example.net"},
+            json={"local_date": "2026-12-24", "focus": 2},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/auth/logout",
+            headers={"Origin": "https://evil.example.net"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/auth/google",
+            headers={"Origin": "https://evil.example.net"},
+            json={"credential": "0123456789abcdef"},
+        ).status_code
+        == 403
+    )
+    # Origin: null and cross-origin Referer blocked
+    assert (
+        client.post(
+            "/api/pulses",
+            headers={"Origin": "null"},
+            json={"local_date": "2026-12-24", "focus": 2},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/pulses",
+            headers={"Referer": "https://evil.example.net/attack"},
+            json={"local_date": "2026-12-24", "focus": 2},
+        ).status_code
+        == 403
+    )
+
+    # Configured app_origin passes cleanly and security headers are set
+    ok = client.post(
+        "/api/pulses",
+        headers={"Origin": "http://127.0.0.1:8130"},
+        json={"local_date": "2026-12-24", "focus": 3},
+    )
+    assert ok.status_code == 200
+    assert ok.headers.get("x-content-type-options") == "nosniff"
+    assert ok.headers.get("referrer-policy") == "same-origin"
+
+
+def test_custom_prompt_override_active_tab_and_sandbox_isolation(tmp_path: Path, monkeypatch) -> None:
+    from app.agent_runner import DockerCoachRunner
+    from toolbox_core.overrides import clear_override_caches
+
+    clear_override_caches()
+    cfg = _make_settings(tmp_path)
+    (cfg.data_dir / "custom_prompt.md").write_text(
+        "Prefer low-friction evening wind-down experiments.",
+        encoding="utf-8",
+    )
+    fake_runner = FakeCoachRunner("Noted — let's keep it simple.")
+    app = create_focus_app(cfg, coach_runner=fake_runner)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    th = client.post("/api/advisor/threads", json={"title": "Custom"}).json()["thread"]
+    resp = client.post(
+        f"/api/advisor/threads/{th['id']}/chat",
+        json={"message": "Any ideas?", "today": "2026-12-24", "active_tab": "patterns"},
+    )
+    assert resp.status_code == 200
+    assert "Prefer low-friction evening wind-down experiments." in fake_runner.calls[0]["prompt"]
+    assert fake_runner.calls[0]["active_tab"] == "patterns"
+
+    # DockerCoachRunner isolates admin OAuth dir & honors TOOLBOX_SANDBOX_* overrides
+    (cfg.admin_gemini_dir / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+    (cfg.admin_gemini_dir / "antigravity-cli" / "antigravity-oauth-token-unified").write_text(
+        "tok", encoding="utf-8"
+    )
+    (cfg.admin_gemini_dir / "antigravity-cli" / "conversation_summaries.db").write_text(
+        "sqlite-lock-risk", encoding="utf-8"
+    )
+    monkeypatch.setenv("TOOLBOX_SANDBOX_PIDS_LIMIT", "384")
+    runner = DockerCoachRunner(cfg)
+    ws = tmp_path / "ws"
+    cmd, env_file, auth_mode = runner._build_docker_cmd(
+        container_name="app-run-focus-t1",
+        user_id="u1",
+        user_role="admin",
+        workspace_dir=ws,
+        prompt="hello",
+        model="gemini-4-neon-medium",
+        effort="high",
+    )
+    assert env_file is None
+    assert auth_mode == "subscription"
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--pids-limit=384" in cmd
+    isolated = cfg.users_dir / "u1" / "gemini-state" / "admin-oauth"
+    assert f"{isolated}:/home/student/.gemini" in cmd
+    assert (isolated / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (isolated / "antigravity-cli" / "conversation_summaries.db").exists()
+
 
 
 

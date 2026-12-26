@@ -6,6 +6,7 @@ from typing import Any
 
 from app.db import Database
 from app.templates import TEMPLATE_CATALOG
+from toolbox_core.overrides import load_custom_prompt, merge_managed_markdown
 
 TRAVEL_AGENTS_MD = """# Collaborative Travel Explorer Instructions
 
@@ -94,7 +95,7 @@ You are an exploratory travel research & planning assistant inside a shared trip
 """
 
 
-def _render_agents_md(trip: dict[str, Any]) -> str:
+def _render_agents_md(trip: dict[str, Any], *, custom_prompt: str = "") -> str:
     schema_sections = []
     for meta in TEMPLATE_CATALOG.values():
         schema_sections.append(f"### `{meta['id']}` (stage: `{meta['stage']}`)\n```json\n{meta['schema_hint']}\n```")
@@ -111,7 +112,7 @@ def _render_agents_md(trip: dict[str, Any]) -> str:
     if trip.get("description"):
         trip_lines.append(f"- Overview / Notes: {trip['description']}")
 
-    return (
+    rendered = (
         TRAVEL_AGENTS_MD.rstrip()
         + "\n\n"
         + "\n".join(trip_lines)
@@ -119,6 +120,10 @@ def _render_agents_md(trip: dict[str, Any]) -> str:
         + "\n\n".join(schema_sections)
         + "\n"
     )
+    clean_custom = (custom_prompt or "").strip()
+    if clean_custom:
+        rendered += f"\n## Custom User Instructions\n{clean_custom}\n"
+    return rendered
 
 
 def _build_trip_state_snapshot(db: Database, trip_id: str) -> dict[str, Any]:
@@ -231,7 +236,13 @@ def _render_chat_transcript(turns: list[dict[str, Any]]) -> str:
     return "\n".join(lines)
 
 
-def ensure_trip_workspace(trips_dir: Path, db: Database, trip_id: str) -> Path:
+def ensure_trip_workspace(
+    trips_dir: Path,
+    db: Database,
+    trip_id: str,
+    *,
+    data_dir: Path | None = None,
+) -> Path:
     trip = db.get_trip(trip_id)
     if not trip:
         raise ValueError(f"Trip '{trip_id}' not found.")
@@ -239,10 +250,14 @@ def ensure_trip_workspace(trips_dir: Path, db: Database, trip_id: str) -> Path:
     (trip_dir / "uploads").mkdir(parents=True, exist_ok=True)
     (trip_dir / "artifacts").mkdir(parents=True, exist_ok=True)
 
-    # 1. Sync AGENTS.md
-    desired_agents = _render_agents_md(trip)
+    # 1. Sync AGENTS.md (preserving user custom notes below <!-- toolbox:user-notes -->)
+    effective_data_dir = data_dir if data_dir is not None else trips_dir.parent
+    custom_prompt = load_custom_prompt(effective_data_dir)
+    managed_agents = _render_agents_md(trip, custom_prompt=custom_prompt)
     agents_file = trip_dir / "AGENTS.md"
-    if not agents_file.exists() or agents_file.read_text(encoding="utf-8") != desired_agents:
+    existing_agents = agents_file.read_text(encoding="utf-8") if agents_file.exists() else None
+    desired_agents = merge_managed_markdown(existing_agents, managed_agents)
+    if existing_agents != desired_agents:
         agents_file.write_text(desired_agents, encoding="utf-8")
 
     # 2. Mirror DB artifacts to artifacts/<slug>/data.json (only write if changed to preserve mtimes!)
@@ -280,6 +295,7 @@ def build_turn_prompt(
     is_first_for_speaker: bool = False,
     viewer_date: str = "",
     viewer_tz: str = "",
+    custom_prompt: str = "",
 ) -> str:
     date_part = ""
     if viewer_date:
@@ -287,6 +303,9 @@ def build_turn_prompt(
     prefix_parts: list[str] = [
         f"[Speaker: {speaker_name} ({speaker_role}) · Active Stage: {stage_context}{date_part}]"
     ]
+    clean_custom = (custom_prompt or "").strip()
+    if clean_custom:
+        prefix_parts.append(f"[Custom user instructions:\n{clean_custom}]")
     if is_first_for_speaker:
         prefix_parts.append(
             "[Workspace context: Read `trip_state.json` (and `chat_transcript.md` if prior messages exist) "

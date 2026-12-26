@@ -1053,10 +1053,10 @@ def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> No
         wake_origin="https://wake.example.com",
         current_app_key="study",
     )
-    assert [a["key"] for a in admin_suite["suite_apps"]] == ["focus", "study", "travel"]
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "travel", "focus"]
     assert admin_suite["is_admin"] is True
     assert admin_suite["wake_origin"] == "https://wake.example.com"
-    assert [a["current"] for a in admin_suite["suite_apps"]] == [False, True, False]
+    assert [a["current"] for a in admin_suite["suite_apps"]] == [True, False, False]
 
     student_suite = get_suite_apps_for_user(
         email="student@example.com",
@@ -1084,10 +1084,28 @@ def test_suite_switcher_allowlist_filtering_and_me_payload(tmp_path: Path) -> No
     student = db.upsert_user(email="student@example.com", name="Student", role="member")
 
     me_admin = client.get("/api/me", cookies=auth_cookie(settings, admin)).json()
-    assert [a["key"] for a in me_admin["suite_apps"]] == ["focus", "study", "travel"]
+    assert [a["key"] for a in me_admin["suite_apps"]] == ["study", "travel", "focus"]
     assert me_admin["suite"]["is_admin"] is True
     assert me_admin["wake_origin"] == "https://wake.example.com"
+    assert me_admin["has_wake_hub"] is True
     assert me_admin["is_admin"] is True
+
+    # Domain mode without Wake Hub (BASE_DOMAIN set, WAKE_ORIGIN empty) still returns sibling apps
+    no_wake_settings = replace(
+        make_settings(tmp_path),
+        allowlist_file=study_allow,
+        wake_origin="",
+        base_domain="family.example.org",
+    )
+    no_wake_client = TestClient(create_studio_app(no_wake_settings, runner=FakeAgentRunner()))
+    no_wake_idx = no_wake_client.get("/")
+    assert '"hasWakeHub": false' in no_wake_idx.text
+    assert '"baseDomain": "family.example.org"' in no_wake_idx.text
+    me_no_wake = no_wake_client.get("/api/me", cookies=auth_cookie(no_wake_settings, admin)).json()
+    assert [a["key"] for a in me_no_wake["suite_apps"]] == ["study", "travel", "focus"]
+    assert me_no_wake["suite_apps"][0]["url"] == "https://study.family.example.org"
+    assert me_no_wake["wake_origin"] == ""
+    assert me_no_wake["has_wake_hub"] is False
 
     me_student = client.get("/api/me", cookies=auth_cookie(settings, student)).json()
     assert [a["key"] for a in me_student["suite_apps"]] == ["study", "travel"]
@@ -1827,4 +1845,96 @@ def test_export_filenames_honor_client_timezone(tmp_path: Path, monkeypatch) -> 
     exp = client.get("/api/export?format=json")
     assert exp.status_code == 200
     assert "study-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+
+
+def test_agents_md_preserves_user_notes_and_loads_custom_prompt(tmp_path: Path) -> None:
+    from app.db import Database
+    from app.prompts import ensure_topic_workspace
+    from toolbox_core.overrides import DEFAULT_USER_NOTES_MARKER, clear_override_caches
+
+    clear_override_caches()
+    settings = make_settings(tmp_path)
+    (settings.data_dir / "custom_prompt.md").write_text(
+        "Always check units and show one concrete intuition check.",
+        encoding="utf-8",
+    )
+    runner = FakeAgentRunner()
+    client = TestClient(create_studio_app(settings, runner=runner))
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    topic = client.post(
+        "/api/topics",
+        json={"title": "Physics Mechanics", "level": "high_school"},
+        cookies=cookies,
+        headers=hdrs,
+    ).json()["topic"]
+    agents_md = settings.users_dir / son["id"] / "topics" / topic["id"] / "AGENTS.md"
+    initial = agents_md.read_text(encoding="utf-8")
+    assert "Always check units and show one concrete intuition check." in initial
+    assert DEFAULT_USER_NOTES_MARKER in initial
+
+    # Append user notes below the marker and regenerate workspace (e.g. changing level/title)
+    agents_md.write_text(initial + "My custom note: prioritize AP Physics C FRQs.\n", encoding="utf-8")
+    ensure_topic_workspace(
+        settings.users_dir,
+        son["id"],
+        topic["id"],
+        topic_title="Physics Mechanics Updated",
+        topic_level="college",
+        data_dir=settings.data_dir,
+    )
+    regenerated = agents_md.read_text(encoding="utf-8")
+    assert "Physics Mechanics Updated" in regenerated
+    assert "Target level: College" in regenerated
+    assert "My custom note: prioritize AP Physics C FRQs." in regenerated
+    assert "Always check units and show one concrete intuition check." in regenerated
+
+    # First turn prompt also receives data/custom_prompt.md
+    turn_res = client.post(
+        f"/api/topics/{topic['id']}/turns",
+        json={"prompt": "Derive escape velocity"},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert turn_res.status_code == 200
+    assert "Always check units and show one concrete intuition check." in runner.calls[0]["prompt"]
+
+
+def test_docker_sandbox_runner_isolates_admin_oauth_and_uses_core_args(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from app.agent_runner import DockerAgyRunner
+
+    settings = make_settings(tmp_path)
+    (settings.admin_gemini_dir / "antigravity-cli").mkdir(parents=True, exist_ok=True)
+    (settings.admin_gemini_dir / "antigravity-cli" / "antigravity-oauth-token-unified").write_text(
+        "tok", encoding="utf-8"
+    )
+    (settings.admin_gemini_dir / "antigravity-cli" / "conversation_summaries.db").write_text(
+        "sqlite-lock-risk", encoding="utf-8"
+    )
+
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "3g")
+    runner = DockerAgyRunner(settings)
+    topic_dir = tmp_path / "topic-ws"
+    topic_dir.mkdir()
+    cmd, env_file = runner._build_docker_cmd(
+        container_name="study-run-test1",
+        user_id="u1",
+        user_role="admin",
+        topic_id="t1",
+        topic_dir=topic_dir,
+        prompt="hello",
+    )
+    assert env_file is None
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=3g" in cmd
+    isolated = settings.users_dir / "u1" / "gemini-state" / "admin-oauth" / "t1"
+    assert f"{isolated}:/home/student/.gemini" in cmd
+    assert (isolated / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (isolated / "antigravity-cli" / "conversation_summaries.db").exists()
+
 

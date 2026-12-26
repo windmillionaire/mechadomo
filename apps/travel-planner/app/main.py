@@ -54,6 +54,9 @@ from app.templates import (
 )
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
 from app.uploads import UploadError, save_upload
+from toolbox_core.auth import healthz_response
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
     ("gemini-4-neon-low", "Gemini Neon (Low)"),
@@ -297,13 +300,7 @@ class UploadOfflineToggleRequest(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    for path in (settings.activity_touch_path, settings.data_dir / ".last-active"):
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-            return
-        except OSError:
-            continue
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _sse(event: str, payload: dict[str, Any]) -> str:
@@ -466,6 +463,8 @@ def create_travel_app(
             "googleClientId": cfg.google_oauth_client_id,
             "travelOrigin": cfg.travel_origin,
             "wakeOrigin": cfg.wake_origin,
+            "baseDomain": cfg.base_domain,
+            "hasWakeHub": cfg.has_wake_hub,
             "adminAuthMode": cfg.admin_auth_mode,
             "memberDefaultModel": cfg.member_default_model,
             "memberDefaultEffort": cfg.member_default_effort,
@@ -479,10 +478,8 @@ def create_travel_app(
     # ── Health, Pages & PWA Assets ───────────────────────────────────────
 
     @app.get("/healthz")
-    def healthz(response: Response) -> dict[str, bool]:
-        if cfg.wake_origin:
-            response.headers["Access-Control-Allow-Origin"] = cfg.wake_origin
-        return {"ok": True}
+    def healthz() -> Response:
+        return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
@@ -500,6 +497,8 @@ def create_travel_app(
             return HTMLResponse("<h1>Offline Travel Plan</h1><p>UI not built yet.</p>")
         boot = json.dumps({
             "wakeOrigin": cfg.wake_origin,
+            "baseDomain": cfg.base_domain,
+            "hasWakeHub": cfg.has_wake_hub,
             "travelOrigin": cfg.travel_origin,
         }).replace("</", "<\\/")
         html = plan_file.read_text(encoding="utf-8").replace("__PLAN_BOOT_JSON__", boot)
@@ -572,11 +571,14 @@ def create_travel_app(
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="travel",
+            base_domain=cfg.base_domain,
+            user_role=user.get("role", ""),
         )
-        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
         return {
             "user": user,
             "suite": suite,
+            "base_domain": cfg.base_domain,
+            "has_wake_hub": cfg.has_wake_hub,
             "usage": usage,
             "monthly_limit": limits["member_monthly_token_limit"] if user["role"] == "member" else 0,
             "limits": limits,
@@ -1888,6 +1890,7 @@ def create_travel_app(
                     conversation_id=conv_id,
                     model=model,
                     effort=effort,
+                    active_tab=stage_context,
                 ):
                     _touch_activity(cfg)
                     etype = ev.get("type")
@@ -2076,6 +2079,7 @@ def create_travel_app(
         intervening = db.turns_after_seq(trip_id, last_seq)
         viewer_tz = resolve_request_tz(request)
 
+        custom_prompt = load_custom_prompt(cfg.data_dir)
         effective_prompt = build_turn_prompt(
             speaker_name=user["name"],
             speaker_role=user["role"],
@@ -2087,6 +2091,7 @@ def create_travel_app(
             is_first_for_speaker=session is None,
             viewer_date=today_iso_in_tz(viewer_tz),
             viewer_tz=viewer_tz,
+            custom_prompt=custom_prompt if session is None else "",
         )
 
         return _stream_trip_turn(
@@ -2153,6 +2158,7 @@ def create_travel_app(
         intervening = db.turns_after_seq(trip_id, last_seq)
         viewer_tz = resolve_request_tz(request)
 
+        custom_prompt = load_custom_prompt(cfg.data_dir)
         effective_prompt = build_turn_prompt(
             speaker_name=user["name"],
             speaker_role=user["role"],
@@ -2163,6 +2169,7 @@ def create_travel_app(
             is_first_for_speaker=session is None,
             viewer_date=today_iso_in_tz(viewer_tz),
             viewer_tz=viewer_tz,
+            custom_prompt=custom_prompt if session is None else "",
         )
 
         workflow = "board_refine" if existing else ("day_plan" if tpl == "day_plan_proposal" else "board_generate")

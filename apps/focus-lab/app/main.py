@@ -8,7 +8,6 @@ import re
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
@@ -32,6 +31,9 @@ from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import VALID_MED_EVENTS, FocusDB, new_id, utc_now_iso
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
+from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("focus.main")
 
@@ -197,6 +199,7 @@ class AdvisorChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=3000)
     today: str = ""
     model: str = "auto"
+    active_tab: str = ""
 
 
 def _sse_event(payload: dict[str, Any]) -> str:
@@ -215,23 +218,7 @@ def _validate_date(raw: str | None, fallback: str | None = None) -> str:
 
 
 def _touch_activity(settings: Settings) -> None:
-    try:
-        settings.activity_touch_path.parent.mkdir(parents=True, exist_ok=True)
-        settings.activity_touch_path.touch()
-    except OSError:
-        pass
-
-
-def _check_origin(request: Request, settings: Settings) -> None:
-    origin = request.headers.get("origin")
-    if not origin:
-        return
-    req_host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").lower()
-    origin_parsed = urlparse(origin)
-    origin_host = origin_parsed.netloc.lower()
-    cfg_host = urlparse(settings.app_origin).netloc.lower()
-    if origin_host and origin_host not in {req_host, cfg_host}:
-        raise HTTPException(status_code=403, detail="Cross-origin request rejected.")
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _check_usage_limits(db: FocusDB, cfg: Settings, user: dict[str, Any], auth_mode: str) -> None:
@@ -318,6 +305,14 @@ def create_focus_app(
     coach = coach_runner or DockerCoachRunner(cfg)
 
     app = FastAPI(title="Focus Lab", docs_url=None, redoc_url=None)
+    install_origin_csrf_middleware(
+        app,
+        get_allowed_origins=lambda: (
+            cfg.app_origin,
+            "http://127.0.0.1:8130",
+            "http://localhost:8130",
+        ),
+    )
     static_dir = Path(__file__).resolve().parent / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
@@ -325,6 +320,8 @@ def create_focus_app(
         return {
             "google_oauth_client_id": cfg.google_oauth_client_id,
             "wake_origin": cfg.wake_origin,
+            "base_domain": cfg.base_domain,
+            "has_wake_hub": cfg.has_wake_hub,
             "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
             "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
             "sentry_environment": cfg.sentry_environment,
@@ -367,8 +364,6 @@ def create_focus_app(
         return user
 
     def _current_user(request: Request) -> dict[str, Any]:
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
-            _check_origin(request, cfg)
         user = _resolve_session_user(request)
         if not user:
             raise HTTPException(status_code=401, detail="Sign in required.")
@@ -378,8 +373,8 @@ def create_focus_app(
     # ── Health & App Shell ───────────────────────────────────────────────────
 
     @app.get("/healthz")
-    def healthz() -> dict[str, bool]:
-        return {"ok": True}
+    def healthz() -> Response:
+        return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/")
     def index() -> FileResponse:
@@ -407,14 +402,14 @@ def create_focus_app(
     # ── Auth ─────────────────────────────────────────────────────────────────
 
     def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
-        suite = get_suite_apps_for_user(
+        return get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="focus",
+            base_domain=cfg.base_domain,
+            user_role=user.get("role", ""),
         )
-        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
-        return suite
 
     @app.get("/api/auth/me")
     def auth_me(request: Request) -> dict[str, Any]:
@@ -465,8 +460,7 @@ def create_focus_app(
         return resp
 
     @app.post("/api/auth/dev-login")
-    def auth_dev_login(request: Request) -> JSONResponse:
-        _check_origin(request, cfg)
+    def auth_dev_login() -> JSONResponse:
         if cfg.secure_cookies or not cfg.dev_bypass_email:
             raise HTTPException(status_code=404, detail="Dev bypass is disabled.")
         role = cfg.role_for_email(cfg.dev_bypass_email) or "admin"
@@ -493,8 +487,7 @@ def create_focus_app(
         return resp
 
     @app.post("/api/auth/logout")
-    def auth_logout(request: Request) -> JSONResponse:
-        _check_origin(request, cfg)
+    def auth_logout() -> JSONResponse:
         resp = JSONResponse({"ok": True})
         resp.delete_cookie(SESSION_COOKIE, path="/")
         return resp
@@ -1297,6 +1290,7 @@ def create_focus_app(
         facet_config = db.get_facet_config(uid)
         user_tags = db.list_user_tags(uid)
         medications = db.list_medications(uid)
+        custom_prompt = load_custom_prompt(cfg.data_dir)
         prompt = build_advisor_prompt(
             user_message=req.message.strip(),
             profile=profile,
@@ -1305,6 +1299,7 @@ def create_focus_app(
             medications=medications,
             facet_config=facet_config,
             is_followup=is_followup,
+            custom_prompt=custom_prompt,
         )
         model = cfg.resolve_auto_model(user["role"], "chat") if req.model in {"", "auto"} else req.model
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
@@ -1322,6 +1317,7 @@ def create_focus_app(
                 conversation_id=str(th.get("conversation_id") or ""),
                 model=model,
                 effort=effort,
+                active_tab=req.active_tab,
             ):
                 if ev["type"] == "delta":
                     safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")

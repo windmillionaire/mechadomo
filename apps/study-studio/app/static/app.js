@@ -321,7 +321,8 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   initSuiteSwitcherFallbacks();
 
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
-  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
+  const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
+  const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   const isAdmin = Boolean(suite?.is_admin);
   const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
@@ -346,8 +347,8 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     const dot = document.createElement("span");
     dot.className = "suite-dot";
     dot.setAttribute("aria-hidden", "true");
-    dot.style.setProperty("--dot-light", app.color_light || "#5c626b");
-    dot.style.setProperty("--dot-dark", app.color_dark || "#9aa3b2");
+    dot.style.setProperty("--dot-light", app.color_light || app.accent || "#5c626b");
+    dot.style.setProperty("--dot-dark", app.color_dark || app.accent_dark || "#9aa3b2");
 
     const name = document.createElement("span");
     name.className = "suite-app-name";
@@ -4591,7 +4592,7 @@ async function openUsageDialog(selectedMonth = "") {
       adminLink.textContent = "Manage limits in Wake Hub Admin ↗";
       limLine.append(adminLink);
     } else {
-      limLine.append(document.createTextNode("Manage limits in Wake Hub Admin"));
+      limLine.append(document.createTextNode("configure limits in .env or allowlist JSON"));
     }
     limLine.append(document.createTextNode(")."));
     els.usageTableWrap.replaceChildren(limLine, scroller, note);
@@ -4627,10 +4628,11 @@ async function bootAuthenticated() {
   state.defaultLevel = me.default_level || "college";
   const suite = me.suite || {
     suite_apps: me.suite_apps || [],
-    wake_origin: me.wake_origin || boot.wakeOrigin || "",
+    wake_origin: me.wake_origin ?? boot.wakeOrigin ?? "",
     is_admin: Boolean(me.is_admin || me.user?.role === "admin"),
   };
-  state.wakeOrigin = String(suite.wake_origin || boot.wakeOrigin || "").trim().replace(/\/+$/, "");
+  const rawWake = String(suite.wake_origin ?? "").trim().replace(/\/+$/, "");
+  state.wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   renderSuiteSwitcher(suite);
   renderModelOptions(me.available_models, state.defaultModel);
   renderLevelOptions(me.available_levels, state.defaultLevel);

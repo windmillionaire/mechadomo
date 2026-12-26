@@ -4,15 +4,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from app.practice_tests import render_practice_test_html
-
-REQUIRED_INPUT_ATTRS = {
-    "autocomplete": "off",
-    "data-1p-ignore": "true",
-    "data-lpignore": "true",
-    "data-bwignore": "true",
-    "data-form-type": "other",
-}
-SKIP_INPUT_TYPES = {"hidden", "submit", "button", "reset", "checkbox", "radio", "file", "range", "color"}
+from toolbox_core.testing import REQUIRED_INPUT_ATTRS, SKIP_INPUT_TYPES, assert_ux_and_autofill_hygiene
 
 
 class _AutofillAuditParser(HTMLParser):
@@ -45,13 +37,7 @@ class _AutofillAuditParser(HTMLParser):
 
 
 def test_static_html_disables_autofill_on_non_auth_forms() -> None:
-    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
-    violations: list[str] = []
-    for html_file in sorted(static_dir.glob("*.html")):
-        parser = _AutofillAuditParser(html_file.name)
-        parser.feed(html_file.read_text(encoding="utf-8"))
-        violations.extend(parser.violations)
-    assert not violations, "Autofill hygiene violations:\n" + "\n".join(violations)
+    assert_ux_and_autofill_hygiene(Path(__file__).resolve().parents[1])
 
 
 def test_practice_test_html_disables_autofill_on_static_and_dynamic_inputs() -> None:
