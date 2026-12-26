@@ -203,10 +203,14 @@ class _FakeYouTube(YouTubeCurator):
 
 
 class _FakeRunner:
+    def __init__(self) -> None:
+        self.turn_calls: list[dict[str, Any]] = []
+
     async def cancel(self, scope_key: str) -> bool:
         return True
 
     async def run_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        self.turn_calls.append(kwargs)
         chunk1 = "Great progress on your Barcelona deck! Here are two new cards:\n\n```language-pro"
         chunk2 = (
             chunk1
@@ -598,5 +602,106 @@ def test_public_config_endpoint_dev_login_alias_and_custom_profile_video_queries
     assert call["region_code"] == "DE"
     assert "german" in call["query"].lower()
     assert "barcelona" not in call["query"].lower()
+
+
+def test_custom_prompt_override_suite_modes_csrf_and_sandbox_isolation(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    from app.agent_runner import DockerAgyRunner
+    from app.config import derive_suite_app_url, get_suite_apps_for_user
+
+    # 1. Suite switcher works in base_domain (no wake_origin) and local modes
+    assert derive_suite_app_url("", "language", base_domain="example.org") == "https://language.example.org"
+    assert derive_suite_app_url("", "language") == "http://127.0.0.1:8140"
+
+    settings = replace(
+        _make_settings(tmp_path),
+        wake_origin="",
+        base_domain="example.org",
+        admin_auth_mode="antigravity",
+    )
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.data_dir / "custom_prompt.md").write_text(
+        "Prefer colloquial Catalan street signs alongside Mexican Spanish.",
+        encoding="utf-8",
+    )
+
+    no_wake = get_suite_apps_for_user(
+        "learner@example.com",
+        settings.allowlist_file,
+        "",
+        "language",
+        base_domain="example.org",
+    )
+    assert no_wake["wake_origin"] == ""
+    assert any(a["url"] == "https://language.example.org" and a["current"] for a in no_wake["suite_apps"])
+
+    runner = _FakeRunner()
+    app = create_language_app(
+        settings,
+        audio_coach=_FakeAudioCoach(settings),
+        tts_client=_FakeTTS(settings),
+        youtube_curator=_FakeYouTube(settings),
+        runner=runner,  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    # Cross-origin mutation rejected by Origin CSRF middleware
+    bad_csrf = client.post(
+        "/api/cards",
+        json={"front": "Hello", "back": "Hola"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_csrf.status_code == 403
+
+    # /api/auth/me exposes empty wake_origin with valid domain URLs
+    me = client.get("/api/auth/me").json()
+    assert me["suite"]["wake_origin"] == ""
+    assert any(a["url"] == "https://study.example.org" for a in me["suite"]["suite_apps"])
+
+    # Tutor turn appends data/custom_prompt.md into workspace AGENTS.md & turn prompt, passes active_tab
+    threads = client.get("/api/tutor/threads").json()["threads"]
+    tid = threads[0]["id"]
+    with client.stream(
+        "POST",
+        f"/api/tutor/threads/{tid}/stream",
+        json={"message": "Give me café phrases", "active_tab": "speak"},
+    ) as resp:
+        assert resp.status_code == 200
+        _ = "".join(resp.iter_text())
+
+    assert len(runner.turn_calls) == 1
+    turn_call = runner.turn_calls[0]
+    assert "Prefer colloquial Catalan street signs alongside Mexican Spanish." in turn_call["prompt"]
+    assert turn_call["active_tab"] == "speak"
+    agents_md = (turn_call["workspace_dir"] / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Prefer colloquial Catalan street signs alongside Mexican Spanish." in agents_md
+
+    # 2. DockerAgyRunner isolates admin OAuth dir and respects env resource overrides
+    src_admin = settings.admin_gemini_dir
+    (src_admin / "antigravity-cli").mkdir(parents=True)
+    (src_admin / "antigravity-cli" / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    (src_admin / "conversation_summaries.db").write_text("sqlite-lock", encoding="utf-8")
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "3g")
+    real_runner = DockerAgyRunner(settings)
+    cmd, env_file, auth_mode = real_runner._build_docker_cmd(
+        container_name="app-run-language-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=settings.user_workspace_dir("usr_1"),
+        prompt="hola",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert env_file is None
+    assert auth_mode == "subscription"
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=3g" in cmd
+    iso_dir = settings.users_dir / "usr_1" / "gemini-state" / "admin"
+    assert f"{iso_dir}:/home/student/.gemini" in cmd
+    assert f"{src_admin}:/home/student/.gemini" not in cmd
+    assert (iso_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (iso_dir / "conversation_summaries.db").exists()
 
 

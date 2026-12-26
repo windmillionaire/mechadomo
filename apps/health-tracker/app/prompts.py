@@ -4,113 +4,16 @@ import json
 import re
 from typing import Any
 
+from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
+
 _PROPOSAL_FENCE_RE = re.compile(r"```health-proposal[ \t]*(?:\r?\n|(?=\{))(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
-class StreamingProposalSanitizer:
+class StreamingProposalSanitizer(_CoreStreamingProposalSanitizer):
     """Strips ```<fence_tag> ... ``` blocks and partial opening fences from live SSE streams."""
 
-    _TITLE_RE = re.compile(r'"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"')
-
-    def __init__(self, fence_tag: str) -> None:
-        self.fence_tag = fence_tag.strip().lower()
-        self._marker = f"```{self.fence_tag}"
-        escaped = re.escape(self.fence_tag)
-        self._complete_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{))[\s\S]*?```",
-            re.IGNORECASE,
-        )
-        self._open_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{|$))",
-            re.IGNORECASE,
-        )
-        self._raw = ""
-        self._emitted_len = 0
-        self._last_event: tuple[bool, int, tuple[str, ...]] = (False, 0, ())
-
-    @classmethod
-    def _peek_title(cls, block: str) -> str:
-        m = cls._TITLE_RE.search(block)
-        if not m:
-            return ""
-        try:
-            return str(json.loads(f'"{m.group(1)}"')).strip()
-        except json.JSONDecodeError:
-            return m.group(1).strip()
-
-    def _sanitize(self, *, is_final: bool = False) -> tuple[str, dict[str, Any] | None]:
-        titles: list[str] = []
-        pending = 0
-        building = False
-
-        def _strip_complete(match: re.Match[str]) -> str:
-            nonlocal pending
-            pending += 1
-            t = self._peek_title(match.group(0))
-            if t:
-                titles.append(t)
-            return ""
-
-        cleaned = self._complete_re.sub(_strip_complete, self._raw)
-        open_m = self._open_re.search(cleaned)
-        if open_m:
-            tail = cleaned[open_m.start() :]
-            t = self._peek_title(tail)
-            if t:
-                titles.append(t)
-            cleaned = cleaned[: open_m.start()]
-            building = True
-            pending += 1
-        elif not is_final:
-            lower = cleaned.lower()
-            max_len = min(len(self._marker), len(cleaned))
-            for k in range(max_len, 0, -1):
-                if self._marker.startswith(lower[-k:]):
-                    cleaned = cleaned[: len(cleaned) - k]
-                    if k >= min(6, len(self._marker)):
-                        building = True
-                    break
-
-        ev_sig = (building or pending > 0, pending, tuple(titles))
-        proposal_event: dict[str, Any] | None = None
-        if ev_sig != self._last_event:
-            prev_active = self._last_event[0]
-            self._last_event = ev_sig
-            if ev_sig[0]:
-                proposal_event = {
-                    "building": True,
-                    "count": max(1, pending),
-                    "titles": list(titles),
-                }
-            elif prev_active:
-                proposal_event = {
-                    "building": False,
-                    "count": 0,
-                    "titles": [],
-                }
-        return cleaned, proposal_event
-
-    def feed_chunk(self, chunk: str) -> tuple[str, dict[str, Any] | None]:
-        """Incremental mode: returns (safe_delta_text, proposal_building_event_or_None)."""
-        if not chunk:
-            return "", None
-        self._raw += chunk
-        safe, event = self._sanitize(is_final=False)
-        delta = safe[self._emitted_len :]
-        self._emitted_len = len(safe)
-        return delta, event
-
-    def flush_chunk(self) -> str:
-        """Incremental mode end-of-stream flush for any non-proposal held-back backticks."""
-        safe, _ = self._sanitize(is_final=True)
-        delta = safe[self._emitted_len :]
-        self._emitted_len = len(safe)
-        return delta
-
-    def feed_snapshot(self, accumulated: str) -> tuple[str, dict[str, Any] | None]:
-        """Cumulative mode: returns (safe_accumulated_text, event_or_None)."""
-        self._raw = accumulated or ""
-        return self._sanitize(is_final=False)
+    def __init__(self, fence_tag: str = "health-proposal") -> None:
+        super().__init__(fence_tag)
 
 
 def build_omni_parse_prompt(
@@ -293,6 +196,7 @@ def build_advisor_prompt(
     profile: dict[str, Any],
     dashboard: dict[str, Any],
     is_followup: bool = False,
+    custom_prompt: str = "",
 ) -> str:
     kpis = dashboard.get("kpis") or {}
     playbook = [i for i in (dashboard.get("interventions") or []) if i["status"] == "playbook"]
@@ -419,7 +323,12 @@ Allowed `action` values and payload keys:
 {corr_lines}
 """
 
-    return f"{header}{snapshot}\n## User Question\n{user_message}\n"
+    custom_section = ""
+    clean_custom = (custom_prompt or "").strip()
+    if clean_custom:
+        custom_section = f"\n## Custom User Instructions\n{clean_custom}\n"
+
+    return f"{header}{snapshot}{custom_section}\n## User Question\n{user_message}\n"
 
 
 def build_daily_checkin_prompt(
@@ -427,6 +336,7 @@ def build_daily_checkin_prompt(
     profile: dict[str, Any],
     dashboard: dict[str, Any],
     current_time_str: str = "",
+    custom_prompt: str = "",
 ) -> str:
     """Build a warm, concise, low-friction End-of-Day Check-In prompt for the AI Health Advisor."""
     today_str = str(dashboard.get("today") or "")
@@ -509,10 +419,16 @@ def build_daily_checkin_prompt(
         profile=profile,
         dashboard=dashboard,
         is_followup=False,
+        custom_prompt=custom_prompt,
     )
 
 
-def build_weekly_review_prompt(*, profile: dict[str, Any], dashboard: dict[str, Any]) -> str:
+def build_weekly_review_prompt(
+    *,
+    profile: dict[str, Any],
+    dashboard: dict[str, Any],
+    custom_prompt: str = "",
+) -> str:
     return build_advisor_prompt(
         user_message=(
             "Generate my concise **Weekly Health Review** covering the last 7 days vs. the prior 2 weeks. "
@@ -526,6 +442,7 @@ def build_weekly_review_prompt(*, profile: dict[str, Any], dashboard: dict[str, 
         profile=profile,
         dashboard=dashboard,
         is_followup=False,
+        custom_prompt=custom_prompt,
     )
 
 

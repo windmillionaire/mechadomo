@@ -1393,7 +1393,7 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
 
   initSuiteSwitcherFallbacks();
 
-  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
+  const apps = (Array.isArray(suite?.suite_apps) ? suite.suite_apps : []).filter((a) => a && a.url);
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
   const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
@@ -1419,8 +1419,8 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     const dot = document.createElement("span");
     dot.className = "suite-dot";
     dot.setAttribute("aria-hidden", "true");
-    dot.style.setProperty("--dot-light", app.color_light || "#5c626b");
-    dot.style.setProperty("--dot-dark", app.color_dark || "#9aa3b2");
+    dot.style.setProperty("--dot-light", app.color_light || app.accent || "#5c626b");
+    dot.style.setProperty("--dot-dark", app.color_dark || app.accent_dark || "#9aa3b2");
 
     const name = document.createElement("span");
     name.className = "suite-app-name";
@@ -7161,7 +7161,7 @@ async function handleAdvisorSubmit(e) {
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: text }),
+        body: JSON.stringify({ message: text, active_tab: state.activeTab }),
       },
       (ev) => {
         if (ev.type === "delta") {

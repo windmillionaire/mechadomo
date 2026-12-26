@@ -492,11 +492,14 @@ def test_lab_prompt_sanitization_aliases_upsert_and_doctor_summary(tmp_path: Pat
 
 
 def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
+    from dataclasses import replace
+
     from app.config import derive_suite_app_url, get_suite_apps_for_user
 
     assert derive_suite_app_url("https://wake.example.com", "health") == "https://health.example.com"
     assert derive_suite_app_url("https://wake.example.com:8443/", "focus") == "https://focus.example.com:8443"
-    assert derive_suite_app_url("https://other.example.com", "health") == ""
+    assert derive_suite_app_url("", "health", base_domain="example.org") == "https://health.example.org"
+    assert derive_suite_app_url("", "health") == "http://127.0.0.1:8120"
     assert derive_suite_app_url("https://wake.example.com", "BAD KEY!") == ""
 
     allow_dir = tmp_path / "allowlists"
@@ -529,11 +532,26 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
         wake_origin="https://wake.example.com",
         current_app_key="health",
     )
-    assert [a["key"] for a in admin_suite["suite_apps"]] == ["focus", "health", "study"]
+    assert [a["key"] for a in admin_suite["suite_apps"]] == ["study", "health", "focus"]
     assert admin_suite["is_admin"] is True
     assert admin_suite["wake_origin"] == "https://wake.example.com"
     assert next(a for a in admin_suite["suite_apps"] if a["key"] == "health")["current"] is True
     assert next(a for a in admin_suite["suite_apps"] if a["key"] == "focus")["current"] is False
+
+    # Domain mode without Wake Hub (wake_origin="" + base_domain="example.com") still links sibling apps cleanly
+    no_wake_suite = get_suite_apps_for_user(
+        email="admin@example.com",
+        allowlist_file=allow_dir / "health.json",
+        wake_origin="",
+        base_domain="example.com",
+        current_app_key="health",
+    )
+    assert no_wake_suite["wake_origin"] == ""
+    assert [a["url"] for a in no_wake_suite["suite_apps"]] == [
+        "https://study.example.com",
+        "https://health.example.com",
+        "https://focus.example.com",
+    ]
 
     member_suite = get_suite_apps_for_user(
         email="member@example.com",
@@ -541,7 +559,7 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
         wake_origin="https://wake.example.com",
         current_app_key="health",
     )
-    assert [a["key"] for a in member_suite["suite_apps"]] == ["health", "study"]
+    assert [a["key"] for a in member_suite["suite_apps"]] == ["study", "health"]
     assert member_suite["is_admin"] is False
 
     # HTTP /api/auth/me: unauthenticated MUST NOT expose suite; authenticated MUST expose authorized suite
@@ -555,9 +573,25 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
     _login(member_client, "member@example.com")
     mem_me = member_client.get("/api/auth/me").json()
     assert mem_me["authenticated"] is True
-    assert [a["key"] for a in mem_me["suite"]["suite_apps"]] == ["health", "study"]
+    assert [a["key"] for a in mem_me["suite"]["suite_apps"]] == ["study", "health"]
     assert mem_me["suite"]["is_admin"] is False
     assert mem_me["suite"]["wake_origin"] == "https://wake.example.com"
+
+    # Domain + wake_mode="none" via /api/auth/me: empty wake_origin, valid domain URLs
+    cfg_no_wake = replace(
+        make_settings(tmp_path / "nowake", allowlist_path=allow_dir / "health.json"),
+        wake_origin="",
+        base_domain="example.org",
+    )
+    app_no_wake = create_health_app(cfg_no_wake, runner=FakeRunner())
+    nw_client = TestClient(app_no_wake)
+    _login(nw_client, "member@example.com")
+    nw_me = nw_client.get("/api/auth/me").json()
+    assert nw_me["suite"]["wake_origin"] == ""
+    assert [a["url"] for a in nw_me["suite"]["suite_apps"]] == [
+        "https://study.example.org",
+        "https://health.example.org",
+    ]
 
 
 def test_streaming_proposal_sanitizer_and_zero_leak_sse(tmp_path: Path) -> None:
@@ -2832,6 +2866,95 @@ def test_push_keygen_cli_write_env_and_secret_safety(tmp_path: Path, capsys) -> 
     assert "VAPID_PRIVATE_KEY=" in captured_print.out
     assert "PUSH_API_TOKEN=" in captured_print.out
     assert "Warning:" in captured_print.err
+
+
+def test_origin_csrf_middleware_blocks_cross_origin_mutations(tmp_path: Path) -> None:
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    # Cross-origin mutating requests are rejected with 403
+    bad_origin = client.post(
+        "/api/entries",
+        json={"entry_type": "meal", "title": "Evil Meal"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_origin.status_code == 403
+
+    bad_null = client.post(
+        "/api/entries",
+        json={"entry_type": "meal", "title": "Null Origin Meal"},
+        headers={"Origin": "null"},
+    )
+    assert bad_null.status_code == 403
+
+    bad_referer = client.delete(
+        "/api/entries/ent_missing",
+        headers={"Referer": "https://evil.example/page"},
+    )
+    assert bad_referer.status_code == 403
+
+    # Matching configured origin succeeds and includes standard security headers
+    ok = client.post(
+        "/api/entries",
+        json={"entry_type": "meal", "title": "Allowed Meal"},
+        headers={"Origin": "http://127.0.0.1:8120"},
+    )
+    assert ok.status_code == 200
+    assert ok.headers.get("x-content-type-options") == "nosniff"
+    assert ok.headers.get("referrer-policy") == "same-origin"
+
+
+def test_custom_prompt_override_and_sandbox_isolation(tmp_path: Path, monkeypatch) -> None:
+    from app.agent_runner import DockerAgyRunner
+
+    settings = make_settings(tmp_path)
+    (settings.data_dir / "custom_prompt.md").write_text(
+        "Always emphasize Zone 2 cardio and potassium intake.",
+        encoding="utf-8",
+    )
+    runner = FakeRunner(advisor_text="All set.")
+    app = create_health_app(settings, runner=runner)
+    client = TestClient(app)
+    _login(client)
+
+    th = client.post("/api/advisor/threads", json={"title": "Custom prompt test"}).json()
+    resp = client.post(
+        f"/api/advisor/threads/{th['id']}/chat",
+        json={"message": "What should I focus on?", "active_tab": "trends"},
+    )
+    assert resp.status_code == 200
+    assert runner.turn_calls
+    assert "Always emphasize Zone 2 cardio and potassium intake." in runner.turn_calls[-1]["prompt"]
+    assert runner.turn_calls[-1]["active_tab"] == "trends"
+
+    # Verify DockerAgyRunner isolates admin OAuth dir and applies sandbox resource overrides
+    src_admin = settings.admin_gemini_dir
+    (src_admin / "antigravity-cli").mkdir(parents=True)
+    (src_admin / "antigravity-cli" / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    (src_admin / "conversation_summaries.db").write_text("do-not-copy", encoding="utf-8")
+
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "3g")
+    real_runner = DockerAgyRunner(settings)
+    ws = settings.user_workspace_dir("usr_1")
+    cmd, env_file, auth_mode = real_runner._build_docker_cmd(
+        container_name="app-run-health-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=ws,
+        prompt="hi",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert env_file is None
+    assert auth_mode == "subscription"
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=3g" in cmd
+    iso_dir = settings.users_dir / "usr_1" / "gemini-state" / "admin"
+    assert f"{iso_dir}:/home/student/.gemini" in cmd
+    assert f"{src_admin}:/home/student/.gemini" not in cmd
+    assert (iso_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (iso_dir / "conversation_summaries.db").exists()
 
 
 

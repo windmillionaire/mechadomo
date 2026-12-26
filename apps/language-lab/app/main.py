@@ -52,6 +52,9 @@ from app.prompts import (
 from app.starter_decks import PRESET_CATALOG, get_placement_items
 from app.tz import resolve_request_tz, today_iso_in_tz
 from app.youtube import YouTubeCurator, YouTubeError, extract_youtube_id
+from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
@@ -192,6 +195,7 @@ class ThreadCreatePayload(BaseModel):
 class TutorTurnPayload(BaseModel):
     message: str
     model: str = ""
+    active_tab: str = ""
 
 
 class ProposalActionPayload(BaseModel):
@@ -200,11 +204,7 @@ class ProposalActionPayload(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    try:
-        settings.activity_touch_path.parent.mkdir(parents=True, exist_ok=True)
-        settings.activity_touch_path.touch()
-    except OSError:
-        pass
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _prune_old_recordings(rec_dir: Path) -> None:
@@ -234,6 +234,7 @@ def create_language_app(
     agy_runner = runner or DockerAgyRunner(cfg)
 
     app = FastAPI(title="Language Lab", docs_url=None, redoc_url=None)
+    install_origin_csrf_middleware(app, get_allowed_origins=lambda: (cfg.language_origin,))
     static_dir = Path(__file__).resolve().parent / "static"
     app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
@@ -249,20 +250,7 @@ def create_language_app(
             path="/",
         )
 
-    def _require_csrf(request: Request) -> None:
-        if request.method in {"GET", "HEAD", "OPTIONS"}:
-            return
-        origin = (request.headers.get("origin") or "").strip().rstrip("/")
-        if origin and origin != cfg.language_origin:
-            # Allow localhost aliases during local development
-            if not (
-                cfg.language_origin.startswith("http://127.0.0.1:")
-                and origin.startswith(("http://127.0.0.1:", "http://localhost:"))
-            ):
-                raise HTTPException(status_code=403, detail="Cross-origin request rejected.")
-
     def _current_user(request: Request) -> dict[str, Any]:
-        _require_csrf(request)
         token = request.cookies.get(SESSION_COOKIE) or ""
         payload = signer.verify_session(token) if token else None
         if not payload:
@@ -306,8 +294,8 @@ def create_language_app(
     # ── Public Shell & Health ──
 
     @app.get("/healthz")
-    def healthz() -> dict[str, Any]:
-        return {"ok": True, "app": "language-lab"}
+    def healthz() -> Response:
+        return healthz_response("language-lab", wake_origin=cfg.wake_origin)
 
     @app.get("/")
     def index() -> FileResponse:
@@ -339,8 +327,7 @@ def create_language_app(
     # ── Auth ──
 
     @app.post("/api/auth/google")
-    def auth_google(body: GoogleLoginPayload, response: Response, request: Request) -> dict[str, Any]:
-        _require_csrf(request)
+    def auth_google(body: GoogleLoginPayload, response: Response) -> dict[str, Any]:
         try:
             info = verify_google_credential(body.credential, cfg)
         except AuthError as exc:
@@ -353,8 +340,7 @@ def create_language_app(
 
     @app.post("/api/auth/dev-login")
     @app.post("/api/auth/dev")
-    def auth_dev(response: Response, request: Request) -> dict[str, Any]:
-        _require_csrf(request)
+    def auth_dev(response: Response) -> dict[str, Any]:
         if cfg.secure_cookies or not cfg.dev_bypass_email:
             raise HTTPException(status_code=403, detail="Local dev bypass is disabled.")
         role = cfg.role_for_email(cfg.dev_bypass_email) or "admin"
@@ -368,8 +354,7 @@ def create_language_app(
         return {"ok": True, "user": user}
 
     @app.post("/api/auth/logout")
-    def auth_logout(response: Response, request: Request) -> dict[str, Any]:
-        _require_csrf(request)
+    def auth_logout(response: Response) -> dict[str, Any]:
         response.delete_cookie(SESSION_COOKIE, path="/")
         return {"ok": True}
 
@@ -403,7 +388,12 @@ def create_language_app(
         profile = db.get_active_profile(user["id"])
         profiles = db.list_profiles(user["id"])
         suite = get_suite_apps_for_user(
-            user["email"], cfg.allowlist_file, cfg.wake_origin, "language"
+            user["email"],
+            cfg.allowlist_file,
+            cfg.wake_origin,
+            "language",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
         )
         return {
             "authenticated": True,
@@ -1190,6 +1180,7 @@ def create_language_app(
                 db.update_thread(user["id"], thread_id, title=short_title)
 
         tz = resolve_request_tz(request)
+        custom_prompt = load_custom_prompt(cfg.data_dir)
         ws = export_tutor_workspace(
             cfg.user_workspace_dir(user["id"]),
             profile=prof,
@@ -1197,6 +1188,12 @@ def create_language_app(
             review_stats=db.get_due_queue(user["id"], prof["id"], limit=10, tz_name=tz),
             recent_speaking=db.list_speaking_attempts(user["id"], prof["id"], limit=10),
             recent_videos=db.list_videos(user["id"], prof["id"], status="all"),
+            custom_prompt=custom_prompt,
+        )
+        turn_prompt = (
+            f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
+            if custom_prompt and not thread.get("conversation_id")
+            else msg_text
         )
         chosen_model = body.model.strip() or cfg.resolve_auto_model(user["role"], workflow="chat")
         turn_id = uuid.uuid4().hex[:10]
@@ -1209,9 +1206,10 @@ def create_language_app(
                 user_id=user["id"],
                 user_role=user["role"],
                 workspace_dir=ws,
-                prompt=msg_text,
+                prompt=turn_prompt,
                 conversation_id=thread.get("conversation_id") or "",
                 model=chosen_model,
+                active_tab=body.active_tab,
             ):
                 kind = ev.get("type")
                 if kind == "delta":

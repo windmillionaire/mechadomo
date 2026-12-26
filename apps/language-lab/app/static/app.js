@@ -356,51 +356,57 @@ function renderSuiteSwitcher() {
     acct.hidden = false;
   }
   const suite = state.suite;
-  if (!suite || !Array.isArray(suite.suite_apps) || !suite.suite_apps.length) {
-    section.hidden = true;
-    footer.hidden = true;
-    return;
-  }
-  section.hidden = false;
+  const apps = (Array.isArray(suite?.suite_apps) ? suite.suite_apps : []).filter((a) => a && a.url);
+  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
+
   list.replaceChildren();
-  const isDark = darkSchemeMedia.matches;
-  for (const app of suite.suite_apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = app.url;
-    if (app.current) a.setAttribute("aria-current", "page");
-    const left = document.createElement("span");
-    left.className = "suite-app-left";
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    dot.style.background = isDark ? app.color_dark : app.color_light;
-    const name = document.createElement("span");
-    name.textContent = app.name;
-    left.append(dot, name);
-    a.append(left);
-    if (app.current) {
-      const tag = document.createElement("span");
-      tag.className = "muted";
-      tag.style.fontSize = "0.74rem";
-      tag.textContent = "Here";
-      a.append(tag);
-    }
-    li.append(a);
-    list.append(li);
-  }
   footer.replaceChildren();
-  if (suite.wake_origin) {
+
+  if (apps.length) {
+    section.hidden = false;
+    const isDark = darkSchemeMedia.matches;
+    for (const app of apps) {
+      const li = document.createElement("li");
+      const a = document.createElement("a");
+      a.className = "suite-app-link";
+      a.href = app.url;
+      if (app.current) a.setAttribute("aria-current", "page");
+      const left = document.createElement("span");
+      left.className = "suite-app-left";
+      const dot = document.createElement("span");
+      dot.className = "suite-dot";
+      dot.style.background = isDark
+        ? (app.color_dark || app.accent_dark || "#9aa3b2")
+        : (app.color_light || app.accent || "#5c626b");
+      const name = document.createElement("span");
+      name.textContent = app.name || app.key;
+      left.append(dot, name);
+      a.append(left);
+      if (app.current) {
+        const tag = document.createElement("span");
+        tag.className = "muted";
+        tag.style.fontSize = "0.74rem";
+        tag.textContent = "Here";
+        a.append(tag);
+      }
+      li.append(a);
+      list.append(li);
+    }
+  } else {
+    section.hidden = true;
+  }
+
+  if (wakeOrigin) {
     footer.hidden = false;
     const hub = document.createElement("a");
     hub.className = "suite-app-link";
-    hub.href = suite.wake_origin;
+    hub.href = wakeOrigin;
     hub.textContent = "Wake Hub ↗";
     footer.append(hub);
-    if (suite.is_admin) {
+    if (suite?.is_admin) {
       const adm = document.createElement("a");
       adm.className = "suite-app-link";
-      adm.href = `${suite.wake_origin}/admin`;
+      adm.href = `${wakeOrigin}/admin`;
       adm.textContent = "Manage Allowlists ↗";
       footer.append(adm);
     }
@@ -2263,7 +2269,7 @@ async function sendTutorMessage(text) {
   try {
     const resp = await apiFetch(`/api/tutor/threads/${encodeURIComponent(state.activeThreadId)}/stream`, {
       method: "POST",
-      body: JSON.stringify({ message: clean }),
+      body: JSON.stringify({ message: clean, active_tab: state.activeTab }),
     });
     if (!resp.ok || !resp.body) {
       const err = await resp.json().catch(() => ({}));

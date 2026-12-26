@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import asyncio
 import csv
-import hmac
 import io
 import json
 import logging
@@ -12,10 +11,9 @@ import time
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -47,6 +45,10 @@ from app.prompts import (
 )
 from app.reminders import compute_review_status, generate_review_ics
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
+from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.bridges import verify_internal_bridge_request
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("portfolio_planner.main")
 
@@ -297,12 +299,7 @@ class ChatStreamRequest(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    try:
-        p = settings.activity_touch_path
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.touch(exist_ok=True)
-    except OSError:
-        pass
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _safe_filename(name: str) -> str:
@@ -397,26 +394,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     app.state.runner = runner
     app.state.extractor = extractor
 
-    allowed_origin_parsed = urlparse(cfg.portfolio_origin)
-
-    @app.middleware("http")
-    async def csrf_origin_check(request: Request, call_next):
-        if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.url.path.startswith("/api/"):
-            origin = request.headers.get("origin")
-            if origin:
-                parsed = urlparse(origin)
-                req_host = request.headers.get("host", "")
-                same_configured = (
-                    parsed.scheme == allowed_origin_parsed.scheme
-                    and parsed.netloc == allowed_origin_parsed.netloc
-                )
-                same_host = parsed.netloc == req_host
-                if not (same_configured or same_host):
-                    return PlainTextResponse("Cross-origin request blocked.", status_code=403)
-        response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "same-origin")
-        return response
+    install_origin_csrf_middleware(app, get_allowed_origins=lambda: (cfg.portfolio_origin,))
 
     def get_current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE)
@@ -466,8 +444,8 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     # ── Health & Static Frontend ──────────────────────────────────────────────
 
     @app.get("/healthz")
-    def healthz() -> dict[str, bool]:
-        return {"ok": True}
+    def healthz() -> Response:
+        return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/internal/context")
     def internal_portfolio_context(
@@ -475,18 +453,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         email: str = Query(..., min_length=3, max_length=254),
     ) -> dict[str, Any]:
         """Read-only localhost summary bridge for sibling apps (e.g. Spending Tracker)."""
-        if not cfg.internal_context_token:
-            raise HTTPException(status_code=404, detail="Internal context bridge is disabled.")
-        if request.headers.get("cf-connecting-ip") or request.headers.get("cf-ray"):
-            raise HTTPException(status_code=403, detail="External proxy access forbidden.")
-        auth_hdr = request.headers.get("authorization", "")
-        token = (
-            auth_hdr[7:].strip()
-            if auth_hdr.lower().startswith("bearer ")
-            else request.headers.get("x-internal-token", "").strip()
-        )
-        if not token or not hmac.compare_digest(token, cfg.internal_context_token):
-            raise HTTPException(status_code=403, detail="Invalid internal bridge token.")
+        verify_internal_bridge_request(request, cfg.internal_context_token)
 
         norm_email = email.strip().lower()
         user = db.get_user_by_email(norm_email)
@@ -604,14 +571,14 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         return _public_boot_config()
 
     def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
-        suite = get_suite_apps_for_user(
+        return get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="portfolio",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
         )
-        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
-        return suite
 
     @app.post("/api/auth/google")
     def auth_google(body: GoogleAuthRequest, response: Response) -> dict[str, Any]:
@@ -2094,6 +2061,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             client_context=body.context,
             attachments=valid_attachments,
             treasury_curve=treasury_curve,
+            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
         model = cfg.resolve_auto_model(user["role"], workflow="chat")
         # Drop an up-to-date sanitized portfolio JSON summary inside /workspace for Python verification scripts
@@ -2168,6 +2136,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 prompt=prompt,
                 conversation_id=conv_id,
                 model=model,
+                active_tab=str((body.context or {}).get("active_tab") or ""),
             ):
                 kind = ev["type"]
                 if kind == "init":

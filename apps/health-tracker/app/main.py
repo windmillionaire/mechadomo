@@ -40,6 +40,9 @@ from app.prompts import (
 )
 from app.push_client import PushClientError, WorkerPushClient, subscription_id_for_endpoint
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
+from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.config import touch_activity
+from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("health_tracker.main")
 
@@ -296,6 +299,7 @@ class ThreadCreateRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1, max_length=8000)
     model: str = "auto"
+    active_tab: str = ""
 
 
 class DailyCheckinRequest(BaseModel):
@@ -332,11 +336,7 @@ class PushTestRequest(BaseModel):
 
 
 def _touch_activity(settings: Settings) -> None:
-    try:
-        settings.activity_touch_path.parent.mkdir(parents=True, exist_ok=True)
-        settings.activity_touch_path.touch()
-    except OSError:
-        pass
+    touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
 def _set_session_cookie(response: Response, token: str, settings: Settings) -> None:
@@ -572,6 +572,11 @@ def create_health_app(
     app.state.med_extractor = extractor
     app.state.push_client = push
     signer = TokenSigner(cfg.app_secret_key)
+    install_origin_csrf_middleware(
+        app,
+        get_allowed_origins=lambda: (cfg.health_origin,),
+        exempt_prefixes=("/internal/", "/healthz", "/share-target"),
+    )
 
     def _fire_push_mark_done(uid: str, slot: str, local_date: str) -> None:
         if not push.configured:
@@ -611,8 +616,8 @@ def create_health_app(
     # ── Healthz & Static / PWA Shell ──────────────────────────────────────────
 
     @app.get("/healthz")
-    def healthz() -> dict[str, bool]:
-        return {"ok": True}
+    def healthz() -> Response:
+        return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/", response_class=HTMLResponse)
     def index_page() -> HTMLResponse:
@@ -680,8 +685,9 @@ def create_health_app(
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="health",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
         )
-        suite["is_admin"] = bool(suite["is_admin"] or user.get("role") == "admin")
         return {
             "authenticated": True,
             "user": {
@@ -1690,6 +1696,7 @@ def create_health_app(
             profile=profile,
             dashboard=dashboard,
             is_followup=is_followup,
+            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
         model = cfg.resolve_auto_model(user["role"], "chat") if req.model in {"", "auto"} else req.model
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
@@ -1707,6 +1714,7 @@ def create_health_app(
                 conversation_id=str(th.get("conversation_id") or ""),
                 model=model,
                 effort=effort,
+                active_tab=req.active_tab,
             ):
                 if ev["type"] == "delta":
                     safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
@@ -2026,7 +2034,11 @@ def create_health_app(
         profile = db.get_profile(uid)
         tz = _user_tz(request, uid, profile)
         ws, dashboard = _export_user_workspace(db, cfg, uid, tz_name=tz)
-        prompt = build_weekly_review_prompt(profile=profile, dashboard=dashboard)
+        prompt = build_weekly_review_prompt(
+            profile=profile,
+            dashboard=dashboard,
+            custom_prompt=load_custom_prompt(cfg.data_dir),
+        )
         model = cfg.resolve_auto_model(user["role"], "heavy")
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         turn_id = new_id("wrev")
@@ -2042,6 +2054,7 @@ def create_health_app(
                 prompt=prompt,
                 model=model,
                 effort=effort,
+                active_tab="trends",
             ):
                 if ev["type"] == "delta":
                     safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
@@ -2132,6 +2145,7 @@ def create_health_app(
             profile=profile,
             dashboard=dashboard,
             current_time_str=now_local.strftime("%H:%M"),
+            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
         model = cfg.resolve_auto_model(user["role"], "chat") if body.model in {"", "auto"} else body.model
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
@@ -2149,6 +2163,7 @@ def create_health_app(
                 prompt=prompt,
                 model=model,
                 effort=effort,
+                active_tab="today",
             ):
                 if ev["type"] == "delta":
                     safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")

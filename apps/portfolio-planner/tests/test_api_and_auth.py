@@ -455,10 +455,10 @@ def test_life_context_outside_assets_policy_and_advisor_runway(tmp_path: Path) -
 
 
 def test_internal_context_bridge_security_and_payload(tmp_path: Path) -> None:
-    # Disabled by default when no token is configured
+    # Disabled by default when no token is configured (toolbox_core.bridges returns 503)
     app_disabled = create_portfolio_app(_make_settings(tmp_path / "disabled"))
     c_disabled = TestClient(app_disabled)
-    assert c_disabled.get("/internal/context", params={"email": "alice@example.com"}).status_code == 404
+    assert c_disabled.get("/internal/context", params={"email": "alice@example.com"}).status_code == 503
 
     # Enabled with shared secret
     secret = "local-bridge-secret-1234567890"
@@ -500,6 +500,23 @@ def test_internal_context_bridge_security_and_payload(tmp_path: Path) -> None:
         ).status_code
         == 403
     )
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "alice@example.com"},
+            headers={"X-Internal-Context-Token": secret, "X-Forwarded-For": "1.2.3.4"},
+        ).status_code
+        == 403
+    )
+
+    # Canonical X-Internal-Context-Token header succeeds cleanly
+    r_hdr = client.get(
+        "/internal/context",
+        params={"email": "alice@example.com"},
+        headers={"X-Internal-Context-Token": secret},
+    )
+    assert r_hdr.status_code == 200
+    assert r_hdr.json()["found"] is True
 
     # Unknown user returns found=False without leaking another user's data
     r_missing = client.get(
@@ -529,10 +546,12 @@ def test_internal_context_bridge_security_and_payload(tmp_path: Path) -> None:
 
 
 def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> None:
+    from dataclasses import replace
+
     assert derive_suite_app_url("https://wake.example.com", "portfolio") == "https://portfolio.example.com"
     assert derive_suite_app_url("https://wake.example.com:8443/", "focus") == "https://focus.example.com:8443"
-    assert derive_suite_app_url("https://hub.example.com", "portfolio") == ""
-    assert derive_suite_app_url("", "portfolio") == ""
+    assert derive_suite_app_url("", "portfolio", base_domain="example.org") == "https://portfolio.example.org"
+    assert derive_suite_app_url("", "portfolio") == "http://127.0.0.1:8100"
     assert derive_suite_app_url("https://wake.example.com", "../bad") == ""
 
     allow_dir = tmp_path / "allowlists"
@@ -555,7 +574,7 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
     )
     (allow_dir / "broken.json").write_text("{not-json", encoding="utf-8")
 
-    # Admin sees all authorized apps in canonical order, with portfolio marked current
+    # Admin sees all authorized apps in catalog order, with portfolio marked current
     alice_suite = get_suite_apps_for_user(
         email="ALICE@example.com",
         allowlist_file=allow_dir / "portfolio.json",
@@ -564,12 +583,27 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
     )
     assert alice_suite["is_admin"] is True
     assert alice_suite["wake_origin"] == "https://wake.example.com"
-    assert [a["key"] for a in alice_suite["suite_apps"]] == ["focus", "portfolio", "spending"]
+    assert [a["key"] for a in alice_suite["suite_apps"]] == ["portfolio", "spending", "focus"]
     port_entry = next(a for a in alice_suite["suite_apps"] if a["key"] == "portfolio")
     assert port_entry["current"] is True
     assert port_entry["url"] == "https://portfolio.example.com"
     assert port_entry["color_light"] == "#1e663b"
     assert port_entry["color_dark"] == "#6ed494"
+
+    # Domain mode without Wake Hub (wake_origin="" + base_domain="example.org") still resolves sibling URLs
+    no_wake = get_suite_apps_for_user(
+        email="alice@example.com",
+        allowlist_file=allow_dir / "portfolio.json",
+        wake_origin="",
+        base_domain="example.org",
+        current_app_key="portfolio",
+    )
+    assert no_wake["wake_origin"] == ""
+    assert [a["url"] for a in no_wake["suite_apps"]] == [
+        "https://portfolio.example.org",
+        "https://spending.example.org",
+        "https://focus.example.org",
+    ]
 
     # Member sees ONLY apps they are allowlisted in (no Focus) and is_admin is False
     bob_suite = get_suite_apps_for_user(
@@ -595,6 +629,21 @@ def test_derive_suite_app_url_and_get_suite_apps_for_user(tmp_path: Path) -> Non
     assert me_data["wake_origin"] == "https://wake.example.com"
     assert [a["key"] for a in me_data["suite_apps"]] == ["portfolio", "spending"]
     assert me_data["suite"]["suite_apps"] == me_data["suite_apps"]
+
+    # /api/me in domain + wake_mode="none" returns empty wake_origin with sibling domain URLs
+    cfg_nw = replace(
+        _make_settings(tmp_path / "nowake", allowlist_file=allow_dir / "portfolio.json"),
+        wake_origin="",
+        base_domain="example.org",
+    )
+    nw_client = TestClient(create_portfolio_app(cfg_nw))
+    _login(nw_client, "bob@example.com")
+    nw_me = nw_client.get("/api/me").json()
+    assert nw_me["wake_origin"] == ""
+    assert [a["url"] for a in nw_me["suite_apps"]] == [
+        "https://portfolio.example.org",
+        "https://spending.example.org",
+    ]
 
 
 def test_streaming_proposal_sanitizer_zero_leak_incremental_and_sse(tmp_path: Path) -> None:
@@ -1188,6 +1237,73 @@ def test_timezone_awareness_on_review_checklists_exports_and_ics(tmp_path: Path,
     exp = client.get("/api/export?format=json")
     assert exp.status_code == 200
     assert "portfolio-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+
+
+def test_custom_prompt_override_active_tab_and_sandbox_isolation(tmp_path: Path, monkeypatch) -> None:
+    from app.agent_runner import DockerAgyRunner
+
+    cfg = _make_settings(tmp_path)
+    cfg.data_dir.mkdir(parents=True, exist_ok=True)
+    (cfg.data_dir / "custom_prompt.md").write_text(
+        "Prefer low-cost Vanguard ETFs and highlight state-tax-exempt Treasuries.",
+        encoding="utf-8",
+    )
+
+    app = create_portfolio_app(cfg)
+    captured: list[dict] = []
+
+    async def _fake_run_turn(**kwargs):
+        captured.append(kwargs)
+        yield {"type": "init", "conversation_id": "conv_cp", "model": "test-model"}
+        yield {
+            "type": "result",
+            "conversation_id": "conv_cp",
+            "status": "SUCCESS",
+            "response": "Noted.",
+            "error": "",
+            "usage": {},
+            "duration_seconds": 0.2,
+        }
+
+    app.state.runner.run_turn = _fake_run_turn
+    app.state.market.get_treasury_yield_curve = lambda: {"available": False}
+
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+    resp = client.post(
+        "/api/chat/stream",
+        json={"message": "How should I invest new cash?", "context": {"active_tab": "rebalance"}},
+    )
+    assert resp.status_code == 200
+    assert len(captured) == 1
+    assert "Prefer low-cost Vanguard ETFs and highlight state-tax-exempt Treasuries." in captured[0]["prompt"]
+    assert captured[0]["active_tab"] == "rebalance"
+
+    # Verify DockerAgyRunner isolates admin OAuth dir and applies sandbox resource overrides
+    src_admin = cfg.admin_gemini_dir
+    (src_admin / "antigravity-cli").mkdir(parents=True)
+    (src_admin / "antigravity-cli" / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    (src_admin / "conversation_summaries.db").write_text("sqlite-lock", encoding="utf-8")
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "3g")
+    real_runner = DockerAgyRunner(cfg)
+    cmd, env_file, auth_mode = real_runner._build_docker_cmd(
+        container_name="app-run-portfolio-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=cfg.user_workspace_dir("usr_1"),
+        prompt="hello",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert env_file is None
+    assert auth_mode == "subscription"
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=3g" in cmd
+    iso_dir = cfg.users_dir / "usr_1" / "gemini-state" / "admin"
+    assert f"{iso_dir}:/home/student/.gemini" in cmd
+    assert f"{src_admin}:/home/student/.gemini" not in cmd
+    assert (iso_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (iso_dir / "conversation_summaries.db").exists()
 
 
 

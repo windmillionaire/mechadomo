@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 import asyncio
-import importlib.util
 import json
 import os
+import shutil
 import tempfile
 import time
 from collections.abc import AsyncIterator
@@ -11,48 +11,20 @@ from pathlib import Path
 from typing import Any
 
 from app.config import Settings
-
-_SUITE_FEEDBACK_MOD: Any = False
+from toolbox_core.sandbox import (
+    build_docker_sandbox_args,
+    load_suite_feedback,
+    prepare_isolated_oauth_dir,
+    summarize_tool_step,
+)
 
 
 def _load_suite_feedback() -> Any:
-    global _SUITE_FEEDBACK_MOD
-    if _SUITE_FEEDBACK_MOD is not False:
-        return _SUITE_FEEDBACK_MOD
-    candidate = Path(__file__).resolve().parents[3] / "suite" / "feedback.py"
-    if not candidate.is_file():
-        _SUITE_FEEDBACK_MOD = None
-        return None
-    spec = importlib.util.spec_from_file_location("_toolbox_suite_feedback", candidate)
-    if spec is None or spec.loader is None:
-        _SUITE_FEEDBACK_MOD = None
-        return None
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    _SUITE_FEEDBACK_MOD = mod
-    return mod
+    return load_suite_feedback()
 
 
 def _summarize_tool_step(step: dict[str, Any]) -> dict[str, Any]:
-    tool_name = str(step.get("tool_name") or (step.get("tool_info") or {}).get("name") or "tool")
-    info = step.get("tool_info") or {}
-    params = info.get("parameters") or {}
-    detail = ""
-    for key in ("Path", "path", "CommandLine", "query", "url"):
-        val = params.get(key)
-        if isinstance(val, str) and val.strip():
-            detail = val.strip()
-            break
-    if len(detail) > 140:
-        detail = detail[:137] + "..."
-    return {
-        "index": step.get("step_index", 0),
-        "state": step.get("state", "DONE"),
-        "tool": tool_name,
-        "detail": detail,
-        "duration": round(float(step.get("duration_seconds") or 0.0), 2),
-        "has_error": bool(info.get("error")),
-    }
+    return summarize_tool_step(step)
 
 
 class DockerAgyRunner:
@@ -82,6 +54,105 @@ class DockerAgyRunner:
             return "subscription"
         return "api_key"
 
+    def _build_docker_cmd(
+        self,
+        *,
+        container_name: str,
+        user_id: str,
+        user_role: str,
+        workspace_dir: Path,
+        prompt: str,
+        model: str,
+        effort: str,
+        conversation_id: str = "",
+        timeout_str: str = "8m",
+        memory: str = "2g",
+        cpus: str = "1.5",
+        isolate_gemini_dir: Path | None = None,
+        feedback_dir: Path | None = None,
+    ) -> tuple[list[str], Path | None, str]:
+        use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
+        env_file_path: Path | None = None
+
+        if use_admin_oauth:
+            src_gemini_dir = self.settings.admin_gemini_dir
+            src_gemini_dir.mkdir(parents=True, exist_ok=True)
+            gemini_dir = isolate_gemini_dir or (self.settings.users_dir / user_id / "gemini-state" / "admin")
+            prepare_isolated_oauth_dir(src_gemini_dir, gemini_dir)
+            agy_settings: dict[str, Any] = {
+                "showThinking": True,
+                "disableSlashCommands": True,
+            }
+        else:
+            if not self.settings.gemini_api_key:
+                raise RuntimeError("GEMINI_API_KEY is not configured on the server.")
+            gemini_dir = isolate_gemini_dir or (self.settings.users_dir / user_id / "gemini-state")
+            gemini_dir.mkdir(parents=True, exist_ok=True)
+            agy_settings = {
+                "modelProvider": "gemini",
+                "showThinking": True,
+                "disableSlashCommands": True,
+                "customModelsConfig": {
+                    "customModels": {
+                        f"gemini-helium-{tier}": {
+                            "modelName": "gemini-api://gemini-helium",
+                            "label": f"gemini-helium-{tier}",
+                        }
+                        for tier in ("low", "medium", "high", "xhigh")
+                    }
+                },
+            }
+            fd, tmp_name = tempfile.mkstemp(prefix="portfolio-env-", suffix=".env")
+            env_file_path = Path(tmp_name)
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(f"GEMINI_API_KEY={self.settings.gemini_api_key}\n")
+
+        workspace_dir.mkdir(parents=True, exist_ok=True)
+        mounts: list[tuple[Path, str]] = [
+            (workspace_dir, "/workspace"),
+            (gemini_dir, "/home/student/.gemini"),
+        ]
+        if feedback_dir is not None:
+            mounts.append((feedback_dir, "/feedback"))
+
+        cmd = build_docker_sandbox_args(
+            container_name=container_name,
+            image=self.settings.agent_image,
+            network=self.settings.sandbox_network,
+            memory=memory,
+            cpus=cpus,
+            mounts=mounts,
+            env_file=env_file_path,
+        )
+        cmd.extend(
+            [
+                "agy",
+                "-p",
+                prompt,
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--print-timeout",
+                timeout_str,
+                "--settings",
+                json.dumps(agy_settings),
+            ]
+        )
+        if conversation_id:
+            cmd.extend(["--conversation", conversation_id])
+        if model:
+            cmd.extend(["--model", model])
+        is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
+        has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
+        if is_api_helium and has_tier_suffix:
+            cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
+        elif effort and not has_tier_suffix:
+            cmd.extend(["--effort", effort])
+
+        return cmd, env_file_path, ("subscription" if use_admin_oauth else "api_key")
+
     async def run_turn(
         self,
         *,
@@ -94,6 +165,7 @@ class DockerAgyRunner:
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
+        active_tab: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         if scope_key in self._active_containers:
             yield {"type": "error", "error": "Another AI task is already running for your workspace."}
@@ -106,7 +178,8 @@ class DockerAgyRunner:
             "turn_id": turn_id,
         }
         env_file_path: Path | None = None
-        fb_mod = _load_suite_feedback() if not scope_key.startswith("parse:") else None
+        ephemeral_oauth_dir: Path | None = None
+        fb_mod = load_suite_feedback() if not scope_key.startswith("parse:") else None
         feedback_dir: Path | None = None
         resolved_model = model
 
@@ -119,97 +192,25 @@ class DockerAgyRunner:
                     app_key="portfolio",
                     is_followup=bool(conversation_id),
                 )
-            use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
-            if use_admin_oauth:
-                gemini_dir = self.settings.admin_gemini_dir
-                gemini_dir.mkdir(parents=True, exist_ok=True)
-                agy_settings: dict[str, Any] = {
-                    "showThinking": True,
-                    "disableSlashCommands": True,
-                }
-            else:
-                if not self.settings.gemini_api_key:
-                    yield {"type": "error", "error": "GEMINI_API_KEY is not configured on the server."}
-                    return
-                gemini_dir = self.settings.users_dir / user_id / "gemini-state"
-                gemini_dir.mkdir(parents=True, exist_ok=True)
-                agy_settings = {
-                    "modelProvider": "gemini",
-                    "showThinking": True,
-                    "disableSlashCommands": True,
-                    "customModelsConfig": {
-                        "customModels": {
-                            f"gemini-helium-{tier}": {
-                                "modelName": "gemini-api://gemini-helium",
-                                "label": f"gemini-helium-{tier}",
-                            }
-                            for tier in ("low", "medium", "high", "xhigh")
-                        }
-                    },
-                }
-                fd, tmp_name = tempfile.mkstemp(prefix="portfolio-env-", suffix=".env")
-                env_file_path = Path(tmp_name)
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                    handle.write(f"GEMINI_API_KEY={self.settings.gemini_api_key}\n")
+            if scope_key.startswith("parse:") and self.auth_mode_for_role(user_role) == "subscription":
+                ephemeral_oauth_dir = Path(tempfile.mkdtemp(prefix="portfolio-oauth-"))
 
-            workspace_dir.mkdir(parents=True, exist_ok=True)
-            cmd = [
-                "docker",
-                "run",
-                "--rm",
-                "--init",
-                "--name",
-                container_name,
-                "--label",
-                "wake-hub.keep-awake=true",
-                "--network",
-                self.settings.sandbox_network,
-                "--dns",
-                "1.1.1.1",
-                "--dns",
-                "8.8.8.8",
-                "--cap-drop=ALL",
-                "--security-opt=no-new-privileges",
-                "--memory=2g",
-                "--cpus=1.5",
-                "--pids-limit=256",
-                "-v",
-                f"{workspace_dir}:/workspace",
-                "-v",
-                f"{gemini_dir}:/home/student/.gemini",
-            ]
-            if feedback_dir is not None:
-                cmd.extend(["-v", f"{feedback_dir}:/feedback"])
-            if env_file_path is not None:
-                cmd.extend(["--env-file", str(env_file_path)])
-
-            cmd.extend(
-                [
-                    self.settings.agent_image,
-                    "agy",
-                    "-p",
-                    effective_prompt,
-                    "--output-format",
-                    "stream-json",
-                    "--dangerously-skip-permissions",
-                    "--disable-slash-commands",
-                    "--print-timeout",
-                    "8m",
-                    "--settings",
-                    json.dumps(agy_settings),
-                ]
-            )
-            if conversation_id:
-                cmd.extend(["--conversation", conversation_id])
-            if model:
-                cmd.extend(["--model", model])
-            is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
-            has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
-            if is_api_helium and has_tier_suffix:
-                cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
-            elif effort and not has_tier_suffix:
-                cmd.extend(["--effort", effort])
+            try:
+                cmd, env_file_path, _ = self._build_docker_cmd(
+                    container_name=container_name,
+                    user_id=user_id,
+                    user_role=user_role,
+                    workspace_dir=workspace_dir,
+                    prompt=effective_prompt,
+                    model=model,
+                    effort=effort,
+                    conversation_id=conversation_id,
+                    isolate_gemini_dir=ephemeral_oauth_dir,
+                    feedback_dir=feedback_dir,
+                )
+            except RuntimeError as exc:
+                yield {"type": "error", "error": str(exc)}
+                return
 
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -258,7 +259,7 @@ class DockerAgyRunner:
                     if step_type == "agent_response" and su.get("text_delta"):
                         yield {"type": "delta", "text": su["text_delta"]}
                     elif step_type == "tool":
-                        yield {"type": "step", "step": _summarize_tool_step(su)}
+                        yield {"type": "step", "step": summarize_tool_step(su)}
                 elif kind == "result":
                     saw_result = True
                     res = event.get("result") or {}
@@ -295,6 +296,9 @@ class DockerAgyRunner:
                     release=self.settings.sentry_release,
                     model=resolved_model,
                     user_role=user_role,
+                    active_tab=active_tab,
                 )
             if env_file_path is not None:
                 env_file_path.unlink(missing_ok=True)
+            if ephemeral_oauth_dir is not None:
+                shutil.rmtree(ephemeral_oauth_dir, ignore_errors=True)
