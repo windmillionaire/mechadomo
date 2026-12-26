@@ -1,0 +1,925 @@
+"""Shared configuration, catalog discovery, allowlist policy, and runtime safety guards."""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import threading
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+logger = logging.getLogger("toolbox_core.config")
+
+_APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_MERGEABLE_SUBDICTS = frozenset({"ports", "subdomains", "accent", "backup"})
+
+DEFAULT_MODEL_DEFAULTS: dict[str, str] = {
+    "admin_chat": "gemini-4-neon-medium",
+    "admin_heavy": "gemini-4-neon-high",
+    "member_chat": "gemini-helium-high",
+    "member_heavy": "gemini-4-neon-high",
+}
+
+WEAK_APP_SECRETS: frozenset[str] = frozenset(
+    {
+        "",
+        "dev-insecure-change-me",
+        "dev-only-giving-secret",
+        "dev-only-tax-secret",
+        "dev-only-spending-secret",
+        "dev-only-portfolio-secret",
+        "dev-only-health-secret",
+        "dev-only-focus-secret",
+        "dev-only-language-secret",
+        "dev-only-travel-secret",
+        "dev-only-study-secret",
+        "dev-only-secret",
+        "replace-me",
+        "change-me",
+        "changeme",
+        "secret",
+        "insecure",
+    }
+)
+
+_FALLBACK_APP_META: dict[str, dict[str, Any]] = {
+    "focus": {
+        "name": "Focus Lab",
+        "accent_light": "#4a3b96",
+        "accent_dark": "#a89cf2",
+        "subdomain": "focus",
+        "port": 8130,
+        "order": 1,
+    },
+    "health": {
+        "name": "Health Tracker",
+        "accent_light": "#11645c",
+        "accent_dark": "#5cd3c5",
+        "subdomain": "health",
+        "port": 8120,
+        "order": 2,
+    },
+    "portfolio": {
+        "name": "Portfolio Planner",
+        "accent_light": "#1e663b",
+        "accent_dark": "#6ed494",
+        "subdomain": "portfolio",
+        "port": 8100,
+        "order": 3,
+    },
+    "spending": {
+        "name": "Spending Tracker",
+        "accent_light": "#7d2e5c",
+        "accent_dark": "#e38ec0",
+        "subdomain": "spending",
+        "port": 8110,
+        "order": 4,
+    },
+    "study": {
+        "name": "Study Studio",
+        "accent_light": "#1e4e79",
+        "accent_dark": "#6cb2eb",
+        "subdomain": "study",
+        "port": 8080,
+        "order": 5,
+    },
+    "travel": {
+        "name": "Travel Planner",
+        "accent_light": "#a84624",
+        "accent_dark": "#f09471",
+        "subdomain": "travel",
+        "port": 8090,
+        "order": 6,
+    },
+    "language": {
+        "name": "Language Lab",
+        "accent_light": "#8f510c",
+        "accent_dark": "#f0b35c",
+        "subdomain": "language",
+        "port": 8140,
+        "order": 7,
+    },
+    "giving": {
+        "name": "Giving Planner",
+        "accent_light": "#4a6318",
+        "accent_dark": "#add468",
+        "subdomain": "giving",
+        "port": 8150,
+        "order": 8,
+    },
+    "tax": {
+        "name": "Tax Checkup",
+        "accent_light": "#96233a",
+        "accent_dark": "#f08da0",
+        "subdomain": "tax",
+        "port": 8160,
+        "order": 9,
+    },
+}
+
+_CATALOG_CACHE_LOCK = threading.Lock()
+_CATALOG_CACHE: dict[
+    Path,
+    tuple[tuple[int | None, int | None, int | None, int | None], list[dict[str, Any]]],
+] = {}
+
+
+def find_monorepo_root(start_path: Path | str | None = None) -> Path | None:
+    """Walk upward from ``start_path`` (or this file) to locate ``catalog.json``."""
+    base = Path(start_path if start_path is not None else __file__).expanduser().resolve()
+    current = base if base.is_dir() else base.parent
+    for candidate in (current, *current.parents):
+        if (candidate / "catalog.json").is_file():
+            return candidate
+    return None
+
+
+def _stat_sig(path: Path) -> tuple[int | None, int | None]:
+    try:
+        st = path.stat()
+        return st.st_mtime_ns, st.st_size
+    except OSError:
+        return None, None
+
+
+def _merge_catalog_app(base_entry: dict[str, Any], overlay_entry: dict[str, Any]) -> dict[str, Any]:
+    merged = dict(base_entry)
+    for field_name, val in overlay_entry.items():
+        if (
+            field_name in _MERGEABLE_SUBDICTS
+            and isinstance(merged.get(field_name), dict)
+            and isinstance(val, dict)
+        ):
+            merged[field_name] = {**merged[field_name], **val}
+        else:
+            merged[field_name] = val
+    return merged
+
+
+def _parse_port(raw: Any) -> int | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        port = int(str(raw).strip())
+    except (TypeError, ValueError):
+        return None
+    return port if 1 <= port <= 65535 else None
+
+
+def load_catalog_suite_apps(root_dir: Path | str | None = None) -> list[dict[str, Any]]:
+    """Load ordered app descriptors from ``catalog.json`` + optional ``catalog.local.json``.
+
+    Uses stdlib JSON parsing with mtime+size caching. Returns ``[]`` gracefully if
+    ``catalog.json`` cannot be located or parsed.
+    """
+    if root_dir is not None:
+        root = Path(root_dir).expanduser().resolve()
+    else:
+        root = find_monorepo_root(Path.cwd()) or find_monorepo_root(Path(__file__))
+        if root is None:
+            return []
+
+    cat_path = root / "catalog.json"
+    local_path = root / "catalog.local.json"
+    cat_sig = _stat_sig(cat_path)
+    if cat_sig == (None, None):
+        return []
+    local_sig = _stat_sig(local_path)
+    sig = (cat_sig[0], cat_sig[1], local_sig[0], local_sig[1])
+
+    with _CATALOG_CACHE_LOCK:
+        cached = _CATALOG_CACHE.get(root)
+        if cached is not None and cached[0] == sig:
+            return [dict(item) for item in cached[1]]
+
+    try:
+        raw = json.loads(cat_path.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict) or not isinstance(raw.get("apps"), dict):
+            return []
+    except (OSError, json.JSONDecodeError, TypeError) as exc:
+        logger.warning("Failed to parse catalog %s: %s", cat_path, exc)
+        return []
+
+    apps_raw: dict[str, dict[str, Any]] = {
+        str(k).strip().lower(): dict(v)
+        for k, v in raw["apps"].items()
+        if isinstance(v, dict)
+    }
+
+    if local_sig != (None, None):
+        try:
+            local_raw = json.loads(local_path.read_text(encoding="utf-8"))
+            if isinstance(local_raw, dict) and isinstance(local_raw.get("apps"), dict):
+                for raw_key, overlay in local_raw["apps"].items():
+                    if not isinstance(overlay, dict):
+                        continue
+                    key = str(raw_key).strip().lower()
+                    if key in apps_raw:
+                        apps_raw[key] = _merge_catalog_app(apps_raw[key], overlay)
+                    else:
+                        apps_raw[key] = dict(overlay)
+        except (OSError, json.JSONDecodeError, TypeError) as exc:
+            logger.warning("Ignoring unreadable catalog.local.json at %s: %s", local_path, exc)
+
+    descriptors: list[dict[str, Any]] = []
+    for key, entry in apps_raw.items():
+        if not _APP_KEY_RE.match(key):
+            continue
+        accent = entry.get("accent") if isinstance(entry.get("accent"), dict) else {}
+        ports = entry.get("ports") if isinstance(entry.get("ports"), dict) else {}
+        subdomains = entry.get("subdomains") if isinstance(entry.get("subdomains"), dict) else {}
+        env_prefix = str(entry.get("env_prefix") or key.upper().replace("-", "_")).strip()
+        service_name = str(entry.get("service_name") or key).strip()
+        runtime_dir = str(entry.get("runtime_dir") or service_name).strip()
+        port = _parse_port(ports.get("main"))
+        subdomain = str(subdomains.get("main") or key).strip().lower()
+        descriptors.append(
+            {
+                "key": key,
+                "name": str(entry.get("name") or key.replace("-", " ").title()).strip(),
+                "tagline": str(entry.get("tagline") or "").strip(),
+                "accent_light": str(accent.get("light") or "#5c626b").strip(),
+                "accent_dark": str(accent.get("dark") or "#9aa3b2").strip(),
+                "subdomain": subdomain,
+                "port": port,
+                "port_env": str(entry.get("port_env") or f"{env_prefix}_PORT").strip(),
+                "runtime_dir": runtime_dir,
+                "service_name": service_name,
+                "path": str(entry.get("path") or "").strip(),
+                "dev_bypass_env": str(
+                    entry.get("dev_bypass_env") or f"{env_prefix}_DEV_BYPASS_EMAIL"
+                ).strip(),
+            }
+        )
+
+    with _CATALOG_CACHE_LOCK:
+        _CATALOG_CACHE[root] = (sig, descriptors)
+
+    return [dict(item) for item in descriptors]
+
+
+def _read_non_secret_env_keys(env_path: Path, keys: Iterable[str]) -> dict[str, str]:
+    """Read only explicitly requested non-secret keys from an ``.env`` file."""
+    wanted = {k.strip() for k in keys if k and k.strip()}
+    if not wanted or not env_path.is_file():
+        return {}
+    found: dict[str, str] = {}
+    try:
+        for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            key, raw_val = line.split("=", 1)
+            key = key.strip()
+            if key not in wanted or not _ENV_KEY_RE.match(key):
+                continue
+            val = raw_val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+                val = val[1:-1]
+            found[key] = val.strip()
+    except OSError:
+        return {}
+    return found
+
+
+def _csv_emails(raw: str | None) -> frozenset[str]:
+    if not raw:
+        return frozenset()
+    return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+
+
+def _extract_domain_from_wake(wake_origin: str) -> tuple[str, str, str] | None:
+    """Return ``(scheme, base_domain, port_suffix)`` from ``https://wake.<domain>[:port]``."""
+    clean = (wake_origin or "").strip().rstrip("/")
+    if not clean:
+        return None
+    parsed = urlsplit(clean)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return None
+    host = parsed.hostname.lower()
+    if not host.startswith("wake."):
+        return None
+    domain = host[len("wake.") :]
+    if not domain or "." not in domain:
+        return None
+    port_suffix = f":{parsed.port}" if parsed.port else ""
+    return parsed.scheme, domain, port_suffix
+
+
+def _clean_base_domain(base_domain: str) -> str:
+    raw = (base_domain or "").strip()
+    if not raw:
+        return ""
+    if "://" in raw:
+        parsed = urlsplit(raw)
+        raw = parsed.hostname or ""
+    raw = raw.strip().strip("/").lstrip(".").lower()
+    if raw.startswith("wake."):
+        raw = raw[len("wake.") :]
+    return raw
+
+
+def derive_suite_app_url(
+    app_info: Mapping[str, Any] | str,
+    *,
+    wake_origin: str = "",
+    base_domain: str = "",
+    root_dir: Path | str | None = None,
+) -> str:
+    """Derive a suite app URL for either domain/wake mode or local ``127.0.0.1`` mode.
+
+    - When ``base_domain`` is given (or derivable by stripping ``wake.`` from
+      ``wake_origin``), returns ``https://<subdomain>.<base_domain>`` using the
+      catalog's actual ``subdomain`` (never assuming ``subdomain == key``).
+    - Otherwise (local mode), reads effective ``<port_env>`` from the target app's
+      ``.env`` when present (falling back to ``app_info["port"]``) and returns
+      ``http://127.0.0.1:<port>``.
+    """
+    info: Mapping[str, Any]
+    if isinstance(app_info, str):
+        key = app_info.strip().lower()
+        catalog_map = {a["key"]: a for a in load_catalog_suite_apps(root_dir)}
+        info = catalog_map.get(key) or {"key": key, "subdomain": key}
+    else:
+        info = app_info
+
+    subdomain = str(info.get("subdomain") or info.get("key") or "").strip().lower()
+    if not _APP_KEY_RE.match(subdomain):
+        return ""
+
+    clean_domain = _clean_base_domain(base_domain)
+    if clean_domain:
+        return f"https://{subdomain}.{clean_domain}"
+
+    wake_parts = _extract_domain_from_wake(wake_origin)
+    if wake_parts is not None:
+        scheme, domain, port_suffix = wake_parts
+        return f"{scheme}://{subdomain}.{domain}{port_suffix}"
+
+    # Local mode: resolve effective port from target app's .env if present, else catalog port.
+    port = _parse_port(info.get("port"))
+    app_rel_path = str(info.get("path") or "").strip()
+    port_env = str(info.get("port_env") or "").strip()
+    if app_rel_path and port_env:
+        resolved_root = (
+            Path(root_dir).expanduser().resolve()
+            if root_dir is not None
+            else (find_monorepo_root(Path.cwd()) or find_monorepo_root(Path(__file__)))
+        )
+        if resolved_root is not None:
+            env_vals = _read_non_secret_env_keys(resolved_root / app_rel_path / ".env", (port_env,))
+            env_port = _parse_port(env_vals.get(port_env))
+            if env_port is not None:
+                port = env_port
+
+    if port is None:
+        fallback_meta = _FALLBACK_APP_META.get(str(info.get("key") or "").strip().lower())
+        if fallback_meta:
+            port = _parse_port(fallback_meta.get("port"))
+
+    return f"http://127.0.0.1:{port}" if port is not None else ""
+
+
+def _resolve_allowlist_dir(allowlist_dir: Path | str | None) -> Path | None:
+    if not allowlist_dir:
+        return None
+    p = Path(allowlist_dir).expanduser()
+    if p.suffix.lower() == ".json" and not p.is_dir():
+        return p.parent
+    return p
+
+
+def get_suite_apps_for_user(
+    email: str,
+    current_app_key: str,
+    *,
+    allowlist_dir: Path | str | None = None,
+    wake_origin: str = "",
+    base_domain: str = "",
+    root_dir: Path | str | None = None,
+) -> list[dict[str, Any]]:
+    """Return ordered suite app switcher entries visible to ``email``.
+
+    In allowlist mode, scans ``<allowlist_dir>/<key>.json`` and returns only apps
+    where ``email`` appears in ``admins`` or ``members``.
+    In local mode (no allowlist dir or no allowlist JSON files), scans configured
+    sibling apps' ``.env`` files for ``ADMIN_EMAILS`` / ``MEMBER_EMAILS`` /
+    ``DEV_BYPASS_EMAIL`` (and app-specific ``<PREFIX>_DEV_BYPASS_EMAIL``).
+    """
+    norm_email = (email or "").strip().lower()
+    cur_key = (current_app_key or "").strip().lower()
+    if not norm_email:
+        return []
+
+    catalog_apps = load_catalog_suite_apps(root_dir)
+    catalog_by_key = {a["key"]: a for a in catalog_apps}
+    catalog_order = {a["key"]: idx for idx, a in enumerate(catalog_apps)}
+
+    al_dir = _resolve_allowlist_dir(allowlist_dir)
+    allowlist_files: list[Path] = []
+    if al_dir is not None and al_dir.is_dir():
+        try:
+            allowlist_files = sorted(
+                p for p in al_dir.glob("*.json") if not p.name.startswith(".") and p.is_file()
+            )
+        except OSError:
+            allowlist_files = []
+
+    results: list[tuple[tuple[int, str], dict[str, Any]]] = []
+
+    if allowlist_files:
+        for path in allowlist_files:
+            key = path.stem.lower()
+            if not _APP_KEY_RE.match(key):
+                continue
+            try:
+                doc = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError, TypeError):
+                continue
+            if not isinstance(doc, dict):
+                continue
+            admins = {str(e).strip().lower() for e in (doc.get("admins") or []) if str(e).strip()}
+            members = {str(e).strip().lower() for e in (doc.get("members") or []) if str(e).strip()}
+            if norm_email not in admins and norm_email not in members:
+                continue
+            role = "admin" if norm_email in admins else "member"
+
+            info = catalog_by_key.get(key)
+            if info is None:
+                fb = _FALLBACK_APP_META.get(key) or {}
+                info = {
+                    "key": key,
+                    "name": fb.get("name") or key.replace("-", " ").title(),
+                    "accent_light": fb.get("accent_light") or "#5c626b",
+                    "accent_dark": fb.get("accent_dark") or "#9aa3b2",
+                    "subdomain": fb.get("subdomain") or key,
+                    "port": fb.get("port"),
+                    "port_env": "",
+                    "path": "",
+                }
+
+            url = derive_suite_app_url(
+                info,
+                wake_origin=wake_origin,
+                base_domain=base_domain,
+                root_dir=root_dir,
+            )
+            if not url:
+                continue
+
+            order_rank = catalog_order.get(
+                key,
+                (_FALLBACK_APP_META.get(key) or {}).get("order", 999),
+            )
+            accent_light = str(info.get("accent_light") or "#5c626b")
+            accent_dark = str(info.get("accent_dark") or "#9aa3b2")
+            results.append(
+                (
+                    (order_rank, key),
+                    {
+                        "key": key,
+                        "name": str(info.get("name") or key.replace("-", " ").title()),
+                        "url": url,
+                        "accent": accent_light,
+                        "accent_dark": accent_dark,
+                        "color_light": accent_light,
+                        "color_dark": accent_dark,
+                        "current": key == cur_key,
+                        "role": role,
+                    },
+                )
+            )
+    else:
+        # Local mode fallback: check configured sibling apps' .env files.
+        resolved_root = (
+            Path(root_dir).expanduser().resolve()
+            if root_dir is not None
+            else (find_monorepo_root(Path.cwd()) or find_monorepo_root(Path(__file__)))
+        )
+        if resolved_root is None:
+            return []
+
+        for idx, info in enumerate(catalog_apps):
+            app_rel_path = info.get("path") or ""
+            if not app_rel_path:
+                continue
+            env_path = resolved_root / app_rel_path / ".env"
+            if not env_path.is_file():
+                continue
+
+            dev_env = str(info.get("dev_bypass_env") or "").strip()
+            wanted = ["ADMIN_EMAILS", "MEMBER_EMAILS", "DEV_BYPASS_EMAIL"]
+            if dev_env:
+                wanted.append(dev_env)
+            env_vals = _read_non_secret_env_keys(env_path, wanted)
+
+            admins = _csv_emails(env_vals.get("ADMIN_EMAILS"))
+            members = _csv_emails(env_vals.get("MEMBER_EMAILS"))
+            bypass_emails = {
+                e
+                for e in (
+                    (env_vals.get("DEV_BYPASS_EMAIL") or "").strip().lower(),
+                    (env_vals.get(dev_env) or "").strip().lower() if dev_env else "",
+                )
+                if e
+            }
+            if norm_email in admins or norm_email in bypass_emails:
+                role = "admin"
+            elif norm_email in members:
+                role = "member"
+            else:
+                continue
+
+            url = derive_suite_app_url(
+                info,
+                wake_origin=wake_origin,
+                base_domain=base_domain,
+                root_dir=resolved_root,
+            )
+            if not url:
+                continue
+
+            accent_light = str(info.get("accent_light") or "#5c626b")
+            accent_dark = str(info.get("accent_dark") or "#9aa3b2")
+            key = info["key"]
+            results.append(
+                (
+                    (idx, key),
+                    {
+                        "key": key,
+                        "name": str(info.get("name") or key.replace("-", " ").title()),
+                        "url": url,
+                        "accent": accent_light,
+                        "accent_dark": accent_dark,
+                        "color_light": accent_light,
+                        "color_dark": accent_dark,
+                        "current": key == cur_key,
+                        "role": role,
+                    },
+                )
+            )
+
+    results.sort(key=lambda pair: pair[0])
+    return [item for _, item in results]
+
+
+def build_suite_switcher_payload(
+    email: str,
+    current_app_key: str,
+    *,
+    allowlist_file: Path | str | None = None,
+    allowlist_dir: Path | str | None = None,
+    wake_origin: str = "",
+    base_domain: str = "",
+    root_dir: Path | str | None = None,
+    user_role: str = "",
+) -> dict[str, Any]:
+    """Build the standard ``{"suite_apps", "wake_origin", "is_admin"}`` response object."""
+    effective_dir = allowlist_dir if allowlist_dir is not None else allowlist_file
+    apps = get_suite_apps_for_user(
+        email,
+        current_app_key,
+        allowlist_dir=effective_dir,
+        wake_origin=wake_origin,
+        base_domain=base_domain,
+        root_dir=root_dir,
+    )
+    is_admin = any(a.get("role") == "admin" for a in apps) or (user_role or "").strip().lower() == "admin"
+    return {
+        "suite_apps": apps,
+        "wake_origin": (wake_origin or "").strip().rstrip("/"),
+        "is_admin": is_admin,
+    }
+
+
+@dataclass(frozen=True)
+class AllowlistPolicy:
+    admins: frozenset[str]
+    members: frozenset[str]
+    limits: dict[str, int | float]
+    model_defaults: dict[str, str]
+    legacy_models: dict[str, str]
+
+
+class AllowlistPolicyCache:
+    """Thread-safe, mtime+size-cached loader for per-app allowlist JSON policies.
+
+    Parses ``admins``, ``members``, ``limits``, canonical ``model_defaults``
+    (``admin_chat``, ``admin_heavy``, ``member_chat``, ``member_heavy``), and
+    falls back cleanly to legacy ``models`` blocks (``admin_default_model``,
+    ``member_default_model``, etc.) and configured env fallbacks.
+    """
+
+    _CANONICAL_MODEL_KEYS = frozenset({"admin_chat", "admin_heavy", "member_chat", "member_heavy"})
+    _LEGACY_MODEL_KEYS = frozenset(
+        {
+            "admin_default_model",
+            "admin_default_effort",
+            "member_default_model",
+            "member_default_effort",
+        }
+    )
+
+    def __init__(
+        self,
+        allowlist_file: Path | str | None = None,
+        *,
+        fallback_admins: Iterable[str] = (),
+        fallback_members: Iterable[str] = (),
+        fallback_limits: Mapping[str, int | float] | None = None,
+        fallback_model_defaults: Mapping[str, str] | None = None,
+        admin_auth_mode: str = "antigravity",
+    ) -> None:
+        self.allowlist_file = Path(allowlist_file).expanduser() if allowlist_file else None
+        self.fallback_admins = frozenset(str(e).strip().lower() for e in fallback_admins if str(e).strip())
+        self.fallback_members = (
+            frozenset(str(e).strip().lower() for e in fallback_members if str(e).strip())
+            - self.fallback_admins
+        )
+        self.fallback_limits: dict[str, int | float] = dict(fallback_limits or {})
+        self.fallback_model_defaults: dict[str, str] = {
+            str(k): str(v).strip() for k, v in (fallback_model_defaults or {}).items() if str(v or "").strip()
+        }
+        self.admin_auth_mode = (admin_auth_mode or "antigravity").strip().lower()
+
+        self._lock = threading.Lock()
+        self._mtime_ns: int | None = None
+        self._size: int | None = None
+        self._cached: AllowlistPolicy | None = None
+
+    def _fallback_policy(self) -> AllowlistPolicy:
+        return AllowlistPolicy(
+            admins=self.fallback_admins,
+            members=self.fallback_members,
+            limits={},
+            model_defaults={},
+            legacy_models={},
+        )
+
+    def get_policy(self) -> AllowlistPolicy:
+        if self.allowlist_file is None:
+            return self._fallback_policy()
+
+        with self._lock:
+            try:
+                st = self.allowlist_file.stat()
+            except OSError as exc:
+                logger.warning("Allowlist file %s unavailable: %s", self.allowlist_file, exc)
+                return self._cached if self._cached is not None else self._fallback_policy()
+
+            if (
+                self._cached is not None
+                and self._mtime_ns == st.st_mtime_ns
+                and self._size == st.st_size
+            ):
+                return self._cached
+
+            try:
+                raw = json.loads(self.allowlist_file.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise TypeError("Allowlist JSON root must be an object.")
+                raw_admins = raw.get("admins", [])
+                raw_members = raw.get("members", [])
+                if not isinstance(raw_admins, list) or not isinstance(raw_members, list):
+                    raise TypeError("Allowlist JSON 'admins' and 'members' must be lists.")
+
+                admins = frozenset(str(e).strip().lower() for e in raw_admins if str(e).strip())
+                members = (
+                    frozenset(str(e).strip().lower() for e in raw_members if str(e).strip()) - admins
+                )
+
+                raw_limits = raw.get("limits") if isinstance(raw.get("limits"), dict) else {}
+                limits: dict[str, int | float] = {}
+                for k in ("member_monthly_token_limit", "app_monthly_token_limit"):
+                    if k in raw_limits and raw_limits[k] not in (None, ""):
+                        limits[k] = max(0, int(raw_limits[k]))
+                for k in ("member_monthly_usd_limit", "app_monthly_usd_limit"):
+                    if k in raw_limits and raw_limits[k] not in (None, ""):
+                        limits[k] = max(0.0, float(raw_limits[k]))
+
+                raw_defaults = (
+                    raw.get("model_defaults") if isinstance(raw.get("model_defaults"), dict) else {}
+                )
+                raw_legacy = raw.get("models") if isinstance(raw.get("models"), dict) else {}
+
+                model_defaults: dict[str, str] = {}
+                # Legacy models block can supply canonical keys as a lower-precedence fallback.
+                for k in self._CANONICAL_MODEL_KEYS:
+                    if str(raw_legacy.get(k) or "").strip():
+                        model_defaults[k] = str(raw_legacy[k]).strip()
+                # Canonical model_defaults block always wins.
+                for k in self._CANONICAL_MODEL_KEYS:
+                    if str(raw_defaults.get(k) or "").strip():
+                        model_defaults[k] = str(raw_defaults[k]).strip()
+
+                legacy_models: dict[str, str] = {
+                    k: str(raw_legacy[k]).strip()
+                    for k in self._LEGACY_MODEL_KEYS
+                    if str(raw_legacy.get(k) or "").strip()
+                }
+            except (OSError, ValueError, TypeError) as exc:
+                logger.warning("Failed to parse allowlist file %s: %s", self.allowlist_file, exc)
+                return self._cached if self._cached is not None else self._fallback_policy()
+
+            policy = AllowlistPolicy(
+                admins=admins,
+                members=members,
+                limits=limits,
+                model_defaults=model_defaults,
+                legacy_models=legacy_models,
+            )
+            self._mtime_ns = st.st_mtime_ns
+            self._size = st.st_size
+            self._cached = policy
+            return policy
+
+    def effective_policy(
+        self,
+    ) -> tuple[frozenset[str], frozenset[str], dict[str, int | float], dict[str, str]]:
+        p = self.get_policy()
+        combined_models = {**p.legacy_models, **p.model_defaults}
+        return p.admins, p.members, dict(p.limits), combined_models
+
+    def effective_allowlists(self) -> tuple[frozenset[str], frozenset[str]]:
+        p = self.get_policy()
+        return p.admins, p.members
+
+    def role_for_email(self, email: str) -> str | None:
+        norm = (email or "").strip().lower()
+        if not norm:
+            return None
+        admins, members = self.effective_allowlists()
+        if norm in admins:
+            return "admin"
+        if norm in members:
+            return "member"
+        return None
+
+    def effective_limits(self) -> dict[str, int | float]:
+        p = self.get_policy()
+        return {
+            "member_monthly_token_limit": int(
+                p.limits.get(
+                    "member_monthly_token_limit",
+                    self.fallback_limits.get("member_monthly_token_limit", 0),
+                )
+            ),
+            "member_monthly_usd_limit": float(
+                p.limits.get(
+                    "member_monthly_usd_limit",
+                    self.fallback_limits.get("member_monthly_usd_limit", 0.0),
+                )
+            ),
+            "app_monthly_token_limit": int(
+                p.limits.get(
+                    "app_monthly_token_limit",
+                    self.fallback_limits.get("app_monthly_token_limit", 0),
+                )
+            ),
+            "app_monthly_usd_limit": float(
+                p.limits.get(
+                    "app_monthly_usd_limit",
+                    self.fallback_limits.get("app_monthly_usd_limit", 0.0),
+                )
+            ),
+        }
+
+    def effective_model_defaults(self) -> dict[str, str]:
+        p = self.get_policy()
+        fb = self.fallback_model_defaults
+        legacy_admin = p.legacy_models.get("admin_default_model") or fb.get("admin_default_model") or ""
+        legacy_member = p.legacy_models.get("member_default_model") or fb.get("member_default_model") or ""
+        return {
+            "admin_chat": (
+                p.model_defaults.get("admin_chat")
+                or fb.get("admin_chat")
+                or legacy_admin
+                or DEFAULT_MODEL_DEFAULTS["admin_chat"]
+            ),
+            "admin_heavy": (
+                p.model_defaults.get("admin_heavy")
+                or fb.get("admin_heavy")
+                or legacy_admin
+                or DEFAULT_MODEL_DEFAULTS["admin_heavy"]
+            ),
+            "member_chat": (
+                p.model_defaults.get("member_chat")
+                or fb.get("member_chat")
+                or legacy_member
+                or DEFAULT_MODEL_DEFAULTS["member_chat"]
+            ),
+            "member_heavy": (
+                p.model_defaults.get("member_heavy")
+                or fb.get("member_heavy")
+                or legacy_member
+                or DEFAULT_MODEL_DEFAULTS["member_heavy"]
+            ),
+        }
+
+    def resolve_auto_model(
+        self,
+        role: str,
+        requested: str = "",
+        heavy: bool = False,
+        *,
+        admin_auth_mode: str | None = None,
+    ) -> str:
+        """Resolve an effective model name for ``role`` and optional ``requested`` override."""
+        req = (requested or "").strip()
+        if req and req.lower() not in {"auto", "default"}:
+            return req
+
+        defaults = self.effective_model_defaults()
+        mode = (admin_auth_mode if admin_auth_mode is not None else self.admin_auth_mode).strip().lower()
+        is_admin_sub = (role or "").strip().lower() == "admin" and mode not in {
+            "api_key",
+            "api-key",
+            "gemini",
+        }
+        if is_admin_sub:
+            return defaults["admin_heavy"] if heavy else defaults["admin_chat"]
+        return defaults["member_heavy"] if heavy else defaults["member_chat"]
+
+
+def validate_https_runtime(
+    app_secret_key: str,
+    secure_cookies: bool,
+    dev_bypass_email: str,
+    *,
+    weak_secrets: Iterable[str] = WEAK_APP_SECRETS,
+    min_secret_length: int = 24,
+    dev_bypass_env_name: str = "DEV_BYPASS_EMAIL",
+) -> None:
+    """Refuse to start on HTTPS with weak/short secrets or active dev-bypass auth."""
+    if not secure_cookies:
+        return
+
+    secret = (app_secret_key or "").strip()
+    weak_norm = {str(item).strip().lower() for item in weak_secrets}
+    if not secret or secret.lower() in weak_norm or len(secret) < min_secret_length:
+        raise RuntimeError(
+            "Refusing to start on HTTPS with a missing, weak, or short APP_SECRET_KEY "
+            f"(minimum {min_secret_length} chars). "
+            'Generate one with: python3 -c "import secrets; print(secrets.token_hex(32))"'
+        )
+
+    if (dev_bypass_email or "").strip():
+        raise RuntimeError(
+            f"Refusing to start on HTTPS with {dev_bypass_env_name} enabled. "
+            f"Remove {dev_bypass_env_name} from .env before serving over HTTPS."
+        )
+
+
+def default_activity_file(runtime_dir: str) -> Path:
+    """Return a cross-platform default activity heartbeat path (XDG_RUNTIME_DIR or /run)."""
+    xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+    if xdg:
+        return Path(xdg) / runtime_dir / "last-active"
+    return Path("/run") / runtime_dir / "last-active"
+
+
+def _touch_path_quiet(path: Path) -> bool:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(exist_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def touch_activity(
+    activity_file: Path | str | None,
+    *,
+    data_dir: Path | str | None = None,
+) -> bool:
+    """Touch the runtime idle-tracker heartbeat file and optional ``data_dir/.last-active``.
+
+    Never raises on permission or filesystem errors.
+    """
+    touched = False
+    if activity_file is not None and str(activity_file).strip():
+        primary = Path(activity_file).expanduser()
+        if _touch_path_quiet(primary):
+            touched = True
+        else:
+            # If /run/<app>/last-active isn't writable in rootless mode, fall back to XDG_RUNTIME_DIR.
+            xdg = os.environ.get("XDG_RUNTIME_DIR", "").strip()
+            if xdg and str(primary).startswith("/run/"):
+                rel = primary.relative_to("/run")
+                if _touch_path_quiet(Path(xdg) / rel):
+                    touched = True
+
+    if data_dir is not None and str(data_dir).strip():
+        marker = Path(data_dir).expanduser() / ".last-active"
+        if _touch_path_quiet(marker):
+            touched = True
+
+    return touched
