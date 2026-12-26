@@ -1,20 +1,28 @@
-"""Personal Toolbox CLI entrypoint (`./setup.sh`)."""
+"""Personal Toolbox agent-first CLI entrypoint (`./setup.sh`)."""
 
 from __future__ import annotations
 
 import argparse
+import functools
 import json
+import subprocess
 import sys
 import tempfile
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from suite.agent_mode import (
     EXIT_ERROR,
+    EXIT_INVALID_ANSWERS,
+    EXIT_NEEDS_INPUT,
     EXIT_OK,
+    AgentAnswersError,
     SetupError,
     build_agent_image,
     emit_agent_result,
+    get_answers_schema,
+    load_agent_answers,
     run_agent_install,
     run_agent_secrets,
     run_agent_users,
@@ -23,77 +31,873 @@ from suite.backup import get_backup_status, run_backup, run_restore
 from suite.catalog import build_catalog_report, load_catalog
 from suite.customize import inspect_csv_structure, validate_custom_hooks
 from suite.doctor import run_doctor
-from suite.feedback import (
-    fetch_remote_feedback,
-    read_local_outbox,
-    resolve_outbox_dir,
-    resolve_sync_credentials,
+from suite.feedback import VALID_STATUSES, list_feedback, resolve_feedback
+from suite.process_ctl import (
+    logs_app,
+    reload_apps,
+    remove_apps,
+    restart_apps,
+    start_apps,
+    status_apps,
+    stop_apps,
+)
+from suite.secret_vault import (
+    VaultError,
+    get_vault_status,
+    run_secret_vault,
+    start_detached_vault,
 )
 from suite.update import run_update
 
 _SUBCOMMANDS = frozenset(
     {
         "catalog",
+        "schema",
         "install",
+        "secrets",
         "doctor",
         "users",
-        "secrets",
+        "start",
+        "stop",
+        "restart",
+        "reload",
+        "status",
+        "logs",
+        "remove",
         "build-image",
-        "customize",
         "backup",
         "restore",
         "update",
+        "customize",
         "feedback",
     }
 )
 
+_GLOBAL_FLAGS = frozenset({"--agent", "--json"})
+_INSTALL_BOOL_FLAGS = frozenset(
+    {"--agent", "--json", "--dry-run", "--skip-image-build", "--no-browser"}
+)
+_INSTALL_VALUE_FLAGS = frozenset({"--answers", "--port"})
 
-def _parse_args(argv: list[str]) -> argparse.Namespace:
-    # Allow flags before OR after the subcommand
-    command = "install"
-    rest: list[str] = []
-    found_cmd = False
+_DEFAULT_NESTED_ACTIONS: dict[str, tuple[str, frozenset[str], frozenset[str]]] = {
+    "secrets": (
+        "run",
+        frozenset({"run", "start", "status"}),
+        frozenset({"--app", "--port"}),
+    ),
+    "feedback": (
+        "list",
+        frozenset({"list", "resolve"}),
+        frozenset({"--app", "--status", "--category", "--trigger", "--limit"}),
+    ),
+}
+
+
+class _CLIUsageError(Exception):
+    """Raised by the CLI parser on invalid subcommands, flags, or arguments."""
+
+    def __init__(self, message: str, *, usage: str = "") -> None:
+        super().__init__(message)
+        self.usage = usage
+
+
+class _JSONArgumentParser(argparse.ArgumentParser):
+    """ArgumentParser subclass that raises `_CLIUsageError` instead of exiting directly."""
+
+    def error(self, message: str) -> NoReturn:
+        raise _CLIUsageError(message, usage=self.format_usage().strip())
+
+
+def _repo_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def _stdin_is_tty() -> bool:
+    stream = sys.stdin
+    if stream is None:
+        return False
+    try:
+        return bool(stream.isatty())
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+def _argv_wants_json(argv: Sequence[str]) -> bool:
     for tok in argv:
-        if not found_cmd and tok in _SUBCOMMANDS:
-            command = tok
-            found_cmd = True
-        else:
-            rest.append(tok)
+        if tok == "--":
+            break
+        if tok == "--json":
+            return True
+    return False
 
-    parser = argparse.ArgumentParser(
-        prog="./setup.sh",
-        description="Personal Toolbox unified installer, diagnostics, customization, and backup CLI.",
+
+def _normalize_app_list(raw_apps: Sequence[str] | None) -> list[str] | None:
+    if raw_apps is None:
+        return None
+    out: list[str] = []
+    for item in raw_apps:
+        for part in str(item).split(","):
+            norm = part.strip()
+            if norm and norm not in out:
+                out.append(norm)
+    return out
+
+
+def _normalize_email_list(
+    flag_emails: Sequence[str] | None,
+    positional_emails: Sequence[str] | None,
+) -> list[str]:
+    combined: list[str] = []
+    for bucket in (flag_emails or (), positional_emails or ()):
+        for item in bucket:
+            for part in str(item).split(","):
+                norm = part.strip()
+                if norm and norm not in combined:
+                    combined.append(norm)
+    return combined
+
+
+def _validate_port(port: int | None) -> int | None:
+    if port is None:
+        return None
+    if not (0 <= port <= 65535):
+        raise ValueError(f"Invalid port: {port!r} (expected 0 or 1-65535).")
+    return port
+
+
+def _insert_default_nested_action(tokens: list[str], cmd_idx: int) -> list[str]:
+    cmd = tokens[cmd_idx]
+    spec = _DEFAULT_NESTED_ACTIONS.get(cmd)
+    if spec is None:
+        return tokens
+    default_action, _valid_actions, value_flags = spec
+    seen_action_specific_flag = False
+
+    i = cmd_idx + 1
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            break
+        if tok in {"-h", "--help"}:
+            if not seen_action_specific_flag:
+                return tokens
+            return [*tokens[: cmd_idx + 1], default_action, *tokens[cmd_idx + 1 :]]
+        if tok in value_flags:
+            seen_action_specific_flag = True
+            i += 2
+            continue
+        if any(tok.startswith(f"{flag}=") for flag in value_flags):
+            seen_action_specific_flag = True
+            i += 1
+            continue
+        if tok.startswith("-"):
+            if tok not in _GLOBAL_FLAGS:
+                seen_action_specific_flag = True
+            i += 1
+            continue
+        # First positional token: either a valid nested action or an invalid choice for argparse.
+        return tokens
+
+    return [*tokens[: cmd_idx + 1], default_action, *tokens[cmd_idx + 1 :]]
+
+
+def _normalize_argv(raw_argv: Sequence[str]) -> list[str]:
+    """Normalize legacy top-level invocations and optional nested defaults for argparse."""
+    tokens = list(raw_argv)
+    if not tokens:
+        return ["install"]
+
+    i = 0
+    seen_install_only_flag = False
+    has_unknown_flag = False
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok == "--":
+            break
+        if tok in {"-h", "--help"}:
+            if seen_install_only_flag and not has_unknown_flag:
+                return ["install", *tokens]
+            return tokens
+        if tok in _INSTALL_VALUE_FLAGS:
+            seen_install_only_flag = True
+            i += 2
+            continue
+        if any(tok.startswith(f"{flag}=") for flag in _INSTALL_VALUE_FLAGS):
+            seen_install_only_flag = True
+            i += 1
+            continue
+        if tok in _INSTALL_BOOL_FLAGS:
+            if tok not in _GLOBAL_FLAGS:
+                seen_install_only_flag = True
+            i += 1
+            continue
+        if tok.startswith("-"):
+            has_unknown_flag = True
+            i += 1
+            continue
+        # First positional token encountered
+        if tok in _SUBCOMMANDS:
+            return _insert_default_nested_action(tokens, i)
+        # Unknown positional command -> let top-level argparse report invalid subcommand
+        return tokens
+
+    if has_unknown_flag:
+        return tokens
+    return ["install", *tokens]
+
+
+def _make_json_parent() -> _JSONArgumentParser:
+    parent = _JSONArgumentParser(add_help=False)
+    parent.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Emit structured JSON output.",
     )
-    parser.add_argument("--agent", action="store_true", help="Non-interactive agent mode.")
-    parser.add_argument("--json", dest="json_output", action="store_true", help="Emit JSON output.")
-    parser.add_argument("--answers", type=Path, default=None, help="Path to non-secret answers JSON.")
-    parser.add_argument("--app", action="append", dest="apps", default=None, help="Target app key(s).")
-    parser.add_argument("--role", default="member", choices=("admin", "member"), help="User role for `users add`.")
-    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open localhost browser vault.")
-    parser.add_argument("--include-sentry", action="store_true", help="Include Sentry DSNs in vault.")
-    parser.add_argument("--include-tiingo", action="store_true", help="Include Tiingo API token in vault.")
-    parser.add_argument("--include-youtube", action="store_true", help="Include YouTube Data API key in vault.")
-    parser.add_argument("--backend", default=None, help="Backup backend: gcs, rsync, rclone, local.")
-    parser.add_argument("--target", default=None, help="Backup target URI or path.")
-    parser.add_argument("--from", dest="restore_from", default=None, help="Backup source URI or path for restore.")
-    parser.add_argument("--encrypt", default=None, help="Backup encryption mode: none or age.")
-    parser.add_argument("--age-recipient", default=None, help="age public recipient key (age1...).")
-    parser.add_argument("--age-identity", default=None, help="Path to age private identity file for restore.")
-    parser.add_argument("--gcloud-account", default=None, help="Explicit gcloud account for GCS backup/restore.")
-    parser.add_argument("--if-changed", action="store_true", help="Skip backup upload if content unchanged.")
-    parser.add_argument("--dry-run", action="store_true", help="Dry-run without uploading or mutating live data.")
-    parser.add_argument("--skip-backup", action="store_true", help="Skip pre-update backup.")
-    parser.add_argument("--skip-pull", action="store_true", help="Skip git pull during update.")
-    parser.add_argument("--no-restart", action="store_true", help="Do not restart systemd units during update.")
-    parser.add_argument("--check-runtime", action="store_true", help="Probe live /healthz endpoints in catalog.")
-    parser.add_argument("--status", default="open", help="Feedback status filter (open, new, triaged, planned, done, wontfix, all).")
-    parser.add_argument("--category", default="", help="Feedback category filter.")
-    parser.add_argument("--trigger", default="", help="Feedback trigger filter (agent_observation, user_request).")
-    parser.add_argument("extra", nargs="*", help="Subcommand arguments.")
+    return parent
 
-    args = parser.parse_args(rest)
-    args.command = command
-    return args
+
+def _make_app_parent(*, required: bool = False) -> _JSONArgumentParser:
+    parent = _JSONArgumentParser(add_help=False)
+    parent.add_argument(
+        "--app",
+        action="append",
+        dest="apps",
+        default=None,
+        required=required,
+        metavar="APP",
+        help="Target app key (repeatable).",
+    )
+    return parent
+
+
+def _build_parser() -> _JSONArgumentParser:
+    json_parent = _make_json_parent()
+    app_parent = _make_app_parent(required=False)
+
+    parser = _JSONArgumentParser(
+        prog="./setup.sh",
+        description=(
+            "Personal Toolbox unified installer, process manager, diagnostics, "
+            "customization, and backup CLI."
+        ),
+    )
+    parser.add_argument(
+        "--agent",
+        action="store_true",
+        default=False,
+        help="Non-interactive agent mode (legacy prefix compatible with subcommands).",
+    )
+    parser.add_argument(
+        "--json",
+        dest="json_output",
+        action="store_true",
+        default=False,
+        help="Emit structured JSON output.",
+    )
+
+    subparsers = parser.add_subparsers(dest="command", metavar="command", required=True)
+
+    # catalog
+    p_catalog = subparsers.add_parser(
+        "catalog",
+        parents=[json_parent],
+        help="List bundled apps, ports, bridges, and runtime readiness.",
+    )
+    p_catalog.add_argument(
+        "--check-runtime",
+        action="store_true",
+        default=False,
+        help="Probe live local /healthz endpoints for each app.",
+    )
+
+    # schema
+    subparsers.add_parser(
+        "schema",
+        parents=[json_parent],
+        help="Print the machine-readable schema for non-secret .setup/answers.json.",
+    )
+
+    # install
+    p_install = subparsers.add_parser(
+        "install",
+        parents=[json_parent],
+        help="Install or update Personal Toolbox apps (default when no subcommand is given).",
+    )
+    p_install.add_argument(
+        "--agent",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Non-interactive agent mode.",
+    )
+    p_install.add_argument(
+        "--answers",
+        type=Path,
+        default=None,
+        help="Path to non-secret answers JSON file.",
+    )
+    p_install.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Compute full install plan without mutating disk or executing host commands.",
+    )
+    p_install.add_argument(
+        "--skip-image-build",
+        action="store_true",
+        default=False,
+        help="Skip building the shared sandbox Docker image during install.",
+    )
+    p_install.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Explicit loopback port for the one-shot browser secret vault (0 = ephemeral).",
+    )
+    p_install.add_argument(
+        "--no-browser",
+        action="store_true",
+        default=False,
+        help="Do not auto-open the localhost browser secret vault.",
+    )
+
+    # secrets [run|start|status]
+    p_secrets = subparsers.add_parser(
+        "secrets",
+        parents=[json_parent],
+        help="Manage the one-shot localhost browser secret vault (default action: run).",
+        description=(
+            "Manage the one-shot localhost browser secret vault. "
+            "Defaults to `run` when no action is specified."
+        ),
+    )
+    secrets_sub = p_secrets.add_subparsers(dest="secrets_action", metavar="action", required=True)
+
+    def _add_vault_flags(target: _JSONArgumentParser, *, port_default: int | None) -> None:
+        target.add_argument(
+            "--port",
+            type=int,
+            default=port_default,
+            help="Explicit loopback port for the secret vault (0 = ephemeral).",
+        )
+        target.add_argument(
+            "--no-browser",
+            action="store_true",
+            default=False,
+            help="Do not auto-open the localhost browser vault.",
+        )
+        target.add_argument(
+            "--include-tiingo",
+            action="store_true",
+            default=False,
+            help="Include optional Tiingo API token field in vault.",
+        )
+        target.add_argument(
+            "--include-youtube",
+            action="store_true",
+            default=False,
+            help="Include optional YouTube Data API v3 key field in vault.",
+        )
+        target.add_argument(
+            "--include-sentry",
+            action="store_true",
+            default=False,
+            help="Include optional Sentry DSN fields in vault.",
+        )
+
+    p_secrets_run = secrets_sub.add_parser(
+        "run",
+        parents=[json_parent, app_parent],
+        help="Run the interactive blocking one-shot browser vault until submission.",
+    )
+    _add_vault_flags(p_secrets_run, port_default=None)
+
+    p_secrets_start = secrets_sub.add_parser(
+        "start",
+        parents=[json_parent, app_parent],
+        help="Start a detached one-shot browser vault process and return its URL/PID immediately.",
+    )
+    _add_vault_flags(p_secrets_start, port_default=0)
+
+    secrets_sub.add_parser(
+        "status",
+        parents=[json_parent],
+        help="Return secret-free lifecycle status of the detached browser vault.",
+    )
+
+    # doctor
+    p_doctor = subparsers.add_parser(
+        "doctor",
+        parents=[json_parent, app_parent],
+        help="Run read-only, secret-free suite diagnostics.",
+    )
+    p_doctor.add_argument(
+        "--no-runtime",
+        action="store_true",
+        default=False,
+        help="Skip live HTTP /healthz and systemd runtime probes.",
+    )
+
+    # users <list|add|remove|promote|demote>
+    p_users = subparsers.add_parser(
+        "users",
+        parents=[json_parent],
+        help="List or update allowlisted admins and members across apps.",
+    )
+    users_sub = p_users.add_subparsers(dest="users_action", metavar="action", required=True)
+
+    users_sub.add_parser(
+        "list",
+        parents=[json_parent, app_parent],
+        help="List configured admins and members.",
+    )
+    for action_name, help_text in (
+        ("add", "Add or update user email(s) in app allowlists."),
+        ("remove", "Remove user email(s) from app allowlists."),
+        ("promote", "Promote user email(s) to admin."),
+        ("demote", "Demote admin email(s) to member."),
+    ):
+        p_uact = users_sub.add_parser(
+            action_name,
+            parents=[json_parent, app_parent],
+            help=help_text,
+        )
+        p_uact.add_argument(
+            "--email",
+            action="append",
+            dest="email_flags",
+            default=None,
+            metavar="EMAIL",
+            help="User email address (repeatable).",
+        )
+        p_uact.add_argument(
+            "--role",
+            default="member",
+            choices=("admin", "member"),
+            help="User role for `users add` (default: member).",
+        )
+        p_uact.add_argument(
+            "emails",
+            nargs="*",
+            help="User email address(es).",
+        )
+
+    # Process lifecycle commands: start, stop, restart, reload, status
+    subparsers.add_parser(
+        "start",
+        parents=[json_parent, app_parent],
+        help="Start selected (or all configured) Toolbox apps.",
+    )
+    subparsers.add_parser(
+        "stop",
+        parents=[json_parent, app_parent],
+        help="Stop selected (or all configured) Toolbox apps.",
+    )
+    subparsers.add_parser(
+        "restart",
+        parents=[json_parent, app_parent],
+        help="Restart selected (or all configured) Toolbox apps.",
+    )
+    p_reload = subparsers.add_parser(
+        "reload",
+        parents=[json_parent, app_parent],
+        help="Validate custom hooks, restart apps, and wait for /healthz.",
+    )
+    p_reload.add_argument(
+        "--health-timeout",
+        type=float,
+        default=5.0,
+        help="Seconds to poll /healthz after restart (default: 5.0).",
+    )
+    subparsers.add_parser(
+        "status",
+        parents=[json_parent, app_parent],
+        help="Show runtime scope, PID/service state, and /healthz status for apps.",
+    )
+
+    # logs <app>
+    p_logs = subparsers.add_parser(
+        "logs",
+        parents=[json_parent],
+        help="Show recent log lines for one Toolbox app.",
+    )
+    p_logs.add_argument("app", help="App key to inspect logs for.")
+    p_logs.add_argument(
+        "--lines",
+        "-n",
+        type=int,
+        default=80,
+        help="Number of recent log lines to return (default: 80).",
+    )
+
+    # remove --app <key> [--delete-data]
+    p_remove = subparsers.add_parser(
+        "remove",
+        parents=[json_parent, _make_app_parent(required=True)],
+        help="Stop, disable, unlink allowlists/bridges, and remove app configuration.",
+    )
+    p_remove.add_argument(
+        "--delete-data",
+        action="store_true",
+        default=False,
+        help="Also delete SQLite database files (preserved by default).",
+    )
+
+    # build-image
+    subparsers.add_parser(
+        "build-image",
+        parents=[json_parent],
+        help="Build the shared sandbox Docker image matching host UID/GID.",
+    )
+
+    # backup [run|status]
+    p_backup = subparsers.add_parser(
+        "backup",
+        parents=[json_parent, app_parent],
+        help="Run a WAL-safe backup or inspect backup status.",
+    )
+    p_backup.add_argument(
+        "backup_action",
+        nargs="?",
+        choices=("run", "status"),
+        default="run",
+        help="Backup action: run (default) or status.",
+    )
+    p_backup.add_argument("--backend", default=None, help="Backup backend: local, gcs, rsync, rclone.")
+    p_backup.add_argument("--target", default=None, help="Backup destination URI or path.")
+    p_backup.add_argument("--encrypt", default=None, help="Backup encryption mode: none or age.")
+    p_backup.add_argument("--age-recipient", default=None, help="age public recipient key (age1...).")
+    p_backup.add_argument("--gcloud-account", default=None, help="Explicit gcloud account for GCS.")
+    p_backup.add_argument(
+        "--if-changed",
+        action="store_true",
+        default=False,
+        help="Skip upload when content digest matches the last backup.",
+    )
+    p_backup.add_argument(
+        "--force",
+        action="store_true",
+        default=False,
+        help="Force backup upload even if --if-changed is set.",
+    )
+    p_backup.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Stage and verify snapshots locally without uploading.",
+    )
+
+    # restore [snapshot]
+    p_restore = subparsers.add_parser(
+        "restore",
+        parents=[json_parent, app_parent],
+        help="Verify and restore a WAL-safe Toolbox backup snapshot.",
+    )
+    p_restore.add_argument(
+        "snapshot",
+        nargs="?",
+        default=None,
+        help="Backup snapshot path or URI (or use --from).",
+    )
+    p_restore.add_argument(
+        "--from",
+        dest="restore_from",
+        default=None,
+        help="Backup source URI or local path.",
+    )
+    p_restore.add_argument("--backend", default=None, help="Restore backend: local, gcs, rsync, rclone.")
+    p_restore.add_argument("--target", default=None, help="Optional backup root/base URI or path.")
+    p_restore.add_argument("--age-identity", default=None, help="Path to age private identity key.")
+    p_restore.add_argument("--gcloud-account", default=None, help="Explicit gcloud account for GCS.")
+    p_restore.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Verify checksums and SQLite integrity without mutating live files.",
+    )
+    p_restore.add_argument(
+        "--restore-overlay",
+        action="store_true",
+        default=False,
+        help="Also restore .setup/answers.json, catalog.local.json, and allowlists from overlay.",
+    )
+
+    # update
+    p_update = subparsers.add_parser(
+        "update",
+        parents=[json_parent, app_parent],
+        help="Backup, fast-forward pull, refresh dependencies, validate hooks, and restart active services.",
+    )
+    p_update.add_argument("--skip-pull", action="store_true", default=False, help="Skip git pull.")
+    p_update.add_argument(
+        "--skip-backup",
+        action="store_true",
+        default=False,
+        help="Skip pre-update backup/snapshot.",
+    )
+    p_update.add_argument(
+        "--no-restart",
+        action="store_true",
+        default=False,
+        help="Do not restart active systemd units after updating.",
+    )
+
+    # customize <inspect-csv|test-hooks>
+    p_customize = subparsers.add_parser(
+        "customize",
+        parents=[json_parent],
+        help="Privacy-safe CSV inspection and custom parser hook validation.",
+    )
+    cust_sub = p_customize.add_subparsers(dest="customize_action", metavar="action", required=True)
+
+    p_csv = cust_sub.add_parser(
+        "inspect-csv",
+        parents=[json_parent],
+        help="Inspect CSV structure locally without printing private rows or values.",
+    )
+    p_csv.add_argument("csv_path", type=Path, help="Path to CSV file to inspect.")
+    p_csv.add_argument(
+        "--max-rows",
+        type=int,
+        default=500,
+        help="Maximum data rows to sample for structural detection (default: 500).",
+    )
+
+    cust_sub.add_parser(
+        "test-hooks",
+        parents=[json_parent, app_parent],
+        help="Validate custom parser/hook modules under apps/*/data/.",
+    )
+
+    # feedback [list|resolve]
+    p_feedback = subparsers.add_parser(
+        "feedback",
+        parents=[json_parent],
+        help="List or resolve PII-scrubbed agent/user improvement feedback (default action: list).",
+        description=(
+            "Inspect or resolve PII-scrubbed improvement feedback. "
+            "Defaults to `list` when no action is specified."
+        ),
+    )
+    fb_sub = p_feedback.add_subparsers(dest="feedback_action", metavar="action", required=True)
+
+    p_fb_list = fb_sub.add_parser(
+        "list",
+        parents=[json_parent],
+        help="List feedback items from Wake Hub or local feedback store.",
+    )
+    p_fb_list.add_argument("--app", default="", help="Filter by app key.")
+    p_fb_list.add_argument(
+        "--status",
+        default="open",
+        choices=("open", "new", "triaged", "planned", "done", "wontfix", "all"),
+        help="Filter by status (default: open).",
+    )
+    p_fb_list.add_argument("--category", default="", help="Filter by category.")
+    p_fb_list.add_argument("--trigger", default="", help="Filter by trigger.")
+    p_fb_list.add_argument("--limit", type=int, default=100, help="Maximum items to return (default: 100).")
+    p_fb_list.add_argument(
+        "--local",
+        action="store_true",
+        default=False,
+        help="Force reading the local feedback store/outbox instead of Wake Hub.",
+    )
+
+    p_fb_resolve = fb_sub.add_parser(
+        "resolve",
+        parents=[json_parent],
+        help="Update a feedback item's status and optional admin notes.",
+    )
+    p_fb_resolve.add_argument("item_id", help="Feedback item ID (e.g. fb_...).")
+    p_fb_resolve.add_argument(
+        "--status",
+        default="done",
+        choices=tuple(sorted(VALID_STATUSES)),
+        help="New feedback status (default: done).",
+    )
+    p_fb_resolve.add_argument(
+        "--notes",
+        "--admin-notes",
+        dest="notes",
+        default="",
+        help="Optional PII-scrubbed resolution notes.",
+    )
+    p_fb_resolve.add_argument(
+        "--local",
+        action="store_true",
+        default=False,
+        help="Force updating the local feedback store instead of Wake Hub.",
+    )
+
+    return parser
+
+
+def _build_error_payload(
+    *,
+    error_code: str,
+    message: str,
+    status: str = "error",
+    next_actions: Sequence[str] = (),
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "ok": False,
+        "status": status,
+        "error_code": error_code,
+        "message": message,
+        "next_actions": list(next_actions),
+    }
+    if extra:
+        for key, value in extra.items():
+            if key not in payload:
+                payload[key] = value
+    return payload
+
+
+def _infer_error_metadata(message: str) -> tuple[str, list[str]]:
+    low = message.lower()
+    if "unknown" in low and "app" in low:
+        return "unknown_app", ["Run `./setup.sh catalog --json` to list valid app keys."]
+    if "no configured apps" in low:
+        return "no_configured_apps", [
+            "Run `./setup.sh install --agent --answers .setup/answers.json --json` to configure apps first."
+        ]
+    if "answers file" in low or "unknown field" in low:
+        return "invalid_answers", [
+            "Run `./setup.sh schema --json` to inspect valid non-secret answers.json fields."
+        ]
+    if "not found" in low:
+        return "not_found", ["Verify that the referenced file path or item ID exists."]
+    return "command_error", ["Run `./setup.sh doctor --json` or check command arguments with `--help`."]
+
+
+def _normalize_payload(
+    payload: Mapping[str, Any],
+    *,
+    exit_code: int,
+) -> dict[str, Any]:
+    """Ensure every JSON payload has uniform `ok` + `status` keys while preserving all fields."""
+    out = dict(payload)
+
+    if "ok" in out:
+        ok_val = bool(out["ok"])
+    else:
+        ok_val = exit_code == EXIT_OK
+    out["ok"] = ok_val
+
+    raw_status = out.get("status")
+    if isinstance(raw_status, str) and raw_status.strip():
+        status_val = raw_status.strip()
+    else:
+        status_val = "ok" if ok_val else "error"
+    out["status"] = status_val
+
+    if not ok_val and status_val == "error":
+        message = str(out.get("message") or out.get("error") or "Command failed.")
+        out.setdefault("message", message)
+        inferred_code, inferred_actions = _infer_error_metadata(message)
+        out.setdefault("error_code", inferred_code)
+        out.setdefault("next_actions", inferred_actions)
+
+    return out
+
+
+def _exception_to_error(exc: Exception) -> tuple[int, dict[str, Any]]:
+    if isinstance(exc, _CLIUsageError):
+        extra = {"usage": exc.usage} if exc.usage else None
+        return EXIT_INVALID_ANSWERS, _build_error_payload(
+            error_code="invalid_arguments",
+            message=str(exc),
+            next_actions=[
+                "Run `./setup.sh --help` or `./setup.sh <command> --help` to see valid usage."
+            ],
+            extra=extra,
+        )
+    if isinstance(exc, AgentAnswersError):
+        return exc.exit_code, _build_error_payload(
+            error_code="invalid_answers",
+            message=str(exc),
+            next_actions=["Run `./setup.sh schema --json` to inspect valid non-secret fields."],
+        )
+    if isinstance(exc, SetupError):
+        return exc.exit_code, _build_error_payload(
+            error_code="setup_error",
+            message=str(exc),
+            next_actions=["Run `./setup.sh doctor --json` to inspect environment status."],
+        )
+    if isinstance(exc, VaultError):
+        return EXIT_ERROR, _build_error_payload(
+            error_code="vault_error",
+            message=str(exc),
+            next_actions=["Run `./setup.sh secrets status --json` or start a fresh vault session."],
+        )
+    if isinstance(exc, KeyError):
+        msg = exc.args[0] if (exc.args and isinstance(exc.args[0], str)) else str(exc)
+        err_code, actions = _infer_error_metadata(msg)
+        if err_code == "command_error":
+            err_code = "not_found"
+        return EXIT_ERROR, _build_error_payload(
+            error_code=err_code,
+            message=msg,
+            next_actions=actions,
+        )
+    if isinstance(exc, FileNotFoundError):
+        return EXIT_ERROR, _build_error_payload(
+            error_code="file_not_found",
+            message=str(exc),
+            next_actions=["Verify that the specified file path exists and is readable."],
+        )
+    if isinstance(exc, ValueError):
+        msg = str(exc)
+        err_code, actions = _infer_error_metadata(msg)
+        if err_code == "command_error":
+            err_code = "invalid_value"
+        return EXIT_INVALID_ANSWERS, _build_error_payload(
+            error_code=err_code,
+            message=msg,
+            next_actions=actions,
+        )
+    if isinstance(exc, subprocess.CalledProcessError):
+        raw_out = exc.stderr or exc.stdout or ""
+        if isinstance(raw_out, bytes):
+            detail = raw_out.decode("utf-8", errors="replace").strip()
+        else:
+            detail = str(raw_out).strip()
+        msg = (
+            f"Subprocess failed with exit code {exc.returncode}: {detail[:300]}"
+            if detail
+            else str(exc)
+        )
+        code = exc.returncode if isinstance(exc.returncode, int) and exc.returncode > 0 else EXIT_ERROR
+        return code, _build_error_payload(
+            error_code="subprocess_error",
+            message=msg,
+            next_actions=["Inspect command output/logs and run `./setup.sh doctor --json`."],
+        )
+    if isinstance(exc, OSError):
+        return EXIT_ERROR, _build_error_payload(
+            error_code="os_error",
+            message=str(exc),
+            next_actions=["Check filesystem permissions and available system resources."],
+        )
+    msg = f"{type(exc).__name__}: {exc}" if str(exc) else type(exc).__name__
+    return EXIT_ERROR, _build_error_payload(
+        error_code="unexpected_error",
+        message=msg,
+        next_actions=["Run `./setup.sh doctor --json` and verify inputs."],
+    )
+
+
+def _status_to_exit_code(payload: Mapping[str, Any]) -> int:
+    if payload.get("ok"):
+        return EXIT_OK
+    status = str(payload.get("status") or "").strip().lower()
+    if status in {"needs_input", "needs_action"}:
+        return EXIT_NEEDS_INPUT
+    if status == "needs_answers":
+        return EXIT_INVALID_ANSWERS
+    return EXIT_ERROR
 
 
 def _print_catalog_human(report: dict[str, Any]) -> None:
@@ -105,6 +909,15 @@ def _print_catalog_human(report: dict[str, Any]) -> None:
     print("\nOptional modules:")
     for mod in report["optional_modules"]:
         print(f"  - {mod['name']}: {mod['summary']}")
+
+
+def _print_schema_human(schema: dict[str, Any]) -> None:
+    print(f"{schema.get('title', 'Answers Schema')} (v{schema.get('schema_version', 1)})")
+    required = set(schema.get("required") or [])
+    for field_name, meta in (schema.get("properties") or {}).items():
+        req_tag = " [required]" if field_name in required else ""
+        desc = meta.get("description", "")
+        print(f"  - {field_name}{req_tag}: {desc}")
 
 
 def _print_doctor_human(report: dict[str, Any]) -> None:
@@ -121,6 +934,115 @@ def _print_doctor_human(report: dict[str, Any]) -> None:
         print(f"  Note: {warn}")
 
 
+def _print_process_human(command: str, payload: dict[str, Any]) -> None:
+    if not payload.get("ok") and payload.get("message") and not payload.get("apps"):
+        print(f"[ERROR] {payload['message']}", file=sys.stderr)
+        return
+    if command == "logs":
+        if not payload.get("ok"):
+            print(f"[ERROR] {payload.get('message', 'Could not fetch logs.')}", file=sys.stderr)
+            if payload.get("hint"):
+                print(f"Hint: {payload['hint']}", file=sys.stderr)
+            return
+        text = str(payload.get("text") or "")
+        if text:
+            print(text)
+        elif payload.get("note"):
+            print(payload["note"])
+        return
+
+    print(f"Personal Toolbox `{command}` — {str(payload.get('status', 'ok')).upper()}")
+    for key, info in (payload.get("apps") or {}).items():
+        if not isinstance(info, dict):
+            continue
+        scope = info.get("scope", "local")
+        state = info.get("active_state") or info.get("status") or ("ok" if info.get("ok") else "error")
+        extra_bits: list[str] = []
+        if info.get("pid") is not None:
+            extra_bits.append(f"pid={info['pid']}")
+        if "healthy" in info:
+            extra_bits.append("healthy" if info["healthy"] else "unhealthy")
+        if info.get("command"):
+            extra_bits.append(f"run: {info['command']}")
+        elif info.get("detail"):
+            extra_bits.append(str(info["detail"]))
+        suffix = f" ({', '.join(extra_bits)})" if extra_bits else ""
+        print(f"  - {key:<10} [{scope}] {state}{suffix}")
+    for step in payload.get("apply_steps") or []:
+        print(f"  Next: {step}")
+
+
+def _print_feedback_list_human(payload: dict[str, Any]) -> None:
+    source = payload.get("source", "local")
+    items = payload.get("items") or []
+    local_queued = payload.get("local_outbox_queued") or []
+    print(f"Personal Toolbox Feedback ({source}) — {len(items)} item(s)")
+    for item in items:
+        trig = " [User Request]" if item.get("trigger") == "user_request" else ""
+        occ = f" ({item['occurrences']}x)" if int(item.get("occurrences") or 1) > 1 else ""
+        item_id = item.get("id", "")
+        id_prefix = f"{item_id} " if item_id else ""
+        print(
+            f"  - {id_prefix}[{item['app_key']}] ({item['category']}/{item['severity']}/{item['status']})"
+            f"{trig}{occ} {item['title']}"
+        )
+        print(f"      {item['detail']}")
+        if item.get("user_context"):
+            print(f"      User context: {item['user_context']}")
+        if item.get("suggested_fix"):
+            print(f"      Suggestion:   {item['suggested_fix']}")
+        if item.get("admin_notes"):
+            print(f"      Notes:        {item['admin_notes']}")
+    if local_queued:
+        outbox_dir = payload.get("outbox_dir", "")
+        print(f"\nLocal outbox (pending sync): {len(local_queued)} item(s) in {outbox_dir}")
+
+
+def _print_feedback_resolve_human(payload: dict[str, Any]) -> None:
+    item = payload.get("item") or {}
+    print(
+        f"[OK] Updated feedback {item.get('id', '')} -> {item.get('status', '')} "
+        f"(source: {payload.get('source', 'local')})"
+    )
+    if item.get("admin_notes"):
+        print(f"  Notes: {item['admin_notes']}")
+
+
+def _print_secrets_human(action: str, payload: dict[str, Any]) -> None:
+    if action == "start":
+        print(f"Detached secret vault running (pid={payload.get('pid')}, port={payload.get('port')})")
+        print(f"  URL:        {payload.get('url')}")
+        print(f"  Expires at: {payload.get('expires_at')}")
+        if payload.get("headless"):
+            port = payload.get("port")
+            print(f"  SSH tip:    ssh -L {port}:127.0.0.1:{port} <user>@<host>")
+        return
+    if action == "status":
+        print(f"Secret vault status: {payload.get('status', 'idle')}")
+        if payload.get("pid"):
+            print(f"  PID:        {payload['pid']} (port {payload.get('port')})")
+        if payload.get("expires_at"):
+            print(f"  Expires at: {payload['expires_at']}")
+        res = payload.get("result")
+        if isinstance(res, dict) and res.get("summary"):
+            for line in res["summary"]:
+                print(f"  - {line}")
+        return
+    emit_agent_result(payload, json_output=False)
+
+
+def _print_users_human(payload: dict[str, Any]) -> None:
+    if not payload.get("ok"):
+        emit_agent_result(payload, json_output=False)
+        return
+    action = payload.get("action", "list")
+    print(f"Personal Toolbox Users ({action})")
+    for key, info in (payload.get("apps") or {}).items():
+        admins = ", ".join(info.get("admins") or []) or "(none)"
+        members = ", ".join(info.get("members") or []) or "(none)"
+        print(f"  - {key:<10} admins=[{admins}] members=[{members}]")
+
+
 def _prompt_interactive_answers(root: Path) -> dict[str, Any]:
     cat = load_catalog(root)
     print("Personal Toolbox Interactive Setup")
@@ -133,7 +1055,9 @@ def _prompt_interactive_answers(root: Path) -> dict[str, Any]:
     answers: dict[str, Any] = {"apps": apps_raw, "hosting_mode": hosting_mode}
     if hosting_mode == "domain":
         answers["base_domain"] = input("Base domain (e.g. example.com): ").strip()
-        wake_raw = input("Wake mode — [1] Always-on local allowlists (recommended) or [2] On-demand GCE Wake Portal [1]: ").strip()
+        wake_raw = input(
+            "Wake mode — [1] Always-on local allowlists (recommended) or [2] On-demand GCE Wake Portal [1]: "
+        ).strip()
         answers["wake_mode"] = "gce" if wake_raw in {"2", "gce"} else "none"
 
     answers["admin_emails"] = input("Admin Google email(s) (comma-separated): ").strip()
@@ -141,231 +1065,397 @@ def _prompt_interactive_answers(root: Path) -> dict[str, Any]:
     if members:
         answers["member_emails"] = members
 
-    auth_raw = input("Admin auth mode — [1] GEMINI_API_KEY for everyone (recommended) or [2] Separate Antigravity login [1]: ").strip()
+    auth_raw = input(
+        "Admin auth mode — [1] GEMINI_API_KEY for everyone (recommended) "
+        "or [2] Separate Antigravity login [1]: "
+    ).strip()
     answers["admin_auth_mode"] = "antigravity" if auth_raw in {"2", "antigravity"} else "api_key"
     return answers
 
 
-def main(argv: list[str] | None = None) -> int:
-    args = _parse_args(sys.argv[1:] if argv is None else argv)
-    root = Path(__file__).resolve().parents[1]
+def _run_install_with_temp_answers(
+    root: Path,
+    *,
+    answers: Mapping[str, Any],
+    orig_answers_path: Path | None,
+    args: argparse.Namespace,
+) -> tuple[int, dict[str, Any]]:
+    with tempfile.NamedTemporaryFile(
+        mode="w", suffix=".json", prefix="toolbox-setup-", delete=False, encoding="utf-8"
+    ) as tmp:
+        json.dump(dict(answers), tmp)
+        tmp_path = Path(tmp.name)
+    try:
+        kwargs: dict[str, Any] = {
+            "answers_path": tmp_path,
+            "json_output": args.json_output,
+            "dry_run": args.dry_run,
+        }
+        if args.port is not None:
+            kwargs["vault_runner"] = functools.partial(run_secret_vault, port=args.port)
+        code, payload = run_agent_install(root, **kwargs)
+    finally:
+        tmp_path.unlink(missing_ok=True)
 
-    if args.command == "catalog":
-        report = build_catalog_report(root, check_runtime=args.check_runtime)
-        if args.json_output:
-            emit_agent_result(report, json_output=True)
+    resume_cmd = payload.get("resume_command")
+    if isinstance(resume_cmd, str) and str(tmp_path) in resume_cmd:
+        if orig_answers_path is not None:
+            payload = {
+                **payload,
+                "resume_command": resume_cmd.replace(str(tmp_path), str(orig_answers_path)),
+            }
         else:
-            _print_catalog_human(report)
-        return EXIT_OK
+            payload = {
+                **payload,
+                "resume_command": resume_cmd.replace(f"--answers {tmp_path} ", ""),
+            }
+    return code, payload
 
-    if args.command == "doctor":
-        report = run_doctor(root, apps=args.apps, check_runtime=True)
-        if args.json_output:
-            emit_agent_result(report, json_output=True)
-        else:
-            _print_doctor_human(report)
-        return EXIT_OK if report["ok"] else EXIT_ERROR
 
-    if args.command == "build-image":
-        try:
-            build_agent_image(root)
-        except SetupError as exc:
-            emit_agent_result({"status": "error", "message": str(exc)}, json_output=args.json_output)
-            return exc.exit_code
-        emit_agent_result(
-            {"status": "ok", "message": "Built shared sandbox Docker image matching host UID/GID."},
-            json_output=args.json_output,
-        )
-        return EXIT_OK
+def _dispatch_install(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any], bool]:
+    _validate_port(args.port)
+    orig_answers_path: Path | None = args.answers
+    if orig_answers_path is None and args.agent:
+        default_answers = root / ".setup" / "answers.json"
+        if default_answers.is_file():
+            orig_answers_path = default_answers
 
-    if args.command == "secrets":
-        code, payload = run_agent_secrets(
+    # Interactive path ONLY when neither --agent nor --answers is supplied
+    if not args.agent and orig_answers_path is None:
+        if args.json_output or not _stdin_is_tty():
+            return (
+                EXIT_INVALID_ANSWERS,
+                _build_error_payload(
+                    error_code="interactive_tty_required",
+                    status="needs_answers",
+                    message=(
+                        "Interactive setup requires a TTY and cannot prompt when --json is set "
+                        "or stdin is non-interactive."
+                    ),
+                    next_actions=["Pass --answers <path> or --agent with .setup/answers.json"],
+                ),
+                True,
+            )
+        answers = _prompt_interactive_answers(root)
+        if args.no_browser:
+            answers["open_browser"] = False
+        if args.skip_image_build:
+            answers["skip_image_build"] = True
+        code, payload = _run_install_with_temp_answers(
             root,
-            apps=args.apps,
-            open_browser=not args.no_browser,
-            json_output=args.json_output,
-            include_tiingo=args.include_tiingo,
-            include_youtube=args.include_youtube,
-            include_sentry=args.include_sentry,
+            answers=answers,
+            orig_answers_path=None,
+            args=args,
         )
-        emit_agent_result(payload, json_output=args.json_output)
-        return code
+        return code, payload, False
 
-    if args.command == "users":
-        extra = list(args.extra or [])
-        user_action = extra[0] if extra else "list"
-        user_emails = extra[1:] if len(extra) > 1 else []
+    if args.no_browser or args.skip_image_build:
+        loaded = load_agent_answers(orig_answers_path)
+        merged = dict(loaded)
+        if args.no_browser:
+            merged["open_browser"] = False
+        if args.skip_image_build:
+            merged["skip_image_build"] = True
+        code, payload = _run_install_with_temp_answers(
+            root,
+            answers=merged,
+            orig_answers_path=orig_answers_path,
+            args=args,
+        )
+        return code, payload, False
+
+    kwargs: dict[str, Any] = {
+        "answers_path": orig_answers_path,
+        "json_output": args.json_output,
+        "dry_run": args.dry_run,
+    }
+    if args.port is not None:
+        kwargs["vault_runner"] = functools.partial(run_secret_vault, port=args.port)
+    code, payload = run_agent_install(root, **kwargs)
+    return code, payload, False
+
+
+def _resolve_restore_source(args: argparse.Namespace) -> str:
+    if args.restore_from:
+        return str(args.restore_from)
+    if args.snapshot:
+        snap = str(args.snapshot)
+        if (
+            args.target
+            and "://" not in snap
+            and ":" not in snap
+            and not snap.startswith(("/", "./", "../", "~"))
+            and not Path(snap).expanduser().exists()
+        ):
+            return f"{str(args.target).rstrip('/')}/{snap.lstrip('/')}"
+        return snap
+    if args.target:
+        return str(args.target)
+    raise _CLIUsageError("Specify a backup snapshot path/URI or --from <backup-uri-or-path>.")
+
+
+def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any], bool]:
+    cmd = args.command
+
+    if cmd == "catalog":
+        report = build_catalog_report(root, check_runtime=args.check_runtime)
+        return EXIT_OK, report, False
+
+    if cmd == "schema":
+        schema = get_answers_schema(root)
+        return EXIT_OK, schema, False
+
+    if cmd == "install":
+        return _dispatch_install(args, root)
+
+    if cmd == "secrets":
+        action = args.secrets_action
+        if action == "status":
+            status_payload = get_vault_status(root)
+            return EXIT_OK, status_payload, False
+        apps = _normalize_app_list(args.apps)
+        port = _validate_port(args.port)
+        if action == "start":
+            started = start_detached_vault(
+                root,
+                apps=apps,
+                port=port or 0,
+                open_browser=not args.no_browser,
+                include_tiingo=args.include_tiingo,
+                include_youtube=args.include_youtube,
+                include_sentry=args.include_sentry,
+            )
+            return EXIT_OK, started, False
+        kwargs: dict[str, Any] = {
+            "apps": apps,
+            "open_browser": not args.no_browser,
+            "json_output": args.json_output,
+            "include_tiingo": args.include_tiingo,
+            "include_youtube": args.include_youtube,
+            "include_sentry": args.include_sentry,
+        }
+        if port is not None:
+            kwargs["vault_runner"] = functools.partial(run_secret_vault, port=port)
+        code, payload = run_agent_secrets(root, **kwargs)
+        return code, payload, False
+
+    if cmd == "doctor":
+        apps = _normalize_app_list(args.apps)
+        report = run_doctor(root, apps=apps, check_runtime=not args.no_runtime)
+        return _status_to_exit_code(report), report, False
+
+    if cmd == "users":
+        action = args.users_action
+        apps = _normalize_app_list(args.apps)
+        emails = (
+            []
+            if action == "list"
+            else _normalize_email_list(args.email_flags, args.emails)
+        )
+        role = getattr(args, "role", "member")
         code, payload = run_agent_users(
             root,
-            action=user_action,
-            emails=user_emails,
-            apps=args.apps,
-            role=args.role,
+            action=action,
+            emails=emails,
+            apps=apps,
+            role=role,
         )
-        emit_agent_result(payload, json_output=args.json_output)
-        return code
+        return code, payload, False
 
-    if args.command == "customize":
-        extra = list(args.extra or [])
-        sub = extra[0] if extra else "test-hooks"
-        try:
-            if sub == "inspect-csv":
-                if len(extra) < 2:
-                    raise ValueError("Usage: ./setup.sh customize inspect-csv <path/to/file.csv> [--json]")
-                payload = inspect_csv_structure(Path(extra[1]).expanduser())
-            elif sub == "test-hooks":
-                payload = validate_custom_hooks(root, apps=args.apps)
-            else:
-                raise ValueError(f"Unknown customize subcommand: {sub!r} (expected inspect-csv or test-hooks)")
-        except (OSError, RuntimeError, TypeError, ValueError) as exc:
-            emit_agent_result({"ok": False, "status": "error", "message": str(exc)}, json_output=args.json_output)
-            return EXIT_ERROR
-        emit_agent_result(payload, json_output=args.json_output or True)
-        return EXIT_OK if payload.get("ok") else EXIT_ERROR
+    if cmd == "start":
+        payload = start_apps(root, _normalize_app_list(args.apps))
+        return _status_to_exit_code(payload), payload, False
 
-    if args.command == "backup":
-        extra = list(args.extra or [])
-        sub = extra[0] if extra else "run"
-        try:
-            if sub == "status":
-                payload = get_backup_status(root)
-            else:
-                payload = run_backup(
-                    root,
-                    backend=args.backend,
-                    target=args.target,
-                    apps=args.apps,
-                    if_changed=args.if_changed,
-                    encrypt=args.encrypt,
-                    age_recipient=args.age_recipient,
-                    gcloud_account=args.gcloud_account,
-                    dry_run=args.dry_run,
-                )
-        except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
-            emit_agent_result({"ok": False, "status": "error", "message": str(exc)}, json_output=args.json_output)
-            return EXIT_ERROR
-        emit_agent_result(payload, json_output=args.json_output or True)
-        return EXIT_OK if payload.get("ok") else EXIT_ERROR
+    if cmd == "stop":
+        payload = stop_apps(root, _normalize_app_list(args.apps))
+        return _status_to_exit_code(payload), payload, False
 
-    if args.command == "restore":
-        source = args.restore_from or (args.extra[0] if args.extra else "")
-        if not source:
-            emit_agent_result(
-                {"ok": False, "status": "error", "message": "Specify --from <backup-uri-or-path>."},
-                json_output=args.json_output,
-            )
-            return EXIT_ERROR
-        try:
-            payload = run_restore(
-                root,
-                source=source,
-                apps=args.apps,
-                dry_run=args.dry_run,
-                age_identity=args.age_identity,
-                gcloud_account=args.gcloud_account or "",
-            )
-        except (OSError, RuntimeError, TypeError, ValueError, KeyError) as exc:
-            emit_agent_result({"ok": False, "status": "error", "message": str(exc)}, json_output=args.json_output)
-            return EXIT_ERROR
-        emit_agent_result(payload, json_output=args.json_output or True)
-        return EXIT_OK if payload.get("ok") else EXIT_ERROR
+    if cmd == "restart":
+        payload = restart_apps(root, _normalize_app_list(args.apps))
+        return _status_to_exit_code(payload), payload, False
 
-    if args.command == "update":
+    if cmd == "reload":
+        payload = reload_apps(
+            root,
+            _normalize_app_list(args.apps),
+            health_timeout=args.health_timeout,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "status":
+        payload = status_apps(root, _normalize_app_list(args.apps))
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "logs":
+        if args.lines < 1:
+            raise ValueError("--lines must be at least 1.")
+        payload = logs_app(root, args.app, lines=args.lines)
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "remove":
+        apps = _normalize_app_list(args.apps) or []
+        payload = remove_apps(root, apps, delete_data=args.delete_data)
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "build-image":
+        build_agent_image(root)
+        return (
+            EXIT_OK,
+            {
+                "ok": True,
+                "status": "ok",
+                "message": "Built shared sandbox Docker image matching host UID/GID.",
+            },
+            False,
+        )
+
+    if cmd == "backup":
+        if args.backup_action == "status":
+            payload = get_backup_status(root)
+            return _status_to_exit_code(payload), payload, False
+        effective_if_changed = bool(args.if_changed and not args.force)
+        payload = run_backup(
+            root,
+            backend=args.backend,
+            target=args.target,
+            apps=_normalize_app_list(args.apps),
+            if_changed=effective_if_changed,
+            encrypt=args.encrypt,
+            age_recipient=args.age_recipient,
+            gcloud_account=args.gcloud_account,
+            dry_run=args.dry_run,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "restore":
+        source = _resolve_restore_source(args)
+        payload = run_restore(
+            root,
+            source=source,
+            apps=_normalize_app_list(args.apps),
+            dry_run=args.dry_run,
+            age_identity=args.age_identity,
+            gcloud_account=args.gcloud_account or "",
+            backend=args.backend,
+            restore_overlay=args.restore_overlay,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "update":
         payload = run_update(
             root,
-            apps=args.apps,
+            apps=_normalize_app_list(args.apps),
             skip_backup=args.skip_backup,
             skip_pull=args.skip_pull,
             restart_services=not args.no_restart,
         )
-        emit_agent_result(payload, json_output=args.json_output or True)
-        return EXIT_OK if payload.get("ok") else EXIT_ERROR
+        return _status_to_exit_code(payload), payload, False
 
-    if args.command == "feedback":
-        app_filter = args.apps[0] if args.apps else ""
-        hub_url, sync_token = resolve_sync_credentials()
-        default_al = Path("/var/lib/wake-hub/allowlists/dummy.json")
-        outbox_dir = resolve_outbox_dir(
-            allowlist_file=default_al if default_al.parent.is_dir() else None
-        )
-        local_queued = read_local_outbox(outbox_dir)
-        remote_items: list[dict[str, Any]] = []
-        counts: dict[str, Any] = {}
-        source = "local"
-        if hub_url and sync_token:
-            try:
-                remote = fetch_remote_feedback(
-                    hub_url=hub_url,
-                    sync_token=sync_token,
-                    status=args.status,
-                    app_key=app_filter,
-                    category=args.category,
-                    trigger=args.trigger,
-                )
-                remote_items = remote.get("items") or []
-                counts = remote.get("counts") or {}
-                source = "wake_hub"
-            except RuntimeError as exc:
-                emit_agent_result(
-                    {"ok": False, "status": "error", "message": str(exc)},
-                    json_output=args.json_output,
-                )
-                return EXIT_ERROR
+    if cmd == "customize":
+        if args.customize_action == "inspect-csv":
+            if args.max_rows < 1:
+                raise ValueError("--max-rows must be at least 1.")
+            payload = inspect_csv_structure(args.csv_path.expanduser(), max_scan_rows=args.max_rows)
+            return _status_to_exit_code(payload), payload, False
+        payload = validate_custom_hooks(root, apps=_normalize_app_list(args.apps))
+        return _status_to_exit_code(payload), payload, False
 
-        payload = {
-            "ok": True,
-            "source": source,
-            "counts": counts,
-            "items": remote_items,
-            "local_outbox_queued": local_queued,
-        }
-        if args.json_output:
-            emit_agent_result(payload, json_output=True)
-        else:
-            print(f"Personal Toolbox Feedback ({source}) — {len(remote_items)} item(s)")
-            for item in remote_items:
-                trig = " [User Request]" if item.get("trigger") == "user_request" else ""
-                occ = f" ({item['occurrences']}x)" if int(item.get("occurrences") or 1) > 1 else ""
-                print(
-                    f"  - [{item['app_key']}] ({item['category']}/{item['severity']}/{item['status']})"
-                    f"{trig}{occ} {item['title']}"
-                )
-                print(f"      {item['detail']}")
-                if item.get("user_context"):
-                    print(f"      User context: {item['user_context']}")
-                if item.get("suggested_fix"):
-                    print(f"      Suggestion:   {item['suggested_fix']}")
-            if local_queued:
-                print(f"\nLocal outbox (pending sync): {len(local_queued)} item(s) in {outbox_dir}")
-        return EXIT_OK
-
-    # Default: install / configure
-    if not args.agent and args.answers is None:
-        answers = _prompt_interactive_answers(root)
-        if args.no_browser:
-            answers["open_browser"] = False
-        with tempfile.NamedTemporaryFile(
-            mode="w", suffix=".json", prefix="toolbox-setup-", delete=False, encoding="utf-8"
-        ) as tmp:
-            json.dump(answers, tmp)
-            tmp_path = Path(tmp.name)
-        try:
-            code, payload = run_agent_install(
+    if cmd == "feedback":
+        hub_override: str | None = "" if args.local else None
+        tok_override: str | None = "" if args.local else None
+        if args.feedback_action == "resolve":
+            payload = resolve_feedback(
                 root,
-                answers_path=tmp_path,
-                json_output=args.json_output,
+                args.item_id,
+                status=args.status,
+                notes=args.notes,
+                hub_url=hub_override,
+                sync_token=tok_override,
             )
-        finally:
-            tmp_path.unlink(missing_ok=True)
-        emit_agent_result(payload, json_output=args.json_output)
+            return _status_to_exit_code(payload), payload, False
+        if args.limit < 0:
+            raise ValueError("--limit must be 0 or greater.")
+        payload = list_feedback(
+            root,
+            status=args.status,
+            app_key=args.app.strip().lower() if args.app else "",
+            category=args.category.strip().lower() if args.category else "",
+            trigger=args.trigger.strip().lower() if args.trigger else "",
+            limit=args.limit,
+            hub_url=hub_override,
+            sync_token=tok_override,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    raise _CLIUsageError(f"Unsupported command: {cmd!r}")
+
+
+def _render_human(args: argparse.Namespace, payload: dict[str, Any]) -> None:
+    cmd = args.command
+    if cmd == "catalog":
+        _print_catalog_human(payload)
+    elif cmd == "schema":
+        _print_schema_human(payload)
+    elif cmd == "doctor":
+        _print_doctor_human(payload)
+    elif cmd in {"start", "stop", "restart", "reload", "status", "logs", "remove"}:
+        _print_process_human(cmd, payload)
+    elif cmd == "secrets":
+        _print_secrets_human(args.secrets_action, payload)
+    elif cmd == "users":
+        _print_users_human(payload)
+    elif cmd == "feedback":
+        if args.feedback_action == "resolve":
+            _print_feedback_resolve_human(payload)
+        else:
+            _print_feedback_list_human(payload)
+    elif cmd in {"backup", "restore", "update", "customize"}:
+        emit_agent_result(payload, json_output=True)
+    else:
+        emit_agent_result(payload, json_output=False)
+
+
+def main(argv: Sequence[str] | None = None, *, root_dir: Path | None = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    wants_json = _argv_wants_json(raw_argv)
+    root = (root_dir if root_dir is not None else _repo_root()).resolve()
+
+    parser = _build_parser()
+    try:
+        normalized_argv = _normalize_argv(raw_argv)
+        args = parser.parse_args(normalized_argv)
+    except SystemExit as exc:
+        return int(exc.code) if isinstance(exc.code, int) else EXIT_OK
+    except _CLIUsageError as exc:
+        code, err_payload = _exception_to_error(exc)
+        if wants_json:
+            emit_agent_result(err_payload, json_output=True)
+        else:
+            if exc.usage:
+                print(exc.usage, file=sys.stderr)
+            print(f"./setup.sh: error: {exc}", file=sys.stderr)
         return code
 
-    code, payload = run_agent_install(
-        root,
-        answers_path=args.answers,
-        json_output=args.json_output,
-    )
-    emit_agent_result(payload, json_output=args.json_output)
+    json_output = bool(getattr(args, "json_output", False) or wants_json)
+    args.json_output = json_output
+
+    try:
+        code, raw_payload, force_json = _dispatch(args, root)
+    except Exception as exc:  # noqa: BLE001
+        code, err_payload = _exception_to_error(exc)
+        if json_output:
+            emit_agent_result(err_payload, json_output=True)
+        else:
+            if isinstance(exc, _CLIUsageError) and exc.usage:
+                print(exc.usage, file=sys.stderr)
+            print(f"[ERROR] {err_payload['message']}", file=sys.stderr)
+        return code
+
+    normalized = _normalize_payload(raw_payload, exit_code=code)
+    if json_output or force_json:
+        emit_agent_result(normalized, json_output=True)
+    else:
+        _render_human(args, normalized)
     return code
 
 

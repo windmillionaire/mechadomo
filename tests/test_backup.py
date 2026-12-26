@@ -305,9 +305,9 @@ def test_overlay_captures_ops_generated_catalog_local_and_effective_allowlist_di
         encoding="utf-8",
     )
 
-    # catalog.local.json at repo root
+    # catalog.local.json at repo root (valid overlay overriding an existing app tagline)
     (root / "catalog.local.json").write_text(
-        json.dumps({"apps": {"custom-app": {"name": "Custom"}}}),
+        json.dumps({"apps": {"spending": {"tagline": "Custom local spending overlay"}}}),
         encoding="utf-8",
     )
 
@@ -551,7 +551,40 @@ def test_restore_overlay_opt_in_restores_answers_allowlists_and_catalog_local(
         encoding="utf-8",
     )
     (root / "catalog.local.json").write_text(
-        json.dumps({"apps": {"my-custom": {"name": "My Custom"}}}),
+        json.dumps(
+            {
+                "apps": {
+                    "my-custom": {
+                        "name": "My Custom",
+                        "tagline": "Custom overlay test app",
+                        "category": "productivity",
+                        "path": "apps/my-custom",
+                        "group": "advisor",
+                        "accent": {"name": "Slate", "light": "#334155", "dark": "#94a3b8"},
+                        "ports": {"main": 8190},
+                        "subdomains": {"main": "my-custom"},
+                        "env_prefix": "MYCUSTOM",
+                        "origin_env": "MYCUSTOM_ORIGIN",
+                        "port_env": "MYCUSTOM_PORT",
+                        "run_module": "app.run_server",
+                        "service_name": "my-custom",
+                        "runtime_dir": "my-custom",
+                        "activity_env": "MYCUSTOM_ACTIVITY_FILE",
+                        "dev_bypass_env": "MYCUSTOM_DEV_BYPASS_EMAIL",
+                        "agent_image_env": "MYCUSTOM_AGENT_IMAGE",
+                        "sandbox_network_env": "MYCUSTOM_SANDBOX_NETWORK",
+                        "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+                        "optional_secrets": [],
+                        "backup": {
+                            "sqlite_db": "data/my_custom.db",
+                            "include_globs": ["data/custom_*"],
+                            "exclude_globs": [],
+                        },
+                        "customization_hooks": [],
+                    }
+                }
+            }
+        ),
         encoding="utf-8",
     )
 
