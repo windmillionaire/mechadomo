@@ -2,11 +2,10 @@
 name: toolbox-ux
 description: >-
   Canonical UI/UX, design token, split-pane, streaming, and accessibility
-  contract for all Personal Toolbox web apps (see `catalog.json` — currently
-  Focus Lab, Giving Planner, Health Tracker, Language Lab, Portfolio Planner,
-  Spending Tracker, Study Studio, Tax Checkup, Travel Planner, plus Wake
-  Portal) and any future Toolbox app. Use whenever creating, updating, styling,
-  refactoring, or auditing any Toolbox app so theme tokens, the allowlist-aware
+  contract for all Personal Toolbox web apps (registered in `catalog.json` +
+  optional `catalog.local.json`, plus Wake Portal) and any future scaffolded
+  Toolbox app. Use whenever creating, updating, styling, refactoring, or
+  auditing any Toolbox app so theme tokens, the catalog-driven allowlist-aware
   suite switcher, AI advisor/studio drawers, zero-leak proposal streaming,
   dialogs/toasts, charts/tables, and global rules stay in sync.
 ---
@@ -70,7 +69,7 @@ Never use bloated `border-radius: 999px` stadium ovals or oversized vertical pad
 
 ### Editorial Jewel Accent Registry
 
-Check root `catalog.json` (or run `./setup.sh catalog --json`) as the live source of truth for registered accents:
+Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh catalog --json`) as the live source of truth for registered accents:
 
 | Key | Name | Group | Hue | Light / `--accent-fg` | Dark / `--accent-fg` | Proposal Fence | Session API | `localStorage` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -84,13 +83,17 @@ Check root `catalog.json` (or run `./setup.sh catalog --json`) as the live sourc
 | `tax` | Tax | A (Advisor) | Garnet Crimson | `#96233a` / `#ffffff` | `#f08da0` / `#290910` | `tax-proposal` | `/api/me` | `tax.` |
 | `travel` | Travel | B (Studio) | Terracotta | `#a84624` / `#ffffff` | `#f09471` / `#2b1006` | — *(boards)* | `/api/me` | `travel.` |
 
-- **Adding a new app:** Always check `catalog.json` first and pick a genuinely unused jewel hue clearly distinct from all registered apps above (e.g., **Cobalt Sapphire**, **Cerulean Cyan**, **Warm Espresso / Umber**, or **Deep Orchid**) achieving ≥4.5:1 WCAG AA contrast on light (`#ffffff` fg & `#ffffff` surface) and dark (deep-ink fg & `#1b1e23` surface).
+- **Adding a new app:** Run `./setup.sh scaffold <key> --name "..."` — it automatically picks an unused WCAG AA jewel hue (**Cobalt Sapphire**, **Cerulean Cyan**, **Warm Umber**, **Deep Orchid**, **Slate Teal**, **Burgundy Fig**, or custom `--accent-light` / `--accent-dark` achieving ≥4.5:1 contrast on light `#ffffff` and dark `#1b1e23`) and registers the app in gitignored `catalog.local.json`.
 
-## 2. Allowlist-Aware `⊞` Suite Switcher & Portal Sync
+## 2. Catalog-Driven Allowlist-Aware `⊞` Suite Switcher & Portal Sync
 
-- **Backend (`app/config.py`):** Implement `get_suite_apps_for_user(email, allowlist_file, wake_origin, current_app_key)` scanning `Path(ALLOWLIST_FILE).parent.glob("*.json")` (skip dotfiles; validate key `^[a-z0-9][a-z0-9-]{0,31}$`). Include only apps where the user is in `admins` or `members`, deriving URLs from `WAKE_ORIGIN` by replacing its leading `wake.` label (`https://<app_key>.<base-domain>`). **Zero personal domains or emails in code or tests.**
+- **Shared `packages/toolbox-core` backend (zero per-app duplication):** All apps delegate suite discovery to `toolbox_core.config.build_suite_switcher_payload()` / `get_suite_apps_for_user()`, which reads `catalog.json` + optional gitignored `catalog.local.json` (mtime+size cached) and works automatically across all three hosting modes:
+  1. **`local` mode:** Scans configured sibling apps' `.env` files (non-secret allowlist & port keys only) and resolves `http://127.0.0.1:<effective_port>`.
+  2. **`domain + wake_mode: "none"`:** Scans `<allowlist_dir>/*.json` (default `~/.config/toolbox/allowlists/`) and derives `https://<subdomain>.<BASE_DOMAIN>` using each app's catalog subdomain.
+  3. **`wake_mode: "gce"`:** Scans synced `/var/lib/wake-hub/allowlists/*.json` and derives `https://<subdomain>.<base_domain>` from `WAKE_ORIGIN` (plus `Wake Hub ↗` / `Manage Allowlists ↗` links).
+  - **Zero edits to sibling app `config.py` files** when adding a new app, and **zero personal domains or emails in code or tests**.
 - **Auth boundary:** Return `"suite": { "suite_apps": [...], "wake_origin": "...", "is_admin": bool }` **only** for authenticated `/api/me` or `/api/auth/me` requests — never unauthenticated calls.
-- **Topbar popover:** `#suite-switcher-btn` (`popovertarget="suite-switcher-popover"`) + `<nav id="suite-switcher-popover" popover="auto" aria-label="Personal Suite apps">` with `.suite-dot`, `aria-current="page"` on current app, and `Wake Hub ↗` (+ `Manage Allowlists ↗` when `is_admin`).
+- **Topbar popover:** `#suite-switcher-btn` (`popovertarget="suite-switcher-popover"`) + `<nav id="suite-switcher-popover" popover="auto" aria-label="Personal Suite apps">` with `.suite-dot`, `aria-current="page"` on current app, and `Wake Hub ↗` (+ `Manage Allowlists ↗` when `is_admin` and `wake_origin` is configured).
   - **Accessibility:** Never add `role="menu"`, `role="menuitem"`, or `aria-haspopup`, and never mix `popovertarget` with `commandfor`.
   - **Anchor positioning (Firefox pitfall):** Never set `inset: auto; margin: 0` unconditionally on `[popover]` (strands it at `(0,0)` in Firefox). Always gate inside `@supports`:
     ```css
@@ -102,10 +105,7 @@ Check root `catalog.json` (or run `./setup.sh catalog --json`) as the live sourc
     }
     ```
     Populate `--suite-pop-top`/`--suite-pop-left` on `toggle` & `resize` from `btn.getBoundingClientRect()`, and add a tiny `Object.hasOwn(HTMLElement.prototype, "popover")` fallback toggling `.\:popover-open`.
-- **Portal `.app-accent-dot` & catalog sync checklist (for any new app):**
-  1. Add `<key>` to `catalog.json` at the repo root and to `KNOWN_SUITE_APPS` in suite apps.
-  2. In `portal/static/styles.css`, add `--jewel-<key>` (light & dark) and `[data-app-key="<key>"] { --app-accent: var(--jewel-<key>); }`.
-  3. In `portal/static/app.js`, `portal/static/admin.js`, **and** `portal/static/feedback.js`, add `"<key>"` to `APP_ACCENT_KEYS`.
+- **Dynamic Wake Portal accents (zero Portal CSS/JS edits):** `portal/config.py` (`load_portal_catalog()`) reads app names and light/dark jewel accents dynamically from `catalog.json` (+ optional `catalog.local.json`), and `portal/static/{styles.css,app.js,admin.js,feedback.js}` render `.app-accent-dot` via inline `--app-accent-light` / `--app-accent-dark` CSS custom properties — **no hardcoded `APP_ACCENT_KEYS`, no `[data-app-key="..."]` CSS rules, and no Cloud Run redeploy needed** when adding a new local app!
 
 ## 3. AI Advisor & 3-Pane Split-Pane Standard
 
@@ -139,7 +139,7 @@ Check root `catalog.json` (or run `./setup.sh catalog --json`) as the live sourc
 ## 4. Zero-Leak Proposal Streaming & Chat Ergonomics
 
 - **Dual sanitization:** Raw ```` ```<app>-proposal ```` JSON must never reach or flicker in the chat transcript.
-  - **Backend:** `StreamingProposalSanitizer` supports both incremental (`feed_chunk`/`flush_chunk`) and cumulative (`feed_snapshot`) SSE loops, stripping complete blocks, unclosed blocks, and any trailing partial prefix of ```` ```<fence-tag> ```` down to a single `` ` ``, emitting `proposal_building` once the prefix distinguishes from ```` ```python ````/```` ```json ````.
+  - **Backend (`toolbox_core.sandbox.StreamingProposalSanitizer`):** Supports both incremental (`feed_chunk`/`flush_chunk`) and cumulative (`feed_snapshot`) SSE loops, stripping complete blocks, unclosed blocks, and any trailing partial prefix of ```` ```<fence-tag> ```` down to a single `` ` ``, emitting `proposal_building` once the prefix distinguishes from ```` ```python ````/```` ```json ````.
   - **Frontend:** `sanitizeStreamingProposals(rawText, fenceTag, { isFinal })` mirrors the holdback, renders a pulsing `.proposal-card.proposal-pending` placeholder while building, and collapses any malformed blocks surviving stream completion (`isFinal: true`) inside `<details class="proposal-malformed">`.
   - **Pitfall:** Always include an `else` branch to re-hide the pending placeholder and clear its dedupe key when `buildingProposal` flips back to `false`.
 - **Streaming smoothness:** Create one live assistant bubble per turn and update only its inner nodes on a **65ms** throttle. Yield auto-scroll immediately on passive `wheel` and `touchmove`.
@@ -164,14 +164,12 @@ Check root `catalog.json` (or run `./setup.sh catalog --json`) as the live sourc
 
 ## 7. Mandatory Global Rules & Verification Checklist
 
-- **Autofill suppression:** `autocomplete="off"` on non-auth `<form>`, plus `autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"` on every static & dynamic non-auth `<input>`/`<textarea>` (enforced by `tests/test_autofill_hygiene.py`).
+- **Autofill suppression:** `autocomplete="off"` on non-auth `<form>`, plus `autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"` on every static & dynamic non-auth `<input>`/`<textarea>` (enforced via `toolbox_core.testing.assert_ux_and_autofill_hygiene` in each app's `tests/test_autofill_hygiene.py`).
 - **Live-reactive dark-mode Google Sign-In & Auth Gate:** `.google-slot iframe, .gsi-slot iframe, #google-signin-slot iframe { color-scheme: light; background: transparent; }`, re-render on `prefers-color-scheme: dark` changes, call `initGoogleSignIn()` and clear `state.user = null; state.suite = null;` inside `showAuthGate()`.
 - **Cache busting:** Bump `?v=N` across all HTML `<link>`/`<script>`, ES module imports, and `sw.js` caches together.
-
-Run all checks inside any modified app before finishing:
-```bash
-.venv/bin/ruff check app tests
-for f in app/static/*.js; do node --check "$f"; done
-.venv/bin/pytest -v   # must include tests/test_autofill_hygiene.py
-```
-Plus verify DOM ID parity, zero native popups / manual theme toggles / stale `?v=` strings, zero personal domains/emails/project IDs/secrets in tracked files, and for substantial UI changes run an isolated Playwright visual sweep (`1440×900` desktop + `390×844` touch mobile, light & dark, synthetic sample data via `*_DEV_BYPASS_EMAIL`) verifying `0` console/page errors and `0` horizontal overflows (`scrollWidth <= clientWidth`).
+- **Tooling & verification:** Root [`ruff.toml`](../../../ruff.toml) and [`.python-version`](../../../.python-version) (`3.12`) govern linting and runtime across the monorepo. Run the unified test runner for any modified or scaffolded app:
+  ```bash
+  ./setup.sh test --app <key> --json    # runs ruff (root ruff.toml), node --check, and pytest (incl. test_autofill_hygiene.py)
+  ./setup.sh dev <key> --ephemeral      # launches isolated ephemeral dev server for Playwright visual checks
+  ```
+  Verify DOM ID parity, zero native popups / manual theme toggles / stale `?v=` strings, zero personal domains/emails/project IDs/secrets in tracked files, and for substantial UI changes run an isolated Playwright visual sweep (`1440×900` desktop + `390×844` touch mobile, light & dark, synthetic sample data via `./setup.sh dev <key> --ephemeral`) verifying `0` console/page errors and `0` horizontal overflows (`scrollWidth <= clientWidth`).

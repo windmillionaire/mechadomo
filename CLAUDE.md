@@ -1,12 +1,18 @@
 # Personal Toolbox (Claude Code Guide)
 
-Read [`AGENTS.md`](AGENTS.md) and [`catalog.json`](catalog.json) first — they are the canonical entrypoint and app registry for this monorepo.
+@AGENTS.md
+@.agents/rules/toolbox-rules.md
 
-Bundled project skills live in [`.agents/skills/`](.agents/skills/) (also symlinked at `.claude/skills/`) and always-on rules live in [`.agents/rules/toolbox-rules.md`](.agents/rules/toolbox-rules.md):
+Bundled project skills live in [`.agents/skills/`](.agents/skills/) (also symlinked at `.claude/skills/`):
 
-- `toolbox-install` — Guided multi-app setup, secret-safe localhost browser vault, and diagnostics (`./setup.sh --agent`)
-- `toolbox-customize` — Privacy-safe bank/broker/DAF CSV customization (`./setup.sh customize inspect-csv`), drop-in hooks, agent feedback review (`./setup.sh feedback`), and adding new apps
-- `toolbox-ux` — Editorial Jewel design tokens, `⊞` Suite Switcher, split-pane layout, zero-leak proposal streaming, and accessibility contract
-- `toolbox-hosting` — Host architecture, localhost-only app contract, Cloudflare Tunnel, optional Wake Portal, and backups
+- `toolbox-install` — Guided setup, `schema`, `install --dry-run`, localhost browser vault (`./setup.sh secrets [start|status]`), rootless `systemd --user` + `ops/generated/apply-host.sh`, `doctor`, `users`, `backup`/`restore`, and `update`
+- `toolbox-customize` — Privacy-safe CSV parser loop (`inspect-csv`, `scaffold`, `dry-run`, `test-hooks`, `apply-config`), `data/custom_prompt.md`, `<!-- toolbox:user-notes -->`, `custom_tax_rules.json`, sandbox extensions, `feedback`, and `./setup.sh scaffold`
+- `toolbox-ux` — Editorial Jewel design tokens, catalog-driven `⊞` Suite Switcher, split-pane layout, zero-leak proposal streaming, and accessibility contract
+- `toolbox-hosting` — Host architecture, `packages/toolbox-core` contract, rootless `systemd --user`, Cloudflare Tunnel, `wake-setup`/`push-setup`, and WAL-safe backups
 
-**Hard safety reminder:** NEVER ask for or print `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `SYNC_TOKEN`, Sentry DSNs, Google OAuth JSON, or `.env` contents in chat, CLI arguments, `.setup/answers.json`, or tracked files.
+## Mandatory Safety & Hygiene Rules
+
+1. **Secret Safety:** NEVER ask for or print `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `SYNC_TOKEN`, Sentry DSNs, Google OAuth JSON, or `.env` contents in chat, CLI arguments, `.setup/answers.json`, or tracked files. Use `./setup.sh doctor --json`, `./setup.sh secrets` (or `./setup.sh secrets start --json`), `./setup.sh wake-setup`, and `./setup.sh push-setup`.
+2. **Autofill Suppression:** Set `autocomplete="off"` on all non-auth `<form>` elements, and `autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"` on all static and dynamically created non-auth `<input>` and `<textarea>` elements (mark genuine auth forms with `data-auth-form="true"`).
+3. **Dark-Mode Google Sign-In:** Style Google Identity Services `renderButton` container iframes with `color-scheme: light; background: transparent;` and live-switch `theme` between `"filled_black"` and `"outline"` on `prefers-color-scheme: dark` changes.
+4. **Public-Repo Hygiene:** Keep all personal domains, personal emails, GCP project IDs, Cloudflare Tunnel UUIDs, and credentials strictly in gitignored `.env`, `.setup/`, `catalog.local.json`, `ops/generated/`, `data/`, or `/etc/` — never in committed code, docs, skills, or tests.

@@ -8,7 +8,7 @@ description: Mandatory global safety, autofill-suppression, dark-mode Google Sig
 ## Secret Safety (Agent Installer & Operations)
 - NEVER ask the user to paste `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, Sentry DSNs, `SYNC_TOKEN`, or Google OAuth JSON into chat.
 - NEVER write secret values into `.setup/answers.json`, command-line arguments, or tracked files.
-- NEVER read or print `.env` contents into chat; use `./setup.sh --agent doctor --json` for secret-free diagnostics and `./setup.sh --agent secrets --json` to open the one-shot `127.0.0.1` browser vault.
+- NEVER read or print `.env` contents into chat; use `./setup.sh doctor --json` for secret-free diagnostics, `./setup.sh secrets` (or `./setup.sh secrets start --json` / `./setup.sh secrets status --json` on SSH/headless hosts) for the one-shot `127.0.0.1` browser vault, and `./setup.sh wake-setup` / `./setup.sh push-setup` for Wake/Push credentials.
 
 ## Web App Forms & Inputs
 - On all non-authentication web app `<form>` elements, set `autocomplete="off"`.
@@ -20,4 +20,4 @@ description: Mandatory global safety, autofill-suppression, dark-mode Google Sig
 - When embedding Google Identity Services `renderButton` on a page using `color-scheme: light dark`, style the container's iframe with `color-scheme: light; background: transparent;` and use `theme: window.matchMedia("(prefers-color-scheme: dark)").matches ? "filled_black" : "outline"` (updating live on `matchMedia` change events) so Chromium does not paint a white box/outline around the button.
 
 ## Public-Repo Hygiene
-- Keep all personal domains, personal emails, GCP project IDs, Cloudflare Tunnel UUIDs, and credentials strictly in gitignored `.env`, `.setup/`, `data/`, or `/etc/` files — never in committed source code, docs, skills, or tests.
+- Keep all personal domains, personal emails, GCP project IDs, Cloudflare Tunnel UUIDs, and credentials strictly in gitignored `.env`, `.setup/`, `catalog.local.json`, `ops/generated/`, `data/`, or `/etc/` files — never in committed source code, docs, skills, or tests.

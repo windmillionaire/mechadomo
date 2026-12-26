@@ -1,26 +1,22 @@
-# Backup & Restore Guide (WAL-Safe SQLite + Uploads + Toolbox State)
+# Backup, Restore & Safe Update Guide (WAL-Safe SQLite + Uploads + Overlay)
 
-All Personal Toolbox apps (see `catalog.json`, currently 9 bundled apps) store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`, `org-docs/`) and any local drop-in parser hooks (`data/custom_*.py`).
+All Personal Toolbox apps (see [`catalog.json`](../catalog.json) + optional gitignored `catalog.local.json`) store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`, `org-docs/`) and any local drop-in customizations (`data/custom_*`, including `custom_prompt.md`, `custom_parsers.py`, `custom_broker_parsers.py`, and `custom_tax_rules.json`).
 
-Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt database if a write happens mid-copy. `./setup.sh backup` solves this safely with zero downtime.
+Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt database if a write happens mid-copy. `./setup.sh backup` solves this safely with zero downtime, atomic `fcntl.flock` locking (`.setup/backup.lock` + `/run/suite-backup/active.lock` so idle auto-shutdown never interrupts a backup), and per-scope content digests (`digests_by_scope`) so `--if-changed` works accurately for both full-suite and single-app runs.
 
 ## What Gets Backed Up
 
 1. **Every enabled app's SQLite database (WAL-safe):** Snapshotted online via Python's `sqlite3.Connection.backup()`, verified with `PRAGMA integrity_check`, and hashed with SHA-256.
-2. **Persistent user files & custom hooks** (driven by each app's `backup.include_globs` in `catalog.json`):
-   - `study`: `data/users/*/topics/**`
-   - `travel`: `data/trips/**`
-   - `portfolio`: `data/users/*/statements/**`, `data/custom_*.py`
-   - `spending`: `data/custom_*.py`
-   - `health`: `data/users/*/lab-files/**`
-   - `focus`: SQLite DB only (all persistent data is in SQLite)
-   - `language`: SQLite DB only (ephemeral `tts/` and `recordings/` are excluded)
-   - `giving`: `data/custom_*.py`, `data/users/*/org-docs/**`
-   - `tax`: SQLite DB only (all persistent data is in SQLite)
-   - Ephemeral directories (`workspace/`, `parse-jobs/`, `categorize-jobs/`, `gemini-state/`, `tts/`, `recordings/`, `*.db-wal`, `*.db-shm`) are excluded automatically.
-3. **Toolbox configuration & local repo overlay:**
-   - Non-secret `.setup/` config (`answers.json`, `backup.json`) and local allowlist JSONs under `~/.config/toolbox/allowlists/` (when using local allowlist mode).
-   - `toolbox-git-overlay/`: current commit SHA, branch, `git diff` patch, and (when ahead of `origin`) a `git bundle` of any unpushed local commits.
+2. **Persistent user files & local drop-in overrides** (driven by each app's `backup.include_globs` in `catalog.json` / `catalog.local.json`):
+   - Every bundled app automatically includes `data/custom_*` (preserving `custom_prompt.md`, custom CSV parsers, and `custom_tax_rules.json`).
+   - App-specific uploads include `study` (`data/users/*/topics/**`), `travel` (`data/trips/**`), `portfolio` (`data/users/*/statements/**`), `health` (`data/users/*/lab-files/**`), and `giving` (`data/users/*/org-docs/**`).
+   - Ephemeral directories and WAL sidecars (`workspace/`, `parse-jobs/`, `categorize-jobs/`, `gemini-state/`, `tts/`, `recordings/`, `*.db-wal`, `*.db-shm`) are excluded automatically.
+3. **Toolbox configuration, rendered ops & local repo overlay (`toolbox-git-overlay/`):**
+   - Non-secret `.setup/` files (`answers.json`, `backup.json`).
+   - Optional gitignored **`catalog.local.json`** (custom local apps & port/metadata overrides).
+   - Non-secret rendered **`ops/generated/`** files (systemd units, `cloudflared-config.yml`, `apply-host.sh`, `worker-deploy.sh`, `apps.json` — automatically filtering out any `.env`, `*.env`, `*.key`, `*.pem`, `*.p12`, `*.age`, `*secret*`, `*token*`, or `*credential*` files).
+   - Allowlist JSON files from the **effective `allowlist_dir`** (resolved in order: `allowlist_dir` in `.setup/answers.json` → parent of `ALLOWLIST_FILE` in configured app `.env` files → `/var/lib/wake-hub/allowlists` when `wake_mode == "gce"` → `~/.config/toolbox/allowlists`).
+   - Git state: `overlay-meta.json` (HEAD SHA, branch, dirty flag), `local-uncommitted.patch` when tracked files have uncommitted edits, and `unpushed-commits.bundle` containing unpushed local commits ahead of upstream `@{u}` — or, for local branches such as `custom/*` without an upstream tracking branch, automatically falling back to `git merge-base HEAD origin/main` (or `origin/master`).
 4. **Secrets hygiene:** `.env` files (API keys, `APP_SECRET_KEY`s, bridge tokens) are **excluded by default**. Keep your API keys and OAuth client ID in your password manager (or export a passphrase-encrypted `.env` backup separately when needed).
 
 ---
@@ -63,7 +59,7 @@ gcloud storage buckets add-iam-policy-binding "$BUCKET" \
   --role="roles/storage.objectUser"
 ```
 
-Then configure `.setup/backup.json` (or via `.setup/answers.json`):
+Then configure `.setup/backup.json` (or via the `"backup"` block in `.setup/answers.json`):
 
 ```json
 {
@@ -90,41 +86,54 @@ If you want financial and health backups encrypted **before** leaving your host 
 
 ---
 
-## Alternative Backends (Home Server / VPS)
+## Alternative Backends (Home Server / VPS) — Full Backup & Restore Parity
 
-- **`rclone`** (Google Drive, Backblaze B2, Cloudflare R2, S3): `"backend": "rclone"`, `"target": "gdrive:toolbox-backups"`.
-- **`rsync`** (SSH NAS / second Linux box): `"backend": "rsync"`, `"target": "backup@nas.local:/volume1/toolbox-backups"`.
-- **`local`** (attached USB drive / local snapshot dir): `"backend": "local"`, `"target": "/mnt/backup/toolbox"`.
+All four backends support **both** `./setup.sh backup` and `./setup.sh restore` (plaintext `/latest` snapshots and `.tar.gz.age` encrypted archives):
 
----
-
-## Automated Scheduling (Including Auto-Sleeping VMs)
-
-On an auto-sleeping GCE VM, a regular 3 AM cron job rarely runs because the VM is asleep overnight. Toolbox solves this two ways:
-
-1. **`suite-backup.timer` (`Persistent=true`):** Runs daily and automatically catches up shortly after boot if a scheduled run was missed while asleep.
-2. **Pre-shutdown backup hook in `host/devbox-idle-shutdown`:** Right before powering off after 45 min idle, `devbox-idle-shutdown` calls `/usr/local/bin/toolbox-pre-shutdown-backup` (`--if-changed`). If no DB or file changed since the last backup, it exits in <1 second; if you logged transactions, labs, or notes, it snapshots and syncs to GCS right before sleeping.
+- **`gcs`:** `"backend": "gcs"`, `"target": "gs://YOUR_PROJECT-toolbox-backups"`
+- **`rclone`** (Google Drive, Backblaze B2, Cloudflare R2, S3): `"backend": "rclone"`, `"target": "gdrive:toolbox-backups"` (restore via `--from gdrive:toolbox-backups` or `--from rclone://gdrive:toolbox-backups`, optional `--backend rclone`)
+- **`rsync`** (SSH NAS / second Linux box): `"backend": "rsync"`, `"target": "backup@nas.local:/volume1/toolbox-backups"` (restore via `--from backup@nas.local:/volume1/toolbox-backups` or `--from rsync://...`, optional `--backend rsync`)
+- **`local`** (attached USB drive / local snapshot dir): `"backend": "local"`, `"target": "/mnt/backup/toolbox"`
 
 ---
 
-## Commands: Run, Check Status, and Restore
+## Automated Scheduling & Automatic Pre-Update Snapshots
+
+1. **`suite-backup.timer` (`Persistent=true`):** Installed via `sudo ops/generated/apply-host.sh` when backups are enabled; runs daily and catches up shortly after boot if a scheduled run was missed while asleep.
+2. **Pre-shutdown backup hook (`toolbox-pre-shutdown-backup`):** On auto-sleeping GCE VMs, right before powering off after 45 min idle, `devbox-idle-shutdown` runs `backup --if-changed`. If nothing changed, it exits in <1 second; if you logged transactions, labs, or notes, it snapshots and syncs before sleeping.
+3. **Automatic local pre-update SQLite snapshots (`./setup.sh update`):**
+   - If a backup target is configured in `.setup/backup.json`, `./setup.sh update` runs a pre-update `backup --if-changed`.
+   - Even when **no** remote backup target is configured, `./setup.sh update` automatically takes a verified WAL-safe local SQLite snapshot of every configured app under **`.setup/pre-update-snapshots/<timestamp>/`** (`chmod 600`, `PRAGMA integrity_check` verified, retaining the 3 most recent snapshots) before pulling `git pull --ff-only`, refreshing root/app `.venv`s (including `packages/toolbox-core`), running tests, validating custom hooks, checking `docker/` drift, and restarting active `systemd --user` (zero `sudo`) or `system` units! Pass `--skip-backup` to bypass.
+
+---
+
+## Commands: Backup, Verify, Restore & Overlay Recovery
 
 ```bash
-# Run an immediate backup now
+# Run an immediate backup now (optional: --app <key> --dry-run --force)
 ./setup.sh backup --json
 
-# Only upload if DBs/files changed since last successful run
+# Only upload if DBs, files, or overlay changed since the last run for this scope
 ./setup.sh backup --if-changed --json
 
-# Inspect last backup timestamp, sizes, and integrity status
+# Inspect configured backend, last backup timestamp, sizes, and integrity status
 ./setup.sh backup status --json
 
-# Dry-run restore (verifies manifest SHA-256 checksums & SQLite integrity without touching live data)
-./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --dry-run
+# Dry-run restore across any backend (verifies SHA-256 checksums, SQLite integrity & available overlay)
+./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --dry-run --restore-overlay --json
+./setup.sh restore --from gdrive:toolbox-backups --backend rclone --dry-run --json
+./setup.sh restore --from backup@nas.local:/volume1/toolbox-backups --backend rsync --dry-run --json
 
-# Restore a single app (stops service, saves .pre-restore-<ts> copy, restores DB + files, restarts)
-./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --app spending
+# Restore a single app (automatically stops active systemd --user service with zero sudo,
+# saves .pre-restore-<ts> copy, restores DB + files, and restarts)
+./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --app spending --json
 
-# Restore an age-encrypted archive
-./setup.sh restore --from /path/to/toolbox-backup-*.tar.gz.age --age-identity /path/to/toolbox-backup-key.txt
+# Restore apps AND toolbox overlay (.setup/answers.json, .setup/backup.json, catalog.local.json,
+# and effective allowlist JSONs — saving .pre-restore-<ts> copies of existing files)
+./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --restore-overlay --json
+
+# Restore an age-encrypted archive from any backend
+./setup.sh restore --from /path/to/toolbox-backup-*.tar.gz.age --age-identity /path/to/toolbox-backup-key.txt --json
 ```
+
+> **Restore service-safety note:** On rootless `systemd --user` installs, restore stops and restarts active app services automatically with zero `sudo`. On legacy `system` systemd installs, restore attempts non-interactive `sudo -n systemctl stop`; if passwordless `sudo` isn't enabled, it aborts **before modifying any database** and prints the exact `sudo systemctl stop ... && ./setup.sh restore ... && sudo systemctl start ...` command.

@@ -2,41 +2,62 @@
 
 Personal Toolbox is intentionally built to be **tailored to your life by an AI coding assistant** — without leaking private financial data into chat transcripts and without creating painful `git pull` merge conflicts later.
 
-## The Two Customization Layers
+## Upgrade-Safe Customization Layers
 
-1. **Zero-code preferences (UI / Settings / AI Advisor proposals):**
-   - Business/LLC label (`llc_label` in Spending Tracker Settings — rename `"LLC"` to `"Business"`, `"Freelance"`, `"Rental"`, etc.), categories, merchant rules, opaque review threshold, Portfolio asset targets & IPS notes, Giving cause buckets & thesis notes, Health daily habits & med schedules, Focus context tags & experiment ideas, Language Lab profiles & flashcards, and Tax Checkup move checklists.
-2. **Upgrade-safe drop-in Python hooks (gitignored under `apps/<app>/data/`):**
-   - Custom bank & credit card CSV parsers for Spending Tracker (`apps/spending-tracker/data/custom_parsers.py`)
-   - Custom brokerage CSV parsers for Portfolio Planner (`apps/portfolio-planner/data/custom_broker_parsers.py`)
-   - Custom DAF / charitable giving CSV parsers for Giving Planner (`apps/giving-planner/data/custom_parsers.py`)
-   - Because these live inside gitignored `data/`, **`git pull` never conflicts** and **`./setup.sh backup` backs them up automatically** alongside your SQLite databases!
+Every customization layer below lives in gitignored `data/`, `.setup/`, `~/.config/toolbox/`, or `catalog.local.json` so **`git pull` / `./setup.sh update` never conflicts** and **`./setup.sh backup` captures your customizations automatically**:
 
----
-
-## Step 1: Privacy-Safe CSV Structure Inspection (Never Paste Statements into Chat)
-
-When adding a bank, credit card, or brokerage CSV that isn't built in (e.g., Amex, Capital One, Bank of America, Wells Fargo, Citi, Apple Card, Discover, Mercury, Ramp, IBKR, Robinhood, Betterment, TIAA, TSP):
-
-1. Download a CSV export to a local path on your machine.
-2. Have your AI assistant run the **offline structural inspector**:
-   ```bash
-   ./setup.sh customize inspect-csv /path/to/export.csv --json
-   ```
-3. `inspect-csv` prints **only** structural metadata — zero merchant names, zero account numbers, zero dollar amounts:
-   - Header row index, preamble line count, and exact normalized column names
-   - Detected date format(s) (`MM/DD/YYYY`, `YYYY-MM-DD`, `DD/MM/YYYY`, etc.)
-   - Amount layout (`single_signed`, `split_debit_credit`, `split_withdrawal_deposit`) and positive/negative sign counts
-   - Low-cardinality enum column values (`Status`, `Type`, `Action`, `Category`)
-   - Whether a built-in Spending Tracker, Portfolio Planner, or Giving Planner dialect already matches
+1. **UI preferences & structured WAL-safe config (`./setup.sh customize apply-config`):**
+   - Configure categories, merchant rules, business/LLC label (`llc_label`), daily habits, meds, protocols, focus tags/experiment ideas, and giving causes either in the UI / via AI Advisor 1-click proposals OR declaratively via `./setup.sh customize apply-config`.
+2. **Per-app AI prompt & workspace notes overrides:**
+   - `apps/<app>/data/custom_prompt.md` — mtime-cached by `toolbox_core.overrides.load_custom_prompt()` and appended cleanly to advisor/studio instructions across all bundled apps (gitignored & auto-backed up via `data/custom_*`).
+   - `<!-- toolbox:user-notes -->` in `study` (`apps/study-studio`) and `travel` (`apps/travel-planner`) workspace `AGENTS.md` files — `toolbox_core.overrides.merge_managed_markdown()` regenerates managed instructions while preserving anything you write below `<!-- toolbox:user-notes -->`.
+3. **Custom Tax Year Rules (`apps/tax-checkup/data/custom_tax_rules.json`):**
+   - Mtime-cached JSON overlay loaded and schema-validated by `tax_engine.py` via `toolbox_core.overrides.load_custom_json()` for future tax years or custom federal/CA/NY/NYC brackets and rates.
+4. **Drop-in CSV parser hooks (`apps/<app>/data/custom_*.py`):**
+   - Spending Tracker: `apps/spending-tracker/data/custom_parsers.py`
+   - Portfolio Planner: `apps/portfolio-planner/data/custom_broker_parsers.py`
+   - Giving Planner: `apps/giving-planner/data/custom_parsers.py`
+5. **Extensible Docker sandbox (`docker/agent.local.Dockerfile`, `.setup/sandbox.json`, `~/.config/toolbox/sandbox-bin`):**
+   - Add extra `apt`/`pip` packages, custom Dockerfile layers, or read-only helper scripts without touching tracked `docker/agent.Dockerfile`.
+6. **Custom local apps (`./setup.sh scaffold` + `catalog.local.json`):**
+   - Scaffold new `packages/toolbox-core`-backed apps into `apps/<key>/` and register them in gitignored `catalog.local.json` — zero edits to `catalog.json`, sibling `config.py` files, or Wake Portal CSS/JS!
 
 ---
 
-## Step 2: Customizing Spending Tracker (`apps/spending-tracker/data/custom_parsers.py`)
+## 1. Privacy-Safe CSV Customization Loop (Never Paste Statements into Chat)
 
-Built-in dialects already handle **Chase Credit Card**, **Chase Personal/Business Checking**, **Schwab Checking**, **Schwab Brokerage Cash**, and a **generic fallback**.
+When adding a bank, credit card, brokerage, or DAF CSV that isn't built in (e.g., Amex, Capital One, Bank of America, Wells Fargo, Citi, Apple Card, Discover, Mercury, Ramp, IBKR, Robinhood, Betterment, Fidelity Charitable, Vanguard Charitable, TIAA, TSP), run the full local loop:
 
-To add native support for your own banks or credit cards, your assistant creates `apps/spending-tracker/data/custom_parsers.py` exporting any of these optional symbols:
+```bash
+# 1. Inspect CSV structure locally (zero merchant names, account numbers, or dollar amounts)
+./setup.sh customize inspect-csv /path/to/export.csv --json
+
+# 2. Generate a schema-compliant data/custom_*.py stub tailored to the inspected columns
+./setup.sh customize scaffold --app spending /path/to/export.csv --name amex_card --write --json
+# (Pass --overwrite to replace an existing custom hook file; omit --write to preview first)
+
+# 3. Validate syntax, exports, and synthetic-row contract
+./setup.sh customize test-hooks --app spending --json
+
+# 4. Dry-run the app's real parser in its .venv against the real CSV (returns ONLY aggregate stats!)
+./setup.sh customize dry-run --app spending /path/to/export.csv --json
+
+# 5. Reload the app (validates hooks, restarts service, waits for /healthz) & run tests
+./setup.sh reload --app spending --json
+./setup.sh test --app spending --json
+```
+
+Both `inspect-csv` and `dry-run` are strictly privacy-safe:
+- `inspect-csv` (optional `--max-rows N`, default `500`) outputs **only** header row index, preamble line count, normalized column names, detected date format(s), amount layout (`single_signed`, `split_debit_credit`, `split_withdrawal_deposit`) and sign counts, low-cardinality enum values (`Status`, `Type`, `Action`, `Category`), and whether a built-in Spending, Portfolio, or Giving dialect already matches.
+- `dry-run` runs the app's real parser inside its `.venv` and emits **only** aggregate counts/totals/date spans — never merchant descriptions, tickers, organization names, account masks, or individual dollar amounts.
+
+---
+
+## 2. Drop-In CSV Hook Contracts
+
+### Spending Tracker (`apps/spending-tracker/data/custom_parsers.py`)
+
+Built-in dialects handle **Chase Credit Card**, **Chase Personal/Business Checking**, **Schwab Checking**, **Schwab Brokerage Cash**, and a **generic fallback**. Export any of these optional symbols:
 
 ```python
 """Local custom bank/card CSV parsers for Spending Tracker (gitignored & backed up)."""
@@ -94,18 +115,9 @@ CUSTOM_MERCHANT_HINTS = {
 }
 ```
 
-Validate your custom hooks and run Spending Tracker's tests:
+### Portfolio Planner (`apps/portfolio-planner/data/custom_broker_parsers.py`)
 
-```bash
-./setup.sh customize test-hooks --app spending --json
-(cd apps/spending-tracker && .venv/bin/pytest -v)
-```
-
----
-
-## Step 3: Customizing Portfolio Planner (`apps/portfolio-planner/data/custom_broker_parsers.py`)
-
-Built-in parsers handle **Fidelity**, **Vanguard**, **Schwab**, **E\*TRADE**, and generic CSVs. To add another brokerage (e.g. Interactive Brokers, Robinhood, Betterment, Merrill, Empower, TIAA, TSP), create `apps/portfolio-planner/data/custom_broker_parsers.py` exporting `CUSTOM_BROKER_CSV_PARSERS`:
+Built-in parsers handle **Fidelity**, **Vanguard**, **Schwab**, **E\*TRADE**, and generic CSVs. Export `CUSTOM_BROKER_CSV_PARSERS`:
 
 ```python
 """Local custom brokerage CSV parsers for Portfolio Planner (gitignored & backed up)."""
@@ -145,21 +157,11 @@ def parse_my_broker(raw_bytes: bytes, filename: str) -> dict[str, Any] | None:
 CUSTOM_BROKER_CSV_PARSERS = [parse_my_broker]
 ```
 
-Prefer the canonical keys shown above (`account_name`, `account_mask`, `as_of_date`, `is_cash`). `parse_csv_statement()` also automatically normalizes missing fields (`account_type`, `tax_bucket`, `computed_total_usd`, `reported_total_usd`, `is_cash`, `scrubbed_preview`, `pii_redactions`) and scrubs PII (account numbers, SSNs, emails, phone numbers) on custom parser results before staging.
+Prefer the canonical keys above (`account_name`, `account_mask`, `as_of_date`, `is_cash`). `parse_csv_statement()` automatically normalizes missing fields and scrubs PII (account numbers, SSNs, emails, phone numbers) before staging.
 
-Validate with:
-```bash
-./setup.sh customize test-hooks --app portfolio --json
-(cd apps/portfolio-planner && .venv/bin/pytest -v)
-```
+### Giving Planner (`apps/giving-planner/data/custom_parsers.py`)
 
----
-
-## Step 4: Customizing Giving Planner (`apps/giving-planner/data/custom_parsers.py`)
-
-Built-in dialects already handle **Schwab Charitable / DAFgiving360** (Grant History, Contribution History, Positions Snapshot, Combined Activity), **Schwab Brokerage charitable share transfers**, and a generic CSV fallback (plus interactive column mapping in the UI).
-
-To add native support for another DAF provider (e.g. Fidelity Charitable, Vanguard Charitable, Daffy, Charityvest, Benevity), create `apps/giving-planner/data/custom_parsers.py` exporting `CUSTOM_GIVING_DIALECTS`:
+Built-in dialects handle **Schwab Charitable / DAFgiving360** (Grant History, Contribution History, Positions Snapshot, Combined Activity), **Schwab Brokerage charitable share transfers**, and generic CSVs (plus interactive column mapping in the UI). Export `CUSTOM_GIVING_DIALECTS`:
 
 ```python
 """Local custom DAF / giving CSV parsers for Giving Planner (gitignored & backed up)."""
@@ -198,19 +200,119 @@ CUSTOM_GIVING_DIALECTS = [
 ]
 ```
 
-Return `"kind": "grant"` (for charitable grants) or `"kind": "contribution"` (for DAF contributions with `contrib_date`, `fmv_usd`, `asset_kind`, `symbol`, `shares`), or `None` to skip a row. `parse_giving_csv()` normalizes missing optional defaults and scrubs PII automatically.
+Return `"kind": "grant"` or `"kind": "contribution"` (with `contrib_date`, `fmv_usd`, `asset_kind`, `symbol`, `shares`), or `None` to skip a row. Validate across one or multiple apps:
 
-Validate one or multiple apps at once:
 ```bash
-./setup.sh customize test-hooks --app giving --json
 ./setup.sh customize test-hooks --app spending --app portfolio --app giving --json
-(cd apps/giving-planner && .venv/bin/pytest -v)
 ```
 
 ---
 
-## Step 5: Deeper Source Customizations & Adding a New App
+## 3. Structured Non-Secret Config (`apply-config`), Custom Prompts & Tax Rules
 
-If you want to customize UI views, charts, prompts, or build a brand-new Toolbox app:
-1. Create a local git branch (`git checkout -b custom/my-toolbox`) so upstream updates rebase cleanly — `./setup.sh backup` automatically snapshots any unpushed local commits/diffs in `toolbox-git-overlay/`.
-2. Have your AI assistant follow `.agents/skills/toolbox-ux/SKILL.md` and `.agents/skills/toolbox-hosting/SKILL.md` (and check `catalog.json` for unused ports and jewel hues) so your customizations stay 100% consistent with Editorial Jewel styling, the `⊞` Suite Switcher, autofill suppression, and localhost-only cookie isolation.
+### Structured WAL-Safe Config (`./setup.sh customize apply-config`)
+
+Apply non-secret JSON configuration cleanly through an app's own WAL-safe `db.py` (supports `--dry-run` validation and rejects any secret-like keys):
+
+```bash
+./setup.sh customize apply-config --app spending my-spending-config.json --email you@gmail.com --dry-run --json
+./setup.sh customize apply-config --app spending my-spending-config.json --email you@gmail.com --json
+```
+
+Supported apps and top-level JSON sections:
+- **`spending`:** `settings` (e.g. `llc_label`, opaque threshold), `categories`, `rules`, `user_email`
+- **`health`:** `profile`, `habits`, `meds`, `interventions`, `protocols`, `user_email`
+- **`focus`:** `profile`, `tags`, `medications`, `ideas` / `custom_ideas`, `user_email`
+- **`giving`:** `settings`, `causes`, `user_email`
+
+### Per-App AI Prompt Override (`apps/<app>/data/custom_prompt.md`)
+
+Drop a gitignored Markdown file at `apps/<app>/data/custom_prompt.md` in any bundled app to tailor advisor tone, terminology, guardrails, or personal conventions. `toolbox_core.overrides.load_custom_prompt()` caches it by `mtime` + size (hot-reloads without restarting) and `./setup.sh backup` includes it automatically via `data/custom_*`.
+
+### Marker-Preserving Workspace Notes (`<!-- toolbox:user-notes -->`)
+
+In **Study Studio** (`study`) and **Travel Planner** (`travel`), workspace `AGENTS.md` files are regenerated automatically as trips/topics evolve. Anything placed below the `<!-- toolbox:user-notes -->` HTML comment marker is preserved verbatim across regenerations via `toolbox_core.overrides.merge_managed_markdown()`.
+
+### Custom Tax Year Rules (`apps/tax-checkup/data/custom_tax_rules.json`)
+
+Extend or override Tax Checkup's built-in tax tables for future tax years without editing source code by creating gitignored `apps/tax-checkup/data/custom_tax_rules.json` (mtime-cached and validated by `tax_engine.py`, backed up via `data/custom_*`). Top-level sections are `federal`, `ca`, `ny`, and `nyc` / `nyc_resident_brackets`, keyed by 4-digit tax year (e.g. `"2027"`):
+
+```json
+{
+  "federal": {
+    "2027": {
+      "projected": true,
+      "standard_deduction": { "single": 16500, "mfj": 33000 }
+    }
+  },
+  "ca": {
+    "2027": {
+      "sdi_rate": 0.012
+    }
+  }
+}
+```
+
+---
+
+## 4. Extensible Docker Sandbox (Zero Tracked Dockerfile Edits)
+
+Every app shares the sandboxed container image built by `./setup.sh build-image` and invoked through `toolbox_core.sandbox.build_docker_sandbox_args()`. Extend the sandbox without modifying tracked `docker/agent.Dockerfile`:
+
+1. **Extra `apt` / `pip` packages (`.setup/sandbox.json`):** Create gitignored `.setup/sandbox.json` and rerun `./setup.sh build-image`:
+   ```json
+   {
+     "extra_apt_packages": ["graphviz", "sqlite3"],
+     "extra_pip_packages": ["polars", "tabulate"]
+   }
+   ```
+   `./setup.sh build-image` passes these as `EXTRA_APT_PACKAGES` and `EXTRA_PIP_PACKAGES` build args to `docker/agent.Dockerfile`.
+2. **Custom Dockerfile layer (`docker/agent.local.Dockerfile`):** Create gitignored `docker/agent.local.Dockerfile`. When its `FROM` references `study-agent:latest`, `suite-agent:latest`, or `${BASE_IMAGE}`, `./setup.sh build-image` automatically builds the base image first and stacks your local layer cleanly on top.
+3. **Read-only helper binaries/scripts (`~/.config/toolbox/sandbox-bin`):** Place executable scripts or tools in `~/.config/toolbox/sandbox-bin`. Whenever that directory exists on the host, `toolbox_core.sandbox.build_docker_sandbox_args()` automatically bind-mounts it to `/usr/local/toolbox-bin:ro` inside every sandbox container — no Docker image rebuild required!
+
+---
+
+## 5. Reviewing & Resolving AI-Captured Feedback
+
+Sandboxed advisors across all bundled apps can invoke `toolbox-feedback` to record PII-scrubbed capability gaps, parser snags, or user feature requests:
+
+```bash
+./setup.sh feedback --json                                      # list open items (default action: list)
+./setup.sh feedback list --app spending --trigger user_request --json
+./setup.sh feedback list --local --json                         # inspect local store/outbox directly
+./setup.sh feedback resolve <item_id> --status done --notes "Added Amex custom parser" --json
+```
+
+---
+
+## 6. Scaffolding a New App (`packages/toolbox-core` + `catalog.local.json`)
+
+To build a brand-new Toolbox app with zero upstream `git pull` merge conflicts:
+
+```bash
+./setup.sh scaffold notes --name "Notes Lab" \
+  --tagline "Private structured notes and AI research scratchpad" \
+  --category personal --json
+```
+
+Optional flags: `--port N` (defaults to next unused `:8170+` block), `--accent-light "#RRGGBB"`, `--accent-dark "#RRGGBB"`, `--accent-name "..."`, `--no-register`.
+
+What `./setup.sh scaffold` creates automatically:
+- A complete minimal FastAPI + SQLite app under `apps/<key>/` powered by `packages/toolbox-core` (auth, CSRF guard, host-only cookies, live-reloading allowlist, catalog-driven `⊞` Suite Switcher, Editorial Jewel CSS, and `tests/test_autofill_hygiene.py`).
+- An entry in gitignored **`catalog.local.json`** (automatically merged on top of `catalog.json` by `suite/`, `toolbox_core`, and `portal/` — zero merge conflicts on `./setup.sh update`!).
+- **Zero boilerplate edits across the repo:** The `⊞` Suite Switcher is catalog-driven across all apps (working in `local`, `domain + wake_mode: "none"`, and `wake_mode: "gce"` without editing sibling app `config.py` files), and Wake Portal reads app names and light/dark jewel accents dynamically from `catalog.json` / `catalog.local.json` (no Portal CSS/JS edits or Cloud Run redeploy needed!).
+
+Iterate, test, and register in your local install:
+
+```bash
+# Launch locally with dev-bypass auth and an isolated ephemeral data/ directory
+./setup.sh dev notes --ephemeral
+
+# Run ruff (using root ruff.toml), node --check, and pytest for your app
+./setup.sh test --app notes --json
+
+# Wire .env, rootless systemd --user unit, and cloudflared ingress
+./setup.sh install --agent --answers .setup/answers.json --json
+```
+
+For deeper modifications to existing bundled apps, create a local git branch (`git checkout -b custom/my-toolbox`) — `./setup.sh backup` automatically bundles unpushed local commits (falling back to `origin/main` when no upstream tracking branch is set) and uncommitted diffs in `toolbox-git-overlay/`. Follow `.agents/skills/toolbox-ux/SKILL.md` and `.agents/skills/toolbox-hosting/SKILL.md` (with Python `3.12` per `.python-version` and lint rules in `ruff.toml`) so your customizations stay 100% consistent with the suite.

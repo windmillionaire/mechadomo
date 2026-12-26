@@ -361,11 +361,53 @@ def test_pyproject_slim_dependencies_and_setup_sh_python_pin() -> None:
     assert proc.returncode == 0, proc.stderr
 
 
+def test_multi_assistant_discovery_shims_exist_and_enforce_safety() -> None:
+    shims = [
+        ROOT / "AGENTS.md",
+        ROOT / "CLAUDE.md",
+        ROOT / "GEMINI.md",
+        ROOT / ".cursor" / "rules" / "toolbox.mdc",
+        ROOT / ".github" / "copilot-instructions.md",
+    ]
+    required_secret_tokens = (
+        "GEMINI_API_KEY",
+        "YOUTUBE_API_KEY",
+        "PUSH_API_TOKEN",
+        "VAPID_PRIVATE_KEY",
+        ".env",
+    )
+    for path in shims:
+        assert path.is_file(), f"Missing multi-assistant discovery shim: {path.relative_to(ROOT)}"
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(ROOT)
+        assert "NEVER" in text, f"Missing hard prohibition wording in {rel}"
+        for token in required_secret_tokens:
+            assert token in text, f"Missing secret-safety token {token!r} in {rel}"
+        assert ".agents/skills/" in text, f"Missing bundled skills pointer in {rel}"
+        if path.name != "AGENTS.md":
+            assert "AGENTS.md" in text, f"Missing AGENTS.md pointer in {rel}"
+        assert 'autocomplete="off"' in text, f"Missing autofill suppression rule in {rel}"
+        assert "filled_black" in text, f"Missing dark-mode Google Sign-In rule in {rel}"
+
+    claude_md = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "@AGENTS.md" in claude_md
+    assert "@.agents/rules/toolbox-rules.md" in claude_md
+
+    cursor_mdc = (ROOT / ".cursor" / "rules" / "toolbox.mdc").read_text(encoding="utf-8")
+    assert cursor_mdc.startswith("---\n")
+    assert "description:" in cursor_mdc
+    assert "alwaysApply: true" in cursor_mdc
+
+
 def test_bundled_agent_skills_and_public_repo_hygiene() -> None:
     entrypoints = [
         ROOT / "AGENTS.md",
         ROOT / "CLAUDE.md",
+        ROOT / "GEMINI.md",
+        ROOT / ".cursor" / "rules" / "toolbox.mdc",
+        ROOT / ".github" / "copilot-instructions.md",
         ROOT / ".agents" / "rules" / "toolbox-rules.md",
+        ROOT / "README.md",
     ]
     for path in entrypoints:
         assert path.is_file(), f"Missing agent entrypoint: {path}"
@@ -378,14 +420,18 @@ def test_bundled_agent_skills_and_public_repo_hygiene() -> None:
         assert f"name: {skill}" in text
         skill_files.append(skill_file)
 
-    # Generic public-repo hygiene checks across bundled skills, entrypoints, and docs
+    # Generic public-repo hygiene & OAuth guidance checks across shims, rules, skills, and docs
     doc_files = sorted((ROOT / "docs").glob("*.md")) if (ROOT / "docs").is_dir() else []
+    oauth_anti_pattern_re = re.compile(r"\b(?:test users|publish app)\b", re.IGNORECASE)
     for path in [*entrypoints, *skill_files, *doc_files]:
         text = path.read_text(encoding="utf-8")
         rel = path.relative_to(ROOT)
         assert not _GOOGLE_API_KEY_RE.search(text), f"Real Google API key pattern found in {rel}"
         assert not _GOOGLE_OAUTH_SECRET_RE.search(text), f"Google OAuth client secret found in {rel}"
         assert not _PRIVATE_KEY_HEADER_RE.search(text), f"Private key PEM header found in {rel}"
+        assert not oauth_anti_pattern_re.search(text), (
+            f"OAuth docs should not instruct Test Users or Publish app in {rel}"
+        )
         for match in _EMAIL_RE.finditer(text):
             local = match.group(1).lower()
             domain = match.group(2).lower()

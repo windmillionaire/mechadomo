@@ -1,11 +1,12 @@
 ---
 name: toolbox-hosting
 description: >-
-  Host architecture, app contract, and onboarding runbook for Personal Toolbox
-  web apps hosted behind Cloudflare Tunnel (or a reverse proxy) with optional
-  Wake Portal (Cloud Run + Cloudflare Worker) and automated WAL-safe backups.
-  Use whenever deploying, exposing, updating, backing up, adding a new app,
-  or troubleshooting a Toolbox app, subdomain, systemd service, or idle rule.
+  Host architecture, `packages/toolbox-core` app contract, rootless
+  `systemd --user` + `ops/generated/apply-host.sh`, Cloudflare Tunnel,
+  optional Wake Portal / Web Push (`wake-setup`/`push-setup`), and WAL-safe
+  backup/restore runbook for Personal Toolbox web apps. Use whenever deploying,
+  exposing, updating, backing up, scaffolding/adding a new app, or
+  troubleshooting a Toolbox app, subdomain, systemd service, or idle rule.
 ---
 
 # Personal Toolbox Hosting & App Contract
@@ -14,26 +15,39 @@ Conventions and procedures for hosting multi-user Personal Toolbox web apps on a
 
 ## Host Architecture Overview
 
-- **App processes (`apps/*`):** Each enabled app runs as its own unprivileged FastAPI `systemd` service bound strictly to `127.0.0.1:<port>`, with its own isolated `.venv`, `.env` (`chmod 600`), and SQLite WAL `data/` directory.
-- **Shared Sandboxed Agent Runtime (`docker/agent.Dockerfile` + `host/setup-firewall.sh`):**
+- **Shared backend library (`packages/toolbox-core/`) & tooling:**
+  - All bundled and scaffolded apps build on `packages/toolbox-core` (Google ID-token auth, host-only cookies, CSRF origin guard, catalog-driven `⊞` Suite Switcher, mtime-cached allowlists & overrides, internal bridges, hardened Docker sandbox args, Sentry/uvicorn runtime, and `assert_ux_and_autofill_hygiene`).
+  - Shared linting rules live in root [`ruff.toml`](../../../ruff.toml) and Python is pinned to `3.12` in [`.python-version`](../../../.python-version).
+- **App processes & `service_scope` (`auto | user | system | local`):**
+  - Each enabled app runs as its own unprivileged FastAPI process bound strictly to `127.0.0.1:<port>`, with its own isolated `.venv`, `.env` (`chmod 600`), and SQLite WAL `data/` directory.
+  - **`service_scope: "auto"` (default):**
+    - Fresh single-user Linux domain installs default to **rootless `systemd --user`** (`~/.config/systemd/user/` + `loginctl enable-linger <user>`) — **zero `sudo`** for app installs, adding apps, reloads, `./setup.sh update`, or `./setup.sh restore`!
+    - Existing Linux hosts with `/etc/systemd/system/<app>.service` units default to **`"system"`**.
+    - macOS and `hosting_mode: "local"` default to **`"local"`** (PID-tracked under `.setup/pids/` and `.setup/logs/`).
+  - **Unified lifecycle CLI:** `./setup.sh start|stop|restart|reload|status|logs|remove` works transparently across `user`, `system`, and `local` scopes (`reload` validates custom hooks, restarts the app, and polls `/healthz`).
+  - **One auditable root apply script (`ops/generated/apply-host.sh`):** System-level host steps — `study-sandbox-firewall.service`, optional `suite-backup.timer`, optional GCE `wake-hub-sync`/`devbox-idle-shutdown` units, or legacy `service_scope: "system"` app units — consolidate into one flat, declarative, user-auditable `sudo ops/generated/apply-host.sh` (never runs repo Python as root).
+- **Extensible Sandboxed Agent Runtime (`docker/agent.Dockerfile` + `host/setup-firewall.sh`):**
   - Ephemeral `agy` agent turns run inside unprivileged Docker containers (`study-agent:latest` / `suite-agent:latest`, built matching host `UID:GID`) attached to `study_sandbox_net` with `iptables` blocking cloud metadata (`169.254.0.0/16`) and RFC1918/host-bridge ranges.
+  - Extend without modifying tracked files via gitignored `.setup/sandbox.json` (`extra_apt_packages`/`extra_pip_packages`), gitignored `docker/agent.local.Dockerfile` (stacks cleanly on the base image via `./setup.sh build-image`), and `~/.config/toolbox/sandbox-bin` (auto-mounted to `/usr/local/toolbox-bin:ro` by `toolbox_core.sandbox.build_docker_sandbox_args()`).
 - **Cloudflare Tunnel (`cloudflared.service`):**
-  - Outbound QUIC tunnel requiring zero open inbound ports (`80`/`443` closed) and surviving ephemeral IP changes.
-  - Stick to single-level subdomains under `<base-domain>` (`<app>.<base-domain>`, `artifacts.<base-domain>`) for free Cloudflare Universal SSL.
-  - `./setup.sh --agent` renders a unified `ops/generated/cloudflared-config.yml` for all selected apps.
-- **Allowlists (Two Modes):**
-  - **Local mode (home box / always-on VPS):** `./setup.sh users add/remove` writes atomic `0600` JSON files to `<allowlist_dir>/<app>.json` (default `~/.config/toolbox/allowlists/`), giving every app live-reloading allowlists and the `⊞` Suite Switcher without Cloud Run or GCS.
+  - Outbound QUIC tunnel requiring zero open inbound ports (`80`/`443` closed) and surviving ephemeral IP changes. Stick to single-level subdomains under `<base-domain>` (`<app>.<base-domain>`, `artifacts.<base-domain>`) for free Cloudflare Universal SSL.
+  - `./setup.sh install` renders unified `ops/generated/cloudflared-config.yml` across all configured apps while preserving any real Tunnel UUID and credentials-file path already in `/etc/cloudflared/config.yml`.
+- **Allowlists & Catalog-Driven Suite Switcher (Three Modes):**
+  - `toolbox_core.config.build_suite_switcher_payload()` reads `catalog.json` + optional gitignored `catalog.local.json` and works automatically across **`local`** (scans sibling `.env` files + effective ports → `http://127.0.0.1:<port>`), **`domain + wake_mode: "none"`** (scans local allowlist dir `~/.config/toolbox/allowlists/` + `BASE_DOMAIN`), and **`wake_mode: "gce"`** (scans `/var/lib/wake-hub/allowlists/` + `WAKE_ORIGIN`).
   - **Wake Portal mode (optional, for on-demand GCE VMs):**
-    - `portal/` runs on Cloud Run (`https://wake.<base-domain>`), storing canonical `apps.json` in a private versioned GCS bucket and exposing `/admin` (super-admins only) and `/internal/allowlists` (`ETag` + `SYNC_TOKEN`). Note: Cloud Run reserves `/healthz`; use `/api/health` or `/api/public-config` to probe `wake.<base-domain>`.
-    - `worker/` (Cloudflare Worker) routes hostnames in `APP_ROUTES` JSON, passing traffic through when awake and redirecting HTTP `530` HTML `GET` requests to `https://wake.<base-domain>/?next=<app_key>` when asleep (leaving `/healthz` untouched).
-    - `host/allowlist_sync.py` (`wake-hub-sync.timer`, every 30s) pulls `/internal/allowlists` and atomically writes `/var/lib/wake-hub/allowlists/<app_key>.json` (`0600`).
-    - `host/devbox-idle-shutdown` (`devbox-idle-shutdown.timer`, every 5 min) powers off after 45 min idle unless `/run/*/last-active` was touched in the last 10 min, a Docker container has label `wake-hub.keep-awake=true` or matches `^(study-run-|app-run-)`, SSH is active, a backup lock is active, `agy`/`gcloud`/`pytest`/`make` is running, or 5-min load > 0.30. Optionally triggers a pre-shutdown `--if-changed` backup hook right before `poweroff`.
-- **Automated Backups (`suite/backup.py` + `host/suite-backup.{service,timer}`):**
-  - Takes WAL-safe `sqlite3.Connection.backup()` snapshots + `PRAGMA integrity_check` + persistent uploads + local custom hooks + `toolbox` non-secret config & git overlay (never `.env` secrets by default), syncing via `gcloud storage rsync` (private versioned GCS bucket), `rclone`, `rsync`, or `local` with optional client-side `age` public-key encryption.
+    - Use `./setup.sh wake-setup --json` and `./setup.sh push-setup --json` as the primary secret-safe setup workflow (never prints `SYNC_TOKEN`, `VAPID_PRIVATE_KEY`, or `PUSH_API_TOKEN`; merges all configured apps into `APP_ROUTES`).
+    - `portal/` runs on Cloud Run (`https://wake.<base-domain>`), loading app names and light/dark jewel accents **dynamically from `catalog.json`** (no Portal CSS/JS edits or Cloud Run redeploy needed for new local apps!). Note: Cloud Run reserves `/healthz`; probe `wake.<base-domain>` via `/api/health` or `/api/public-config`.
+    - `worker/` routes hostnames in `APP_ROUTES`, redirects HTTP `530` HTML `GET` requests to `WAKE_URL?next=<app_key>` (leaving `/healthz` untouched), and optionally runs the KV-backed multi-app Web Push hub (`/_toolbox/push/*`, preserving `PUSH_KV_ID`/`PUSH_CRON`/`DISABLE_PUSH` in `ops/generated/worker-deploy.sh`).
+    - `host/allowlist_sync.py` (`wake-hub-sync.timer`, every 30s) pulls `/internal/allowlists` (`ETag` + `SYNC_TOKEN`) into `/var/lib/wake-hub/allowlists/<app_key>.json` (`0600`).
+    - `host/devbox-idle-shutdown` (`devbox-idle-shutdown.timer`, every 5 min) powers off after 45 min idle unless `/run/*/last-active` was touched recently, a Docker container has label `wake-hub.keep-awake=true` or matches `^(study-run-|app-run-)`, SSH is active, `/run/suite-backup/active.lock` is active, `agy`/`gcloud`/`pytest`/`make` is running, or 5-min load > 0.30.
+- **Automated Backups & Safe Updates (`suite/backup.py`, `suite/update.py`):**
+  - WAL-safe `sqlite3.Connection.backup()` + `PRAGMA integrity_check` + persistent uploads + `data/custom_*` + `toolbox-git-overlay/` (`.setup/{answers,backup}.json`, `catalog.local.json`, non-secret `ops/generated/`, effective `allowlist_dir`, `local-uncommitted.patch`, and `unpushed-commits.bundle` with `origin/main` fallback for local `custom/*` branches).
+  - Full backup & **restore** parity across `gcs`, `rclone`, `rsync`, and `local` (with optional `age` encryption and `--restore-overlay`).
+  - `./setup.sh update` takes a pre-update backup (or automatic local WAL-safe SQLite snapshots under `.setup/pre-update-snapshots/<ts>/` retaining 3 snapshots when no remote backup target is configured) before `git pull --ff-only`, `.venv` refresh, pytest, hook validation, `docker/` drift check, and active service restarts.
 
 ## Allocated Local Ports
 
-Check root `catalog.json` (or run `./setup.sh catalog --json`) for the live source of truth. Keep all app servers bound strictly to `127.0.0.1`:
+Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh catalog --json`) as the live source of truth. Keep all app servers bound strictly to `127.0.0.1`:
 
 | Port(s) | Subdomain(s) | App Key | Path & Service |
 | :--- | :--- | :--- | :--- |
@@ -46,27 +60,36 @@ Check root `catalog.json` (or run `./setup.sh catalog --json`) for the live sour
 | `127.0.0.1:8140` | `language.*` | `language` | `apps/language-lab` (`language-lab.service`) |
 | `127.0.0.1:8150` | `giving.*` | `giving` | `apps/giving-planner` (`giving-planner.service`) |
 | `127.0.0.1:8160` | `tax.*` | `tax` | `apps/tax-checkup` (`tax-checkup.service`) |
-| `127.0.0.1:8170+` | `<app>.*` | New app | Check `catalog.json` first and assign the next unused `:8170+` block (step by 10) |
+| `127.0.0.1:8170+` | `<app>.*` | New app | Auto-assigned by `./setup.sh scaffold` (step by 10) in gitignored `catalog.local.json` |
 
 ## Standard Contract for Every Toolbox App
 
-1. **Localhost binding:** Bind strictly to `127.0.0.1:<port>` (plus a second port & `<app>-artifacts.<domain>` origin if serving untrusted/AI-generated HTML).
+1. **Shared `toolbox-core` foundation & localhost binding:** Build on `packages/toolbox-core` and bind strictly to `127.0.0.1:<port>` (plus a second port & `<app>-artifacts.<domain>` origin if serving untrusted/AI-generated HTML).
 2. **Auth & cookie isolation:**
-   - Reuse the shared Google Identity Services Web OAuth Client ID (add `https://<app>.<domain>` to Authorized JavaScript Origins).
+   - Reuse the shared Google Identity Services Web OAuth Client ID (add `https://<app>.<domain>` to Authorized JavaScript Origins on Google Auth Platform → External → Web application client; no redirect URI or Google verification review needed for basic GIS ID-token sign-in).
    - Issue **strictly host-only** session cookies (`HttpOnly`, `Secure` on HTTPS, `SameSite=Lax`, **no** wildcard `Domain=.<domain>` cookie) signed with a **distinct** 64-hex `APP_SECRET_KEY` per app.
    - Enforce per-app roles (`admin`/`member`) on every authenticated request.
-3. **Live-reloading allowlist (`ALLOWLIST_FILE`):**
-   - Support `ALLOWLIST_FILE` pointing at `<allowlist_dir>/<app_key>.json` with `mtime`-cached JSON reload, falling back safely to last-known-good or `.env` `ADMIN_EMAILS`/`MEMBER_EMAILS`.
-4. **Health endpoint & Cloudflare WAF path hygiene:** Expose unauthenticated `GET /healthz` returning `200 {"ok": true}` (note Cloudflare often blocks default `curl` UA; test remote URLs with `-A "wake-hub-health-probe/1.0"`). Avoid API paths ending in `/config` (e.g. `/api/push/config`) — Cloudflare Managed WAF frequently blocks `*/config` with HTTP `403`; use `/settings` or `/preferences` instead.
+3. **Live-reloading allowlist (`ALLOWLIST_FILE`) & catalog-driven switcher:**
+   - Use `toolbox_core.config.AllowlistPolicyCache` and `build_suite_switcher_payload` so allowlist reload and `⊞` Suite Switcher work automatically across `local`, `domain + wake_mode: "none"`, and `wake_mode: "gce"`.
+4. **Health endpoint & Cloudflare WAF path hygiene:** Expose unauthenticated `GET /healthz` returning `200 {"ok": true}` (test remote URLs behind Cloudflare with `-A "wake-hub-health-probe/1.0"`). Avoid API paths ending in `/config` (e.g. `/api/push/config`) — Cloudflare Managed WAF frequently blocks `*/config` with HTTP `403`; use `/settings` or `/preferences` instead.
 5. **Activity & idle shutdown:**
-   - Run under `systemd` with `RuntimeDirectory=<runtime_dir>` and touch `/run/<runtime_dir>/last-active` on authenticated activity.
-   - Attach `--label wake-hub.keep-awake=true` to ephemeral sandbox Docker containers.
-6. **Public-repo hygiene:** Keep all personal domains, emails, GCP project IDs, tunnel UUIDs, and secrets strictly in `.env` / `.setup/` / `/etc/` — never in committed files.
+   - Touch `<activity_file>` (`%t/<runtime_dir>/last-active` in `user` scope or `/run/<runtime_dir>/last-active` in `system` scope) via `toolbox_core.config.touch_activity()` on authenticated activity.
+   - Launch ephemeral sandbox containers via `toolbox_core.sandbox.build_docker_sandbox_args()` (automatically attaches `--label wake-hub.keep-awake=true` and mounts `~/.config/toolbox/sandbox-bin:ro` when present).
+6. **Public-repo hygiene:** Keep all personal domains, emails, GCP project IDs, tunnel UUIDs, and secrets strictly in gitignored `.env`, `.setup/`, `catalog.local.json`, `ops/generated/`, `data/`, or `/etc/` — never in committed files.
 
 ## Onboarding Checklist for Adding a New App (`<app_key>`)
 
-1. Check root `catalog.json`, register `<app_key>` (next unused port block `:8170+`, backup globs, unused jewel accent), and sync `KNOWN_SUITE_APPS` + `portal/static/{styles.css,app.js,admin.js,feedback.js}` (per `toolbox-ux`).
-2. Add the app under `apps/<dir>/` with `pyproject.toml`, `.env.example`, `tests/test_autofill_hygiene.py`, and app tests.
-3. Run `./setup.sh --agent --answers .setup/answers.json --json` to generate its `.env`, systemd unit, updated `ops/generated/cloudflared-config.yml`, and allowlist entry.
-4. Install/reload the systemd unit, add the ingress rule + DNS route in `cloudflared`, and (if using Wake Portal) redeploy `worker/` with the updated `APP_ROUTES` and add `<app_key>` in `/admin`.
-5. Add `https://<app_key>.<domain>` to Authorized JavaScript Origins on the Google OAuth Web Client ID and verify `./setup.sh --agent doctor --json`.
+1. **Scaffold with `toolbox-core` & register in gitignored `catalog.local.json`** (zero `git pull` conflicts; zero edits to sibling `config.py` files or `portal/static/*` needed!):
+   ```bash
+   ./setup.sh scaffold <app_key> --name "Display Name" --tagline "..." --json
+   ```
+   *(Assigns the next unused `:8170+` port and unused Editorial Jewel accent automatically, creates `apps/<app_key>/` with `pyproject.toml`, `.env.example`, `tests/test_autofill_hygiene.py`, and writes the overlay entry into gitignored `catalog.local.json`.)*
+2. **Develop & verify locally:**
+   ```bash
+   ./setup.sh dev <app_key> --ephemeral
+   ./setup.sh test --app <app_key> --json
+   ```
+3. **Configure & start via the installer:** Add `<app_key>` to `.setup/answers.json` (or use `"apps": "all"`) and run `./setup.sh install --agent --answers .setup/answers.json --json`.
+   - Under rootless `systemd --user`, the unit installs and starts with **zero `sudo`**.
+   - Under `domain` mode, update `/etc/cloudflared/config.yml` from `ops/generated/cloudflared-config.yml` + DNS route; if using Wake Portal, run `./setup.sh wake-setup --json` / `./ops/generated/worker-deploy.sh` and add `<app_key>` in `/admin`.
+4. **Authorize origin & verify:** Add `https://<app_key>.<domain>` to Authorized JavaScript Origins on the Google OAuth Web Client ID and verify `./setup.sh doctor --json` and `./setup.sh status --json`.
