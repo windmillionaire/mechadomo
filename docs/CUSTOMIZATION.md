@@ -17,9 +17,11 @@ Every customization layer below lives in gitignored `data/`, `.setup/`, `~/.conf
    - Spending Tracker: `apps/spending-tracker/data/custom_parsers.py`
    - Portfolio Planner: `apps/portfolio-planner/data/custom_broker_parsers.py`
    - Giving Planner: `apps/giving-planner/data/custom_parsers.py`
-5. **Extensible Docker sandbox (`docker/agent.local.Dockerfile`, `.setup/sandbox.json`, `~/.config/toolbox/sandbox-bin`):**
+5. **Personal external connectors & sync scripts (`apps/<app>/data/custom_<slug>/`):**
+   - Keep personal third-party sync scripts, manifests, and small state DBs (using `PRAGMA journal_mode = DELETE;` for file-copy backup safety) inside gitignored `apps/<app>/data/custom_<slug>/` rather than tracked `apps/*/scripts/` or `apps/*/tests/`. `./setup.sh backup` and `restore` capture `data/custom_*` automatically while stripping secret files (`*.key`, `*api_key*`, `*secret*`, `*token*`, `*credential*`, `.env`) and `__pycache__`. Store API keys outside backups in `~/.config/toolbox/secrets/` (`chmod 600`) and optional systemd units in gitignored `ops/generated/`.
+6. **Extensible Docker sandbox (`docker/agent.local.Dockerfile`, `.setup/sandbox.json`, `~/.config/toolbox/sandbox-bin`):**
    - Add extra `apt`/`pip` packages, custom Dockerfile layers, or read-only helper scripts without touching tracked `docker/agent.Dockerfile`.
-6. **Custom local apps (`./setup.sh scaffold` + `catalog.local.json`):**
+7. **Custom local apps (`./setup.sh scaffold` + `catalog.local.json`):**
    - Scaffold new `packages/toolbox-core`-backed apps into `apps/<key>/` and register them in gitignored `catalog.local.json` — zero edits to `catalog.json`, sibling `config.py` files, or Wake Portal CSS/JS!
 
 ---

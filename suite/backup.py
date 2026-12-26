@@ -32,11 +32,29 @@ _SECRET_OPS_PATTERNS = (
     "*.key",
     "*.pem",
     "*.p12",
+    "*.pfx",
     "*.age",
+    "*api_key*",
+    "*api-key*",
+    "*apikey*",
     "*secret*",
     "*credential*",
     "*token*",
 )
+_GLOBAL_DATA_SECRET_PATTERNS = (
+    ".env",
+    ".env.*",
+    "*.env",
+    "*.key",
+    "*.pem",
+    "*.p12",
+    "*.pfx",
+    "*.age",
+    "*api_key*",
+    "*api-key*",
+    "*apikey*",
+)
+_CACHE_DIR_PARTS = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache"})
 _REMOTE_COLON_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:@[A-Za-z0-9_.-]+)?:")
 
 
@@ -217,6 +235,16 @@ def _matches_any(rel_posix: str, globs: Sequence[str]) -> bool:
     return False
 
 
+def _is_secret_data_file(rel_posix: str, filename: str) -> bool:
+    """Return True if a file under app data/ looks like a secret that must stay out of backups."""
+    low_name = filename.lower()
+    if any(fnmatch(low_name, pat) for pat in _GLOBAL_DATA_SECRET_PATTERNS):
+        return True
+    if rel_posix.startswith("data/custom_"):
+        return any(fnmatch(low_name, pat) for pat in _SECRET_OPS_PATTERNS)
+    return False
+
+
 def _collect_app_files(
     app_dir: Path,
     include_globs: Sequence[str],
@@ -232,8 +260,13 @@ def _collect_app_files(
     for path in sorted(data_dir.rglob("*")):
         if not path.is_file():
             continue
-        rel = path.relative_to(app_dir).as_posix()
-        if any(fnmatch(path.name, ex) for ex in ("*.db-wal", "*.db-shm", ".env")):
+        rel_path = path.relative_to(app_dir)
+        if any(part in _CACHE_DIR_PARTS for part in rel_path.parts):
+            continue
+        rel = rel_path.as_posix()
+        if any(fnmatch(path.name, ex) for ex in ("*.db-wal", "*.db-shm", "*.pyc", "*.pyo", ".env")):
+            continue
+        if _is_secret_data_file(rel, path.name):
             continue
         if _matches_any(rel, [*exclude_globs, *always_exclude]):
             continue

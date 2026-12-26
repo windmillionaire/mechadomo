@@ -8,7 +8,7 @@ Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt dat
 
 1. **Every enabled app's SQLite database (WAL-safe):** Snapshotted online via Python's `sqlite3.Connection.backup()`, verified with `PRAGMA integrity_check`, and hashed with SHA-256.
 2. **Persistent user files & local drop-in overrides** (driven by each app's `backup.include_globs` in `catalog.json` / `catalog.local.json`):
-   - Every bundled app automatically includes `data/custom_*` (preserving `custom_prompt.md`, custom CSV parsers, and `custom_tax_rules.json`).
+   - Every bundled app automatically includes `data/custom_*` (preserving `custom_prompt.md`, custom CSV parsers, `custom_tax_rules.json`, and personal external connector directories like `data/custom_<slug>/` while automatically excluding secret filenames such as `.env`, `*.key`, `*api_key*`, `*secret*`, `*token*`, `*credential*`, and `__pycache__`).
    - App-specific uploads include `study` (`data/users/*/topics/**`), `travel` (`data/trips/**`), `portfolio` (`data/users/*/statements/**`), `health` (`data/users/*/lab-files/**`), and `giving` (`data/users/*/org-docs/**`).
    - Ephemeral directories and WAL sidecars (`workspace/`, `parse-jobs/`, `categorize-jobs/`, `gemini-state/`, `tts/`, `recordings/`, `*.db-wal`, `*.db-shm`) are excluded automatically.
 3. **Toolbox configuration, rendered ops & local repo overlay (`toolbox-git-overlay/`):**

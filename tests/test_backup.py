@@ -626,3 +626,48 @@ def test_restore_overlay_opt_in_restores_answers_allowlists_and_catalog_local(
     assert json.loads((root / ".setup" / "answers.json").read_text(encoding="utf-8"))["allowlist_dir"] == str(al_dir)
     assert json.loads((root / "catalog.local.json").read_text(encoding="utf-8"))["apps"]["my-custom"]["name"] == "My Custom"
     assert json.loads((al_dir / "spending.json").read_text(encoding="utf-8"))["admins"] == ["owner@example.com"]
+
+
+def test_custom_connector_dir_backed_up_while_excluding_secrets_and_caches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    custom_dir = root / "apps" / "health-tracker" / "data" / "custom_sync_connector"
+    custom_dir.mkdir(parents=True)
+    (custom_dir / "connector.py").write_text("# personal connector\n", encoding="utf-8")
+    (custom_dir / "manifest.json").write_text('{"schema_version": 1}\n', encoding="utf-8")
+    (custom_dir / "state.db").write_bytes(b"sqlite-state")
+    # Secret files & bytecode caches that must NEVER enter backups
+    (custom_dir / "api_key").write_text("sk-never-backup\n", encoding="utf-8")
+    (custom_dir / "service.key").write_text("private-key\n", encoding="utf-8")
+    (custom_dir / "oauth_token.json").write_text('{"token":"nope"}\n', encoding="utf-8")
+    (custom_dir / "client_secret.json").write_text('{"secret":"nope"}\n', encoding="utf-8")
+    (custom_dir / ".env").write_text("API_KEY=nope\n", encoding="utf-8")
+    pycache = custom_dir / "__pycache__"
+    pycache.mkdir()
+    (pycache / "connector.cpython-312.pyc").write_bytes(b"\x00pyc")
+
+    dest = tmp_path / "backup_dest"
+    res = run_backup(root, backend="local", target=str(dest), apps=["health"])
+    assert res["ok"] is True
+
+    latest = dest / "latest"
+    manifest = json.loads((latest / "manifest.json").read_text(encoding="utf-8"))
+    backed_files = manifest["apps"]["health"]["files"]
+    assert "data/custom_sync_connector/connector.py" in backed_files
+    assert "data/custom_sync_connector/manifest.json" in backed_files
+    assert "data/custom_sync_connector/state.db" in backed_files
+    assert not any(
+        bad in k
+        for k in backed_files
+        for bad in ("api_key", "service.key", "oauth_token", "client_secret", ".env", "__pycache__", ".pyc")
+    )
+
+    # Delete custom connector dir and verify restore brings back the non-secret files cleanly
+    shutil.rmtree(custom_dir)
+    restored = run_restore(root, source=str(dest), apps=["health"], manage_systemd=False)
+    assert restored["ok"] is True
+    assert (custom_dir / "connector.py").is_file()
+    assert (custom_dir / "manifest.json").is_file()
+    assert (custom_dir / "state.db").is_file()
+    assert not (custom_dir / "api_key").exists()
