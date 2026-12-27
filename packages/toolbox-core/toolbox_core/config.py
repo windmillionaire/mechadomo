@@ -481,12 +481,14 @@ def get_suite_apps_for_user(
             )
             accent_light = str(info.get("accent_light") or "#5c626b")
             accent_dark = str(info.get("accent_dark") or "#9aa3b2")
+            # Wake Hub display name (synced into the allowlist JSON) wins over the catalog name.
+            hub_name = " ".join(str(doc.get("name") or "").split())[:80]
             results.append(
                 (
                     (order_rank, key),
                     {
                         "key": key,
-                        "name": str(info.get("name") or key.replace("-", " ").title()),
+                        "name": hub_name or str(info.get("name") or key.replace("-", " ").title()),
                         "url": url,
                         "accent": accent_light,
                         "accent_dark": accent_dark,

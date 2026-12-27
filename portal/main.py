@@ -24,7 +24,7 @@ from portal.feedback_store import (
     FeedbackStore,
     FeedbackValidationError,
 )
-from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError
+from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError, _compute_etag
 from portal.vm import GCEVMController, VMController, probe_health_urls
 
 logger = logging.getLogger("wake_hub.portal")
@@ -366,11 +366,15 @@ def create_app(
         if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
             raise HTTPException(status_code=401, detail="Invalid sync token.")
         snap = config_store.load(force_refresh=True)
-        if request.headers.get("If-None-Match") == snap.etag:
-            return Response(status_code=304, headers={"ETag": snap.etag})
-        response.headers["ETag"] = snap.etag
+        payload = snap.allowlists_payload()
+        # Hash the served payload (not the stored doc) so payload-shape upgrades
+        # (e.g. adding display names) invalidate host caches without a config edit.
+        sync_etag = _compute_etag(payload)
+        if request.headers.get("If-None-Match") == sync_etag:
+            return Response(status_code=304, headers={"ETag": sync_etag})
+        response.headers["ETag"] = sync_etag
         response.headers["Cache-Control"] = "no-store"
-        return snap.allowlists_payload()
+        return payload
 
     @app.post("/internal/feedback")
     def internal_ingest_feedback(

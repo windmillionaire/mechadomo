@@ -265,6 +265,7 @@ class ConfigSnapshot:
         apps_out: dict[str, dict[str, Any]] = {}
         for key, entry in self.apps.items():
             item: dict[str, Any] = {
+                "name": entry.get("name", ""),
                 "admins": list(entry["admins"]),
                 "members": list(entry["members"]),
             }

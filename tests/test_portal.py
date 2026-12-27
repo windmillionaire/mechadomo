@@ -365,10 +365,9 @@ def test_internal_allowlists_bearer_auth_and_etag(tmp_path: Path) -> None:
     assert r1.status_code == 200
     etag = r1.headers["ETag"]
     body = r1.json()
-    assert body["apps"]["study"] == {
-        "admins": ["super@example.com"],
-        "members": ["kid@example.com"],
-    }
+    assert body["apps"]["study"]["admins"] == ["super@example.com"]
+    assert body["apps"]["study"]["members"] == ["kid@example.com"]
+    assert body["apps"]["study"]["name"]  # Wake Hub display name is synced to hosts
     assert "url" not in body["apps"]["study"]
 
     r2 = client.get(

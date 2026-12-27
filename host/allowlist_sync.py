@@ -52,6 +52,9 @@ def _validate_payload(payload: Any) -> tuple[str, dict[str, dict[str, Any]]]:
             "admins": sorted({str(e).strip().lower() for e in admins if str(e).strip()}),
             "members": sorted({str(e).strip().lower() for e in members if str(e).strip()}),
         }
+        clean_name = " ".join(str(entry.get("name") or "").split())[:80]
+        if clean_name:
+            item["name"] = clean_name
         raw_limits = entry.get("limits")
         if isinstance(raw_limits, dict) and raw_limits:
             clean_limits: dict[str, int | float] = {}
@@ -133,6 +136,8 @@ def sync_allowlists(
             "members": roles["members"],
             "updated_at": updated_at,
         }
+        if roles.get("name"):
+            doc["name"] = roles["name"]
         if roles.get("limits"):
             doc["limits"] = roles["limits"]
         if roles.get("model_defaults"):

@@ -21,7 +21,7 @@ class _MockHubState:
             "updated_at": "2026-12-23T14:00:00Z",
             "apps": {
                 "study": {"admins": ["admin@example.com"], "members": ["kid@example.com"]},
-                "notes": {"admins": ["admin@example.com"], "members": []},
+                "notes": {"name": "  My   Notes ", "admins": ["admin@example.com"], "members": []},
             },
         }
         self.status_override: int | None = None
@@ -85,6 +85,7 @@ def test_sync_writes_caches_etag_updates_only_changed_and_prunes(tmp_path: Path)
             "members": ["kid@example.com"],
             "updated_at": "2026-12-23T14:00:00Z",
         }
+        assert json.loads(notes_file.read_text(encoding="utf-8"))["name"] == "My Notes"
         assert (study_file.stat().st_mode & 0o777) == 0o600
         study_mtime = study_file.stat().st_mtime_ns
 

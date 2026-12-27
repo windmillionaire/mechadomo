@@ -185,7 +185,7 @@ def test_get_suite_apps_for_user_allowlist_mode(tmp_path: Path) -> None:
     _make_sample_catalog(tmp_path)
     al_dir = tmp_path / "allowlists"
     _write_json(al_dir / "study.json", {"admins": ["alice@example.com"], "members": ["bob@example.com"]})
-    _write_json(al_dir / "notes.json", {"admins": ["alice@example.com"], "members": []})
+    _write_json(al_dir / "notes.json", {"name": "Notebook", "admins": ["alice@example.com"], "members": []})
     _write_json(al_dir / ".hidden.json", {"admins": ["alice@example.com"]})
 
     alice = get_suite_apps_for_user(
@@ -201,6 +201,9 @@ def test_get_suite_apps_for_user_allowlist_mode(tmp_path: Path) -> None:
         "https://my-notes.example.com",
     ]
     assert [a["current"] for a in alice] == [True, False]
+    # Wake Hub display name from the synced allowlist overrides the catalog name; catalog is the fallback.
+    assert alice[1]["name"] == "Notebook"
+    assert alice[0]["name"] != "study"
     assert alice[0]["accent"] == "#1e4e79"
     assert alice[0]["accent_dark"] == "#6cb2eb"
     assert alice[0]["color_light"] == "#1e4e79"
