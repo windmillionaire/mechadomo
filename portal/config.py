@@ -55,6 +55,12 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
         "accent_dark": "#6ed494",
         "tagline": "Asset allocation, rebalancing, and AI Portfolio Advisor",
     },
+    "schedule": {
+        "name": "Schedule",
+        "accent_light": "#1d4ed8",
+        "accent_dark": "#8ab4ff",
+        "tagline": "Day-bucket scheduler with rolling multi-day guided planning and AI Advisor",
+    },
     "spending": {
         "name": "Spending Tracker",
         "accent_light": "#7d2e5c",

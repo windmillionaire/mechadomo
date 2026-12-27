@@ -1,0 +1,17 @@
+{
+  "name": "Schedule",
+  "short_name": "Schedule",
+  "description": "Low-friction day-bucket scheduler with rolling multi-day planning, realistic capacity bars, and AI Schedule Advisor.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

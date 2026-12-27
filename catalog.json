@@ -437,6 +437,42 @@
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["decision_templates"]
+    },
+    "schedule": {
+      "name": "Schedule",
+      "tagline": "Low-friction day-bucket scheduler with rolling multi-day guided planning, realistic capacity bars, guilt-free rollover, and AI Schedule Advisor",
+      "category": "planning",
+      "path": "apps/schedule",
+      "group": "advisor",
+      "accent": {
+        "name": "Cobalt Sapphire",
+        "light": "#1d4ed8",
+        "dark": "#8ab4ff"
+      },
+      "ports": {
+        "main": 8180
+      },
+      "subdomains": {
+        "main": "schedule"
+      },
+      "env_prefix": "SCHEDULE",
+      "origin_env": "SCHEDULE_ORIGIN",
+      "port_env": "SCHEDULE_PORT",
+      "run_module": "app.run_server",
+      "service_name": "schedule",
+      "runtime_dir": "schedule",
+      "activity_env": "SCHEDULE_ACTIVITY_FILE",
+      "dev_bypass_env": "SCHEDULE_DEV_BYPASS_EMAIL",
+      "agent_image_env": "SCHEDULE_AGENT_IMAGE",
+      "sandbox_network_env": "SCHEDULE_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "backup": {
+        "sqlite_db": "data/schedule.db",
+        "include_globs": ["data/custom_*"],
+        "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["routine_presets"]
     }
   }
 }

@@ -1,0 +1,979 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <title>Schedule</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=1">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <main id="auth-view" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="brand-mark-lg" aria-hidden="true">
+        <img src="/static/icon.svg" alt="" width="48" height="48">
+      </div>
+      <h1>Schedule</h1>
+      <p class="auth-sub">
+        Calm day-bucket planner for turning obligations, projects, and want-tos into realistic days.
+      </p>
+      <div id="google-signin-slot" class="google-signin-slot"></div>
+      <div id="dev-login-wrap" class="dev-login-wrap" hidden>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+      </div>
+      <p id="auth-error" class="error-banner" role="alert" hidden></p>
+    </div>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar no-print">
+      <div class="topbar-left">
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="btn-icon suite-switcher-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="App menu"
+          title="App menu &amp; Personal Suite"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div id="suite-mobile-actions" class="suite-mobile-actions">
+            <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
+              <span>AI Advisor</span>
+              <span aria-hidden="true">›</span>
+            </button>
+            <button id="suite-plan-btn" type="button" class="suite-action-row">
+              <span>Guided Plan</span>
+              <span aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div id="suite-mobile-account" class="suite-mobile-account">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="brand-group">
+          <span class="brand-name">Schedule</span>
+        </div>
+
+        <button
+          type="button"
+          id="toggle-advisor-btn"
+          class="btn btn-primary btn-sm"
+          aria-expanded="false"
+          title="Toggle AI Advisor (Ctrl/Cmd+. or a)"
+        >AI Advisor</button>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" id="topbar-plan-btn" class="btn btn-secondary btn-sm" title="Start guided multi-day plan (p)">+ Plan Days</button>
+        <button
+          type="button"
+          id="shortcuts-btn"
+          class="btn-icon"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch tabs</dd></div>
+            <div><dt><kbd>n</kbd></dt><dd>Quick-add task</dd></div>
+            <div><dt><kbd>p</kbd></dt><dd>Open Guided Plan</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
+          </dl>
+        </div>
+        <span id="user-pill" class="user-pill muted tiny"></span>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
+      <!-- Resizable Left AI Advisor Split-Pane -->
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Schedule Advisor">
+        <div class="advisor-header">
+          <div class="advisor-header-title">
+            <strong>AI Advisor</strong>
+            <div id="advisor-context-subtitle" class="muted tiny">Estimates time, splits big tasks &amp; rebalances days</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New Chat</button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor" aria-label="Close AI Advisor">✕</button>
+          </div>
+        </div>
+
+        <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
+          <label for="chat-thread-select" class="visually-hidden">Saved threads</label>
+          <select id="chat-thread-select" aria-label="Switch saved thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+
+        <div id="advisor-prompts" class="advisor-prompts"></div>
+
+        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Message AI Advisor">
+          <label for="advisor-input" class="visually-hidden">Message AI Advisor</label>
+          <textarea
+            id="advisor-input"
+            class="chat-input"
+            name="message"
+            rows="1"
+            placeholder="Ask to estimate time, break down homework, or reshuffle today..."
+            enterkeyhint="send"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <div class="advisor-composer-actions">
+            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>Stop</button>
+            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm">Send</button>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer no-print"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Advisor sidebar"
+        tabindex="0"
+      ></div>
+      <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
+
+      <!-- Main Workspace -->
+      <main id="workspace-main" class="workspace-main">
+        <div class="tabs-bar-wrap no-print">
+          <nav class="tabs-bar" aria-label="Sections">
+            <button type="button" class="tab-btn active" data-tab="today" aria-current="page">
+              <span>Today</span>
+              <span id="tab-badge-today" class="tab-badge" hidden>0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="days">
+              <span>Days</span>
+              <span id="tab-badge-backlog" class="tab-badge" hidden>0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="plan">
+              <span>Plan</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="routine">
+              <span>Routine</span>
+            </button>
+          </nav>
+        </div>
+
+        <div id="offline-banner" class="offline-banner no-print" role="status" hidden>
+          <span id="offline-banner-text">Offline — changes will sync automatically when reconnected.</span>
+          <button type="button" id="offline-sync-btn" class="btn btn-secondary btn-sm">Retry sync</button>
+        </div>
+
+        <!-- Tab 1: Today (Phone-First Focus View) -->
+        <section id="tab-today" class="tab-panel" aria-label="Today">
+          <div class="panel-container">
+            <!-- Calm Carryover Strip -->
+            <section id="carryover-strip" class="carryover-strip" aria-label="Unfinished from earlier days" hidden>
+              <div class="carryover-head">
+                <div>
+                  <span class="eyebrow">From Earlier Days</span>
+                  <span id="carryover-count-note" class="muted tiny"></span>
+                </div>
+                <div class="carryover-head-actions">
+                  <button type="button" id="carryover-all-today-btn" class="btn btn-secondary btn-sm">Move all to Today</button>
+                  <button type="button" id="carryover-rebalance-btn" class="btn btn-ghost btn-sm">Ask AI to rebalance</button>
+                </div>
+              </div>
+              <div id="carryover-list" class="carryover-list"></div>
+            </section>
+
+            <!-- Today Header & Capacity Card -->
+            <section class="today-hero card">
+              <div class="today-hero-top">
+                <div>
+                  <div class="today-title-row">
+                    <h2 id="today-heading">Today</h2>
+                    <span id="today-preset-badge" class="badge">Break / Open Days</span>
+                  </div>
+                  <div id="today-anchors-row" class="muted tiny today-anchors-row"></div>
+                </div>
+                <div class="today-hero-actions">
+                  <button type="button" id="today-adjust-btn" class="btn btn-secondary btn-sm">Adjust Day</button>
+                  <button type="button" id="today-rebalance-btn" class="btn btn-ghost btn-sm" hidden>Rebalance with AI</button>
+                </div>
+              </div>
+
+              <div class="capacity-meter-block">
+                <div class="capacity-meter-head">
+                  <span id="today-capacity-label" class="num">0m / 3h 12m</span>
+                  <span id="today-capacity-status" class="badge">Open</span>
+                </div>
+                <div class="capacity-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="today-capacity-bar">
+                  <div id="today-capacity-fill-must" class="capacity-seg seg-must"></div>
+                  <div id="today-capacity-fill-should" class="capacity-seg seg-should"></div>
+                  <div id="today-capacity-fill-want" class="capacity-seg seg-want"></div>
+                </div>
+                <div id="today-capacity-breakdown" class="capacity-breakdown muted tiny"></div>
+              </div>
+            </section>
+
+            <!-- Fast Quick-Add -->
+            <form id="today-quick-add-form" class="quick-add card no-print" autocomplete="off" aria-label="Quick add task for today">
+              <div class="quick-add-main">
+                <label for="quick-add-title" class="visually-hidden">Task title</label>
+                <input
+                  type="text"
+                  id="quick-add-title"
+                  name="title"
+                  placeholder="Add something for today..."
+                  maxlength="240"
+                  required
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <button type="submit" class="btn btn-primary btn-sm">Add</button>
+              </div>
+              <div class="quick-add-meta">
+                <div class="chip-group" role="group" aria-label="Estimated duration">
+                  <button type="button" class="chip-btn" data-qa-mins="15">15m</button>
+                  <button type="button" class="chip-btn active" data-qa-mins="30">30m</button>
+                  <button type="button" class="chip-btn" data-qa-mins="45">45m</button>
+                  <button type="button" class="chip-btn" data-qa-mins="60">1h</button>
+                  <button type="button" class="chip-btn" data-qa-mins="90">1.5h</button>
+                </div>
+                <div class="chip-group" role="group" aria-label="Priority tier">
+                  <button type="button" class="chip-btn" data-qa-tier="must">Must</button>
+                  <button type="button" class="chip-btn active" data-qa-tier="should">Should</button>
+                  <button type="button" class="chip-btn" data-qa-tier="want">Want</button>
+                </div>
+                <label for="quick-add-slot" class="visually-hidden">Time of day</label>
+                <select id="quick-add-slot" class="compact-select" aria-label="Time of day">
+                  <option value="anytime">Anytime</option>
+                  <option value="morning">Morning</option>
+                  <option value="afternoon">Afternoon</option>
+                  <option value="evening">Evening</option>
+                </select>
+              </div>
+            </form>
+
+            <!-- Today Tasks (Grouped by Non-Empty Slots) -->
+            <div id="today-task-groups" class="today-task-groups"></div>
+
+            <!-- Empty State CTA -->
+            <div id="today-empty" class="empty-card card" hidden>
+              <h3>Nothing scheduled for today yet</h3>
+              <p class="muted">Add a quick item above, pull from Backlog, or walk through a 2-minute guided plan.</p>
+              <div class="empty-actions">
+                <button type="button" id="today-start-plan-btn" class="btn btn-primary">Plan next few days</button>
+                <button type="button" id="today-open-days-btn" class="btn btn-secondary">Browse Days &amp; Backlog</button>
+              </div>
+            </div>
+
+            <!-- Completed Today -->
+            <details id="today-done-details" class="done-details" hidden>
+              <summary id="today-done-summary" class="done-summary">Completed today (0)</summary>
+              <div id="today-done-list" class="task-list"></div>
+            </details>
+          </div>
+        </section>
+
+        <!-- Tab 2: Days (Rolling Multi-Day Board + Backlog) -->
+        <section id="tab-days" class="tab-panel" aria-label="Multi-day board" hidden>
+          <div class="days-toolbar no-print">
+            <div class="days-toolbar-left">
+              <div class="segmented" role="group" aria-label="Number of days">
+                <button type="button" class="seg-btn active" data-board-span="3">3 Days</button>
+                <button type="button" class="seg-btn" data-board-span="5">5 Days</button>
+                <button type="button" class="seg-btn" data-board-span="7">7 Days</button>
+              </div>
+              <div class="days-nav">
+                <button type="button" id="board-prev-btn" class="btn-icon" aria-label="Earlier days" title="Shift earlier">‹</button>
+                <button type="button" id="board-today-btn" class="btn btn-ghost btn-sm">Today</button>
+                <button type="button" id="board-next-btn" class="btn-icon" aria-label="Later days" title="Shift later">›</button>
+              </div>
+            </div>
+            <div class="days-toolbar-right">
+              <button type="button" id="board-toggle-backlog-btn" class="btn btn-secondary btn-sm" aria-pressed="true">
+                <span>Backlog</span>
+                <span id="board-backlog-count" class="count-pill">0</span>
+              </button>
+              <button type="button" id="board-add-task-btn" class="btn btn-primary btn-sm">+ Task</button>
+            </div>
+          </div>
+
+          <!-- Mobile Day Strip Selector (visible <= 960px) -->
+          <div id="mobile-day-strip" class="mobile-day-strip no-print" role="tablist" aria-label="Choose day"></div>
+
+          <!-- Multi-Column Board + Collapsible Backlog -->
+          <div id="days-board-wrap" class="days-board-wrap">
+            <div id="days-columns" class="days-columns"></div>
+            <aside id="backlog-column" class="day-column backlog-column" data-drop-date="" aria-label="Backlog">
+              <div class="day-col-head">
+                <div>
+                  <div class="day-col-title-row">
+                    <h3>Backlog</h3>
+                    <span id="backlog-col-count" class="count-pill">0</span>
+                  </div>
+                  <p class="muted tiny">Unscheduled ideas &amp; later items</p>
+                </div>
+                <button type="button" id="backlog-quick-add-btn" class="btn btn-ghost btn-sm">+ Add</button>
+              </div>
+              <div id="backlog-list" class="day-col-list" data-drop-date=""></div>
+            </aside>
+          </div>
+        </section>
+
+        <!-- Tab 3: Guided 4-Step Planning Flow -->
+        <section id="tab-plan" class="tab-panel" aria-label="Guided planning" hidden>
+          <div class="panel-container">
+            <div class="plan-header">
+              <div>
+                <h2>Guided Multi-Day Plan</h2>
+                <p class="muted tiny">Turn a messy list into realistic days without overstuffing.</p>
+              </div>
+              <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm">Start Fresh</button>
+            </div>
+
+            <nav class="step-rail no-print" aria-label="Planning steps">
+              <button type="button" class="step-pill active" data-plan-step="1"><span>1. Time</span></button>
+              <button type="button" class="step-pill" data-plan-step="2"><span>2. Dump &amp; Size</span></button>
+              <button type="button" class="step-pill" data-plan-step="3"><span>3. Reality Check</span></button>
+              <button type="button" class="step-pill" data-plan-step="4"><span>4. Draft Days</span></button>
+            </nav>
+
+            <!-- Step 1: Horizon & Available Time -->
+            <div id="plan-step-1" class="plan-step-card card">
+              <h3>How many days are you planning?</h3>
+              <p class="muted tiny">Start with today and the next couple of days — you can always re-plan later.</p>
+              <div class="horizon-picker">
+                <div class="segmented" role="group" aria-label="Planning horizon">
+                  <button type="button" class="seg-btn" data-horizon-days="1">Today</button>
+                  <button type="button" class="seg-btn active" data-horizon-days="3">Next 3 Days</button>
+                  <button type="button" class="seg-btn" data-horizon-days="5">Next 5 Days</button>
+                  <button type="button" class="seg-btn" data-horizon-days="7">7 Days</button>
+                </div>
+                <div class="horizon-start-wrap">
+                  <label for="plan-start-date" class="tiny muted">Starting</label>
+                  <input
+                    type="date"
+                    id="plan-start-date"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+              </div>
+
+              <div class="plan-days-capacity-head">
+                <h4>Usable time per day</h4>
+                <span class="muted tiny">Includes your realism buffer so days stay doable</span>
+              </div>
+              <div id="plan-day-cards" class="plan-day-cards"></div>
+
+              <div class="plan-step-foot">
+                <span id="plan-step1-total" class="muted tiny num"></span>
+                <button type="button" id="plan-to-step2-btn" class="btn btn-primary">Next: What's on your plate →</button>
+              </div>
+            </div>
+
+            <!-- Step 2: Brain Dump & Task Estimates -->
+            <div id="plan-step-2" class="plan-step-card card" hidden>
+              <h3>What needs doing — and what do you actually want to do?</h3>
+              <p class="muted tiny">
+                List homework, obligations, errands, and fun/rest in plain English. The guide will estimate durations and flag anything worth splitting up.
+              </p>
+
+              <div class="starter-chips" aria-label="Starter ideas">
+                <button type="button" class="chip-btn" data-dump-prompt="Homework or assignments due soon: ">+ Homework</button>
+                <button type="button" class="chip-btn" data-dump-prompt="Something fun or relaxing I want time for: ">+ Want-To / Fun</button>
+                <button type="button" class="chip-btn" data-dump-prompt="Errands or chores: ">+ Chores / Errands</button>
+                <button type="button" class="chip-btn" data-dump-prompt="Personal project or practice: ">+ Project / Hobby</button>
+              </div>
+
+              <label for="plan-brain-dump" class="visually-hidden">Brain dump of tasks and wants</label>
+              <textarea
+                id="plan-brain-dump"
+                class="dump-textarea"
+                rows="4"
+                placeholder="Example: AP Bio reading ch 6 (maybe 1h), start history essay due Thursday, tidy bedroom, hang out with Maya Tuesday afternoon, practice guitar, watch a movie..."
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+
+              <div id="plan-backlog-pull" class="plan-backlog-pull" hidden>
+                <span class="eyebrow">Pull from Backlog (optional)</span>
+                <div id="plan-backlog-checks" class="plan-backlog-checks"></div>
+              </div>
+
+              <div class="plan-dump-actions">
+                <button type="button" id="plan-parse-btn" class="btn btn-primary">Draft Tasks &amp; Estimates</button>
+                <button type="button" id="plan-add-manual-candidate-btn" class="btn btn-secondary">+ Add item manually</button>
+                <span id="plan-parse-status" class="muted tiny" role="status"></span>
+              </div>
+
+              <div id="plan-day-hints" class="plan-day-hints" hidden></div>
+              <div id="plan-candidates-list" class="plan-candidates-list"></div>
+
+              <div class="plan-step-foot">
+                <button type="button" id="plan-back-step1-btn" class="btn btn-ghost">← Time</button>
+                <button type="button" id="plan-to-step3-btn" class="btn btn-primary">Next: Reality Check →</button>
+              </div>
+            </div>
+
+            <!-- Step 3: Reality Check -->
+            <div id="plan-step-3" class="plan-step-card card" hidden>
+              <div class="reality-top">
+                <div>
+                  <span class="eyebrow">Capacity Check</span>
+                  <h3 id="plan-reality-headline">Checking fit…</h3>
+                </div>
+                <span id="plan-reality-badge" class="badge">Balanced</span>
+              </div>
+
+              <div class="reality-meter">
+                <div class="capacity-meter-head">
+                  <span id="plan-reality-numbers" class="num">0m / 0m</span>
+                  <span id="plan-reality-gap" class="tiny muted num"></span>
+                </div>
+                <div class="capacity-bar" id="plan-reality-bar">
+                  <div id="plan-reality-fill-must" class="capacity-seg seg-must"></div>
+                  <div id="plan-reality-fill-should" class="capacity-seg seg-should"></div>
+                  <div id="plan-reality-fill-want" class="capacity-seg seg-want"></div>
+                </div>
+              </div>
+
+              <p id="plan-reality-observation" class="reality-obs"></p>
+              <ul id="plan-reality-suggestions" class="reality-suggestions"></ul>
+
+              <div class="reality-tweak-head">
+                <h4>Quick trim or keep</h4>
+                <span class="muted tiny">Uncheck anything you'd rather save for later</span>
+              </div>
+              <div id="plan-reality-list" class="plan-reality-list"></div>
+
+              <div class="plan-step-foot">
+                <button type="button" id="plan-back-step2-btn" class="btn btn-ghost">← Edit List</button>
+                <button type="button" id="plan-to-step4-btn" class="btn btn-primary">Build Draft Days →</button>
+              </div>
+            </div>
+
+            <!-- Step 4: Draft Days & Apply -->
+            <div id="plan-step-4" class="plan-step-card card" hidden>
+              <div class="plan-draft-head">
+                <div>
+                  <span class="eyebrow">Proposed Schedule</span>
+                  <h3>Review &amp; tweak before locking in</h3>
+                </div>
+                <button type="button" id="plan-repack-btn" class="btn btn-secondary btn-sm">Auto-rebalance</button>
+              </div>
+              <p id="plan-draft-note" class="reality-obs"></p>
+
+              <div id="plan-draft-days" class="plan-draft-days"></div>
+
+              <div id="plan-draft-overflow" class="plan-draft-overflow" hidden>
+                <h4>Left in Backlog (so days stay realistic)</h4>
+                <div id="plan-draft-overflow-list" class="plan-draft-overflow-list"></div>
+              </div>
+
+              <div class="plan-step-foot">
+                <button type="button" id="plan-back-step3-btn" class="btn btn-ghost">← Reality Check</button>
+                <button type="button" id="plan-apply-btn" class="btn btn-primary">Apply Plan to Schedule</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Routine & Settings -->
+        <section id="tab-routine" class="tab-panel" aria-label="Routine and settings" hidden>
+          <div class="panel-container">
+            <section class="card routine-section">
+              <div class="section-head">
+                <div>
+                  <h3>Routine Presets</h3>
+                  <p class="muted tiny">Switch between wide-open break days and structured school/work weeks in one tap.</p>
+                </div>
+                <button type="button" id="preset-new-btn" class="btn btn-secondary btn-sm">+ New Routine</button>
+              </div>
+              <div id="presets-grid" class="presets-grid"></div>
+            </section>
+
+            <section class="card routine-section">
+              <h3>Preferences &amp; Tags</h3>
+              <form id="profile-form" class="profile-form" autocomplete="off">
+                <div class="form-grid-2">
+                  <div class="field">
+                    <label for="prof-buffer">Default realism buffer (%)</label>
+                    <input
+                      type="number"
+                      id="prof-buffer"
+                      name="buffer_pct"
+                      min="0"
+                      max="50"
+                      step="5"
+                      value="20"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                    <span class="muted tiny">Reserves unscheduled slack inside every day's capacity bar.</span>
+                  </div>
+                  <div class="field">
+                    <label for="prof-timezone">Timezone</label>
+                    <input
+                      type="text"
+                      id="prof-timezone"
+                      name="timezone"
+                      placeholder="America/Los_Angeles"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                    <span class="muted tiny">Auto-detected from your browser if left blank.</span>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="prof-tags">Tags (comma-separated)</label>
+                  <input
+                    type="text"
+                    id="prof-tags"
+                    name="tags"
+                    placeholder="School, Work, Project, Errand, Fun, Rest"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                </div>
+                <div class="field">
+                  <label for="prof-notes">Notes for the AI Advisor (optional)</label>
+                  <textarea
+                    id="prof-notes"
+                    name="notes"
+                    rows="3"
+                    placeholder="e.g., I focus best after 10am, prefer keeping Friday evenings open, essays usually take me longer than I expect..."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  ></textarea>
+                </div>
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary btn-sm">Save Preferences</button>
+                  <a href="/api/export?format=json" class="btn btn-ghost btn-sm" download="schedule-export.json">Export JSON</a>
+                </div>
+              </form>
+            </section>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Task Create / Edit Modal -->
+  <dialog id="task-dialog" class="modal-dialog" closedby="any" aria-labelledby="task-dialog-title">
+    <form id="task-dialog-form" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="task-dialog-title">Edit Task</h1>
+        <button type="button" id="task-dialog-close" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="td-id">
+        <div class="field">
+          <label for="td-title">Title</label>
+          <input
+            type="text"
+            id="td-title"
+            required
+            maxlength="240"
+            autofocus
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="td-tier">Priority tier</label>
+            <select id="td-tier">
+              <option value="must">Must-Do (Deadline / Obligation)</option>
+              <option value="should">Should-Do (Important / Ongoing)</option>
+              <option value="want">Want-To (Fun / Hobby / Rest)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="td-mins">Estimated minutes</label>
+            <input
+              type="number"
+              id="td-mins"
+              min="5"
+              max="480"
+              step="5"
+              value="30"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+        </div>
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="td-date">Scheduled day (blank = Backlog)</label>
+            <input
+              type="date"
+              id="td-date"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div class="field">
+            <label for="td-slot">Time of day</label>
+            <select id="td-slot">
+              <option value="anytime">Anytime</option>
+              <option value="morning">Morning</option>
+              <option value="afternoon">Afternoon</option>
+              <option value="evening">Evening</option>
+            </select>
+          </div>
+        </div>
+        <div class="form-grid-3">
+          <div class="field">
+            <label for="td-effort">Focus level</label>
+            <select id="td-effort">
+              <option value="light">Light</option>
+              <option value="medium">Medium</option>
+              <option value="deep">Deep focus</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="td-tag">Tag</label>
+            <select id="td-tag"></select>
+          </div>
+          <div class="field">
+            <label for="td-due">Due date (optional)</label>
+            <input
+              type="date"
+              id="td-due"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+        </div>
+        <div class="field">
+          <label for="td-notes">Notes</label>
+          <textarea
+            id="td-notes"
+            rows="3"
+            maxlength="2000"
+            placeholder="Links, chapter pages, or reminders..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <div class="modal-foot-left">
+          <button type="button" id="td-split-ai-btn" class="btn btn-ghost btn-sm" hidden>Ask AI to split</button>
+          <button type="button" id="td-delete-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+        </div>
+        <div class="modal-foot-right">
+          <button type="button" id="td-cancel-btn" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Quick Move Task Modal (Phone & Keyboard Friendly) -->
+  <dialog id="move-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="move-dialog-title">
+    <div class="modal-form">
+      <div class="modal-head">
+        <h1 id="move-dialog-title">Move Task</h1>
+        <button type="button" id="move-dialog-close" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="move-task-label" class="muted tiny"></p>
+        <div id="move-day-options" class="move-day-options"></div>
+        <div class="field">
+          <label for="move-custom-date">Or pick any date</label>
+          <div class="inline-row">
+            <input
+              type="date"
+              id="move-custom-date"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+            <button type="button" id="move-custom-date-btn" class="btn btn-secondary btn-sm">Move</button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="move-slot-select">Time of day</label>
+          <select id="move-slot-select">
+            <option value="anytime">Anytime</option>
+            <option value="morning">Morning</option>
+            <option value="afternoon">Afternoon</option>
+            <option value="evening">Evening</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="move-backlog-btn" class="btn btn-ghost btn-sm">Move to Backlog</button>
+        <button type="button" id="move-cancel-btn" class="btn btn-secondary btn-sm">Close</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Adjust Day Capacity Modal -->
+  <dialog id="day-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="day-dialog-title">
+    <form id="day-dialog-form" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="day-dialog-title">Adjust Day</h1>
+        <button type="button" id="day-dialog-close" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="dd-date">
+        <div class="field">
+          <label>Open time (before buffer)</label>
+          <div id="dd-mins-chips" class="chip-group" role="group" aria-label="Open hours">
+            <button type="button" class="chip-btn" data-dd-mins="0">Off</button>
+            <button type="button" class="chip-btn" data-dd-mins="60">1h</button>
+            <button type="button" class="chip-btn" data-dd-mins="120">2h</button>
+            <button type="button" class="chip-btn" data-dd-mins="180">3h</button>
+            <button type="button" class="chip-btn" data-dd-mins="240">4h</button>
+            <button type="button" class="chip-btn" data-dd-mins="300">5h</button>
+            <button type="button" class="chip-btn" data-dd-mins="360">6h</button>
+          </div>
+          <label for="dd-mins-input" class="tiny muted">Or exact minutes</label>
+          <input
+            type="number"
+            id="dd-mins-input"
+            min="0"
+            max="720"
+            step="15"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+        <div class="field">
+          <label for="dd-energy">Energy / Pace</label>
+          <select id="dd-energy">
+            <option value="light">Light (fewer heavy tasks)</option>
+            <option value="normal">Normal</option>
+            <option value="high">High focus</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="dd-anchors">Fixed commitments today (one per line)</label>
+          <textarea
+            id="dd-anchors"
+            rows="2"
+            placeholder="Dinner out 6pm&#10;Dentist 2:30pm"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+        <div class="field">
+          <label for="dd-note">Short note (optional)</label>
+          <input
+            type="text"
+            id="dd-note"
+            maxlength="300"
+            placeholder="e.g. Sleeping in, late soccer practice..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="dd-reset-btn" class="btn btn-ghost btn-sm">Use routine default</button>
+        <div class="modal-foot-right">
+          <button type="button" id="dd-cancel-btn" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Routine Preset Modal -->
+  <dialog id="preset-dialog" class="modal-dialog" closedby="any" aria-labelledby="preset-dialog-title">
+    <form id="preset-dialog-form" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="preset-dialog-title">Routine Preset</h1>
+        <button type="button" id="preset-dialog-close" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <input type="hidden" id="pd-id">
+        <div class="form-grid-2">
+          <div class="field">
+            <label for="pd-name">Routine name</label>
+            <input
+              type="text"
+              id="pd-name"
+              required
+              maxlength="80"
+              placeholder="e.g., Spring Break, School Week"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div class="field">
+            <label for="pd-kind">Type</label>
+            <select id="pd-kind">
+              <option value="break">Break / Open Days</option>
+              <option value="school">School Week</option>
+              <option value="work">Work Week</option>
+              <option value="custom">Custom</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label for="pd-buffer">Realism buffer (%)</label>
+          <input
+            type="number"
+            id="pd-buffer"
+            min="0"
+            max="50"
+            step="5"
+            value="20"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+        <div class="field">
+          <label>Default open minutes per weekday (before buffer)</label>
+          <div id="pd-weekdays" class="weekday-grid">
+            <label><span>Mon</span><input type="number" id="pd-wd-0" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+            <label><span>Tue</span><input type="number" id="pd-wd-1" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+            <label><span>Wed</span><input type="number" id="pd-wd-2" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+            <label><span>Thu</span><input type="number" id="pd-wd-3" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+            <label><span>Fri</span><input type="number" id="pd-wd-4" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+            <label><span>Sat</span><input type="number" id="pd-wd-5" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+            <label><span>Sun</span><input type="number" id="pd-wd-6" min="0" max="720" step="15" value="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></label>
+          </div>
+        </div>
+        <div class="field">
+          <label for="pd-anchors">Recurring fixed commitments (optional, one per line)</label>
+          <textarea
+            id="pd-anchors"
+            rows="2"
+            placeholder="School (08:30–15:30)&#10;Practice (Tue/Thu 16:00–17:30)"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="pd-delete-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+        <div class="modal-foot-right">
+          <button type="button" id="pd-cancel-btn" class="btn btn-ghost">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save Routine</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirmation Modal -->
+  <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-title">
+    <form method="dialog" class="modal-form" autocomplete="off">
+      <div class="modal-head">
+        <h1 id="confirm-title">Confirm</h1>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-message"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
+        <button type="submit" value="confirm" id="confirm-ok-btn" class="btn btn-danger">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Persistent Toast Notification (popover="manual") -->
+  <div role="region" aria-label="Notifications" class="toast-region">
+    <div id="undo-toast" class="toast" popover="manual">
+      <span id="toast-message" class="toast-message"></span>
+      <button type="button" id="toast-undo-btn" class="btn btn-secondary btn-sm" hidden>Undo</button>
+      <button type="button" id="toast-close-btn" class="btn-icon toast-close" popovertarget="undo-toast" popovertargetaction="hide" aria-label="Dismiss notification">✕</button>
+    </div>
+  </div>
+
+  <!-- Screen Reader Live Region -->
+  <div id="sr-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+
+  <script type="module" src="/static/app.js?v=1"></script>
+</body>
+</html>

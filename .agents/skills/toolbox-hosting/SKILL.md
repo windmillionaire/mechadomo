@@ -64,7 +64,8 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 | `127.0.0.1:8150` | `giving.*` | `giving` | `apps/giving-planner` (`giving-planner.service`) |
 | `127.0.0.1:8160` | `tax.*` | `tax` | `apps/tax-checkup` (`tax-checkup.service`) |
 | `127.0.0.1:8170` | `decisions.*` | `decisions` | `apps/decisions` (`decisions.service`) |
-| `127.0.0.1:8180+` | `<app>.*` | New app | Auto-assigned by `./setup.sh scaffold` (step by 10) in gitignored `catalog.local.json` |
+| `127.0.0.1:8180` | `schedule.*` | `schedule` | `apps/schedule` (`schedule.service`) |
+| `127.0.0.1:8190+` | `<app>.*` | New app | Auto-assigned by `./setup.sh scaffold` (step by 10) in gitignored `catalog.local.json` |
 
 ## Standard Contract for Every Toolbox App
 
