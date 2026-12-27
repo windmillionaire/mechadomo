@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import os
 
 from app.config import load_settings
@@ -9,6 +10,7 @@ from toolbox_core.runtime import run_uvicorn
 
 
 def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
     settings = load_settings()
     settings.validate_runtime()
     init_sentry(settings)

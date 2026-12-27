@@ -48,6 +48,12 @@ def build_advisor_prompt(
                 f"- Core question: {active_decision.get('core_question') or active_decision['title']}",
             ]
         )
+        if active_decision.get("mode") == "guided":
+            summary_lines.append(
+                "- Guided mode steps: 1 Frame, 2 Options, 3 Priorities, 4 Rank (forced choices on conflicting priorities), "
+                "5 Compare (head-to-head calls between the top two options), 6 Decide. The on-page guide already drafts "
+                "options/priorities and asks the forced choices; in chat, help with whatever the user is stuck on at their current step."
+            )
         if active_decision.get("deadline"):
             summary_lines.append(f"- Deadline: {active_decision['deadline']}")
         if active_decision.get("good_enough_bar"):
@@ -132,7 +138,7 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
   "summary": "Creates a Quick decision with 3 options, 3 criteria, and 1 parked worry.",
   "payload": {
     "title": "Replace laptop now or wait",
-    "mode": "quick",
+    "mode": "guided",
     "reversibility": "two_way",
     "core_question": "Should I replace my laptop this month or hold out 6 months?",
     "good_enough_bar": "Reliable battery and quiet fan without overspending.",

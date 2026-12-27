@@ -27,6 +27,9 @@ WORRY_LABELS: dict[str, str] = {
 }
 
 
+MODE_LABELS = {"guided": "Guided Decision", "deep": "Deep Decision", "quick": "Quick Choice"}
+
+
 def evaluate_decision(bundle: dict[str, Any]) -> dict[str, Any]:
     """Compute weighted scores, dealbreaker flags, sensitivity driver, and gentle next hints."""
     options = bundle.get("options") or []
@@ -318,6 +321,7 @@ def build_calibration_summary(
             "archived": len(archived),
             "quick": sum(1 for d in decisions if d.get("mode") == "quick"),
             "deep": sum(1 for d in decisions if d.get("mode") == "deep"),
+            "guided": sum(1 for d in decisions if d.get("mode") == "guided"),
             "revisit_due": len(revisit_due),
             "reviewed": reviewed_count,
         },
@@ -338,7 +342,7 @@ def render_decision_markdown(bundle: dict[str, Any], analysis: dict[str, Any]) -
     lines = [
         f"# {bundle['title']}",
         "",
-        f"- **Mode:** {'Deep Decision' if bundle.get('mode') == 'deep' else 'Quick Choice'}",
+        f"- **Mode:** {MODE_LABELS.get(str(bundle.get('mode') or ''), 'Quick Choice')}",
         f"- **Status:** {str(bundle.get('status') or 'active').title()}",
         f"- **Reversibility:** {REVERSIBILITY_LABELS.get(bundle.get('reversibility', 'two_way'), 'Two-Way Door')}",
     ]

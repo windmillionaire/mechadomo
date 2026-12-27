@@ -705,3 +705,363 @@ def test_criterion_rename_in_place_name_scored_and_manage_parked(tmp_path: Path)
             if line.startswith("data:") and json.loads(line[5:].strip()).get("type") == "done":
                 bad_prop = json.loads(line[5:].strip())["proposals"][0]
     assert c2.post(f"/api/advisor/proposals/{bad_prop['id']}/apply").status_code == 400
+
+
+# ── Guided mode ──────────────────────────────────────────────────────────────
+
+
+def _guided_board(client: TestClient) -> dict[str, Any]:
+    created = client.post(
+        "/api/decisions",
+        json={
+            "brain_dump": "Should I transfer to art school?",
+            "options": [{"title": "Transfer"}, {"title": "Stay"}, {"title": "Take a gap term"}],
+            "criteria": [
+                {"name": "Creative Growth", "weight": 3},
+                {"name": "Financial Safety", "weight": 4},
+                {"name": "Friends Nearby", "weight": 3},
+            ],
+        },
+    ).json()["decision"]
+    opts = {o["title"]: o["id"] for o in created["options"]}
+    crits = {c["name"]: c["id"] for c in created["criteria"]}
+    # Transfer wins creativity, Stay wins money; friends track money (no conflict with it).
+    grid = {
+        ("Transfer", "Creative Growth"): 5,
+        ("Stay", "Creative Growth"): 2,
+        ("Take a gap term", "Creative Growth"): 3,
+        ("Transfer", "Financial Safety"): 2,
+        ("Stay", "Financial Safety"): 5,
+        ("Take a gap term", "Financial Safety"): 3,
+        ("Transfer", "Friends Nearby"): 2,
+        ("Stay", "Friends Nearby"): 5,
+        ("Take a gap term", "Friends Nearby"): 3,
+    }
+    for (o, c), sc in grid.items():
+        assert client.put(
+            f"/api/decisions/{created['id']}/scores",
+            json={"option_id": opts[o], "criterion_id": crits[c], "score": sc},
+        ).status_code == 200
+    return {"id": created["id"], "opts": opts, "crits": crits}
+
+
+def test_guided_is_default_mode_with_six_steps(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+    me = client.get("/api/auth/me").json()
+    assert me["profile"]["default_mode"] == "guided"
+    dec = client.post("/api/decisions", json={"brain_dump": "Move cities?"}).json()["decision"]
+    assert dec["mode"] == "guided"
+    assert dec["guided"] == {}
+    moved = client.patch(f"/api/decisions/{dec['id']}", json={"current_step": 9}).json()["decision"]
+    assert moved["current_step"] == 6
+    # Guided decisions are never "promoted" into Deep
+    assert client.post(f"/api/decisions/{dec['id']}/promote").json()["decision"]["mode"] == "guided"
+
+
+def test_guided_frame_guide_and_answers_feed_context(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+    dec = client.post("/api/decisions", json={"brain_dump": "Move cities?"}).json()["decision"]
+    resp = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "frame"})
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source"] == "fallback"
+    assert body["guide"]["questions"]
+    # Cached on second call
+    again = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "frame"}).json()
+    assert again["source"] == "cache"
+
+    q = body["guide"]["questions"][0]["question"]
+    saved = client.post(f"/api/decisions/{dec['id']}/guided/frame", json={"answers": {q: "This week"}}).json()
+    assert saved["decision"]["guided"]["frame_answers"] == {q: "This week"}
+    cleared = client.post(f"/api/decisions/{dec['id']}/guided/frame", json={"answers": {q: ""}}).json()
+    assert cleared["decision"]["guided"]["frame_answers"] == {}
+
+    from app.guided import ai_context_bundle
+
+    bundle = {"brain_dump": "notes", "guided": {"frame_answers": {"Deadline?": "Friday"}}}
+    assert "Deadline? → Friday" in ai_context_bundle(bundle)["brain_dump"]
+    assert client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "nope"}).status_code == 400
+
+
+def test_guided_rank_asks_only_conflicting_pairs_and_applies(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+    b = _guided_board(client)
+    body = client.post(f"/api/decisions/{b['id']}/guide", json={"step": "rank"}).json()
+    qs = body["guide"]["questions"]
+    pairs = {frozenset((q["a_id"], q["b_id"])) for q in qs}
+    cg, fs, fn = b["crits"]["Creative Growth"], b["crits"]["Financial Safety"], b["crits"]["Friends Nearby"]
+    assert frozenset((cg, fs)) in pairs
+    assert frozenset((cg, fn)) in pairs
+    assert frozenset((fs, fn)) not in pairs  # they agree, so no forced choice
+    assert body["decision"]["guided"]["rank_base_weights"][fs] == 4
+
+    answers = [{"a": q["a_id"], "b": q["b_id"], "winner": cg} for q in qs]
+    ranked = client.post(f"/api/decisions/{b['id']}/guided/rank", json={"answers": answers}).json()
+    weights = {c["name"]: c["weight"] for c in ranked["decision"]["criteria"]}
+    assert weights["Creative Growth"] == 5
+    assert weights["Financial Safety"] > weights["Friends Nearby"]  # inferred from starting weights
+    assert min(weights.values()) >= 2
+    assert ranked["decision"]["pairwise_completed_at"]
+    assert len(ranked["decision"]["guided"]["rank_answers"]) == len(qs)
+
+
+def test_guided_check_adjusts_decisive_ratings(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+    b = _guided_board(client)
+    body = client.post(f"/api/decisions/{b['id']}/guide", json={"step": "check"}).json()
+    qs = body["guide"]["questions"]
+    assert qs and len(qs) <= 3
+    q = qs[0]
+    flip = "b" if q["assumed"] == "a" else "a"
+    resp = client.post(
+        f"/api/decisions/{b['id']}/guided/check",
+        json={"option_a": q["option_a"], "option_b": q["option_b"], "criterion_id": q["criterion_id"], "answer": flip},
+    )
+    assert resp.status_code == 200
+    dec = resp.json()["decision"]
+    sc = {(s["option_id"], s["criterion_id"]): s["score"] for s in dec["scores"]}
+    sa, sb = sc[(q["option_a"], q["criterion_id"])], sc[(q["option_b"], q["criterion_id"])]
+    assert (sa > sb) if flip == "a" else (sb > sa)
+    assert len(dec["guided"]["check_answered"]) == 1
+    # Answered call is not asked again
+    again = client.post(f"/api/decisions/{b['id']}/guide", json={"step": "check", "refresh": True}).json()
+    keys = {(x["option_a"], x["option_b"], x["criterion_id"]) for x in again["guide"]["questions"]}
+    assert (q["option_a"], q["option_b"], q["criterion_id"]) not in keys
+
+
+def test_guided_pure_helpers() -> None:
+    from app.guided import apply_check_answer, infer_full_comparisons
+
+    assert apply_check_answer(2, 4, "a") == (4, 2)
+    assert apply_check_answer(3, 3, "a") == (4, 3)
+    assert apply_check_answer(5, 5, "b") == (4, 5)
+    assert apply_check_answer(2, 5, "same") == (4, 4)
+    assert apply_check_answer(4, 2, "a") == (4, 2)
+
+    comps = infer_full_comparisons(["x", "y", "z"], [{"a": "x", "b": "y", "winner": "x"}, {"a": "y", "b": "z", "winner": "y"}], {})
+    by_pair = {(c["a"], c["b"]): c["winner"] for c in comps}
+    assert by_pair[("x", "z")] == "x"  # transitivity
+    comps2 = infer_full_comparisons(["x", "y"], [], {"x": 2, "y": 4})
+    assert comps2 == [{"a": "x", "b": "y", "winner": "y"}]
+
+    # Cyclic preferences (x > y > z > x) should fall back to base weights/tie rather than list order
+    cyc = infer_full_comparisons(
+        ["x", "y", "z", "w"],
+        [
+            {"a": "x", "b": "y", "winner": "x"},
+            {"a": "y", "b": "z", "winner": "y"},
+            {"a": "z", "b": "x", "winner": "z"},
+            {"a": "y", "b": "w", "winner": "y"},
+        ],
+        {"x": 3, "z": 3, "w": 3},
+    )
+    by_cyc = {(c["a"], c["b"]): c["winner"] for c in cyc}
+    assert by_cyc[("x", "w")] == "x"  # x reaches w, w does not reach x
+    # y vs w was explicit; check an unasked pair inside a 4-cycle falls back symmetrically
+    cyc4 = infer_full_comparisons(
+        ["a", "b", "c", "d"],
+        [
+            {"a": "a", "b": "b", "winner": "a"},
+            {"a": "b", "b": "c", "winner": "b"},
+            {"a": "c", "b": "d", "winner": "c"},
+            {"a": "d", "b": "a", "winner": "d"},
+        ],
+        {"a": 3, "b": 3, "c": 3, "d": 3},
+    )
+    by_cyc4 = {(c["a"], c["b"]): c["winner"] for c in cyc4}
+    assert by_cyc4[("a", "c")] == "tie"
+    assert by_cyc4[("b", "d")] == "tie"
+
+
+def test_guided_fingerprint_atomic_storage_and_check_answer_id(tmp_path: Path) -> None:
+    from app.guided import check_key, step_fingerprint
+
+    client = _client_authed(tmp_path)
+    b = _guided_board(client)
+
+    # Frame guide stays cached even after answering Step 1 chips (doesn't wipe Step 1 questions!)
+    r1 = client.post(f"/api/decisions/{b['id']}/guide", json={"step": "frame"}).json()
+    assert r1["source"] == "fallback"
+    q = r1["guide"]["questions"][0]["question"]
+    client.post(f"/api/decisions/{b['id']}/guided/frame", json={"answers": {q: "This month"}})
+    r2 = client.post(f"/api/decisions/{b['id']}/guide", json={"step": "frame"}).json()
+    assert r2["source"] == "cache"
+
+    # Concurrent/sequential step notes do not overwrite each other
+    client.post(f"/api/decisions/{b['id']}/guide", json={"step": "options"})
+    dec_after = client.get(f"/api/decisions/{b['id']}").json()["decision"]
+    assert "frame" in dec_after["guided"]["notes"]
+    assert "options" in dec_after["guided"]["notes"]
+
+    # Rank fingerprint reacts to score changes
+    fp_rank_before = step_fingerprint(dec_after, "rank")
+    client.put(
+        f"/api/decisions/{b['id']}/scores",
+        json={"option_id": b["opts"]["Transfer"], "criterion_id": b["crits"]["Financial Safety"], "score": 4},
+    )
+    dec_scored = client.get(f"/api/decisions/{b['id']}").json()["decision"]
+    assert step_fingerprint(dec_scored, "rank") != fp_rank_before
+
+    # Guided check persists the exact winning option_id (or "same"), not positional "a"/"b"
+    chk = client.post(f"/api/decisions/{b['id']}/guide", json={"step": "check"}).json()["guide"]["questions"][0]
+    key = check_key(chk["option_a"], chk["option_b"], chk["criterion_id"])
+    res = client.post(
+        f"/api/decisions/{b['id']}/guided/check",
+        json={
+            "option_a": chk["option_a"],
+            "option_b": chk["option_b"],
+            "criterion_id": chk["criterion_id"],
+            "answer": "b",
+        },
+    ).json()["decision"]
+    assert res["guided"]["check_answers"][key] == chk["option_b"]
+
+
+def test_guided_single_call_drafts_options_and_priorities_when_empty(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+    dec = client.post("/api/decisions", json={"title": "Should I transfer to art school?"}).json()["decision"]
+    assert dec["options"] == []
+    assert dec["criteria"] == []
+
+    # Empty Step 2: ONE guide call drafts options + observation (no separate suggestions card)
+    r_opt = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "options"}).json()
+    assert len(r_opt["decision"]["options"]) == 4
+    assert r_opt["guide"]["observation"]
+    assert r_opt["guide"]["suggestions"] == []
+    # Immediate re-call hits cache without duplicating options
+    r_opt_cached = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "options"}).json()
+    assert r_opt_cached["source"] == "cache"
+    assert len(r_opt_cached["decision"]["options"]) == 4
+    # Explicit "Spot what's missing" (refresh=True) reviews the populated board instead of re-drafting
+    r_opt_spot = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "options", "refresh": True}).json()
+    assert len(r_opt_spot["decision"]["options"]) == 4
+    assert isinstance(r_opt_spot["guide"]["suggestions"], list)
+
+    # Empty Step 3: ONE guide call drafts priorities + observation
+    r_crit = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "priorities"}).json()
+    assert len(r_crit["decision"]["criteria"]) >= 4
+    assert r_crit["guide"]["observation"]
+    assert r_crit["guide"]["suggestions"] == []
+    r_crit_cached = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "priorities"}).json()
+    assert r_crit_cached["source"] == "cache"
+    assert len(r_crit_cached["decision"]["criteria"]) == len(r_crit["decision"]["criteria"])
+
+
+def test_guided_rank_never_persists_fallback_scores_when_api_key_set(tmp_path: Path) -> None:
+    class FailingThenGoodScorer:
+        usage_model = "gemini-test"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def generate_scores(self, bundle: dict[str, Any], *, only_missing: bool = False):
+            _ = only_missing
+            self.calls += 1
+            opts = bundle["options"]
+            crits = bundle["criteria"]
+            if self.calls == 1:
+                # Simulate transient failure returning fallback 3s
+                return (
+                    [{"option_id": o["id"], "criterion_id": c["id"], "score": 3, "note": "Starting neutral baseline"} for o in opts for c in crits],
+                    "fallback",
+                    {},
+                )
+            # Second call succeeds with real opposing scores
+            return (
+                [
+                    {"option_id": opts[0]["id"], "criterion_id": crits[0]["id"], "score": 5, "note": "Strong"},
+                    {"option_id": opts[1]["id"], "criterion_id": crits[0]["id"], "score": 1, "note": "Weak"},
+                    {"option_id": opts[0]["id"], "criterion_id": crits[1]["id"], "score": 1, "note": "Weak"},
+                    {"option_id": opts[1]["id"], "criterion_id": crits[1]["id"], "score": 5, "note": "Strong"},
+                ],
+                "gemini",
+                {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20},
+            )
+
+    from dataclasses import replace
+
+    class StubGuide:
+        usage_model = "gemini-test"
+
+        def rank(self, bundle: dict[str, Any], tensions: list[dict[str, Any]]):
+            _ = bundle
+            return {"observation": "Tension found.", "questions": [dict(t, prompt="Pick one") for t in tensions]}, "gemini", {}
+
+    cfg = replace(_make_settings(tmp_path), gemini_api_key="fake-key-for-test")
+    scorer = FailingThenGoodScorer()
+    app = create_decisions_app(cfg, priorities_generator=scorer, guided_advisor=StubGuide())
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+    assert client.post("/api/auth/dev").status_code == 200
+
+    dec = client.post(
+        "/api/decisions",
+        json={
+            "title": "Choice",
+            "options": [{"title": "Opt A"}, {"title": "Opt B"}],
+            "criteria": [{"name": "Crit 1"}, {"name": "Crit 2"}],
+        },
+    ).json()["decision"]
+
+    # First attempt fails cleanly with 503 and does NOT persist placeholder 3s
+    fail = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "rank"})
+    assert fail.status_code == 503
+    assert client.get(f"/api/decisions/{dec['id']}").json()["decision"]["scores"] == []
+
+    # Retry succeeds and finds the priority tension!
+    ok = client.post(f"/api/decisions/{dec['id']}/guide", json={"step": "rank"})
+    assert ok.status_code == 200
+    assert len(ok.json()["guide"]["questions"]) == 1
+
+
+def test_find_priority_tensions_covers_all_conflicting_priorities_and_clarify_endpoint(tmp_path: Path) -> None:
+    from app.guided import find_priority_tensions
+
+    # 6 criteria where c1..c5 have stronger mutual conflicts than c6, yet c6 still conflicts with c1.
+    # Coverage-first selection must include c6 rather than dropping it below the top-5 cutoff.
+    bundle = {
+        "options": [
+            {"id": "o1", "title": "Opt 1", "status": "active"},
+            {"id": "o2", "title": "Opt 2", "status": "active"},
+        ],
+        "criteria": [
+            {"id": f"c{i}", "name": f"Crit {i}", "weight": 3} for i in range(1, 7)
+        ],
+        "scores": [
+            # Strong swings (5 vs 1) on c1..c5
+            {"option_id": "o1", "criterion_id": "c1", "score": 5},
+            {"option_id": "o2", "criterion_id": "c1", "score": 1},
+            {"option_id": "o1", "criterion_id": "c2", "score": 1},
+            {"option_id": "o2", "criterion_id": "c2", "score": 5},
+            {"option_id": "o1", "criterion_id": "c3", "score": 1},
+            {"option_id": "o2", "criterion_id": "c3", "score": 5},
+            {"option_id": "o1", "criterion_id": "c4", "score": 1},
+            {"option_id": "o2", "criterion_id": "c4", "score": 5},
+            {"option_id": "o1", "criterion_id": "c5", "score": 5},
+            {"option_id": "o2", "criterion_id": "c5", "score": 1},
+            # Modest swing (2 vs 4) on c6 — still conflicts with c1 & c5
+            {"option_id": "o1", "criterion_id": "c6", "score": 2},
+            {"option_id": "o2", "criterion_id": "c6", "score": 4},
+        ],
+    }
+    selected = find_priority_tensions(bundle, limit=5)
+    covered = {t["a_id"] for t in selected} | {t["b_id"] for t in selected}
+    assert covered == {"c1", "c2", "c3", "c4", "c5", "c6"}
+
+    # Clarify endpoint + clear_scores flag on criterion PATCH
+    client = _client_authed(tmp_path)
+    b = _guided_board(client)
+    cid = b["crits"]["Creative Growth"]
+    clar = client.post(f"/api/decisions/{b['id']}/criteria/{cid}/clarify")
+    assert clar.status_code == 200
+    assert clar.json()["clarify"]["questions"]
+    patched = client.patch(
+        f"/api/decisions/{b['id']}/criteria/{cid}",
+        json={"description": "Focused studio time", "clear_scores": True},
+    )
+    assert patched.status_code == 200
+    remaining = [s for s in patched.json()["decision"]["scores"] if s["criterion_id"] == cid]
+    assert remaining == []
+
+
+
+

@@ -9,7 +9,7 @@
   <title>Decisions</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <link rel="stylesheet" href="/static/styles.css?v=20">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -123,7 +123,7 @@
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New Chat</button>
-            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Adviser" aria-label="Close AI Adviser">✕</button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Adviser" aria-label="Close AI Adviser"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
           </div>
         </div>
 
@@ -204,9 +204,9 @@
             <div class="card hero-card">
               <div class="card-head">
                 <div>
-                  <h2>What decision is on your mind?</h2>
+                  <h2>What decision needs to be made?</h2>
                   <p class="muted">
-                    Just type the rough question or messy thoughts. One small step at a time from there.
+                    One line is enough. The guide takes it from there: a few quick questions, options to react to, then only the trade-offs that matter.
                   </p>
                 </div>
               </div>
@@ -218,7 +218,7 @@
                     id="start-dump"
                     class="auto-textarea"
                     rows="2"
-                    placeholder="e.g. Should I transfer to art school? Or dump whatever is looping in your head..."
+                    placeholder="e.g. Should I transfer to art school this fall?"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -229,7 +229,10 @@
 
                 <div class="start-actions-bar">
                   <div class="seg-group" role="group" aria-label="Decision pace">
-                    <button type="button" class="seg-btn active" data-start-mode="quick" aria-pressed="true">
+                    <button type="button" class="seg-btn active" data-start-mode="guided" aria-pressed="true">
+                      <span>Guided</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-start-mode="quick" aria-pressed="false">
                       <span>Quick · 3 steps</span>
                     </button>
                     <button type="button" class="seg-btn" data-start-mode="deep" aria-pressed="false">
@@ -238,7 +241,6 @@
                   </div>
                   <div class="action-row">
                     <button type="submit" id="start-manual-btn" class="btn btn-primary">Start</button>
-                    <button type="button" id="start-ai-btn" class="btn btn-secondary">Draft a Starting Board</button>
                   </div>
                 </div>
               </form>
@@ -286,40 +288,6 @@
               <span id="step-progress-label" class="muted tiny"></span>
               <button type="button" id="step-next-btn" class="btn btn-primary">Next Step →</button>
             </div>
-
-            <!-- Always-Reachable Worries Jar (Parking Lot) -->
-            <details id="worries-jar-details" class="card worries-card no-print">
-              <summary class="worries-summary">
-                <div class="worries-summary-left">
-                  <strong>Worries Jar &amp; Parking Lot</strong>
-                  <span class="muted tiny">Drop circling "what ifs" here so your brain can let go of them</span>
-                </div>
-                <span id="worries-count-pill" class="count-pill">0</span>
-              </summary>
-              <div class="worries-body">
-                <form id="parked-form" class="inline-add-form" autocomplete="off">
-                  <label for="parked-kind" class="visually-hidden">Thought type</label>
-                  <select id="parked-kind" aria-label="Thought type">
-                    <option value="worry">Worry</option>
-                    <option value="unknown">Unknown</option>
-                    <option value="constraint">Constraint</option>
-                  </select>
-                  <label for="parked-input" class="visually-hidden">Park a circling thought</label>
-                  <input
-                    id="parked-input"
-                    type="text"
-                    placeholder="e.g. What if I regret the cost later?"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  >
-                  <button type="submit" class="btn btn-secondary btn-sm">Park It</button>
-                </form>
-                <div id="parked-list" class="parked-list"></div>
-              </div>
-            </details>
           </div>
         </section>
 
@@ -403,8 +371,9 @@
                 <div class="field">
                   <label for="settings-default-mode">Default decision pace</label>
                   <select id="settings-default-mode">
-                    <option value="quick">Quick (3 steps — best for reversible &amp; everyday choices)</option>
-                    <option value="deep">Deep (5 steps — best for high-stakes choices)</option>
+                    <option value="guided">Guided (6 short steps — the guide leads, you make the calls)</option>
+                    <option value="quick">Quick (3 steps — manual board for fast, reversible choices)</option>
+                    <option value="deep">Deep (5 steps — manual board with pairwise weights &amp; stress-tests)</option>
                   </select>
                 </div>
                 <div class="field">
@@ -465,7 +434,7 @@
           <h2 id="pairwise-dialog-title">Pairwise Priority Check</h2>
           <p id="pairwise-progress" class="muted tiny"></p>
         </div>
-        <button type="button" id="pairwise-close-btn" class="btn-icon" aria-label="Close">✕</button>
+        <button type="button" id="pairwise-close-btn" class="btn-icon" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
       <div id="pairwise-body" class="modal-body"></div>
       <div class="modal-foot">
@@ -486,7 +455,7 @@
           <h2 id="outcome-dialog-title">30-Second Check-In</h2>
           <p id="outcome-decision-subtitle" class="muted tiny"></p>
         </div>
-        <button type="button" id="outcome-close-btn" class="btn-icon" aria-label="Close">✕</button>
+        <button type="button" id="outcome-close-btn" class="btn-icon" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
       <div class="modal-body stack-md">
         <input type="hidden" id="outcome-decision-id" value="">
@@ -533,7 +502,7 @@
     <form method="dialog" class="modal-card" autocomplete="off">
       <div class="modal-head">
         <h2 id="confirm-dialog-title">Confirm Action</h2>
-        <button type="submit" value="cancel" class="btn-icon" aria-label="Close">✕</button>
+        <button type="submit" value="cancel" class="btn-icon" aria-label="Close"><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
       <div class="modal-body">
         <p id="confirm-dialog-message"></p>
@@ -560,11 +529,11 @@
           popovertarget="undo-toast"
           popovertargetaction="hide"
           aria-label="Dismiss notification"
-        >✕</button>
+        ><svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg></button>
       </div>
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=15"></script>
+  <script type="module" src="/static/app.js?v=20"></script>
 </body>
 </html>

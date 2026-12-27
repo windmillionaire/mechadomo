@@ -7,7 +7,15 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-VALID_MODES = frozenset({"quick", "deep"})
+VALID_MODES = frozenset({"guided", "quick", "deep"})
+DEFAULT_MODE = "guided"
+MODE_STEP_COUNTS: dict[str, int] = {"guided": 6, "quick": 3, "deep": 5}
+
+
+def max_step_for_mode(mode: str) -> int:
+    return MODE_STEP_COUNTS.get(str(mode or "").strip().lower(), 3)
+
+
 VALID_STATUSES = frozenset({"active", "decided", "archived"})
 VALID_REVERSIBILITY = frozenset({"two_way", "costly", "one_way"})
 VALID_OPTION_STATUSES = frozenset({"active", "eliminated"})
@@ -98,7 +106,7 @@ class DecisionsDB:
                 CREATE TABLE IF NOT EXISTS user_profiles (
                     user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
                     timezone TEXT NOT NULL DEFAULT '',
-                    default_mode TEXT NOT NULL DEFAULT 'quick',
+                    default_mode TEXT NOT NULL DEFAULT 'guided',
                     notes TEXT NOT NULL DEFAULT '',
                     updated_at TEXT NOT NULL
                 );
@@ -107,7 +115,7 @@ class DecisionsDB:
                     id TEXT PRIMARY KEY,
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     title TEXT NOT NULL,
-                    mode TEXT NOT NULL DEFAULT 'quick',
+                    mode TEXT NOT NULL DEFAULT 'guided',
                     status TEXT NOT NULL DEFAULT 'active',
                     current_step INTEGER NOT NULL DEFAULT 1,
                     template_key TEXT NOT NULL DEFAULT '',
@@ -127,6 +135,7 @@ class DecisionsDB:
                     revisit_date TEXT NOT NULL DEFAULT '',
                     decided_at TEXT NOT NULL DEFAULT '',
                     pairwise_completed_at TEXT NOT NULL DEFAULT '',
+                    guided_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -275,6 +284,11 @@ class DecisionsDB:
                 conn.execute(
                     "ALTER TABLE decisions ADD COLUMN pairwise_completed_at TEXT NOT NULL DEFAULT ''"
                 )
+            if "guided_json" not in cols:
+                conn.execute("ALTER TABLE decisions ADD COLUMN guided_json TEXT NOT NULL DEFAULT '{}'")
+                # One-time switch: Guided becomes the default pace. Profiles still on the old
+                # implicit 'quick' default move to 'guided'; explicit 'deep' choices are kept.
+                conn.execute("UPDATE user_profiles SET default_mode = 'guided' WHERE default_mode = 'quick'")
 
     # ── Users & Profiles ─────────────────────────────────────────────────────
 
@@ -305,7 +319,7 @@ class DecisionsDB:
                 conn.execute(
                     """
                     INSERT OR IGNORE INTO user_profiles (user_id, timezone, default_mode, notes, updated_at)
-                    VALUES (?, '', 'quick', '', ?)
+                    VALUES (?, '', 'guided', '', ?)
                     """,
                     (uid, now),
                 )
@@ -327,7 +341,7 @@ class DecisionsDB:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO user_profiles (user_id, timezone, default_mode, notes, updated_at)
-                VALUES (?, '', 'quick', '', ?)
+                VALUES (?, '', 'guided', '', ?)
                 """,
                 (user_id, now),
             )
@@ -335,7 +349,7 @@ class DecisionsDB:
             return dict(row) if row else {
                 "user_id": user_id,
                 "timezone": "",
-                "default_mode": "quick",
+                "default_mode": DEFAULT_MODE,
                 "notes": "",
                 "updated_at": now,
             }
@@ -381,6 +395,8 @@ class DecisionsDB:
                 stress[key] = bool(raw_st[key]) if key == "info_check_done" else str(raw_st[key] or "")
         d["stress_test"] = stress
         d["first_step_done"] = bool(d.get("first_step_done"))
+        raw_guided = _loads_json(d.pop("guided_json", "{}"), {})
+        d["guided"] = raw_guided if isinstance(raw_guided, dict) else {}
         return d
 
     def _row_to_option(self, row: sqlite3.Row) -> dict[str, Any]:
@@ -411,7 +427,7 @@ class DecisionsDB:
         user_id: str,
         *,
         title: str,
-        mode: str = "quick",
+        mode: str = DEFAULT_MODE,
         template_key: str = "",
         brain_dump: str = "",
         core_question: str = "",
@@ -435,7 +451,7 @@ class DecisionsDB:
                 raw_dump = ""
         else:
             clean_title = raw_title
-        clean_mode = mode.strip().lower() if mode and mode.strip().lower() in VALID_MODES else "quick"
+        clean_mode = mode.strip().lower() if mode and mode.strip().lower() in VALID_MODES else DEFAULT_MODE
         clean_rev = (
             reversibility.strip().lower()
             if reversibility and reversibility.strip().lower() in VALID_REVERSIBILITY
@@ -718,7 +734,7 @@ class DecisionsDB:
             if cand_mode in VALID_MODES:
                 mode = cand_mode
 
-        max_step = 5 if mode == "deep" else 3
+        max_step = max_step_for_mode(mode)
         current_step = existing["current_step"]
         if "current_step" in updates and updates["current_step"] is not None:
             current_step = _clamp_int(updates["current_step"], 1, max_step, current_step)
@@ -823,11 +839,155 @@ class DecisionsDB:
         existing = self.get_decision_bundle(user_id, decision_id)
         if not existing:
             return None
-        if existing["mode"] == "deep":
+        if existing["mode"] in ("deep", "guided"):
             return existing
         step_map = {1: 1, 2: 4, 3: 5}
         next_step = step_map.get(int(existing["current_step"]), 2)
         return self.update_decision(user_id, decision_id, {"mode": "deep", "current_step": next_step})
+
+    def update_guided(self, user_id: str, decision_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+        """Shallow-merge guided-flow state (AI notes cache, answers) into decisions.guided_json."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT guided_json FROM decisions WHERE id = ? AND user_id = ?",
+                (decision_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            cur = _loads_json(row["guided_json"], {})
+            if not isinstance(cur, dict):
+                cur = {}
+            for key, val in patch.items():
+                if val is None:
+                    cur.pop(key, None)
+                else:
+                    cur[key] = val
+            conn.execute(
+                "UPDATE decisions SET guided_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (json.dumps(cur, ensure_ascii=False), utc_now_iso(), decision_id, user_id),
+            )
+            return cur
+
+    def set_guided_note(
+        self, user_id: str, decision_id: str, step: str, note: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        """Atomically store one step's cached guide note without clobbering other steps."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT guided_json FROM decisions WHERE id = ? AND user_id = ?",
+                (decision_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            cur = _loads_json(row["guided_json"], {})
+            if not isinstance(cur, dict):
+                cur = {}
+            notes = cur.get("notes")
+            notes_dict = dict(notes) if isinstance(notes, dict) else {}
+            notes_dict[step] = note
+            cur["notes"] = notes_dict
+            conn.execute(
+                "UPDATE decisions SET guided_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (json.dumps(cur, ensure_ascii=False), utc_now_iso(), decision_id, user_id),
+            )
+            return cur
+
+    def merge_guided_dict(
+        self,
+        user_id: str,
+        decision_id: str,
+        section: str,
+        updates: dict[str, Any],
+        *,
+        max_keys: int = 60,
+    ) -> dict[str, Any] | None:
+        """Atomically merge key/value entries into a nested dict inside guided_json."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT guided_json FROM decisions WHERE id = ? AND user_id = ?",
+                (decision_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            cur = _loads_json(row["guided_json"], {})
+            if not isinstance(cur, dict):
+                cur = {}
+            existing = cur.get(section)
+            bucket = dict(existing) if isinstance(existing, dict) else {}
+            for k, v in updates.items():
+                if v is None or v == "":
+                    bucket.pop(k, None)
+                else:
+                    bucket[k] = v
+            if max_keys > 0 and len(bucket) > max_keys:
+                keep = list(bucket.keys())[-max_keys:]
+                bucket = {k: bucket[k] for k in keep}
+            cur[section] = bucket
+            conn.execute(
+                "UPDATE decisions SET guided_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (json.dumps(cur, ensure_ascii=False), utc_now_iso(), decision_id, user_id),
+            )
+            return cur
+
+    def ensure_guided_rank_base(
+        self, user_id: str, decision_id: str, weights_by_id: dict[str, int]
+    ) -> dict[str, Any] | None:
+        """Atomically record starting weights for criteria not yet snapshotted in rank_base_weights."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT guided_json FROM decisions WHERE id = ? AND user_id = ?",
+                (decision_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            cur = _loads_json(row["guided_json"], {})
+            if not isinstance(cur, dict):
+                cur = {}
+            existing = cur.get("rank_base_weights")
+            base = dict(existing) if isinstance(existing, dict) else {}
+            changed = False
+            for cid, w in weights_by_id.items():
+                if cid not in base:
+                    base[cid] = int(w)
+                    changed = True
+            if changed:
+                cur["rank_base_weights"] = base
+                conn.execute(
+                    "UPDATE decisions SET guided_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (json.dumps(cur, ensure_ascii=False), utc_now_iso(), decision_id, user_id),
+                )
+            return cur
+
+    def record_guided_check(
+        self, user_id: str, decision_id: str, key: str, chosen: str, *, max_items: int = 60
+    ) -> dict[str, Any] | None:
+        """Atomically record a Check head-to-head choice in check_answered and check_answers."""
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT guided_json FROM decisions WHERE id = ? AND user_id = ?",
+                (decision_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            cur = _loads_json(row["guided_json"], {})
+            if not isinstance(cur, dict):
+                cur = {}
+            answered = list(cur.get("check_answered") or [])
+            if key not in answered:
+                answered.append(key)
+            answered = answered[-max_items:]
+            answers = dict(cur.get("check_answers") or {}) if isinstance(cur.get("check_answers"), dict) else {}
+            answers[key] = chosen
+            if len(answers) > max_items:
+                keep = set(answered)
+                answers = {k: v for k, v in answers.items() if k in keep}
+            cur["check_answered"] = answered
+            cur["check_answers"] = answers
+            conn.execute(
+                "UPDATE decisions SET guided_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                (json.dumps(cur, ensure_ascii=False), utc_now_iso(), decision_id, user_id),
+            )
+            return cur
 
     def delete_decision(self, user_id: str, decision_id: str) -> bool:
         with self._connect() as conn:
@@ -1146,6 +1306,17 @@ class DecisionsDB:
                 )
                 return True
             return False
+
+    def clear_scores_for_criterion(self, user_id: str, decision_id: str, criterion_id: str) -> int:
+        """Delete existing ratings for one criterion so Guided mode can re-rate it after clarification."""
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM decision_scores WHERE decision_id = ? AND criterion_id = ? AND user_id = ?",
+                (decision_id, criterion_id, user_id),
+            )
+            if cur.rowcount > 0:
+                self._touch_decision(conn, user_id, decision_id)
+            return cur.rowcount
 
     # ── Scores ───────────────────────────────────────────────────────────────
 

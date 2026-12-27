@@ -1,4 +1,4 @@
-import { renderMarkdown } from "/static/markdown.js?v=15";
+import { renderMarkdown } from "/static/markdown.js?v=20";
 
 const $ = (id) => document.getElementById(id);
 
@@ -37,6 +37,25 @@ const DEEP_STEPS = [
   { num: 5, title: "Commit" },
 ];
 
+const GUIDED_STEPS = [
+  { num: 1, key: "frame", title: "Frame" },
+  { num: 2, key: "options", title: "Options" },
+  { num: 3, key: "priorities", title: "Priorities" },
+  { num: 4, key: "rank", title: "Rank" },
+  { num: 5, key: "check", title: "Compare" },
+  { num: 6, key: "decide", title: "Decide" },
+];
+
+function stepsForMode(mode) {
+  if (mode === "guided") return GUIDED_STEPS;
+  return mode === "deep" ? DEEP_STEPS : QUICK_STEPS;
+}
+
+function modeLabel(mode) {
+  if (mode === "guided") return "Guided";
+  return mode === "deep" ? "Deep" : "Quick";
+}
+
 const state = {
   user: null,
   profile: null,
@@ -50,7 +69,7 @@ const state = {
   calibration: null,
   currentDecision: null,
   currentAnalysis: null,
-  startMode: "quick",
+  startMode: "guided",
   listFilter: "all",
   listSearch: "",
   scoreFocusIndex: 0,
@@ -75,6 +94,7 @@ const state = {
   generatingOptionsFor: "",
   autoGenOptionsTried: new Set(),
   editingOptionId: "",
+  addingNoteFor: null, // { optionId, kind: "pros" | "cons" }
   generatingPrioritiesFor: "",
   autoGenPrioritiesTried: new Set(),
   editingCriterionId: "",
@@ -82,6 +102,15 @@ const state = {
   autoGenScoresTried: new Set(),
   draftingCommitFor: "",
   autoGenCommitTried: new Set(),
+  guideCache: new Map(),
+  guideLoading: new Set(),
+  guideErrors: new Map(),
+  rankDraft: new Map(),
+  checkAnswers: new Map(),
+  checkInFlight: new Set(),
+  checkGridOpen: false,
+  commitChosenManually: false,
+  criterionClarify: new Map(),
 };
 
 let _advisorThreadsInFlight = null;
@@ -132,6 +161,23 @@ function makeForm(className = "") {
   form.setAttribute("autocomplete", "off");
   if (className) form.className = className;
   return form;
+}
+
+function makeCloseIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("viewBox", "0 0 12 12");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.6");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", "M2.5 2.5l7 7M9.5 2.5l-7 7");
+  svg.append(path);
+  return svg;
 }
 
 function announceSR(text, hasActions = false) {
@@ -496,6 +542,26 @@ function showAuthGate() {
   state.suite = null;
   state.currentDecision = null;
   state.currentAnalysis = null;
+  state.guideCache.clear();
+  state.guideLoading.clear();
+  state.guideErrors.clear();
+  state.rankDraft.clear();
+  state.checkAnswers.clear();
+  state.checkInFlight.clear();
+  state.checkGridOpen = false;
+  state.commitChosenManually = false;
+  state.addingNoteFor = null;
+  state.criterionClarify.clear();
+  if (_guidedSaveTimer) {
+    clearTimeout(_guidedSaveTimer);
+    _guidedSaveTimer = null;
+  }
+  if (_guidedDumpTimer) {
+    clearTimeout(_guidedDumpTimer);
+    _guidedDumpTimer = null;
+  }
+  for (const entry of _frameNoteTimers.values()) clearTimeout(entry.timer);
+  _frameNoteTimers.clear();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   $("dev-login-wrap").hidden = !state.devBypass;
@@ -648,7 +714,7 @@ async function openDecision(decisionId, { skipHash = false, overrideStep = null 
     const data = await api(`/api/decisions/${encodeURIComponent(decisionId)}`);
     setCurrentBundle(data.decision, data.analysis);
     if (overrideStep !== null) {
-      const maxStep = state.currentDecision.mode === "deep" ? 5 : 3;
+      const maxStep = stepsForMode(state.currentDecision.mode).length;
       state.currentDecision.current_step = Math.max(1, Math.min(maxStep, overrideStep));
     }
     setActiveTab("work", { skipHash: true });
@@ -664,13 +730,18 @@ function setCurrentBundle(decision, analysis) {
   const sameDecision = state.currentDecision?.id === decision.id;
   if (!sameDecision) {
     state.editingOptionId = "";
+    state.addingNoteFor = null;
     state.editingCriterionId = "";
+    state.checkGridOpen = false;
+    state.commitChosenManually = false;
+    state.criterionClarify.clear();
   }
   state.currentDecision = decision;
   state.currentAnalysis = analysis;
   const activeOpts = (decision.options || []).filter((o) => o.status === "active");
   const prevDraft = sameDecision && decision.status === "active" ? state.commitDraft : null;
-  const prevChosenValid = prevDraft?.chosen_option_id && activeOpts.some((o) => o.id === prevDraft.chosen_option_id);
+  const prevChosenValid =
+    state.commitChosenManually && prevDraft?.chosen_option_id && activeOpts.some((o) => o.id === prevDraft.chosen_option_id);
   const defaultChosen =
     decision.chosen_option_id ||
     (prevChosenValid ? prevDraft.chosen_option_id : "") ||
@@ -703,8 +774,33 @@ function needsPairwiseCheck(dec) {
 async function goToStep(stepNum, { skipHash = false, bypassPairwiseGuard = false } = {}) {
   const dec = state.currentDecision;
   if (!dec) return;
-  const maxStep = dec.mode === "deep" ? 5 : 3;
+  const maxStep = stepsForMode(dec.mode).length;
   const target = Math.max(1, Math.min(maxStep, stepNum));
+
+  // Flush any pending debounced Step 1 edits before moving on so Step 2 sees the latest context
+  if (dec.mode === "guided" && Number(dec.current_step) === 1 && target !== 1) {
+    await flushGuidedStep1Saves(dec);
+  }
+  if (dec.mode === "guided" && Number(dec.current_step) === 4 && target !== 4 && _pendingRankSave) {
+    await _pendingRankSave;
+  }
+
+  // Guided: the Rank step's forced choices set the priority order, so ask before moving past it
+  if (
+    dec.mode === "guided" &&
+    dec.status === "active" &&
+    Number(dec.current_step) === 4 &&
+    target > 4
+  ) {
+    if (state.guideLoading.has(guideKey(dec.id, "rank"))) {
+      showToast("Still finding the trade-offs — give it a moment.");
+      return;
+    }
+    if (!rankQuestionsComplete(dec)) {
+      showToast("Pick a side for each comparison (or “About equal”) — that sets your priority order.");
+      return;
+    }
+  }
 
   // Force Pairwise Priority Check before advancing past Step 3 in Deep mode
   if (!bypassPairwiseGuard && target >= 4 && needsPairwiseCheck(dec)) {
@@ -743,8 +839,8 @@ function renderStartResumeStrip() {
     title.textContent = d.title;
     const meta = document.createElement("span");
     meta.className = "muted tiny";
-    const totalSteps = d.mode === "deep" ? 5 : 3;
-    meta.textContent = `${d.mode === "deep" ? "Deep" : "Quick"} · Step ${d.current_step}/${totalSteps} · ${d.option_count} options`;
+    const totalSteps = stepsForMode(d.mode).length;
+    meta.textContent = `${modeLabel(d.mode)} · Step ${d.current_step}/${totalSteps} · ${d.option_count} options`;
     btn.append(title, meta);
     btn.addEventListener("click", () => openDecision(d.id));
     list.append(btn);
@@ -764,8 +860,9 @@ function renderTemplatesGrid() {
     title.className = "template-card-title";
     title.textContent = tpl.name;
     const badge = document.createElement("span");
-    badge.className = `badge ${tpl.mode === "deep" ? "badge-accent" : ""}`;
-    badge.textContent = tpl.mode === "deep" ? "Deep" : "Quick";
+    const tplMode = state.startMode === "guided" ? "guided" : tpl.mode;
+    badge.className = `badge ${tplMode === "quick" ? "" : "badge-accent"}`;
+    badge.textContent = modeLabel(tplMode);
     head.append(title, badge);
     const desc = document.createElement("p");
     desc.className = "muted tiny";
@@ -778,7 +875,7 @@ function renderTemplatesGrid() {
           method: "POST",
           body: {
             title: dump && dump.length <= 120 && !dump.includes("\n") ? dump : tpl.name,
-            mode: tpl.mode,
+            mode: state.startMode === "guided" ? "guided" : tpl.mode,
             template_key: tpl.key,
             reversibility: tpl.reversibility,
             brain_dump: dump && (dump.length > 120 || dump.includes("\n")) ? dump : "",
@@ -817,8 +914,8 @@ function renderWorkbench() {
 
   const revMeta = REVERSIBILITY_META[dec.reversibility] || REVERSIBILITY_META.two_way;
   const modeBadge = $("dec-mode-badge");
-  modeBadge.textContent = dec.mode === "deep" ? "Deep" : "Quick";
-  modeBadge.className = `badge ${dec.mode === "deep" ? "badge-accent" : ""}`;
+  modeBadge.textContent = modeLabel(dec.mode);
+  modeBadge.className = `badge ${dec.mode === "quick" ? "" : "badge-accent"}`;
 
   const revBadge = $("dec-rev-badge");
   revBadge.textContent = revMeta.label;
@@ -841,10 +938,11 @@ function renderWorkbench() {
   pinnedEl.textContent = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
   pinnedEl.hidden = !pinnedEl.textContent;
 
-  $("dec-promote-btn").hidden = dec.mode === "deep" || dec.status !== "active";
+  $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
+  $("dec-ask-ai-btn").textContent = dec.mode === "guided" ? "Stuck? Talk it through" : "Ask Adviser";
 
   // Step rail
-  const steps = dec.mode === "deep" ? DEEP_STEPS : QUICK_STEPS;
+  const steps = stepsForMode(dec.mode);
   const curStep = Math.max(1, Math.min(steps.length, Number(dec.current_step) || 1));
   const rail = $("step-rail");
   rail.replaceChildren();
@@ -875,7 +973,16 @@ function renderWorkbench() {
   // Render active step content (ONE step at a time!)
   const surface = $("step-surface");
   surface.replaceChildren();
-  if (curStep === 1) {
+  _guideSlotRefresh = null;
+  if (dec.mode === "guided") {
+    const key = steps[curStep - 1].key;
+    if (key === "frame") renderGuidedFrameStep(surface, dec);
+    else if (key === "options") renderGuidedOptionsStep(surface, dec);
+    else if (key === "priorities") renderGuidedPrioritiesStep(surface, dec);
+    else if (key === "rank") renderGuidedRankStep(surface, dec);
+    else if (key === "check") renderGuidedCheckStep(surface, dec, state.currentAnalysis);
+    else renderGuidedDecideStep(surface, dec, state.currentAnalysis);
+  } else if (curStep === 1) {
     renderStepFrame(surface, dec);
   } else if (dec.mode === "quick" && curStep === 2) {
     renderQuickCompareStep(surface, dec, state.currentAnalysis);
@@ -896,12 +1003,12 @@ function renderWorkbench() {
   const nextBtn = $("step-next-btn");
   nextBtn.hidden = curStep >= steps.length;
   nextBtn.textContent =
-    dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
-      ? "Rank Priorities (2 at a Time) →"
-      : "Next Step →";
+    dec.mode === "guided" && curStep < steps.length
+      ? `Next: ${steps[curStep].title} →`
+      : dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
+        ? "Rank Priorities (2 at a Time) →"
+        : "Next Step →";
   $("step-progress-label").textContent = `Step ${curStep} of ${steps.length} · ${steps[curStep - 1].title}`;
-
-  renderWorriesJar(dec);
 }
 
 // ── Step 1: Unload & Frame (Calm, Minimal, Anti-Paralysis) ───────────────────
@@ -917,7 +1024,7 @@ function renderStepFrame(container, dec) {
   h3.textContent = "Step 1 · Unload Your Head";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = "Optional brain dump — jot whatever is on your mind, or jump straight to Step 2 and let the adviser draft starter options for you.";
+  sub.textContent = "Optional brain dump — jot whatever is on your mind, then move to Step 2 or ask the adviser to help untangle it.";
   headText.append(h3, sub);
   head.append(headText);
   card.append(head);
@@ -951,7 +1058,7 @@ function renderStepFrame(container, dec) {
   const dumpLbl = document.createElement("label");
   dumpLbl.textContent = "What's swirling in your head about this?";
   const dumpTa = makeTextarea(
-    "Optional: half-formed thoughts, constraints, or gut feelings. You can also skip straight to drafting options below.",
+    "Optional: half-formed thoughts, constraints, or gut feelings.",
     4,
   );
   const initialDump = (dec.brain_dump || "").trim();
@@ -985,34 +1092,26 @@ function renderStepFrame(container, dec) {
   }
   dumpField.append(dumpLbl, dumpTa, helpers);
 
-  // 2. Draft-first escape hatch (no open-ended questions)
+  // 2. Optional Adviser assist (on-demand only — Quick & Deep are manual-first)
   const nudge = document.createElement("div");
   nudge.className = "calm-nudge";
   const nudgeTxt = document.createElement("span");
   nudgeTxt.className = "tiny";
-  nudgeTxt.textContent = "Prefer reacting to a list instead of a blank page? Let the adviser draft starter options you can keep, edit, or delete.";
+  nudgeTxt.textContent = "Want the adviser to turn your notes into a starting board?";
   const nudgeBtns = document.createElement("div");
   nudgeBtns.className = "action-row";
-
-  const draftOptsBtn = document.createElement("button");
-  draftOptsBtn.type = "button";
-  draftOptsBtn.className = "btn btn-primary btn-sm";
-  draftOptsBtn.textContent = "Draft Options & Continue →";
-  draftOptsBtn.addEventListener("click", () => {
-    goToStep(2);
-  });
 
   const untangleBtn = document.createElement("button");
   untangleBtn.type = "button";
   untangleBtn.className = "btn btn-secondary btn-sm";
-  untangleBtn.textContent = "Draft Full Board in Adviser";
+  untangleBtn.textContent = "Ask Adviser to Draft Board";
   untangleBtn.addEventListener("click", () => {
     openAdvisorWithPrompt(
-      "Draft starter lists for this decision right now (3–4 concrete options, 3–5 priorities, and 2–3 likely worries to park) using 1-click proposals so I can just keep, edit, or delete them. Do not ask open-ended questions.",
+      "Draft starter lists for this decision right now (3–4 concrete options and 3–5 priorities) using 1-click proposals so I can just keep, edit, or delete them. Do not ask open-ended questions.",
     );
   });
 
-  nudgeBtns.append(draftOptsBtn, untangleBtn);
+  nudgeBtns.append(untangleBtn);
   nudge.append(nudgeTxt, nudgeBtns);
 
   card.append(dumpField, nudge);
@@ -1089,6 +1188,981 @@ function renderStepFrame(container, dec) {
   extra.append(sum, body);
   card.append(extra);
   container.append(card);
+}
+
+// ── Guided Mode (adviser-led, one forced choice at a time) ───────────────────
+
+function guideKey(decId, step) {
+  return `${decId}:${step}`;
+}
+
+function currentGuidedStepKey(dec) {
+  if (!dec || dec.mode !== "guided") return "";
+  const idx = Math.max(1, Math.min(GUIDED_STEPS.length, Number(dec.current_step) || 1)) - 1;
+  return GUIDED_STEPS[idx]?.key || "";
+}
+
+// Upstream-input signature per step so returning after editing an earlier step auto-refreshes,
+// while editing inside the current step never spams Gemini on every keystroke or click.
+function clientGuideSig(dec, step) {
+  if (!dec) return "";
+  if (step === "frame") return dec.id;
+  const framePart = JSON.stringify([
+    dec.title || "",
+    dec.core_question || "",
+    dec.brain_dump || "",
+    dec.reversibility || "",
+    dec.deadline || "",
+    Object.entries(dec.guided?.frame_answers || {}).sort(),
+  ]);
+  if (step === "options") return framePart;
+  const optsPart = JSON.stringify(
+    (dec.options || [])
+      .map((o) => [o.id, o.title, o.summary || "", o.pros || [], o.cons || [], o.status])
+      .sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  if (step === "priorities") return `${framePart}|${optsPart}`;
+  const critsPart = JSON.stringify(
+    (dec.criteria || [])
+      .map((c) => [c.id, c.name, c.description || "", Boolean(c.is_dealbreaker)])
+      .sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  const scoresPart = JSON.stringify(
+    (dec.scores || [])
+      .map((s) => `${s.option_id}|${s.criterion_id}|${s.score}|${s.dealbreaker_failed ? 1 : 0}`)
+      .sort(),
+  );
+  if (step === "rank") return `${framePart}|${optsPart}|${critsPart}|${scoresPart}`;
+  const weightsPart = JSON.stringify(
+    (dec.criteria || []).map((c) => [c.id, Number(c.weight)]).sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  if (step === "check") return `${framePart}|${optsPart}|${critsPart}|${weightsPart}`;
+  const gutPart = JSON.stringify(
+    (dec.options || []).map((o) => [o.id, o.gut_reaction || ""]).sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  return `${framePart}|${optsPart}|${critsPart}|${weightsPart}|${scoresPart}|${gutPart}`;
+}
+
+function getGuideData(decId, step) {
+  const entry = state.guideCache.get(guideKey(decId, step));
+  return entry ? entry.data : undefined;
+}
+
+let _guideSlotRefresh = null;
+let _guideSlotEl = null;
+let _guidedQuestionInput = null;
+let _guidedSaveTimer = null;
+let _guidedDumpTimer = null;
+let _guidedPendingTitle = null;
+let _guidedPendingDump = null;
+const _pendingStep1Saves = new Set();
+const _frameNoteTimers = new Map();
+let _pendingRankSave = null;
+
+function splitFrameAnswer(raw, choices = []) {
+  const val = String(raw || "").trim();
+  if (!val) return { choice: "", note: "" };
+  for (const c of choices) {
+    if (val === c) return { choice: c, note: "" };
+    if (val.startsWith(`${c} — `)) return { choice: c, note: val.slice(c.length + 3).trim() };
+  }
+  return { choice: "", note: val };
+}
+
+function composeFrameAnswer(choice, note) {
+  const c = String(choice || "").trim();
+  const n = String(note || "").trim();
+  if (c && n) return `${c} — ${n}`;
+  return c || n;
+}
+
+function trackStep1Save(promise) {
+  _pendingStep1Saves.add(promise);
+  promise.finally(() => _pendingStep1Saves.delete(promise));
+  return promise;
+}
+
+async function flushGuidedStep1Saves(dec) {
+  const patch = {};
+  if (_guidedSaveTimer) {
+    clearTimeout(_guidedSaveTimer);
+    _guidedSaveTimer = null;
+    if (_guidedPendingTitle && _guidedPendingTitle.decId === dec.id && _guidedPendingTitle.val) {
+      patch.title = _guidedPendingTitle.val;
+    }
+    _guidedPendingTitle = null;
+  }
+  if (_guidedDumpTimer) {
+    clearTimeout(_guidedDumpTimer);
+    _guidedDumpTimer = null;
+    if (_guidedPendingDump && _guidedPendingDump.decId === dec.id) {
+      patch.brain_dump = _guidedPendingDump.val;
+    }
+    _guidedPendingDump = null;
+  }
+  if (_frameNoteTimers.size > 0) {
+    const flushedAnswers = {};
+    for (const [q, entry] of _frameNoteTimers.entries()) {
+      clearTimeout(entry.timer);
+      if (entry.decId === dec.id) flushedAnswers[q] = entry.val;
+    }
+    _frameNoteTimers.clear();
+    if (Object.keys(flushedAnswers).length > 0) {
+      trackStep1Save(
+        api(`/api/decisions/${encodeURIComponent(dec.id)}/guided/frame`, {
+          method: "POST",
+          body: { answers: flushedAnswers },
+        })
+          .then((data) => {
+            if (state.currentDecision?.id === dec.id) {
+              const keepStep = state.currentDecision.current_step;
+              setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+            }
+          })
+          .catch(() => {}),
+      );
+    }
+  }
+  if (Object.keys(patch).length > 0) {
+    try {
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, { method: "PATCH", body: patch });
+      if (state.currentDecision?.id === dec.id) setCurrentBundle(data.decision, data.analysis);
+    } catch {
+      // non-fatal
+    }
+  }
+  if (_pendingStep1Saves.size > 0) {
+    await Promise.allSettled([..._pendingStep1Saves]);
+  }
+}
+
+async function loadGuide(dec, step, { refresh = false } = {}) {
+  if (!dec) return;
+  const key = guideKey(dec.id, step);
+  if (state.guideLoading.has(key)) return;
+  const prevOptCount = (dec.options || []).length;
+  const prevCritCount = (dec.criteria || []).length;
+  let boardGrew = false;
+  state.guideLoading.add(key);
+  state.guideErrors.delete(key);
+  refreshGuideOrWorkbench(dec.id, step);
+  try {
+    const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/guide`, {
+      method: "POST",
+      body: { step, refresh },
+    });
+    const nextDec = data.decision || dec;
+    boardGrew = (nextDec.options || []).length !== prevOptCount || (nextDec.criteria || []).length !== prevCritCount;
+    const sig = clientGuideSig(nextDec, step);
+    state.guideCache.set(key, { sig, data: data.guide || {} });
+    // Only apply the returned bundle if the user is still viewing this exact decision & step
+    // (never yank the user back to an earlier step if they already navigated forward).
+    if (state.currentDecision?.id === dec.id && currentGuidedStepKey(state.currentDecision) === step) {
+      setCurrentBundle(data.decision, data.analysis);
+    }
+  } catch (err) {
+    state.guideErrors.set(key, err.message || "The guide could not load.");
+  } finally {
+    state.guideLoading.delete(key);
+    if (state.currentDecision?.id === dec.id && currentGuidedStepKey(state.currentDecision) === step) {
+      refreshGuideOrWorkbench(dec.id, step, { forceFull: boardGrew });
+    }
+  }
+}
+
+// Frame/Options/Priorities only repaint the guide card so typing elsewhere isn't interrupted,
+// unless the call itself drafted new options/priorities onto the board.
+function refreshGuideOrWorkbench(decId, step, { forceFull = false } = {}) {
+  if (state.currentDecision?.id !== decId || currentGuidedStepKey(state.currentDecision) !== step) return;
+  const lightweight = !forceFull && (step === "frame" || step === "options" || step === "priorities");
+  if (lightweight && _guideSlotRefresh && _guideSlotEl?.isConnected) {
+    _guideSlotRefresh();
+  } else {
+    renderWorkbench();
+  }
+}
+
+function ensureGuide(dec, step) {
+  const key = guideKey(dec.id, step);
+  const sig = clientGuideSig(dec, step);
+  const cached = state.guideCache.get(key);
+  const stale = !cached || cached.sig !== sig;
+  if (stale && !state.guideLoading.has(key) && !state.guideErrors.has(key)) {
+    window.queueMicrotask(() => loadGuide(dec, step));
+  }
+}
+
+function guideLoadingText(step, dec) {
+  if (step === "options") {
+    return (dec?.options || []).length === 0
+      ? "Drafting starter options from your question & answers…"
+      : "Looking over your options for gaps or new angles…";
+  }
+  if (step === "priorities") {
+    return (dec?.criteria || []).length === 0
+      ? "Drafting priorities that separate your options…"
+      : "Looking over your priorities for missing angles…";
+  }
+  return (
+    {
+      frame: "Reading your question…",
+      rank: "Rating each option against your priorities and finding where they pull against each other… this can take a little while.",
+      check: "Finding the few ratings that decide the result…",
+      decide: "Looking at where this landed…",
+    }[step] || "Thinking…"
+  );
+}
+
+function buildGuideCard(dec, step, renderBody, { title = "", refreshLabel = "" } = {}) {
+  const card = document.createElement("div");
+  card.className = "card guide-card";
+  card.setAttribute("aria-live", "polite");
+  _guideSlotEl = card;
+
+  const paint = () => {
+    card.replaceChildren();
+    const key = guideKey(dec.id, step);
+    const loading = state.guideLoading.has(key);
+    const err = state.guideErrors.get(key);
+    const data = getGuideData(dec.id, step);
+    const cur = state.currentDecision && state.currentDecision.id === dec.id ? state.currentDecision : dec;
+
+    const head = document.createElement("div");
+    head.className = "guide-head";
+    const eyebrow = document.createElement("span");
+    eyebrow.className = "eyebrow";
+    eyebrow.textContent = title || "Guide";
+    const again = document.createElement("button");
+    again.type = "button";
+    again.className = "btn btn-ghost btn-sm";
+    again.textContent = loading ? "Looking…" : refreshLabel || "↻ Look again";
+    again.disabled = loading;
+    again.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+    head.append(eyebrow, again);
+    card.append(head);
+
+    if (loading && !data) {
+      const p = document.createElement("p");
+      p.className = "guide-loading muted";
+      p.setAttribute("aria-busy", "true");
+      p.textContent = guideLoadingText(step, cur);
+      card.append(p);
+      return;
+    }
+    if (err && !data) {
+      const p = document.createElement("p");
+      p.className = "muted tiny";
+      p.textContent = err;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-secondary btn-sm";
+      retry.textContent = "Try again";
+      retry.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+      card.append(p, retry);
+      return;
+    }
+    if (!data) return;
+    if (data.observation) {
+      const note = document.createElement("p");
+      note.className = "guide-note";
+      note.textContent = data.observation;
+      card.append(note);
+    }
+    renderBody(card, data, cur);
+  };
+
+  _guideSlotRefresh = paint;
+  paint();
+  return card;
+}
+
+function makeChoiceChip(label, pressed, onClick) {
+  const chip = document.createElement("button");
+  chip.type = "button";
+  chip.className = "choice-chip";
+  chip.textContent = label;
+  chip.setAttribute("aria-pressed", String(Boolean(pressed)));
+  chip.addEventListener("click", onClick);
+  return chip;
+}
+
+function stepCardHead(title, subText) {
+  const head = document.createElement("div");
+  head.className = "card-head";
+  const wrap = document.createElement("div");
+  const h3 = document.createElement("h3");
+  h3.textContent = title;
+  wrap.append(h3);
+  if (subText) {
+    const sub = document.createElement("p");
+    sub.className = "muted tiny";
+    sub.textContent = subText;
+    wrap.append(sub);
+  }
+  head.append(wrap);
+  return head;
+}
+
+async function saveFrameAnswer(dec, question, answer, { refresh = true } = {}) {
+  return trackStep1Save(
+    (async () => {
+      try {
+        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/guided/frame`, {
+          method: "POST",
+          body: { answers: { [question]: answer } },
+        });
+        if (state.currentDecision?.id === dec.id) {
+          // Preserve current_step if user already moved on while this request was in flight
+          const keepStep = state.currentDecision.current_step;
+          setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+          if (refresh && currentGuidedStepKey(state.currentDecision) === "frame" && _guideSlotRefresh) {
+            _guideSlotRefresh();
+          }
+        }
+      } catch (err) {
+        showToast(err.message || "Could not save that answer.");
+      }
+    })(),
+  );
+}
+
+async function patchDecisionQuiet(dec, patch, { rerender = false } = {}) {
+  const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, { method: "PATCH", body: patch });
+  if (state.currentDecision?.id === dec.id) {
+    const keepStep = state.currentDecision.current_step;
+    setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+    $("dec-title-heading").textContent = data.decision.title;
+    if (rerender) renderWorkbench();
+    else if (currentGuidedStepKey(state.currentDecision) === "frame" && _guideSlotRefresh) _guideSlotRefresh();
+  }
+  return data;
+}
+
+// Step 1 · Frame
+function renderGuidedFrameStep(container, dec) {
+  ensureGuide(dec, "frame");
+
+  const card = document.createElement("div");
+  card.className = "card";
+  card.append(stepCardHead("Step 1 · What decision needs to be made?", "One line is enough. The guide asks a few quick questions next."));
+
+  const qField = document.createElement("div");
+  qField.className = "field";
+  const qIn = makeInput("text", "e.g. Should I transfer to art school this fall?");
+  qIn.setAttribute("aria-label", "Decision question");
+  _guidedQuestionInput = qIn;
+  qIn.className = "guided-question-input";
+  qIn.value = dec.title || "";
+  qIn.addEventListener("input", () => {
+    if (_guidedSaveTimer) clearTimeout(_guidedSaveTimer);
+    const val = qIn.value.trim();
+    _guidedPendingTitle = { decId: dec.id, val };
+    _guidedSaveTimer = window.setTimeout(() => {
+      _guidedSaveTimer = null;
+      _guidedPendingTitle = null;
+      if (val) trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { title: val }).catch(() => {}));
+    }, 500);
+  });
+  qField.append(qIn);
+  card.append(qField);
+
+  // Static reversibility question (sets pace expectations without a Quick/Deep choice)
+  const revWrap = document.createElement("div");
+  revWrap.className = "guide-q";
+  const revLbl = document.createElement("p");
+  revLbl.className = "guide-q-text";
+  revLbl.textContent = "How easy would this be to undo?";
+  const revChips = document.createElement("div");
+  revChips.className = "choice-chips";
+  for (const [val, label] of [
+    ["two_way", "Easy to undo"],
+    ["costly", "Costly to undo"],
+    ["one_way", "Hard to undo"],
+  ]) {
+    revChips.append(
+      makeChoiceChip(label, dec.reversibility === val, async () => {
+        try {
+          await trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { reversibility: val }, { rerender: true }));
+        } catch (err) {
+          showToast(err.message || "Could not save.");
+        }
+      }),
+    );
+  }
+  revWrap.append(revLbl, revChips);
+  card.append(revWrap);
+
+  const extra = document.createElement("details");
+  extra.className = "disclosure-card";
+  extra.open = Boolean((dec.brain_dump || "").trim());
+  const sum = document.createElement("summary");
+  sum.textContent = "Anything else on your mind about it? (optional)";
+  const body = document.createElement("div");
+  body.className = "disclosure-body";
+  const dumpTa = makeTextarea("Half-formed thoughts, constraints, gut feelings…", 3);
+  dumpTa.setAttribute("aria-label", "Additional notes about this decision");
+  dumpTa.value = dec.brain_dump || "";
+  dumpTa.addEventListener("input", () => {
+    if (_guidedDumpTimer) clearTimeout(_guidedDumpTimer);
+    const val = dumpTa.value;
+    _guidedPendingDump = { decId: dec.id, val };
+    _guidedDumpTimer = window.setTimeout(() => {
+      _guidedDumpTimer = null;
+      _guidedPendingDump = null;
+      trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { brain_dump: val }).catch(() => {}));
+    }, 600);
+  });
+  const dlIn = makeInput("text", "Deadline, if any (e.g. Application due March 15)");
+  dlIn.setAttribute("aria-label", "Decision deadline");
+  dlIn.value = dec.deadline || "";
+  dlIn.addEventListener("change", () =>
+    trackStep1Save(patchDecisionQuiet(state.currentDecision || dec, { deadline: dlIn.value }).catch(() => {})),
+  );
+  body.append(dumpTa, dlIn);
+  extra.append(sum, body);
+  card.append(extra);
+  container.append(card);
+
+  container.append(
+    buildGuideCard(dec, "frame", (slot, data, cur) => {
+      const restated = (data.restated_question || "").trim();
+      if (restated && restated.toLowerCase() !== (cur.title || "").trim().toLowerCase()) {
+        const row = document.createElement("div");
+        row.className = "guide-suggestion";
+        const txt = document.createElement("span");
+        txt.textContent = `A sharper version: “${restated}”`;
+        const use = document.createElement("button");
+        use.type = "button";
+        use.className = "btn btn-secondary btn-sm";
+        use.textContent = "Use this wording";
+        use.addEventListener("click", async () => {
+          if (_guidedSaveTimer) {
+            clearTimeout(_guidedSaveTimer);
+            _guidedSaveTimer = null;
+            _guidedPendingTitle = null;
+          }
+          const input = _guidedQuestionInput;
+          if (input?.isConnected) input.value = restated.slice(0, 160);
+          try {
+            await trackStep1Save(patchDecisionQuiet(cur, { title: restated.slice(0, 160) }));
+          } catch (err) {
+            showToast(err.message || "Could not update the question.");
+          }
+        });
+        row.append(txt, use);
+        slot.append(row);
+      }
+      const answers = cur.guided?.frame_answers || {};
+      for (const q of data.questions || []) {
+        const wrap = document.createElement("div");
+        wrap.className = "guide-q";
+        const lbl = document.createElement("p");
+        lbl.className = "guide-q-text";
+        lbl.textContent = q.question;
+        const chips = document.createElement("div");
+        chips.className = "choice-chips";
+        const current = answers[q.question] || "";
+        const parsed = splitFrameAnswer(current, q.choices || []);
+        const other = makeInput(
+          "text",
+          parsed.choice ? "Add context (optional)…" : "Add note or answer in your words…",
+        );
+        other.className = `choice-other${parsed.note ? " has-value" : ""}`;
+        other.setAttribute("aria-label", `${q.question} — add context or answer in your words`);
+        other.value = parsed.note;
+
+        for (const choice of q.choices || []) {
+          chips.append(
+            makeChoiceChip(choice, parsed.choice === choice, () => {
+              const prevTimer = _frameNoteTimers.get(q.question);
+              if (prevTimer) {
+                clearTimeout(prevTimer.timer);
+                _frameNoteTimers.delete(q.question);
+              }
+              const nextChoice = parsed.choice === choice ? "" : choice;
+              const combined = composeFrameAnswer(nextChoice, other.value.trim());
+              saveFrameAnswer(cur, q.question, combined, { refresh: true });
+            }),
+          );
+        }
+
+        const queueNoteSave = (immediate = false) => {
+          const noteVal = other.value.trim();
+          other.classList.toggle("has-value", Boolean(noteVal));
+          const latestCur = state.currentDecision?.id === cur.id ? state.currentDecision : cur;
+          const latestParsed = splitFrameAnswer((latestCur.guided?.frame_answers || {})[q.question] || "", q.choices || []);
+          const combined = composeFrameAnswer(latestParsed.choice, noteVal);
+          const prev = _frameNoteTimers.get(q.question);
+          if (prev) clearTimeout(prev.timer);
+          if (immediate) {
+            _frameNoteTimers.delete(q.question);
+            saveFrameAnswer(latestCur, q.question, combined, { refresh: false });
+          } else {
+            const timer = window.setTimeout(() => {
+              _frameNoteTimers.delete(q.question);
+              saveFrameAnswer(latestCur, q.question, combined, { refresh: false });
+            }, 450);
+            _frameNoteTimers.set(q.question, { decId: cur.id, val: combined, timer });
+          }
+        };
+        other.addEventListener("input", () => queueNoteSave(false));
+        other.addEventListener("change", () => queueNoteSave(true));
+        chips.append(other);
+        wrap.append(lbl, chips);
+        slot.append(wrap);
+      }
+    }),
+  );
+}
+
+// Step 2 · Options (single unified AI call: drafts initial options + note, or spots missing angles on demand)
+function renderGuidedOptionsStep(container, dec) {
+  const opts = dec.options || [];
+  ensureGuide(dec, "options");
+  const initialDrafting = opts.length === 0 && state.guideLoading.has(guideKey(dec.id, "options"));
+
+  container.append(
+    buildGuideCard(
+      dec,
+      "options",
+      (slot, data, cur) => {
+        const have = new Set((cur.options || []).map((o) => o.title.trim().toLowerCase()));
+        const fresh = (data.suggestions || []).filter((s) => !have.has(s.title.trim().toLowerCase()));
+        for (const s of fresh) slot.append(buildSuggestionRow(cur, s.why, s.title, s.summary, "option"));
+      },
+      { refreshLabel: opts.length > 0 ? "Spot what's missing" : "↻ Try again" },
+    ),
+  );
+  if (!initialDrafting) {
+    renderDeepOptionsStep(container, dec, { guided: true });
+  }
+}
+
+// Step 3 · Priorities (single unified AI call: drafts initial priorities + note, or spots missing angles on demand)
+function renderGuidedPrioritiesStep(container, dec) {
+  const crits = dec.criteria || [];
+  ensureGuide(dec, "priorities");
+  const initialDrafting = crits.length === 0 && state.guideLoading.has(guideKey(dec.id, "priorities"));
+
+  container.append(
+    buildGuideCard(
+      dec,
+      "priorities",
+      (slot, data, cur) => {
+        const have = new Set((cur.criteria || []).map((c) => c.name.trim().toLowerCase()));
+        const fresh = (data.suggestions || []).filter((s) => !have.has(s.name.trim().toLowerCase()));
+        for (const s of fresh) slot.append(buildSuggestionRow(cur, s.why, s.name, s.description, "criterion"));
+      },
+      { refreshLabel: crits.length > 0 ? "Spot what's missing" : "↻ Try again" },
+    ),
+  );
+  if (!initialDrafting) {
+    renderDeepCriteriaStep(container, dec, { guided: true });
+  }
+}
+
+function buildSuggestionRow(dec, why, title, detail, kind) {
+  const row = document.createElement("div");
+  row.className = "guide-suggestion";
+  const txt = document.createElement("div");
+  const whyEl = document.createElement("p");
+  whyEl.className = "guide-why";
+  whyEl.textContent = why || "Have you considered:";
+  const tEl = document.createElement("strong");
+  tEl.textContent = title;
+  txt.append(whyEl, tEl);
+  if (detail) {
+    const d = document.createElement("p");
+    d.className = "muted tiny";
+    d.textContent = detail;
+    txt.append(d);
+  }
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "btn btn-secondary btn-sm";
+  add.textContent = kind === "option" ? "+ Add option" : "+ Add priority";
+  add.addEventListener("click", async () => {
+    add.disabled = true;
+    try {
+      const path = kind === "option" ? "options" : "criteria";
+      const body = kind === "option" ? { title, summary: detail || "" } : { name: title, description: detail || "", weight: 3 };
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/${path}`, { method: "POST", body });
+      setCurrentBundle(data.decision, data.analysis);
+      renderWorkbench();
+    } catch (err) {
+      add.disabled = false;
+      showToast(err.message || "Could not add it.");
+    }
+  });
+  row.append(txt, add);
+  return row;
+}
+
+// Step 4 · Rank (forced choices only where priorities conflict)
+function rankPairKey(a, b) {
+  return [a, b].sort().join("|");
+}
+
+function rankAnswersFor(dec) {
+  if (!state.rankDraft.has(dec.id)) {
+    const m = new Map();
+    for (const ans of dec.guided?.rank_answers || []) m.set(rankPairKey(ans.a, ans.b), ans.winner);
+    state.rankDraft.set(dec.id, m);
+  }
+  return state.rankDraft.get(dec.id);
+}
+
+function rankQuestionsComplete(dec) {
+  if (state.guideLoading.has(guideKey(dec.id, "rank"))) return false;
+  const data = getGuideData(dec.id, "rank");
+  if (!data) return true;
+  const qs = data.questions || [];
+  const applied = new Set((dec.guided?.rank_answers || []).map((a) => rankPairKey(a.a, a.b)));
+  return qs.every((q) => applied.has(rankPairKey(q.a_id, q.b_id)));
+}
+
+async function applyGuidedRank(dec, questions) {
+  const answers = rankAnswersFor(dec);
+  const payload = questions
+    .filter((q) => answers.has(rankPairKey(q.a_id, q.b_id)))
+    .map((q) => ({ a: q.a_id, b: q.b_id, winner: answers.get(rankPairKey(q.a_id, q.b_id)) }));
+  const run = (async () => {
+    try {
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/guided/rank`, {
+        method: "POST",
+        body: { answers: payload },
+      });
+      if (state.currentDecision?.id === dec.id) {
+        const keepStep = state.currentDecision.current_step;
+        setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+        if (currentGuidedStepKey(state.currentDecision) === "rank") renderWorkbench();
+      }
+      announceSR("Priority order updated from your choices.");
+    } catch (err) {
+      showToast(err.message || "Could not apply your choices.");
+    } finally {
+      if (_pendingRankSave === run) _pendingRankSave = null;
+    }
+  })();
+  _pendingRankSave = run;
+  return run;
+}
+
+function renderGuidedRankStep(container, dec) {
+  const crits = dec.criteria || [];
+  const activeOpts = (dec.options || []).filter((o) => o.status === "active");
+  if (crits.length < 2 || activeOpts.length < 2) {
+    const warn = document.createElement("div");
+    warn.className = "card";
+    const p = document.createElement("p");
+    p.textContent = "This step needs at least 2 options (Step 2) and 2 priorities (Step 3).";
+    warn.append(p);
+    container.append(warn);
+    return;
+  }
+  ensureGuide(dec, "rank");
+
+  container.append(
+    buildGuideCard(
+      dec,
+      "rank",
+      (slot, data, cur) => {
+        const qs = data.questions || [];
+        const answers = rankAnswersFor(cur);
+        const critById = new Map((cur.criteria || []).map((c) => [c.id, c]));
+
+        if (qs.length === 0) {
+          const alt = document.createElement("div");
+          alt.className = "calm-nudge";
+          const t = document.createElement("span");
+          t.className = "tiny";
+          t.textContent = "Want to set the order anyway?";
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn btn-secondary btn-sm";
+          b.textContent = "Compare every pair";
+          b.addEventListener("click", () => openPairwiseDialog(cur));
+          alt.append(t, b);
+          slot.append(alt);
+        }
+
+        qs.forEach((q, idx) => {
+          const key = rankPairKey(q.a_id, q.b_id);
+          const picked = answers.get(key) || "";
+          const block = document.createElement("div");
+          block.className = `guide-forced${picked ? " answered" : ""}`;
+          const count = document.createElement("span");
+          count.className = "eyebrow";
+          count.textContent = `${idx + 1} of ${qs.length}`;
+          const prompt = document.createElement("p");
+          prompt.className = "guide-q-text";
+          prompt.textContent = q.prompt;
+          const grid = document.createElement("div");
+          grid.className = "pairwise-grid";
+          for (const cid of [q.a_id, q.b_id]) {
+            const crit = critById.get(cid);
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `pairwise-choice${picked === cid ? " selected" : ""}`;
+            btn.setAttribute("aria-pressed", String(picked === cid));
+            const name = document.createElement("strong");
+            name.textContent = crit?.name || (cid === q.a_id ? q.a_name : q.b_name);
+            btn.append(name);
+            if (crit?.description) {
+              const d = document.createElement("span");
+              d.className = "muted tiny";
+              d.textContent = crit.description;
+              btn.append(d);
+            }
+            btn.addEventListener("click", () => pick(cid));
+            grid.append(btn);
+          }
+          const tie = document.createElement("button");
+          tie.type = "button";
+          tie.className = `btn btn-ghost btn-sm guide-tie${picked === "tie" ? " selected" : ""}`;
+          tie.setAttribute("aria-pressed", String(picked === "tie"));
+          tie.textContent = "About equal";
+          tie.addEventListener("click", () => pick("tie"));
+          block.append(count, prompt, grid, tie);
+          slot.append(block);
+
+          function pick(winner) {
+            answers.set(key, winner);
+            const allDone = qs.every((qq) => answers.has(rankPairKey(qq.a_id, qq.b_id)));
+            renderWorkbench();
+            if (allDone) {
+              applyGuidedRank(cur, qs);
+            }
+          }
+        });
+
+        // Resulting order with interactive 1-5 sliders to fine-tune weights directly
+        if (qs.length === 0 || rankQuestionsComplete(cur)) {
+          const res = document.createElement("div");
+          res.className = "rank-result";
+          const h = document.createElement("p");
+          h.className = "eyebrow";
+          h.textContent = "Your priority order right now";
+          const hint = document.createElement("p");
+          hint.className = "muted tiny";
+          hint.textContent =
+            qs.length > 0
+              ? "Set from your comparisons — drag any slider to fine-tune."
+              : "Drag any slider to adjust importance (1–5).";
+          res.append(h, hint);
+          const sorted = [...(cur.criteria || [])].sort((a, b) => Number(b.weight) - Number(a.weight));
+          for (const c of sorted) {
+            const row = document.createElement("label");
+            row.className = "rank-row";
+            const name = document.createElement("span");
+            name.className = "rank-row-name";
+            name.textContent = c.name;
+            const slider = makeInput("range");
+            slider.className = "rank-slider";
+            slider.min = "1";
+            slider.max = "5";
+            slider.step = "1";
+            slider.value = String(c.weight);
+            slider.setAttribute("aria-label", `Importance of ${c.name}`);
+            const valEl = document.createElement("span");
+            valEl.className = "rank-val num tiny muted";
+            valEl.textContent = `${c.weight} / 5`;
+            slider.addEventListener("input", () => {
+              const v = Number(slider.value);
+              valEl.textContent = `${v} / 5`;
+              c.weight = v;
+            });
+            slider.addEventListener("change", async () => {
+              const v = Number(slider.value);
+              try {
+                const resp = await api(
+                  `/api/decisions/${encodeURIComponent(cur.id)}/criteria/${encodeURIComponent(c.id)}`,
+                  { method: "PATCH", body: { weight: v } },
+                );
+                if (state.currentDecision?.id === cur.id) {
+                  const keepStep = state.currentDecision.current_step;
+                  setCurrentBundle({ ...resp.decision, current_step: keepStep }, resp.analysis);
+                }
+              } catch (err) {
+                showToast(err.message || "Could not update weight.");
+              }
+            });
+            row.append(name, slider, valEl);
+            res.append(row);
+          }
+          slot.append(res);
+        }
+      },
+      { title: "What matters more?" },
+    ),
+  );
+}
+
+// Step 5 · Check the calls that decide the lead
+function renderGuidedCheckStep(container, dec, analysis) {
+  const activeOpts = (dec.options || []).filter((o) => o.status === "active");
+  if ((dec.criteria || []).length === 0 || activeOpts.length < 2) {
+    const warn = document.createElement("div");
+    warn.className = "card";
+    const p = document.createElement("p");
+    p.textContent = "This step needs at least 2 options and 1 priority.";
+    warn.append(p);
+    container.append(warn);
+    return;
+  }
+  ensureGuide(dec, "check");
+
+  renderStandingsCard(container, dec, analysis);
+
+  container.append(
+    buildGuideCard(
+      dec,
+      "check",
+      (slot, data, cur) => {
+        const qs = data.questions || [];
+        const answeredKeys = new Set(cur.guided?.check_answered || []);
+        const savedAnswers = cur.guided?.check_answers || {};
+        const checkKey = (q) => [q.option_a, q.option_b].sort().join("|") + `|${q.criterion_id}`;
+        const local = state.checkAnswers;
+        qs.forEach((q, idx) => {
+          const key = checkKey(q);
+          const pickedVal = local.get(key) || savedAnswers[key] || "";
+          const done = Boolean(pickedVal) || answeredKeys.has(key);
+          const busy = state.checkInFlight.has(key);
+          const block = document.createElement("div");
+          block.className = `guide-forced${done ? " answered" : ""}`;
+          const count = document.createElement("span");
+          count.className = "eyebrow";
+          count.textContent = `${idx + 1} of ${qs.length}${done ? " · ✓" : ""}`;
+          const prompt = document.createElement("p");
+          prompt.className = "guide-q-text";
+          prompt.textContent = q.prompt;
+          const grid = document.createElement("div");
+          grid.className = "pairwise-grid";
+          for (const [side, oid, title] of [
+            ["a", q.option_a, q.option_a_title],
+            ["b", q.option_b, q.option_b_title],
+          ]) {
+            const isSel = pickedVal === oid;
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = `pairwise-choice${isSel ? " selected" : ""}`;
+            btn.setAttribute("aria-pressed", String(isSel));
+            btn.disabled = busy;
+            const name = document.createElement("strong");
+            name.textContent = title;
+            btn.append(name);
+            btn.addEventListener("click", () => answer(side, oid));
+            grid.append(btn);
+          }
+          const isSame = pickedVal === "same";
+          const same = document.createElement("button");
+          same.type = "button";
+          same.className = `btn btn-ghost btn-sm guide-tie${isSame ? " selected" : ""}`;
+          same.setAttribute("aria-pressed", String(isSame));
+          same.disabled = busy;
+          same.textContent = "About the same";
+          same.addEventListener("click", () => answer("same", "same"));
+          block.append(count, prompt, grid, same);
+          slot.append(block);
+
+          async function answer(side, chosenVal) {
+            if (state.checkInFlight.has(key)) return;
+            const prev = local.get(key);
+            state.checkInFlight.add(key);
+            local.set(key, chosenVal);
+            renderWorkbench();
+            try {
+              const resp = await api(`/api/decisions/${encodeURIComponent(cur.id)}/guided/check`, {
+                method: "POST",
+                body: { option_a: q.option_a, option_b: q.option_b, criterion_id: q.criterion_id, answer: side },
+              });
+              if (state.currentDecision?.id === cur.id) {
+                const keepStep = state.currentDecision.current_step;
+                setCurrentBundle({ ...resp.decision, current_step: keepStep }, resp.analysis);
+              }
+            } catch (err) {
+              if (prev === undefined) local.delete(key);
+              else local.set(key, prev);
+              showToast(err.message || "Could not save that call.");
+            } finally {
+              state.checkInFlight.delete(key);
+              if (state.currentDecision?.id === cur.id) renderWorkbench();
+            }
+          }
+        });
+
+        const allDone = qs.length > 0 && qs.every((q) => local.has(checkKey(q)) || answeredKeys.has(checkKey(q)));
+        if (allDone) {
+          const more = document.createElement("div");
+          more.className = "calm-nudge";
+          const t = document.createElement("span");
+          t.className = "tiny";
+          t.textContent = "The standings above now reflect your calls. Check the next-closest ones, or move on.";
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "btn btn-secondary btn-sm";
+          b.textContent = "Check the next calls";
+          b.addEventListener("click", () => loadGuide(cur, "check", { refresh: true }));
+          more.append(t, b);
+          slot.append(more);
+        }
+      },
+      { title: "A few calls decide this" },
+    ),
+  );
+
+  const gridDet = document.createElement("details");
+  gridDet.className = "disclosure-card";
+  gridDet.open = state.checkGridOpen;
+  const gridSum = document.createElement("summary");
+  gridSum.textContent = "See or adjust every rating";
+  const gridBody = document.createElement("div");
+  gridBody.className = "disclosure-body";
+  gridDet.addEventListener("toggle", () => {
+    state.checkGridOpen = gridDet.open;
+  });
+  if (gridDet.open) renderOneCriterionScorer(gridBody, dec, { quickScale: false, autoDraft: false });
+  else
+    gridDet.addEventListener(
+      "toggle",
+      () => {
+        if (gridDet.open && !gridBody.childElementCount) renderOneCriterionScorer(gridBody, dec, { quickScale: false, autoDraft: false });
+      },
+      { once: true },
+    );
+  gridDet.append(gridSum, gridBody);
+  container.append(gridDet);
+
+  renderGutCheckCard(container, dec);
+}
+
+// Step 6 · Decide
+function renderGuidedDecideStep(container, dec, analysis) {
+  if (dec.status !== "decided") {
+    ensureGuide(dec, "decide");
+    container.append(
+      buildGuideCard(
+        dec,
+        "decide",
+        (slot, data) => {
+          const items = data.considerations || [];
+          if (items.length > 0) {
+            const list = document.createElement("ul");
+            list.className = "guide-considerations";
+            for (const c of items) {
+              const li = document.createElement("li");
+              li.textContent = c.text;
+              list.append(li);
+            }
+            slot.append(list);
+          }
+        },
+        { title: "Before you commit" },
+      ),
+    );
+  }
+  renderCommitStep(container, dec, analysis);
 }
 
 // ── Shared Scoring & Standings Widgets ───────────────────────────────────────
@@ -1254,7 +2328,10 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
   h3.textContent = quickScale ? "Rate One Factor at a Time" : "Score One Priority at a Time";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = "Focus on one dimension at a time — tap any rating that feels off to adjust it.";
+  sub.textContent =
+    scoredCount === 0
+      ? "Rate each option on one dimension at a time, or click Draft Starting Scores."
+      : "Focus on one dimension at a time — tap any rating to adjust it.";
   headLeft.append(h3, sub);
 
   const headActs = document.createElement("div");
@@ -1632,20 +2709,7 @@ function renderQuickCompareStep(container, dec, analysis) {
   const isGenOpts = state.generatingOptionsFor === dec.id;
   const isGenCrits = state.generatingPrioritiesFor === dec.id;
 
-  // Draft starter options first; once options are ready (or tried), draft starter factors tailored to them
-  if (allOpts.length === 0 && !isGenOpts && !state.autoGenOptionsTried.has(dec.id)) {
-    window.queueMicrotask(() => generateOptionsForDecision(dec, { count: 3, silent: true }));
-  } else if (
-    !isGenOpts &&
-    (allOpts.length > 0 || state.autoGenOptionsTried.has(dec.id)) &&
-    allCrits.length === 0 &&
-    !isGenCrits &&
-    !state.autoGenPrioritiesTried.has(dec.id)
-  ) {
-    window.queueMicrotask(() => generatePrioritiesForDecision(dec, { count: 3, silent: true }));
-  }
-
-  // Compact Options Card (Draft-First, Curate-Second)
+  // Compact Options Card (Manual-first, adviser on-demand)
   const optCard = document.createElement("div");
   optCard.className = "card";
   const optHead = document.createElement("div");
@@ -1655,13 +2719,13 @@ function renderQuickCompareStep(container, dec, analysis) {
   oh3.textContent = "Step 2 · Options (Keep to 2–4)";
   const osub = document.createElement("p");
   osub.className = "muted tiny";
-  osub.textContent = "Keep what fits, edit or delete the rest, and add any paths of your own.";
+  osub.textContent = "Enter the options you're weighing, or ask the adviser to suggest some.";
   optTitleWrap.append(oh3, osub);
 
   const optHeadActs = document.createElement("div");
   optHeadActs.className = "action-row";
   const hasStatusQuo = allOpts.some((o) => /stay|nothing|current|wait/i.test(o.title));
-  if (!hasStatusQuo && allOpts.length > 0) {
+  if (!hasStatusQuo) {
     const sqBtn = document.createElement("button");
     sqBtn.type = "button";
     sqBtn.className = "btn btn-ghost btn-sm";
@@ -1680,7 +2744,7 @@ function renderQuickCompareStep(container, dec, analysis) {
   genOptBtn.type = "button";
   genOptBtn.className = "btn btn-secondary btn-sm";
   genOptBtn.disabled = isGenOpts;
-  genOptBtn.textContent = isGenOpts ? "Drafting..." : allOpts.length === 0 ? "Generate Options" : "+ Suggest More";
+  genOptBtn.textContent = isGenOpts ? "Drafting..." : allOpts.length === 0 ? "Suggest Options" : "+ Suggest More";
   genOptBtn.addEventListener("click", () => {
     generateOptionsForDecision(dec, { count: allOpts.length === 0 ? 3 : 2 });
   });
@@ -1772,7 +2836,7 @@ function renderQuickCompareStep(container, dec, analysis) {
       delBtn.className = "btn-icon";
       delBtn.setAttribute("aria-label", `Remove ${opt.title}`);
       delBtn.title = "Delete option";
-      delBtn.textContent = "✕";
+      delBtn.append(makeCloseIcon());
       delBtn.addEventListener("click", async () => {
         try {
           const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
@@ -1793,7 +2857,7 @@ function renderQuickCompareStep(container, dec, analysis) {
   }
 
   const addOptForm = makeForm("textarea-add-form");
-  const optInput = makeTextarea("Add another option of your own...", 2);
+  const optInput = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option...", 2);
   const optFoot = document.createElement("div");
   optFoot.className = "textarea-add-foot";
   const optHint = document.createElement("span");
@@ -1834,7 +2898,7 @@ function renderQuickCompareStep(container, dec, analysis) {
   optCard.append(addOptForm);
   container.append(optCard);
 
-  // Compact Key Factors Card (Draft-First, Curate-Second)
+  // Compact Key Factors Card (Manual-first, adviser on-demand)
   const critCard = document.createElement("div");
   critCard.className = "card";
   const critHead = document.createElement("div");
@@ -1844,13 +2908,13 @@ function renderQuickCompareStep(container, dec, analysis) {
   ch3.textContent = "What Actually Matters? (1–3 Key Factors)";
   const csub = document.createElement("p");
   csub.className = "muted tiny";
-  csub.textContent = "Trim what doesn't matter and add anything missing.";
+  csub.textContent = "Add the 1–3 factors that matter most, or ask the adviser to suggest them.";
   critTitleWrap.append(ch3, csub);
   const genCritBtn = document.createElement("button");
   genCritBtn.type = "button";
   genCritBtn.className = "btn btn-secondary btn-sm";
   genCritBtn.disabled = isGenCrits;
-  genCritBtn.textContent = isGenCrits ? "Drafting..." : allCrits.length === 0 ? "Generate Factors" : "+ Suggest More";
+  genCritBtn.textContent = isGenCrits ? "Drafting..." : allCrits.length === 0 ? "Suggest Factors" : "+ Suggest More";
   genCritBtn.addEventListener("click", () => {
     generatePrioritiesForDecision(dec, { count: allCrits.length === 0 ? 3 : 2 });
   });
@@ -1898,7 +2962,7 @@ function renderQuickCompareStep(container, dec, analysis) {
   }
 
   const addCritForm = makeForm("textarea-add-form");
-  const critIn = makeTextarea("Add another factor of your own...", 2);
+  const critIn = makeTextarea(allCrits.length === 0 ? "Add a key factor..." : "Add another factor...", 2);
   const critFoot = document.createElement("div");
   critFoot.className = "textarea-add-foot";
   const critBtn = document.createElement("button");
@@ -1941,16 +3005,11 @@ function renderQuickCompareStep(container, dec, analysis) {
   renderGutCheckCard(container, dec);
 }
 
-// ── Deep Step 2: Auto-Drafted Options + Inline Edit, Delete & Add ────────────
+// ── Deep / Guided Step 2: Options + Inline Edit, Delete & Add ────────────────
 
-function renderDeepOptionsStep(container, dec) {
+function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
   const allOpts = dec.options || [];
   const isGenerating = state.generatingOptionsFor === dec.id;
-
-  // Auto-draft starter options on first arrival when empty
-  if (allOpts.length === 0 && !isGenerating && !state.autoGenOptionsTried.has(dec.id)) {
-    window.queueMicrotask(() => generateOptionsForDecision(dec, { count: 4, silent: true }));
-  }
 
   const card = document.createElement("div");
   card.className = "card";
@@ -1961,13 +3020,15 @@ function renderDeepOptionsStep(container, dec) {
   h3.textContent = "Step 2 · What Are Your Options?";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = "Keep the paths that fit, edit or delete the rest, and add any options of your own.";
+  sub.textContent = guided
+    ? "Keep the paths that fit, edit or delete the rest, and add any options of your own."
+    : "Add the paths you're considering below, or ask the adviser to suggest options.";
   headText.append(h3, sub);
 
   const headActs = document.createElement("div");
   headActs.className = "action-row";
   const hasStatusQuo = allOpts.some((o) => /stay|nothing|current|wait/i.test(o.title));
-  if (!hasStatusQuo && allOpts.length > 0) {
+  if (!hasStatusQuo && (!guided || allOpts.length > 0)) {
     const sqBtn = document.createElement("button");
     sqBtn.type = "button";
     sqBtn.className = "btn btn-ghost btn-sm";
@@ -1982,19 +3043,21 @@ function renderDeepOptionsStep(container, dec) {
     });
     headActs.append(sqBtn);
   }
-  const genOptsBtn = document.createElement("button");
-  genOptsBtn.type = "button";
-  genOptsBtn.className = "btn btn-secondary btn-sm";
-  genOptsBtn.disabled = isGenerating;
-  genOptsBtn.textContent = isGenerating
-    ? "Drafting..."
-    : allOpts.length === 0
-      ? "Generate Options"
-      : "+ Suggest More";
-  genOptsBtn.addEventListener("click", () => {
-    generateOptionsForDecision(dec, { count: allOpts.length === 0 ? 4 : 3 });
-  });
-  headActs.append(genOptsBtn);
+  if (!guided) {
+    const genOptsBtn = document.createElement("button");
+    genOptsBtn.type = "button";
+    genOptsBtn.className = "btn btn-secondary btn-sm";
+    genOptsBtn.disabled = isGenerating;
+    genOptsBtn.textContent = isGenerating
+      ? "Drafting..."
+      : allOpts.length === 0
+        ? "Suggest Options"
+        : "+ Suggest More";
+    genOptsBtn.addEventListener("click", () => {
+      generateOptionsForDecision(dec, { count: allOpts.length === 0 ? 4 : 3 });
+    });
+    headActs.append(genOptsBtn);
+  }
   head.append(headText, headActs);
   card.append(head);
 
@@ -2083,6 +3146,7 @@ function renderDeepOptionsStep(container, dec) {
     editBtn.textContent = "Edit";
     editBtn.addEventListener("click", () => {
       state.editingOptionId = opt.id;
+      state.addingNoteFor = null;
       renderWorkbench();
     });
 
@@ -2091,7 +3155,7 @@ function renderDeepOptionsStep(container, dec) {
     delBtn.className = "btn-icon";
     delBtn.setAttribute("aria-label", `Delete ${opt.title}`);
     delBtn.title = "Delete option";
-    delBtn.textContent = "✕";
+    delBtn.append(makeCloseIcon());
     delBtn.addEventListener("click", async () => {
       try {
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
@@ -2107,50 +3171,129 @@ function renderDeepOptionsStep(container, dec) {
     rHead.append(tWrap, right);
     item.append(rHead);
 
-    // Optional collapsed pros/cons/notes drawer per option (textareas)
-    const notesDet = document.createElement("details");
-    notesDet.className = "option-notes-details";
-    const hasDetails = Boolean(opt.summary || opt.pros?.length || opt.cons?.length);
-    const notesSum = document.createElement("summary");
-    notesSum.textContent = hasDetails ? "Notes / pros & cons" : "+ Add notes or pros/cons";
-    const notesForm = makeForm("stack-sm");
-    const sIn = makeTextarea("Notes or details about this option...", 2);
-    sIn.value = opt.summary || "";
-    const pc = document.createElement("div");
-    pc.className = "pros-cons-grid";
-    const pIn = makeTextarea("Upsides (one per line or comma-separated)", 2);
-    pIn.value = (opt.pros || []).join("\n");
-    const cIn = makeTextarea("Downsides (one per line or comma-separated)", 2);
-    cIn.value = (opt.cons || []).join("\n");
-    pc.append(pIn, cIn);
-    const saveBtn = document.createElement("button");
-    saveBtn.type = "submit";
-    saveBtn.className = "btn btn-secondary btn-sm";
-    saveBtn.style.alignSelf = "flex-start";
-    saveBtn.textContent = "Save Notes";
-    notesForm.append(sIn, pc, saveBtn);
-    notesForm.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const splitItems = (s) =>
-        s
-          .split(/[\n,]+/)
-          .map((x) => x.trim())
-          .filter(Boolean);
-      saveBtn.disabled = true;
-      try {
-        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
-          method: "PATCH",
-          body: { summary: sIn.value.trim(), pros: splitItems(pIn.value), cons: splitItems(cIn.value) },
+    // Quick inline Upsides & Downsides/Worries (one thought at a time — no comma lists)
+    const pros = Array.isArray(opt.pros) ? opt.pros : [];
+    const cons = Array.isArray(opt.cons) ? opt.cons : [];
+    const saveLists = async (nextPros, nextCons) => {
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
+        method: "PATCH",
+        body: { pros: nextPros, cons: nextCons },
+      });
+      setCurrentBundle(data.decision, data.analysis);
+      renderWorkbench();
+    };
+
+    if (pros.length > 0 || cons.length > 0) {
+      const notesList = document.createElement("div");
+      notesList.className = "option-notes-list";
+      const addChipRows = (items, kind) => {
+        items.forEach((txt, idx) => {
+          const row = document.createElement("div");
+          row.className = `option-note-row option-note-${kind}`;
+          const mark = document.createElement("span");
+          mark.className = "option-note-mark";
+          mark.setAttribute("aria-hidden", "true");
+          mark.textContent = kind === "pros" ? "+" : "−";
+          const body = document.createElement("span");
+          body.className = "option-note-text";
+          body.textContent = txt;
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "option-note-rm";
+          rm.setAttribute("aria-label", `Remove ${kind === "pros" ? "upside" : "downside"}: ${txt}`);
+          rm.textContent = "×";
+          rm.addEventListener("click", async () => {
+            rm.disabled = true;
+            try {
+              const nextPros = kind === "pros" ? pros.filter((_, i) => i !== idx) : pros;
+              const nextCons = kind === "cons" ? cons.filter((_, i) => i !== idx) : cons;
+              await saveLists(nextPros, nextCons);
+            } catch (err) {
+              rm.disabled = false;
+              showToast(err.message || "Could not remove note.");
+            }
+          });
+          row.append(mark, body, rm);
+          notesList.append(row);
         });
-        setCurrentBundle(data.decision, data.analysis);
+      };
+      addChipRows(pros, "pros");
+      addChipRows(cons, "cons");
+      item.append(notesList);
+    }
+
+    const activeKind = state.addingNoteFor?.optionId === opt.id ? state.addingNoteFor.kind : "";
+    const actionsRow = document.createElement("div");
+    actionsRow.className = "option-note-actions";
+    for (const [kind, label, tip] of [
+      ["pros", "+ Upside", "Jot down something that pulls you toward this option"],
+      ["cons", "+ Downside / worry", "Jot down a worry, risk, or drawback about this option"],
+    ]) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = `helper-chip${activeKind === kind ? " active" : ""}`;
+      b.textContent = label;
+      b.title = tip;
+      b.setAttribute("aria-pressed", String(activeKind === kind));
+      b.addEventListener("click", () => {
+        state.addingNoteFor = activeKind === kind ? null : { optionId: opt.id, kind };
         renderWorkbench();
-      } catch (err) {
-        saveBtn.disabled = false;
-        showToast(err.message || "Could not save option notes.");
-      }
-    });
-    notesDet.append(notesSum, notesForm);
-    item.append(notesDet);
+      });
+      actionsRow.append(b);
+    }
+    item.append(actionsRow);
+
+    if (activeKind) {
+      const noteForm = makeForm("option-note-form");
+      const noteIn = makeInput(
+        "text",
+        activeKind === "pros" ? "What pulls you toward this?" : "What worries you or feels like a downside?",
+      );
+      noteIn.setAttribute(
+        "aria-label",
+        `${activeKind === "pros" ? "Upside" : "Downside or worry"} for ${opt.title}`,
+      );
+      noteIn.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          state.addingNoteFor = null;
+          renderWorkbench();
+        }
+      });
+      const addBtn = document.createElement("button");
+      addBtn.type = "submit";
+      addBtn.className = "btn btn-secondary btn-sm";
+      addBtn.textContent = "Add";
+      const cancelBtn = document.createElement("button");
+      cancelBtn.type = "button";
+      cancelBtn.className = "btn btn-ghost btn-sm";
+      cancelBtn.textContent = "Cancel";
+      cancelBtn.addEventListener("click", () => {
+        state.addingNoteFor = null;
+        renderWorkbench();
+      });
+      noteForm.append(noteIn, addBtn, cancelBtn);
+      noteForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const val = noteIn.value.trim();
+        if (!val) {
+          noteIn.focus();
+          return;
+        }
+        addBtn.disabled = true;
+        try {
+          const nextPros = activeKind === "pros" ? [...pros, val] : pros;
+          const nextCons = activeKind === "cons" ? [...cons, val] : cons;
+          state.addingNoteFor = null;
+          await saveLists(nextPros, nextCons);
+        } catch (err) {
+          addBtn.disabled = false;
+          showToast(err.message || "Could not save note.");
+        }
+      });
+      item.append(noteForm);
+      window.requestAnimationFrame(() => noteIn.focus());
+    }
     return item;
   };
 
@@ -2162,9 +3305,9 @@ function renderDeepOptionsStep(container, dec) {
     card.append(stack);
   }
 
-  // Add your own option below the drafted list
+  // Add your own option
   const addForm = makeForm("textarea-add-form");
-  const titleIn = makeTextarea("Add another option of your own...", 2);
+  const titleIn = makeTextarea(allOpts.length === 0 ? "Add an option..." : "Add another option of your own...", 2);
   const addFoot = document.createElement("div");
   addFoot.className = "textarea-add-foot";
   const addHint = document.createElement("span");
@@ -2237,14 +3380,171 @@ async function generatePrioritiesForDecision(dec, { count = 5, silent = false } 
   }
 }
 
-function renderDeepCriteriaStep(container, dec) {
+async function clarifyCriterionForDecision(dec, criterionId) {
+  if (!dec || !criterionId) return;
+  const existing = state.criterionClarify.get(criterionId);
+  if (existing?.loading) return;
+  state.criterionClarify.set(criterionId, {
+    loading: true,
+    data: existing?.data || null,
+    error: "",
+    answers: existing?.answers || {},
+  });
+  renderWorkbench();
+  try {
+    const resp = await api(
+      `/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(criterionId)}/clarify`,
+      { method: "POST" },
+    );
+    const cur = state.criterionClarify.get(criterionId);
+    if (cur) {
+      state.criterionClarify.set(criterionId, {
+        loading: false,
+        data: resp.clarify || {},
+        error: "",
+        answers: cur.answers || {},
+      });
+    }
+  } catch (err) {
+    const cur = state.criterionClarify.get(criterionId);
+    if (cur) {
+      state.criterionClarify.set(criterionId, {
+        loading: false,
+        data: null,
+        error: err.message || "Could not load quick check-in.",
+        answers: cur.answers || {},
+      });
+    }
+  } finally {
+    if (state.currentDecision?.id === dec.id) renderWorkbench();
+  }
+}
+
+function renderCriterionClarifyPanel(dec, crit) {
+  const entry = state.criterionClarify.get(crit.id);
+  if (!entry) return null;
+
+  const box = document.createElement("div");
+  box.className = "crit-clarify";
+
+  const head = document.createElement("div");
+  head.className = "guide-head";
+  const lbl = document.createElement("span");
+  lbl.className = "eyebrow";
+  lbl.textContent = "Quick check-in";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn btn-ghost btn-sm";
+  closeBtn.textContent = Object.values(entry.answers || {}).some(Boolean) ? "Done" : "Skip";
+  closeBtn.addEventListener("click", () => {
+    state.criterionClarify.delete(crit.id);
+    renderWorkbench();
+  });
+  head.append(lbl, closeBtn);
+  box.append(head);
+
+  if (entry.loading && !entry.data) {
+    const p = document.createElement("p");
+    p.className = "guide-loading muted tiny";
+    p.setAttribute("aria-busy", "true");
+    p.textContent = "Checking what you mean by this so options get rated accurately…";
+    box.append(p);
+    return box;
+  }
+  if (entry.error && !entry.data) {
+    const p = document.createElement("p");
+    p.className = "muted tiny";
+    p.textContent = entry.error;
+    box.append(p);
+    return box;
+  }
+  const data = entry.data || {};
+  if (data.observation) {
+    const obs = document.createElement("p");
+    obs.className = "muted tiny";
+    obs.style.margin = "0";
+    obs.textContent = data.observation;
+    box.append(obs);
+  }
+
+  const persistAnswers = async ({ rerender = true } = {}) => {
+    const parts = [];
+    for (const q of data.questions || []) {
+      const a = String(entry.answers[q.question] || "").trim();
+      if (a) parts.push(a);
+    }
+    const desc = parts.join(" · ").slice(0, 300);
+    try {
+      const resp = await api(
+        `/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(crit.id)}`,
+        {
+          method: "PATCH",
+          body: { description: desc, clear_scores: true },
+        },
+      );
+      if (state.currentDecision?.id === dec.id) {
+        const keepStep = state.currentDecision.current_step;
+        setCurrentBundle({ ...resp.decision, current_step: keepStep }, resp.analysis);
+        if (rerender) renderWorkbench();
+      }
+    } catch (err) {
+      showToast(err.message || "Could not save clarification.");
+    }
+  };
+
+  for (const q of data.questions || []) {
+    const wrap = document.createElement("div");
+    wrap.className = "guide-q";
+    const ql = document.createElement("p");
+    ql.className = "guide-q-text tiny";
+    ql.textContent = q.question;
+    const chips = document.createElement("div");
+    chips.className = "choice-chips";
+    const parsed = splitFrameAnswer(entry.answers[q.question] || "", q.choices || []);
+    const other = makeInput(
+      "text",
+      parsed.choice ? "Add context (optional)…" : "Add note or answer in your words…",
+    );
+    other.className = `choice-other${parsed.note ? " has-value" : ""}`;
+    other.setAttribute("aria-label", `${q.question} — add context or answer in your words`);
+    other.value = parsed.note;
+
+    for (const choice of q.choices || []) {
+      chips.append(
+        makeChoiceChip(choice, parsed.choice === choice, () => {
+          const nextChoice = parsed.choice === choice ? "" : choice;
+          entry.answers[q.question] = composeFrameAnswer(nextChoice, other.value.trim());
+          persistAnswers({ rerender: true });
+        }),
+      );
+    }
+
+    let noteTimer = null;
+    const saveNote = (immediate = false) => {
+      const noteVal = other.value.trim();
+      other.classList.toggle("has-value", Boolean(noteVal));
+      const latestParsed = splitFrameAnswer(entry.answers[q.question] || "", q.choices || []);
+      entry.answers[q.question] = composeFrameAnswer(latestParsed.choice, noteVal);
+      closeBtn.textContent = Object.values(entry.answers).some(Boolean) ? "Done" : "Skip";
+      if (noteTimer) clearTimeout(noteTimer);
+      if (immediate) {
+        persistAnswers({ rerender: false });
+      } else {
+        noteTimer = window.setTimeout(() => persistAnswers({ rerender: false }), 450);
+      }
+    };
+    other.addEventListener("input", () => saveNote(false));
+    other.addEventListener("change", () => saveNote(true));
+    chips.append(other);
+    wrap.append(ql, chips);
+    box.append(wrap);
+  }
+  return box;
+}
+
+function renderDeepCriteriaStep(container, dec, { guided = false } = {}) {
   const criteria = dec.criteria || [];
   const isGenerating = state.generatingPrioritiesFor === dec.id;
-
-  // Auto-generate a tailored starting list on first arrival when empty
-  if (criteria.length === 0 && !isGenerating && !state.autoGenPrioritiesTried.has(dec.id)) {
-    window.queueMicrotask(() => generatePrioritiesForDecision(dec, { count: 5, silent: true }));
-  }
 
   const card = document.createElement("div");
   card.className = "card";
@@ -2256,32 +3556,36 @@ function renderDeepCriteriaStep(container, dec) {
   h3.textContent = "Step 3 · What Matters Most?";
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = dec.pairwise_completed_at
-    ? "Your priorities are ranked. You can edit, add more, or re-rank two at a time."
-    : "First trim or add to this list. Next, you'll compare them two at a time so you don't have to guess weights.";
+  sub.textContent = guided
+    ? "Keep what matters, remove what doesn't, add anything missing. Next you'll choose between the ones that conflict."
+    : dec.pairwise_completed_at
+      ? "Your priorities are ranked. You can edit, add more, or re-rank two at a time."
+      : "List the priorities that matter most (or ask the adviser to suggest some), then compare them two at a time.";
   text.append(h3, sub);
 
   const headActs = document.createElement("div");
   headActs.className = "action-row";
-  const genBtn = document.createElement("button");
-  genBtn.type = "button";
-  genBtn.className = "btn btn-secondary btn-sm";
-  genBtn.disabled = isGenerating;
-  genBtn.textContent = isGenerating
-    ? "Drafting..."
-    : criteria.length === 0
-      ? "Generate Priorities"
-      : "+ Suggest More";
-  genBtn.addEventListener("click", () => {
-    generatePrioritiesForDecision(dec, { count: criteria.length === 0 ? 5 : 3 });
-  });
-  const pairBtn = document.createElement("button");
-  pairBtn.type = "button";
-  pairBtn.className = `btn btn-sm ${dec.pairwise_completed_at ? "btn-secondary" : "btn-primary"}`;
-  pairBtn.textContent = dec.pairwise_completed_at ? "Re-rank (Pairwise)" : "Rank Two at a Time →";
-  pairBtn.disabled = criteria.length < 2 || isGenerating;
-  pairBtn.addEventListener("click", () => openPairwiseDialog(dec));
-  headActs.append(genBtn, pairBtn);
+  if (!guided) {
+    const genBtn = document.createElement("button");
+    genBtn.type = "button";
+    genBtn.className = "btn btn-secondary btn-sm";
+    genBtn.disabled = isGenerating;
+    genBtn.textContent = isGenerating
+      ? "Drafting..."
+      : criteria.length === 0
+        ? "Suggest Priorities"
+        : "+ Suggest More";
+    genBtn.addEventListener("click", () => {
+      generatePrioritiesForDecision(dec, { count: criteria.length === 0 ? 5 : 3 });
+    });
+    const pairBtn = document.createElement("button");
+    pairBtn.type = "button";
+    pairBtn.className = `btn btn-sm ${dec.pairwise_completed_at ? "btn-secondary" : "btn-primary"}`;
+    pairBtn.textContent = dec.pairwise_completed_at ? "Re-rank (Pairwise)" : "Rank Two at a Time →";
+    pairBtn.disabled = criteria.length < 2 || isGenerating;
+    pairBtn.addEventListener("click", () => openPairwiseDialog(dec));
+    headActs.append(genBtn, pairBtn);
+  }
   head.append(text, headActs);
   card.append(head);
 
@@ -2379,11 +3683,21 @@ function renderDeepCriteriaStep(container, dec) {
 
       const right = document.createElement("div");
       right.className = "inline-row";
-      if (dec.pairwise_completed_at) {
+      if (dec.pairwise_completed_at && !guided) {
         const wBadge = document.createElement("span");
         wBadge.className = `badge ${Number(c.weight) >= 4 ? "badge-accent" : ""} num`;
         wBadge.textContent = `Weight ${c.weight}/5`;
         right.append(wBadge);
+      }
+
+      if (guided && !c.description && !state.criterionClarify.has(c.id)) {
+        const clarBtn = document.createElement("button");
+        clarBtn.type = "button";
+        clarBtn.className = "btn btn-ghost btn-sm";
+        clarBtn.textContent = "Clarify";
+        clarBtn.title = "Have the guide ask 1–2 quick questions to pin down what this means";
+        clarBtn.addEventListener("click", () => clarifyCriterionForDecision(dec, c.id));
+        right.append(clarBtn);
       }
 
       const editBtn = document.createElement("button");
@@ -2412,8 +3726,9 @@ function renderDeepCriteriaStep(container, dec) {
       delBtn.type = "button";
       delBtn.className = "btn-icon";
       delBtn.setAttribute("aria-label", `Remove ${c.name}`);
-      delBtn.textContent = "✕";
+      delBtn.append(makeCloseIcon());
       delBtn.addEventListener("click", async () => {
+        state.criterionClarify.delete(c.id);
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
           method: "DELETE",
         });
@@ -2424,14 +3739,18 @@ function renderDeepCriteriaStep(container, dec) {
       right.append(editBtn, dbBtn, delBtn);
       rHead.append(left, right);
       item.append(rHead);
+      if (guided) {
+        const clarPanel = renderCriterionClarifyPanel(dec, c);
+        if (clarPanel) item.append(clarPanel);
+      }
       list.append(item);
     }
     card.append(list);
   }
 
-  // Add your own priority below the generated list
+  // Add your own priority
   const addForm = makeForm("textarea-add-form");
-  const nameIn = makeTextarea("Add another priority of your own...", 2);
+  const nameIn = makeTextarea(criteria.length === 0 ? "Add a priority..." : "Add another priority of your own...", 2);
   const addFoot = document.createElement("div");
   addFoot.className = "textarea-add-foot";
   const addHint = document.createElement("span");
@@ -2462,10 +3781,13 @@ function renderDeepCriteriaStep(container, dec) {
     try {
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria`, {
         method: "POST",
-        body: { name, weight: 3, is_dealbreaker: false },
+        body: { name, weight: guided ? 4 : 3, is_dealbreaker: false },
       });
       setCurrentBundle(data.decision, data.analysis);
       renderWorkbench();
+      if (guided && data.criterion?.id) {
+        clarifyCriterionForDecision(data.decision, data.criterion.id);
+      }
     } catch (err) {
       addBtn.disabled = false;
       showToast(err.message || "Could not add priority.");
@@ -2474,7 +3796,7 @@ function renderDeepCriteriaStep(container, dec) {
   card.append(addForm);
 
   // Required Pairwise Priority Check banner when priorities haven't been ranked yet
-  if (criteria.length >= 2 && !dec.pairwise_completed_at) {
+  if (!guided && criteria.length >= 2 && !dec.pairwise_completed_at) {
     const nudge = document.createElement("div");
     nudge.className = "calm-nudge";
     const msg = document.createElement("span");
@@ -2584,7 +3906,7 @@ function renderDeepScoreStep(container, dec, analysis) {
     warn.append(p);
     container.append(warn);
   } else {
-    renderOneCriterionScorer(container, dec, { quickScale: false, autoDraft: true });
+    renderOneCriterionScorer(container, dec, { quickScale: false, autoDraft: false });
     renderStandingsCard(container, dec, analysis);
     renderGutCheckCard(container, dec);
   }
@@ -2799,6 +4121,7 @@ function renderCommitStep(container, dec, analysis) {
     reopenBtn.className = "btn btn-secondary";
     reopenBtn.textContent = "Reopen & Adjust";
     reopenBtn.addEventListener("click", async () => {
+      state.commitChosenManually = false;
       const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/reopen`, { method: "POST" });
       setCurrentBundle(data.decision, data.analysis);
       await refreshDecisions();
@@ -2812,6 +4135,7 @@ function renderCommitStep(container, dec, analysis) {
 
   const isDraftingCommit = state.draftingCommitFor === dec.id;
   if (
+    dec.mode === "guided" &&
     activeOpts.length > 0 &&
     !state.commitDraft.decision_reason &&
     !state.commitDraft.first_step &&
@@ -2824,10 +4148,13 @@ function renderCommitStep(container, dec, analysis) {
   const card = document.createElement("div");
   card.className = "card";
   const h3 = document.createElement("h3");
-  h3.textContent = `Step ${dec.mode === "deep" ? 5 : 3} · Commit & Close the Loop`;
+  h3.textContent = `Step ${stepsForMode(dec.mode).length} · Commit & Close the Loop`;
   const sub = document.createElement("p");
   sub.className = "muted tiny";
-  sub.textContent = "Edit the drafted summary and tiny first step below, then lock it in so your brain can let go.";
+  sub.textContent =
+    dec.mode === "guided"
+      ? "Edit the drafted summary and tiny first step below, then lock it in so your brain can let go."
+      : "Jot down your reason and tiny first step (or click Draft Summary), then lock it in so your brain can let go.";
   card.append(h3, sub);
 
   if (isDraftingCommit && !state.commitDraft.decision_reason) {
@@ -2865,6 +4192,7 @@ function renderCommitStep(container, dec, analysis) {
       radio.value = opt.id;
       radio.checked = selected;
       radio.addEventListener("change", () => {
+        state.commitChosenManually = true;
         state.commitDraft.chosen_option_id = opt.id;
         cardsWrap.querySelectorAll(".choice-card").forEach((c) => c.classList.remove("selected"));
         lbl.classList.add("selected");
@@ -3065,61 +4393,6 @@ function renderCommitStep(container, dec, analysis) {
   container.append(card);
 }
 
-// ── Worries Jar / Parked Thoughts ────────────────────────────────────────────
-
-function renderWorriesJar(dec) {
-  const items = dec.parked || [];
-  const openCount = items.filter((i) => !i.resolved).length;
-  $("worries-count-pill").textContent = String(openCount);
-  const list = $("parked-list");
-  list.replaceChildren();
-  if (items.length === 0) {
-    const empty = document.createElement("p");
-    empty.className = "muted tiny";
-    empty.textContent = "Nothing parked yet. Whenever an intrusive 'what if' pops up, drop it here and return to the current step.";
-    list.append(empty);
-    return;
-  }
-  for (const item of items) {
-    const row = document.createElement("div");
-    row.className = `parked-item${item.resolved ? " resolved" : ""}`;
-    const left = document.createElement("div");
-    left.className = "parked-item-left";
-    const chk = makeInput("checkbox");
-    chk.checked = Boolean(item.resolved);
-    chk.setAttribute("aria-label", `Mark "${item.text}" resolved`);
-    chk.addEventListener("change", async () => {
-      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(item.id)}`, {
-        method: "PATCH",
-        body: { resolved: chk.checked },
-      });
-      setCurrentBundle(data.decision, data.analysis);
-      renderWorriesJar(data.decision);
-    });
-    const kindBadge = document.createElement("span");
-    kindBadge.className = `badge ${item.kind === "worry" ? "badge-warm" : item.kind === "unknown" ? "badge-accent" : ""}`;
-    kindBadge.textContent = item.kind[0].toUpperCase() + item.kind.slice(1);
-    const txt = document.createElement("span");
-    txt.textContent = item.text;
-    left.append(chk, kindBadge, txt);
-
-    const del = document.createElement("button");
-    del.type = "button";
-    del.className = "btn-icon";
-    del.setAttribute("aria-label", "Remove parked thought");
-    del.textContent = "✕";
-    del.addEventListener("click", async () => {
-      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/parked/${encodeURIComponent(item.id)}`, {
-        method: "DELETE",
-      });
-      setCurrentBundle(data.decision, data.analysis);
-      renderWorriesJar(data.decision);
-    });
-    row.append(left, del);
-    list.append(row);
-  }
-}
-
 // ── Tab 2: Decisions List ────────────────────────────────────────────────────
 
 function renderDecisionsList() {
@@ -3161,8 +4434,8 @@ function renderDecisionsList() {
     const meta = document.createElement("div");
     meta.className = "decision-meta-row";
     const mBadge = document.createElement("span");
-    mBadge.className = `badge ${d.mode === "deep" ? "badge-accent" : ""}`;
-    mBadge.textContent = d.mode === "deep" ? "Deep" : "Quick";
+    mBadge.className = `badge ${d.mode === "quick" ? "" : "badge-accent"}`;
+    mBadge.textContent = modeLabel(d.mode);
     const sBadge = document.createElement("span");
     sBadge.className = `badge ${d.status === "decided" ? "badge-ok" : ""}`;
     sBadge.textContent = d.status[0].toUpperCase() + d.status.slice(1);
@@ -3183,7 +4456,7 @@ function renderDecisionsList() {
     if (d.status === "decided" && d.chosen_option_title) {
       bits.push(`Chose: ${d.chosen_option_title}`);
     } else {
-      bits.push(`Step ${d.current_step}/${d.mode === "deep" ? 5 : 3}`);
+      bits.push(`Step ${d.current_step}/${stepsForMode(d.mode).length}`);
     }
     if (d.option_count) bits.push(`${d.option_count} options`);
     if (d.revisit_date) bits.push(`Revisit ${d.revisit_date}`);
@@ -3407,7 +4680,7 @@ function openOutcomeDialog(dec) {
 
 function renderSettingsTab() {
   const prof = state.profile || {};
-  $("settings-default-mode").value = prof.default_mode || "quick";
+  $("settings-default-mode").value = prof.default_mode || "guided";
   $("settings-timezone").value = prof.timezone || "";
   $("settings-notes").value = prof.notes || "";
 }
@@ -3612,28 +4885,43 @@ function renderAdvisorQuickChips() {
     : "Drafts starter lists you can keep, edit, or delete";
 
   const chips = dec
-    ? [
-        [
-          "Draft options",
-          "Draft 3–4 concrete options (including a lower-risk middle ground) in a 1-click proposal so I can keep, edit, or delete them. Do not ask open-ended questions.",
-        ],
-        [
-          "Draft priorities",
-          "Draft 3–5 tailored priorities that separate my options in a 1-click proposal so I can keep, edit, or delete them. Do not ask open-ended questions.",
-        ],
-        [
-          "Draft scores",
-          "Draft tentative 1–5 scores for my options and priorities in a 1-click proposal so I can just adjust anything that feels off. Do not ask open-ended questions.",
-        ],
-        [
-          "Draft worries",
-          "Draft 3–4 likely worries or unknowns for my Worries Jar in a 1-click proposal so I can keep or delete them. Do not ask open-ended questions.",
-        ],
-        [
-          "Break the tie",
-          "Compare my top options directly, name the 1–2 factors that actually separate them, and draft a 1-click commitment or low-risk next step I can react to. Do not ask open-ended questions.",
-        ],
-      ]
+    ? dec.mode === "guided"
+      ? [
+          [
+            "What am I missing?",
+            "Look at my current board and point out 1–2 angles, hybrid options, or hidden constraints that aren't on the list yet. If concrete items make sense, include a 1-click proposal.",
+          ],
+          [
+            "Challenge my lean",
+            "Steelman the case against my current leading option — what assumption could turn out wrong, and what cheap 15-minute check would test it?",
+          ],
+          [
+            "Draft a low-risk test",
+            "Suggest 1–2 small, reversible experiments or staged options I could try before committing fully, in a 1-click proposal.",
+          ],
+          [
+            "Break the tie",
+            "Compare my top options directly, name the 1–2 factors that actually separate them, and draft a 1-click commitment or low-risk next step I can react to. Do not ask open-ended questions.",
+          ],
+        ]
+      : [
+          [
+            "Draft options",
+            "Draft 3–4 concrete options (including a lower-risk middle ground) in a 1-click proposal so I can keep, edit, or delete them. Do not ask open-ended questions.",
+          ],
+          [
+            "Draft priorities",
+            "Draft 3–5 tailored priorities that separate my options in a 1-click proposal so I can keep, edit, or delete them. Do not ask open-ended questions.",
+          ],
+          [
+            "Draft scores",
+            "Draft tentative 1–5 scores for my options and priorities in a 1-click proposal so I can just adjust anything that feels off. Do not ask open-ended questions.",
+          ],
+          [
+            "Break the tie",
+            "Compare my top options directly, name the 1–2 factors that actually separate them, and draft a 1-click commitment or low-risk next step I can react to. Do not ask open-ended questions.",
+          ],
+        ]
     : [
         [
           "Which decision first?",
@@ -3824,7 +5112,7 @@ function renderAdvisorMessages() {
     strong.textContent = "Ready when you are.";
     const p = document.createElement("p");
     p.textContent =
-      "Tell me what you're deciding and I'll draft concrete starter lists (options, priorities, scores, or worries) in 1-click cards you can keep, edit, or delete — no open-ended questions.";
+      "Tell me what you're deciding and I'll draft concrete starter lists (options, priorities, or scores) in 1-click cards you can keep, edit, or delete — no open-ended questions.";
     empty.append(strong, p);
     wrap.append(empty);
     return;
@@ -4225,6 +5513,7 @@ function bindEvents() {
         b.classList.toggle("active", act);
         b.setAttribute("aria-pressed", String(act));
       });
+      renderTemplatesGrid();
     });
   });
 
@@ -4244,6 +5533,7 @@ function bindEvents() {
           brain_dump: dump,
           mode: state.startMode,
           reversibility: state.startMode === "deep" ? "costly" : "two_way",
+          ...(state.startMode === "guided" && dump.length <= 160 && !dump.includes("\n") ? { title: dump, brain_dump: "" } : {}),
         },
       });
       $("start-dump").value = "";
@@ -4255,20 +5545,6 @@ function bindEvents() {
     } catch (err) {
       showToast(err.message || "Could not create decision.");
     }
-  });
-
-  // Start via AI Adviser (Draft-First)
-  $("start-ai-btn").addEventListener("click", async () => {
-    const dump = $("start-dump").value.trim();
-    if (!dump) {
-      setAdvisorOpen(true);
-      $("advisor-input").focus();
-      return;
-    }
-    $("start-dump").value = "";
-    await openAdvisorWithPrompt(
-      `I'm trying to decide (${state.startMode} mode): "${dump}". Immediately draft a 1-click decision board proposal with 3–4 concrete options, 3–5 tailored priorities, and 2–3 likely worries so I can just keep, edit, or delete items. Do not ask open-ended questions.`,
-    );
   });
 
   // Active decision header buttons
@@ -4305,22 +5581,6 @@ function bindEvents() {
   });
   $("step-next-btn").addEventListener("click", () => {
     if (state.currentDecision) goToStep(Number(state.currentDecision.current_step) + 1);
-  });
-
-  // Worries Jar form
-  $("parked-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    if (!state.currentDecision) return;
-    const text = $("parked-input").value.trim();
-    const kind = $("parked-kind").value;
-    if (!text) return;
-    const data = await api(`/api/decisions/${encodeURIComponent(state.currentDecision.id)}/parked`, {
-      method: "POST",
-      body: { text, kind },
-    });
-    $("parked-input").value = "";
-    setCurrentBundle(data.decision, data.analysis);
-    renderWorriesJar(data.decision);
   });
 
   // Decisions list filters & search
@@ -4441,7 +5701,13 @@ function bindEvents() {
         },
       });
       state.profile = data.profile;
-      state.startMode = data.profile.default_mode || "quick";
+      state.startMode = data.profile.default_mode || "guided";
+      document.querySelectorAll("[data-start-mode]").forEach((b) => {
+        const act = b.dataset.startMode === state.startMode;
+        b.classList.toggle("active", act);
+        b.setAttribute("aria-pressed", String(act));
+      });
+      renderTemplatesGrid();
       $("settings-saved-msg").textContent = "Saved.";
       window.setTimeout(() => {
         $("settings-saved-msg").textContent = "";
@@ -4570,7 +5836,7 @@ async function onAuthenticated(mePayload) {
   state.profile = mePayload.profile || {};
   state.suite = mePayload.suite || null;
   state.today = mePayload.today || new Date().toISOString().slice(0, 10);
-  state.startMode = state.profile.default_mode || "quick";
+  state.startMode = state.profile.default_mode || "guided";
 
   document.querySelectorAll("[data-start-mode]").forEach((b) => {
     const act = b.dataset.startMode === state.startMode;

@@ -21,7 +21,18 @@ from app.analytics import (
 )
 from app.auth import AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import DecisionsDB, new_id, utc_now_iso
+from app.db import DEFAULT_MODE, DecisionsDB, max_step_for_mode, new_id, utc_now_iso
+from app.guided import (
+    GUIDED_STEPS,
+    GuidedAdvisor,
+    ai_context_bundle,
+    apply_check_answer,
+    check_key,
+    find_decisive_calls,
+    find_priority_tensions,
+    infer_full_comparisons,
+    step_fingerprint,
+)
 from app.priorities_gen import GeminiPriorityGenerator
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
 from app.templates_catalog import DECISION_TEMPLATES, TEMPLATES_BY_KEY
@@ -47,7 +58,7 @@ class ProfilePatchRequest(BaseModel):
 
 class DecisionCreateRequest(BaseModel):
     title: str = ""
-    mode: str = "quick"
+    mode: str = ""
     template_key: str = ""
     brain_dump: str = ""
     core_question: str = ""
@@ -110,6 +121,7 @@ class CriterionPatchRequest(BaseModel):
     description: str | None = None
     weight: int | None = None
     is_dealbreaker: bool | None = None
+    clear_scores: bool = False
 
 
 class PairwiseWeightsRequest(BaseModel):
@@ -130,6 +142,26 @@ class GenerateScoresRequest(BaseModel):
 
 class GenerateCommitDraftRequest(BaseModel):
     chosen_option_id: str = ""
+
+
+class GuideRequest(BaseModel):
+    step: str = Field(min_length=1, max_length=20)
+    refresh: bool = False
+
+
+class GuidedFrameRequest(BaseModel):
+    answers: dict[str, str] = Field(default_factory=dict)
+
+
+class GuidedRankRequest(BaseModel):
+    answers: list[dict[str, str]] = Field(default_factory=list)
+
+
+class GuidedCheckRequest(BaseModel):
+    option_a: str = Field(min_length=1)
+    option_b: str = Field(min_length=1)
+    criterion_id: str = Field(min_length=1)
+    answer: str = Field(pattern="^(a|b|same)$")
 
 
 class ScoreUpsertRequest(BaseModel):
@@ -315,12 +347,14 @@ def create_decisions_app(
     settings: Settings | None = None,
     coach_runner: Any | None = None,
     priorities_generator: Any | None = None,
+    guided_advisor: Any | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = DecisionsDB(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
     coach = coach_runner or DockerCoachRunner(cfg)
     prio_gen = priorities_generator or GeminiPriorityGenerator(cfg)
+    guide = guided_advisor or GuidedAdvisor(cfg)
 
     app = FastAPI(title="Decisions", docs_url=None, redoc_url=None)
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.app_origin,))
@@ -546,7 +580,7 @@ def create_decisions_app(
         bundle = db.create_decision(
             uid,
             title=req.title,
-            mode=mode,
+            mode=mode or DEFAULT_MODE,
             template_key=req.template_key,
             brain_dump=req.brain_dump,
             core_question=req.core_question,
@@ -618,7 +652,7 @@ def create_decisions_app(
         if req.revisit_date.strip() and not revisit:
             raise HTTPException(status_code=400, detail="Revisit date must be YYYY-MM-DD.")
 
-        final_step = 5 if existing["mode"] == "deep" else 3
+        final_step = max_step_for_mode(existing["mode"])
         bundle = db.update_decision(
             uid,
             decision_id,
@@ -685,7 +719,7 @@ def create_decisions_app(
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
         count = req.count if req is not None else 4
-        items, source, usage = prio_gen.generate_options(bundle, count=count)
+        items, source, usage = prio_gen.generate_options(ai_context_bundle(bundle), count=count)
         created: list[dict[str, Any]] = []
         for item in items:
             opt = db.add_option(uid, decision_id, title=item["title"], summary=item.get("summary", ""))
@@ -765,12 +799,33 @@ def create_decisions_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
-        crit = db.update_criterion(uid, decision_id, criterion_id, req.model_dump(exclude_unset=True))
+        updates = req.model_dump(exclude_unset=True)
+        clear_scores = bool(updates.pop("clear_scores", False))
+        crit = db.update_criterion(uid, decision_id, criterion_id, updates)
         if not crit:
             raise HTTPException(status_code=404, detail="Criterion not found.")
+        if clear_scores:
+            db.clear_scores_for_criterion(uid, decision_id, criterion_id)
         bundle = db.get_decision_bundle(uid, decision_id)
         assert bundle is not None
         return {"criterion": crit, **_bundle_response(bundle)}
+
+    @app.post("/api/decisions/{decision_id}/criteria/{criterion_id}/clarify")
+    def clarify_criterion(
+        decision_id: str,
+        criterion_id: str,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        bundle = db.get_decision_bundle(uid, decision_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        crit = next((c for c in (bundle.get("criteria") or []) if c["id"] == criterion_id), None)
+        if not crit:
+            raise HTTPException(status_code=404, detail="Criterion not found.")
+        data, source, usage = guide.clarify_criterion(ai_context_bundle(bundle), crit)
+        _record_guide_usage(uid, "clarify_criterion", usage, guide)
+        return {"criterion_id": criterion_id, "clarify": data, "source": source}
 
     @app.post("/api/decisions/{decision_id}/criteria/generate")
     def generate_criteria(
@@ -783,7 +838,7 @@ def create_decisions_app(
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
         count = req.count if req is not None else 5
-        items, source, usage = prio_gen.generate(bundle, count=count)
+        items, source, usage = prio_gen.generate(ai_context_bundle(bundle), count=count)
         created: list[dict[str, Any]] = []
         for item in items:
             crit = db.add_criterion(
@@ -879,7 +934,7 @@ def create_decisions_app(
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
         only_missing = bool(req.only_missing) if req is not None else False
-        items, source, usage = prio_gen.generate_scores(bundle, only_missing=only_missing)
+        items, source, usage = prio_gen.generate_scores(ai_context_bundle(bundle), only_missing=only_missing)
         applied = 0
         for item in items:
             saved = db.upsert_score(
@@ -915,7 +970,7 @@ def create_decisions_app(
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
         chosen_id = (req.chosen_option_id if req is not None else "") or bundle.get("chosen_option_id") or ""
-        draft, source, usage = prio_gen.generate_commit_draft(bundle, chosen_option_id=chosen_id)
+        draft, source, usage = prio_gen.generate_commit_draft(ai_context_bundle(bundle), chosen_option_id=chosen_id)
         if usage:
             db.record_usage(
                 uid,
@@ -925,6 +980,219 @@ def create_decisions_app(
                 usage=usage,
             )
         return {"draft": draft, "source": source}
+
+    # ── Guided Mode (adviser-led steps) ──────────────────────────────────────
+
+    def _record_guide_usage(uid: str, workflow: str, usage: dict[str, int], model_attr: Any) -> None:
+        if usage:
+            db.record_usage(
+                uid,
+                workflow=workflow,
+                model=getattr(model_attr, "usage_model", "gemini-4-neon-high"),
+                auth_mode="api_key",
+                usage=usage,
+            )
+
+    def _ensure_scores(uid: str, decision_id: str, bundle: dict[str, Any]) -> dict[str, Any]:
+        """Pre-fill any missing option × priority ratings so tensions can be found."""
+        analysis = evaluate_decision(bundle)
+        if analysis["active_option_count"] < 2 or analysis["criteria_count"] < 1:
+            return bundle
+        scores = bundle.get("scores") or []
+        all_placeholder = bool(scores) and all(
+            int(s.get("score") or 0) == 3 and str(s.get("note") or "") == "Starting neutral baseline" for s in scores
+        )
+        has_api_key = bool(cfg.gemini_api_key.strip())
+        if analysis["unscored_pairs"] == 0 and not (all_placeholder and has_api_key):
+            return bundle
+        items, source, usage = prio_gen.generate_scores(
+            ai_context_bundle(bundle),
+            only_missing=(not all_placeholder),
+        )
+        if has_api_key and source == "fallback":
+            # Never poison decision_scores with fake all-3 fallback ratings when live Gemini is configured
+            raise HTTPException(
+                status_code=503,
+                detail="Could not rate your options right now. Click Try again in a moment.",
+            )
+        for item in items:
+            db.upsert_score(
+                uid,
+                decision_id,
+                option_id=item["option_id"],
+                criterion_id=item["criterion_id"],
+                score=int(item.get("score") or 3),
+                note=item.get("note", ""),
+            )
+        _record_guide_usage(uid, "generate_scores", usage, prio_gen)
+        refreshed = db.get_decision_bundle(uid, decision_id)
+        if not refreshed:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        return refreshed
+
+    @app.post("/api/decisions/{decision_id}/guide")
+    def guide_step(
+        decision_id: str,
+        req: GuideRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        bundle = db.get_decision_bundle(uid, decision_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        step = req.step.strip().lower()
+        if step not in GUIDED_STEPS:
+            raise HTTPException(status_code=400, detail="Unknown guided step.")
+
+        if step in ("rank", "check", "decide"):
+            bundle = _ensure_scores(uid, decision_id, bundle)
+
+        guided = dict(bundle.get("guided") or {})
+        if step == "rank":
+            # Snapshot starting weights once per priority so unasked pairs can fall back to them.
+            db.ensure_guided_rank_base(
+                uid,
+                decision_id,
+                {c["id"]: int(c.get("weight") or 3) for c in (bundle.get("criteria") or [])},
+            )
+
+        notes = dict(guided.get("notes") or {})
+        fp = step_fingerprint(bundle, step)
+        cached = notes.get(step) if isinstance(notes.get(step), dict) else None
+        if cached and cached.get("fp") == fp and not req.refresh:
+            data, source = cached.get("data") or {}, "cache"
+        else:
+            if step == "frame":
+                data, source, usage = guide.frame(bundle)
+            elif step == "options":
+                if not bundle.get("options"):
+                    drafted_opts, data, source, usage = guide.draft_options(bundle, count=5)
+                    for item in drafted_opts:
+                        db.add_option(uid, decision_id, title=item["title"], summary=item.get("summary", ""))
+                    bundle = db.get_decision_bundle(uid, decision_id) or bundle
+                    fp = step_fingerprint(bundle, step)
+                else:
+                    data, source, usage = guide.options(bundle)
+            elif step == "priorities":
+                if not bundle.get("criteria"):
+                    drafted_crits, data, source, usage = guide.draft_priorities(bundle, count=5)
+                    for item in drafted_crits:
+                        db.add_criterion(
+                            uid,
+                            decision_id,
+                            name=item["name"],
+                            description=item.get("description", ""),
+                            weight=int(item.get("weight") or 3),
+                            is_dealbreaker=bool(item.get("is_dealbreaker")),
+                        )
+                    bundle = db.get_decision_bundle(uid, decision_id) or bundle
+                    fp = step_fingerprint(bundle, step)
+                else:
+                    data, source, usage = guide.priorities(bundle)
+            elif step == "rank":
+                data, source, usage = guide.rank(bundle, find_priority_tensions(bundle))
+            elif step == "check":
+                data, source, usage = guide.check(bundle, find_decisive_calls(bundle))
+            else:
+                data, source, usage = guide.decide(bundle)
+            db.set_guided_note(uid, decision_id, step, {"fp": fp, "data": data})
+            _record_guide_usage(uid, f"guide_{step}", usage, guide)
+
+        updated = db.get_decision_bundle(uid, decision_id)
+        if not updated:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        return {"step": step, "guide": data, "source": source, **_bundle_response(updated)}
+
+    @app.post("/api/decisions/{decision_id}/guided/frame")
+    def guided_frame_answers(
+        decision_id: str,
+        req: GuidedFrameRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        bundle = db.get_decision_bundle(uid, decision_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        patch: dict[str, str] = {}
+        for q, a in list(req.answers.items())[:12]:
+            q_txt = " ".join(str(q or "").split())[:200]
+            a_txt = " ".join(str(a or "").split())[:300]
+            if q_txt:
+                patch[q_txt] = a_txt
+        db.merge_guided_dict(uid, decision_id, "frame_answers", patch, max_keys=24)
+        updated = db.get_decision_bundle(uid, decision_id)
+        assert updated is not None
+        return _bundle_response(updated)
+
+    @app.post("/api/decisions/{decision_id}/guided/rank")
+    def guided_rank(
+        decision_id: str,
+        req: GuidedRankRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        bundle = db.get_decision_bundle(uid, decision_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        crit_ids = [c["id"] for c in bundle["criteria"]]
+        if len(crit_ids) < 2:
+            raise HTTPException(status_code=400, detail="Add at least 2 priorities before ranking.")
+        guided = bundle.get("guided") or {}
+        base = {cid: int(w) for cid, w in (guided.get("rank_base_weights") or {}).items()}
+        for c in bundle["criteria"]:
+            base.setdefault(c["id"], int(c.get("weight") or 3))
+        merged: dict[str, dict[str, str]] = {}
+        for ans in list(guided.get("rank_answers") or []) + list(req.answers):
+            a, b = str(ans.get("a") or ""), str(ans.get("b") or "")
+            if a in crit_ids and b in crit_ids and a != b:
+                winner = str(ans.get("winner") or "tie")
+                if winner not in (a, b):
+                    winner = "tie"
+                merged["|".join(sorted([a, b]))] = {"a": a, "b": b, "winner": winner}
+        answers = list(merged.values())
+        comparisons = infer_full_comparisons(crit_ids, answers, base)
+        computed = compute_pairwise_weights(crit_ids, comparisons)
+        # Guided floor: nothing the user kept on the list drops to "barely matters" (1/5).
+        computed = {cid: max(2, w) for cid, w in computed.items()}
+        db.batch_update_criteria_weights(uid, decision_id, computed)
+        db.update_guided(uid, decision_id, {"rank_answers": answers})
+        updated = db.get_decision_bundle(uid, decision_id)
+        assert updated is not None
+        return {"weights": computed, **_bundle_response(updated)}
+
+    @app.post("/api/decisions/{decision_id}/guided/check")
+    def guided_check(
+        decision_id: str,
+        req: GuidedCheckRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        bundle = db.get_decision_bundle(uid, decision_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Decision not found.")
+        score_rows = {(s["option_id"], s["criterion_id"]): s for s in bundle.get("scores") or []}
+        row_a = score_rows.get((req.option_a, req.criterion_id))
+        row_b = score_rows.get((req.option_b, req.criterion_id))
+        if not row_a or not row_b or req.option_a == req.option_b:
+            raise HTTPException(status_code=400, detail="Both options need a rating on this priority first.")
+        new_a, new_b = apply_check_answer(int(row_a["score"]), int(row_b["score"]), req.answer)
+        for oid, row, val in ((req.option_a, row_a, new_a), (req.option_b, row_b, new_b)):
+            if val != int(row["score"]):
+                db.upsert_score(
+                    uid,
+                    decision_id,
+                    option_id=oid,
+                    criterion_id=req.criterion_id,
+                    score=val,
+                    dealbreaker_failed=bool(row.get("dealbreaker_failed")),
+                    note=str(row.get("note") or ""),
+                )
+        key = check_key(req.option_a, req.option_b, req.criterion_id)
+        chosen = req.option_a if req.answer == "a" else req.option_b if req.answer == "b" else "same"
+        db.record_guided_check(uid, decision_id, key, chosen, max_items=60)
+        updated = db.get_decision_bundle(uid, decision_id)
+        assert updated is not None
+        return _bundle_response(updated)
 
     # ── Worries Jar / Parked Thoughts ────────────────────────────────────────
 
@@ -1266,7 +1534,7 @@ def create_decisions_app(
             bundle = db.create_decision(
                 uid,
                 title=str(payload.get("title") or prop["title"]),
-                mode=str(payload.get("mode") or "quick"),
+                mode=str(payload.get("mode") or DEFAULT_MODE),
                 template_key=str(payload.get("template_key") or ""),
                 brain_dump=str(payload.get("brain_dump") or ""),
                 core_question=str(payload.get("core_question") or ""),

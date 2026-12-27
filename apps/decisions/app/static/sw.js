@@ -1,14 +1,14 @@
 /* Service Worker for Decisions PWA — resilient to offline mode and sleeping devbox. */
-const SHELL_CACHE = "decisions-shell-v15";
-const DATA_CACHE = "decisions-data-v15";
+const SHELL_CACHE = "decisions-shell-v20";
+const DATA_CACHE = "decisions-data-v20";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=15",
-  "/static/markdown.js?v=15",
-  "/static/app.js?v=15",
+  "/static/styles.css?v=20",
+  "/static/markdown.js?v=20",
+  "/static/app.js?v=20",
 ];
 
 self.addEventListener("install", (event) => {

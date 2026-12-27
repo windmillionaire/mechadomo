@@ -171,6 +171,6 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 - **Tooling & verification:** Root [`ruff.toml`](../../../ruff.toml) and [`.python-version`](../../../.python-version) (`3.12`) govern linting and runtime across the monorepo. Run the unified test runner for any modified or scaffolded app:
   ```bash
   ./setup.sh test --app <key> --json    # runs ruff (root ruff.toml), node --check, and pytest (incl. test_autofill_hygiene.py)
-  ./setup.sh dev <key> --ephemeral      # launches isolated ephemeral dev server for Playwright visual checks
+  ./setup.sh reload --app <key> --json  # reloads the live service when the user is ready to try changes
   ```
-  Verify DOM ID parity, zero native popups / manual theme toggles / stale `?v=` strings, zero personal domains/emails/project IDs/secrets in tracked files, and for substantial UI changes run an isolated Playwright visual sweep (`1440×900` desktop + `390×844` touch mobile, light & dark, synthetic sample data via `./setup.sh dev <key> --ephemeral`) verifying `0` console/page errors and `0` horizontal overflows (`scrollWidth <= clientWidth`).
+  Verify DOM ID parity, zero native popups / manual theme toggles / stale `?v=` strings, and zero personal domains/emails/project IDs/secrets in tracked files. Do **not** ask the user to test locally via `./setup.sh dev <key> --ephemeral`; after automated tests pass, at most ask if they want the live service restarted so they can test it out. (`./setup.sh dev <key> --ephemeral` is only for optional automated headless checks when explicitly needed.)

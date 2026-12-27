@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from typing import Any
 
 import requests
@@ -125,8 +126,9 @@ def _call_gemini_json(
     schema: dict[str, Any],
     model: str = DRAFT_MODEL,
     thinking_level: str = DRAFT_THINKING_LEVEL,
-    timeout_seconds: float = 60.0,
-    temperature: float = 0.35,
+    timeout_seconds: float = 75.0,
+    temperature: float = 1.0,
+    retries: int = 1,
 ) -> tuple[dict[str, Any] | None, dict[str, int]]:
     api_key = settings.gemini_api_key.strip()
     if not api_key:
@@ -142,46 +144,76 @@ def _call_gemini_json(
         },
     }
     url = f"{GEMINI_API_BASE}/{model}:generateContent"
-    try:
-        resp = requests.post(
-            url,
-            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-            json=payload,
-            timeout=timeout_seconds,
-        )
-        if not resp.ok:
-            logger.warning(
-                "Gemini draft request (%s/%s) returned HTTP %s: %s",
-                model,
-                thinking_level,
-                resp.status_code,
-                resp.text[:200].strip(),
+    attempts = max(1, 1 + int(retries))
+    for attempt in range(1, attempts + 1):
+        try:
+            resp = requests.post(
+                url,
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=timeout_seconds,
             )
-            return None, {}
+            if not resp.ok:
+                logger.warning(
+                    "Gemini draft request (%s/%s, attempt %s/%s) returned HTTP %s: %s",
+                    model,
+                    thinking_level,
+                    attempt,
+                    attempts,
+                    resp.status_code,
+                    resp.text[:240].strip(),
+                )
+                if attempt < attempts and (resp.status_code == 429 or resp.status_code >= 500):
+                    time.sleep(1.0)
+                    continue
+                return None, {}
 
-        body = resp.json()
-        candidates = body.get("candidates") or []
-        res_parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-        text_part = ""
-        for part in res_parts:
-            if not isinstance(part, dict) or part.get("thought"):
-                continue
-            if isinstance(part.get("text"), str) and part["text"].strip():
-                text_part = part["text"].strip()
-                break
-        if not text_part:
+            body = resp.json()
+            candidates = body.get("candidates") or []
+            res_parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+            text_part = ""
+            for part in res_parts:
+                if not isinstance(part, dict) or part.get("thought"):
+                    continue
+                if isinstance(part.get("text"), str) and part["text"].strip():
+                    text_part = part["text"].strip()
+                    break
+            if not text_part:
+                finish = candidates[0].get("finishReason") if candidates else "none"
+                logger.warning(
+                    "Gemini draft request (%s/%s, attempt %s/%s) returned empty text (finishReason=%s)",
+                    model,
+                    thinking_level,
+                    attempt,
+                    attempts,
+                    finish,
+                )
+                if attempt < attempts:
+                    time.sleep(0.5)
+                    continue
+                return None, {}
+            parsed = json.loads(text_part)
+            raw_usage = body.get("usageMetadata") or {}
+            usage = {
+                "input_tokens": int(raw_usage.get("promptTokenCount") or 0),
+                "output_tokens": int(raw_usage.get("candidatesTokenCount") or 0),
+                "total_tokens": int(raw_usage.get("totalTokenCount") or 0),
+            }
+            if isinstance(parsed, dict):
+                return parsed, usage
             return None, {}
-        parsed = json.loads(text_part)
-        raw_usage = body.get("usageMetadata") or {}
-        usage = {
-            "input_tokens": int(raw_usage.get("promptTokenCount") or 0),
-            "output_tokens": int(raw_usage.get("candidatesTokenCount") or 0),
-            "total_tokens": int(raw_usage.get("totalTokenCount") or 0),
-        }
-        return (parsed if isinstance(parsed, dict) else None), usage
-    except Exception as exc:
-        logger.warning("Gemini draft generation failed, falling back: %s", exc)
-        return None, {}
+        except Exception as exc:
+            logger.warning(
+                "Gemini draft generation failed (attempt %s/%s): %s",
+                attempt,
+                attempts,
+                exc,
+            )
+            if attempt < attempts:
+                time.sleep(0.8)
+                continue
+            return None, {}
+    return None, {}
 
 
 def _fallback_options(bundle: dict[str, Any], *, existing_titles: set[str]) -> list[dict[str, Any]]:
@@ -416,6 +448,10 @@ class GeminiPriorityGenerator:
                 entry = f"{idx}. {opt['title']}"
                 if opt.get("summary"):
                     entry += f" ({opt['summary']})"
+                if opt.get("pros"):
+                    entry += f" | Upsides: {'; '.join(opt['pros'])}"
+                if opt.get("cons"):
+                    entry += f" | Downsides/worries: {'; '.join(opt['cons'])}"
                 lines.append(entry)
         if parked:
             lines.append("Worries/unknowns mentioned: " + "; ".join(p["text"] for p in parked[:6]))
@@ -478,7 +514,12 @@ class GeminiPriorityGenerator:
             lines.append(f"Notes:\n{str(bundle['brain_dump'])[:2000]}")
         lines.append("Options:")
         for o in target_opts:
-            lines.append(f"- option_id={o['id']}: {o['title']}" + (f" ({o['summary']})" if o.get("summary") else ""))
+            entry = f"- option_id={o['id']}: {o['title']}" + (f" ({o['summary']})" if o.get("summary") else "")
+            if o.get("pros"):
+                entry += f" | User upsides: {'; '.join(o['pros'])}"
+            if o.get("cons"):
+                entry += f" | User downsides/worries: {'; '.join(o['cons'])}"
+            lines.append(entry)
         lines.append("Priorities:")
         for c in target_crits:
             lines.append(
@@ -496,8 +537,8 @@ class GeminiPriorityGenerator:
             schema=SCORES_RESPONSE_SCHEMA,
             model=self.model,
             thinking_level=self.thinking_level,
-            timeout_seconds=self.timeout_seconds,
-            temperature=0.25,
+            timeout_seconds=max(self.timeout_seconds, 75.0),
+            temperature=1.0,
         )
         if parsed and isinstance(parsed.get("scores"), list):
             out: list[dict[str, Any]] = []
@@ -505,8 +546,8 @@ class GeminiPriorityGenerator:
             for item in parsed["scores"]:
                 if not isinstance(item, dict):
                     continue
-                oid = str(item.get("option_id") or "").strip()
-                cid = str(item.get("criterion_id") or "").strip()
+                oid = str(item.get("option_id") or "").strip().removeprefix("option_id=").strip()
+                cid = str(item.get("criterion_id") or "").strip().removeprefix("criterion_id=").strip()
                 if (oid, cid) not in target_pair_set or (oid, cid) in seen:
                     continue
                 seen.add((oid, cid))
