@@ -401,6 +401,42 @@
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["tax_year_rules", "move_checklist"]
+    },
+    "decisions": {
+      "name": "Decisions",
+      "tagline": "Low-cognitive-load decision workbench with Quick & Deep guided flows, pairwise priority check, worries jar, calibration journal, and AI Adviser",
+      "category": "wellbeing",
+      "path": "apps/decisions",
+      "group": "advisor",
+      "accent": {
+        "name": "Cerulean Cyan",
+        "light": "#0e6478",
+        "dark": "#67d4ec"
+      },
+      "ports": {
+        "main": 8170
+      },
+      "subdomains": {
+        "main": "decisions"
+      },
+      "env_prefix": "DECISIONS",
+      "origin_env": "DECISIONS_ORIGIN",
+      "port_env": "DECISIONS_PORT",
+      "run_module": "app.run_server",
+      "service_name": "decisions",
+      "runtime_dir": "decisions",
+      "activity_env": "DECISIONS_ACTIVITY_FILE",
+      "dev_bypass_env": "DECISIONS_DEV_BYPASS_EMAIL",
+      "agent_image_env": "DECISIONS_AGENT_IMAGE",
+      "sandbox_network_env": "DECISIONS_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": [],
+      "backup": {
+        "sqlite_db": "data/decisions.db",
+        "include_globs": ["data/custom_*"],
+        "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["decision_templates"]
     }
   }
 }

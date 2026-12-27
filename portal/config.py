@@ -19,6 +19,12 @@ DEFAULT_ACCENT_LIGHT = "#5c626b"
 DEFAULT_ACCENT_DARK = "#9aa3b2"
 
 _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
+    "decisions": {
+        "name": "Decisions",
+        "accent_light": "#0e6478",
+        "accent_dark": "#67d4ec",
+        "tagline": "Low-cognitive-load Quick & Deep decision workbench and AI Adviser",
+    },
     "focus": {
         "name": "Focus Lab",
         "accent_light": "#4a3b96",

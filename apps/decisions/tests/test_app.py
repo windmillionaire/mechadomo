@@ -1,0 +1,707 @@
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.analytics import compute_pairwise_weights
+from app.config import Settings
+from app.main import create_decisions_app
+from app.prompts import extract_proposals_from_response
+
+
+class FakeCoachRunner:
+    def __init__(self, chunks: list[str] | None = None) -> None:
+        self.chunks = chunks or []
+        self.last_prompt = ""
+
+    def auth_mode_for_role(self, user_role: str) -> str:
+        return "subscription" if user_role == "admin" else "api_key"
+
+    async def cancel(self, scope_key: str) -> bool:
+        _ = scope_key
+        return True
+
+    async def run_turn(
+        self,
+        *,
+        scope_key: str,
+        turn_id: str,
+        user_id: str,
+        user_role: str,
+        workspace_dir: Path,
+        prompt: str,
+        conversation_id: str = "",
+        model: str = "",
+        effort: str = "high",
+        active_tab: str = "",
+    ) -> AsyncIterator[dict[str, Any]]:
+        _ = (scope_key, turn_id, user_id, user_role, workspace_dir, effort, active_tab)
+        self.last_prompt = prompt
+        acc = ""
+        for ch in self.chunks:
+            acc += ch
+            yield {"type": "delta", "content": acc}
+        yield {
+            "type": "done",
+            "content": acc,
+            "conversation_id": conversation_id or "conv_fake_001",
+            "usage": {"input_tokens": 120, "output_tokens": 80, "total_tokens": 200},
+            "steps": [],
+            "model": model or "gemini-test",
+            "auth_mode": "subscription",
+            "duration_seconds": 0.4,
+        }
+
+
+def _make_settings(tmp_path: Path, *, origin: str = "http://127.0.0.1:8170", dev_email: str = "admin@example.com") -> Settings:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return Settings(
+        root_dir=tmp_path,
+        data_dir=data_dir,
+        app_origin=origin,
+        wake_origin="",
+        google_oauth_client_id="test-client-id.apps.googleusercontent.com",
+        app_secret_key="0" * 64,
+        admin_emails=frozenset({"admin@example.com"}),
+        member_emails=frozenset({"member@example.com"}),
+        gemini_api_key="",
+        member_default_model="auto",
+        member_default_effort="high",
+        admin_default_model="auto",
+        admin_default_effort="high",
+        member_monthly_token_limit=0,
+        admin_gemini_dir=tmp_path / "gemini-admin",
+        agent_image="study-agent:latest",
+        sandbox_network="study_sandbox_net",
+        activity_touch_path=tmp_path / "last-active",
+        dev_bypass_email=dev_email,
+    )
+
+
+def _client_authed(tmp_path: Path, coach: Any | None = None) -> TestClient:
+    cfg = _make_settings(tmp_path)
+    app = create_decisions_app(cfg, coach_runner=coach)
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+    resp = client.post("/api/auth/dev")
+    assert resp.status_code == 200
+    assert resp.json()["authenticated"] is True
+    return client
+
+
+def test_healthz_unauth_boundary_and_csrf_guard(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_decisions_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+
+    assert client.get("/healthz").json() == {"ok": True, "app": "decisions"}
+
+    me = client.get("/api/auth/me")
+    assert me.status_code == 200
+    body = me.json()
+    assert body["authenticated"] is False
+    assert "suite" not in body
+
+    assert client.get("/api/decisions").status_code == 401
+
+    # Cross-origin POST blocked by CSRF origin guard
+    bad = client.post("/api/auth/dev", headers={"Origin": "https://evil.example.com"})
+    assert bad.status_code == 403
+
+
+def test_https_runtime_rejects_dev_bypass(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path, origin="https://decisions.example.com", dev_email="admin@example.com")
+    with pytest.raises(RuntimeError, match="DECISIONS_DEV_BYPASS_EMAIL"):
+        cfg.validate_runtime()
+
+
+def test_quick_mode_template_promote_and_export(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+
+    tpls = client.get("/api/templates")
+    assert tpls.status_code == 200
+    assert len(tpls.json()["templates"]) >= 6
+
+    created = client.post(
+        "/api/decisions",
+        json={
+            "title": "Keep weekly committee meeting?",
+            "mode": "quick",
+            "template_key": "keep_or_drop",
+            "brain_dump": "It drains two hours every Tuesday and rarely changes outcomes.",
+        },
+    )
+    assert created.status_code == 200
+    dec = created.json()["decision"]
+    assert dec["mode"] == "quick"
+    assert len(dec["options"]) == 3
+    assert len(dec["criteria"]) == 3
+
+    # Long multi-line option (> 250 chars) succeeds cleanly
+    long_opt_text = (
+        "Transfer to an accredited art school next fall, apply for merit scholarships and need-based aid, "
+        "build a focused portfolio this winter, and visit two campuses in person before committing.\n"
+        "Keep a backup plan to defer if aid falls short."
+    )
+    long_res = client.post(f"/api/decisions/{dec['id']}/options", json={"title": long_opt_text})
+    assert long_res.status_code == 200
+    assert long_res.json()["option"]["title"] == long_opt_text
+
+    # Move to step 2, rate one option strong and set gut check
+    client.patch(f"/api/decisions/{dec['id']}", json={"current_step": 2})
+    drop_opt = next(o for o in dec["options"] if "Drop" in o["title"])
+    keep_opt = next(o for o in dec["options"] if "Keep" in o["title"])
+    crit0 = dec["criteria"][0]
+
+    r1 = client.put(
+        f"/api/decisions/{dec['id']}/scores",
+        json={"option_id": drop_opt["id"], "criterion_id": crit0["id"], "score": 5},
+    )
+    assert r1.status_code == 200
+    r2 = client.put(
+        f"/api/decisions/{dec['id']}/scores",
+        json={"option_id": keep_opt["id"], "criterion_id": crit0["id"], "score": 1},
+    )
+    assert r2.status_code == 200
+    assert r2.json()["analysis"]["leader_id"] == drop_opt["id"]
+    assert r2.json()["analysis"]["closeness"] == "clear_lead"
+
+    gut = client.patch(
+        f"/api/decisions/{dec['id']}/options/{drop_opt['id']}",
+        json={"gut_reaction": "relief"},
+    )
+    assert gut.status_code == 200
+    assert gut.json()["option"]["gut_reaction"] == "relief"
+
+    # Promote quick -> deep (maps step 2 -> step 4)
+    promoted = client.post(f"/api/decisions/{dec['id']}/promote")
+    assert promoted.status_code == 200
+    assert promoted.json()["decision"]["mode"] == "deep"
+    assert promoted.json()["decision"]["current_step"] == 4
+
+    # Export Markdown brief
+    md = client.get(f"/api/export?format=md&decision_id={dec['id']}")
+    assert md.status_code == 200
+    assert "Keep weekly committee meeting?" in md.text
+    assert md.headers.get("cache-control") == "no-store"
+
+    # Export full JSON
+    full_json = client.get("/api/export?format=json")
+    assert full_json.status_code == 200
+    assert full_json.json()["app"] == "decisions"
+    assert len(full_json.json()["data"]["decisions"]) == 1
+
+
+def test_deep_mode_pairwise_dealbreakers_parked_and_calibration(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+
+    dec = client.post(
+        "/api/decisions",
+        json={
+            "title": "Renew lease or move closer",
+            "mode": "deep",
+            "reversibility": "one_way",
+            "options": [
+                {"title": "Renew current lease", "summary": "Zero moving hassle"},
+                {"title": "Move closer to work", "summary": "Shorter daily commute"},
+                {"title": "Suburb house", "summary": "More space, longer drive"},
+            ],
+            "criteria": [
+                {"name": "Daily Commute", "weight": 3},
+                {"name": "Monthly Cost", "weight": 3, "is_dealbreaker": True},
+                {"name": "Quiet & Light", "weight": 3},
+            ],
+        },
+    ).json()["decision"]
+
+    opt_renew, opt_move, opt_suburb = dec["options"]
+    c_commute, c_cost, c_quiet = dec["criteria"]
+
+    # Eliminate 3rd option down to 2 finalists
+    elim = client.patch(
+        f"/api/decisions/{dec['id']}/options/{opt_suburb['id']}",
+        json={"status": "eliminated"},
+    )
+    assert elim.status_code == 200
+    assert elim.json()["analysis"]["active_option_count"] == 2
+    assert elim.json()["analysis"]["eliminated_option_count"] == 1
+
+    # Pairwise priority check: Commute beats Cost & Quiet; Cost beats Quiet -> 5, 3, 1
+    pw = client.post(
+        f"/api/decisions/{dec['id']}/criteria/pairwise",
+        json={
+            "comparisons": [
+                {"a": c_commute["id"], "b": c_cost["id"], "winner": c_commute["id"]},
+                {"a": c_commute["id"], "b": c_quiet["id"], "winner": c_commute["id"]},
+                {"a": c_cost["id"], "b": c_quiet["id"], "winner": c_cost["id"]},
+            ]
+        },
+    )
+    assert pw.status_code == 200
+    assert pw.json()["decision"]["pairwise_completed_at"] != ""
+    weights = pw.json()["weights"]
+    assert weights[c_commute["id"]] == 5
+    assert weights[c_cost["id"]] == 3
+    assert weights[c_quiet["id"]] == 1
+
+    # Score options and flag a dealbreaker failure on opt_move for Monthly Cost
+    client.put(f"/api/decisions/{dec['id']}/scores", json={"option_id": opt_renew["id"], "criterion_id": c_commute["id"], "score": 2})
+    client.put(f"/api/decisions/{dec['id']}/scores", json={"option_id": opt_renew["id"], "criterion_id": c_cost["id"], "score": 4})
+    client.put(f"/api/decisions/{dec['id']}/scores", json={"option_id": opt_move["id"], "criterion_id": c_commute["id"], "score": 5})
+    scored = client.put(
+        f"/api/decisions/{dec['id']}/scores",
+        json={"option_id": opt_move["id"], "criterion_id": c_cost["id"], "score": 1, "dealbreaker_failed": True},
+    ).json()
+    # Despite high commute score, dealbreaker drops opt_move behind opt_renew
+    assert scored["analysis"]["leader_id"] == opt_renew["id"]
+    assert any(r["dealbreaker_failed"] for r in scored["analysis"]["rankings"])
+
+    # Park a worry and mark it resolved
+    prk = client.post(
+        f"/api/decisions/{dec['id']}/parked",
+        json={"kind": "worry", "text": "What if rent jumps next year?"},
+    )
+    assert prk.status_code == 200
+    pid = prk.json()["parked_item"]["id"]
+    upd_prk = client.patch(f"/api/decisions/{dec['id']}/parked/{pid}", json={"resolved": True})
+    assert upd_prk.json()["parked_item"]["resolved"] is True
+
+    # Commit with past revisit date so it appears in Revisit Due
+    committed = client.post(
+        f"/api/decisions/{dec['id']}/commit",
+        json={
+            "chosen_option_id": opt_renew["id"],
+            "decision_reason": "Keeps housing cost comfortable while avoiding moving disruption.",
+            "first_step": "Reply to landlord confirming renewal.",
+            "pivot_trigger": "Re-evaluate if commute exceeds 55 minutes regularly.",
+            "confidence": 4,
+            "revisit_date": "2020-01-01",
+        },
+    )
+    assert committed.status_code == 200
+    assert committed.json()["decision"]["status"] == "decided"
+
+    cal_before = client.get("/api/calibration").json()["calibration"]
+    assert cal_before["counts"]["revisit_due"] == 1
+
+    # Log 30-second outcome check-in
+    out = client.post(
+        f"/api/decisions/{dec['id']}/outcomes",
+        json={
+            "outcome_rating": "glad",
+            "worry_happened": "no",
+            "takeaway": "Staying saved money and energy.",
+        },
+    )
+    assert out.status_code == 200
+    cal_after = out.json()["calibration"]
+    assert cal_after["counts"]["revisit_due"] == 0
+    assert cal_after["counts"]["reviewed"] == 1
+    assert cal_after["metrics"]["glad_rate_pct"] == 100
+    assert cal_after["metrics"]["worry_false_alarm_pct"] == 100
+    assert "did not happen" in cal_after["insight_line"]
+
+
+def test_advisor_zero_leak_streaming_and_proposal_apply(tmp_path: Path) -> None:
+    proposal_block = (
+        '```decisions-proposal\n'
+        '{"action_type": "create_decision", "title": "Structure laptop choice", '
+        '"summary": "Creates a Quick decision with 2 options and 2 factors.", '
+        '"payload": {"title": "Replace laptop now or wait", "mode": "quick", "reversibility": "two_way", '
+        '"options": [{"title": "Buy now"}, {"title": "Wait 6 months"}], '
+        '"criteria": [{"name": "Daily friction", "weight": 5}, {"name": "Cost", "weight": 4}], '
+        '"parked": [{"kind": "worry", "text": "Price drop later"}]}}\n'
+        '```'
+    )
+    # Chunk intentionally splits the opening fence to test zero-leak holdback
+    chunks = [
+        "This looks like a classic Two-Way Door. ",
+        "I drafted a clean Quick decision below so you can react to it instead of looping.\n\n``",
+        "`decisions-pro",
+        "posal\n" + proposal_block.split("\n", 1)[1],
+    ]
+    fake = FakeCoachRunner(chunks=chunks)
+    client = _client_authed(tmp_path, coach=fake)
+
+    th = client.post("/api/advisor/threads", json={"title": "Laptop dilemma"}).json()["thread"]
+
+    sse_events: list[dict[str, Any]] = []
+    with client.stream(
+        "POST",
+        f"/api/advisor/threads/{th['id']}/chat",
+        json={"message": "I keep looping on whether to replace my noisy laptop now or wait."},
+    ) as resp:
+        assert resp.status_code == 200
+        for line in resp.iter_lines():
+            if line.startswith("data:"):
+                sse_events.append(json.loads(line[5:].strip()))
+
+    # Verify zero-leak: NO delta event ever exposes raw fence or JSON payload
+    deltas = [ev["content"] for ev in sse_events if ev.get("type") == "delta"]
+    assert deltas
+    for d in deltas:
+        assert "decisions-proposal" not in d
+        assert '"action_type"' not in d
+
+    done_ev = next(ev for ev in sse_events if ev.get("type") == "done")
+    assert len(done_ev["proposals"]) == 1
+    prop_id = done_ev["proposals"][0]["id"]
+
+    # Apply the create_decision proposal
+    applied = client.post(f"/api/advisor/proposals/{prop_id}/apply")
+    assert applied.status_code == 200
+    ap_body = applied.json()
+    assert ap_body["proposal"]["status"] == "applied"
+    new_dec = ap_body["result"]["decision"]
+    assert new_dec["title"] == "Replace laptop now or wait"
+    assert len(new_dec["options"]) == 2
+    assert len(new_dec["criteria"]) == 2
+    assert len(new_dec["parked"]) == 1
+
+    # Also test dismiss on a synthetic proposal via extractor unit test
+    cleaned, extracted = extract_proposals_from_response("Short reply.\n\n" + proposal_block)
+    assert cleaned == "Short reply."
+    assert len(extracted) == 1
+
+
+def test_remaining_proposal_types_dismiss_and_user_isolation(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_decisions_app(cfg)
+    client_a = TestClient(app, base_url="http://127.0.0.1:8170")
+    assert client_a.post("/api/auth/dev").status_code == 200
+
+    dec = client_a.post(
+        "/api/decisions",
+        json={
+            "title": "Pick project",
+            "mode": "deep",
+            "options": [{"title": "Project A"}, {"title": "Project B"}],
+            "criteria": [{"name": "Impact", "weight": 4}],
+        },
+    ).json()["decision"]
+    opt_a, opt_b = dec["options"]
+    crit_0 = dec["criteria"][0]
+
+    # Seed proposals via fake coach targeting this decision
+    props = [
+        {
+            "action_type": "update_frame",
+            "title": "Clarify core question",
+            "payload": {"decision_id": dec["id"], "core_question": "Which project ships faster?", "good_enough_bar": "Ships in 2 weeks"},
+        },
+        {
+            "action_type": "manage_options",
+            "title": "Add Project C and eliminate B",
+            "payload": {"decision_id": dec["id"], "add": [{"title": "Project C"}], "eliminate": [opt_b["id"]]},
+        },
+        {
+            "action_type": "manage_criteria",
+            "title": "Add Effort factor",
+            "payload": {"decision_id": dec["id"], "add": [{"name": "Effort", "weight": 5}]},
+        },
+        {
+            "action_type": "suggest_scores",
+            "title": "Draft tentative score",
+            "payload": {"decision_id": dec["id"], "scores": [{"option_id": opt_a["id"], "criterion_id": crit_0["id"], "score": 5}]},
+        },
+        {
+            "action_type": "add_parked_thoughts",
+            "title": "Park scope worry",
+            "payload": {"decision_id": dec["id"], "items": [{"kind": "worry", "text": "Scope creep"}]},
+        },
+        {
+            "action_type": "add_stress_test",
+            "title": "Premortem",
+            "payload": {"decision_id": dec["id"], "premortem": "Takes 2x longer", "mitigation": "Timebox to 5 days"},
+        },
+        {
+            "action_type": "draft_commitment",
+            "title": "Draft commit",
+            "payload": {"decision_id": dec["id"], "chosen_option_id": opt_a["id"], "decision_reason": "Clear first step", "revisit_date": "2027-02-01"},
+        },
+        {
+            "action_type": "add_parked_thoughts",
+            "title": "Dismissable note",
+            "payload": {"decision_id": dec["id"], "items": [{"kind": "worry", "text": "Ignore me"}]},
+        },
+    ]
+    blocks = "\n\n".join(f"```decisions-proposal\n{json.dumps(p)}\n```" for p in props)
+    fake = FakeCoachRunner(chunks=["Drafted updates.\n\n" + blocks])
+    app_with_coach = create_decisions_app(cfg, coach_runner=fake)
+    c1 = TestClient(app_with_coach, base_url="http://127.0.0.1:8170")
+    assert c1.post("/api/auth/dev").status_code == 200
+    th = c1.post("/api/advisor/threads", json={"title": "Work", "decision_id": dec["id"]}).json()["thread"]
+
+    done_props: list[dict[str, Any]] = []
+    with c1.stream("POST", f"/api/advisor/threads/{th['id']}/chat", json={"message": "Help", "decision_id": dec["id"]}) as resp:
+        for line in resp.iter_lines():
+            if line.startswith("data:"):
+                ev = json.loads(line[5:].strip())
+                if ev.get("type") == "done":
+                    done_props = ev["proposals"]
+
+    assert len(done_props) == 8
+    for p in done_props[:-1]:
+        r = c1.post(f"/api/advisor/proposals/{p['id']}/apply")
+        assert r.status_code == 200, r.text
+    dis = c1.post(f"/api/advisor/proposals/{done_props[-1]['id']}/dismiss")
+    assert dis.status_code == 200
+    assert dis.json()["proposal"]["status"] == "dismissed"
+
+    final_dec = c1.get(f"/api/decisions/{dec['id']}").json()["decision"]
+    assert final_dec["core_question"] == "Which project ships faster?"
+    assert len(final_dec["options"]) == 3
+    assert len(final_dec["criteria"]) == 2
+    assert len(final_dec["scores"]) == 1
+    assert len(final_dec["parked"]) == 1
+    assert final_dec["stress_test"]["premortem"] == "Takes 2x longer"
+    assert final_dec["chosen_option_id"] == opt_a["id"]
+
+    # User B (member@example.com) cannot read User A's decision
+    cfg_b = _make_settings(tmp_path, dev_email="member@example.com")
+    app_b = create_decisions_app(cfg_b)
+    c2 = TestClient(app_b, base_url="http://127.0.0.1:8170")
+    assert c2.post("/api/auth/dev").status_code == 200
+    assert c2.get(f"/api/decisions/{dec['id']}").status_code == 404
+    assert c2.get("/api/decisions").json()["decisions"] == []
+
+
+def test_generate_priorities_tailors_and_deduplicates(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+    dec = client.post(
+        "/api/decisions",
+        json={
+            "title": "Should I transfer to art school?",
+            "mode": "deep",
+            "options": [
+                {"title": "Stay at current university and change major"},
+                {"title": "Transfer to art school next fall"},
+            ],
+        },
+    ).json()["decision"]
+    assert dec["criteria"] == []
+
+    gen1 = client.post(f"/api/decisions/{dec['id']}/criteria/generate", json={"count": 4})
+    assert gen1.status_code == 200
+    body1 = gen1.json()
+    assert len(body1["generated"]) == 4
+    assert len(body1["decision"]["criteria"]) == 4
+
+    # Edit a generated priority inline
+    first_crit = body1["decision"]["criteria"][0]
+    edited = client.patch(
+        f"/api/decisions/{dec['id']}/criteria/{first_crit['id']}",
+        json={"name": "Studio Time & Creative Energy", "description": "Weekly hours left for making art."},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["criterion"]["name"] == "Studio Time & Creative Energy"
+
+    # Calling generate again avoids duplicating existing names
+    gen2 = client.post(f"/api/decisions/{dec['id']}/criteria/generate", json={"count": 3})
+    assert gen2.status_code == 200
+    names = [c["name"].lower() for c in gen2.json()["decision"]["criteria"]]
+    assert len(names) == len(set(names))
+
+
+def test_generate_options_scores_and_commit_draft(tmp_path: Path) -> None:
+    client = _client_authed(tmp_path)
+    dec = client.post(
+        "/api/decisions",
+        json={
+            "title": "Should I transfer to art school?",
+            "mode": "deep",
+            "brain_dump": "I love studio work but worry about tuition and leaving friends.",
+        },
+    ).json()["decision"]
+    assert dec["options"] == []
+
+    # Draft starter options
+    gen_opts = client.post(f"/api/decisions/{dec['id']}/options/generate", json={"count": 3})
+    assert gen_opts.status_code == 200
+    opts_body = gen_opts.json()
+    assert len(opts_body["generated"]) == 3
+    assert len(opts_body["decision"]["options"]) == 3
+
+    # Calling options/generate again avoids duplicating titles
+    gen_opts2 = client.post(f"/api/decisions/{dec['id']}/options/generate", json={"count": 2})
+    assert gen_opts2.status_code == 200
+    titles = [o["title"].lower() for o in gen_opts2.json()["decision"]["options"]]
+    assert len(titles) == len(set(titles))
+
+    # Draft priorities, then draft tentative starting scores
+    gen_crits = client.post(f"/api/decisions/{dec['id']}/criteria/generate", json={"count": 3})
+    assert gen_crits.status_code == 200
+    gen_scores = client.post(f"/api/decisions/{dec['id']}/scores/generate")
+    assert gen_scores.status_code == 200
+    scores_body = gen_scores.json()
+    expected_pairs = len(scores_body["decision"]["options"]) * len(scores_body["decision"]["criteria"])
+    assert scores_body["applied"] == expected_pairs
+    assert len(scores_body["decision"]["scores"]) == expected_pairs
+
+    # Customize one score, add a new priority, then fill only missing scores
+    first_opt = scores_body["decision"]["options"][0]["id"]
+    first_crit = scores_body["decision"]["criteria"][0]["id"]
+    client.put(
+        f"/api/decisions/{dec['id']}/scores",
+        json={"option_id": first_opt, "criterion_id": first_crit, "score": 5, "note": "User override"},
+    )
+    new_crit = client.post(
+        f"/api/decisions/{dec['id']}/criteria",
+        json={"name": "Post-Grad Financial Safety", "weight": 4},
+    ).json()["criterion"]
+    fill_missing = client.post(f"/api/decisions/{dec['id']}/scores/generate", json={"only_missing": True})
+    assert fill_missing.status_code == 200
+    fm_body = fill_missing.json()
+    assert fm_body["applied"] == len(fm_body["decision"]["options"])
+    score_map = {(s["option_id"], s["criterion_id"]): s for s in fm_body["decision"]["scores"]}
+    assert score_map[(first_opt, first_crit)]["score"] == 5
+    for o in fm_body["decision"]["options"]:
+        assert (o["id"], new_crit["id"]) in score_map
+
+    # Draft closing commitment summary
+    chosen_id = scores_body["decision"]["options"][0]["id"]
+    draft = client.post(f"/api/decisions/{dec['id']}/commit/draft", json={"chosen_option_id": chosen_id})
+    assert draft.status_code == 200
+    d_body = draft.json()["draft"]
+    assert d_body["decision_reason"]
+    assert d_body["first_step"]
+    assert d_body["pivot_trigger"]
+
+
+def test_pairwise_weights_handles_ties_and_single_item() -> None:
+    assert compute_pairwise_weights(["a"], []) == {"a": 3}
+    assert compute_pairwise_weights(["a", "b"], [{"a": "a", "b": "b", "winner": "tie"}]) == {"a": 3, "b": 3}
+    res = compute_pairwise_weights(
+        ["a", "b", "c"],
+        [
+            {"a": "a", "b": "b", "winner": "a"},
+            {"a": "a", "b": "c", "winner": "a"},
+            {"a": "b", "b": "c", "winner": "tie"},
+        ],
+    )
+    assert res["a"] == 5
+    assert res["b"] == res["c"] == 1
+
+
+def test_criterion_rename_in_place_name_scored_and_manage_parked(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    client = TestClient(create_decisions_app(cfg), base_url="http://127.0.0.1:8170")
+    assert client.post("/api/auth/dev").status_code == 200
+    dec = client.post(
+        "/api/decisions",
+        json={
+            "title": "Pick college",
+            "mode": "deep",
+            "options": [{"title": "State U"}, {"title": "Art School"}],
+            "criteria": [{"name": "Financial Sustainability", "weight": 4}],
+            "parked": [
+                {"kind": "worry", "text": "Tuition debt"},
+                {"kind": "unknown", "text": "Dorm availability"},
+                {"kind": "worry", "text": "Typo worry"},
+            ],
+        },
+    ).json()["decision"]
+    crit = dec["criteria"][0]
+    opt_a, opt_b = dec["options"]
+    by_text = {p["text"]: p for p in dec["parked"]}
+    p_debt, p_dorm, p_typo = by_text["Tuition debt"], by_text["Dorm availability"], by_text["Typo worry"]
+    client.put(
+        f"/api/decisions/{dec['id']}/scores",
+        json={"option_id": opt_a["id"], "criterion_id": crit["id"], "score": 4},
+    )
+
+    props = [
+        {
+            "action_type": "manage_criteria",
+            "title": "Clarify financial priority + add Campus Vibe",
+            "payload": {
+                "decision_id": dec["id"],
+                "add": [{"name": "Campus Vibe", "weight": 3}],
+                "update": [
+                    {
+                        "criterion_id": crit["id"],
+                        "name": "Post-College Financial Stability",
+                        "description": "Life after college, not tuition.",
+                        "weight": 5,
+                    }
+                ],
+            },
+        },
+        {
+            "action_type": "suggest_scores",
+            "title": "Score new factor by name",
+            "payload": {
+                "decision_id": dec["id"],
+                "scores": [
+                    {"option_id": opt_a["id"], "criterion_name": "campus vibe", "score": 2},
+                    {"option_title": "Art School", "criterion_id": crit["id"], "score": 3},
+                ],
+            },
+        },
+        {
+            "action_type": "manage_parked",
+            "title": "Settle worries",
+            "payload": {
+                "decision_id": dec["id"],
+                "resolve": [p_debt["id"]],
+                "remove": [p_typo["id"]],
+                "update": [{"parked_id": p_dorm["id"], "text": "Dorm waitlist length"}],
+                "add": [{"kind": "unknown", "text": "Job placement rates"}],
+            },
+        },
+    ]
+    blocks = "\n\n".join(f"```decisions-proposal\n{json.dumps(p)}\n```" for p in props)
+    fake = FakeCoachRunner(chunks=["Drafted.\n\n" + blocks])
+    c1 = TestClient(create_decisions_app(cfg, coach_runner=fake), base_url="http://127.0.0.1:8170")
+    assert c1.post("/api/auth/dev").status_code == 200
+    th = c1.post("/api/advisor/threads", json={"title": "Work", "decision_id": dec["id"]}).json()["thread"]
+    done_props: list[dict[str, Any]] = []
+    with c1.stream("POST", f"/api/advisor/threads/{th['id']}/chat", json={"message": "x", "decision_id": dec["id"]}) as r:
+        for line in r.iter_lines():
+            if line.startswith("data:"):
+                ev = json.loads(line[5:].strip())
+                if ev.get("type") == "done":
+                    done_props = ev["proposals"]
+    prompt = fake.last_prompt
+    assert "manage_parked" in prompt
+    assert f"id={p_debt['id']}" in prompt
+    assert len(done_props) == 3
+    for p in done_props:
+        res = c1.post(f"/api/advisor/proposals/{p['id']}/apply")
+        assert res.status_code == 200, res.text
+
+    final = c1.get(f"/api/decisions/{dec['id']}").json()["decision"]
+    crits = {c["id"]: c for c in final["criteria"]}
+    assert crits[crit["id"]]["name"] == "Post-College Financial Stability"
+    assert crits[crit["id"]]["description"] == "Life after college, not tuition."
+    assert crits[crit["id"]]["weight"] == 5
+    vibe = next(c for c in final["criteria"] if c["name"] == "Campus Vibe")
+    score_keys = {(s["option_id"], s["criterion_id"]) for s in final["scores"]}
+    assert (opt_a["id"], crit["id"]) in score_keys  # original score kept after rename
+    assert (opt_a["id"], vibe["id"]) in score_keys
+    assert (opt_b["id"], crit["id"]) in score_keys
+
+    parked = {p["text"]: p for p in final["parked"]}
+    assert parked["Tuition debt"]["resolved"]
+    assert "Typo worry" not in parked
+    assert "Dorm waitlist length" in parked
+    assert "Job placement rates" in parked
+
+    bad = {
+        "action_type": "manage_parked",
+        "title": "Nothing",
+        "payload": {"decision_id": dec["id"], "resolve": ["nope"]},
+    }
+    fake2 = FakeCoachRunner(chunks=[f"x\n\n```decisions-proposal\n{json.dumps(bad)}\n```"])
+    c2 = TestClient(create_decisions_app(cfg, coach_runner=fake2), base_url="http://127.0.0.1:8170")
+    assert c2.post("/api/auth/dev").status_code == 200
+    with c2.stream("POST", f"/api/advisor/threads/{th['id']}/chat", json={"message": "y", "decision_id": dec["id"]}) as r:
+        for line in r.iter_lines():
+            if line.startswith("data:") and json.loads(line[5:].strip()).get("type") == "done":
+                bad_prop = json.loads(line[5:].strip())["proposals"][0]
+    assert c2.post(f"/api/advisor/proposals/{bad_prop['id']}/apply").status_code == 400

@@ -142,16 +142,20 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
 ```
 (Use `"continuity": "discontinuous"` when swapping to a different concept like `Energy` -> `Stress` so older entries stay separate. You can also include `"show_meds": true|false`.)
 
-2) Add, rename, or remove tags (`manage_tags` — or `add_context_tag` for adding one tag):
+2) Add, rename, merge, or remove tags (`manage_tags` — or `add_context_tag` for adding one tag). Use the slugs shown in "Active tags":
+- `rename`: fix a typo or relabel one tag; past entries move to the new name.
+- `merge`: fold overlapping/duplicate tags (`from_slugs`) into one surviving tag (`into_slug`, optional new `into_label`); every past entry is re-tagged and the duplicates disappear. Prefer this when the user says two tags mean the same thing.
+- `remove`: hide a tag from the picker without touching past entries (only when it is simply no longer wanted, not a duplicate).
 ```focus-proposal
 {
   "action_type": "manage_tags",
-  "title": "Clean up tags: Exercised, remove Moved",
-  "summary": "Fixes spelling and removes the duplicate tag.",
+  "title": "Clean up tags: merge Moved + Excercised into Exercised",
+  "summary": "Combines the overlapping tags (fixing the typo) and keeps all past entries under one tag.",
   "payload": {
     "add": [{"label": "Morning exercise", "category": "context"}],
-    "rename": [{"from_slug": "excercised", "to_label": "Exercised"}],
-    "remove": ["moved"]
+    "merge": [{"from_slugs": ["moved", "excercised"], "into_slug": "exercise", "into_label": "Exercised"}],
+    "rename": [],
+    "remove": []
   }
 }
 ```

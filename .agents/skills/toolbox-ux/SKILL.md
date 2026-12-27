@@ -73,6 +73,7 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 
 | Key | Name | Group | Hue | Light / `--accent-fg` | Dark / `--accent-fg` | Proposal Fence | Session API | `localStorage` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `decisions` | Decisions | A (Advisor) | Cerulean Cyan | `#0e6478` / `#ffffff` | `#67d4ec` / `#042029` | `decisions-proposal` | `/api/auth/me` | `decisions.` |
 | `focus` | Focus | A (Advisor) | Indigo | `#4a3b96` / `#ffffff` | `#a89cf2` / `#151033` | `focus-proposal` | `/api/auth/me` | `focus.` |
 | `giving` | Giving | A (Advisor) | Olive Moss | `#4a6318` / `#ffffff` | `#add468` / `#142104` | `giving-proposal` | `/api/me` | `giving.` |
 | `health` | Health | A (Advisor) | Pine Teal | `#11645c` / `#ffffff` | `#5cd3c5` / `#062421` | `health-proposal` | `/api/auth/me` | `health.` |
@@ -109,7 +110,7 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 
 ## 3. AI Advisor & 3-Pane Split-Pane Standard
 
-### Group A — Wider Left AI Advisor (`focus`, `giving`, `health`, `language`, `portfolio`, `spending`, `tax`)
+### Group A — Wider Left AI Advisor (`decisions`, `focus`, `giving`, `health`, `language`, `portfolio`, `spending`, `tax`)
 - **Shell & Grid:** `.app-shell` uses `height: 100vh; height: 100dvh; display: flex; flex-direction: column; overflow: hidden;`. `.workspace-layout` uses `--advisor-width: clamp(460px, 38vw, 640px)` and `grid-template-columns: var(--advisor-width) 1px minmax(0, 1fr)`. Omit `border-right` on desktop `.advisor-pane` so the `1px` resizer track renders as a single hairline with zero top-border notch (keep `border-right: 1px solid var(--border)` inside `@media (max-width: 960px)` where `#advisor-pane` is an overlay drawer and `#advisor-resizer` is hidden). Give `.workspace-main` `container: main-pane / inline-size; overflow-y: auto;`.
 - **Resizer (`#advisor-resizer`):** `1px` `.pane-resizer` hairline track (`inline-size: 1px; z-index: 15; background: var(--border);` — above sticky `.tabs-bar` `z-index: 10`, below `.topbar` `z-index: 20–30` and `.drawer-scrim` `z-index: 39`) with a `9px` invisible `::before` hit target (`inset-inline: -4px`) and a centered `3px` `::after` accent highlight (`inset-inline: -1px; pointer-events: none;`) on `:hover` / `:focus-visible` / `.dragging` (`role="separator" aria-orientation="vertical" tabindex="0"`), pointer drag (`setPointerCapture` + `pointercancel`), `dblclick` reset, keyboard `ArrowLeft`/`ArrowRight`/`Home`/`End`. Clamp drag width to `[340, max(460, min(floor(0.72 * W), W - 360))]`. Persist `<app>.advisorWidthPx` & `<app>.advisorOpen`.
 - **Shortcuts, z-index ladder & mobile:** Toggle via `Cmd/Ctrl+.` or outside-input `a`. Keep one consistent z-index ladder across all apps: `tabs-bar: 10` < `pane-resizer: 15` < `topbar: 20–30` < `drawer-scrim: 39` < overlay `#advisor-pane`/`#sidebar: 40`. At `<=960px`, default closed and render `#advisor-pane` as a full-height fixed left overlay (`position: fixed; inset-block: 0; inset-inline-start: 0; height: 100dvh; padding-top: env(safe-area-inset-top, 0px); padding-bottom: env(safe-area-inset-bottom, 0px); z-index: 40;`) with `#advisor-scrim` (`z-index: 39`) and `Esc` dismiss so `.topbar` never buries the header and the composer never clips off-screen.

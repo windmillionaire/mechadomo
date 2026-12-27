@@ -59,7 +59,7 @@ _PLACEHOLDER_EMAIL_LOCALS = frozenset(
 
 def _sample_custom_app(
     *,
-    port: int = 8170,
+    port: int = 8180,
     subdomain: str = "notes",
     service_name: str = "notes-lab",
     runtime_dir: str = "notes-lab",
@@ -95,7 +95,7 @@ def _sample_custom_app(
     return entry
 
 
-def test_catalog_loads_all_nine_apps_and_paths_exist() -> None:
+def test_catalog_loads_all_ten_apps_and_paths_exist() -> None:
     raw = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
     for key, entry in raw["apps"].items():
         assert "consumes_bridge" not in entry, f"{key} should use unified consumes_bridges list"
@@ -111,6 +111,7 @@ def test_catalog_loads_all_nine_apps_and_paths_exist() -> None:
         "language",
         "giving",
         "tax",
+        "decisions",
     }
     for key, spec in cat.apps.items():
         assert spec.app_dir(ROOT).is_dir(), f"Missing app dir for {key}: {spec.path}"
@@ -167,7 +168,7 @@ def test_catalog_report_lists_modules_and_bridges() -> None:
     report = build_catalog_report(ROOT, check_runtime=False)
     assert catalog_summary is build_catalog_report
     assert report["status"] == "ok"
-    assert len(report["apps"]) == 9
+    assert len(report["apps"]) == 10
     spending = next(a for a in report["apps"] if a["key"] == "spending")
     assert spending["optional_bridges_from"] == ["portfolio"]
     assert "optional_bridge_from" not in spending

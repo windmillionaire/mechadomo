@@ -2289,3 +2289,54 @@ def test_custom_prompt_override_active_tab_and_sandbox_isolation(tmp_path: Path,
 
 
 
+
+
+def test_manage_tags_merge_folds_duplicates_and_retags_history(tmp_path: Path) -> None:
+    reply = (
+        "Combined those for you.\n\n```focus-proposal\n"
+        + json.dumps(
+            {
+                "action_type": "manage_tags",
+                "title": "Merge exercise tags",
+                "summary": "Fold Moved + typo into Exercised.",
+                "payload": {
+                    "merge": [{"from_slugs": ["moved", "excercised"], "into_slug": "exercise", "into_label": "Exercised"}],
+                },
+            }
+        )
+        + "\n```"
+    )
+    fake_runner = FakeCoachRunner(reply)
+    cfg = _make_settings(tmp_path)
+    client = TestClient(create_focus_app(cfg, coach_runner=fake_runner))
+    _login_as(client, cfg, "admin@example.com")
+
+    for lbl in ("Excercised", "Exercise"):
+        assert client.post("/api/tags", json={"label": lbl, "category": "context"}).status_code == 200
+    client.post(
+        "/api/pulses",
+        json={"local_date": "2026-12-24", "time_label": "09:30", "focus": 3, "tags": ["excercised", "moved"]},
+    )
+    client.post(
+        "/api/pulses",
+        json={"local_date": "2026-12-24", "time_label": "15:00", "focus": 2, "tags": ["exercise"]},
+    )
+
+    th = client.post("/api/advisor/threads", json={"title": "Tags"}).json()["thread"]
+    resp = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "merge them", "today": "2026-12-24"})
+    events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
+    prop = next(e for e in events if e["type"] == "done")["proposals"][0]
+    assert "merge" in fake_runner.calls[0]["prompt"]
+
+    res = client.post(f"/api/advisor/proposals/{prop['id']}/apply")
+    assert res.status_code == 200, res.text
+    merged = res.json()["result"]["merged"]
+    assert merged[0]["into"]["slug"] == "exercised"
+    assert sorted(merged[0]["from_slugs"]) == ["excercised", "moved"]
+
+    slugs = {t["slug"] for t in client.get("/api/tags").json()["tags"]}
+    assert "exercised" in slugs
+    assert not slugs & {"moved", "excercised", "exercise"}
+
+    for pulse in client.get("/api/pulses?date=2026-12-24").json()["pulses"]:
+        assert pulse["tags"] == ["exercised"]

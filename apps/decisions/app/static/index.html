@@ -1,0 +1,570 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <title>Decisions</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <main id="auth-view" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="brand-mark-lg" aria-hidden="true">
+        <img src="/static/icon.svg" alt="" width="48" height="48">
+      </div>
+      <h1>Decisions</h1>
+      <p class="auth-sub">
+        Calm, one-step-at-a-time workspace to unload mental loops, weigh trade-offs cleanly, and close the loop.
+      </p>
+      <div id="google-signin-slot" class="google-signin-slot"></div>
+      <div id="dev-login-wrap" class="dev-login-wrap" hidden>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+      </div>
+      <p id="auth-error" class="error-banner" role="alert" hidden></p>
+    </div>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar no-print">
+      <div class="topbar-left">
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="btn-icon suite-switcher-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="App menu"
+          title="App menu &amp; Personal Suite"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div id="suite-mobile-actions" class="suite-mobile-actions">
+            <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
+              <span>AI Adviser</span>
+              <span aria-hidden="true">›</span>
+            </button>
+            <button id="suite-new-btn" type="button" class="suite-action-row">
+              <span>New Decision</span>
+              <span aria-hidden="true">+</span>
+            </button>
+          </div>
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div id="suite-mobile-account" class="suite-mobile-account">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="brand-group">
+          <span class="brand-name">Decisions</span>
+        </div>
+
+        <button
+          type="button"
+          id="toggle-advisor-btn"
+          class="btn btn-primary btn-sm"
+          aria-expanded="false"
+          title="Toggle AI Adviser (Ctrl/Cmd+. or a)"
+        >AI Adviser</button>
+      </div>
+
+      <div class="topbar-right">
+        <button type="button" id="topbar-new-btn" class="btn btn-secondary btn-sm" title="Start a new decision (n)">+ New Decision</button>
+        <button
+          type="button"
+          id="shortcuts-btn"
+          class="btn-icon"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Adviser</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch tabs</dd></div>
+            <div><dt><kbd>n</kbd></dt><dd>Start new decision</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
+          </dl>
+        </div>
+        <span id="user-pill" class="user-pill muted tiny"></span>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
+      <!-- Resizable Left AI Adviser Split-Pane -->
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Adviser">
+        <div class="advisor-header">
+          <div class="advisor-header-title">
+            <strong>AI Adviser</strong>
+            <div id="advisor-context-subtitle" class="muted tiny">Drafts starter lists you can keep, edit, or delete</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New Chat</button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Adviser" aria-label="Close AI Adviser">✕</button>
+          </div>
+        </div>
+
+        <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
+          <label for="chat-thread-select" class="visually-hidden">Saved threads</label>
+          <select id="chat-thread-select" aria-label="Switch saved thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+
+        <div id="advisor-prompts" class="advisor-prompts"></div>
+
+        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Message AI Adviser">
+          <label for="advisor-input" class="visually-hidden">Message AI Adviser</label>
+          <textarea
+            id="advisor-input"
+            class="chat-input"
+            name="message"
+            rows="1"
+            placeholder="Tell me what you're deciding — I'll draft options, priorities, or next steps to edit or delete..."
+            enterkeyhint="send"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <div class="advisor-composer-actions">
+            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>Stop</button>
+            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm">Send</button>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer no-print"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Adviser sidebar"
+        tabindex="0"
+      ></div>
+      <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
+
+      <!-- Main Workspace -->
+      <main id="workspace-main" class="workspace-main">
+        <div class="tabs-bar-wrap no-print">
+          <nav class="tabs-bar" aria-label="Sections">
+            <button type="button" class="tab-btn active" data-tab="work" aria-current="page">
+              <span>Workbench</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="list">
+              <span>Decisions</span>
+              <span id="tab-badge-active" class="tab-badge" hidden>0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="journal">
+              <span>Calibration</span>
+              <span id="tab-badge-due" class="tab-badge tab-badge-warm" hidden>0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="settings">
+              <span>Settings</span>
+            </button>
+          </nav>
+        </div>
+
+        <!-- Tab 1: Workbench (Start / Active Guided Flow) -->
+        <section id="tab-work" class="tab-panel" aria-label="Decision Workbench">
+          <div id="work-start-view" class="work-container">
+            <div id="resume-strip" class="resume-strip" hidden>
+              <div class="resume-strip-head">
+                <span class="eyebrow">Continue Where You Left Off</span>
+                <button type="button" id="resume-see-all-btn" class="btn btn-ghost btn-sm">All decisions →</button>
+              </div>
+              <div id="resume-list" class="resume-list"></div>
+            </div>
+
+            <div class="card hero-card">
+              <div class="card-head">
+                <div>
+                  <h2>What decision is on your mind?</h2>
+                  <p class="muted">
+                    Just type the rough question or messy thoughts. One small step at a time from there.
+                  </p>
+                </div>
+              </div>
+
+              <form id="new-decision-form" class="stack-md" autocomplete="off">
+                <div class="field">
+                  <label for="start-dump" class="visually-hidden">What are you trying to decide?</label>
+                  <textarea
+                    id="start-dump"
+                    class="auto-textarea"
+                    rows="2"
+                    placeholder="e.g. Should I transfer to art school? Or dump whatever is looping in your head..."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  ></textarea>
+                </div>
+
+                <div class="start-actions-bar">
+                  <div class="seg-group" role="group" aria-label="Decision pace">
+                    <button type="button" class="seg-btn active" data-start-mode="quick" aria-pressed="true">
+                      <span>Quick · 3 steps</span>
+                    </button>
+                    <button type="button" class="seg-btn" data-start-mode="deep" aria-pressed="false">
+                      <span>Deep · 5 steps</span>
+                    </button>
+                  </div>
+                  <div class="action-row">
+                    <button type="submit" id="start-manual-btn" class="btn btn-primary">Start</button>
+                    <button type="button" id="start-ai-btn" class="btn btn-secondary">Draft a Starting Board</button>
+                  </div>
+                </div>
+              </form>
+            </div>
+
+            <div class="section-head">
+              <h3>Or Start From a Calibrated Template</h3>
+              <p class="muted tiny">Pre-filled with focused factors so you never start from a blank page.</p>
+            </div>
+            <div id="templates-grid" class="templates-grid"></div>
+          </div>
+
+          <div id="work-active-view" class="work-container" hidden>
+            <!-- Pinned Decision Context Header -->
+            <header class="decision-header card">
+              <div class="decision-header-top">
+                <div class="decision-title-wrap">
+                  <div class="decision-meta-row">
+                    <span id="dec-mode-badge" class="badge">Quick</span>
+                    <span id="dec-rev-badge" class="badge">Two-Way Door</span>
+                    <span id="dec-status-badge" class="badge">Active</span>
+                    <span id="dec-deadline-meta" class="muted tiny" hidden></span>
+                  </div>
+                  <h2 id="dec-title-heading" class="decision-title"></h2>
+                  <p id="dec-pinned-question" class="pinned-question muted"></p>
+                </div>
+                <div class="decision-header-actions no-print">
+                  <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden>Upgrade to Deep</button>
+                  <button type="button" id="dec-ask-ai-btn" class="btn btn-secondary btn-sm">Ask Adviser</button>
+                  <button type="button" id="dec-export-md-btn" class="btn btn-ghost btn-sm" title="Download Markdown summary">Export .md</button>
+                  <button type="button" id="dec-close-btn" class="btn btn-ghost btn-sm">← All Decisions</button>
+                </div>
+              </div>
+
+              <!-- Step Rail -->
+              <nav id="step-rail" class="step-rail no-print" aria-label="Decision steps"></nav>
+            </header>
+
+            <!-- Active Step Surface (One Step at a Time!) -->
+            <div id="step-surface" class="step-surface"></div>
+
+            <!-- Step Footer Navigation -->
+            <div id="step-nav-footer" class="step-nav-footer no-print">
+              <button type="button" id="step-prev-btn" class="btn btn-secondary">← Back</button>
+              <span id="step-progress-label" class="muted tiny"></span>
+              <button type="button" id="step-next-btn" class="btn btn-primary">Next Step →</button>
+            </div>
+
+            <!-- Always-Reachable Worries Jar (Parking Lot) -->
+            <details id="worries-jar-details" class="card worries-card no-print">
+              <summary class="worries-summary">
+                <div class="worries-summary-left">
+                  <strong>Worries Jar &amp; Parking Lot</strong>
+                  <span class="muted tiny">Drop circling "what ifs" here so your brain can let go of them</span>
+                </div>
+                <span id="worries-count-pill" class="count-pill">0</span>
+              </summary>
+              <div class="worries-body">
+                <form id="parked-form" class="inline-add-form" autocomplete="off">
+                  <label for="parked-kind" class="visually-hidden">Thought type</label>
+                  <select id="parked-kind" aria-label="Thought type">
+                    <option value="worry">Worry</option>
+                    <option value="unknown">Unknown</option>
+                    <option value="constraint">Constraint</option>
+                  </select>
+                  <label for="parked-input" class="visually-hidden">Park a circling thought</label>
+                  <input
+                    id="parked-input"
+                    type="text"
+                    placeholder="e.g. What if I regret the cost later?"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                  <button type="submit" class="btn btn-secondary btn-sm">Park It</button>
+                </form>
+                <div id="parked-list" class="parked-list"></div>
+              </div>
+            </details>
+          </div>
+        </section>
+
+        <!-- Tab 2: Decisions List -->
+        <section id="tab-list" class="tab-panel" aria-label="All Decisions" hidden>
+          <div class="work-container">
+            <div class="list-toolbar">
+              <div class="filter-pills" role="group" aria-label="Filter decisions">
+                <button type="button" class="filter-btn active" data-list-filter="all" aria-pressed="true"><span>All</span></button>
+                <button type="button" class="filter-btn" data-list-filter="active" aria-pressed="false"><span>Active</span></button>
+                <button type="button" class="filter-btn" data-list-filter="due" aria-pressed="false"><span>Revisit Due</span></button>
+                <button type="button" class="filter-btn" data-list-filter="decided" aria-pressed="false"><span>Decided</span></button>
+                <button type="button" class="filter-btn" data-list-filter="archived" aria-pressed="false"><span>Archived</span></button>
+              </div>
+              <div class="list-search-wrap">
+                <label for="list-search-input" class="visually-hidden">Search decisions</label>
+                <input
+                  id="list-search-input"
+                  type="search"
+                  placeholder="Search decisions..."
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <button type="button" id="list-new-btn" class="btn btn-primary btn-sm">+ New</button>
+              </div>
+            </div>
+            <div id="decisions-list" class="decisions-grid"></div>
+          </div>
+        </section>
+
+        <!-- Tab 3: Calibration Journal -->
+        <section id="tab-journal" class="tab-panel" aria-label="Outcome Calibration" hidden>
+          <div class="work-container">
+            <div id="calibration-banner" class="card calibration-banner">
+              <h2>Outcome Calibration</h2>
+              <p id="calibration-insight" class="muted"></p>
+            </div>
+            <div id="calibration-stats" class="stats-grid"></div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Due for Check-In</h3>
+                  <p class="muted tiny">Take 30 seconds to note how it went and whether your main worry came true.</p>
+                </div>
+              </div>
+              <div id="revisit-due-list" class="stack-sm"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Upcoming Revisits</h3>
+                  <p class="muted tiny">Closed loops scheduled for future review.</p>
+                </div>
+              </div>
+              <div id="revisit-upcoming-list" class="stack-sm"></div>
+            </div>
+
+            <div class="card">
+              <div class="card-head">
+                <div>
+                  <h3>Past Check-Ins &amp; Takeaways</h3>
+                  <p class="muted tiny">Evidence of how your actual choices played out.</p>
+                </div>
+              </div>
+              <div id="recent-outcomes-list" class="stack-sm"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Tab 4: Settings & Export -->
+        <section id="tab-settings" class="tab-panel" aria-label="Settings" hidden>
+          <div class="work-container">
+            <div class="card">
+              <h2>Preferences</h2>
+              <form id="settings-form" class="stack-md" autocomplete="off">
+                <div class="field">
+                  <label for="settings-default-mode">Default decision pace</label>
+                  <select id="settings-default-mode">
+                    <option value="quick">Quick (3 steps — best for reversible &amp; everyday choices)</option>
+                    <option value="deep">Deep (5 steps — best for high-stakes choices)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="settings-timezone">Timezone <span class="muted tiny">(IANA name, e.g. America/Los_Angeles)</span></label>
+                  <div class="inline-row">
+                    <input
+                      id="settings-timezone"
+                      type="text"
+                      placeholder="Auto-detected from browser"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                    <button type="button" id="detect-tz-btn" class="btn btn-secondary btn-sm">Use Browser TZ</button>
+                  </div>
+                </div>
+                <div class="field">
+                  <label for="settings-notes">Personal decision principles <span class="muted tiny">(shared with AI Adviser)</span></label>
+                  <textarea
+                    id="settings-notes"
+                    class="auto-textarea"
+                    rows="3"
+                    placeholder="e.g. I tend to over-research reversible choices; remind me when a decision can be undone easily."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  ></textarea>
+                </div>
+                <div class="action-row">
+                  <button type="submit" class="btn btn-primary">Save Preferences</button>
+                  <span id="settings-saved-msg" class="muted tiny" aria-live="polite"></span>
+                </div>
+              </form>
+            </div>
+
+            <div class="card">
+              <h3>Backup &amp; Export</h3>
+              <p class="muted">Download all of your decisions, options, scores, and outcome reviews as JSON.</p>
+              <div class="action-row">
+                <a id="export-all-json-link" href="/api/export?format=json" class="btn btn-secondary" download>Download Full JSON</a>
+              </div>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Pairwise Priority Check Dialog -->
+  <dialog id="pairwise-dialog" class="modal-dialog" closedby="any" aria-labelledby="pairwise-dialog-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="pairwise-dialog-title">Pairwise Priority Check</h2>
+          <p id="pairwise-progress" class="muted tiny"></p>
+        </div>
+        <button type="button" id="pairwise-close-btn" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div id="pairwise-body" class="modal-body"></div>
+      <div class="modal-foot">
+        <button type="button" id="pairwise-back-btn" class="btn btn-ghost">← Back</button>
+        <div class="modal-foot-right">
+          <button type="button" id="pairwise-cancel-btn" class="btn btn-secondary" autofocus>Cancel</button>
+          <button type="button" id="pairwise-apply-btn" class="btn btn-primary" hidden>Apply Weights</button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Outcome Check-In Dialog -->
+  <dialog id="outcome-dialog" class="modal-dialog" closedby="any" aria-labelledby="outcome-dialog-title">
+    <form id="outcome-form" class="modal-card" autocomplete="off">
+      <div class="modal-head">
+        <div>
+          <h2 id="outcome-dialog-title">30-Second Check-In</h2>
+          <p id="outcome-decision-subtitle" class="muted tiny"></p>
+        </div>
+        <button type="button" id="outcome-close-btn" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body stack-md">
+        <input type="hidden" id="outcome-decision-id" value="">
+        <div class="field">
+          <span class="field-label">Looking back, how does this choice feel?</span>
+          <div class="seg-group" role="group" aria-label="Outcome rating">
+            <button type="button" class="seg-btn active" data-outcome-rating="glad" aria-pressed="true"><span>Glad I chose it</span></button>
+            <button type="button" class="seg-btn" data-outcome-rating="mixed" aria-pressed="false"><span>Mixed</span></button>
+            <button type="button" class="seg-btn" data-outcome-rating="regret" aria-pressed="false"><span>Would pick differently</span></button>
+          </div>
+        </div>
+        <div class="field">
+          <span class="field-label">Did your main worry actually happen?</span>
+          <div class="seg-group" role="group" aria-label="Did main worry happen">
+            <button type="button" class="seg-btn active" data-worry-happened="no" aria-pressed="true"><span>No</span></button>
+            <button type="button" class="seg-btn" data-worry-happened="partly" aria-pressed="false"><span>Partly</span></button>
+            <button type="button" class="seg-btn" data-worry-happened="yes" aria-pressed="false"><span>Yes</span></button>
+          </div>
+        </div>
+        <div class="field">
+          <label for="outcome-takeaway">One takeaway for future you <span class="muted tiny">(optional)</span></label>
+          <textarea
+            id="outcome-takeaway"
+            class="auto-textarea"
+            rows="2"
+            placeholder="e.g. Switching was much easier than I feared."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="outcome-cancel-btn" class="btn btn-secondary" autofocus>Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Check-In</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Generic Confirmation Dialog -->
+  <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-dialog-title">
+    <form method="dialog" class="modal-card" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="confirm-dialog-title">Confirm Action</h2>
+        <button type="submit" value="cancel" class="btn-icon" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-dialog-message"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+        <button type="submit" id="confirm-dialog-ok" value="ok" class="btn btn-danger">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Accessible Non-Intrusive Toast Region & Manual Popover -->
+  <p class="visually-hidden">Screen reader announcements</p>
+  <div id="sr-live-region" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  <div role="region" aria-label="Notifications" class="toast-region no-print">
+    <div id="undo-toast" class="undo-toast" popover="manual">
+      <span id="undo-toast-text" class="undo-toast-text"></span>
+      <div class="undo-toast-actions">
+        <button type="button" id="undo-toast-btn" class="btn btn-secondary btn-sm" hidden>Undo</button>
+        <button
+          type="button"
+          id="undo-toast-close"
+          class="btn-icon"
+          popovertarget="undo-toast"
+          popovertargetaction="hide"
+          aria-label="Dismiss notification"
+        >✕</button>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/static/app.js?v=15"></script>
+</body>
+</html>

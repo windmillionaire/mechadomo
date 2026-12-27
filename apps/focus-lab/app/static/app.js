@@ -5746,7 +5746,17 @@ function buildProposalPreview(pr) {
     const remList = (Array.isArray(p.remove) ? p.remove : [])
       .map((i) => (typeof i === "string" ? tagLabelFor(i) : i?.label || i?.slug || ""))
       .filter(Boolean);
+    const mergeList = (Array.isArray(p.merge) ? p.merge : [])
+      .map((m) => {
+        if (!m || typeof m !== "object") return "";
+        const rawFrom = m.from_slugs || m.from || [];
+        const from = (Array.isArray(rawFrom) ? rawFrom : [rawFrom]).map((s) => tagLabelFor(String(s))).filter(Boolean);
+        const into = m.into_label || (m.into_slug || m.into ? tagLabelFor(String(m.into_slug || m.into)) : "");
+        return from.length && into ? `${from.join(" + ")} → ${into}` : "";
+      })
+      .filter(Boolean);
     if (addList.length) rows.push(["Add", addList.join(", ")]);
+    if (mergeList.length) rows.push(["Merge (past entries re-tagged)", mergeList.join("; ")]);
     if (renList.length) rows.push(["Rename", renList.join(", ")]);
     if (remList.length) rows.push(["Remove", remList.join(", ")]);
   } else if (pr.action_type === "add_context_tag") {

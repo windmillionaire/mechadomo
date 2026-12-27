@@ -28,7 +28,7 @@ from app.analytics import (
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.catalog import CATALOG_BY_KEY, EFFORTS, EXPERIMENT_CATALOG, GOALS, deal_experiments, normalize_effort
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import VALID_MED_EVENTS, FocusDB, new_id, utc_now_iso
+from app.db import VALID_MED_EVENTS, FocusDB, new_id, slugify_tag, utc_now_iso
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
@@ -1456,14 +1456,59 @@ def create_focus_app(
                     except ValueError:
                         pass
 
+            merged: list[dict[str, Any]] = []
+            for item in payload.get("merge") or []:
+                if not isinstance(item, dict):
+                    continue
+                into_slug = slugify_tag(str(item.get("into_slug") or item.get("into") or ""))
+                into_label = str(item.get("into_label") or "").strip()
+                raw_from = item.get("from_slugs") or item.get("from") or []
+                from_slugs = [
+                    s for s in (slugify_tag(str(x)) for x in (raw_from if isinstance(raw_from, list) else [raw_from])) if s
+                ]
+                if not into_slug and into_label:
+                    into_slug = slugify_tag(into_label)
+                if not into_slug or not from_slugs:
+                    continue
+                existing = {t["slug"]: t for t in db.list_user_tags(uid, include_inactive=True)}
+                target_label = into_label or str((existing.get(into_slug) or {}).get("label") or into_slug)
+                try:
+                    if into_slug in existing:
+                        # Relabel (and re-activate) the surviving tag; this may also change its slug.
+                        target = db.rename_user_tag(uid, into_slug, target_label, category=item.get("category"))
+                    else:
+                        target = db.add_user_tag(
+                            uid,
+                            label=target_label,
+                            slug=into_slug,
+                            category=str(item.get("category") or "context"),
+                            source="advisor",
+                        )
+                except ValueError:
+                    continue
+                if not target:
+                    continue
+                folded: list[str] = []
+                for src in from_slugs:
+                    if src == target["slug"]:
+                        continue
+                    try:
+                        # Renaming onto an existing slug merges: entries are re-tagged and the source tag is dropped.
+                        if db.rename_user_tag(uid, src, target["label"]):
+                            folded.append(src)
+                    except ValueError:
+                        pass
+                if folded:
+                    merged.append({"into": target, "from_slugs": folded})
+
             for item in payload.get("remove") or []:
                 slg = item if isinstance(item, str) else (str(item.get("slug") or item.get("label") or "") if isinstance(item, dict) else "")
                 if slg.strip() and db.remove_user_tag(uid, slg):
                     removed.append(slg.strip())
 
-            if not (added or renamed or removed):
+            if not (added or renamed or merged or removed):
                 raise HTTPException(status_code=400, detail="No valid tag changes found in proposal.")
-            result = {"added": added, "renamed": renamed, "removed": removed}
+            result = {"added": added, "renamed": renamed, "merged": merged, "removed": removed}
         elif action == "update_facets":
             updated_cfg = db.update_facet_config(
                 uid,

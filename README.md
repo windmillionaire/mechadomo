@@ -40,6 +40,7 @@ Run `./setup.sh catalog --json` (or inspect [`catalog.json`](catalog.json) + opt
 | `language` | [**Language Lab**](apps/language-lab/README.md) | `8140` | Mobile-first AI language PWA with FSRS flashcards, Gemini accent coaching, curated YouTube shadowing (optional `YOUTUBE_API_KEY`), and an AI Tutor. |
 | `giving` | [**Giving Planner**](apps/giving-planner/README.md) | `8150` | DAF & charitable giving portfolio, Schwab CSV history import (plus drop-in DAF parser hooks), IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor. *(Consumes Portfolio bridge; provides bridge to Tax.)* |
 | `tax` | [**Tax Checkup**](apps/tax-checkup/README.md) | `8160` | Federal + CA/NY/NYC 1040 workbench, itemizer & DAF bunching lab, CA-to-NYC move planner, hobby LLC shield, and AI Tax Advisor. *(Consumes Portfolio, Giving, and Spending bridges.)* |
+| `decisions` | [**Decisions**](apps/decisions/README.md) | `8170` | Low-cognitive-load decision workbench with Quick (3-step) & Deep (5-step) guided flows, pairwise priority weighting, one-criterion-at-a-time scoring, worries jar, outcome calibration journal, and AI Adviser. |
 
 Plus shared infrastructure in the same repository:
 - **`packages/toolbox-core/`:** Shared Python backend library used by all bundled and scaffolded apps (Google ID-token auth, host-only cookies, CSRF origin guard, catalog-driven `⊞` Suite Switcher, mtime-cached allowlists & overrides, internal bridges, hardened Docker sandbox args, Sentry/uvicorn runtime, and UX/autofill hygiene test helpers).
