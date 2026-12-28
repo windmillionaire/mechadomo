@@ -72,6 +72,8 @@ const state = {
   editingCardId: null,
   offlineMode: false,
   pendingSyncCount: 0,
+  quizLoading: false,
+  recsLoading: false,
 };
 
 let _advisorThreadsInFlight = null;
@@ -1330,10 +1332,10 @@ async function openLesson(lessonId, { skipHash = false, pushHistory = true, auto
     renderActiveLesson();
     if (!skipHash) updateHash({ push: pushHistory && changed });
     if (autoAction === "view-quiz" && data.lesson.quiz) {
-      renderQuizPanel(data.lesson.quiz, { expandCompleted: true });
+      renderQuizPanel(data.lesson.quiz, { expandCompleted: true, expandActive: true });
       els.lessonQuizPanel.scrollIntoView({ behavior: "smooth", block: "start" });
     } else if (autoAction === "new-quiz") {
-      startLessonQuiz();
+      startLessonQuiz({ forceNew: true });
     } else if (autoAction === "gen-cards") {
       generateLessonCardsPanel();
     } else if (autoAction === "deepen") {
@@ -1451,7 +1453,7 @@ function renderActiveLesson() {
 
   // Quiz, Generated Cards & Recs panels
   if (lsn.quiz) {
-    renderQuizPanel(lsn.quiz, { expandCompleted: false });
+    renderQuizPanel(lsn.quiz, { expandCompleted: false, expandActive: false });
   } else {
     els.lessonQuizPanel.hidden = true;
     els.lessonQuizPanel.replaceChildren();
@@ -1464,11 +1466,15 @@ function renderActiveLesson() {
     renderRecommendationsInto(els.lessonRecsPanel, lsn.recommendations, {
       lessonId: lsn.id,
       lessonTitle: lsn.title,
+      collapsible: true,
+      open: false,
+      onRefresh: () => toggleOrLoadLessonRecs({ forceRefresh: true }),
     });
   } else {
     els.lessonRecsPanel.hidden = true;
     els.lessonRecsPanel.replaceChildren();
   }
+  syncLessonActionTilesExpanded();
 
   els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
   scheduleScrollJumpSync();
@@ -2102,39 +2108,46 @@ async function openShareDialog({ lesson, artifact = null } = {}) {
 
 // ── End-of-Lesson Quick Quiz & Batch Flashcard Generator ────────────────────
 
-function renderQuizPanel(quiz, { expandCompleted = false } = {}) {
+function syncLessonActionTilesExpanded() {
+  const quizDet = els.lessonQuizPanel.querySelector(":scope > .quiz-results-details");
+  const recsDet = els.lessonRecsPanel.querySelector(":scope > .recs-details");
+  const quizOpen = Boolean(!els.lessonQuizPanel.hidden && quizDet?.open);
+  const recsOpen = Boolean(!els.lessonRecsPanel.hidden && recsDet?.open);
+  els.startQuizBtn.setAttribute("aria-expanded", String(quizOpen));
+  els.lessonRecsBtn.setAttribute("aria-expanded", String(recsOpen));
+}
+
+function renderQuizPanel(quiz, { expandCompleted = false, expandActive = true } = {}) {
   els.lessonQuizPanel.hidden = false;
   els.lessonQuizPanel.replaceChildren();
   const lsn = state.activeLesson;
   const isCompleted = quiz.status === "completed";
 
-  let targetContainer = els.lessonQuizPanel;
+  const details = document.createElement("details");
+  details.className = isCompleted ? "quiz-results-details" : "quiz-results-details is-active";
+  details.open = isCompleted ? Boolean(expandCompleted) : Boolean(expandActive);
 
+  const summary = document.createElement("summary");
+  summary.className = "quiz-results-summary";
+  const left = document.createElement("span");
+  left.className = "quiz-summary-left";
+  const titleSpan = document.createElement("span");
+  titleSpan.textContent = "Quick Quiz";
+  const statusBadge = document.createElement("span");
+  statusBadge.className = "badge";
+  statusBadge.textContent = isCompleted ? `${quiz.score} / ${quiz.total}` : "In progress";
+  left.append(titleSpan, statusBadge);
+
+  const toggleLabel = document.createElement("span");
+  toggleLabel.className = "quiz-summary-toggle";
+  summary.append(left, toggleLabel);
+  details.append(summary);
+
+  const body = document.createElement("div");
+  body.className = "quiz-results-body";
   if (isCompleted) {
-    const details = document.createElement("details");
-    details.className = "quiz-results-details";
-    details.open = Boolean(expandCompleted);
-
-    const summary = document.createElement("summary");
-    summary.className = "quiz-results-summary";
-    const left = document.createElement("span");
-    left.className = "quiz-summary-left";
-    const titleSpan = document.createElement("span");
-    titleSpan.textContent = "Quick Quiz";
-    const scorePill = document.createElement("span");
-    scorePill.className = "badge";
-    scorePill.textContent = `${quiz.score} / ${quiz.total}`;
-    left.append(titleSpan, scorePill);
-
-    const toggleLabel = document.createElement("span");
-    toggleLabel.className = "quiz-summary-toggle";
-    summary.append(left, toggleLabel);
-    details.append(summary);
-
-    const body = document.createElement("div");
-    body.className = "quiz-results-body";
     const retakeRow = document.createElement("div");
-    retakeRow.className = "section-bar";
+    retakeRow.className = "recs-details-bar";
     const retakeNote = document.createElement("span");
     retakeNote.className = "muted tiny";
     retakeNote.textContent = "Saved quiz results";
@@ -2142,22 +2155,22 @@ function renderQuizPanel(quiz, { expandCompleted = false } = {}) {
     retakeBtn.type = "button";
     retakeBtn.className = "btn btn-ghost btn-sm";
     retakeBtn.textContent = "New quiz";
-    retakeBtn.addEventListener("click", () => startLessonQuiz());
+    retakeBtn.addEventListener("click", () => startLessonQuiz({ forceNew: true }));
     retakeRow.append(retakeNote, retakeBtn);
     body.append(retakeRow);
-
-    details.append(body);
-    details.addEventListener("toggle", scheduleScrollJumpSync);
-    els.lessonQuizPanel.append(details);
-    targetContainer = body;
-  } else {
-    const head = document.createElement("div");
-    head.className = "section-bar";
-    const h3 = document.createElement("h3");
-    h3.textContent = "Quick Knowledge Check";
-    head.append(h3);
-    els.lessonQuizPanel.append(head);
   }
+
+  const questionsStack = document.createElement("div");
+  questionsStack.className = "quiz-questions-stack";
+  body.append(questionsStack);
+
+  details.append(body);
+  details.addEventListener("toggle", () => {
+    syncLessonActionTilesExpanded();
+    scheduleScrollJumpSync();
+  });
+  els.lessonQuizPanel.append(details);
+  const targetContainer = questionsStack;
 
   const localAnswers = {};
   const gradedMap = quiz.answers || {};
@@ -2328,6 +2341,7 @@ function renderQuizPanel(quiz, { expandCompleted = false } = {}) {
     });
     targetContainer.append(submitBtn);
   }
+  syncLessonActionTilesExpanded();
   scheduleScrollJumpSync();
 }
 
@@ -2461,24 +2475,32 @@ async function generateLessonCardsPanel() {
   els.lessonCardsPanel.append(list, saveAllBtn);
 }
 
-async function startLessonQuiz() {
+async function startLessonQuiz({ forceNew = false } = {}) {
   const lsn = state.activeLesson;
-  if (!lsn) return;
-  if (
-    els.lessonQuizPanel.hidden &&
-    lsn.quiz &&
-    lsn.quiz.status !== "completed" &&
-    els.lessonQuizPanel.querySelector(".quiz-question-card")
-  ) {
-    els.lessonQuizPanel.hidden = false;
-    els.lessonQuizPanel.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+  if (!lsn || state.quizLoading) return;
+
+  if (!forceNew && lsn.quiz) {
+    let details = els.lessonQuizPanel.querySelector(":scope > .quiz-results-details");
+    if (!details || els.lessonQuizPanel.hidden) {
+      renderQuizPanel(lsn.quiz, { expandCompleted: false, expandActive: false });
+      details = els.lessonQuizPanel.querySelector(":scope > .quiz-results-details");
+    }
+    if (details) {
+      details.open = !details.open;
+      if (details.open) {
+        els.lessonQuizPanel.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+      }
+    }
+    syncLessonActionTilesExpanded();
     scheduleScrollJumpSync();
     return;
   }
+
+  state.quizLoading = true;
   els.lessonQuizPanel.hidden = false;
   els.lessonQuizPanel.replaceChildren();
   const p = document.createElement("p");
-  p.className = "muted";
+  p.className = "muted recs-status-msg";
   p.textContent = "Generating quiz...";
   els.lessonQuizPanel.append(p);
   els.lessonQuizPanel.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
@@ -2487,20 +2509,36 @@ async function startLessonQuiz() {
   try {
     const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/quiz`, { method: "POST" });
     lsn.quiz = res.quiz;
-    renderQuizPanel(res.quiz);
+    renderQuizPanel(res.quiz, { expandActive: true });
   } catch (err) {
     els.lessonQuizPanel.replaceChildren();
+    const wrap = document.createElement("div");
+    wrap.className = "recs-status-wrap";
     const errP = document.createElement("p");
     errP.className = "error-banner";
     errP.textContent = err.message;
-    els.lessonQuizPanel.append(errP);
+    wrap.append(errP);
+    els.lessonQuizPanel.append(wrap);
     scheduleScrollJumpSync();
+  } finally {
+    state.quizLoading = false;
   }
 }
 
 // ── Book & YouTube Recommendations + Reading/Watch Shelf ────────────────────
 
-function renderRecommendationsInto(container, batch, { lessonId = null, lessonTitle = "", showHeader = true } = {}) {
+function renderRecommendationsInto(
+  container,
+  batch,
+  {
+    lessonId = null,
+    lessonTitle = "",
+    showHeader = true,
+    collapsible = false,
+    open = true,
+    onRefresh = null,
+  } = {},
+) {
   const books = Array.isArray(batch?.books) ? batch.books : [];
   const videos = Array.isArray(batch?.videos) ? batch.videos : [];
   container.hidden = false;
@@ -2511,17 +2549,62 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
   if (books.length) countBits.push(`${books.length} ${books.length === 1 ? "book" : "books"}`);
   if (videos.length) countBits.push(`${videos.length} ${videos.length === 1 ? "video" : "videos"}`);
   const hasBothGroups = books.length > 0 && videos.length > 0;
+  const titleLabel =
+    hasBothGroups || totalCount === 0 ? "Books & Videos" : books.length ? "Books" : "Videos";
 
-  if (showHeader) {
+  let targetEl = container;
+  if (collapsible) {
+    const details = document.createElement("details");
+    details.className = "recs-details";
+    details.open = Boolean(open);
+
+    const summary = document.createElement("summary");
+    summary.className = "recs-details-summary";
+    const left = document.createElement("span");
+    left.className = "recs-summary-left";
+    const lbl = document.createElement("span");
+    lbl.textContent = titleLabel;
+    left.append(lbl);
+    if (countBits.length) {
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.textContent = countBits.join(" · ");
+      left.append(badge);
+    }
+    const toggleLbl = document.createElement("span");
+    toggleLbl.className = "recs-summary-toggle";
+    summary.append(left, toggleLbl);
+    details.append(summary);
+
+    const body = document.createElement("div");
+    body.className = "recs-details-body";
+    if (typeof onRefresh === "function") {
+      const bar = document.createElement("div");
+      bar.className = "recs-details-bar";
+      const note = document.createElement("span");
+      note.className = "muted tiny";
+      note.textContent = "Saved recommendations";
+      const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.className = "btn btn-ghost btn-sm";
+      refreshBtn.textContent = "Refresh";
+      refreshBtn.addEventListener("click", () => onRefresh());
+      bar.append(note, refreshBtn);
+      body.append(bar);
+    }
+    details.append(body);
+    details.addEventListener("toggle", () => {
+      syncLessonActionTilesExpanded();
+      scheduleScrollJumpSync();
+    });
+    container.append(details);
+    targetEl = body;
+  } else if (showHeader) {
     const head = document.createElement("div");
     head.className = "related-table-head";
     const label = document.createElement("span");
     label.className = "related-table-label";
-    label.textContent = hasBothGroups || totalCount === 0
-      ? "Books & Videos"
-      : books.length
-        ? "Books"
-        : "Videos";
+    label.textContent = titleLabel;
     const count = document.createElement("span");
     count.className = "related-table-count";
     count.textContent = countBits.join(" · ");
@@ -2533,7 +2616,8 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
     const empty = document.createElement("p");
     empty.className = "muted recs-status-msg";
     empty.textContent = "No recommendations found for this topic yet.";
-    container.append(empty);
+    targetEl.append(empty);
+    syncLessonActionTilesExpanded();
     scheduleScrollJumpSync();
     return;
   }
@@ -2543,7 +2627,7 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
     const block = document.createElement("div");
     block.className = "recs-section-block";
 
-    if (hasBothGroups || !showHeader) {
+    if (hasBothGroups || !showHeader || collapsible) {
       const sub = document.createElement("div");
       sub.className = "recs-group-head";
       const subLbl = document.createElement("span");
@@ -2661,17 +2745,71 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
       rows.append(row);
     }
     block.append(rows);
-    container.append(block);
+    targetEl.append(block);
   };
 
   renderGroup("Books", books, "book");
   renderGroup("Videos", videos, "video");
+  syncLessonActionTilesExpanded();
   scheduleScrollJumpSync();
+}
+
+async function toggleOrLoadLessonRecs({ forceRefresh = false } = {}) {
+  const lsn = state.activeLesson;
+  if (!lsn || state.recsLoading) return;
+
+  if (!forceRefresh && lsn.recommendations) {
+    let details = els.lessonRecsPanel.querySelector(":scope > .recs-details");
+    if (!details || els.lessonRecsPanel.hidden) {
+      renderRecommendationsInto(els.lessonRecsPanel, lsn.recommendations, {
+        lessonId: lsn.id,
+        lessonTitle: lsn.title,
+        collapsible: true,
+        open: false,
+        onRefresh: () => toggleOrLoadLessonRecs({ forceRefresh: true }),
+      });
+      details = els.lessonRecsPanel.querySelector(":scope > .recs-details");
+    }
+    if (details) {
+      details.open = !details.open;
+      if (details.open) {
+        els.lessonRecsPanel.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+      }
+    }
+    syncLessonActionTilesExpanded();
+    scheduleScrollJumpSync();
+    return;
+  }
+
+  state.recsLoading = true;
+  try {
+    await generateRecommendationsFor(els.lessonRecsPanel, {
+      scopeType: "lesson",
+      scopeKey: lsn.id,
+      lessonId: lsn.id,
+      lessonTitle: lsn.title,
+      collapsible: true,
+      open: true,
+      onRefresh: () => toggleOrLoadLessonRecs({ forceRefresh: true }),
+    });
+  } finally {
+    state.recsLoading = false;
+  }
 }
 
 async function generateRecommendationsFor(
   targetContainer,
-  { scopeType, scopeKey = "", lessonId = null, lessonTitle = "", showHeader = true, scrollIntoView = true } = {},
+  {
+    scopeType,
+    scopeKey = "",
+    lessonId = null,
+    lessonTitle = "",
+    showHeader = true,
+    scrollIntoView = true,
+    collapsible = false,
+    open = true,
+    onRefresh = null,
+  } = {},
 ) {
   targetContainer.hidden = false;
   targetContainer.replaceChildren();
@@ -2701,6 +2839,9 @@ async function generateRecommendationsFor(
       lessonId,
       lessonTitle,
       showHeader,
+      collapsible,
+      open,
+      onRefresh,
     });
     return res.recommendations;
   } catch (err) {
@@ -3462,47 +3603,43 @@ function renderAtlasTopicDetail() {
   actSec.append(actRows);
   els.atlasTopicDetail.append(actSec);
 
-  // Books & Videos for THIS topic (cached immediately, or on-demand)
+  // Books & Videos for THIS topic (cached collapsible disclosure, or on-demand)
   const recSec = document.createElement("section");
   recSec.className = "atlas-detail-section";
-  const recHead = document.createElement("div");
-  recHead.className = "atlas-detail-section-head";
-  const recLbl = document.createElement("span");
-  recLbl.className = "related-table-label";
-  recLbl.textContent = "Books & Videos";
-  recHead.append(recLbl);
 
   const recBody = document.createElement("div");
+  recBody.className = "atlas-detail-recs-body";
   const triggerRecs = async () => {
-    recBody.className = "atlas-detail-recs-body";
     await generateRecommendationsFor(recBody, {
       scopeType: "lesson",
       scopeKey: lsn.id,
       lessonId: lsn.id,
       lessonTitle: lsn.title,
-      showHeader: false,
+      collapsible: true,
+      open: true,
       scrollIntoView: false,
+      onRefresh: triggerRecs,
     });
   };
 
   if (lsn.recommendations) {
-    const refreshBtn = document.createElement("button");
-    refreshBtn.type = "button";
-    refreshBtn.className = "btn btn-ghost btn-sm";
-    refreshBtn.textContent = "Refresh";
-    refreshBtn.addEventListener("click", triggerRecs);
-    recHead.append(refreshBtn);
-    recSec.append(recHead);
-
-    recBody.className = "atlas-detail-recs-body";
     renderRecommendationsInto(recBody, lsn.recommendations, {
       lessonId: lsn.id,
       lessonTitle: lsn.title,
-      showHeader: false,
+      collapsible: true,
+      open: false,
+      onRefresh: triggerRecs,
     });
     recSec.append(recBody);
   } else {
+    const recHead = document.createElement("div");
+    recHead.className = "atlas-detail-section-head";
+    const recLbl = document.createElement("span");
+    recLbl.className = "related-table-label";
+    recLbl.textContent = "Books & Videos";
+    recHead.append(recLbl);
     recSec.append(recHead);
+
     const findRow = document.createElement("button");
     findRow.type = "button";
     findRow.className = "related-row";
@@ -3517,13 +3654,8 @@ function renderAtlasTopicDetail() {
     fCopy.append(fT, fS);
     findRow.append(fCopy, makeIconSvg("arrow-right", "related-row-arrow"));
     findRow.addEventListener("click", () => {
+      recHead.remove();
       findRow.remove();
-      const refreshBtn = document.createElement("button");
-      refreshBtn.type = "button";
-      refreshBtn.className = "btn btn-ghost btn-sm";
-      refreshBtn.textContent = "Refresh";
-      refreshBtn.addEventListener("click", triggerRecs);
-      recHead.append(refreshBtn);
       recSec.append(recBody);
       triggerRecs();
     });
@@ -4673,18 +4805,9 @@ function wireEvents() {
     }
   });
 
-  els.startQuizBtn.addEventListener("click", startLessonQuiz);
+  els.startQuizBtn.addEventListener("click", () => startLessonQuiz({ forceNew: false }));
   els.genCardsBtn.addEventListener("click", generateLessonCardsPanel);
-  els.lessonRecsBtn.addEventListener("click", () => {
-    const lsn = state.activeLesson;
-    if (!lsn) return;
-    generateRecommendationsFor(els.lessonRecsPanel, {
-      scopeType: "lesson",
-      scopeKey: lsn.id,
-      lessonId: lsn.id,
-      lessonTitle: lsn.title,
-    });
-  });
+  els.lessonRecsBtn.addEventListener("click", () => toggleOrLoadLessonRecs({ forceRefresh: false }));
 
   // Review Tab events
   els.reviewDeckToggleBtn.addEventListener("click", () => {

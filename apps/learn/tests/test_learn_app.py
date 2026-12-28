@@ -452,8 +452,8 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
-    assert "styles.css?v=19" in html and "styles.css?v=19" in sw
-    assert "app.js?v=18" in html and "app.js?v=18" in sw
+    assert "styles.css?v=21" in html and "styles.css?v=21" in sw
+    assert "app.js?v=20" in html and "app.js?v=20" in sw
     assert "markdown.js?v=10" in js and "markdown.js?v=10" in sw
     assert "offline_queue.js?v=10" in js and "offline_queue.js?v=10" in sw
     assert "katex.min.css" in html and "katex.min.js" in html
@@ -461,6 +461,8 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     assert 'id="scroll-jump-controls"' in html and 'id="scroll-top-btn"' in html and 'id="scroll-bottom-btn"' in html
     assert "closeOpenQuizIfAny" in js and "scroll-jump-controls" in css
     assert "recs-group-head" in js and "recs-group-head" in css
+    assert "recs-details" in js and "recs-details" in css
+    assert "toggleOrLoadLessonRecs" in js
     assert 'id="illustration-dialog"' in html and 'id="illustration-style-chips"' in html
     assert 'id="illustration-section-select"' in html and 'id="illustration-prompt-input"' in html
     assert 'id="illustration-replace-check"' in html and 'id="lightbox-delete-btn"' in html and 'id="lightbox-replace-btn"' in html
