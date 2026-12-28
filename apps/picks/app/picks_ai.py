@@ -42,11 +42,11 @@ DEAL_SCHEMA: dict[str, Any] = {
     "properties": {
         "trail_title": {
             "type": "STRING",
-            "description": "Short 2-5 word evocative label for this exploration round (e.g. '1970s Boston Crime Noir').",
+            "description": "Short 2-5 word vivid, concrete angle for this round (e.g. '1970s Boston Crime Noir', 'Italian Giallo & Velvet', 'Arctic Isolation Horror') — vary era, craft, or geography rather than repeating generic mood words.",
         },
         "picks": {
             "type": "ARRAY",
-            "description": "6 real, distinct, high-craft recommendations (we verify and surface the top 4 that are not already consumed).",
+            "description": "8 real, distinct, high-craft recommendations NOT in the user's exclusion list (we verify and surface the top 4).",
             "items": {
                 "type": "OBJECT",
                 "properties": {
@@ -350,9 +350,12 @@ def build_compact_taste_prompt_context(
     goods_in_genre: list[str] = []
     anti_anchors: list[str] = []
     passed_not_taste: list[str] = []
+    passed_titles: list[str] = []
     shelf_candidates: list[str] = []
     consumed_in_genre: list[str] = []
     consumed_other: list[str] = []
+    want_in_genre: list[str] = []
+    want_other: list[str] = []
 
     for it in items:
         genres = [g.casefold() for g in (it.get("genres") or [])]
@@ -375,31 +378,46 @@ def build_compact_taste_prompt_context(
             elif it["rating"] in ("Meh", "Bad"):
                 anti_anchors.append(f"{label} — rated {it['rating']}")
         elif it["status"] == "passed":
+            passed_titles.append(it["title"])
             reason = f" ({it['pass_reason']})" if it["pass_reason"] else ""
             passed_not_taste.append(f"{it['title']}{reason}")
-        elif it["status"] == "want" and include_shelf:
-            if not genre_low or in_genre:
+        elif it["status"] == "want":
+            if in_genre:
+                want_in_genre.append(it["title"])
+            else:
+                want_other.append(it["title"])
+            if include_shelf and (not genre_low or in_genre):
                 shelf_candidates.append(label)
 
     rng = random.Random()
-    if len(other_greats) > 12:
+    if len(genre_greats) > 14:
+        rng.shuffle(genre_greats)
+    if len(other_greats) > 10:
         rng.shuffle(other_greats)
-    if len(anti_anchors) > 14:
+    if len(goods_in_genre) > 8:
+        rng.shuffle(goods_in_genre)
+    if len(anti_anchors) > 12:
         rng.shuffle(anti_anchors)
+    if len(shelf_candidates) > 14:
+        rng.shuffle(shelf_candidates)
 
     summary = db.compute_taste_summary(user_email, medium)
     top_creators = [f"{c['name']} ({c['count']})" for c in summary["top_creators"][:10]]
-    exclusions = (consumed_in_genre[:90] + consumed_other[:60])[:130]
+    if include_shelf:
+        raw_exclusions = [*consumed_in_genre, *passed_titles, *consumed_other]
+    else:
+        raw_exclusions = [*consumed_in_genre, *want_in_genre, *passed_titles, *consumed_other, *want_other]
+    exclusions = list(dict.fromkeys(raw_exclusions))[:1200]
 
     return {
-        "genre_greats": genre_greats[:18],
-        "other_greats": other_greats[:12],
-        "goods_in_genre": goods_in_genre[:10],
-        "anti_anchors": anti_anchors[:14],
+        "genre_greats": genre_greats[:14],
+        "other_greats": other_greats[:10],
+        "goods_in_genre": goods_in_genre[:8],
+        "anti_anchors": anti_anchors[:12],
         "passed": passed_not_taste[:20],
         "top_creators": top_creators,
         "notes": summary["notes"],
-        "shelf_candidates": shelf_candidates[:12],
+        "shelf_candidates": shelf_candidates[:14],
         "exclusions": exclusions,
     }
 
@@ -570,7 +588,12 @@ def deal_recommendations(
     )
     allowed_genres = DEFAULT_GENRES.get(medium, [])
     session_excluded = [t.strip() for t in (excluded_titles or []) if str(t).strip()]
-    all_excluded = list(dict.fromkeys([*session_excluded, *ctx["exclusions"]]))[:160]
+    all_excluded = list(dict.fromkeys([*session_excluded, *ctx["exclusions"]]))[:1250]
+    recent_trail_titles = [
+        str(t.get("title") or "").strip()
+        for t in db.list_trails(user_email, medium=medium, limit=8)
+        if str(t.get("title") or "").strip()
+    ]
 
     prompt_lines = [
         f"Medium: {medium.upper()} (standard genres: {', '.join(allowed_genres)})",
@@ -581,11 +604,17 @@ def deal_recommendations(
         prompt_lines.append(f"User seed / mood prompt: {query}")
     if anchor_title:
         prompt_lines.append(
-            f"Rabbit-hole anchor ('More like this'): {anchor_title}"
+            f"Anchor ('More like this'): {anchor_title}"
             + (f" by {anchor_creator}" if anchor_creator else "")
         )
     if steer_prompt:
         prompt_lines.append(f"Active steering refinement: {steer_prompt}")
+    if recent_trail_titles and not steer_prompt and not anchor_title:
+        prompt_lines.append(
+            "Recent exploration angles already done (pick a DISTINCT sub-angle, era, or craft lens "
+            "and a fresh trail_title that does NOT reuse those phrases): "
+            + " | ".join(recent_trail_titles)
+        )
 
     refiner_notes = []
     if refiners.get("length"):
@@ -620,11 +649,11 @@ def deal_recommendations(
         )
     if all_excluded:
         prompt_lines.append(
-            "\nSTRICT EXCLUSIONS (already read/watched or shown in this session — NEVER suggest these):\n"
+            "\nSTRICT EXCLUSIONS (already in user's library or shown in this session — NEVER suggest ANY of these):\n"
             + ", ".join(all_excluded)
         )
     prompt_lines.append(
-        "\nReturn 6 diverse, high-craft candidates plus 5 crisp steering pivot_chips for the next click."
+        "\nReturn 8 diverse, high-craft candidates NOT in the strict exclusions list, plus 5 crisp steering pivot_chips for the next click."
     )
 
     custom_prompt = load_custom_prompt(settings.data_dir)
@@ -632,38 +661,35 @@ def deal_recommendations(
     if custom_prompt:
         sys_prompt += f"\n\nAdditional user curation instructions:\n{custom_prompt}"
 
-    parsed: dict[str, Any] | None = None
-    model_used = ""
-    auth_mode = "api_key"
-
-    if use_admin_subscription and settings.admin_auth_mode != "api_key":
-        parsed, model_used = call_agy_json(
-            settings,
-            user_id=user_id or user_email,
-            model=settings.fast_model,
-            system_instruction=sys_prompt,
-            user_prompt="\n".join(prompt_lines),
-            response_schema=DEAL_SCHEMA,
-            tier="medium",
-            timeout=120,
-        )
-        if parsed and isinstance(parsed.get("picks"), list):
-            auth_mode = "subscription"
-        else:
-            parsed = None
-
-    if parsed is None:
-        parsed, model_used = call_gemini_json(
+    def _invoke_deal_llm(prompt_text: str) -> tuple[dict[str, Any] | None, str, str]:
+        if use_admin_subscription and settings.admin_auth_mode != "api_key":
+            sub_parsed, sub_model = call_agy_json(
+                settings,
+                user_id=user_id or user_email,
+                model=settings.fast_model,
+                system_instruction=sys_prompt,
+                user_prompt=prompt_text,
+                response_schema=DEAL_SCHEMA,
+                tier="medium",
+                timeout=120,
+            )
+            if sub_parsed and isinstance(sub_parsed.get("picks"), list):
+                return sub_parsed, sub_model, "subscription"
+        api_parsed, api_model = call_gemini_json(
             settings,
             model=settings.fast_model,
             system_instruction=sys_prompt,
-            user_prompt="\n".join(prompt_lines),
+            user_prompt=prompt_text,
             response_schema=DEAL_SCHEMA,
             temperature=0.72,
         )
-        auth_mode = "api_key"
+        if api_parsed and isinstance(api_parsed.get("picks"), list):
+            return api_parsed, api_model, "api_key"
+        return None, "fallback", "fallback"
 
-    if not parsed or not isinstance(parsed.get("picks"), list):
+    base_prompt = "\n".join(prompt_lines)
+    parsed, model_used, auth_mode = _invoke_deal_llm(base_prompt)
+    if not parsed:
         parsed = _fallback_deal(medium, genre, query or steer_prompt or anchor_title)
         model_used = "fallback"
         auth_mode = "fallback"
@@ -675,57 +701,81 @@ def deal_recommendations(
     session_excl_norm = {normalize_key(t, strip_article=True) for t in session_excluded}
     seen_round: set[str] = set()
     filtered: list[dict[str, Any]] = []
+    rejected_titles: list[str] = []
 
-    for raw in parsed.get("picks") or []:
-        if not isinstance(raw, dict):
-            continue
-        title = " ".join(str(raw.get("title") or "").split())[:220]
-        creator = " ".join(str(raw.get("creator") or "").split())[:160]
-        if not title:
-            continue
-        t_norm = normalize_key(title, strip_article=True)
-        if not t_norm or t_norm in seen_round or t_norm in session_excl_norm:
-            continue
-        existing = _match_in_index(dedupe_idx, title, creator)
-        on_shelf = False
-        library_id = ""
-        existing_status = ""
-        if existing is not None:
-            if existing["status"] in ("consumed", "passed"):
-                # Strictly never surface already-read/watched or passed titles
+    def _collect_candidates(raw_picks: list[Any]) -> None:
+        for raw in raw_picks or []:
+            if len(filtered) >= 4:
+                break
+            if not isinstance(raw, dict):
                 continue
-            if existing["status"] == "want":
-                if not include_shelf:
+            title = " ".join(str(raw.get("title") or "").split())[:220]
+            creator = " ".join(str(raw.get("creator") or "").split())[:160]
+            if not title:
+                continue
+            t_norm = normalize_key(title, strip_article=True)
+            if not t_norm or t_norm in seen_round:
+                continue
+            if t_norm in session_excl_norm:
+                rejected_titles.append(title)
+                continue
+            existing = _match_in_index(dedupe_idx, title, creator)
+            on_shelf = False
+            library_id = ""
+            existing_status = ""
+            if existing is not None:
+                if existing["status"] in ("consumed", "passed"):
+                    rejected_titles.append(title)
                     continue
-                on_shelf = True
-                library_id = existing["id"]
-                existing_status = "want"
+                if existing["status"] == "want":
+                    if not include_shelf:
+                        rejected_titles.append(title)
+                        continue
+                    on_shelf = True
+                    library_id = existing["id"]
+                    existing_status = "want"
 
-        seen_round.add(t_norm)
-        genres_clean = [str(g).strip()[:50] for g in (raw.get("genres") or []) if str(g).strip()][:3]
-        vibe_tags = [str(v).strip()[:40] for v in (raw.get("vibe_tags") or []) if str(v).strip()][:4]
-        filtered.append(
-            {
-                "medium": medium,
-                "title": title,
-                "creator": creator,
-                "translator": str(raw.get("translator") or "").strip()[:140] if medium == "book" else "",
-                "release_year": raw.get("release_year"),
-                "genres": genres_clean or ([genre] if genre else []),
-                "subgenre": str(raw.get("subgenre") or "").strip()[:100],
-                "description": str(raw.get("description") or "").strip()[:700],
-                "why_it_fits": str(raw.get("why_it_fits") or "").strip()[:500],
-                "vibe_tags": vibe_tags,
-                "runtime_or_pages": str(raw.get("runtime_or_pages") or "").strip()[:40],
-                "on_shelf": on_shelf,
-                "library_id": library_id,
-                "library_status": existing_status,
-                "cover_url": existing["cover_url"] if existing and existing.get("cover_url") else "",
-                "trailer_url": existing["trailer_url"] if existing and existing.get("trailer_url") else "",
-            }
-        )
-        if len(filtered) >= 4:
-            break
+            seen_round.add(t_norm)
+            genres_clean = [str(g).strip()[:50] for g in (raw.get("genres") or []) if str(g).strip()][:3]
+            vibe_tags = [str(v).strip()[:40] for v in (raw.get("vibe_tags") or []) if str(v).strip()][:4]
+            filtered.append(
+                {
+                    "medium": medium,
+                    "title": title,
+                    "creator": creator,
+                    "translator": str(raw.get("translator") or "").strip()[:140] if medium == "book" else "",
+                    "release_year": raw.get("release_year"),
+                    "genres": genres_clean or ([genre] if genre else []),
+                    "subgenre": str(raw.get("subgenre") or "").strip()[:100],
+                    "description": str(raw.get("description") or "").strip()[:700],
+                    "why_it_fits": str(raw.get("why_it_fits") or "").strip()[:500],
+                    "vibe_tags": vibe_tags,
+                    "runtime_or_pages": str(raw.get("runtime_or_pages") or "").strip()[:40],
+                    "on_shelf": on_shelf,
+                    "library_id": library_id,
+                    "library_status": existing_status,
+                    "cover_url": existing["cover_url"] if existing and existing.get("cover_url") else "",
+                    "trailer_url": existing["trailer_url"] if existing and existing.get("trailer_url") else "",
+                }
+            )
+
+    _collect_candidates(parsed.get("picks") or [])
+
+    # Automatic 1-pass top-up if heavy library deduplication left fewer than 4 picks
+    if len(filtered) < 4 and auth_mode != "fallback":
+        needed = 4 - len(filtered)
+        topup_note = [
+            f"\nTOP-UP REQUIRED: Your previous batch collided with items already in the user's library. "
+            f"Return {max(6, needed * 2)} MORE distinct, deeper-cut {medium}s NOT in the exclusion list.",
+        ]
+        if filtered:
+            topup_note.append("Already picked (do not repeat): " + ", ".join(p["title"] for p in filtered))
+        if rejected_titles:
+            topup_note.append("Rejected collisions (already in library — NEVER suggest): " + ", ".join(rejected_titles))
+        topup_parsed, topup_model, topup_auth = _invoke_deal_llm(base_prompt + "\n" + "\n".join(topup_note))
+        if topup_parsed and isinstance(topup_parsed.get("picks"), list):
+            logger.info("Picks top-up generated via %s (%s)", topup_auth, topup_model)
+            _collect_candidates(topup_parsed.get("picks") or [])
 
     verified_picks = verify_candidates_parallel(
         settings,

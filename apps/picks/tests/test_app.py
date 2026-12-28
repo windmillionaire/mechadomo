@@ -402,7 +402,7 @@ def test_admin_uses_agy_subscription_and_member_uses_gemini_api(tmp_path: Path) 
         "trail_title": "Cold War Espionage",
         "picks": [
             {
-                "title": "The Spy Who Came in from the Cold",
+                "title": t,
                 "creator": "John le Carré",
                 "translator": "",
                 "release_year": 1963,
@@ -413,6 +413,12 @@ def test_admin_uses_agy_subscription_and_member_uses_gemini_api(tmp_path: Path) 
                 "vibe_tags": ["Bleak", "Tradecraft"],
                 "runtime_or_pages": "~240 pp.",
             }
+            for t in (
+                "The Spy Who Came in from the Cold",
+                "Tinker Tailor Soldier Spy",
+                "The Looking Glass War",
+                "Smiley's People",
+            )
         ],
         "pivot_chips": ["Bleaker", "Modern era", "Non-English"],
     }
@@ -449,3 +455,84 @@ def test_admin_uses_agy_subscription_and_member_uses_gemini_api(tmp_path: Path) 
         assert res2.status_code == 200
         assert mock_agy2.call_count == 0
         assert mock_api2.call_count == 1
+
+
+def test_full_exclusions_include_want_and_topup_fills_four_picks(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    # Seed 2 consumed + 2 want Horror movies and an existing trail title
+    for title, status, rating in [
+        ("The Thing", "consumed", "Great"),
+        ("Hereditary", "consumed", "Great"),
+        ("Cemetery Man", "want", ""),
+        ("Deep Red", "want", ""),
+    ]:
+        client.post(
+            "/api/library",
+            json={"medium": "movie", "title": title, "genres": ["Horror"], "status": status, "rating": rating},
+        )
+
+    def _mk(title: str) -> dict[str, Any]:
+        return {
+            "title": title,
+            "creator": "Director",
+            "translator": "",
+            "release_year": 1995,
+            "genres": ["Horror"],
+            "subgenre": "Atmospheric horror",
+            "description": "Premise.",
+            "why_it_fits": "Fits.",
+            "vibe_tags": ["Bleak"],
+            "runtime_or_pages": "1h 40m",
+        }
+
+    # Pass 1 returns 3 collisions (The Thing, Cemetery Man, Deep Red) + 1 fresh pick -> triggers top-up!
+    pass1 = {
+        "trail_title": "Italian Gothic & Giallo",
+        "picks": [_mk("The Thing"), _mk("Cemetery Man"), _mk("Deep Red"), _mk("When Evil Lurks")],
+        "pivot_chips": ["1970s", "Folk horror", "Faster"],
+    }
+    pass2 = {
+        "trail_title": "Italian Gothic & Giallo",
+        "picks": [_mk("Possession"), _mk("Cure"), _mk("The Wailing"), _mk("Pulse")],
+        "pivot_chips": ["1970s", "Folk horror", "Faster"],
+    }
+    seen_prompts: list[str] = []
+
+    def _fake_agy(*_args: Any, **kwargs: Any) -> tuple[dict[str, Any], str]:
+        seen_prompts.append(str(kwargs.get("user_prompt") or ""))
+        return (pass1 if len(seen_prompts) == 1 else pass2), "gemini-helium-medium"
+
+    with patch("app.picks_ai.call_agy_json", side_effect=_fake_agy):
+        res = client.post(
+            "/api/explore/start",
+            json={
+                "medium": "movie",
+                "genre": "Horror",
+                "refiners": {"include_shelf": False},
+                "verify_external": False,
+            },
+        )
+    assert res.status_code == 200
+    assert len(seen_prompts) == 2
+    # Both consumed AND want movies must be in the prompt's exclusion list when include_shelf=False
+    assert "The Thing" in seen_prompts[0]
+    assert "Cemetery Man" in seen_prompts[0]
+    assert "Deep Red" in seen_prompts[0]
+    # Top-up prompt lists the already-picked & collided titles and yields 4 full picks
+    assert "When Evil Lurks" in seen_prompts[1]
+    assert "Cemetery Man" in seen_prompts[1]
+    titles = [p["title"] for p in res.json()["active_step"]["picks"]]
+    assert len(titles) == 4
+    assert titles == ["When Evil Lurks", "Possession", "Cure", "The Wailing"]
+
+    # Starting a second Horror trail passes the prior trail title so angles stay distinct
+    seen_prompts.clear()
+    with patch("app.picks_ai.call_agy_json", side_effect=_fake_agy):
+        res2 = client.post(
+            "/api/explore/start",
+            json={"medium": "movie", "genre": "Horror", "verify_external": False},
+        )
+    assert res2.status_code == 200
+    assert "Italian Gothic & Giallo" in seen_prompts[0]
