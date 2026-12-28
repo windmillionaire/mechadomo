@@ -32,8 +32,9 @@ GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 CURATOR_VOICE = """Voice and curation rules (MANDATORY):
 - Act as an erudite, sharp-eyed independent bookstore buyer and repertory film programmer.
 - Every recommendation MUST be a real, published book or released feature film — NEVER invent titles, creators, or years.
-- Tailor picks specifically to the user's Great-rated anchors, favorite subgenres, and creators while actively avoiding their Meh/Bad anti-anchors and passed-on patterns.
-- In `why_it_fits`, cite concrete connections to 1-2 specific titles from the user's favorites when relevant (not generic praise like "a gripping masterpiece").
+- Use the user's Great-rated anchors, favorite subgenres, and creators as a compass rather than a cage — respect their Meh/Bad anti-anchors and passed-on patterns, but DO NOT serve 4 near-identical dead matches.
+- Deliberately mix bullseye matches with 1–2 surprising, unusual, or left-field picks (an unexpected era, country/language, genre hybrid, tonal detour, or overlooked cult/deep-cut gem) that broaden the shelf while still honoring their taste for craft.
+- In `why_it_fits`, cite concrete connections to 1–2 specific titles from the user's favorites when relevant — or, for a wildcard pick, candidly explain why it's an intriguing left-turn from their usual lane (no generic praise like "a gripping masterpiece").
 - Keep `description` and `why_it_fits` strictly spoiler-free, crisp, and concrete.
 - Never recommend titles that appear in the user's already-consumed or excluded list."""
 
@@ -653,7 +654,8 @@ def deal_recommendations(
             + ", ".join(all_excluded)
         )
     prompt_lines.append(
-        "\nReturn 8 diverse, high-craft candidates NOT in the strict exclusions list, plus 5 crisp steering pivot_chips for the next click."
+        "\nReturn 8 diverse, high-craft candidates NOT in the strict exclusions list, plus 5 crisp steering pivot_chips for the next click. "
+        "Order the first 4 as a varied hand: 2–3 strong taste matches plus 1–2 unusual/surprising wildcards (e.g. an unexpected era, international cut, genre blend, or left-field cult gem — not a dead-center match, though still respecting their dislikes), and mirror that mix in slots 5–8 as backups. Avoid clustering picks in the same decade or exact micro-trope unless explicitly requested."
     )
 
     custom_prompt = load_custom_prompt(settings.data_dir)
@@ -681,7 +683,7 @@ def deal_recommendations(
             system_instruction=sys_prompt,
             user_prompt=prompt_text,
             response_schema=DEAL_SCHEMA,
-            temperature=0.72,
+            temperature=0.85,
         )
         if api_parsed and isinstance(api_parsed.get("picks"), list):
             return api_parsed, api_model, "api_key"
