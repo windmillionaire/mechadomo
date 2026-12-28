@@ -42,6 +42,7 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "decisions",
         "schedule",
         "learn",
+        "picks",
     ):
         (tmp_path / "apps" / app_dir).mkdir(parents=True)
     return tmp_path

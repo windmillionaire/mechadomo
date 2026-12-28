@@ -1,0 +1,16 @@
+{
+  "name": "Picks",
+  "short_name": "Picks",
+  "description": "Interactive book & movie suggestions tuned to your library",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#7a4424",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}

@@ -59,7 +59,7 @@ _PLACEHOLDER_EMAIL_LOCALS = frozenset(
 
 def _sample_custom_app(
     *,
-    port: int = 8200,
+    port: int = 8210,
     subdomain: str = "notes",
     service_name: str = "notes-lab",
     runtime_dir: str = "notes-lab",
@@ -114,6 +114,7 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
         "decisions",
         "schedule",
         "learn",
+        "picks",
     }
     for key, spec in cat.apps.items():
         assert spec.app_dir(ROOT).is_dir(), f"Missing app dir for {key}: {spec.path}"
@@ -130,6 +131,10 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     assert learn.extra_subdomains == {"artifacts": "artifacts"}
     assert learn.extra_subdomain_paths == {"artifacts": "/learn"}
     assert "YOUTUBE_API_KEY" in learn.optional_secrets
+
+    picks = cat.get("picks")
+    assert picks.ports == {"main": 8200}
+    assert "TMDB_API_KEY" in picks.optional_secrets
 
     health = cat.get("health")
     assert "PUSH_API_TOKEN" in health.optional_secrets
@@ -176,7 +181,7 @@ def test_catalog_report_lists_modules_and_bridges() -> None:
     report = build_catalog_report(ROOT, check_runtime=False)
     assert catalog_summary is build_catalog_report
     assert report["status"] == "ok"
-    assert len(report["apps"]) == 12
+    assert len(report["apps"]) == 13
     spending = next(a for a in report["apps"] if a["key"] == "spending")
     assert spending["optional_bridges_from"] == ["portfolio"]
     assert "optional_bridge_from" not in spending

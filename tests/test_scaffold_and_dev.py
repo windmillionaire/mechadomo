@@ -45,7 +45,7 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
 
     res1 = scaffold_app(root, "meals", "Meal Planner", tagline="Family meal prep & recipes")
     assert res1["ok"] is True
-    assert res1["port"] == 8200
+    assert res1["port"] == 8210
     assert res1["path"] == "apps/meals"
     assert (root / "catalog.local.json").is_file()
     # Root catalog.json is never mutated so git pull never conflicts
@@ -54,12 +54,12 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     # Catalog loader picks up the newly scaffolded app automatically
     cat = load_catalog(root)
     assert "meals" in cat.apps
-    assert cat.get("meals").main_port == 8200
+    assert cat.get("meals").main_port == 8210
 
-    # A second scaffolded app gets the next unused port (8210) and distinct jewel accent
+    # A second scaffolded app gets the next unused port (8220) and distinct jewel accent
     res2 = scaffold_app(root, "books", "Book Club", tagline="Reading list")
     assert res2["ok"] is True
-    assert res2["port"] == 8210
+    assert res2["port"] == 8220
     assert res2["accent"]["light"] != res1["accent"]["light"]
 
     # Actually run the generated test_app.py (including assert_ux_and_autofill_hygiene!)

@@ -520,6 +520,42 @@
         "exclude_globs": ["data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["domains_catalog"]
+    },
+    "picks": {
+      "name": "Picks",
+      "tagline": "Interactive taste-driven book & movie suggestions with verified covers, trailers, personal library filtering, and optional external sync",
+      "category": "personal",
+      "path": "apps/picks",
+      "group": "advisor",
+      "accent": {
+        "name": "Warm Umber",
+        "light": "#7a4424",
+        "dark": "#e8a57d"
+      },
+      "ports": {
+        "main": 8200
+      },
+      "subdomains": {
+        "main": "picks"
+      },
+      "env_prefix": "PICKS",
+      "origin_env": "PICKS_ORIGIN",
+      "port_env": "PICKS_PORT",
+      "run_module": "app.run_server",
+      "service_name": "picks",
+      "runtime_dir": "picks",
+      "activity_env": "PICKS_ACTIVITY_FILE",
+      "dev_bypass_env": "PICKS_DEV_BYPASS_EMAIL",
+      "agent_image_env": "PICKS_AGENT_IMAGE",
+      "sandbox_network_env": "PICKS_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": ["TMDB_API_KEY", "YOUTUBE_API_KEY"],
+      "backup": {
+        "sqlite_db": "data/picks.db",
+        "include_globs": ["data/custom_*"],
+        "exclude_globs": ["data/users/**"]
+      },
+      "customization_hooks": []
     }
   }
 }

@@ -1,0 +1,451 @@
+"""Automated tests for Picks (UX/autofill hygiene, API, trails, verification, and sync hooks)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+from toolbox_core.testing import assert_ux_and_autofill_hygiene
+
+from app.config import Settings
+from app.main import create_app
+from app.media_verify import verify_book_open_library, verify_movie_tmdb
+
+APP_DIR = Path(__file__).resolve().parents[1]
+
+
+def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    defaults: dict[str, Any] = {
+        "app_key": "picks",
+        "app_name": "Picks",
+        "tagline": "Test workspace",
+        "origin": "http://127.0.0.1:8200",
+        "port": 8200,
+        "app_secret_key": "a" * 64,
+        "google_oauth_client_id": "test-client.apps.googleusercontent.com",
+        "admin_emails": frozenset({"admin@example.com"}),
+        "member_emails": frozenset(),
+        "allowlist_file": None,
+        "wake_origin": "",
+        "base_domain": "",
+        "dev_bypass_email": "",
+        "data_dir": tmp_path / "data",
+        "db_path": tmp_path / "data" / "picks.db",
+        "activity_file": tmp_path / "data" / ".last-active",
+        "gemini_api_key": "",
+        "tmdb_api_key": "",
+        "youtube_api_key": "",
+        "admin_gemini_dir": tmp_path / "empty-gemini",
+    }
+    defaults.update(overrides)
+    return Settings(**defaults)
+
+
+def test_ux_and_autofill_hygiene() -> None:
+    assert_ux_and_autofill_hygiene(APP_DIR)
+    static_dir = APP_DIR / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    js = (static_dir / "app.js").read_text(encoding="utf-8")
+    combined = (html + "\n" + js).lower()
+    for banned in ("rabbit hole", "rabbit-hole", "gemini-helium"):
+        assert banned not in combined
+    for glyph in ("←", "→", "↑", "↓", "↗", "‹", "›", "&larr;", "&rarr;", "&darr;", "&rsaquo;", "\\u2197", "\\u203a"):
+        assert glyph not in html.lower() and glyph not in js.lower(), f"Found unaligned Unicode arrow {glyph!r}"
+
+
+def test_healthz_public_config_and_me_auth_boundary(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path))
+    client = TestClient(app)
+
+    hz = client.get("/healthz")
+    assert hz.status_code == 200
+    assert hz.json() == {"ok": True, "app": "picks"}
+
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    assert pub.json()["app_key"] == "picks"
+    assert pub.json()["app_name"] == "Picks"
+
+    assert client.get("/api/me").status_code == 401
+
+
+def test_library_crud_csv_and_taste_summary(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    me = client.get("/api/me")
+    assert me.status_code == 200
+    assert me.json()["user"]["email"] == "admin@example.com"
+    assert "suite_apps" in me.json()["suite"]
+
+    # Add book & movie
+    r1 = client.post(
+        "/api/library",
+        json={
+            "medium": "book",
+            "title": "The Friends of Eddie Coyle",
+            "creator": "George V. Higgins",
+            "release_year": 1970,
+            "genres": ["Crime"],
+            "subgenre": "Boston noir",
+            "status": "consumed",
+            "rating": "Great",
+        },
+    )
+    assert r1.status_code == 200
+    item_id = r1.json()["item"]["id"]
+    assert r1.json()["created"] is True
+
+    # CSV import
+    csv_payload = (
+        "Title,Author,Release Year,Genre,Subgenre,Read,Rating\n"
+        "Pachinko,Min Jin Lee,2017,Fiction,Historical fiction,true,Great\n"
+        "The Dry,Jane Harper,2016,Crime,Rural mystery,false,\n"
+    )
+    imp = client.post("/api/library/import-csv", json={"medium": "book", "csv_text": csv_payload})
+    assert imp.status_code == 200
+    assert imp.json()["created"] == 2
+
+    # Taste summary reflects ratings & genres
+    taste = client.get("/api/taste?medium=book")
+    assert taste.status_code == 200
+    t = taste.json()["taste"]
+    assert t["total"] == 3
+    assert t["counts"]["consumed"] == 2
+    assert t["counts"]["want"] == 1
+    assert t["ratings"]["Great"] == 2
+
+    # Taste notes save
+    notes_res = client.put(
+        "/api/taste/notes",
+        json={"medium": "book", "notes": "Love tight procedural dialogue."},
+    )
+    assert notes_res.status_code == 200
+    assert "procedural" in notes_res.json()["notes"]
+
+    # Patch & export CSV/JSON
+    patched = client.patch(f"/api/library/{item_id}", json={"notes": "All-time favorite"})
+    assert patched.status_code == 200
+    assert patched.json()["item"]["notes"] == "All-time favorite"
+
+    exp_csv = client.get("/api/export?format=csv&medium=book")
+    assert exp_csv.status_code == 200
+    assert "Pachinko" in exp_csv.text
+
+    exp_json = client.get("/api/export?format=json")
+    assert exp_json.status_code == 200
+    assert len(exp_json.json()["books"]) == 3
+
+
+def test_explore_trail_dedupe_and_shelf_toggle(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    # Mark one fallback book as already consumed and one as want
+    client.post(
+        "/api/library",
+        json={
+            "medium": "book",
+            "title": "The Hot Rock",
+            "creator": "Donald E. Westlake",
+            "status": "consumed",
+            "rating": "Great",
+        },
+    )
+    client.post(
+        "/api/library",
+        json={
+            "medium": "book",
+            "title": "Piranesi",
+            "creator": "Susanna Clarke",
+            "status": "want",
+        },
+    )
+
+    # Start exploration without include_shelf -> neither Hot Rock nor Piranesi should appear
+    res = client.post(
+        "/api/explore/start",
+        json={
+            "medium": "book",
+            "genre": "Crime",
+            "refiners": {"include_shelf": False},
+            "verify_external": False,
+        },
+    )
+    assert res.status_code == 200
+    step = res.json()["active_step"]
+    titles = [p["title"] for p in step["picks"]]
+    assert "The Hot Rock" not in titles
+    assert "Piranesi" not in titles
+    assert "The Gone World" in titles
+    assert len(step["pivot_chips"]) >= 3
+
+    # Start with include_shelf=True -> Piranesi surfaces tagged on_shelf=True, Hot Rock still excluded
+    res2 = client.post(
+        "/api/explore/start",
+        json={
+            "medium": "book",
+            "genre": "Fantasy",
+            "refiners": {"include_shelf": True},
+            "verify_external": False,
+        },
+    )
+    assert res2.status_code == 200
+    picks2 = res2.json()["active_step"]["picks"]
+    by_title = {p["title"]: p for p in picks2}
+    assert "The Hot Rock" not in by_title
+    assert by_title["Piranesi"]["on_shelf"] is True
+
+    # Branch / refine trail creates child step with breadcrumb lineage
+    trail_id = res.json()["trail"]["id"]
+    ref = client.post(
+        "/api/explore/refine",
+        json={
+            "trail_id": trail_id,
+            "parent_step_id": step["id"],
+            "anchor_title": "The Gone World",
+            "label": "Like The Gone World",
+            "steer_prompt": "Darker & more procedural",
+            "verify_external": False,
+        },
+    )
+    assert ref.status_code == 200
+    assert len(ref.json()["trail"]["steps"]) == 2
+    assert ref.json()["active_step"]["parent_step_id"] == step["id"]
+
+    # Deep look endpoint
+    dl = client.post(
+        "/api/explore/deep-look",
+        json={"medium": "book", "title": "The Gone World", "creator": "Tom Sweterlitsch"},
+    )
+    assert dl.status_code == 200
+    assert dl.json()["deep_look"]["pitch"]
+
+
+def test_sync_hook_writeback_only_for_consumed(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    hook_file = data_dir / "custom_sync_hook.py"
+    hook_file.write_text(
+        """
+CONNECTOR_INFO = {"name": "Mock External", "writeback_policy": "consumed_only"}
+PUSHED = []
+
+def check_ready():
+    return {"ready": True, "detail": "ok"}
+
+def push_items(items, *, db_path, user_email):
+    out = []
+    for it in items:
+        PUSHED.append((it["id"], it["title"], it["status"], it["rating"]))
+        out.append({
+            "item_id": it["id"],
+            "status": "synced",
+            "external_id": "hash:1234567890ab",
+            "external_url": "https://example.test/pages/abc",
+        })
+    return out
+
+def pull_items(*, db_path, user_email, full=False):
+    return {"ok": True, "fetched": 2, "created": 1, "updated": 1, "full": full}
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(
+        settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"),
+        sync_debounce_seconds=60.0,  # hold timer so we test explicit flush deterministically
+    )
+    client = TestClient(app)
+
+    # Want MUST NOT queue writeback
+    w = client.post(
+        "/api/library",
+        json={"medium": "movie", "title": "Thief", "creator": "Michael Mann", "status": "want"},
+    )
+    assert w.status_code == 200
+    assert w.json()["sync_queued"] is False
+    assert w.json()["item"]["external_sync_status"] == ""
+
+    # Pass MUST NOT queue writeback
+    p = client.post(
+        "/api/library",
+        json={"medium": "movie", "title": "Skip Me", "status": "passed", "pass_reason": "not_taste"},
+    )
+    assert p.status_code == 200
+    assert p.json()["sync_queued"] is False
+
+    # Consumed + Rating MUST queue writeback
+    c = client.post(
+        "/api/library",
+        json={
+            "medium": "movie",
+            "title": "Prisoners",
+            "creator": "Denis Villeneuve",
+            "status": "consumed",
+            "rating": "Great",
+        },
+    )
+    assert c.status_code == 200
+    assert c.json()["sync_queued"] is True
+    assert c.json()["item"]["external_sync_status"] == "pending"
+    cid = c.json()["item"]["id"]
+
+    # Flush pushes only the consumed item and records external_id/url
+    fl = client.post("/api/sync/flush")
+    assert fl.status_code == 200
+    assert fl.json()["result"]["synced"] == 1
+
+    lib = client.get("/api/library?medium=movie&status=consumed")
+    item = [x for x in lib.json()["items"] if x["id"] == cid][0]
+    assert item["external_sync_status"] == "synced"
+    assert item["external_id"] == "hash:1234567890ab"
+    assert item["external_url"] == "https://example.test/pages/abc"
+
+    # Pull endpoint works
+    pull = client.post("/api/sync/pull", json={"full": False})
+    assert pull.status_code == 200
+    assert pull.json()["result"]["fetched"] == 2
+
+
+def test_media_verifiers_mocked() -> None:
+    ol_resp = MagicMock(status_code=200)
+    ol_resp.json.return_value = {
+        "docs": [
+            {
+                "title": "The Gone World",
+                "author_name": ["Tom Sweterlitsch"],
+                "first_publish_year": 2018,
+                "cover_i": 823456,
+                "number_of_pages_median": 383,
+            }
+        ]
+    }
+    with patch("app.media_verify.requests.get", return_value=ol_resp):
+        info = verify_book_open_library("The Gone World", "Tom Sweterlitsch")
+        assert info["verified"] is True
+        assert info["cover_url"] == "https://covers.openlibrary.org/b/id/823456-M.jpg"
+        assert info["runtime_or_pages"] == "~383 pp."
+
+    tmdb_search = MagicMock(status_code=200)
+    tmdb_search.json.return_value = {
+        "results": [{"id": 146233, "title": "Prisoners", "release_date": "2013-09-19"}]
+    }
+    tmdb_detail = MagicMock(status_code=200)
+    tmdb_detail.json.return_value = {
+        "id": 146233,
+        "title": "Prisoners",
+        "release_date": "2013-09-19",
+        "runtime": 153,
+        "poster_path": "/uhviyknTT5cEQXbn6vWIqfM4vGm.jpg",
+        "credits": {"crew": [{"job": "Director", "name": "Denis Villeneuve"}]},
+        "videos": {
+            "results": [
+                {"site": "YouTube", "type": "Trailer", "official": True, "key": "bpXfcTF6iVk"}
+            ]
+        },
+        "genres": [{"name": "Drama"}, {"name": "Thriller"}],
+    }
+    with patch("app.media_verify.requests.get", side_effect=[tmdb_search, tmdb_detail]):
+        m_info = verify_movie_tmdb("Prisoners", "Denis Villeneuve", 2013, tmdb_key="test-v3-key")
+        assert m_info["verified"] is True
+        assert m_info["creator"] == "Denis Villeneuve"
+        assert m_info["runtime_or_pages"] == "2h 33m"
+        assert m_info["trailer_url"] == "https://www.youtube.com/watch?v=bpXfcTF6iVk"
+        assert "w342" in m_info["cover_url"]
+
+
+def test_library_per_status_genre_counts(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    # 2 read Sci-Fi books, 1 unread Thriller book
+    for title, genres, status, rating in [
+        ("Dune", ["Sci-Fi"], "consumed", "Great"),
+        ("Hyperion", ["Sci-Fi"], "consumed", "Good"),
+        ("Rogue Male", ["Thriller"], "want", ""),
+    ]:
+        r = client.post(
+            "/api/library",
+            json={"medium": "book", "title": title, "genres": genres, "status": status, "rating": rating},
+        )
+        assert r.status_code == 200
+
+    want_res = client.get("/api/library?medium=book&status=want")
+    assert want_res.status_code == 200
+    assert want_res.json()["genres"] == [{"name": "Thriller", "count": 1}]
+
+    consumed_res = client.get("/api/library?medium=book&status=consumed")
+    assert consumed_res.status_code == 200
+    assert consumed_res.json()["genres"] == [{"name": "Sci-Fi", "count": 2}]
+
+    great_res = client.get("/api/library?medium=book&status=consumed&rating=Great")
+    assert great_res.status_code == 200
+    assert great_res.json()["genres"] == [{"name": "Sci-Fi", "count": 1}]
+
+    taste_res = client.get("/api/taste?medium=book")
+    assert taste_res.status_code == 200
+    gbs = taste_res.json()["taste"]["genres_by_status"]
+    assert gbs["want"] == [{"name": "Thriller", "count": 1}]
+    assert gbs["consumed"] == [{"name": "Sci-Fi", "count": 2}]
+    assert gbs["all"] == [{"name": "Sci-Fi", "count": 2}, {"name": "Thriller", "count": 1}]
+
+
+def test_admin_uses_agy_subscription_and_member_uses_gemini_api(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    fake_deal = {
+        "trail_title": "Cold War Espionage",
+        "picks": [
+            {
+                "title": "The Spy Who Came in from the Cold",
+                "creator": "John le Carré",
+                "translator": "",
+                "release_year": 1963,
+                "genres": ["Thriller"],
+                "subgenre": "Cold War espionage",
+                "description": "A burnt-out British agent takes one last assignment in East Berlin.",
+                "why_it_fits": "Taut, unsentimental tradecraft.",
+                "vibe_tags": ["Bleak", "Tradecraft"],
+                "runtime_or_pages": "~240 pp.",
+            }
+        ],
+        "pivot_chips": ["Bleaker", "Modern era", "Non-English"],
+    }
+
+    with (
+        patch("app.picks_ai.call_agy_json", return_value=(fake_deal, "gemini-helium-medium")) as mock_agy,
+        patch("app.picks_ai.call_gemini_json", return_value=(fake_deal, "gemini-helium")) as mock_api,
+    ):
+        res = client.post(
+            "/api/explore/start",
+            json={"medium": "book", "genre": "Thriller", "verify_external": False},
+        )
+        assert res.status_code == 200
+        assert mock_agy.call_count == 1
+        assert mock_api.call_count == 0
+        assert res.json()["active_step"]["model_used"] == "gemini-helium-medium"
+
+    # Member (or admin_auth_mode=api_key) routes to Gemini API, never agy subscription
+    from dataclasses import replace
+
+    member_settings = replace(
+        _make_settings(tmp_path / "m", dev_bypass_email="member@example.com"),
+        member_emails=frozenset({"member@example.com"}),
+    )
+    member_client = TestClient(create_app(settings=member_settings))
+    with (
+        patch("app.picks_ai.call_agy_json", return_value=(fake_deal, "gemini-helium-medium")) as mock_agy2,
+        patch("app.picks_ai.call_gemini_json", return_value=(fake_deal, "gemini-helium")) as mock_api2,
+    ):
+        res2 = member_client.post(
+            "/api/explore/start",
+            json={"medium": "book", "genre": "Thriller", "verify_external": False},
+        )
+        assert res2.status_code == 200
+        assert mock_agy2.call_count == 0
+        assert mock_api2.call_count == 1
