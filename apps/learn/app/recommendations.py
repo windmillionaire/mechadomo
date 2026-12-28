@@ -95,9 +95,14 @@ def _parse_iso_duration(raw: str | None) -> int:
     return int(m.group(1) or 0) * 3600 + int(m.group(2) or 0) * 60 + int(m.group(3) or 0)
 
 
+def _google_book_search_url(title: str, author: str = "") -> str:
+    q = " ".join(part for part in (title.strip(), author.strip(), "book") if part)
+    return f"https://www.google.com/search?q={quote_plus(q)}"
+
+
 def verify_book_open_library(title: str, author: str, *, timeout: int = 8) -> dict[str, Any]:
-    """Verify a recommended book against Open Library Search API (free, zero-key)."""
-    fallback_url = f"https://openlibrary.org/search?q={quote_plus(f'{title} {author}'.strip())}"
+    """Verify book metadata (cover & year) via Open Library while linking to a Google search query."""
+    search_url = _google_book_search_url(title, author)
     try:
         resp = requests.get(
             OPEN_LIBRARY_SEARCH,
@@ -106,26 +111,26 @@ def verify_book_open_library(title: str, author: str, *, timeout: int = 8) -> di
             timeout=timeout,
         )
         if resp.status_code != 200:
-            return {"verified": False, "url": fallback_url, "thumbnail_url": "", "year": ""}
+            return {"verified": False, "url": search_url, "thumbnail_url": "", "year": ""}
         docs = (resp.json() or {}).get("docs") or []
         if not docs:
-            return {"verified": False, "url": fallback_url, "thumbnail_url": "", "year": ""}
+            return {"verified": False, "url": search_url, "thumbnail_url": "", "year": ""}
         best = docs[0]
-        work_key = str(best.get("key") or "").strip()
         cover_i = best.get("cover_i")
         year = str(best.get("first_publish_year") or "")
+        matched_title = str(best.get("title") or title)
         matched_author = ", ".join(best.get("author_name") or [])[:120] or author
         return {
             "verified": True,
-            "url": f"https://openlibrary.org{work_key}" if work_key.startswith("/") else fallback_url,
+            "url": _google_book_search_url(matched_title, matched_author),
             "thumbnail_url": f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else "",
             "year": year,
-            "matched_title": str(best.get("title") or title),
+            "matched_title": matched_title,
             "matched_author": matched_author,
         }
     except (requests.RequestException, ValueError) as exc:
         logger.debug("Open Library lookup failed for %r: %s", title, exc)
-        return {"verified": False, "url": fallback_url, "thumbnail_url": "", "year": ""}
+        return {"verified": False, "url": search_url, "thumbnail_url": "", "year": ""}
 
 
 def _search_youtube_candidates(
@@ -263,19 +268,21 @@ def generate_recommendations(
                 if verify_external
                 else {
                     "verified": False,
-                    "url": f"https://openlibrary.org/search?q={quote_plus(f'{title} {author}'.strip())}",
+                    "url": _google_book_search_url(title, author),
                     "thumbnail_url": "",
                     "year": "",
                 }
             )
+            final_title = ol.get("matched_title") or title
+            final_author = ol.get("matched_author") or author
             books_out.append(
                 {
                     "kind": "book",
-                    "title": ol.get("matched_title") or title,
-                    "creator": ol.get("matched_author") or author,
+                    "title": final_title,
+                    "creator": final_author,
                     "angle": str(b.get("angle") or "Recommended read").strip()[:50],
                     "why": str(b.get("why") or "").strip()[:360],
-                    "url": ol["url"],
+                    "url": _google_book_search_url(final_title, final_author),
                     "thumbnail_url": ol.get("thumbnail_url") or "",
                     "year": ol.get("year") or "",
                     "verified": bool(ol.get("verified")),
@@ -381,10 +388,10 @@ def generate_recommendations(
             {
                 "kind": "book",
                 "title": f"Explore books on {scope_label}",
-                "creator": "Open Library",
-                "angle": "Catalog search",
-                "why": "Configure GEMINI_API_KEY for tailored curated book recommendations.",
-                "url": f"https://openlibrary.org/search?q={q_enc}",
+                "creator": "Google Search",
+                "angle": "Book search",
+                "why": "Browse top-rated books and reviews on this subject.",
+                "url": _google_book_search_url(f"best books on {scope_label}"),
                 "thumbnail_url": "",
                 "year": "",
                 "verified": False,

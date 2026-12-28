@@ -52,6 +52,9 @@ const state = {
   reviewReviewedToday: 0,
   allCards: [],
   atlas: null,
+  atlasDomainFilter: "",
+  atlasPageLimit: 40,
+  atlasDetailLesson: null,
   shelfKindFilter: "",
   shelfStatusFilter: "",
   // AI Guide drawer
@@ -62,6 +65,7 @@ const state = {
   advisorAutoScroll: true,
   artifactContext: "",
   activeArtifact: null,
+  activeArtifactLesson: null,
   editingCardId: null,
   offlineMode: false,
   pendingSyncCount: 0,
@@ -213,14 +217,15 @@ const els = {
   cardSearchInput: $("card-search-input"),
   deckList: $("deck-list"),
   // Atlas
-  atlasRecentRecsBtn: $("atlas-recent-recs-btn"),
-  atlasStatsGrid: $("atlas-stats-grid"),
-  shelfCountBadge: $("shelf-count-badge"),
-  atlasRecsPanel: $("atlas-recs-panel"),
+  atlasTopBar: $("atlas-top-bar"),
+  atlasSummarySub: $("atlas-summary-sub"),
+  atlasShelfToggleBtn: $("atlas-shelf-toggle-btn"),
+  atlasDomainFilters: $("atlas-domain-filters"),
   atlasTrailsView: $("atlas-trails-view"),
+  atlasTopicDetail: $("atlas-topic-detail"),
   atlasShelfView: $("atlas-shelf-view"),
   atlasSearchInput: $("atlas-search-input"),
-  atlasDomainsList: $("atlas-domains-list"),
+  atlasTopicsList: $("atlas-topics-list"),
   shelfKindFilters: $("shelf-kind-filters"),
   shelfStatusFilters: $("shelf-status-filters"),
   shelfList: $("shelf-list"),
@@ -741,8 +746,12 @@ function updateHash({ push = false } = {}) {
   if (state.activeTab === "explore" && state.activeLesson?.id) {
     params.set("lesson", state.activeLesson.id);
   }
-  if (state.activeTab === "atlas" && state.atlasView !== "trails") {
-    params.set("atlas", state.atlasView);
+  if (state.activeTab === "atlas") {
+    if (state.atlasView !== "trails") {
+      params.set("atlas", state.atlasView);
+    } else if (state.atlasDetailLesson?.id) {
+      params.set("topic", state.atlasDetailLesson.id);
+    }
   }
   if (state.activeTab === "review" && state.reviewView !== "session") {
     params.set("review", state.reviewView);
@@ -771,6 +780,7 @@ async function applyHashState({ resetDefaults = false } = {}) {
     }
     const tab = params.get("tab") || (resetDefaults ? "explore" : state.activeTab);
     const lessonId = params.get("lesson");
+    const atlasTopicId = params.get("topic");
     const atlasView = params.get("atlas") || (resetDefaults ? "trails" : state.atlasView);
     const reviewView = params.get("review") || (resetDefaults ? "session" : state.reviewView);
 
@@ -783,11 +793,23 @@ async function applyHashState({ resetDefaults = false } = {}) {
       state.reviewView = reviewView;
     }
 
-    await switchTab(["explore", "review", "atlas"].includes(tab) ? tab : "explore", { skipHash: true });
+    const resolvedTab = ["explore", "review", "atlas"].includes(tab) ? tab : "explore";
+    if (resolvedTab === "atlas" && !atlasTopicId && resetDefaults && state.atlasDetailLesson) {
+      state.atlasDetailLesson = null;
+    }
+
+    await switchTab(resolvedTab, { skipHash: true });
     if (lessonId && (!state.activeLesson || state.activeLesson.id !== lessonId)) {
       await openLesson(lessonId, { skipHash: true });
     } else if (!lessonId && resetDefaults && state.activeTab === "explore") {
       showExploreHome({ skipHash: true });
+    }
+    if (state.activeTab === "atlas") {
+      if (atlasTopicId) {
+        await openAtlasTopicDetail(atlasTopicId, { skipHash: true });
+      } else if (resetDefaults && state.atlasDetailLesson) {
+        closeAtlasTopicDetail({ skipHash: true });
+      }
     }
   } finally {
     _applyingHistory = false;
@@ -818,11 +840,21 @@ async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
   if (tab === "review") {
     await loadReviewData();
   } else if (tab === "atlas") {
-    await loadAtlasData();
+    await loadAtlasData({ refreshDetail: changed && Boolean(state.atlasDetailLesson) });
   } else if (tab === "explore" && !state.activeLesson) {
     renderHomeQuickBanners();
     loadSharedInbox();
   }
+}
+
+function getContextLesson() {
+  if (state.activeArtifactLesson && els.artifactDialog?.open) {
+    return state.activeArtifactLesson;
+  }
+  if (state.activeTab === "atlas" && state.atlasDetailLesson) {
+    return state.atlasDetailLesson;
+  }
+  return state.activeLesson || null;
 }
 
 function syncTopbarShareVisibility() {
@@ -1189,7 +1221,7 @@ async function startSurpriseLesson() {
   }
 }
 
-async function openLesson(lessonId, { skipHash = false, pushHistory = true } = {}) {
+async function openLesson(lessonId, { skipHash = false, pushHistory = true, autoAction = "" } = {}) {
   const changed = state.activeLesson?.id !== lessonId;
   await switchTab("explore", { skipHash: true });
   setLessonLoading("Loading lesson...", "");
@@ -1201,6 +1233,18 @@ async function openLesson(lessonId, { skipHash = false, pushHistory = true } = {
     }
     renderActiveLesson();
     if (!skipHash) updateHash({ push: pushHistory && changed });
+    if (autoAction === "view-quiz" && data.lesson.quiz) {
+      renderQuizPanel(data.lesson.quiz, { expandCompleted: true });
+      els.lessonQuizPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+    } else if (autoAction === "new-quiz") {
+      startLessonQuiz();
+    } else if (autoAction === "gen-cards") {
+      generateLessonCardsPanel();
+    } else if (autoAction === "deepen") {
+      els.deepenLessonBtn.click();
+    } else if (autoAction === "build-artifact") {
+      els.buildArtifactBtn.click();
+    }
   } catch (err) {
     showExploreHome({ pushHistory: false });
     showToast(err.message);
@@ -1741,6 +1785,7 @@ function renderLessonArtifacts(lsn) {
 
 function openArtifactDialog(lsn, art) {
   state.activeArtifact = art;
+  state.activeArtifactLesson = lsn;
   const url = artifactUrlFor(lsn, art.path);
   if (!url) {
     showToast("Artifact preview origin is unavailable.");
@@ -2233,32 +2278,40 @@ async function startLessonQuiz() {
 
 // ── Book & YouTube Recommendations + Reading/Watch Shelf ────────────────────
 
-function renderRecommendationsInto(container, batch, { lessonId = null, lessonTitle = "" } = {}) {
+function renderRecommendationsInto(container, batch, { lessonId = null, lessonTitle = "", showHeader = true } = {}) {
   container.hidden = false;
   container.replaceChildren();
 
-  const head = document.createElement("div");
-  head.className = "section-bar";
-  const h3 = document.createElement("h3");
-  h3.textContent = `Books & Videos — ${batch.scope_label || lessonTitle || "Curated picks"}`;
-  head.append(h3);
-  container.append(head);
+  if (showHeader) {
+    const head = document.createElement("div");
+    head.className = "section-bar";
+    const h3 = document.createElement("h3");
+    h3.textContent = `Books & Videos — ${batch.scope_label || lessonTitle || "Curated picks"}`;
+    head.append(h3);
+    container.append(head);
+  }
 
   const renderGroup = (label, items, kind) => {
     if (!items || !items.length) return;
-    const sub = document.createElement("h4");
+    const block = document.createElement("div");
+    block.className = "recs-section-block";
+
+    const sub = document.createElement("div");
+    sub.className = "recs-section-label";
     sub.textContent = label;
-    sub.style.margin = "0.2rem 0";
-    container.append(sub);
+    block.append(sub);
 
-    const grid = document.createElement("div");
-    grid.className = "recs-grid";
+    const table = document.createElement("div");
+    table.className = "recs-table";
     for (const item of items) {
-      const card = document.createElement("div");
-      card.className = "rec-card";
+      const row = document.createElement("div");
+      row.className = "rec-row";
 
-      const body = document.createElement("div");
-      body.className = "rec-card-body";
+      const top = document.createElement("div");
+      top.className = "rec-row-top";
+
+      const lead = document.createElement("div");
+      lead.className = "rec-row-lead";
 
       if (item.thumbnail_url) {
         const safeThumb = safeExternalUrl(item.thumbnail_url);
@@ -2268,7 +2321,7 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
           img.alt = "";
           img.loading = "lazy";
           img.className = kind === "video" ? "rec-thumb video-thumb" : "rec-thumb";
-          body.append(img);
+          lead.append(img);
         }
       }
 
@@ -2285,33 +2338,23 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
       }
       const byline = document.createElement("div");
       byline.className = "muted tiny";
-      const bits = [item.creator, item.year, item.duration, item.angle].filter(Boolean);
+      const bits = [item.creator, item.year, item.duration].filter(Boolean);
+      if (kind === "video" && !bits.some((b) => /youtube/i.test(b))) {
+        bits.push("YouTube");
+      }
       byline.textContent = bits.join(" · ");
-
-      const why = document.createElement("p");
-      why.className = "tiny";
-      why.style.margin = "0.2rem 0 0";
-      why.textContent = item.why || "";
-      meta.append(titleEl, byline, why);
-      body.append(meta);
-
-      const actions = document.createElement("div");
-      actions.className = "rec-card-actions";
-      const ver = document.createElement("span");
-      ver.className = item.verified ? "pill pill-ok" : "badge";
-      ver.textContent = item.verified
-        ? kind === "book"
-          ? "Verified Open Library"
-          : "Verified YouTube"
-        : "Search link";
+      meta.append(titleEl, byline);
+      lead.append(meta);
 
       const saveBtn = document.createElement("button");
       saveBtn.type = "button";
-      saveBtn.className = "btn btn-secondary btn-sm";
-      saveBtn.textContent = "Save to Shelf";
+      saveBtn.className = "quiz-remember-btn";
+      const saveLbl = document.createElement("span");
+      saveLbl.textContent = "Save";
+      saveBtn.append(saveLbl);
       saveBtn.addEventListener("click", async () => {
         saveBtn.disabled = true;
-        saveBtn.textContent = "Saving...";
+        saveLbl.textContent = "Saving...";
         try {
           await apiJson("/api/shelf", {
             method: "POST",
@@ -2326,7 +2369,6 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
                 year: item.year || "",
                 duration: item.duration || "",
                 angle: item.angle || "",
-                verified: Boolean(item.verified),
               },
               domain_key: item.domain_key || "general",
               domain_name: item.domain_name || "General",
@@ -2334,50 +2376,83 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
               lesson_title: lessonTitle,
             },
           });
-          setButtonWithCheck(saveBtn, "Saved");
-          showToast("Saved to your Atlas Reading & Watch Shelf.", { durationMs: 2400 });
+          const savedBadge = document.createElement("span");
+          savedBadge.className = "pill pill-ok";
+          const sLbl = document.createElement("span");
+          sLbl.textContent = "Saved";
+          savedBadge.append(makeCheckSvg(), sLbl);
+          saveBtn.replaceWith(savedBadge);
+          if (state.atlas) {
+            loadAtlasData();
+          }
+          showToast("Saved to your Shelf.", { durationMs: 2400 });
         } catch (err) {
           saveBtn.disabled = false;
-          saveBtn.textContent = "Save to Shelf";
+          saveLbl.textContent = "Save";
           showToast(err.message);
         }
       });
 
-      actions.append(ver, saveBtn);
-      card.append(body, actions);
-      grid.append(card);
+      top.append(lead, saveBtn);
+      row.append(top);
+
+      if (item.why) {
+        const why = document.createElement("p");
+        why.className = "rec-row-why";
+        why.textContent = item.why;
+        row.append(why);
+      }
+
+      table.append(row);
     }
-    container.append(grid);
+    block.append(table);
+    container.append(block);
   };
 
-  renderGroup("Books to read", batch.books, "book");
-  renderGroup("YouTube talks & documentaries", batch.videos, "video");
+  renderGroup("Books", batch.books, "book");
+  renderGroup("Videos", batch.videos, "video");
 }
 
-async function generateRecommendationsFor(targetContainer, { scopeType, scopeKey = "", lessonId = null, lessonTitle = "" }) {
+async function generateRecommendationsFor(
+  targetContainer,
+  { scopeType, scopeKey = "", lessonId = null, lessonTitle = "", showHeader = true, scrollIntoView = true } = {},
+) {
   targetContainer.hidden = false;
   targetContainer.replaceChildren();
   const p = document.createElement("p");
   p.className = "muted";
-  p.textContent = "Curating verified books (Open Library) & YouTube videos...";
+  p.textContent = "Finding books & videos...";
   targetContainer.append(p);
-  targetContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  if (scrollIntoView) {
+    targetContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  }
 
   try {
     const res = await apiJson("/api/recommendations", {
       method: "POST",
       body: { scope_type: scopeType, scope_key: scopeKey },
     });
-    if (scopeType === "lesson" && state.activeLesson && state.activeLesson.id === scopeKey) {
-      state.activeLesson.recommendations = res.recommendations;
+    if (scopeType === "lesson") {
+      if (state.activeLesson && state.activeLesson.id === scopeKey) {
+        state.activeLesson.recommendations = res.recommendations;
+      }
+      if (state.atlasDetailLesson && state.atlasDetailLesson.id === scopeKey) {
+        state.atlasDetailLesson.recommendations = res.recommendations;
+      }
     }
-    renderRecommendationsInto(targetContainer, res.recommendations, { lessonId, lessonTitle });
+    renderRecommendationsInto(targetContainer, res.recommendations, {
+      lessonId,
+      lessonTitle,
+      showHeader,
+    });
+    return res.recommendations;
   } catch (err) {
     targetContainer.replaceChildren();
     const errP = document.createElement("p");
     errP.className = "error-banner";
     errP.textContent = err.message;
     targetContainer.append(errP);
+    return null;
   }
 }
 
@@ -2698,216 +2773,732 @@ function deleteCardWithUndo(card) {
 
 // ── Atlas Tab (Domain Trails + Visual SVG Trail Map + Shelf) ────────────────
 
-async function loadAtlasData() {
+async function loadAtlasData({ refreshDetail = false } = {}) {
   setAtlasSubView(state.atlasView);
   try {
     state.atlas = await apiJson("/api/atlas");
     renderAtlas();
+    if (refreshDetail && state.atlasDetailLesson?.id && state.atlasView === "trails") {
+      const detailId = state.atlasDetailLesson.id;
+      const fresh = await apiJson(`/api/lessons/${encodeURIComponent(detailId)}`).catch(() => null);
+      if (fresh?.lesson && state.atlasDetailLesson?.id === detailId) {
+        state.atlasDetailLesson = fresh.lesson;
+        renderAtlasTopicDetail();
+      }
+    }
   } catch (err) {
     showToast(err.message);
+  }
+}
+
+function syncAtlasShelfToggle() {
+  const savedCount = (state.atlas?.stats?.shelf_saved) || 0;
+  els.atlasShelfToggleBtn.replaceChildren();
+  if (state.atlasView === "shelf") {
+    const lbl = document.createElement("span");
+    lbl.textContent = "Topics";
+    els.atlasShelfToggleBtn.append(makeIconSvg("arrow-left"), lbl);
+  } else {
+    const lbl = document.createElement("span");
+    lbl.textContent = savedCount > 0 ? `Shelf (${savedCount})` : "Shelf";
+    els.atlasShelfToggleBtn.append(lbl);
   }
 }
 
 function setAtlasSubView(view) {
   const clean = view === "shelf" ? "shelf" : "trails";
   state.atlasView = clean;
-  els.atlasTrailsView.hidden = clean !== "trails";
+  if (clean === "shelf") {
+    state.atlasDetailLesson = null;
+  }
+  const showingDetail = clean === "trails" && Boolean(state.atlasDetailLesson);
+  els.atlasTopBar.hidden = showingDetail;
+  els.atlasTrailsView.hidden = clean !== "trails" || showingDetail;
+  els.atlasTopicDetail.hidden = !showingDetail;
   els.atlasShelfView.hidden = clean !== "shelf";
-  document.querySelectorAll("[data-atlas-view]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.atlasView === clean);
-  });
+  syncAtlasShelfToggle();
   updateHash();
+}
+
+function closeAtlasTopicDetail({ skipHash = false, pushHistory = false } = {}) {
+  state.atlasDetailLesson = null;
+  els.atlasTopBar.hidden = false;
+  els.atlasTopicDetail.hidden = true;
+  els.atlasTopicDetail.replaceChildren();
+  els.atlasTrailsView.hidden = state.atlasView !== "trails";
+  els.atlasShelfView.hidden = state.atlasView !== "shelf";
+  els.advisorContextSubtitle.textContent = state.activeLesson
+    ? `Context: ${state.activeLesson.title}`
+    : "Ask follow-ups or explore a topic";
+  if (!skipHash) updateHash({ push: pushHistory });
+}
+
+async function openAtlasTopicDetail(lessonId, { skipHash = false, pushHistory = true } = {}) {
+  const changed = state.atlasDetailLesson?.id !== lessonId;
+  state.atlasView = "trails";
+  els.atlasTopBar.hidden = true;
+  els.atlasTrailsView.hidden = true;
+  els.atlasShelfView.hidden = true;
+  els.atlasTopicDetail.hidden = false;
+  els.atlasTopicDetail.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "muted";
+  loading.textContent = "Loading topic overview...";
+  els.atlasTopicDetail.append(loading);
+  els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
+
+  try {
+    const data = await apiJson(`/api/lessons/${encodeURIComponent(lessonId)}`);
+    state.atlasDetailLesson = data.lesson;
+    renderAtlasTopicDetail();
+    if (!skipHash) updateHash({ push: pushHistory && changed });
+  } catch (err) {
+    closeAtlasTopicDetail({ skipHash: true });
+    showToast(err.message);
+  }
+}
+
+function renderAtlasTopicDetail() {
+  const lsn = state.atlasDetailLesson;
+  if (!lsn) {
+    closeAtlasTopicDetail({ skipHash: true });
+    return;
+  }
+  els.advisorContextSubtitle.textContent = `Context: ${lsn.title}`;
+  els.atlasTopicDetail.replaceChildren();
+
+  // Top nav: <- Atlas | Share | Delete
+  const nav = document.createElement("div");
+  nav.className = "reader-nav-bar no-print";
+
+  const backBtn = document.createElement("button");
+  backBtn.type = "button";
+  backBtn.className = "btn btn-ghost btn-sm";
+  const backLbl = document.createElement("span");
+  backLbl.textContent = "Atlas";
+  backBtn.append(makeIconSvg("arrow-left"), backLbl);
+  backBtn.addEventListener("click", () => closeAtlasTopicDetail({ pushHistory: false }));
+
+  const navRight = document.createElement("div");
+  navRight.className = "reader-nav-right";
+
+  const shareBtn = document.createElement("button");
+  shareBtn.type = "button";
+  shareBtn.className = "btn btn-ghost btn-sm";
+  shareBtn.textContent = "Share";
+  shareBtn.addEventListener("click", () => openShareDialog({ lesson: lsn }));
+
+  const delBtn = document.createElement("button");
+  delBtn.type = "button";
+  delBtn.className = "btn btn-danger-ghost btn-sm";
+  delBtn.textContent = "Delete";
+  delBtn.addEventListener("click", async () => {
+    const ok = await openConfirmDialog({
+      title: "Delete lesson?",
+      message: `Delete “${lsn.title}” and its sections, visuals, and quiz? Your saved flashcards remain in your Review deck.`,
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    try {
+      await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}`, { method: "DELETE" });
+      if (state.continueLesson?.id === lsn.id) state.continueLesson = null;
+      if (state.activeLesson?.id === lsn.id) state.activeLesson = null;
+      closeAtlasTopicDetail({ pushHistory: false });
+      await loadAtlasData();
+      showToast("Lesson deleted.", { durationMs: 2500 });
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  navRight.append(shareBtn, delBtn);
+  nav.append(backBtn, navRight);
+  els.atlasTopicDetail.append(nav);
+
+  // Header Overview Card
+  const card = document.createElement("section");
+  card.className = "atlas-detail-card";
+
+  const metaRow = document.createElement("div");
+  metaRow.className = "lesson-meta-row";
+  const domBadge = document.createElement("span");
+  domBadge.className = "badge";
+  domBadge.textContent = lsn.domain_name || "General";
+  metaRow.append(domBadge);
+  if (lsn.depth_mode === "deep") {
+    const dp = document.createElement("span");
+    dp.className = "pill pill-accent";
+    dp.textContent = "Deep";
+    metaRow.append(dp);
+  }
+  if (lsn.status === "completed") {
+    const fin = document.createElement("span");
+    fin.className = "pill pill-ok";
+    fin.textContent = "Finished";
+    metaRow.append(fin);
+  }
+  if (lsn.shared_by_name) {
+    const sh = document.createElement("span");
+    sh.className = "pill pill-accent";
+    sh.textContent = `Shared by ${lsn.shared_by_name}`;
+    metaRow.append(sh);
+  }
+
+  const h1 = document.createElement("h1");
+  h1.textContent = lsn.title;
+  card.append(metaRow, h1);
+
+  if (lsn.subtitle) {
+    const sub = document.createElement("p");
+    sub.className = "lesson-subtitle";
+    sub.textContent = lsn.subtitle;
+    card.append(sub);
+  }
+
+  const crumbs = lsn.breadcrumbs || [];
+  if (crumbs.length > 0) {
+    const trailLine = document.createElement("div");
+    trailLine.className = "atlas-detail-trail";
+    const fromTxt = document.createElement("span");
+    fromTxt.textContent = "From:";
+    trailLine.append(fromTxt);
+    crumbs.forEach((c, idx) => {
+      if (idx > 0) {
+        trailLine.append(makeIconSvg("chevron-right", "muted"));
+      }
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-btn";
+      btn.textContent = c.title;
+      btn.addEventListener("click", () => openAtlasTopicDetail(c.id));
+      trailLine.append(btn);
+    });
+    card.append(trailLine);
+  }
+
+  const statsBits = [];
+  statsBits.push(lsn.status === "completed" ? "Finished" : "In progress");
+  if (lsn.quiz?.status === "completed") {
+    statsBits.push(`Quiz ${lsn.quiz.score}/${lsn.quiz.total}`);
+  } else {
+    statsBits.push("No quiz yet");
+  }
+  const cardCount = (lsn.cards || []).length;
+  if (cardCount > 0) statsBits.push(`${cardCount} ${cardCount === 1 ? "card" : "cards"}`);
+  const artCount = (lsn.artifacts || []).length;
+  if (artCount > 0) statsBits.push(`${artCount} ${artCount === 1 ? "visual" : "visuals"}`);
+  const mediaCount = (lsn.media || []).length;
+  if (mediaCount > 0) statsBits.push(`${mediaCount} ${mediaCount === 1 ? "image" : "images"}`);
+
+  const statsLine = document.createElement("div");
+  statsLine.className = "atlas-detail-stats";
+  statsLine.textContent = statsBits.join(" · ");
+  card.append(statsLine);
+
+  const openLessonBtn = document.createElement("button");
+  openLessonBtn.type = "button";
+  openLessonBtn.className = "btn btn-primary btn-block";
+  const openLbl = document.createElement("span");
+  openLbl.textContent = "Open Lesson";
+  openLessonBtn.append(openLbl, makeIconSvg("arrow-right"));
+  openLessonBtn.addEventListener("click", () => openLesson(lsn.id));
+  card.append(openLessonBtn);
+
+  els.atlasTopicDetail.append(card);
+
+  // Interactive Visuals (if any generated for this topic)
+  const arts = lsn.artifacts || [];
+  if (arts.length > 0) {
+    const sec = document.createElement("section");
+    sec.className = "atlas-detail-section";
+    const head = document.createElement("div");
+    head.className = "atlas-detail-section-head";
+    const lbl = document.createElement("span");
+    lbl.className = "related-table-label";
+    lbl.textContent = "Interactive Visuals";
+    const cnt = document.createElement("span");
+    cnt.className = "related-table-count";
+    cnt.textContent = String(arts.length);
+    head.append(lbl, cnt);
+    sec.append(head);
+
+    const rows = document.createElement("div");
+    rows.className = "related-table-rows";
+    for (const art of arts) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "related-row";
+      const copy = document.createElement("span");
+      copy.className = "related-row-copy";
+      const t = document.createElement("span");
+      t.className = "related-row-title";
+      t.textContent = art.title;
+      copy.append(t);
+      if (art.summary) {
+        const s = document.createElement("span");
+        s.className = "related-row-teaser";
+        s.textContent = art.summary;
+        copy.append(s);
+      }
+      row.append(copy, makeIconSvg("arrow-right", "related-row-arrow"));
+      row.addEventListener("click", () => openArtifactDialog(lsn, art));
+      rows.append(row);
+    }
+    sec.append(rows);
+    els.atlasTopicDetail.append(sec);
+  }
+
+  // What you did & what you can still do
+  const actSec = document.createElement("section");
+  actSec.className = "atlas-detail-section";
+  const actHead = document.createElement("div");
+  actHead.className = "atlas-detail-section-head";
+  const actLbl = document.createElement("span");
+  actLbl.className = "related-table-label";
+  actLbl.textContent = "Quiz & Next Steps";
+  actHead.append(actLbl);
+  actSec.append(actHead);
+
+  const actRows = document.createElement("div");
+  actRows.className = "related-table-rows";
+
+  // 1. Quiz row
+  if (lsn.quiz?.status === "completed") {
+    const qRow = document.createElement("div");
+    qRow.className = "atlas-detail-action-row";
+    const qCopy = document.createElement("div");
+    qCopy.className = "related-row-copy";
+    const qT = document.createElement("span");
+    qT.className = "atlas-row-title";
+    qT.textContent = `Quiz · ${lsn.quiz.score}/${lsn.quiz.total}`;
+    const qS = document.createElement("span");
+    qS.className = "related-row-teaser";
+    qS.textContent = "Review saved answers or take a fresh quiz";
+    qCopy.append(qT, qS);
+
+    const qBtns = document.createElement("div");
+    qBtns.className = "atlas-detail-row-btns";
+    const viewBtn = document.createElement("button");
+    viewBtn.type = "button";
+    viewBtn.className = "btn btn-secondary btn-sm";
+    viewBtn.textContent = "View";
+    viewBtn.addEventListener("click", () => openLesson(lsn.id, { autoAction: "view-quiz" }));
+    const retakeBtn = document.createElement("button");
+    retakeBtn.type = "button";
+    retakeBtn.className = "btn btn-ghost btn-sm";
+    retakeBtn.textContent = "New quiz";
+    retakeBtn.addEventListener("click", () => openLesson(lsn.id, { autoAction: "new-quiz" }));
+    qBtns.append(viewBtn, retakeBtn);
+    qRow.append(qCopy, qBtns);
+    actRows.append(qRow);
+  } else {
+    const qRow = document.createElement("button");
+    qRow.type = "button";
+    qRow.className = "related-row";
+    const qCopy = document.createElement("span");
+    qCopy.className = "related-row-copy";
+    const qT = document.createElement("span");
+    qT.className = "related-row-title";
+    qT.textContent = "Take Quick Quiz";
+    const qS = document.createElement("span");
+    qS.className = "related-row-teaser";
+    qS.textContent = "Not taken yet";
+    qCopy.append(qT, qS);
+    qRow.append(qCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    qRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "new-quiz" }));
+    actRows.append(qRow);
+  }
+
+  // 2. Flashcards row
+  if (cardCount > 0) {
+    const cRow = document.createElement("div");
+    cRow.className = "atlas-detail-action-row";
+    const cCopy = document.createElement("div");
+    cCopy.className = "related-row-copy";
+    const cT = document.createElement("span");
+    cT.className = "atlas-row-title";
+    cT.textContent = `Flashcards · ${cardCount} saved`;
+    const cS = document.createElement("span");
+    cS.className = "related-row-teaser";
+    cS.textContent = "Browse your deck or generate more cards";
+    cCopy.append(cT, cS);
+
+    const cBtns = document.createElement("div");
+    cBtns.className = "atlas-detail-row-btns";
+    const deckBtn = document.createElement("button");
+    deckBtn.type = "button";
+    deckBtn.className = "btn btn-secondary btn-sm";
+    deckBtn.textContent = "View";
+    deckBtn.addEventListener("click", async () => {
+      state.reviewView = "browse";
+      els.cardSearchInput.value = lsn.title;
+      await switchTab("review");
+      renderDeckBrowser();
+    });
+    const moreCardsBtn = document.createElement("button");
+    moreCardsBtn.type = "button";
+    moreCardsBtn.className = "btn btn-ghost btn-sm";
+    moreCardsBtn.textContent = "+ Generate";
+    moreCardsBtn.addEventListener("click", () => openLesson(lsn.id, { autoAction: "gen-cards" }));
+    cBtns.append(deckBtn, moreCardsBtn);
+    cRow.append(cCopy, cBtns);
+    actRows.append(cRow);
+  } else {
+    const cRow = document.createElement("button");
+    cRow.type = "button";
+    cRow.className = "related-row";
+    const cCopy = document.createElement("span");
+    cCopy.className = "related-row-copy";
+    const cT = document.createElement("span");
+    cT.className = "related-row-title";
+    cT.textContent = "Generate Flashcards";
+    const cS = document.createElement("span");
+    cS.className = "related-row-teaser";
+    cS.textContent = "No cards saved for this topic yet";
+    cCopy.append(cT, cS);
+    cRow.append(cCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    cRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "gen-cards" }));
+    actRows.append(cRow);
+  }
+
+  // 3. Optional still-available enrichments
+  if (lsn.depth_mode !== "deep") {
+    const dRow = document.createElement("button");
+    dRow.type = "button";
+    dRow.className = "related-row";
+    const dCopy = document.createElement("span");
+    dCopy.className = "related-row-copy";
+    const dT = document.createElement("span");
+    dT.className = "related-row-title";
+    dT.textContent = "Go Deeper";
+    const dS = document.createElement("span");
+    dS.className = "related-row-teaser";
+    dS.textContent = "Add deeper sections to this lesson";
+    dCopy.append(dT, dS);
+    dRow.append(dCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    dRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "deepen" }));
+    actRows.append(dRow);
+  }
+
+  if (arts.length === 0) {
+    const vRow = document.createElement("button");
+    vRow.type = "button";
+    vRow.className = "related-row";
+    const vCopy = document.createElement("span");
+    vCopy.className = "related-row-copy";
+    const vT = document.createElement("span");
+    vT.className = "related-row-title";
+    vT.textContent = "Build Interactive Visual";
+    const vS = document.createElement("span");
+    vS.className = "related-row-teaser";
+    vS.textContent = "Create an interactive diagram or explorer";
+    vCopy.append(vT, vS);
+    vRow.append(vCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    vRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "build-artifact" }));
+    actRows.append(vRow);
+  }
+
+  actSec.append(actRows);
+  els.atlasTopicDetail.append(actSec);
+
+  // Books & Videos for THIS topic (cached immediately, or on-demand)
+  const recSec = document.createElement("section");
+  recSec.className = "atlas-detail-section";
+  const recHead = document.createElement("div");
+  recHead.className = "atlas-detail-section-head";
+  const recLbl = document.createElement("span");
+  recLbl.className = "related-table-label";
+  recLbl.textContent = "Books & Videos";
+  recHead.append(recLbl);
+
+  const recBody = document.createElement("div");
+  const triggerRecs = async () => {
+    recBody.className = "atlas-detail-recs-body";
+    await generateRecommendationsFor(recBody, {
+      scopeType: "lesson",
+      scopeKey: lsn.id,
+      lessonId: lsn.id,
+      lessonTitle: lsn.title,
+      showHeader: false,
+      scrollIntoView: false,
+    });
+  };
+
+  if (lsn.recommendations) {
+    const refreshBtn = document.createElement("button");
+    refreshBtn.type = "button";
+    refreshBtn.className = "btn btn-ghost btn-sm";
+    refreshBtn.textContent = "Refresh";
+    refreshBtn.addEventListener("click", triggerRecs);
+    recHead.append(refreshBtn);
+    recSec.append(recHead);
+
+    recBody.className = "atlas-detail-recs-body";
+    renderRecommendationsInto(recBody, lsn.recommendations, {
+      lessonId: lsn.id,
+      lessonTitle: lsn.title,
+      showHeader: false,
+    });
+    recSec.append(recBody);
+  } else {
+    recSec.append(recHead);
+    const findRow = document.createElement("button");
+    findRow.type = "button";
+    findRow.className = "related-row";
+    const fCopy = document.createElement("span");
+    fCopy.className = "related-row-copy";
+    const fT = document.createElement("span");
+    fT.className = "related-row-title";
+    fT.textContent = "Find Books & Videos";
+    const fS = document.createElement("span");
+    fS.className = "related-row-teaser";
+    fS.textContent = `Get tailored reading & YouTube recommendations for ${lsn.title}`;
+    fCopy.append(fT, fS);
+    findRow.append(fCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    findRow.addEventListener("click", () => {
+      findRow.remove();
+      const refreshBtn = document.createElement("button");
+      refreshBtn.type = "button";
+      refreshBtn.className = "btn btn-ghost btn-sm";
+      refreshBtn.textContent = "Refresh";
+      refreshBtn.addEventListener("click", triggerRecs);
+      recHead.append(refreshBtn);
+      recSec.append(recBody);
+      triggerRecs();
+    });
+    recSec.append(findRow);
+  }
+  els.atlasTopicDetail.append(recSec);
+
+  // Child topics explored from here (if any)
+  const children = lsn.children || [];
+  if (children.length > 0) {
+    const chSec = document.createElement("section");
+    chSec.className = "atlas-detail-section";
+    const chHead = document.createElement("div");
+    chHead.className = "atlas-detail-section-head";
+    const chLbl = document.createElement("span");
+    chLbl.className = "related-table-label";
+    chLbl.textContent = "Explored From Here";
+    const chCnt = document.createElement("span");
+    chCnt.className = "related-table-count";
+    chCnt.textContent = String(children.length);
+    chHead.append(chLbl, chCnt);
+    chSec.append(chHead);
+
+    const chRows = document.createElement("div");
+    chRows.className = "related-table-rows";
+    for (const child of children) {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "atlas-topic-row";
+      const copy = document.createElement("span");
+      copy.className = "atlas-row-copy";
+      const t = document.createElement("span");
+      t.className = "atlas-row-title";
+      t.textContent = child.title;
+      copy.append(t);
+      const right = document.createElement("span");
+      right.className = "atlas-row-right";
+      if (child.status === "completed") {
+        const dot = document.createElement("span");
+        dot.className = "ok-dot";
+        dot.title = "Finished";
+        right.append(dot);
+      }
+      right.append(makeIconSvg("chevron-right", "muted"));
+      row.append(copy, right);
+      row.addEventListener("click", () => openAtlasTopicDetail(child.id));
+      chRows.append(row);
+    }
+    chSec.append(chRows);
+    els.atlasTopicDetail.append(chSec);
+  }
 }
 
 function renderAtlas() {
   const atlas = state.atlas;
   if (!atlas) return;
 
-  // Stats grid
   const st = atlas.stats || {};
-  els.atlasStatsGrid.replaceChildren();
-  const statItems = [
-    ["Topics Explored", st.total_lessons || 0],
-    ["Domains", st.domains_explored || 0],
-    ["Flashcards", st.total_cards || 0],
-    ["Saved to Shelf", st.shelf_saved || 0],
-  ];
-  for (const [label, val] of statItems) {
-    const tile = document.createElement("div");
-    tile.className = "stat-tile";
-    const strong = document.createElement("strong");
-    strong.textContent = String(val);
-    const span = document.createElement("span");
-    span.className = "muted tiny";
-    span.textContent = label;
-    tile.append(strong, span);
-    els.atlasStatsGrid.append(tile);
-  }
+  const totalTopics = st.total_lessons || 0;
+  const totalCards = st.total_cards || 0;
+  els.atlasSummarySub.textContent = `${totalTopics} ${totalTopics === 1 ? "topic" : "topics"} · ${totalCards} ${totalCards === 1 ? "card" : "cards"}`;
+  syncAtlasShelfToggle();
 
-  const savedCount = st.shelf_saved || 0;
-  els.shelfCountBadge.textContent = String(savedCount);
-  els.shelfCountBadge.hidden = savedCount === 0;
-
-  renderAtlasDomainTrails();
+  renderAtlasDomainFilters();
+  renderAtlasTopicsList();
   renderShelfList();
 }
 
-function renderAtlasDomainTrails() {
+function renderAtlasDomainFilters() {
+  const domains = state.atlas?.domains || [];
+  const totalLessons = (state.atlas?.lessons || []).length;
+  els.atlasDomainFilters.replaceChildren();
+
+  if (domains.length < 2 && !state.atlasDomainFilter) {
+    els.atlasDomainFilters.hidden = true;
+    return;
+  }
+  els.atlasDomainFilters.hidden = false;
+
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = `filter-pill${!state.atlasDomainFilter ? " active" : ""}`;
+  allBtn.textContent = `All (${totalLessons})`;
+  allBtn.addEventListener("click", () => {
+    state.atlasDomainFilter = "";
+    state.atlasPageLimit = 40;
+    renderAtlasDomainFilters();
+    renderAtlasTopicsList();
+  });
+  els.atlasDomainFilters.append(allBtn);
+
+  for (const dom of domains) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `filter-pill${state.atlasDomainFilter === dom.domain_key ? " active" : ""}`;
+    btn.textContent = `${dom.domain_name} (${dom.lesson_count})`;
+    btn.addEventListener("click", () => {
+      state.atlasDomainFilter = dom.domain_key;
+      state.atlasPageLimit = 40;
+      renderAtlasDomainFilters();
+      renderAtlasTopicsList();
+    });
+    els.atlasDomainFilters.append(btn);
+  }
+}
+
+function renderAtlasTopicsList() {
   const atlas = state.atlas;
   if (!atlas) return;
   const q = (els.atlasSearchInput.value || "").trim().toLowerCase();
-  els.atlasDomainsList.replaceChildren();
+  els.atlasTopicsList.replaceChildren();
 
-  const domains = atlas.domains || [];
-  if (!domains.length) {
+  // Deduplicate strictly by lesson id (one row per topic)
+  const allLessons = [];
+  const byId = new Map();
+  for (const item of atlas.lessons || []) {
+    if (!item?.id || byId.has(item.id)) continue;
+    byId.set(item.id, item);
+    allLessons.push(item);
+  }
+
+  if (!allLessons.length) {
     const empty = document.createElement("div");
     empty.className = "empty-card";
     const h = document.createElement("h2");
-    h.textContent = "Your Knowledge Atlas is blank";
+    h.textContent = "Your Atlas is empty";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Explore your first topic and your lessons and related trails will appear here.";
+    p.textContent = "Topics you explore will collect here so you can revisit them anytime.";
     empty.append(h, p);
-    els.atlasDomainsList.append(empty);
+    els.atlasTopicsList.append(empty);
     return;
   }
 
-  // Group all lessons globally by parent_lesson_id so multi-hop trails render nested
-  const allLessons = atlas.lessons || [];
-  const childrenByParent = new Map();
-  for (const item of allLessons) {
-    if (item.parent_lesson_id) {
-      const list = childrenByParent.get(item.parent_lesson_id) || [];
-      list.push(item);
-      childrenByParent.set(item.parent_lesson_id, list);
+  const trailPathFor = (lesson) => {
+    const names = [];
+    const seen = new Set([lesson.id]);
+    let cur = lesson.parent_lesson_id;
+    while (cur && !seen.has(cur) && names.length < 4) {
+      seen.add(cur);
+      const p = byId.get(cur);
+      if (!p) break;
+      names.push(p.title);
+      cur = p.parent_lesson_id;
     }
-  }
+    names.reverse();
+    return names;
+  };
 
-  let renderedAny = false;
-  for (const dom of domains) {
-    const matching = (dom.lessons || []).filter((l) => {
-      if (!q) return true;
-      return (
-        l.title.toLowerCase().includes(q) ||
-        (l.subtitle || "").toLowerCase().includes(q) ||
-        dom.domain_name.toLowerCase().includes(q)
-      );
-    });
-    if (!matching.length) continue;
-    renderedAny = true;
-
-    const group = document.createElement("section");
-    group.className = "atlas-domain-group";
-
-    const head = document.createElement("div");
-    head.className = "atlas-domain-head";
-    const left = document.createElement("div");
-    const h2 = document.createElement("h2");
-    h2.textContent = dom.domain_name;
-    const sub = document.createElement("div");
-    sub.className = "muted tiny";
-    sub.textContent = `${dom.lesson_count} topic${dom.lesson_count === 1 ? "" : "s"} · ${dom.card_count} card${dom.card_count === 1 ? "" : "s"}`;
-    left.append(h2, sub);
-
-    const recBtn = document.createElement("button");
-    recBtn.type = "button";
-    recBtn.className = "btn btn-ghost btn-sm";
-    recBtn.textContent = "Books & Videos";
-    recBtn.addEventListener("click", () =>
-      generateRecommendationsFor(els.atlasRecsPanel, {
-        scopeType: "domain",
-        scopeKey: dom.domain_key,
-      }),
+  const filtered = allLessons.filter((l) => {
+    if (state.atlasDomainFilter && l.domain_key !== state.atlasDomainFilter) return false;
+    if (!q) return true;
+    const trailText = trailPathFor(l).join(" ").toLowerCase();
+    return (
+      l.title.toLowerCase().includes(q) ||
+      (l.subtitle || "").toLowerCase().includes(q) ||
+      (l.domain_name || "").toLowerCase().includes(q) ||
+      trailText.includes(q)
     );
-    head.append(left, recBtn);
-    group.append(head);
+  });
 
-    const treeList = document.createElement("div");
-    treeList.className = "trail-tree-list";
-    const matchingIds = new Set(matching.map((l) => l.id));
-    const roots = matching.filter((l) => !l.parent_lesson_id || !matchingIds.has(l.parent_lesson_id));
-    const visited = new Set();
-
-    const appendNode = (lesson, indent) => {
-      if (visited.has(lesson.id)) return;
-      visited.add(lesson.id);
-      const row = document.createElement("div");
-      row.className = `trail-node-row${indent > 0 ? " is-child" : ""}`;
-      if (indent > 0) row.style.marginInlineStart = `${Math.min(indent, 4) * 16}px`;
-
-      const titleBtn = document.createElement("button");
-      titleBtn.type = "button";
-      titleBtn.className = "trail-node-btn";
-      if (indent > 0) {
-        titleBtn.append(makeIconSvg("corner-down-right", "muted"));
-      }
-      const tSpan = document.createElement("span");
-      tSpan.textContent = lesson.title;
-      titleBtn.append(tSpan);
-      titleBtn.addEventListener("click", () => openLesson(lesson.id));
-
-      const meta = document.createElement("div");
-      meta.className = "trail-node-meta";
-      if (lesson.shared_by_name) {
-        const sh = document.createElement("span");
-        sh.className = "pill pill-accent";
-        sh.textContent = `Shared by ${lesson.shared_by_name}`;
-        meta.append(sh);
-      }
-      if (lesson.status === "completed") {
-        const done = document.createElement("span");
-        done.className = "pill pill-ok";
-        done.textContent = "Done";
-        meta.append(done);
-      }
-      if (lesson.quiz_total) {
-        const qz = document.createElement("span");
-        qz.className = "badge";
-        qz.textContent = `Quiz ${lesson.quiz_score}/${lesson.quiz_total}`;
-        meta.append(qz);
-      }
-      if (lesson.card_count > 0) {
-        const cd = document.createElement("span");
-        cd.className = "badge";
-        cd.textContent = `${lesson.card_count} card${lesson.card_count === 1 ? "" : "s"}`;
-        meta.append(cd);
-      }
-      const kids = childrenByParent.get(lesson.id) || [];
-      if (indent === 0 && kids.length > 0) {
-        const trailRecBtn = document.createElement("button");
-        trailRecBtn.type = "button";
-        trailRecBtn.className = "btn btn-ghost btn-sm";
-        trailRecBtn.textContent = "Trail recs";
-        trailRecBtn.addEventListener("click", () =>
-          generateRecommendationsFor(els.atlasRecsPanel, {
-            scopeType: "trail",
-            scopeKey: lesson.root_lesson_id || lesson.id,
-          }),
-        );
-        meta.append(trailRecBtn);
-      }
-
-      row.append(titleBtn, meta);
-      treeList.append(row);
-
-      for (const child of kids) {
-        appendNode(child, indent + 1);
-      }
-    };
-
-    for (const root of roots) {
-      appendNode(root, 0);
-    }
-    group.append(treeList);
-    els.atlasDomainsList.append(group);
-  }
-
-  if (!renderedAny) {
+  if (!filtered.length) {
     const empty = document.createElement("p");
     empty.className = "muted";
-    empty.textContent = "No explored topics match that filter.";
-    els.atlasDomainsList.append(empty);
+    empty.textContent = "No topics match that filter.";
+    els.atlasTopicsList.append(empty);
+    return;
   }
+
+  const table = document.createElement("div");
+  table.className = "atlas-topics-table";
+
+  const visible = filtered.slice(0, state.atlasPageLimit);
+  for (const lesson of visible) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "atlas-topic-row";
+    row.addEventListener("click", () => openAtlasTopicDetail(lesson.id));
+
+    const copy = document.createElement("span");
+    copy.className = "atlas-row-copy";
+
+    const title = document.createElement("span");
+    title.className = "atlas-row-title";
+    title.textContent = lesson.title;
+
+    const sub = document.createElement("span");
+    sub.className = "atlas-row-sub";
+    const trail = trailPathFor(lesson);
+    const bits = [];
+    if (trail.length > 0) {
+      bits.push(`From ${trail.join(" / ")}`);
+    } else if (lesson.domain_name) {
+      bits.push(lesson.domain_name);
+    }
+    if (lesson.shared_by_name) {
+      bits.push(`Shared by ${lesson.shared_by_name}`);
+    }
+    sub.textContent = bits.join(" · ");
+    copy.append(title, sub);
+
+    const right = document.createElement("span");
+    right.className = "atlas-row-right";
+    if (lesson.status === "completed") {
+      const dot = document.createElement("span");
+      dot.className = "ok-dot";
+      dot.title = "Finished";
+      dot.setAttribute("aria-label", "Finished");
+      right.append(dot);
+    }
+    if (lesson.quiz_total) {
+      const qz = document.createElement("span");
+      qz.className = "atlas-row-stat";
+      qz.textContent = `${lesson.quiz_score}/${lesson.quiz_total}`;
+      right.append(qz);
+    }
+    right.append(makeIconSvg("chevron-right", "muted"));
+
+    row.append(copy, right);
+    table.append(row);
+  }
+
+  if (filtered.length > visible.length) {
+    const remaining = filtered.length - visible.length;
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "atlas-load-more";
+    moreBtn.textContent = `Show more (${remaining} remaining)`;
+    moreBtn.addEventListener("click", () => {
+      state.atlasPageLimit += 40;
+      renderAtlasTopicsList();
+    });
+    table.append(moreBtn);
+  }
+
+  els.atlasTopicsList.append(table);
 }
 
 function renderShelfList() {
@@ -2924,7 +3515,7 @@ function renderShelfList() {
     h.textContent = "Your Reading & Watch Shelf is empty";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Tap “Books & Videos” at the end of a lesson or in Atlas to save curated books and YouTube talks here.";
+    p.textContent = "Open any topic in Atlas or finish a lesson and tap “Books & Videos” to save picks here.";
     empty.append(h, p);
     els.shelfList.append(empty);
     return;
@@ -3148,19 +3739,20 @@ function setAdvisorOpen(open) {
   }
 }
 
-async function ensureAdvisorThreadsLoaded() {
+async function ensureAdvisorThreadsLoaded(overrideLesson = null) {
   if (_advisorThreadsInFlight) return _advisorThreadsInFlight;
+  const ctxLesson = overrideLesson || getContextLesson();
   _advisorThreadsInFlight = (async () => {
     try {
-      const lsnParam = state.activeLesson ? `?lesson_id=${encodeURIComponent(state.activeLesson.id)}` : "";
+      const lsnParam = ctxLesson ? `?lesson_id=${encodeURIComponent(ctxLesson.id)}` : "";
       const res = await apiJson(`/api/advisor/threads${lsnParam}`);
       state.advisorThreads = res.threads || [];
       if (!state.advisorThreads.length) {
         const created = await apiJson("/api/advisor/threads", {
           method: "POST",
           body: {
-            lesson_id: state.activeLesson?.id || null,
-            title: state.activeLesson ? state.activeLesson.title : "Guide",
+            lesson_id: ctxLesson?.id || null,
+            title: ctxLesson ? ctxLesson.title : "Guide",
           },
         });
         state.advisorThreads = [created.thread];
@@ -3169,7 +3761,7 @@ async function ensureAdvisorThreadsLoaded() {
         state.activeThreadId = state.advisorThreads[0].id;
       }
       renderAdvisorThreadSelect();
-      await loadActiveAdvisorThread();
+      await loadActiveAdvisorThread(ctxLesson);
     } catch (err) {
       showToast(err.message);
     } finally {
@@ -3192,16 +3784,17 @@ function renderAdvisorThreadSelect() {
   els.chatDeleteThreadBtn.hidden = state.advisorThreads.length <= 1;
 }
 
-async function loadActiveAdvisorThread() {
+async function loadActiveAdvisorThread(overrideLesson = null) {
   if (!state.activeThreadId) return;
+  const ctxLesson = overrideLesson || getContextLesson();
   const res = await apiJson(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}`);
   const msgs = res.thread?.messages || [];
   els.advisorMessages.replaceChildren();
   if (!msgs.length) {
     const welcome = document.createElement("div");
     welcome.className = "muted tiny";
-    welcome.textContent = state.activeLesson
-      ? `Ask anything about “${state.activeLesson.title}”, compare it with another concept, or build an interactive visual.`
+    welcome.textContent = ctxLesson
+      ? `Ask anything about “${ctxLesson.title}”, compare it with another concept, or build an interactive visual.`
       : "Ask a follow-up question, explore connections across topics, or ask for flashcards & book ideas.";
     els.advisorMessages.append(welcome);
     return;
@@ -3214,10 +3807,11 @@ async function loadActiveAdvisorThread() {
 
 function renderAdvisorQuickPrompts() {
   els.advisorPrompts.replaceChildren();
-  const prompts = state.activeLesson
+  const ctxLesson = getContextLesson();
+  const prompts = ctxLesson
     ? [
-        `Compare ${state.activeLesson.title} to its closest rival idea`,
-        `Build an interactive visual for ${state.activeLesson.title}`,
+        `Compare ${ctxLesson.title} to its closest rival idea`,
+        `Build an interactive visual for ${ctxLesson.title}`,
         `Suggest 2 sharp flashcards I shouldn't miss`,
       ]
     : [
@@ -3319,7 +3913,7 @@ function buildProposalCard(prop) {
         body: {
           action: prop.action,
           payload: prop.payload || {},
-          lesson_id: state.activeLesson?.id || null,
+          lesson_id: getContextLesson()?.id || null,
         },
       });
       setButtonWithCheck(applyBtn, "Applied");
@@ -3349,11 +3943,12 @@ function buildProposalCard(prop) {
   return card;
 }
 
-async function sendAdvisorMessage(rawText, { buildArtifact = false } = {}) {
+async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = null } = {}) {
   const message = (rawText || "").trim();
   if (!message || state.advisorStreaming) return;
+  const ctxLesson = lesson || getContextLesson();
   if (!state.advisorOpen) setAdvisorOpen(true);
-  await ensureAdvisorThreadsLoaded();
+  await ensureAdvisorThreadsLoaded(ctxLesson);
   if (!state.activeThreadId) return;
 
   state.advisorStreaming = true;
@@ -3428,7 +4023,7 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false } = {}) {
       credentials: "same-origin",
       body: JSON.stringify({
         message,
-        lesson_id: state.activeLesson?.id || null,
+        lesson_id: ctxLesson?.id || null,
         artifact_context: state.artifactContext || "",
         build_artifact: buildArtifact,
         model: "auto",
@@ -3488,13 +4083,25 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false } = {}) {
           showToast(ev.message || "Guide error");
         } else if (ev.type === "done") {
           if (ev.raw_text) rawAccum = ev.raw_text;
-          if (state.activeLesson && Array.isArray(ev.artifacts)) {
-            state.activeLesson.artifacts = ev.artifacts;
-            if (ev.artifact_token) state.activeLesson.artifact_token = ev.artifact_token;
-            if (ev.artifact_origin) state.activeLesson.artifact_origin = ev.artifact_origin;
-            renderLessonArtifacts(state.activeLesson);
+          if (ctxLesson && Array.isArray(ev.artifacts)) {
+            if (state.activeLesson?.id === ctxLesson.id) {
+              state.activeLesson.artifacts = ev.artifacts;
+              if (ev.artifact_token) state.activeLesson.artifact_token = ev.artifact_token;
+              if (ev.artifact_origin) state.activeLesson.artifact_origin = ev.artifact_origin;
+              renderLessonArtifacts(state.activeLesson);
+            }
+            if (state.atlasDetailLesson?.id === ctxLesson.id) {
+              state.atlasDetailLesson.artifacts = ev.artifacts;
+              if (ev.artifact_token) state.atlasDetailLesson.artifact_token = ev.artifact_token;
+              if (ev.artifact_origin) state.atlasDetailLesson.artifact_origin = ev.artifact_origin;
+              renderAtlasTopicDetail();
+            }
             if (buildArtifact && ev.artifacts.length > 0) {
-              openArtifactDialog(state.activeLesson, ev.artifacts[0]);
+              const target =
+                (state.activeLesson?.id === ctxLesson.id && state.activeLesson) ||
+                (state.atlasDetailLesson?.id === ctxLesson.id && state.atlasDetailLesson) ||
+                ctxLesson;
+              openArtifactDialog(target, ev.artifacts[0]);
             }
           }
         }
@@ -3658,7 +4265,13 @@ function wireEvents() {
   // Tabs (Desktop + Mobile Bottom Nav)
   document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      if (btn.dataset.tab) switchTab(btn.dataset.tab);
+      const targetTab = btn.dataset.tab;
+      if (!targetTab) return;
+      if (targetTab === "atlas" && state.activeTab === "atlas" && state.atlasDetailLesson) {
+        closeAtlasTopicDetail({ pushHistory: false });
+        return;
+      }
+      switchTab(targetTab);
     });
   });
 
@@ -3863,13 +4476,13 @@ function wireEvents() {
   });
 
   // Atlas Tab events
-  document.querySelectorAll("[data-atlas-view]").forEach((btn) => {
-    btn.addEventListener("click", () => setAtlasSubView(btn.dataset.atlasView));
+  els.atlasShelfToggleBtn.addEventListener("click", () => {
+    setAtlasSubView(state.atlasView === "shelf" ? "trails" : "shelf");
   });
-  els.atlasSearchInput.addEventListener("input", renderAtlasDomainTrails);
-  els.atlasRecentRecsBtn.addEventListener("click", () =>
-    generateRecommendationsFor(els.atlasRecsPanel, { scopeType: "recent", scopeKey: "recent" }),
-  );
+  els.atlasSearchInput.addEventListener("input", () => {
+    state.atlasPageLimit = 40;
+    renderAtlasTopicsList();
+  });
   els.shelfKindFilters.querySelectorAll("[data-shelf-kind]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.shelfKindFilter = btn.dataset.shelfKind || "";
@@ -3920,8 +4533,9 @@ function wireEvents() {
     if (state.activeLesson) openShareDialog({ lesson: state.activeLesson });
   });
   els.artifactShareBtn.addEventListener("click", () => {
-    if (state.activeLesson && state.activeArtifact) {
-      openShareDialog({ lesson: state.activeLesson, artifact: state.activeArtifact });
+    const lsn = state.activeArtifactLesson || state.activeLesson;
+    if (lsn && state.activeArtifact) {
+      openShareDialog({ lesson: lsn, artifact: state.activeArtifact });
     }
   });
   els.shareDialogClose.addEventListener("click", () => els.shareDialog.close("cancel"));
@@ -3982,13 +4596,14 @@ function wireEvents() {
       els.artifactAskInput.focus();
       return;
     }
+    const artLesson = state.activeArtifactLesson || getContextLesson();
     els.artifactAskInput.value = "";
     els.artifactFrame.src = "about:blank";
     if (els.artifactDialog.open) els.artifactDialog.close("cancel");
-    sendAdvisorMessage(q);
+    sendAdvisorMessage(q, { lesson: artLesson });
   });
   els.artifactDeleteBtn.addEventListener("click", async () => {
-    const lsn = state.activeLesson;
+    const lsn = state.activeArtifactLesson || state.activeLesson;
     const art = state.activeArtifact;
     if (!lsn || !art) return;
     els.artifactDialog.close("cancel");
@@ -4004,7 +4619,14 @@ function wireEvents() {
         { method: "DELETE" },
       );
       lsn.artifacts = res.artifacts || [];
-      renderLessonArtifacts(lsn);
+      if (state.activeLesson?.id === lsn.id) {
+        state.activeLesson.artifacts = lsn.artifacts;
+        renderLessonArtifacts(state.activeLesson);
+      }
+      if (state.atlasDetailLesson?.id === lsn.id) {
+        state.atlasDetailLesson.artifacts = lsn.artifacts;
+        renderAtlasTopicDetail();
+      }
       showToast("Interactive visual deleted.", { durationMs: 2400 });
     } catch (err) {
       showToast(err.message);
@@ -4048,17 +4670,18 @@ function wireEvents() {
   });
   els.chatResetBtn.addEventListener("click", async () => {
     try {
+      const ctxLesson = getContextLesson();
       const created = await apiJson("/api/advisor/threads", {
         method: "POST",
         body: {
-          lesson_id: state.activeLesson?.id || null,
-          title: state.activeLesson ? state.activeLesson.title : "Guide",
+          lesson_id: ctxLesson?.id || null,
+          title: ctxLesson ? ctxLesson.title : "Guide",
         },
       });
       state.advisorThreads.unshift(created.thread);
       state.activeThreadId = created.thread.id;
       renderAdvisorThreadSelect();
-      await loadActiveAdvisorThread();
+      await loadActiveAdvisorThread(ctxLesson);
     } catch (err) {
       showToast(err.message);
     }
@@ -4084,8 +4707,9 @@ function wireEvents() {
     if (data.type === "learn:context" && typeof data.summary === "string") {
       state.artifactContext = data.summary.slice(0, 400);
     } else if (data.type === "learn:prompt" && typeof data.prompt === "string") {
+      const artLesson = state.activeArtifactLesson || getContextLesson();
       if (els.artifactDialog.open) els.artifactDialog.close("cancel");
-      sendAdvisorMessage(data.prompt);
+      sendAdvisorMessage(data.prompt, { lesson: artLesson });
     }
   });
 

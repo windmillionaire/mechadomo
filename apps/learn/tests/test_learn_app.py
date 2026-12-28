@@ -382,7 +382,8 @@ def test_recommendations_verified_books_and_youtube_mocked(
     assert resp.status_code == 200
     batch = resp.json()["recommendations"]
     assert batch["books"][0]["verified"] is True
-    assert batch["books"][0]["url"] == "https://openlibrary.org/works/OL12345W"
+    assert batch["books"][0]["url"].startswith("https://www.google.com/search?q=")
+    assert "Mannerism" in batch["books"][0]["url"]
     assert batch["videos"][0]["verified"] is True
     assert batch["videos"][0]["url"] == "https://www.youtube.com/watch?v=abc123XYZ99"
 
@@ -451,8 +452,8 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
-    assert "styles.css?v=15" in html and "styles.css?v=15" in sw
-    assert "app.js?v=14" in html and "app.js?v=14" in sw
+    assert "styles.css?v=17" in html and "styles.css?v=17" in sw
+    assert "app.js?v=16" in html and "app.js?v=16" in sw
     assert "markdown.js?v=10" in js and "markdown.js?v=10" in sw
     assert "offline_queue.js?v=10" in js and "offline_queue.js?v=10" in sw
     assert "katex.min.css" in html and "katex.min.js" in html

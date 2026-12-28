@@ -9,7 +9,7 @@
   <title>Learn</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <link rel="stylesheet" href="/static/styles.css?v=17">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -502,38 +502,27 @@
           </div>
         </section>
 
-        <!-- TAB 3: ATLAS (Domain Trails + Visual SVG Map + Reading/Watch Shelf) -->
+        <!-- TAB 3: ATLAS (Flat Filterable Library + Topic Overview Card + Shelf) -->
         <section id="panel-atlas" class="tab-panel" hidden aria-label="Knowledge Atlas">
-          <div class="atlas-header-card">
-            <div class="atlas-head-top">
-              <div>
-                <h1 class="panel-heading">Knowledge Atlas</h1>
-                <p class="muted tiny">Topics you have explored, related trails, and your reading &amp; watch shelf.</p>
-              </div>
-              <button type="button" id="atlas-recent-recs-btn" class="btn btn-secondary btn-sm">Books &amp; Videos for Recent</button>
+          <div id="atlas-top-bar" class="atlas-top-bar no-print">
+            <div>
+              <h1 class="panel-heading">Atlas</h1>
+              <p id="atlas-summary-sub" class="muted tiny"></p>
             </div>
-            <div id="atlas-stats-grid" class="atlas-stats-grid"></div>
+            <div class="atlas-top-actions">
+              <button type="button" id="atlas-shelf-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle">Shelf</button>
+            </div>
           </div>
 
-          <div class="subtab-row no-print">
-            <button type="button" class="subtab-btn active" data-atlas-view="trails">Topics</button>
-            <button type="button" class="subtab-btn" data-atlas-view="shelf">
-              <span>Shelf</span>
-              <span id="shelf-count-badge" class="tab-badge" hidden>0</span>
-            </button>
-          </div>
-
-          <!-- Atlas On-Demand Recs Output -->
-          <section id="atlas-recs-panel" class="lesson-recs-panel" hidden aria-live="polite"></section>
-
-          <!-- Sub-view 1: Explored Topics by Domain -->
+          <!-- Sub-view 1: Explored Topics (Flat + Scrollable Domain Pills) -->
           <div id="atlas-trails-view" class="atlas-trails-view">
+            <div id="atlas-domain-filters" class="domain-pills-scroll no-print" hidden></div>
             <div class="search-bar-row">
-              <label for="atlas-search-input" class="visually-hidden">Filter explored lessons</label>
+              <label for="atlas-search-input" class="visually-hidden">Filter explored topics</label>
               <input
                 id="atlas-search-input"
                 type="search"
-                placeholder="Filter explored topics or domains..."
+                placeholder="Filter topics..."
                 autocomplete="off"
                 data-1p-ignore="true"
                 data-lpignore="true"
@@ -541,8 +530,11 @@
                 data-form-type="other"
               >
             </div>
-            <div id="atlas-domains-list" class="atlas-domains-list"></div>
+            <div id="atlas-topics-list" class="atlas-topics-host"></div>
           </div>
+
+          <!-- Dedicated Topic Overview Card (tap any Atlas row) -->
+          <div id="atlas-topic-detail" class="atlas-topic-detail" hidden aria-live="polite"></div>
 
           <!-- Sub-view 2: Reading & Watch Shelf -->
           <div id="atlas-shelf-view" class="atlas-shelf-view" hidden>
@@ -815,6 +807,6 @@
     <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=14"></script>
+  <script type="module" src="/static/app.js?v=16"></script>
 </body>
 </html>
