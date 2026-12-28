@@ -1,7 +1,7 @@
 /* Service Worker for Learn mobile-first PWA.
  * Resilient to offline use AND sleeping Wake Portal hosts (Cloudflare 530 or 302 -> Wake Hub).
  */
-const SHELL_CACHE = "learn-shell-v2";
+const SHELL_CACHE = "learn-shell-v13";
 const DATA_CACHE = "learn-data-v1";
 const MEDIA_CACHE = "learn-media-v1";
 
@@ -9,10 +9,10 @@ const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=2",
-  "/static/markdown.js?v=2",
-  "/static/offline_queue.js?v=2",
-  "/static/app.js?v=2",
+  "/static/styles.css?v=12",
+  "/static/markdown.js?v=10",
+  "/static/offline_queue.js?v=10",
+  "/static/app.js?v=11",
 ];
 
 self.addEventListener("install", (event) => {

@@ -240,7 +240,7 @@ def generate_recommendations(
         system_instruction=ADULT_VOICE,
         user_prompt=prompt,
         response_schema=BOOKS_AND_QUERIES_SCHEMA,
-        thinking_level="LOW",
+        thinking_level="MEDIUM",
         temperature=0.55,
         timeout=60,
     )
@@ -305,6 +305,7 @@ def generate_recommendations(
                     system_instruction=ADULT_VOICE,
                     user_prompt=pick_prompt,
                     response_schema=YOUTUBE_PICK_SCHEMA,
+                    thinking_level="MEDIUM",
                     temperature=0.3,
                     timeout=35,
                 )

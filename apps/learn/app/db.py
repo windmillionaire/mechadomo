@@ -743,6 +743,35 @@ class Database:
             ).fetchone()
         return dict(row) if row else None
 
+    def find_existing_lesson_by_title(
+        self,
+        user_id: str,
+        title: str,
+        *,
+        parent_lesson_id: str | None = None,
+    ) -> str | None:
+        """Find an existing lesson for this user matching title (case-insensitive) to avoid duplicate regeneration."""
+        clean = " ".join((title or "").split()).strip()
+        if not clean:
+            return None
+        with self.connect() as conn:
+            if parent_lesson_id:
+                row = conn.execute(
+                    """SELECT id FROM lessons
+                       WHERE user_id = ? AND parent_lesson_id = ? AND LOWER(TRIM(title)) = LOWER(?)
+                       ORDER BY last_opened_at DESC LIMIT 1""",
+                    (user_id, parent_lesson_id, clean),
+                ).fetchone()
+                if row:
+                    return str(row["id"])
+            row = conn.execute(
+                """SELECT id FROM lessons
+                   WHERE user_id = ? AND LOWER(TRIM(title)) = LOWER(?)
+                   ORDER BY last_opened_at DESC LIMIT 1""",
+                (user_id, clean),
+            ).fetchone()
+        return str(row["id"]) if row else None
+
     def get_lesson_bundle(self, user_id: str, lesson_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute(

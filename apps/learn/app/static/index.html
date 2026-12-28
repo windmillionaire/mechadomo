@@ -9,7 +9,9 @@
   <title>Learn</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=2">
+  <link rel="stylesheet" href="/static/styles.css?v=12">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
+  <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -21,7 +23,7 @@
       </div>
       <h1>Learn</h1>
       <p class="auth-sub">
-        Curiosity-first micro-lessons, rabbit-hole trails, spaced-repetition cards, and curated book &amp; video follow-ups.
+        Structured lessons, related topics, flashcards, and curated book &amp; video recommendations.
       </p>
       <div id="google-signin-slot" class="google-signin-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
@@ -55,7 +57,7 @@
           <div id="suite-mobile-actions" class="suite-mobile-actions">
             <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
               <span>AI Guide</span>
-              <span aria-hidden="true">&rsaquo;</span>
+              <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
             </button>
             <button id="suite-new-btn" type="button" class="suite-action-row">
               <span>New Topic</span>
@@ -63,7 +65,7 @@
             </button>
             <button id="suite-domains-btn" type="button" class="suite-action-row">
               <span>Manage Domains</span>
-              <span aria-hidden="true">&rsaquo;</span>
+              <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
             </button>
             <button id="suite-export-btn" type="button" class="suite-action-row">
               <span>Export JSON</span>
@@ -107,13 +109,6 @@
         <button type="button" id="topbar-new-btn" class="btn btn-secondary btn-sm" title="Start a new topic (n)">+ New Topic</button>
         <button
           type="button"
-          id="fast-mode-btn"
-          class="btn btn-ghost btn-sm desktop-only-btn"
-          aria-pressed="false"
-          title="Switch between Rich (Neon) and Fast (Helium) lesson generation"
-        >Rich · Neon</button>
-        <button
-          type="button"
           id="shortcuts-btn"
           class="btn-icon desktop-only-btn"
           popovertarget="shortcuts-popover"
@@ -146,8 +141,6 @@
             <div id="advisor-context-subtitle" class="muted tiny">Ask follow-ups or build interactive visuals</div>
           </div>
           <div class="advisor-header-actions">
-            <label for="advisor-model-select" class="visually-hidden">Model</label>
-            <select id="advisor-model-select" class="advisor-model-select" aria-label="AI Guide model"></select>
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New</button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Guide" aria-label="Close AI Guide">
               <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
@@ -172,7 +165,7 @@
             class="chat-input"
             name="message"
             rows="1"
-            placeholder="Ask a rabbit-hole question, request a comparison, or build an interactive visual..."
+            placeholder="Ask a follow-up question, request a comparison, or build an interactive visual..."
             enterkeyhint="send"
             autocomplete="off"
             data-1p-ignore="true"
@@ -232,18 +225,18 @@
                   <span class="badge">Continue reading</span>
                   <strong id="continue-title"></strong>
                 </span>
-                <span class="resume-banner-arrow" aria-hidden="true">&rarr;</span>
+                <svg class="ui-icon resume-banner-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
               </button>
               <button type="button" id="due-banner" class="due-banner" hidden>
                 <span id="due-banner-text"></span>
-                <span class="resume-banner-arrow" aria-hidden="true">&rarr;</span>
+                <svg class="ui-icon resume-banner-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
               </button>
             </div>
 
             <div class="hero-card">
               <div class="hero-head">
-                <h1>What do you feel like falling into?</h1>
-                <p class="muted">Pick a domain for snack-sized pitches, type anything you are curious about, or hit Surprise Me.</p>
+                <h1>Explore a topic</h1>
+                <p class="muted">Specify a topic or choose at random.</p>
               </div>
 
               <form id="custom-topic-form" class="topic-search-form" autocomplete="off">
@@ -259,37 +252,23 @@
                   data-bwignore="true"
                   data-form-type="other"
                 >
-                <button type="submit" id="custom-topic-submit" class="btn btn-primary">Explore</button>
+                <div class="hero-actions">
+                  <button type="submit" id="custom-topic-submit" class="btn btn-primary">Explore</button>
+                  <button type="button" id="surprise-btn" class="btn btn-secondary">Surprise Me</button>
+                </div>
               </form>
-
-              <div class="hero-actions">
-                <button type="button" id="surprise-btn" class="btn btn-primary">Surprise Me</button>
-                <label class="toggle-chip" for="start-deep-toggle">
-                  <input
-                    id="start-deep-toggle"
-                    type="checkbox"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  >
-                  <span>Start more in depth</span>
-                </label>
-                <button type="button" id="mobile-fast-btn" class="btn btn-ghost btn-sm mobile-only-btn" aria-pressed="false">Rich · Neon</button>
-              </div>
             </div>
 
-            <!-- Helium Topic Deal Panel -->
+            <!-- Topic Suggestions Panel -->
             <section id="topic-deal-panel" class="topic-deal-panel" hidden aria-live="polite">
               <div class="deal-header">
                 <div>
-                  <div class="muted tiny">Snack-sized pitches in</div>
+                  <div class="muted tiny">Suggested topics in</div>
                   <h2 id="deal-domain-title"></h2>
                 </div>
                 <div class="deal-header-actions">
                   <button type="button" id="deal-reroll-btn" class="btn btn-secondary btn-sm">Reroll</button>
-                  <button type="button" id="deal-close-btn" class="btn-icon" aria-label="Close topic pitches">
+                  <button type="button" id="deal-close-btn" class="btn-icon" aria-label="Close suggested topics">
                     <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
                   </button>
                 </div>
@@ -298,9 +277,9 @@
             </section>
 
             <!-- Broad Domains Grid -->
-            <section class="domains-section" aria-label="Broad curiosity domains">
+            <section class="domains-section" aria-label="Domains">
               <div class="section-bar">
-                <h2>Jump into a domain</h2>
+                <h2>Choose a domain</h2>
                 <div class="section-bar-actions">
                   <button type="button" id="shuffle-domains-btn" class="btn btn-ghost btn-sm">Shuffle</button>
                   <button type="button" id="manage-domains-btn" class="btn btn-ghost btn-sm">Customize</button>
@@ -313,18 +292,23 @@
           <!-- Active Lesson Loading State -->
           <div id="lesson-loading" class="lesson-loading" hidden aria-live="polite">
             <div class="loading-spinner" aria-hidden="true"></div>
-            <h2 id="lesson-loading-title">Crafting your lesson...</h2>
-            <p id="lesson-loading-sub" class="muted">Assembling sections, mental models, and reference visuals.</p>
+            <h2 id="lesson-loading-title">Preparing lesson...</h2>
+            <p id="lesson-loading-sub" class="muted">Assembling sections and reference visuals.</p>
           </div>
 
           <!-- Active Structured Lesson Reader -->
           <article id="lesson-reader" class="lesson-reader" hidden>
-            <div class="reader-nav-bar no-print">
-              <button type="button" id="back-to-explore-btn" class="btn btn-ghost btn-sm">&larr; Explore</button>
-              <nav id="lesson-breadcrumbs" class="breadcrumbs" aria-label="Rabbit-hole trail" hidden></nav>
-              <div class="reader-nav-right">
-                <button type="button" id="lesson-delete-btn" class="btn btn-danger-ghost btn-sm" title="Delete lesson">Delete</button>
+            <div class="reader-top-nav no-print">
+              <div class="reader-nav-bar">
+                <button type="button" id="back-to-explore-btn" class="btn btn-ghost btn-sm">
+                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg>
+                  <span>Explore</span>
+                </button>
+                <div class="reader-nav-right">
+                  <button type="button" id="lesson-delete-btn" class="btn btn-danger-ghost btn-sm" title="Delete lesson">Delete</button>
+                </div>
               </div>
+              <nav id="lesson-breadcrumbs" class="breadcrumbs" aria-label="Topic trail" hidden></nav>
             </div>
 
             <header class="lesson-header">
@@ -332,7 +316,6 @@
                 <span id="lesson-domain-badge" class="badge"></span>
                 <span id="lesson-depth-badge" class="pill pill-accent" hidden>Deep</span>
                 <span id="lesson-status-badge" class="pill pill-ok" hidden>Finished</span>
-                <span id="lesson-model-meta" class="muted tiny"></span>
               </div>
               <h1 id="lesson-title"></h1>
               <p id="lesson-subtitle" class="lesson-subtitle"></p>
@@ -345,11 +328,16 @@
             <!-- Structured Sections -->
             <div id="lesson-sections" class="lesson-sections"></div>
 
-            <!-- On-Demand Depth & Visual Creation Bar -->
-            <section class="lesson-tools-bar no-print" aria-label="Deepen or visualize">
-              <button type="button" id="deepen-lesson-btn" class="btn btn-secondary btn-sm">+ More in depth</button>
-              <button type="button" id="gen-illustration-btn" class="btn btn-secondary btn-sm">Generate illustration</button>
-              <button type="button" id="build-artifact-btn" class="btn btn-secondary btn-sm">Build interactive visual</button>
+            <!-- Connections & Key Takeaways Wrap-Up -->
+            <section id="lesson-synthesis" class="lesson-synthesis" hidden>
+              <div id="lesson-connections-wrap" class="synthesis-block" hidden>
+                <h3>Why it connects</h3>
+                <div id="lesson-connections-body" class="prose"></div>
+              </div>
+              <div id="lesson-takeaways-wrap" class="synthesis-block" hidden>
+                <h3>Key takeaways</h3>
+                <ul id="lesson-takeaways-list" class="takeaways-list"></ul>
+              </div>
             </section>
 
             <!-- Interactive HTML Artifacts List -->
@@ -360,36 +348,50 @@
               <div id="lesson-artifacts-list" class="artifacts-chip-list"></div>
             </section>
 
-            <!-- Connections & Key Takeaways -->
-            <section id="lesson-synthesis" class="lesson-synthesis" hidden>
-              <div id="lesson-connections-wrap" class="synthesis-block" hidden>
-                <h3>Why it connects</h3>
-                <div id="lesson-connections-body" class="prose"></div>
+            <!-- End-of-Lesson Actions -->
+            <footer class="lesson-footer-actions no-print" aria-label="Lesson actions">
+              <button type="button" id="finish-lesson-btn" class="btn btn-primary btn-block"><span>Finish Lesson</span></button>
+              <div class="lesson-actions-grid">
+                <button type="button" id="start-quiz-btn" class="action-tile">
+                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.6c0 1.2-1.7 1.5-1.7 2.4"/><circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none"/></svg>
+                  <span>Quick Quiz</span>
+                </button>
+                <button type="button" id="gen-cards-btn" class="action-tile">
+                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="11" height="8.5" rx="1.6"/><path d="M4.5 2.5h7"/></svg>
+                  <span>Generate Cards</span>
+                </button>
+                <button type="button" id="deepen-lesson-btn" class="action-tile">
+                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5M11.5 9.5v4M9.5 11.5h4"/></svg>
+                  <span>Go Deeper</span>
+                </button>
+                <button type="button" id="lesson-recs-btn" class="action-tile">
+                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h4.2a1.8 1.8 0 0 1 1.8 1.8v7.7a1.3 1.3 0 0 0-1.3-1.3H3zM13 3.5H8.8A1.8 1.8 0 0 0 7 5.3v7.7a1.3 1.3 0 0 1 1.3-1.3H13z"/></svg>
+                  <span>Books &amp; Videos</span>
+                </button>
+                <button type="button" id="gen-illustration-btn" class="action-tile">
+                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.6"/><circle cx="6" cy="6.5" r="1"/><path d="M3 11.5l3-3 2.3 2.2 1.7-1.6 3 2.4"/></svg>
+                  <span>Illustration</span>
+                </button>
+                <button type="button" id="build-artifact-btn" class="action-tile">
+                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.6"/><path d="M5.5 10.5V7.5M8 10.5V5.5M10.5 10.5V8.5"/></svg>
+                  <span>Interactive Visual</span>
+                </button>
               </div>
-              <div id="lesson-takeaways-wrap" class="synthesis-block" hidden>
-                <h3>Mental models to keep</h3>
-                <ul id="lesson-takeaways-list" class="takeaways-list"></ul>
-              </div>
-            </section>
-
-            <!-- Next Rabbit Holes -->
-            <section id="lesson-threads-section" class="lesson-threads-section" hidden>
-              <h3>Follow a rabbit hole</h3>
-              <div id="lesson-threads-list" class="thread-cards-grid"></div>
-            </section>
-
-            <!-- End-of-Lesson Actions (Finish / Quick Quiz / Books & Videos) -->
-            <footer class="lesson-footer-actions no-print">
-              <button type="button" id="finish-lesson-btn" class="btn btn-primary">Finish Lesson</button>
-              <button type="button" id="start-quiz-btn" class="btn btn-secondary">Take Quick Quiz</button>
-              <button type="button" id="lesson-recs-btn" class="btn btn-secondary">Books &amp; Videos</button>
             </footer>
 
             <!-- Inline Quick Quiz Panel -->
             <section id="lesson-quiz-panel" class="lesson-quiz-panel" hidden aria-live="polite"></section>
 
+            <!-- Inline Generated Flashcards Picker -->
+            <section id="lesson-cards-panel" class="lesson-cards-panel" hidden aria-live="polite"></section>
+
             <!-- Inline Lesson Books & Videos Panel -->
             <section id="lesson-recs-panel" class="lesson-recs-panel" hidden aria-live="polite"></section>
+
+            <!-- Related Topics -->
+            <section id="lesson-threads-section" class="lesson-threads-section" hidden>
+              <div id="lesson-threads-list"></div>
+            </section>
           </article>
         </section>
 
@@ -444,7 +446,10 @@
                   <div class="flashcard-label muted tiny">Answer</div>
                   <div id="flashcard-back" class="flashcard-back prose"></div>
                   <div class="flashcard-source-row">
-                    <button type="button" id="flashcard-reopen-lesson-btn" class="btn btn-ghost btn-sm" hidden>Reopen lesson &rarr;</button>
+                    <button type="button" id="flashcard-reopen-lesson-btn" class="btn btn-ghost btn-sm" hidden>
+                      <span>Reopen lesson</span>
+                      <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+                    </button>
                     <button type="button" id="flashcard-edit-btn" class="btn btn-ghost btn-sm">Edit card</button>
                   </div>
                 </div>
@@ -500,7 +505,7 @@
             <div class="atlas-head-top">
               <div>
                 <h1 class="panel-heading">Knowledge Atlas</h1>
-                <p class="muted tiny">Everything you have wandered into, your rabbit-hole trails, and your reading &amp; watch shelf.</p>
+                <p class="muted tiny">Topics you have explored, related trails, and your reading &amp; watch shelf.</p>
               </div>
               <button type="button" id="atlas-recent-recs-btn" class="btn btn-secondary btn-sm">Books &amp; Videos for Recent</button>
             </div>
@@ -508,8 +513,7 @@
           </div>
 
           <div class="subtab-row no-print">
-            <button type="button" class="subtab-btn active" data-atlas-view="trails">Domain Trails</button>
-            <button type="button" class="subtab-btn" data-atlas-view="map">Trail Map</button>
+            <button type="button" class="subtab-btn active" data-atlas-view="trails">Topics</button>
             <button type="button" class="subtab-btn" data-atlas-view="shelf">
               <span>Shelf</span>
               <span id="shelf-count-badge" class="tab-badge" hidden>0</span>
@@ -519,7 +523,7 @@
           <!-- Atlas On-Demand Recs Output -->
           <section id="atlas-recs-panel" class="lesson-recs-panel" hidden aria-live="polite"></section>
 
-          <!-- Sub-view 1: Domain Trails -->
+          <!-- Sub-view 1: Explored Topics by Domain -->
           <div id="atlas-trails-view" class="atlas-trails-view">
             <div class="search-bar-row">
               <label for="atlas-search-input" class="visually-hidden">Filter explored lessons</label>
@@ -537,18 +541,7 @@
             <div id="atlas-domains-list" class="atlas-domains-list"></div>
           </div>
 
-          <!-- Sub-view 2: Visual SVG Trail Map -->
-          <div id="atlas-map-view" class="atlas-map-view" hidden>
-            <div class="map-card">
-              <div class="map-card-head">
-                <span class="muted tiny">Tap or focus any node to inspect its rabbit-hole trail and reopen the lesson.</span>
-              </div>
-              <div id="trail-map-container" class="trail-map-container" role="region" aria-label="Rabbit-hole trail map" tabindex="0"></div>
-              <div id="trail-map-popover" class="trail-map-popover" hidden></div>
-            </div>
-          </div>
-
-          <!-- Sub-view 3: Reading & Watch Shelf -->
+          <!-- Sub-view 2: Reading & Watch Shelf -->
           <div id="atlas-shelf-view" class="atlas-shelf-view" hidden>
             <div class="shelf-filters-row">
               <div class="filter-pills" id="shelf-kind-filters">
@@ -627,13 +620,13 @@
   <!-- Full-Viewport Interactive Artifact Dialog -->
   <dialog id="artifact-dialog" class="app-dialog artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
     <div class="dialog-shell artifact-shell">
-      <div class="modal-head">
-        <div class="artifact-head-meta">
-          <h2 id="artifact-dialog-title">Interactive visual</h2>
-          <span id="artifact-dialog-summary" class="muted tiny"></span>
-        </div>
+      <div class="modal-head artifact-head">
+        <h2 id="artifact-dialog-title" class="artifact-dialog-title">Interactive visual</h2>
         <div class="artifact-head-actions">
-          <a id="artifact-open-tab" class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer">Open &nearr;</a>
+          <a id="artifact-open-tab" class="btn btn-ghost btn-sm desktop-only-btn" target="_blank" rel="noopener noreferrer" title="Open visual in a new browser tab">
+            <span>New tab</span>
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg>
+          </a>
           <button type="button" id="artifact-delete-btn" class="btn btn-danger-ghost btn-sm">Delete</button>
           <button type="button" id="artifact-close-btn" class="btn-icon" aria-label="Close interactive visual">
             <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
@@ -647,6 +640,21 @@
         sandbox="allow-scripts allow-forms allow-modals"
         referrerpolicy="no-referrer"
       ></iframe>
+      <form id="artifact-ask-form" class="artifact-ask-bar" autocomplete="off">
+        <label for="artifact-ask-input" class="visually-hidden">Ask a question about this visual</label>
+        <input
+          id="artifact-ask-input"
+          type="text"
+          placeholder="Ask a question..."
+          enterkeyhint="send"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
+        <button type="submit" id="artifact-ask-submit" class="btn btn-primary btn-sm">Go</button>
+      </form>
     </div>
   </dialog>
 
@@ -739,6 +747,6 @@
     <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=2"></script>
+  <script type="module" src="/static/app.js?v=11"></script>
 </body>
 </html>

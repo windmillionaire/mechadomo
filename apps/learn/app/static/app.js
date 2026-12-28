@@ -1,13 +1,13 @@
-/* Learn — Mobile-First Curiosity & Rabbit-Hole Micro-Learning PWA */
+/* Learn — Mobile-First Micro-Learning PWA */
 
-import { renderMarkdown } from "./markdown.js?v=2";
+import { renderMarkdown, renderInlineMarkdown } from "./markdown.js?v=10";
 import {
   checkServerAwake,
   clearPendingReviews,
   enqueuePendingReview,
   listPendingReviews,
   removePendingReview,
-} from "./offline_queue.js?v=2";
+} from "./offline_queue.js?v=10";
 
 const $ = (id) => document.getElementById(id);
 
@@ -15,7 +15,6 @@ const PROPOSAL_FENCE_TAG = "learn-proposal";
 const STORAGE_KEYS = {
   advisorWidth: "learn.advisorWidthPx",
   advisorOpen: "learn.advisorOpen",
-  advisorModel: "learn.advisorModel",
 };
 
 const state = {
@@ -25,7 +24,6 @@ const state = {
   devBypassEnabled: false,
   artifactOrigin: "",
   youtubeEnabled: false,
-  models: [],
   preferences: {
     fast_mode: false,
     pinned_domains: [],
@@ -96,8 +94,6 @@ const els = {
   toggleAdvisorBtn: $("toggle-advisor-btn"),
   mobileAdvisorBtn: $("mobile-advisor-btn"),
   topbarNewBtn: $("topbar-new-btn"),
-  fastModeBtn: $("fast-mode-btn"),
-  mobileFastBtn: $("mobile-fast-btn"),
   shortcutsBtn: $("shortcuts-btn"),
   shortcutsPopover: $("shortcuts-popover"),
   userPill: $("user-pill"),
@@ -108,7 +104,6 @@ const els = {
   advisorResizer: $("advisor-resizer"),
   advisorScrim: $("advisor-scrim"),
   advisorContextSubtitle: $("advisor-context-subtitle"),
-  advisorModelSelect: $("advisor-model-select"),
   chatResetBtn: $("chat-reset-btn"),
   chatCloseBtn: $("chat-close-btn"),
   advisorThreadBar: $("advisor-thread-bar"),
@@ -137,7 +132,6 @@ const els = {
   customTopicInput: $("custom-topic-input"),
   customTopicSubmit: $("custom-topic-submit"),
   surpriseBtn: $("surprise-btn"),
-  startDeepToggle: $("start-deep-toggle"),
   topicDealPanel: $("topic-deal-panel"),
   dealDomainTitle: $("deal-domain-title"),
   dealRerollBtn: $("deal-reroll-btn"),
@@ -156,7 +150,6 @@ const els = {
   lessonDomainBadge: $("lesson-domain-badge"),
   lessonDepthBadge: $("lesson-depth-badge"),
   lessonStatusBadge: $("lesson-status-badge"),
-  lessonModelMeta: $("lesson-model-meta"),
   lessonTitle: $("lesson-title"),
   lessonSubtitle: $("lesson-subtitle"),
   lessonHook: $("lesson-hook"),
@@ -176,8 +169,10 @@ const els = {
   lessonThreadsList: $("lesson-threads-list"),
   finishLessonBtn: $("finish-lesson-btn"),
   startQuizBtn: $("start-quiz-btn"),
+  genCardsBtn: $("gen-cards-btn"),
   lessonRecsBtn: $("lesson-recs-btn"),
   lessonQuizPanel: $("lesson-quiz-panel"),
+  lessonCardsPanel: $("lesson-cards-panel"),
   lessonRecsPanel: $("lesson-recs-panel"),
   // Review
   reviewSummarySub: $("review-summary-sub"),
@@ -214,12 +209,9 @@ const els = {
   shelfCountBadge: $("shelf-count-badge"),
   atlasRecsPanel: $("atlas-recs-panel"),
   atlasTrailsView: $("atlas-trails-view"),
-  atlasMapView: $("atlas-map-view"),
   atlasShelfView: $("atlas-shelf-view"),
   atlasSearchInput: $("atlas-search-input"),
   atlasDomainsList: $("atlas-domains-list"),
-  trailMapContainer: $("trail-map-container"),
-  trailMapPopover: $("trail-map-popover"),
   shelfKindFilters: $("shelf-kind-filters"),
   shelfStatusFilters: $("shelf-status-filters"),
   shelfList: $("shelf-list"),
@@ -238,11 +230,13 @@ const els = {
   lightboxCloseBtn: $("lightbox-close-btn"),
   artifactDialog: $("artifact-dialog"),
   artifactDialogTitle: $("artifact-dialog-title"),
-  artifactDialogSummary: $("artifact-dialog-summary"),
   artifactOpenTab: $("artifact-open-tab"),
   artifactDeleteBtn: $("artifact-delete-btn"),
   artifactCloseBtn: $("artifact-close-btn"),
   artifactFrame: $("artifact-frame"),
+  artifactAskForm: $("artifact-ask-form"),
+  artifactAskInput: $("artifact-ask-input"),
+  artifactAskSubmit: $("artifact-ask-submit"),
   domainsDialog: $("domains-dialog"),
   domainsCloseBtn: $("domains-close-btn"),
   domainsDoneBtn: $("domains-done-btn"),
@@ -628,7 +622,9 @@ function renderSuiteSwitcher() {
     hub.href = suite.wake_origin;
     hub.target = "_blank";
     hub.rel = "noopener noreferrer";
-    hub.textContent = "Wake Hub ↗";
+    const hubLbl = document.createElement("span");
+    hubLbl.textContent = "Wake Hub";
+    hub.append(hubLbl, makeIconSvg("arrow-up-right"));
     els.suitePopoverFooter.append(hub);
     if (suite.is_admin) {
       const admin = document.createElement("a");
@@ -636,7 +632,9 @@ function renderSuiteSwitcher() {
       admin.href = `${suite.wake_origin.replace(/\/$/, "")}/admin`;
       admin.target = "_blank";
       admin.rel = "noopener noreferrer";
-      admin.textContent = "Manage Allowlists ↗";
+      const adminLbl = document.createElement("span");
+      adminLbl.textContent = "Manage Allowlists";
+      admin.append(adminLbl, makeIconSvg("arrow-up-right"));
       els.suitePopoverFooter.append(admin);
     }
   } else {
@@ -652,7 +650,63 @@ function renderSuiteSwitcher() {
 
 // ── Tabs & URL Hash State Persistence ───────────────────────────────────────
 
-function updateHash() {
+let _applyingHistory = false;
+
+function makeIconSvg(kind, extraClass = "") {
+  const paths = {
+    check: "M3.2 8.4 L6.5 11.7 L12.8 4.6",
+    "arrow-right": "M3 8h10M9 4l4 4-4 4",
+    "arrow-left": "M13 8H3M7 4L3 8l4 4",
+    "arrow-up-right": "M5 11L11 5M6 5h5v5",
+    "chevron-right": "M6 3.5L10.5 8 6 12.5",
+    "corner-down-right": "M4 3v6h8M9 6l3 3-3 3",
+  };
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", kind === "check" ? "2.2" : "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", paths[kind] || paths["arrow-right"]);
+  svg.append(path);
+  return svg;
+}
+
+function makeCheckSvg() {
+  return makeIconSvg("check", "check-icon");
+}
+
+function setButtonWithCheck(btn, label) {
+  btn.replaceChildren();
+  const span = document.createElement("span");
+  span.textContent = label;
+  btn.append(makeCheckSvg(), span);
+}
+
+function setTileLabel(btn, text) {
+  const span = btn.querySelector("span");
+  if (span) span.textContent = text;
+  else btn.textContent = text;
+}
+
+function renderFinishButton(isFinished) {
+  els.finishLessonBtn.className = isFinished ? "btn btn-finished btn-block" : "btn btn-primary btn-block";
+  if (isFinished) {
+    setButtonWithCheck(els.finishLessonBtn, "Finished");
+  } else {
+    els.finishLessonBtn.replaceChildren();
+    const span = document.createElement("span");
+    span.textContent = "Finish Lesson";
+    els.finishLessonBtn.append(span);
+  }
+}
+
+function updateHash({ push = false } = {}) {
   const params = new URLSearchParams();
   if (state.activeTab !== "explore") params.set("tab", state.activeTab);
   if (state.activeTab === "explore" && state.activeLesson?.id) {
@@ -666,34 +720,48 @@ function updateHash() {
   }
   const next = params.toString() ? `#${params.toString()}` : "";
   if (window.location.hash !== next) {
-    history.replaceState(null, "", `${window.location.pathname}${next}`);
+    const url = `${window.location.pathname}${next}`;
+    if (push) {
+      history.pushState({ hash: next }, "", url);
+    } else {
+      history.replaceState({ hash: next }, "", url);
+    }
   }
 }
 
 async function applyHashState({ resetDefaults = false } = {}) {
-  const raw = window.location.hash.replace(/^#/, "");
-  const params = new URLSearchParams(raw);
-  const tab = params.get("tab") || (resetDefaults ? "explore" : state.activeTab);
-  const lessonId = params.get("lesson");
-  const atlasView = params.get("atlas") || (resetDefaults ? "trails" : state.atlasView);
-  const reviewView = params.get("review") || (resetDefaults ? "session" : state.reviewView);
+  if (_applyingHistory) return;
+  _applyingHistory = true;
+  try {
+    const raw = window.location.hash.replace(/^#/, "");
+    const params = new URLSearchParams(raw);
+    const tab = params.get("tab") || (resetDefaults ? "explore" : state.activeTab);
+    const lessonId = params.get("lesson");
+    const atlasView = params.get("atlas") || (resetDefaults ? "trails" : state.atlasView);
+    const reviewView = params.get("review") || (resetDefaults ? "session" : state.reviewView);
 
-  if (["trails", "map", "shelf"].includes(atlasView)) {
-    state.atlasView = atlasView;
-  }
-  if (["session", "browse"].includes(reviewView)) {
-    state.reviewView = reviewView;
-  }
+    if (["trails", "shelf"].includes(atlasView)) {
+      state.atlasView = atlasView;
+    } else if (resetDefaults) {
+      state.atlasView = "trails";
+    }
+    if (["session", "browse"].includes(reviewView)) {
+      state.reviewView = reviewView;
+    }
 
-  await switchTab(["explore", "review", "atlas"].includes(tab) ? tab : "explore", { skipHash: true });
-  if (lessonId && (!state.activeLesson || state.activeLesson.id !== lessonId)) {
-    await openLesson(lessonId, { skipHash: true });
-  } else if (!lessonId && resetDefaults && state.activeTab === "explore") {
-    showExploreHome({ skipHash: true });
+    await switchTab(["explore", "review", "atlas"].includes(tab) ? tab : "explore", { skipHash: true });
+    if (lessonId && (!state.activeLesson || state.activeLesson.id !== lessonId)) {
+      await openLesson(lessonId, { skipHash: true });
+    } else if (!lessonId && resetDefaults && state.activeTab === "explore") {
+      showExploreHome({ skipHash: true });
+    }
+  } finally {
+    _applyingHistory = false;
   }
 }
 
-async function switchTab(tab, { skipHash = false } = {}) {
+async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
+  const changed = state.activeTab !== tab;
   state.activeTab = tab;
   els.panelExplore.hidden = tab !== "explore";
   els.panelReview.hidden = tab !== "review";
@@ -709,7 +777,7 @@ async function switchTab(tab, { skipHash = false } = {}) {
     }
   });
 
-  if (!skipHash) updateHash();
+  if (!skipHash) updateHash({ push: pushHistory && changed });
   els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
 
   if (tab === "review") {
@@ -731,30 +799,7 @@ function updateDueBadges() {
   renderHomeQuickBanners();
 }
 
-function updateFastModeUI() {
-  const fast = Boolean(state.preferences.fast_mode);
-  const label = fast ? "Fast · Helium" : "Rich · Neon";
-  els.fastModeBtn.textContent = label;
-  els.fastModeBtn.setAttribute("aria-pressed", String(fast));
-  els.mobileFastBtn.textContent = label;
-  els.mobileFastBtn.setAttribute("aria-pressed", String(fast));
-}
-
-async function toggleFastMode() {
-  const next = !state.preferences.fast_mode;
-  state.preferences.fast_mode = next;
-  updateFastModeUI();
-  try {
-    await apiJson("/api/preferences", { method: "PATCH", body: { fast_mode: next } });
-    showToast(next ? "Lesson mode: Fast (Helium)" : "Lesson mode: Rich (Neon)", { durationMs: 2400 });
-  } catch (err) {
-    state.preferences.fast_mode = !next;
-    updateFastModeUI();
-    showToast(err.message);
-  }
-}
-
-// ── Explore Landing & Helium Topic Deals ────────────────────────────────────
+// ── Explore Landing & Topic Suggestions ─────────────────────────────────────
 
 function renderHomeQuickBanners() {
   if (state.continueLesson && !state.activeLesson) {
@@ -772,14 +817,15 @@ function renderHomeQuickBanners() {
   }
 }
 
-function showExploreHome({ skipHash = false } = {}) {
+function showExploreHome({ skipHash = false, pushHistory = true } = {}) {
+  const hadLesson = Boolean(state.activeLesson);
   state.activeLesson = null;
   els.lessonLoading.hidden = true;
   els.lessonReader.hidden = true;
   els.exploreHome.hidden = false;
   renderHomeQuickBanners();
   els.advisorContextSubtitle.textContent = "Ask follow-ups or explore a topic";
-  if (!skipHash) updateHash();
+  if (!skipHash) updateHash({ push: pushHistory && hadLesson });
 }
 
 async function loadDomains() {
@@ -789,7 +835,6 @@ async function loadDomains() {
     state.domainsAll = data.all || [];
     if (data.preferences) {
       state.preferences = data.preferences;
-      updateFastModeUI();
     }
     renderDomainsGrid();
   } catch (err) {
@@ -817,7 +862,7 @@ function renderDomainsGrid() {
     }
     const blurb = document.createElement("span");
     blurb.className = "domain-tile-blurb";
-    blurb.textContent = dom.blurb || "Tap for snack-sized pitches";
+    blurb.textContent = dom.blurb || "Browse suggested topics";
     btn.append(head, blurb);
     btn.addEventListener("click", () => dealForDomain(dom));
     els.domainsGrid.append(btn);
@@ -831,7 +876,7 @@ async function dealForDomain(domain) {
   els.dealCards.replaceChildren();
   const loadingMsg = document.createElement("p");
   loadingMsg.className = "muted";
-  loadingMsg.textContent = "Dealing snack-sized topics...";
+  loadingMsg.textContent = "Finding topics...";
   els.dealCards.append(loadingMsg);
   els.topicDealPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
@@ -876,8 +921,8 @@ function renderTopicDeal() {
     const foot = document.createElement("div");
     foot.className = "deal-card-foot";
     const cta = document.createElement("span");
-    cta.textContent = "Read lesson →";
-    foot.append(cta);
+    cta.textContent = "Read lesson";
+    foot.append(cta, makeIconSvg("arrow-right"));
 
     card.append(top, foot);
     card.addEventListener("click", () => {
@@ -885,16 +930,15 @@ function renderTopicDeal() {
         topic: item.title,
         domain_key: item.domain_key || deal.domain.key,
         domain_name: item.domain_name || deal.domain.name,
-        deep: els.startDeepToggle.checked,
       });
     });
     els.dealCards.append(card);
   }
 }
 
-// ── Lessons: Generate, Open, Deepen, Two-Gear Rabbit Holes & Media ──────────
+// ── Lessons: Generate, Open, Deepen, Related Topics & Media ─────────────────
 
-function setLessonLoading(titleText, subText = "Assembling sections, mental models, and reference visuals.") {
+function setLessonLoading(titleText, subText = "Assembling sections and reference visuals.") {
   els.exploreHome.hidden = true;
   els.lessonReader.hidden = true;
   els.lessonLoading.hidden = false;
@@ -911,34 +955,44 @@ async function startLesson({
   parent_section_id = "",
   deep = false,
 }) {
-  if (!topic || !topic.trim()) return;
+  const cleanTopic = (topic || "").trim();
+  if (!cleanTopic) return;
+
+  // If this topic already exists as a child of the active lesson, open it directly without regenerating
+  const existingChild = (state.activeLesson?.children || []).find(
+    (c) => String(c.title || "").trim().toLowerCase() === cleanTopic.toLowerCase(),
+  );
+  if (existingChild) {
+    await openLesson(existingChild.id);
+    return;
+  }
+
   await switchTab("explore", { skipHash: true });
   setLessonLoading(
-    `Opening “${topic.trim()}”...`,
-    state.preferences.fast_mode
-      ? "Drafting fast lesson with Helium..."
-      : "Crafting a rich structured lesson with Neon...",
+    `Opening “${cleanTopic}”...`,
+    "Preparing your lesson...",
   );
   try {
     const data = await apiJson("/api/lessons", {
       method: "POST",
       body: {
-        topic: topic.trim(),
+        topic: cleanTopic,
         domain_key,
         domain_name,
         parent_lesson_id,
         parent_section_id,
         deep,
-        fast_mode: state.preferences.fast_mode,
       },
     });
     state.activeLesson = data.lesson;
-    state.continueLesson = data.lesson;
+    if (data.lesson.status === "reading") {
+      state.continueLesson = data.lesson;
+    }
     els.topicDealPanel.hidden = true;
     renderActiveLesson();
-    updateHash();
+    updateHash({ push: true });
   } catch (err) {
-    showExploreHome();
+    showExploreHome({ pushHistory: false });
     showToast(err.message);
   }
 }
@@ -946,29 +1000,27 @@ async function startLesson({
 async function startSurpriseLesson() {
   await switchTab("explore", { skipHash: true });
   setLessonLoading(
-    "Spinning the curiosity wheel...",
-    "Picking a snack-sized topic you haven't explored yet and writing your lesson.",
+    "Choosing a topic...",
+    "Picking a new topic and preparing your lesson.",
   );
   try {
     const data = await apiJson("/api/surprise", {
       method: "POST",
-      body: {
-        deep: els.startDeepToggle.checked,
-        fast_mode: state.preferences.fast_mode,
-      },
+      body: {},
     });
     state.activeLesson = data.lesson;
     state.continueLesson = data.lesson;
     els.topicDealPanel.hidden = true;
     renderActiveLesson();
-    updateHash();
+    updateHash({ push: true });
   } catch (err) {
-    showExploreHome();
+    showExploreHome({ pushHistory: false });
     showToast(err.message);
   }
 }
 
-async function openLesson(lessonId, { skipHash = false } = {}) {
+async function openLesson(lessonId, { skipHash = false, pushHistory = true } = {}) {
+  const changed = state.activeLesson?.id !== lessonId;
   await switchTab("explore", { skipHash: true });
   setLessonLoading("Loading lesson...", "");
   try {
@@ -978,9 +1030,9 @@ async function openLesson(lessonId, { skipHash = false } = {}) {
       state.continueLesson = data.lesson;
     }
     renderActiveLesson();
-    if (!skipHash) updateHash();
+    if (!skipHash) updateHash({ push: pushHistory && changed });
   } catch (err) {
-    showExploreHome();
+    showExploreHome({ pushHistory: false });
     showToast(err.message);
   }
 }
@@ -995,7 +1047,7 @@ function renderActiveLesson() {
   els.lessonLoading.hidden = true;
   els.lessonReader.hidden = false;
 
-  // Breadcrumbs for rabbit-hole chains
+  // Breadcrumbs for related topic chains
   els.lessonBreadcrumbs.replaceChildren();
   const crumbs = lsn.breadcrumbs || [];
   if (crumbs.length > 0) {
@@ -1006,15 +1058,16 @@ function renderActiveLesson() {
       btn.className = "crumb-btn";
       btn.textContent = c.title;
       btn.addEventListener("click", () => openLesson(c.id));
-      const sep = document.createElement("span");
-      sep.className = "muted tiny";
-      sep.textContent = "›";
+      const sep = makeIconSvg("chevron-right", "muted");
       els.lessonBreadcrumbs.append(btn, sep);
     }
     const cur = document.createElement("span");
-    cur.className = "tiny";
+    cur.className = "crumb-current";
     cur.textContent = lsn.title;
     els.lessonBreadcrumbs.append(cur);
+    requestAnimationFrame(() => {
+      els.lessonBreadcrumbs.scrollLeft = els.lessonBreadcrumbs.scrollWidth;
+    });
   } else {
     els.lessonBreadcrumbs.hidden = true;
   }
@@ -1023,16 +1076,15 @@ function renderActiveLesson() {
   els.lessonDomainBadge.textContent = lsn.domain_name || "General";
   els.lessonDepthBadge.hidden = lsn.depth_mode !== "deep";
   els.lessonStatusBadge.hidden = lsn.status !== "completed";
-  els.lessonModelMeta.textContent = lsn.model_used ? `via ${lsn.model_used}` : "";
   els.lessonTitle.textContent = lsn.title;
   els.lessonSubtitle.textContent = lsn.subtitle || "";
   els.lessonSubtitle.hidden = !lsn.subtitle;
   renderMarkdown(els.lessonHook, lsn.hook || "");
 
-  els.finishLessonBtn.textContent = lsn.status === "completed" ? "Finished ✓" : "Finish Lesson";
+  renderFinishButton(lsn.status === "completed");
   els.advisorContextSubtitle.textContent = `Context: ${lsn.title}`;
 
-  // Media Strip (Wikimedia + Gemini illustrations)
+  // Media Strip (Wikimedia + generated illustrations)
   renderLessonMediaStrip(lsn);
 
   // Structured Sections
@@ -1051,41 +1103,38 @@ function renderActiveLesson() {
   els.lessonTakeawaysList.replaceChildren();
   for (const t of takeaways) {
     const li = document.createElement("li");
-    li.textContent = t;
+    renderInlineMarkdown(li, t);
     els.lessonTakeawaysList.append(li);
   }
 
-  // Next Rabbit Holes
+  // Related Topics (Option B table at bottom of lesson)
   const threads = lsn.threads || [];
   els.lessonThreadsSection.hidden = threads.length === 0;
   els.lessonThreadsList.replaceChildren();
-  for (const th of threads) {
-    const card = document.createElement("button");
-    card.type = "button";
-    card.className = "thread-card";
-    const strong = document.createElement("strong");
-    strong.textContent = `${th.title} →`;
-    const p = document.createElement("span");
-    p.className = "muted tiny";
-    p.textContent = th.teaser || "Branch into a linked rabbit-hole lesson";
-    card.append(strong, p);
-    card.addEventListener("click", () =>
-      startLesson({
-        topic: th.title,
-        domain_key: th.domain_key || lsn.domain_key,
-        parent_lesson_id: lsn.id,
+  if (threads.length) {
+    els.lessonThreadsList.append(
+      buildRelatedTableElement(threads, {
+        heading: "More to explore",
+        onSelect: (th) =>
+          startLesson({
+            topic: th.title,
+            domain_key: th.domain_key || lsn.domain_key,
+            parent_lesson_id: lsn.id,
+          }),
       }),
     );
-    els.lessonThreadsList.append(card);
   }
 
-  // Quiz & Recs panels if already present
+  // Quiz, Generated Cards & Recs panels
   if (lsn.quiz) {
-    renderQuizPanel(lsn.quiz);
+    renderQuizPanel(lsn.quiz, { expandCompleted: false });
   } else {
     els.lessonQuizPanel.hidden = true;
     els.lessonQuizPanel.replaceChildren();
   }
+
+  els.lessonCardsPanel.hidden = true;
+  els.lessonCardsPanel.replaceChildren();
 
   if (lsn.recommendations) {
     renderRecommendationsInto(els.lessonRecsPanel, lsn.recommendations, {
@@ -1134,8 +1183,10 @@ function renderLessonMediaStrip(lsn) {
         a.href = href;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
-        a.className = "tiny";
-        a.textContent = "Source ↗";
+        a.className = "tiny inline-link-icon";
+        const aLbl = document.createElement("span");
+        aLbl.textContent = "Source";
+        a.append(aLbl, makeIconSvg("arrow-up-right"));
         cap.append(a);
       }
     }
@@ -1196,147 +1247,162 @@ function renderLessonSections(lsn) {
       }
     }
 
-    // Section-level Gear 2 rabbit-hole branch chips
-    if (sec.threads && sec.threads.length) {
-      const chips = document.createElement("div");
-      chips.className = "thread-chips-row";
-      for (const th of sec.threads) {
-        const chip = document.createElement("button");
-        chip.type = "button";
-        chip.className = "thread-chip";
-        chip.title = th.teaser || "";
-        chip.textContent = `${th.title} →`;
-        chip.addEventListener("click", () =>
-          startLesson({
-            topic: th.title,
-            domain_key: th.domain_key || lsn.domain_key,
-            parent_lesson_id: lsn.id,
-            parent_section_id: sec.id,
-          }),
-        );
-        chips.append(chip);
-      }
-      card.append(chips);
-    }
-
-    // Inline Gear 1 "More on this" expansions
+    // Inline "Expand on this" continuation (no nested card)
     const expStack = document.createElement("div");
     expStack.className = "expansions-stack";
-    for (const exp of sec.expansions || []) {
-      expStack.append(buildExpansionNode(lsn, sec, exp));
+    const expansions = sec.expansions || [];
+    expStack.hidden = expansions.length === 0;
+    for (const exp of expansions) {
+      expStack.append(buildExpansionNode(exp));
     }
     card.append(expStack);
 
-    // Inline Card Draft mount point
-    const draftMount = document.createElement("div");
-    card.append(draftMount);
+    // Unified Related Topics Table (merges section + expansion related topics)
+    const relatedHost = document.createElement("div");
+    relatedHost.className = "section-related-host";
+    renderSectionRelatedTable(relatedHost, lsn, sec);
+    card.append(relatedHost);
 
-    // Action Bar
-    const actions = document.createElement("div");
-    actions.className = "section-actions-bar no-print";
+    // Single-level "Expand on this" button (hidden once expanded)
+    if (expansions.length === 0) {
+      const actions = document.createElement("div");
+      actions.className = "section-actions-bar no-print";
 
-    const moreBtn = document.createElement("button");
-    moreBtn.type = "button";
-    moreBtn.className = "btn btn-secondary btn-sm";
-    moreBtn.textContent = "More on this";
-    moreBtn.addEventListener("click", async () => {
-      moreBtn.disabled = true;
-      moreBtn.textContent = "Zooming in...";
-      try {
-        const res = await apiJson(
-          `/api/lessons/${encodeURIComponent(lsn.id)}/sections/${encodeURIComponent(sec.id)}/expand`,
-          {
-            method: "POST",
-            body: { fast_mode: state.preferences.fast_mode },
-          },
-        );
-        sec.expansions = sec.expansions || [];
-        sec.expansions.push(res.expansion);
-        expStack.append(buildExpansionNode(lsn, sec, res.expansion));
-      } catch (err) {
-        showToast(err.message);
-      } finally {
-        moreBtn.disabled = false;
-        moreBtn.textContent = "More on this";
-      }
-    });
+      const expandBtn = document.createElement("button");
+      expandBtn.type = "button";
+      expandBtn.className = "btn btn-secondary btn-sm";
+      expandBtn.textContent = "Expand on this";
+      expandBtn.addEventListener("click", async () => {
+        expandBtn.disabled = true;
+        expandBtn.textContent = "Expanding...";
+        try {
+          const res = await apiJson(
+            `/api/lessons/${encodeURIComponent(lsn.id)}/sections/${encodeURIComponent(sec.id)}/expand`,
+            {
+              method: "POST",
+              body: {},
+            },
+          );
+          sec.expansions = sec.expansions || [];
+          if (!sec.expansions.some((e) => e.id === res.expansion.id)) {
+            sec.expansions.push(res.expansion);
+            expStack.append(buildExpansionNode(res.expansion));
+          }
+          expStack.hidden = false;
+          renderSectionRelatedTable(relatedHost, lsn, sec);
+          actions.remove();
+        } catch (err) {
+          showToast(err.message);
+          expandBtn.disabled = false;
+          expandBtn.textContent = "Expand on this";
+        }
+      });
 
-    const saveCardBtn = document.createElement("button");
-    saveCardBtn.type = "button";
-    saveCardBtn.className = "btn btn-ghost btn-sm";
-    saveCardBtn.textContent = "Save as card";
-    saveCardBtn.addEventListener("click", () =>
-      openInlineCardDraft(draftMount, {
-        lessonId: lsn.id,
-        sectionId: sec.id,
-        domainKey: lsn.domain_key,
-        domainName: lsn.domain_name,
-        lessonTitle: lsn.title,
-        sourceHeading: sec.heading,
-        sourceText: sec.body_md,
-        mediaId: firstMediaId,
-        svgMarkup: sec.svg_markup || "",
-      }),
-    );
+      actions.append(expandBtn);
+      card.append(actions);
+    }
 
-    actions.append(moreBtn, saveCardBtn);
-    card.append(actions);
     els.lessonSections.append(card);
   }
 }
 
-function buildExpansionNode(lsn, sec, exp) {
-  const wrap = document.createElement("div");
-  wrap.className = "expansion-card";
-  const h4 = document.createElement("h4");
-  h4.textContent = exp.title;
-  const body = document.createElement("div");
-  body.className = "prose";
-  renderMarkdown(body, exp.body_md);
-  wrap.append(h4, body);
+function collectSectionThreads(sec) {
+  const merged = [];
+  const seen = new Set();
+  const sources = [...(sec.threads || [])];
+  for (const exp of sec.expansions || []) {
+    if (exp && Array.isArray(exp.threads)) {
+      sources.push(...exp.threads);
+    }
+  }
+  for (const th of sources) {
+    const title = String(th?.title || "").trim();
+    if (!title) continue;
+    const key = title.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(th);
+  }
+  return merged;
+}
 
-  if (exp.threads && exp.threads.length) {
-    const row = document.createElement("div");
-    row.className = "thread-chips-row";
-    for (const th of exp.threads) {
-      const chip = document.createElement("button");
-      chip.type = "button";
-      chip.className = "thread-chip";
-      chip.title = th.teaser || "";
-      chip.textContent = `Branch: ${th.title} →`;
-      chip.addEventListener("click", () =>
+function buildRelatedTableElement(threads, { heading = "Related", onSelect }) {
+  const table = document.createElement("div");
+  table.className = "related-table";
+
+  const head = document.createElement("div");
+  head.className = "related-table-head";
+  const label = document.createElement("span");
+  label.className = "related-table-label";
+  label.textContent = heading;
+  const count = document.createElement("span");
+  count.className = "related-table-count";
+  count.textContent = `${threads.length} ${threads.length === 1 ? "topic" : "topics"}`;
+  head.append(label, count);
+
+  const rows = document.createElement("div");
+  rows.className = "related-table-rows";
+  for (const th of threads) {
+    const row = document.createElement("button");
+    row.type = "button";
+    row.className = "related-row";
+
+    const copy = document.createElement("span");
+    copy.className = "related-row-copy";
+    const titleEl = document.createElement("span");
+    titleEl.className = "related-row-title";
+    titleEl.textContent = th.title;
+    copy.append(titleEl);
+    if (th.teaser) {
+      const teaserEl = document.createElement("span");
+      teaserEl.className = "related-row-teaser";
+      teaserEl.textContent = th.teaser;
+      copy.append(teaserEl);
+    }
+
+    row.append(copy, makeIconSvg("arrow-right", "related-row-arrow"));
+    row.addEventListener("click", () => onSelect(th));
+    rows.append(row);
+  }
+
+  table.append(head, rows);
+  return table;
+}
+
+function renderSectionRelatedTable(hostEl, lsn, sec) {
+  const threads = collectSectionThreads(sec);
+  hostEl.replaceChildren();
+  if (!threads.length) {
+    hostEl.hidden = true;
+    return;
+  }
+  hostEl.hidden = false;
+  hostEl.append(
+    buildRelatedTableElement(threads, {
+      heading: "Related",
+      onSelect: (th) =>
         startLesson({
           topic: th.title,
           domain_key: th.domain_key || lsn.domain_key,
           parent_lesson_id: lsn.id,
           parent_section_id: sec.id,
         }),
-      );
-      row.append(chip);
-    }
-    wrap.append(row);
-  }
-
-  const draftMount = document.createElement("div");
-  const foot = document.createElement("div");
-  foot.className = "section-actions-bar no-print";
-  const saveBtn = document.createElement("button");
-  saveBtn.type = "button";
-  saveBtn.className = "btn btn-ghost btn-sm";
-  saveBtn.textContent = "Save as card";
-  saveBtn.addEventListener("click", () =>
-    openInlineCardDraft(draftMount, {
-      lessonId: lsn.id,
-      sectionId: sec.id,
-      domainKey: lsn.domain_key,
-      domainName: lsn.domain_name,
-      lessonTitle: lsn.title,
-      sourceHeading: exp.title,
-      sourceText: exp.body_md,
     }),
   );
-  foot.append(saveBtn);
-  wrap.append(draftMount, foot);
+}
+
+function buildExpansionNode(exp) {
+  const wrap = document.createElement("div");
+  wrap.className = "section-expansion";
+  if (exp.title) {
+    const h3 = document.createElement("h3");
+    h3.textContent = exp.title;
+    wrap.append(h3);
+  }
+  const body = document.createElement("div");
+  body.className = "prose";
+  renderMarkdown(body, exp.body_md);
+  wrap.append(body);
   return wrap;
 }
 
@@ -1346,7 +1412,7 @@ async function openInlineCardDraft(mountEl, ctx) {
   box.className = "inline-card-draft";
   const loading = document.createElement("div");
   loading.className = "muted tiny";
-  loading.textContent = "Drafting memory card with Helium...";
+  loading.textContent = "Drafting card...";
   box.append(loading);
   mountEl.append(box);
 
@@ -1477,46 +1543,80 @@ function openArtifactDialog(lsn, art) {
     return;
   }
   els.artifactDialogTitle.textContent = art.title || "Interactive visual";
-  els.artifactDialogSummary.textContent = art.summary || "";
+  els.artifactDialogTitle.title = art.summary || art.title || "";
   els.artifactOpenTab.href = url;
   els.artifactFrame.src = url;
+  els.artifactAskInput.value = "";
+  state.artifactContext = art.title ? `Viewing interactive visual: ${art.title}` : "";
   els.artifactDialog.showModal();
 }
 
-// ── End-of-Lesson Quick Quiz ────────────────────────────────────────────────
+// ── End-of-Lesson Quick Quiz & Batch Flashcard Generator ────────────────────
 
-function renderQuizPanel(quiz) {
+function renderQuizPanel(quiz, { expandCompleted = false } = {}) {
   els.lessonQuizPanel.hidden = false;
   els.lessonQuizPanel.replaceChildren();
   const lsn = state.activeLesson;
+  const isCompleted = quiz.status === "completed";
 
-  const head = document.createElement("div");
-  head.className = "section-bar";
-  const h3 = document.createElement("h3");
-  h3.textContent =
-    quiz.status === "completed"
-      ? `Quick Quiz Result — ${quiz.score} / ${quiz.total}`
-      : "Quick Knowledge Check";
-  head.append(h3);
-  if (quiz.status === "completed") {
+  let targetContainer = els.lessonQuizPanel;
+
+  if (isCompleted) {
+    const details = document.createElement("details");
+    details.className = "quiz-results-details";
+    details.open = Boolean(expandCompleted);
+
+    const summary = document.createElement("summary");
+    summary.className = "quiz-results-summary";
+    const left = document.createElement("span");
+    left.className = "quiz-summary-left";
+    const titleSpan = document.createElement("span");
+    titleSpan.textContent = "Quick Quiz";
+    const scorePill = document.createElement("span");
+    scorePill.className = "badge";
+    scorePill.textContent = `${quiz.score} / ${quiz.total}`;
+    left.append(titleSpan, scorePill);
+
+    const toggleLabel = document.createElement("span");
+    toggleLabel.className = "quiz-summary-toggle";
+    summary.append(left, toggleLabel);
+    details.append(summary);
+
+    const body = document.createElement("div");
+    body.className = "quiz-results-body";
+    const retakeRow = document.createElement("div");
+    retakeRow.className = "section-bar";
+    const retakeNote = document.createElement("span");
+    retakeNote.className = "muted tiny";
+    retakeNote.textContent = "Saved quiz results";
     const retakeBtn = document.createElement("button");
     retakeBtn.type = "button";
     retakeBtn.className = "btn btn-ghost btn-sm";
     retakeBtn.textContent = "New quiz";
     retakeBtn.addEventListener("click", () => startLessonQuiz());
-    head.append(retakeBtn);
+    retakeRow.append(retakeNote, retakeBtn);
+    body.append(retakeRow);
+
+    details.append(body);
+    els.lessonQuizPanel.append(details);
+    targetContainer = body;
+  } else {
+    const head = document.createElement("div");
+    head.className = "section-bar";
+    const h3 = document.createElement("h3");
+    h3.textContent = "Quick Knowledge Check";
+    head.append(h3);
+    els.lessonQuizPanel.append(head);
   }
-  els.lessonQuizPanel.append(head);
 
   const localAnswers = {};
-  const isCompleted = quiz.status === "completed";
   const gradedMap = quiz.answers || {};
 
   for (const q of quiz.questions || []) {
     const qCard = document.createElement("div");
     qCard.className = "quiz-question-card";
     const promptEl = document.createElement("strong");
-    promptEl.textContent = q.prompt;
+    renderInlineMarkdown(promptEl, q.prompt);
     qCard.append(promptEl);
 
     const g = gradedMap[q.id] || null;
@@ -1529,7 +1629,9 @@ function renderQuizPanel(quiz) {
         const optBtn = document.createElement("button");
         optBtn.type = "button";
         optBtn.className = "quiz-opt-btn";
-        optBtn.textContent = optText;
+        const optSpan = document.createElement("span");
+        renderInlineMarkdown(optSpan, optText);
+        optBtn.append(optSpan);
         if (isCompleted && g) {
           optBtn.disabled = true;
           if (idx === g.correct_index) optBtn.classList.add("correct");
@@ -1591,7 +1693,7 @@ function renderQuizPanel(quiz) {
       }
       const expP = document.createElement("p");
       expP.style.margin = "0";
-      expP.textContent = q.type === "mc" ? g.explanation : `${g.feedback} ${g.ideal_takeaway || ""}`.trim();
+      renderInlineMarkdown(expP, q.type === "mc" ? g.explanation : `${g.feedback} ${g.ideal_takeaway || ""}`.trim());
 
       const saveQBtn = document.createElement("button");
       saveQBtn.type = "button";
@@ -1611,7 +1713,7 @@ function renderQuizPanel(quiz) {
       qCard.append(fb, draftMount);
     }
 
-    els.lessonQuizPanel.append(qCard);
+    targetContainer.append(qCard);
   }
 
   if (!isCompleted) {
@@ -1631,17 +1733,147 @@ function renderQuizPanel(quiz) {
           state.activeLesson.quiz = res.quiz;
           state.activeLesson.status = "completed";
           els.lessonStatusBadge.hidden = false;
-          els.finishLessonBtn.textContent = "Finished ✓";
+          renderFinishButton(true);
         }
-        renderQuizPanel(res.quiz);
+        renderQuizPanel(res.quiz, { expandCompleted: true });
       } catch (err) {
         submitBtn.disabled = false;
         submitBtn.textContent = "Check Answers";
         showToast(err.message);
       }
     });
-    els.lessonQuizPanel.append(submitBtn);
+    targetContainer.append(submitBtn);
   }
+}
+
+async function generateLessonCardsPanel() {
+  const lsn = state.activeLesson;
+  if (!lsn) return;
+  els.lessonCardsPanel.hidden = false;
+  els.lessonCardsPanel.replaceChildren();
+  const loading = document.createElement("p");
+  loading.className = "muted";
+  loading.textContent = "Generating flashcards from this lesson...";
+  els.lessonCardsPanel.append(loading);
+  els.lessonCardsPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  let drafts = [];
+  try {
+    const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/cards/generate`, {
+      method: "POST",
+    });
+    drafts = res.cards || [];
+  } catch (err) {
+    els.lessonCardsPanel.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = err.message;
+    els.lessonCardsPanel.append(errP);
+    return;
+  }
+
+  els.lessonCardsPanel.replaceChildren();
+  const head = document.createElement("div");
+  head.className = "section-bar";
+  const h3 = document.createElement("h3");
+  h3.textContent = "Suggested Flashcards";
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn btn-ghost btn-sm";
+  closeBtn.textContent = "Dismiss";
+  closeBtn.addEventListener("click", () => {
+    els.lessonCardsPanel.hidden = true;
+    els.lessonCardsPanel.replaceChildren();
+  });
+  head.append(h3, closeBtn);
+  els.lessonCardsPanel.append(head);
+
+  const list = document.createElement("div");
+  list.className = "generated-cards-list";
+  const entries = [];
+
+  drafts.forEach((d, idx) => {
+    const item = document.createElement("div");
+    item.className = "gen-card-item is-selected";
+
+    const checkLabel = document.createElement("label");
+    checkLabel.className = "gen-card-check";
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = true;
+    const lblText = document.createElement("span");
+    lblText.textContent = `Card ${idx + 1}`;
+    checkLabel.append(cb, lblText);
+    cb.addEventListener("change", () => {
+      item.classList.toggle("is-selected", cb.checked);
+    });
+
+    const frontTa = disableAutofill(document.createElement("textarea"));
+    frontTa.rows = 2;
+    frontTa.value = d.front || "";
+    frontTa.setAttribute("aria-label", `Card ${idx + 1} prompt`);
+
+    const backTa = disableAutofill(document.createElement("textarea"));
+    backTa.rows = 2;
+    backTa.value = d.back || "";
+    backTa.setAttribute("aria-label", `Card ${idx + 1} answer`);
+
+    item.append(checkLabel, frontTa, backTa);
+    list.append(item);
+    entries.push({ cb, frontTa, backTa, hint: d.hint || "" });
+  });
+
+  const saveAllBtn = document.createElement("button");
+  saveAllBtn.type = "button";
+  saveAllBtn.className = "btn btn-primary";
+  saveAllBtn.textContent = "Save Selected Cards";
+  saveAllBtn.addEventListener("click", async () => {
+    const selected = entries
+      .filter((e) => e.cb.checked && e.frontTa.value.trim() && e.backTa.value.trim())
+      .map((e) => ({
+        front: e.frontTa.value.trim(),
+        back: e.backTa.value.trim(),
+        hint: e.hint,
+      }));
+    if (!selected.length) {
+      showToast("Select at least one card to save.");
+      return;
+    }
+    saveAllBtn.disabled = true;
+    saveAllBtn.textContent = "Saving...";
+    let saved = 0;
+    try {
+      const firstMediaId = (lsn.media && lsn.media[0]?.id) || "";
+      for (const c of selected) {
+        await apiJson("/api/cards", {
+          method: "POST",
+          body: {
+            front: c.front,
+            back: c.back,
+            hint: c.hint,
+            lesson_id: lsn.id,
+            domain_key: lsn.domain_key,
+            domain_name: lsn.domain_name,
+            lesson_title: lsn.title,
+            media_id: saved === 0 ? firstMediaId : "",
+          },
+        });
+        saved += 1;
+      }
+      state.dueCount += saved;
+      state.totalCards += saved;
+      updateDueBadges();
+      els.lessonCardsPanel.hidden = true;
+      els.lessonCardsPanel.replaceChildren();
+      showToast(`Saved ${saved} card${saved === 1 ? "" : "s"} to your Review deck.`, { durationMs: 2600 });
+    } catch (err) {
+      saveAllBtn.disabled = false;
+      saveAllBtn.textContent = "Save Selected Cards";
+      showToast(err.message);
+    }
+  });
+
+  els.lessonCardsPanel.append(list, saveAllBtn);
 }
 
 async function startLessonQuiz() {
@@ -1651,7 +1883,7 @@ async function startLessonQuiz() {
   els.lessonQuizPanel.replaceChildren();
   const p = document.createElement("p");
   p.className = "muted";
-  p.textContent = "Generating a quick 4-question check with Helium...";
+  p.textContent = "Generating quiz...";
   els.lessonQuizPanel.append(p);
   els.lessonQuizPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
 
@@ -1771,7 +2003,7 @@ function renderRecommendationsInto(container, batch, { lessonId = null, lessonTi
               lesson_title: lessonTitle,
             },
           });
-          saveBtn.textContent = "Saved ✓";
+          setButtonWithCheck(saveBtn, "Saved");
           showToast("Saved to your Atlas Reading & Watch Shelf.", { durationMs: 2400 });
         } catch (err) {
           saveBtn.disabled = false;
@@ -1958,10 +2190,10 @@ function renderReviewSession() {
     els.flashcardVisual.hidden = true;
   }
 
-  els.flashcardFront.textContent = card.front;
+  renderInlineMarkdown(els.flashcardFront, card.front);
   els.flashcardHintWrap.hidden = !card.hint;
   els.flashcardHintText.hidden = true;
-  els.flashcardHintText.textContent = card.hint || "";
+  renderInlineMarkdown(els.flashcardHintText, card.hint || "");
   els.flashcardHintBtn.hidden = !card.hint;
 
   renderMarkdown(els.flashcardBack, card.back);
@@ -2046,7 +2278,7 @@ function renderDeckBrowser() {
     head.className = "deck-card-head";
     const left = document.createElement("div");
     const front = document.createElement("strong");
-    front.textContent = card.front;
+    renderInlineMarkdown(front, card.front);
     const meta = document.createElement("div");
     meta.className = "muted tiny";
     meta.textContent = [
@@ -2077,7 +2309,7 @@ function renderDeckBrowser() {
 
     const back = document.createElement("div");
     back.className = "muted tiny";
-    back.textContent = card.back;
+    renderInlineMarkdown(back, card.back);
     row.append(head, back);
     els.deckList.append(row);
   }
@@ -2125,17 +2357,14 @@ async function loadAtlasData() {
 }
 
 function setAtlasSubView(view) {
-  state.atlasView = view;
-  els.atlasTrailsView.hidden = view !== "trails";
-  els.atlasMapView.hidden = view !== "map";
-  els.atlasShelfView.hidden = view !== "shelf";
+  const clean = view === "shelf" ? "shelf" : "trails";
+  state.atlasView = clean;
+  els.atlasTrailsView.hidden = clean !== "trails";
+  els.atlasShelfView.hidden = clean !== "shelf";
   document.querySelectorAll("[data-atlas-view]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.atlasView === view);
+    btn.classList.toggle("active", btn.dataset.atlasView === clean);
   });
   updateHash();
-  if (view === "map" && state.atlas) {
-    renderTrailMapSvg();
-  }
 }
 
 function renderAtlas() {
@@ -2168,7 +2397,6 @@ function renderAtlas() {
   els.shelfCountBadge.hidden = savedCount === 0;
 
   renderAtlasDomainTrails();
-  renderTrailMapSvg();
   renderShelfList();
 }
 
@@ -2186,7 +2414,7 @@ function renderAtlasDomainTrails() {
     h.textContent = "Your Knowledge Atlas is blank";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Explore your first topic and every lesson and rabbit-hole detour will appear here.";
+    p.textContent = "Explore your first topic and your lessons and related trails will appear here.";
     empty.append(h, p);
     els.atlasDomainsList.append(empty);
     return;
@@ -2258,7 +2486,12 @@ function renderAtlasDomainTrails() {
       const titleBtn = document.createElement("button");
       titleBtn.type = "button";
       titleBtn.className = "trail-node-btn";
-      titleBtn.textContent = indent > 0 ? `↳ ${lesson.title}` : lesson.title;
+      if (indent > 0) {
+        titleBtn.append(makeIconSvg("corner-down-right", "muted"));
+      }
+      const tSpan = document.createElement("span");
+      tSpan.textContent = lesson.title;
+      titleBtn.append(tSpan);
       titleBtn.addEventListener("click", () => openLesson(lesson.id));
 
       const meta = document.createElement("div");
@@ -2317,137 +2550,6 @@ function renderAtlasDomainTrails() {
     empty.textContent = "No explored topics match that filter.";
     els.atlasDomainsList.append(empty);
   }
-}
-
-function renderTrailMapSvg() {
-  const atlas = state.atlas;
-  els.trailMapContainer.replaceChildren();
-  els.trailMapPopover.hidden = true;
-  if (!atlas || !(atlas.lessons || []).length) {
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.style.padding = "1rem";
-    p.textContent = "Explore a few topics and branch down rabbit holes to see your visual Trail Map.";
-    els.trailMapContainer.append(p);
-    return;
-  }
-
-  const lessons = atlas.lessons;
-  const byId = new Map(lessons.map((l) => [l.id, l]));
-  const childrenMap = new Map();
-  for (const l of lessons) {
-    if (l.parent_lesson_id && byId.has(l.parent_lesson_id)) {
-      const arr = childrenMap.get(l.parent_lesson_id) || [];
-      arr.push(l);
-      childrenMap.set(l.parent_lesson_id, arr);
-    }
-  }
-  const roots = lessons.filter((l) => !l.parent_lesson_id || !byId.has(l.parent_lesson_id));
-
-  // Lay out rows top-to-bottom by tree traversal, columns left-to-right by depth
-  const nodes = [];
-  const edges = [];
-  let rowIdx = 0;
-  const visited = new Set();
-
-  const walk = (item, depth) => {
-    if (visited.has(item.id)) return;
-    visited.add(item.id);
-    const x = 110 + Math.min(depth, 4) * 190;
-    const y = 44 + rowIdx * 54;
-    const node = { item, x, y, depth };
-    nodes.push(node);
-    rowIdx += 1;
-    for (const child of childrenMap.get(item.id) || []) {
-      const startRow = rowIdx;
-      walk(child, depth + 1);
-      const childNode = nodes.find((n) => n.item.id === child.id);
-      if (childNode && startRow >= 0) {
-        edges.push({ from: node, to: childNode });
-      }
-    }
-  };
-  for (const r of roots) walk(r, 0);
-
-  const width = Math.max(620, Math.max(...nodes.map((n) => n.x)) + 200);
-  const height = Math.max(160, nodes.length * 54 + 44);
-  const svgNS = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(svgNS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
-  svg.setAttribute("width", String(width));
-  svg.setAttribute("height", String(height));
-  svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "Visual map of explored lessons and rabbit-hole trails");
-
-  for (const e of edges) {
-    const path = document.createElementNS(svgNS, "path");
-    const midX = (e.from.x + e.to.x) / 2;
-    path.setAttribute(
-      "d",
-      `M ${e.from.x} ${e.from.y} C ${midX} ${e.from.y}, ${midX} ${e.to.y}, ${e.to.x} ${e.to.y}`,
-    );
-    path.setAttribute("fill", "none");
-    path.setAttribute("stroke", "var(--border)");
-    path.setAttribute("stroke-width", "2");
-    svg.append(path);
-  }
-
-  const showNodeInspect = (item) => {
-    els.trailMapPopover.hidden = false;
-    els.trailMapPopover.replaceChildren();
-    const info = document.createElement("div");
-    const title = document.createElement("strong");
-    title.textContent = item.title;
-    const meta = document.createElement("div");
-    meta.className = "muted tiny";
-    meta.textContent = `${item.domain_name} · ${item.status === "completed" ? "Finished" : "Reading"} · ${item.card_count || 0} card(s)`;
-    info.append(title, meta);
-
-    const openBtn = document.createElement("button");
-    openBtn.type = "button";
-    openBtn.className = "btn btn-primary btn-sm";
-    openBtn.textContent = "Open lesson →";
-    openBtn.addEventListener("click", () => openLesson(item.id));
-
-    els.trailMapPopover.append(info, openBtn);
-  };
-
-  for (const n of nodes) {
-    const g = document.createElementNS(svgNS, "g");
-    g.setAttribute("tabindex", "0");
-    g.setAttribute("role", "button");
-    g.setAttribute("aria-label", `${n.item.title} (${n.item.domain_name})`);
-    g.style.cursor = "pointer";
-
-    const circle = document.createElementNS(svgNS, "circle");
-    circle.setAttribute("cx", String(n.x));
-    circle.setAttribute("cy", String(n.y));
-    circle.setAttribute("r", n.depth === 0 ? "10" : "8");
-    circle.setAttribute("fill", n.item.status === "completed" ? "var(--ok)" : "var(--accent)");
-    circle.setAttribute("stroke", "var(--surface)");
-    circle.setAttribute("stroke-width", "2.5");
-
-    const label = document.createElementNS(svgNS, "text");
-    label.setAttribute("x", String(n.x + 16));
-    label.setAttribute("y", String(n.y + 4));
-    label.setAttribute("fill", "var(--text)");
-    label.setAttribute("font-size", "13");
-    label.setAttribute("font-weight", n.depth === 0 ? "650" : "500");
-    const shortTitle = n.item.title.length > 26 ? `${n.item.title.slice(0, 25)}…` : n.item.title;
-    label.textContent = shortTitle;
-
-    g.append(circle, label);
-    g.addEventListener("click", () => showNodeInspect(n.item));
-    g.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter" || ev.key === " ") {
-        ev.preventDefault();
-        showNodeInspect(n.item);
-      }
-    });
-    svg.append(g);
-  }
-
-  els.trailMapContainer.append(svg);
 }
 
 function renderShelfList() {
@@ -2700,7 +2802,7 @@ async function ensureAdvisorThreadsLoaded() {
           method: "POST",
           body: {
             lesson_id: state.activeLesson?.id || null,
-            title: state.activeLesson ? state.activeLesson.title : "Curiosity Guide",
+            title: state.activeLesson ? state.activeLesson.title : "Guide",
           },
         });
         state.advisorThreads = [created.thread];
@@ -2724,7 +2826,7 @@ function renderAdvisorThreadSelect() {
   for (const t of state.advisorThreads) {
     const opt = document.createElement("option");
     opt.value = t.id;
-    opt.textContent = t.title || "Curiosity Guide";
+    opt.textContent = t.title || "Guide";
     opt.selected = t.id === state.activeThreadId;
     els.chatThreadSelect.append(opt);
   }
@@ -2742,7 +2844,7 @@ async function loadActiveAdvisorThread() {
     welcome.className = "muted tiny";
     welcome.textContent = state.activeLesson
       ? `Ask anything about “${state.activeLesson.title}”, compare it with another concept, or build an interactive visual.`
-      : "Ask a curiosity question, explore connections across topics, or ask for flashcards & book ideas.";
+      : "Ask a follow-up question, explore connections across topics, or ask for flashcards & book ideas.";
     els.advisorMessages.append(welcome);
     return;
   }
@@ -2762,7 +2864,7 @@ function renderAdvisorQuickPrompts() {
       ]
     : [
         "Connect two of my recent Atlas topics",
-        "Pitch an unusual rabbit hole to fall into next",
+        "Suggest an interesting topic to explore next",
       ];
   for (const text of prompts) {
     const btn = document.createElement("button");
@@ -2816,9 +2918,6 @@ function renderAdvisorBubble(msg) {
 
   const meta = document.createElement("div");
   meta.className = "chat-bubble-meta";
-  const modelSpan = document.createElement("span");
-  modelSpan.className = "muted tiny";
-  modelSpan.textContent = msg.model || "";
   const copyBtn = document.createElement("button");
   copyBtn.type = "button";
   copyBtn.className = "btn btn-ghost btn-sm";
@@ -2830,7 +2929,7 @@ function renderAdvisorBubble(msg) {
       copyBtn.textContent = "Copy";
     }, 1500);
   });
-  meta.append(modelSpan, copyBtn);
+  meta.append(copyBtn);
   wrap.append(meta);
   return wrap;
 }
@@ -2845,7 +2944,7 @@ function buildProposalCard(prop) {
     (prop.action === "add_card"
       ? `Flashcard: ${prop.payload?.front || ""}`
       : prop.action === "branch_lesson"
-        ? `Branch lesson: ${prop.payload?.title || ""}`
+        ? `Explore: ${prop.payload?.title || ""}`
         : `Save to shelf: ${prop.payload?.title || ""}`);
   const actions = document.createElement("div");
   actions.className = "proposal-actions";
@@ -2865,7 +2964,7 @@ function buildProposalCard(prop) {
           lesson_id: state.activeLesson?.id || null,
         },
       });
-      applyBtn.textContent = "Applied ✓";
+      setButtonWithCheck(applyBtn, "Applied");
       if (res.action === "add_card") {
         state.dueCount += 1;
         state.totalCards += 1;
@@ -2974,7 +3073,7 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false } = {}) {
         lesson_id: state.activeLesson?.id || null,
         artifact_context: state.artifactContext || "",
         build_artifact: buildArtifact,
-        model: els.advisorModelSelect.value || "auto",
+        model: "auto",
       }),
     });
     if (!resp.ok || !resp.body) {
@@ -3197,9 +3296,6 @@ function wireEvents() {
     window.location.href = "/api/export";
   });
 
-  els.fastModeBtn.addEventListener("click", toggleFastMode);
-  els.mobileFastBtn.addEventListener("click", toggleFastMode);
-
   // Tabs (Desktop + Mobile Bottom Nav)
   document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -3218,7 +3314,7 @@ function wireEvents() {
     const val = els.customTopicInput.value.trim();
     if (!val) return;
     els.customTopicInput.value = "";
-    startLesson({ topic: val, deep: els.startDeepToggle.checked });
+    startLesson({ topic: val });
   });
   els.surpriseBtn.addEventListener("click", startSurpriseLesson);
   els.shuffleDomainsBtn.addEventListener("click", loadDomains);
@@ -3256,11 +3352,11 @@ function wireEvents() {
     const lsn = state.activeLesson;
     if (!lsn) return;
     els.deepenLessonBtn.disabled = true;
-    els.deepenLessonBtn.textContent = "Adding depth...";
+    setTileLabel(els.deepenLessonBtn, "Adding depth...");
     try {
       const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/deepen`, {
         method: "POST",
-        body: { fast_mode: state.preferences.fast_mode },
+        body: {},
       });
       state.activeLesson = res.lesson;
       renderActiveLesson();
@@ -3269,7 +3365,7 @@ function wireEvents() {
       showToast(err.message);
     } finally {
       els.deepenLessonBtn.disabled = false;
-      els.deepenLessonBtn.textContent = "+ More in depth";
+      setTileLabel(els.deepenLessonBtn, "Go Deeper");
     }
   });
 
@@ -3277,7 +3373,7 @@ function wireEvents() {
     const lsn = state.activeLesson;
     if (!lsn) return;
     els.genIllustrationBtn.disabled = true;
-    els.genIllustrationBtn.textContent = "Illustrating...";
+    setTileLabel(els.genIllustrationBtn, "Illustrating...");
     try {
       const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/media/generate`, {
         method: "POST",
@@ -3291,7 +3387,7 @@ function wireEvents() {
       showToast(err.message);
     } finally {
       els.genIllustrationBtn.disabled = false;
-      els.genIllustrationBtn.textContent = "Generate illustration";
+      setTileLabel(els.genIllustrationBtn, "Illustration");
     }
   });
 
@@ -3327,6 +3423,7 @@ function wireEvents() {
   });
 
   els.startQuizBtn.addEventListener("click", startLessonQuiz);
+  els.genCardsBtn.addEventListener("click", generateLessonCardsPanel);
   els.lessonRecsBtn.addEventListener("click", () => {
     const lsn = state.activeLesson;
     if (!lsn) return;
@@ -3446,7 +3543,7 @@ function wireEvents() {
       ? state.preferences.custom_domains.slice()
       : [];
     if (!existing.some((d) => d.key === key)) {
-      existing.push({ key, name, blurb: "Custom curiosity domain" });
+      existing.push({ key, name, blurb: "Custom domain" });
     }
     const pinned = Array.from(new Set([...(state.preferences.pinned_domains || []), key]));
     els.newDomainName.value = "";
@@ -3459,6 +3556,18 @@ function wireEvents() {
   els.artifactCloseBtn.addEventListener("click", () => {
     els.artifactFrame.src = "about:blank";
     els.artifactDialog.close("cancel");
+  });
+  els.artifactAskForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const q = els.artifactAskInput.value.trim();
+    if (!q) {
+      els.artifactAskInput.focus();
+      return;
+    }
+    els.artifactAskInput.value = "";
+    els.artifactFrame.src = "about:blank";
+    if (els.artifactDialog.open) els.artifactDialog.close("cancel");
+    sendAdvisorMessage(q);
   });
   els.artifactDeleteBtn.addEventListener("click", async () => {
     const lsn = state.activeLesson;
@@ -3525,7 +3634,7 @@ function wireEvents() {
         method: "POST",
         body: {
           lesson_id: state.activeLesson?.id || null,
-          title: state.activeLesson ? state.activeLesson.title : "Curiosity Guide",
+          title: state.activeLesson ? state.activeLesson.title : "Guide",
         },
       });
       state.advisorThreads.unshift(created.thread);
@@ -3548,13 +3657,6 @@ function wireEvents() {
     state.advisorThreads = state.advisorThreads.filter((t) => t.id !== state.activeThreadId);
     state.activeThreadId = state.advisorThreads[0]?.id || null;
     await ensureAdvisorThreadsLoaded();
-  });
-  els.advisorModelSelect.addEventListener("change", () => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.advisorModel, els.advisorModelSelect.value);
-    } catch {
-      // ignore
-    }
   });
 
   // postMessage bridge from isolated interactive HTML artifacts
@@ -3612,6 +3714,9 @@ function wireEvents() {
     }
   });
 
+  window.addEventListener("popstate", () => {
+    if (!els.appShell.hidden) applyHashState({ resetDefaults: true });
+  });
   window.addEventListener("hashchange", () => {
     if (!els.appShell.hidden) applyHashState({ resetDefaults: true });
   });
@@ -3644,30 +3749,11 @@ async function bootstrapApp() {
   state.continueLesson = me.continue_lesson || null;
   state.dueCount = me.due_count || 0;
   state.totalCards = me.total_cards || 0;
-  state.models = me.models || [];
 
   els.authView.hidden = true;
   els.appShell.hidden = false;
 
-  // Populate AI Guide model picker
-  els.advisorModelSelect.replaceChildren();
-  const savedModel = (() => {
-    try {
-      return localStorage.getItem(STORAGE_KEYS.advisorModel) || "auto";
-    } catch {
-      return "auto";
-    }
-  })();
-  for (const m of state.models) {
-    const opt = document.createElement("option");
-    opt.value = m.id;
-    opt.textContent = m.label;
-    opt.selected = m.id === savedModel;
-    els.advisorModelSelect.append(opt);
-  }
-
   renderSuiteSwitcher();
-  updateFastModeUI();
   updateDueBadges();
 
   // Desktop remembers advisor open state; mobile defaults closed

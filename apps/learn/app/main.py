@@ -28,6 +28,7 @@ from app.learn_ai import (
     draft_flashcard,
     expand_section,
     generate_lesson,
+    generate_lesson_cards,
     generate_quiz,
     generate_static_illustration,
     grade_short_answer,
@@ -92,6 +93,7 @@ class LessonCreateRequest(BaseModel):
     parent_section_id: str = ""
     deep: bool = False
     fast_mode: bool | None = None
+    force_new: bool = False
 
 
 class LessonPatchRequest(BaseModel):
@@ -178,7 +180,7 @@ class ShelfPatchRequest(BaseModel):
 
 class AdvisorThreadCreateRequest(BaseModel):
     lesson_id: str | None = None
-    title: str = "Curiosity Guide"
+    title: str = "Guide"
 
 
 class AdvisorChatRequest(BaseModel):
@@ -570,6 +572,21 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         body: LessonCreateRequest,
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
+        if not body.force_new:
+            existing_id = db.find_existing_lesson_by_title(
+                user["id"],
+                body.topic,
+                parent_lesson_id=body.parent_lesson_id,
+            )
+            if existing_id:
+                existing_bundle = db.get_lesson_bundle(user["id"], existing_id)
+                if existing_bundle:
+                    db.touch_lesson_opened(user["id"], existing_id)
+                    return {
+                        "lesson": _enrich_lesson_response(user["id"], existing_bundle),
+                        "reused": True,
+                    }
+
         _check_usage_caps(user)
         all_domains, prefs = _user_domains(user["id"])
         d_key = (body.domain_key or "general").strip().lower()
@@ -620,7 +637,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                 generated["wikimedia_queries"],
             )
             bundle = db.get_lesson_bundle(user["id"], bundle["id"]) or bundle
-        return {"lesson": _enrich_lesson_response(user["id"], bundle)}
+        return {"lesson": _enrich_lesson_response(user["id"], bundle), "reused": False}
 
     @app.get("/api/lessons/{lesson_id}")
     def api_get_lesson(
@@ -702,6 +719,8 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         section = next((s for s in bundle["sections"] if s["id"] == section_id), None)
         if not section:
             raise HTTPException(status_code=404, detail="Section not found.")
+        if section.get("expansions"):
+            return {"expansion": section["expansions"][0], "reused": True}
         prefs = db.get_preferences(user["id"])
         use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
         expanded, usage, model_used = await asyncio.to_thread(
@@ -724,7 +743,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             threads=expanded["threads"],
             model_used=model_used,
         )
-        return {"expansion": record}
+        return {"expansion": record, "reused": False}
 
     @app.post("/api/lessons/{lesson_id}/media/generate")
     async def api_generate_media(
@@ -766,7 +785,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             source="gemini_image",
             title=(section["heading"] if section else bundle["title"]),
             caption=caption,
-            attribution=f"Generated with {model_used}",
+            attribution="Generated illustration",
             source_url="",
             filename=filename,
             mime_type=mime_type,
@@ -928,6 +947,24 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         return {"quiz": updated}
 
     # ── Flashcards & FSRS Review ────────────────────────────────────────────
+
+    @app.post("/api/lessons/{lesson_id}/cards/generate")
+    async def api_generate_lesson_cards(
+        lesson_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        bundle = db.get_lesson_bundle(user["id"], lesson_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        drafts, usage, model_used = await asyncio.to_thread(
+            generate_lesson_cards,
+            cfg,
+            lesson_bundle=bundle,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="cards_generate", model=model_used, usage=usage)
+        return {"cards": drafts}
 
     @app.post("/api/cards/draft")
     async def api_draft_card(
@@ -1272,12 +1309,10 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         role = user["role"]
         req_model = (body.model or "auto").strip()
         if req_model == "auto":
-            default_m = cfg.admin_default_model if role == "admin" else cfg.member_default_model
-            wf = "heavy" if body.build_artifact else "chat"
-            resolved_model = cfg.resolve_auto_model(role, wf) if default_m == "auto" else default_m
+            resolved_model = "gemini-helium-medium"
         else:
             resolved_model = req_model
-        effort = cfg.admin_default_effort if role == "admin" else cfg.member_default_effort
+        effort = "medium"
 
         prompt_parts = [body.message.strip()]
         if body.artifact_context:

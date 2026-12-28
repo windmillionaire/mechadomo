@@ -32,7 +32,7 @@ def _make_settings(tmp_path: Path, *, youtube_api_key: str = "") -> Settings:
         gemini_api_key="",
         youtube_api_key=youtube_api_key,
         fast_model="gemini-helium",
-        lesson_model="gemini-4-neon",
+        lesson_model="gemini-helium",
         image_model="gemini-2.5-flash-image",
         member_default_model="auto",
         member_default_effort="high",
@@ -148,13 +148,23 @@ def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) 
 
     first_sec = root_lsn["sections"][0]
 
-    # 4. Gear 1 inline "More on this" expansion
+    # 4. Single-level inline "Expand on this" expansion
     exp_res = client.post(
         f"/api/lessons/{root_lsn['id']}/sections/{first_sec['id']}/expand",
         json={"focus": "Why elongate necks?"},
     )
     assert exp_res.status_code == 200
+    assert exp_res.json()["reused"] is False
     assert exp_res.json()["expansion"]["section_id"] == first_sec["id"]
+
+    # Second expand on the same section reuses the single existing expansion
+    exp_repeat = client.post(
+        f"/api/lessons/{root_lsn['id']}/sections/{first_sec['id']}/expand",
+        json={},
+    )
+    assert exp_repeat.status_code == 200
+    assert exp_repeat.json()["reused"] is True
+    assert exp_repeat.json()["expansion"]["id"] == exp_res.json()["expansion"]["id"]
 
     # 5. "+ More in depth" deepening
     deep_res = client.post(f"/api/lessons/{root_lsn['id']}/deepen", json={})
@@ -163,7 +173,7 @@ def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) 
     assert deep_lsn["depth_mode"] == "deep"
     assert len(deep_lsn["sections"]) > len(root_lsn["sections"])
 
-    # 6. Gear 2 rabbit-hole child lesson with breadcrumbs
+    # 6. Gear 2 child lesson with breadcrumbs + deduplicating repeat opens
     child_res = client.post(
         "/api/lessons",
         json={
@@ -174,10 +184,29 @@ def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) 
         },
     )
     assert child_res.status_code == 200
+    assert child_res.json()["reused"] is False
     child_lsn = child_res.json()["lesson"]
     assert child_lsn["parent_lesson_id"] == root_lsn["id"]
     assert child_lsn["depth_level"] == 1
     assert [b["id"] for b in child_lsn["breadcrumbs"]] == [root_lsn["id"]]
+
+    # Clicking the same topic again reuses the existing lesson instead of creating a duplicate
+    repeat_res = client.post(
+        "/api/lessons",
+        json={
+            "topic": "el greco",
+            "domain_key": "art",
+            "parent_lesson_id": root_lsn["id"],
+        },
+    )
+    assert repeat_res.status_code == 200
+    assert repeat_res.json()["reused"] is True
+    assert repeat_res.json()["lesson"]["id"] == child_lsn["id"]
+
+    # Batch card generation at end of lesson
+    gen_cards = client.post(f"/api/lessons/{root_lsn['id']}/cards/generate")
+    assert gen_cards.status_code == 200
+    assert len(gen_cards.json()["cards"]) >= 2
 
     # 7. Quick quiz generation & submission (with skipped optional short answer)
     quiz_res = client.post(f"/api/lessons/{root_lsn['id']}/quiz")
@@ -422,8 +451,19 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
-    assert "styles.css?v=2" in html and "styles.css?v=2" in sw
-    assert "app.js?v=2" in html and "app.js?v=2" in sw
-    assert "markdown.js?v=2" in js and "markdown.js?v=2" in sw
-    assert "offline_queue.js?v=2" in js and "offline_queue.js?v=2" in sw
+    assert "styles.css?v=12" in html and "styles.css?v=12" in sw
+    assert "app.js?v=11" in html and "app.js?v=11" in sw
+    assert "markdown.js?v=10" in js and "markdown.js?v=10" in sw
+    assert "offline_queue.js?v=10" in js and "offline_queue.js?v=10" in sw
+    assert "katex.min.css" in html and "katex.min.js" in html
+    md_js = (static_dir / "markdown.js").read_text(encoding="utf-8")
+    assert "renderMathNode" in md_js and "renderInlineMarkdown" in md_js
+
+    # Ensure UI stays plain/anodyne with zero model names, gimmicky phrasing, or misaligned Unicode arrows
+    combined_ui = (html + "\n" + js).lower()
+    for banned in ("falling into", "snack-sized", "rabbit hole", "rabbit-hole", "helium", "neon"):
+        assert banned not in combined_ui, f"Unexpected UI copy {banned!r} found in static HTML/JS"
+    for glyph in ("✓", "→", "←", "↳", "↗"):
+        assert glyph not in js and glyph not in html, f"Found unaligned Unicode glyph {glyph!r} in static UI"
+
 

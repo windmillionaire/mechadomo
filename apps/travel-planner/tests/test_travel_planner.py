@@ -1862,7 +1862,7 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert "/static/travel_utils.js?v=13" in sw_text
     assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", sw_text)
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=13" in index_html
+    assert "/static/styles.css?v=14" in index_html
     assert "/static/app.js?v=13" in index_html
     assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", index_html)
     plan_html = alice.get("/plan").text

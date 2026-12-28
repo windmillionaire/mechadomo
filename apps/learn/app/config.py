@@ -242,7 +242,7 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
         youtube_api_key=os.environ.get("YOUTUBE_API_KEY", "").strip(),
         fast_model=os.environ.get("LEARN_FAST_MODEL", "gemini-helium").strip() or "gemini-helium",
-        lesson_model=os.environ.get("LEARN_LESSON_MODEL", "gemini-4-neon").strip() or "gemini-4-neon",
+        lesson_model=os.environ.get("LEARN_LESSON_MODEL", "gemini-helium").strip() or "gemini-helium",
         image_model=os.environ.get("LEARN_IMAGE_MODEL", "gemini-2.5-flash-image").strip()
         or "gemini-2.5-flash-image",
         member_default_model=os.environ.get("MEMBER_DEFAULT_MODEL", "auto").strip(),

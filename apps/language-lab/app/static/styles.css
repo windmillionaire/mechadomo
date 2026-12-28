@@ -792,6 +792,9 @@ kbd {
 .chat-live-activity {
   font-size: 0.78rem;
   color: var(--muted);
+}
+
+.chat-live-activity:has(~ :not([hidden]):not(:empty)) {
   margin-bottom: 0.35rem;
 }
 

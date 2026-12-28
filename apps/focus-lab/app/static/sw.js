@@ -1,12 +1,12 @@
 /* Service Worker for Focus Lab PWA — resilient to offline mode and sleeping devbox. */
-const SHELL_CACHE = "focus-lab-shell-v16";
+const SHELL_CACHE = "focus-lab-shell-v17";
 const DATA_CACHE = "focus-lab-data-v16";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=15",
+  "/static/styles.css?v=16",
   "/static/markdown.js?v=15",
   "/static/offline_queue.js?v=15",
   "/static/charts.js?v=15",

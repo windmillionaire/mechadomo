@@ -25,7 +25,8 @@ ADULT_VOICE = """Voice and audience rules (MANDATORY):
 - Zero textbook clichés, zero condescension, zero filler ("Let's dive in!", "Fascinating question!", "In summary", exclamation marks, or pep talk).
 - Anchor abstractions in concrete examples, historical actors, specific mechanisms, or visual mental models.
 - Never invent fabricated citations, fake dates, or bogus statistics. Distinguish consensus fact from scholarly debate.
-- Adapt the number of sections and length naturally to fit the subject — never pad a tight concept or rush a rich one."""
+- Adapt the number of sections and length naturally to fit the subject — never pad a tight concept or rush a rich one.
+- Math & notation: lessons, takeaways, quizzes, and flashcards render LaTeX natively via KaTeX — use `$...$` for inline math and `$$...$$` on its own line for display equations whenever notation clarifies a concept, and escape literal currency dollars as `\$` when another `$` appears in the same paragraph."""
 
 # ── Response Schemas ────────────────────────────────────────────────────────
 
@@ -163,6 +164,18 @@ CARD_DRAFT_SCHEMA: dict[str, Any] = {
         "hint": {"type": "STRING", "description": "Optional short memory cue/trigger (<= 10 words) or empty string."},
     },
     "required": ["front", "back", "hint"],
+}
+
+LESSON_CARDS_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "cards": {
+            "type": "ARRAY",
+            "description": "3 to 5 distinct, high-retention spaced-repetition flashcards covering the most important concepts and any expanded notes from the lesson.",
+            "items": CARD_DRAFT_SCHEMA,
+        }
+    },
+    "required": ["cards"],
 }
 
 QUIZ_SCHEMA: dict[str, Any] = {
@@ -400,7 +413,8 @@ def call_gemini_json(
         "responseMimeType": "application/json",
         "responseSchema": response_schema,
     }
-    if thinking_level and "neon" in model.lower():
+    low_model = model.lower()
+    if thinking_level and ("helium" in low_model or "neon" in low_model or "2.5" in low_model):
         gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level.upper()}
 
     payload = {
@@ -416,6 +430,14 @@ def call_gemini_json(
             json=payload,
             timeout=timeout,
         )
+        if resp.status_code == 400 and "thinkingConfig" in gen_cfg and "thinking" in resp.text.lower():
+            gen_cfg.pop("thinkingConfig", None)
+            resp = requests.post(
+                url,
+                headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+                json=payload,
+                timeout=timeout,
+            )
         if resp.status_code >= 400:
             logger.warning("Gemini JSON call failed (%s) on %s: %s", resp.status_code, model, resp.text[:300])
             return None, {}, model
@@ -493,8 +515,9 @@ def deal_topics(
         system_instruction=ADULT_VOICE,
         user_prompt=prompt,
         response_schema=TOPIC_DEAL_SCHEMA,
+        thinking_level="MEDIUM",
         temperature=0.95,
-        timeout=30,
+        timeout=35,
     )
     if parsed and isinstance(parsed.get("topics"), list) and parsed["topics"]:
         seen = {t.lower() for t in explored}
@@ -539,7 +562,7 @@ def generate_lesson(
 ) -> tuple[dict[str, Any], dict[str, int], str]:
     """Generate a structured, topic-adaptive adult lesson (with optional inline SVG & Wikimedia cues)."""
     model = settings.fast_model if fast_mode else settings.lesson_model
-    thinking = "MEDIUM" if deep else "LOW"
+    thinking = "MEDIUM"
     depth_instruction = (
         "Go noticeably deeper than an overview: include key mechanisms, historiography or competing schools of thought, concrete primary examples, and subtle edge cases."
         if deep
@@ -769,19 +792,23 @@ def expand_section(
     focus: str = "",
     fast_mode: bool = False,
 ) -> tuple[dict[str, Any], dict[str, int], str]:
-    """Gear 1 inline 'More on this' zoom-in on a specific lesson section."""
+    """Inline 'Expand on this' zoom-in on a specific lesson section."""
     model = settings.fast_model if fast_mode else settings.lesson_model
-    existing_exp = [e.get("title", "") for e in section.get("expansions", [])]
-    avoid = f"\nAlready expanded on this section (go further, don't repeat): {', '.join(existing_exp)}" if existing_exp else ""
+    existing_threads = [t.get("title", "") for t in section.get("threads", []) if t.get("title")]
+    avoid_threads = (
+        f"\nAlready listed as related topics for this section (suggest different ones): {', '.join(existing_threads)}"
+        if existing_threads
+        else ""
+    )
     focus_line = f"\nSpecific reader question/focus: {focus.strip()}" if focus.strip() else ""
     prompt = (
         f"Lesson: {lesson_bundle['title']} ({lesson_bundle['domain_name']})\n"
         f"Section heading: {section['heading']}\n"
         f"Section text:\n{section['body_md']}\n"
-        f"{focus_line}{avoid}\n\n"
-        "The reader clicked 'More on this'. Give a tight, illuminating 1-2 paragraph zoom-in that unpacks "
-        "a concrete example, underlying mechanism, or surprising consequence of this section, plus 2-3 "
-        "clickable rabbit-hole thread chips that could each become their own standalone lesson."
+        f"{focus_line}{avoid_threads}\n\n"
+        "The reader clicked 'Expand on this'. Give a tight, illuminating 1-2 paragraph continuation that unpacks "
+        "a concrete example, underlying mechanism, or surprising consequence of this section, plus 1-2 additional "
+        "related topics (each with a concise one-line teaser) that could become standalone lessons."
     )
     parsed, usage, model_used = call_gemini_json(
         settings,
@@ -789,7 +816,7 @@ def expand_section(
         system_instruction=ADULT_VOICE,
         user_prompt=prompt,
         response_schema=EXPANSION_SCHEMA,
-        thinking_level="LOW",
+        thinking_level="MEDIUM",
         temperature=0.7,
         timeout=60,
     )
@@ -848,8 +875,9 @@ def draft_flashcard(
         system_instruction=ADULT_VOICE,
         user_prompt=prompt,
         response_schema=CARD_DRAFT_SCHEMA,
+        thinking_level="MEDIUM",
         temperature=0.45,
-        timeout=30,
+        timeout=35,
     )
     if parsed and str(parsed.get("front") or "").strip() and str(parsed.get("back") or "").strip():
         return (
@@ -872,6 +900,75 @@ def draft_flashcard(
         usage,
         "fallback",
     )
+
+
+def generate_lesson_cards(
+    settings: Settings,
+    *,
+    lesson_bundle: dict[str, Any],
+) -> tuple[list[dict[str, str]], dict[str, int], str]:
+    """Generate 3-5 distinct high-retention candidate flashcards for the entire lesson."""
+    parts = [
+        f"Lesson: {lesson_bundle['title']} ({lesson_bundle['domain_name']})",
+        f"Hook: {lesson_bundle.get('hook', '')}",
+    ]
+    for sec in lesson_bundle.get("sections", []):
+        parts.append(f"\n## {sec['heading']}\n{sec['body_md'][:800]}")
+        for exp in sec.get("expansions", []):
+            parts.append(f"### Expanded ({exp['title']}):\n{exp['body_md'][:500]}")
+    if lesson_bundle.get("key_takeaways"):
+        parts.append("\nKey takeaways:\n- " + "\n- ".join(lesson_bundle["key_takeaways"][:6]))
+
+    prompt = (
+        "\n".join(parts)
+        + "\n\nDraft 4 distinct, non-overlapping Anki-style flashcards covering the core ideas from this "
+        "lesson (and any expanded notes above). Every card front must explicitly name the topic or concept "
+        "so it makes sense standalone weeks later."
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=settings.lesson_model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=LESSON_CARDS_SCHEMA,
+        thinking_level="MEDIUM",
+        temperature=0.45,
+        timeout=45,
+    )
+    if parsed and isinstance(parsed.get("cards"), list):
+        clean: list[dict[str, str]] = []
+        for item in parsed["cards"][:6]:
+            if not isinstance(item, dict):
+                continue
+            front = str(item.get("front") or "").strip()[:400]
+            back = str(item.get("back") or "").strip()[:900]
+            hint = str(item.get("hint") or "").strip()[:200]
+            if front and back:
+                clean.append({"front": front, "back": back, "hint": hint})
+        if clean:
+            return clean, usage, model_used
+
+    fallback: list[dict[str, str]] = []
+    title = lesson_bundle["title"]
+    for sec in (lesson_bundle.get("sections") or [])[:4]:
+        body_clean = " ".join(str(sec.get("body_md") or "").split())[:260]
+        if body_clean:
+            fallback.append(
+                {
+                    "front": f"In {title}, what is the core mechanism behind {sec['heading']}?",
+                    "back": body_clean,
+                    "hint": lesson_bundle["domain_name"],
+                }
+            )
+    if not fallback:
+        fallback.append(
+            {
+                "front": f"What is the defining idea of {title}?",
+                "back": lesson_bundle.get("hook") or f"Core concept of {title}.",
+                "hint": lesson_bundle["domain_name"],
+            }
+        )
+    return fallback, usage, "fallback"
 
 
 def generate_quiz(
@@ -902,6 +999,7 @@ def generate_quiz(
         system_instruction=ADULT_VOICE,
         user_prompt=prompt,
         response_schema=QUIZ_SCHEMA,
+        thinking_level="MEDIUM",
         temperature=0.55,
         timeout=45,
     )
@@ -1003,8 +1101,9 @@ def grade_short_answer(
         system_instruction=ADULT_VOICE,
         user_prompt=prompt,
         response_schema=SHORT_GRADE_SCHEMA,
+        thinking_level="MEDIUM",
         temperature=0.25,
-        timeout=30,
+        timeout=35,
     )
     if parsed and parsed.get("verdict") in {"strong", "partial", "missed"}:
         return (

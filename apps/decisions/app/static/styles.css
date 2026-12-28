@@ -867,6 +867,10 @@ kbd {
   max-width: 100%;
 }
 
+.chat-bubble > :empty {
+  display: none;
+}
+
 .chat-bubble-user {
   align-self: flex-end;
   max-width: 90%;

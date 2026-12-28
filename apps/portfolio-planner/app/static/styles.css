@@ -2446,6 +2446,10 @@ dialog.dialog-wide {
   gap: 0.45rem;
 }
 
+.chat-msg > :empty {
+  display: none;
+}
+
 .chat-msg.user {
   background: color-mix(in srgb, var(--accent) 12%, var(--surface));
   border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--border));

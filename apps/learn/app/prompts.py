@@ -24,11 +24,11 @@ Whenever an interactive visual, timeline, map, diagram, slider, or mini-simulato
 1. Create a self-contained HTML/CSS/JS artifact at:
    - `artifacts/<slug>/index.html` (use a lowercase hyphenated slug like `rule-of-thirds` or `mannerism-timeline`)
    - `artifacts/<slug>/meta.json` with `{"title": "Short Title", "summary": "One-sentence summary", "kind": "visualizer|timeline|diagram|explorer|map"}`
-2. Design cleanly for both **phone (375px wide)** and desktop viewports, supporting OS `prefers-color-scheme: light dark`, zero build step, clean editorial typography, and accessible controls.
-3. To let a button inside an artifact ask a follow-up question in the main Learn chat drawer, call:
-   `window.parent.postMessage({ type: "learn:prompt", prompt: "Your follow-up question" }, "*");`
-4. To share interactive state back with the guide, optionally post:
+2. Design cleanly for both **phone (375px wide)** and desktop viewports, supporting OS `prefers-color-scheme: light dark`, zero build step, clean editorial typography, and accessible controls (you may load KaTeX from `https://cdn.jsdelivr.net` for math formatting; chat responses and lessons also render `$...$` and `$$...$$` LaTeX natively via KaTeX).
+3. Do **NOT** render an "Ask the Guide" button or prompt footer inside the artifact HTML — Learn already renders a dedicated question input bar below the visual.
+4. Keep Learn's AI Guide synced with the user's live interactive configuration by calling:
    `window.parent.postMessage({ type: "learn:context", summary: "..." }, "*");`
+   whenever the user changes controls, sliders, presets, or tabs so any question they type in Learn's question bar automatically has the exact current state.
 
 ## Structured Proposals (`learn-proposal`)
 When proposing concrete additions to the user's deck, rabbit-hole queue, or Reading/Watch Shelf, emit a fenced block tagged `learn-proposal` containing valid JSON (one proposal per block):

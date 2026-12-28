@@ -1119,6 +1119,10 @@ button.pill.pill-accent:hover:not(:disabled) {
   min-inline-size: 0;
 }
 
+.chat-msg > :empty {
+  display: none;
+}
+
 .chat-msg table {
   display: block;
   max-inline-size: 100%;
@@ -1288,7 +1292,6 @@ button.pill.pill-accent:hover:not(:disabled) {
   justify-content: space-between;
   gap: 0.6rem;
   padding: 0.42rem 0.65rem;
-  margin-bottom: 0.2rem;
   border-radius: var(--radius-sm);
   background: var(--surface-2);
   border: 1px solid var(--border);

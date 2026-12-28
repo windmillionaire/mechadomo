@@ -1,12 +1,12 @@
 /* Service Worker for Decisions PWA — resilient to offline mode and sleeping devbox. */
-const SHELL_CACHE = "decisions-shell-v20";
+const SHELL_CACHE = "decisions-shell-v21";
 const DATA_CACHE = "decisions-data-v20";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=20",
+  "/static/styles.css?v=21",
   "/static/markdown.js?v=20",
   "/static/app.js?v=20",
 ];

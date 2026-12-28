@@ -1,7 +1,7 @@
 {
   "name": "Learn — Personal Toolbox",
   "short_name": "Learn",
-  "description": "Mobile-first curiosity & rabbit-hole micro-learning PWA with FSRS flashcards and Trail Atlas",
+  "description": "Mobile-first learning PWA with structured lessons, flashcards, and topic atlas",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

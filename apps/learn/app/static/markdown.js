@@ -10,13 +10,33 @@ function safeUrl(raw) {
   return null;
 }
 
+function renderMathNode(tex, displayMode) {
+  const el = document.createElement(displayMode ? "div" : "span");
+  el.className = displayMode ? "math-block" : "math-inline";
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.render === "function") {
+    try {
+      window.katex.render(tex, el, {
+        displayMode,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+      return el;
+    } catch {
+      // fall through to plain text
+    }
+  }
+  el.textContent = displayMode ? `$$${tex}$$` : `$${tex}$`;
+  return el;
+}
+
 function appendInline(parent, text, depth = 0) {
   if (!text) return;
   if (depth > 4) {
     parent.append(document.createTextNode(text));
     return;
   }
-  const pattern = /(`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?(?:\*[^*\n]+?)*)\*\*|\*([^*\n]+?)\*)/g;
+  const pattern = /(`([^`\n]+)`|\\\$|\[([^\]\n]+)\]\(([^)\n]+)\)|\$\$([^$\n]+?)\$\$|\\\[([^\n]+?)\\\]|\\\(([^\n]+?)\\\)|(?<!\\)\$(?!\s)((?:\\.|[^$\\`\n])+?)(?<!\s)\$(?!\d)|\*\*([^*\n]+?(?:\*[^*\n]+?)*)\*\*|\*([^*\n]+?)\*)/g;
   let last = 0;
   let match;
   while ((match = pattern.exec(text)) !== null) {
@@ -31,6 +51,8 @@ function appendInline(parent, text, depth = 0) {
       const code = document.createElement("code");
       code.textContent = match[2];
       parent.append(code);
+    } else if (match[1] === "\\$") {
+      parent.append(document.createTextNode("$"));
     } else if (match[3] !== undefined && match[4] !== undefined) {
       const href = safeUrl(match[4]);
       if (href) {
@@ -44,12 +66,20 @@ function appendInline(parent, text, depth = 0) {
         parent.append(document.createTextNode(match[3]));
       }
     } else if (match[5] !== undefined) {
-      const strong = document.createElement("strong");
-      appendInline(strong, match[5], depth + 1);
-      parent.append(strong);
+      parent.append(renderMathNode(match[5].trim(), true));
     } else if (match[6] !== undefined) {
+      parent.append(renderMathNode(match[6].trim(), true));
+    } else if (match[7] !== undefined) {
+      parent.append(renderMathNode(match[7].trim(), false));
+    } else if (match[8] !== undefined) {
+      parent.append(renderMathNode(match[8].trim(), false));
+    } else if (match[9] !== undefined) {
+      const strong = document.createElement("strong");
+      appendInline(strong, match[9], depth + 1);
+      parent.append(strong);
+    } else if (match[10] !== undefined) {
       const em = document.createElement("em");
-      appendInline(em, match[6], depth + 1);
+      appendInline(em, match[10], depth + 1);
       parent.append(em);
     }
     last = pattern.lastIndex;
@@ -59,11 +89,18 @@ function appendInline(parent, text, depth = 0) {
   }
 }
 
+export function renderInlineMarkdown(container, source) {
+  container.replaceChildren();
+  appendInline(container, String(source || ""));
+}
+
 function isBlockStarter(line) {
   const trimmed = line.trim();
   if (!trimmed) return true;
   if (line.trimStart().startsWith("```")) return true;
   if (/^([-*_])\1{2,}$/.test(trimmed.replace(/\s+/g, ""))) return true;
+  if (trimmed === "$$" || trimmed === "\\[") return true;
+  if (/^\$\$(.+)\$\$$/.test(trimmed) || /^\\\[(.+)\\\]$/.test(trimmed)) return true;
   if (/^#{1,6}\s+/.test(line)) return true;
   if (line.startsWith(">")) return true;
   if (/^\s*([-*]|\d+\.)\s+/.test(line)) return true;
@@ -160,6 +197,33 @@ export function renderMarkdown(container, source) {
       continue;
     }
 
+    if (trimmed === "$$" || trimmed === "\\[") {
+      const closeTok = trimmed === "$$" ? "$$" : "\\]";
+      const mathLines = [];
+      i += 1;
+      while (i < lines.length && lines[i].trim() !== closeTok) {
+        mathLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length) i += 1;
+      container.append(renderMathNode(mathLines.join("\n").trim(), true));
+      continue;
+    }
+
+    const singleBlockDollar = trimmed.match(/^\$\$(.+)\$\$$/);
+    if (singleBlockDollar) {
+      container.append(renderMathNode(singleBlockDollar[1].trim(), true));
+      i += 1;
+      continue;
+    }
+
+    const singleBlockBracket = trimmed.match(/^\\\[(.+)\\\]$/);
+    if (singleBlockBracket) {
+      container.append(renderMathNode(singleBlockBracket[1].trim(), true));
+      i += 1;
+      continue;
+    }
+
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
       const level = Math.min(heading[1].length + 1, 5);
@@ -198,9 +262,50 @@ export function renderMarkdown(container, source) {
       continue;
     }
 
+    if (line.includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]+$/.test(lines[i + 1])) {
+      const parseRow = (r) => r.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+      const headers = parseRow(line);
+      i += 2;
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrapper";
+      wrap.tabIndex = 0;
+      wrap.setAttribute("role", "region");
+      wrap.setAttribute("aria-label", "Data table");
+      const table = document.createElement("table");
+      const thead = document.createElement("thead");
+      const trH = document.createElement("tr");
+      for (const hText of headers) {
+        const th = document.createElement("th");
+        th.scope = "col";
+        appendInline(th, hText);
+        trH.append(th);
+      }
+      thead.append(trH);
+      table.append(thead);
+      const tbody = document.createElement("tbody");
+      while (i < lines.length && lines[i].includes("|") && lines[i].trim()) {
+        const tr = document.createElement("tr");
+        const cells = parseRow(lines[i]);
+        for (const cell of cells) {
+          const td = document.createElement("td");
+          appendInline(td, cell);
+          tr.append(td);
+        }
+        tbody.append(tr);
+        i += 1;
+      }
+      table.append(tbody);
+      wrap.append(table);
+      container.append(wrap);
+      continue;
+    }
+
     const paraLines = [line];
     i += 1;
     while (i < lines.length && !isBlockStarter(lines[i])) {
+      if (lines[i].includes("|") && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]+$/.test(lines[i + 1])) {
+        break;
+      }
       paraLines.push(lines[i]);
       i += 1;
     }
