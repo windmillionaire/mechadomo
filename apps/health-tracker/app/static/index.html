@@ -12,7 +12,7 @@
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <link rel="apple-touch-icon" href="/static/icon-192.png">
-  <link rel="stylesheet" href="/static/styles.css?v=25">
+  <link rel="stylesheet" href="/static/styles.css?v=26">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -125,6 +125,7 @@
           <span class="logout-label">Sign Out</span>
         </button>
       </div>
+      <progress id="app-busy-bar" class="busy-progress-bar app-busy-bar" aria-label="Working" hidden></progress>
     </header>
 
     <div id="workspace-layout" class="workspace-layout">
@@ -246,7 +247,8 @@
           </div>
 
           <!-- Universal Omni-Log Quick Capture -->
-          <div class="card omni-card">
+          <div id="omni-card" class="card omni-card">
+            <progress id="omni-progress" class="busy-progress-bar omni-progress" aria-label="Logging health entry" hidden></progress>
             <div class="row-between omni-head">
               <div class="omni-head-copy">
                 <h2>Quick Omni-Log</h2>
@@ -297,19 +299,27 @@
                     <span class="attach-label-full">Attach Screenshots / Lab PDFs</span>
                     <span class="attach-label-short">Attach Photo / PDF</span>
                   </button>
+                </div>
+                <div id="omni-feedback-slot" class="omni-feedback-slot">
+                  <div id="omni-busy-pill" class="omni-busy-pill" hidden>
+                    <progress class="loading-spinner omni-busy-spinner" aria-hidden="true"></progress>
+                    <span id="omni-busy-text" class="omni-busy-text">Parsing &amp; saving…</span>
+                    <span id="omni-busy-elapsed" class="omni-busy-elapsed num" aria-hidden="true" hidden></span>
+                  </div>
                   <span id="omni-status" class="muted omni-status" role="status" aria-live="polite"></span>
                 </div>
-                <button type="submit" id="omni-submit-btn" class="btn btn-primary omni-submit-btn">Log Entry</button>
+                <button type="submit" id="omni-submit-btn" class="btn btn-primary omni-submit-btn">
+                  <progress class="loading-spinner btn-spinner" aria-hidden="true" hidden></progress>
+                  <span id="omni-submit-label">Log Entry</span>
+                </button>
               </div>
             </form>
 
             <div id="omni-nudges-wrap" class="omni-nudges-wrap" hidden>
-              <span class="frequent-chips-label">Gentle Nudges</span>
               <div id="omni-nudges" class="omni-nudges h-scroll-fade" role="group" aria-label="Gentle daily reminders"></div>
             </div>
 
             <div id="frequent-chips-wrap" class="frequent-chips-wrap" hidden>
-              <span class="frequent-chips-label">Quick Repeat</span>
               <div id="frequent-chips" class="frequent-chips h-scroll-fade" role="group" aria-label="Frequent quick-repeat entries"></div>
             </div>
           </div>
@@ -1221,6 +1231,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=23"></script>
+  <script type="module" src="/static/app.js?v=24"></script>
 </body>
 </html>

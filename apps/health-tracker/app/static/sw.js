@@ -3,7 +3,7 @@
  * - Handles Web Push notifications (Android Chrome, Desktop, and iOS 16.4+ Home Screen PWA).
  * - Handles Android Web Share Target (POST /share-target) locally with exact share-time timestamps.
  */
-const SHELL_CACHE = "health-tracker-shell-v32";
+const SHELL_CACHE = "health-tracker-shell-v33";
 const DATA_CACHE = "health-tracker-data-v1";
 const SHARE_CACHE = "health-tracker-share-v1";
 const MAX_SHARE_FILES = 10;
@@ -17,11 +17,11 @@ const SHELL_ASSETS = [
   "/static/icon-192.png",
   "/static/icon-512.png",
   "/static/badge-96.png",
-  "/static/styles.css?v=25",
+  "/static/styles.css?v=26",
   "/static/markdown.js?v=3",
   "/static/offline_queue.js?v=2",
   "/static/charts.js?v=4",
-  "/static/app.js?v=23",
+  "/static/app.js?v=24",
 ];
 
 self.addEventListener("install", (event) => {

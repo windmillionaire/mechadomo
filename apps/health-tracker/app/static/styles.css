@@ -298,6 +298,7 @@ p, li {
 }
 
 .topbar {
+  position: relative;
   flex: 0 0 auto;
   z-index: 20;
   min-block-size: var(--topbar-min-h);
@@ -1225,8 +1226,21 @@ kbd {
 }
 
 .omni-card {
+  position: relative;
+  overflow: clip;
   border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
-  transition: border-color 0.15s, background-color 0.15s;
+  transition: border-color 0.15s, background-color 0.15s, box-shadow 0.15s;
+}
+
+.omni-card.is-busy {
+  border-color: color-mix(in srgb, var(--accent) 76%, var(--border));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent), var(--shadow);
+}
+
+.omni-card.is-busy #omni-input {
+  background: color-mix(in srgb, var(--surface-2) 65%, var(--bg));
+  color: var(--muted);
+  cursor: progress;
 }
 
 .omni-card.is-dragover {
@@ -1377,6 +1391,20 @@ kbd {
 
 .nudge-chip:hover {
   border-color: var(--accent);
+}
+
+.nudge-chip.is-busy {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  cursor: progress;
+}
+
+.nudge-chip.is-busy .nudge-chip-action {
+  cursor: progress;
+}
+
+.nudge-chip.is-busy .nudge-chip-dot {
+  display: none;
 }
 
 /* Push Reminders settings card */
@@ -1634,6 +1662,249 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   cursor: not-allowed;
 }
 
+.btn.is-busy:disabled {
+  opacity: 0.92;
+  cursor: progress;
+}
+
+/* ── Modern Web Guidance <progress> Spinner & Slim Activity Bars ─────────── */
+
+@property --arc-start {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --arc-end {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 0deg;
+}
+
+@property --progress-dash-animation {
+  syntax: "*";
+  inherits: false;
+  initial-value: , progress-dash 2.6s ease-in-out infinite;
+}
+
+progress.loading-spinner:indeterminate::-webkit-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::-webkit-progress-value {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::-moz-progress-bar {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate::slider-fill {
+  display: none;
+  background: none;
+}
+
+progress.loading-spinner:indeterminate {
+  --_from: calc(90deg + var(--arc-start, 0deg));
+  --_to: calc(90deg + var(--arc-end, 158deg));
+  --size: 14px;
+  --thickness: 2px;
+  --spinner-color: var(--accent);
+  --track-color: color-mix(in srgb, var(--accent) 24%, transparent);
+  --spinner-duration: 1.25s;
+  --_used-spinner-duration: var(--spinner-duration);
+
+  position: relative;
+  display: inline-block;
+  flex-shrink: 0;
+  width: var(--size);
+  height: var(--size);
+  margin: 0;
+  border-radius: 50%;
+  appearance: none;
+  pointer-events: none;
+  background: conic-gradient(
+      from var(--_from),
+      var(--spinner-color) calc(var(--_to) - var(--_from)),
+      transparent 0
+    )
+    var(--track-color);
+  animation:
+    progress-spin var(--_used-spinner-duration) linear infinite
+    var(--progress-dash-animation, );
+}
+
+@supports (background-clip: border-area) {
+  progress.loading-spinner:indeterminate {
+    background-clip: border-area;
+    border: var(--thickness) solid transparent;
+    background-origin: border-box;
+  }
+}
+
+@supports not (background-clip: border-area) {
+  progress.loading-spinner:indeterminate {
+    --clip-boundary: calc(100% - var(--thickness));
+    mask-image: radial-gradient(
+      farthest-side,
+      transparent var(--clip-boundary),
+      black var(--clip-boundary)
+    );
+    border: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  progress.loading-spinner:indeterminate {
+    forced-color-adjust: none;
+    --spinner-color: CanvasText;
+    --track-color: Canvas;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  progress.loading-spinner:indeterminate {
+    --_used-spinner-duration: 6s;
+    --progress-dash-animation: ;
+    --arc-end: 158deg;
+  }
+}
+
+@keyframes progress-spin {
+  to {
+    rotate: 1turn;
+  }
+}
+
+@keyframes progress-dash {
+  from {
+    --arc-start: 0deg;
+    --arc-end: 3deg;
+  }
+  50% {
+    --arc-start: 100deg;
+    --arc-end: 358deg;
+  }
+  to {
+    --arc-start: 360deg;
+    --arc-end: 363deg;
+  }
+}
+
+progress.btn-spinner:indeterminate {
+  --size: 14px;
+  --thickness: 2px;
+  --spinner-color: currentColor;
+  --track-color: color-mix(in srgb, currentColor 28%, transparent);
+}
+
+.btn-sm progress.btn-spinner:indeterminate {
+  --size: 12px;
+  --thickness: 1.75px;
+}
+
+progress.chip-spinner:indeterminate {
+  --size: 11px;
+  --thickness: 1.75px;
+  --spinner-color: var(--accent);
+  --track-color: color-mix(in srgb, var(--accent) 26%, transparent);
+}
+
+.busy-progress-bar {
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  border: 0 solid;
+  border-radius: 0;
+  overflow: clip;
+  pointer-events: none;
+  container-type: inline-size;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  --progress-bar-fill: var(--accent);
+  --progress-bar-indeterminate-size: 32%;
+  --progress-bar-indeterminate-animation-duration: 1.3s;
+}
+
+.busy-progress-bar:dir(rtl) {
+  --progress-bar-indeterminate-animation: busy-bar-indeterminate
+    var(--progress-bar-indeterminate-animation-duration) infinite linear reverse;
+}
+
+.busy-progress-bar:indeterminate {
+  --progress-bar-animation: var(
+    --progress-bar-indeterminate-animation,
+    busy-bar-indeterminate var(--progress-bar-indeterminate-animation-duration) infinite linear
+  );
+}
+
+.busy-progress-bar::-webkit-progress-bar {
+  background: transparent;
+}
+
+.busy-progress-bar::-webkit-progress-value {
+  background: var(--progress-bar-fill);
+  transition: inline-size 220ms ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+.busy-progress-bar::-moz-progress-bar {
+  background: var(--progress-bar-fill);
+  transition: inline-size 220ms ease;
+  animation: var(--progress-bar-animation, revert-rule);
+}
+
+@keyframes busy-bar-indeterminate {
+  from, to {
+    inline-size: var(--progress-bar-indeterminate-size);
+    margin-right: auto;
+  }
+  from {
+    translate: -100%;
+  }
+  to {
+    translate: 100cqi;
+  }
+}
+
+@media (forced-colors: active) {
+  .busy-progress-bar {
+    forced-color-adjust: none;
+    background: Canvas;
+    --progress-bar-fill: Highlight;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .busy-progress-bar {
+    --progress-bar-indeterminate-animation-duration: 10s;
+  }
+  .busy-progress-bar::-webkit-progress-value {
+    transition: none;
+  }
+  .busy-progress-bar::-moz-progress-bar {
+    transition: none;
+  }
+}
+
+.app-busy-bar {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: -1px;
+  block-size: 2px;
+  z-index: 2;
+}
+
+.omni-progress {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-start: 0;
+  block-size: 3px;
+  z-index: 2;
+}
+
 .btn-primary {
   background: var(--accent);
   color: var(--accent-fg);
@@ -1696,17 +1967,105 @@ input:focus-visible, textarea:focus-visible, select:focus-visible {
   font-size: 0.84rem;
 }
 
-.omni-status {
-  font-size: 0.82rem;
-}
-
-.omni-status:empty {
-  display: none;
+.omni-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 0.65rem;
+  flex-wrap: wrap;
 }
 
 .omni-attach-wrap {
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 0 auto;
+}
+
+.omni-feedback-slot {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+  flex: 1 1 0;
+}
+
+.omni-feedback-slot.has-feedback {
+  flex: 1 1 160px;
+}
+
+.omni-submit-btn {
+  flex: 0 0 auto;
+  margin-inline-start: auto;
+  gap: 0.42rem;
+}
+
+.omni-busy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  padding: 0.28rem 0.6rem;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--border));
+  background: color-mix(in srgb, var(--accent) 11%, var(--surface));
+  color: var(--text);
+  font-size: 0.82rem;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.omni-busy-spinner {
+  --size: 13px;
+  --thickness: 2px;
+}
+
+.omni-busy-text {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.omni-busy-elapsed {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.omni-status {
+  font-size: 0.82rem;
+  line-height: 1.35;
+  min-inline-size: 0;
+}
+
+.omni-status[data-tone="ok"] {
+  color: var(--ok);
+  font-weight: 500;
+}
+
+.omni-status[data-tone="warm"] {
+  color: var(--warm);
+  font-weight: 500;
+}
+
+.omni-status[data-tone="danger"] {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.omni-status.is-suppressed {
+  position: absolute !important;
+  clip-path: inset(50%) !important;
+  overflow: hidden !important;
+  width: 1px !important;
+  height: 1px !important;
+  margin: -1px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  white-space: nowrap !important;
+  pointer-events: none;
 }
 
 .card-head {
@@ -3454,15 +3813,6 @@ thead th {
   max-width: 100%;
 }
 
-.frequent-chips-label {
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--muted);
-  white-space: nowrap;
-}
-
 .frequent-chips {
   display: flex;
   flex-wrap: wrap;
@@ -3498,6 +3848,17 @@ thead th {
 .frequent-chip:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.frequent-chip.is-busy:disabled {
+  opacity: 0.94;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  cursor: progress;
+}
+
+.frequent-chip.is-busy .tl-type-dot {
+  display: none;
 }
 
 .frequent-chip[data-tl-type="meal"] .tl-type-dot,
@@ -3845,6 +4206,17 @@ thead th {
 .med-chip:disabled {
   opacity: 0.55;
   cursor: not-allowed;
+}
+
+.med-chip.is-busy:disabled {
+  opacity: 0.94;
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  cursor: progress;
+}
+
+.med-chip.is-busy .med-chip-check {
+  display: none;
 }
 
 .med-chip.is-taken {
@@ -4203,13 +4575,14 @@ thead th {
     padding: 0.55rem 0.68rem;
   }
   .omni-actions {
-    flex-wrap: nowrap;
+    flex-wrap: wrap;
+    justify-content: space-between;
     gap: 0.45rem;
   }
   .omni-attach-wrap {
-    flex: 1 1 auto;
+    order: 1;
+    flex: 0 1 auto;
     min-width: 0;
-    flex-wrap: wrap;
     gap: 0.35rem;
   }
   .omni-attach-btn {
@@ -4223,9 +4596,32 @@ thead th {
     display: inline;
   }
   .omni-submit-btn {
+    order: 2;
     flex-shrink: 0;
     padding: 0.42rem 0.88rem;
     font-size: 0.86rem;
+  }
+  .omni-feedback-slot {
+    order: 3;
+    flex: 1 0 100%;
+  }
+  .omni-feedback-slot:not(.has-feedback) {
+    position: absolute;
+    clip-path: inset(50%);
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    border: 0;
+    pointer-events: none;
+  }
+  .omni-busy-pill {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .omni-busy-text {
+    flex: 1 1 auto;
   }
 
   /* Single-row thumb carousel for Quick Repeat & Gentle Nudge chips */

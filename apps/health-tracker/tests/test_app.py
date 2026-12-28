@@ -1085,18 +1085,18 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v32 sync
-    assert '/static/styles.css?v=25"' in html
-    assert '/static/app.js?v=23"' in html
+    # Cache busting & SW v33 sync
+    assert '/static/styles.css?v=26"' in html
+    assert '/static/app.js?v=24"' in html
     assert 'from "./charts.js?v=4"' in app_js
     assert 'from "./offline_queue.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v32"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v33"' in sw_js
     for asset in (
-        '"/static/styles.css?v=25"',
+        '"/static/styles.css?v=26"',
         '"/static/markdown.js?v=3"',
         '"/static/offline_queue.js?v=2"',
         '"/static/charts.js?v=4"',
-        '"/static/app.js?v=23"',
+        '"/static/app.js?v=24"',
         '"/static/icon-192.png"',
         '"/static/badge-96.png"',
     ):
@@ -3089,6 +3089,59 @@ def test_evening_push_rundown_formatter_and_sw_self_heal() -> None:
     assert 'addEventListener("pushsubscriptionchange"' in sw_js
     assert "subscribeFreshPushEndpoint" in app_js
     assert "subIdForEndpoint" in app_js
+
+
+def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+
+    # Visible 'Gentle Nudges' and 'Quick Repeat' headings removed while retaining accessible group labels
+    assert "Gentle Nudges" not in html
+    assert "Quick Repeat" not in html
+    assert "frequent-chips-label" not in html
+    assert ".frequent-chips-label" not in css
+    assert 'id="omni-nudges" class="omni-nudges h-scroll-fade" role="group" aria-label="Gentle daily reminders"' in html
+    assert 'id="frequent-chips" class="frequent-chips h-scroll-fade" role="group" aria-label="Frequent quick-repeat entries"' in html
+
+    # Busy feedback markup: topbar activity bar, Omni-Log progress bar, busy pill + elapsed timer, submit button spinner
+    for dom_id in (
+        'id="app-busy-bar"',
+        'id="omni-card"',
+        'id="omni-progress"',
+        'id="omni-feedback-slot"',
+        'id="omni-busy-pill"',
+        'id="omni-busy-text"',
+        'id="omni-busy-elapsed"',
+        'id="omni-submit-label"',
+    ):
+        assert dom_id in html, f"Missing {dom_id} in index.html"
+
+    # Modern Web Guidance <progress> spinner + slim bar CSS contracts
+    assert "progress.loading-spinner:indeterminate" in css
+    assert "@supports (background-clip: border-area)" in css
+    assert "@supports not (background-clip: border-area)" in css
+    assert ".busy-progress-bar::-webkit-progress-value" in css
+    assert ".busy-progress-bar::-moz-progress-bar" in css
+    assert ".busy-progress-bar:dir(rtl)" in css
+    assert "--_used-spinner-duration: 6s;" in css
+    assert "--progress-bar-indeterminate-animation-duration: 10s;" in css
+    assert "forced-color-adjust: none;" in css
+
+    # JS wiring: re-entry guard, Omni-Log busy lifecycle, global busy bar, button & chip busy helpers
+    for sym in (
+        "function setOmniBusy(",
+        "function updateOmniBusy(",
+        "function setOmniStatus(",
+        "function beginAppBusy(",
+        "function endAppBusy(",
+        "function setButtonBusy(",
+        "function setChipBusy(",
+        "if (_omniBusy) return;",
+    ):
+        assert sym in app_js, f"Missing {sym} in app.js"
+
 
 
 

@@ -1228,6 +1228,238 @@ function setText(id, txt) {
   if (el) el.textContent = txt;
 }
 
+// ── App & Omni-Log Busy Feedback ─────────────────────────────────────────────
+
+const _appBusyTasks = new Map();
+let _appBusySeq = 0;
+let _omniBusy = false;
+let _omniBusyTimer = null;
+let _omniBusyStartMs = 0;
+let _omniBusySlowText = "";
+
+function syncAppBusyBar() {
+  const bar = $("app-busy-bar");
+  if (!bar) return;
+  let visibleLabel = "";
+  for (const task of _appBusyTasks.values()) {
+    if (task.visible) {
+      visibleLabel = task.label || "Working";
+      break;
+    }
+  }
+  const show = Boolean(visibleLabel) && !_omniBusy;
+  bar.hidden = !show;
+  if (show) {
+    bar.setAttribute("aria-label", visibleLabel);
+  }
+}
+
+function beginAppBusy(label = "Working", { immediate = false, delayMs = 180 } = {}) {
+  const token = ++_appBusySeq;
+  const entry = { label, visible: Boolean(immediate), timer: null };
+  _appBusyTasks.set(token, entry);
+  if (immediate || delayMs <= 0) {
+    entry.visible = true;
+    syncAppBusyBar();
+  } else {
+    entry.timer = window.setTimeout(() => {
+      const cur = _appBusyTasks.get(token);
+      if (!cur) return;
+      cur.timer = null;
+      cur.visible = true;
+      syncAppBusyBar();
+    }, delayMs);
+  }
+  return token;
+}
+
+function endAppBusy(token) {
+  if (!token) return;
+  const entry = _appBusyTasks.get(token);
+  if (!entry) return;
+  if (entry.timer) window.clearTimeout(entry.timer);
+  _appBusyTasks.delete(token);
+  syncAppBusyBar();
+}
+
+function createSpinnerEl(extraClass = "") {
+  const sp = document.createElement("progress");
+  sp.className = extraClass ? `loading-spinner ${extraClass}` : "loading-spinner";
+  sp.setAttribute("aria-hidden", "true");
+  return sp;
+}
+
+function setButtonBusy(btn, busy, busyLabel = "") {
+  if (!btn || !(btn instanceof HTMLElement)) return;
+  if (busy) {
+    if (!btn.dataset.busyActive) {
+      btn._busySavedNodes = Array.from(btn.childNodes);
+      btn.dataset.busyActive = "1";
+    }
+    btn.disabled = true;
+    btn.classList.add("is-busy");
+    const labelText = busyLabel || (btn.textContent || "").trim() || "Working…";
+    const sp = createSpinnerEl("btn-spinner");
+    const span = document.createElement("span");
+    span.textContent = labelText;
+    btn.replaceChildren(sp, span);
+    return;
+  }
+  btn.classList.remove("is-busy");
+  btn.disabled = false;
+  if (btn.dataset.busyActive) {
+    delete btn.dataset.busyActive;
+    if (Array.isArray(btn._busySavedNodes)) {
+      btn.replaceChildren(...btn._busySavedNodes);
+    }
+    delete btn._busySavedNodes;
+  }
+}
+
+function setChipBusy(chipEl, busy) {
+  if (!chipEl || !(chipEl instanceof HTMLElement)) return;
+  const actBtn = chipEl.matches("button") ? chipEl : chipEl.querySelector(".nudge-chip-action");
+  if (busy) {
+    chipEl.classList.add("is-busy");
+    if (actBtn) {
+      actBtn.disabled = true;
+      if (!actBtn.querySelector(".chip-spinner")) {
+        actBtn.prepend(createSpinnerEl("chip-spinner"));
+      }
+    }
+    return;
+  }
+  chipEl.classList.remove("is-busy");
+  if (actBtn) {
+    actBtn.disabled = false;
+    actBtn.querySelector(".chip-spinner")?.remove();
+  }
+}
+
+function syncOmniFeedbackSlot() {
+  const slot = $("omni-feedback-slot");
+  if (!slot) return;
+  const hasStatus = Boolean($("omni-status")?.textContent?.trim());
+  slot.classList.toggle("has-feedback", _omniBusy || hasStatus);
+}
+
+function setOmniStatus(text, { tone = "muted" } = {}) {
+  const el = $("omni-status");
+  if (!el) return;
+  el.textContent = text || "";
+  if (tone && tone !== "muted" && text) {
+    el.dataset.tone = tone;
+  } else {
+    delete el.dataset.tone;
+  }
+  syncOmniFeedbackSlot();
+}
+
+function updateOmniBusy({
+  phaseText,
+  buttonLabel,
+  progressLabel,
+  progressValue,
+  progressMax,
+  slowPhaseText,
+} = {}) {
+  if (phaseText !== undefined) {
+    setText("omni-busy-text", phaseText);
+  }
+  if (slowPhaseText !== undefined) {
+    _omniBusySlowText = slowPhaseText || "";
+  }
+  if (buttonLabel !== undefined) {
+    setText("omni-submit-label", buttonLabel);
+  }
+  const prog = $("omni-progress");
+  if (prog) {
+    if (progressLabel) prog.setAttribute("aria-label", progressLabel);
+    if (typeof progressValue === "number" && typeof progressMax === "number" && progressMax > 0) {
+      prog.max = progressMax;
+      prog.value = Math.min(progressMax, Math.max(0, progressValue));
+    } else if (progressValue === null) {
+      prog.removeAttribute("value");
+      prog.removeAttribute("max");
+    }
+  }
+}
+
+function setOmniBusy(active, opts = {}) {
+  _omniBusy = Boolean(active);
+  if (_omniBusyTimer) {
+    window.clearInterval(_omniBusyTimer);
+    _omniBusyTimer = null;
+  }
+
+  const card = $("omni-card");
+  const prog = $("omni-progress");
+  const pill = $("omni-busy-pill");
+  const elapsedEl = $("omni-busy-elapsed");
+  const statusEl = $("omni-status");
+  const submitBtn = $("omni-submit-btn");
+  const submitSpinner = submitBtn?.querySelector(".btn-spinner");
+  const input = $("omni-input");
+  const pickBtn = $("omni-pick-file-btn");
+  const clearBtn = $("omni-clear-file-btn");
+
+  card?.classList.toggle("is-busy", _omniBusy);
+  if (prog) prog.hidden = !_omniBusy;
+  if (pill) pill.hidden = !_omniBusy;
+  if (statusEl) statusEl.classList.toggle("is-suppressed", _omniBusy);
+  if (submitBtn) {
+    submitBtn.disabled = _omniBusy;
+    submitBtn.classList.toggle("is-busy", _omniBusy);
+  }
+  if (submitSpinner) submitSpinner.hidden = !_omniBusy;
+  if (input) input.readOnly = _omniBusy;
+  if (pickBtn) pickBtn.disabled = _omniBusy;
+  if (clearBtn) clearBtn.disabled = _omniBusy;
+
+  if (_omniBusy) {
+    _omniBusyStartMs = Date.now();
+    _omniBusySlowText = opts.slowPhaseText || "";
+    if (elapsedEl) {
+      elapsedEl.hidden = true;
+      elapsedEl.textContent = "";
+    }
+    updateOmniBusy({
+      phaseText: opts.phaseText || "Parsing & saving…",
+      buttonLabel: opts.buttonLabel || "Logging…",
+      progressLabel: opts.progressLabel || "Logging health entry",
+      progressValue: opts.progressValue !== undefined ? opts.progressValue : null,
+      progressMax: opts.progressMax,
+      slowPhaseText: opts.slowPhaseText || "",
+    });
+    _omniBusyTimer = window.setInterval(() => {
+      if (!_omniBusy) return;
+      const secs = Math.floor((Date.now() - _omniBusyStartMs) / 1000);
+      if (elapsedEl && secs >= 1) {
+        elapsedEl.hidden = false;
+        elapsedEl.textContent = `${secs}s`;
+      }
+      if (secs >= 3 && _omniBusySlowText) {
+        setText("omni-busy-text", _omniBusySlowText);
+        _omniBusySlowText = "";
+      }
+    }, 500);
+  } else {
+    _omniBusySlowText = "";
+    setText("omni-submit-label", "Log Entry");
+    if (prog) {
+      prog.removeAttribute("value");
+      prog.removeAttribute("max");
+    }
+    if (elapsedEl) {
+      elapsedEl.hidden = true;
+      elapsedEl.textContent = "";
+    }
+  }
+
+  syncOmniFeedbackSlot();
+  syncAppBusyBar();
+}
+
 // ── Native <dialog> light-dismiss fallback & confirmation modal ──────────────
 
 function initDialogClosedByFallback(dialog) {
@@ -1516,14 +1748,16 @@ async function refreshOfflineQueueBanner() {
 async function flushOfflineQueue(silent = false) {
   const pending = await listPendingLogs();
   if (!pending.length) return;
-  const awake = await checkServerAwake(2500);
-  if (!awake) {
-    if (!silent) setText("omni-status", "Server is still asleep — queued items are safe locally.");
-    return;
-  }
   const btn = $("sync-queue-btn");
-  if (btn) btn.disabled = true;
+  const busyTok = beginAppBusy("Syncing queued logs", { immediate: !silent });
+  if (btn && !silent) setButtonBusy(btn, true, "Syncing…");
+  else if (btn) btn.disabled = true;
   try {
+    const awake = await checkServerAwake(2500);
+    if (!awake) {
+      if (!silent) setOmniStatus("Server is still asleep — queued items are safe locally.", { tone: "warm" });
+      return;
+    }
     const res = await apiJson("/api/omni-log/batch-sync", {
       method: "POST",
       body: JSON.stringify({ items: pending }),
@@ -1537,13 +1771,15 @@ async function flushOfflineQueue(silent = false) {
     }
     await refreshOfflineQueueBanner();
     if (synced > 0) {
-      setText("omni-status", `Synced ${synced} queued log${synced > 1 ? "s" : ""}!`);
+      setOmniStatus(`Synced ${synced} queued log${synced > 1 ? "s" : ""}!`, { tone: "ok" });
       await loadAllData();
     }
   } catch (err) {
-    if (!silent) setText("omni-status", `Sync failed: ${err.message}`);
+    if (!silent) setOmniStatus(`Sync failed: ${err.message}`, { tone: "danger" });
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn && !silent) setButtonBusy(btn, false);
+    else if (btn) btn.disabled = false;
+    endAppBusy(busyTok);
   }
 }
 
@@ -1645,7 +1881,7 @@ async function checkAuthAndBoot() {
     setText("user-pill", "Offline Capture");
     updateSuiteAccountUser("Offline Capture");
     renderSuiteSwitcher(null, { allowMobileMenu: true });
-    setText("omni-status", "Server unreachable/asleep — entries & screenshots will queue locally on this device.");
+    setOmniStatus("Server unreachable/asleep — entries & screenshots will queue locally on this device.", { tone: "warm" });
     await refreshOfflineQueueBanner();
     await drainPendingShares({ mode: "offline" });
   }
@@ -1713,6 +1949,7 @@ async function loadTimelineOnly() {
 }
 
 async function loadAllData() {
+  const busyTok = beginAppBusy("Refreshing health data", { delayMs: 180 });
   try {
     const [dash, entRes, vitRes, medRes, labRes, revRes] = await Promise.all([
       apiJson(`/api/dashboard?days=${state.days}`),
@@ -1738,8 +1975,10 @@ async function loadAllData() {
     state.reviews = revRes.reviews || [];
     renderAll();
   } catch (err) {
-    setText("omni-status", err.message);
+    setOmniStatus(err.message, { tone: "danger" });
     showToast(`Failed to refresh health data: ${err.message}`, { tone: "danger" });
+  } finally {
+    endAppBusy(busyTok);
   }
 }
 
@@ -1826,7 +2065,7 @@ function renderRegressionWatch(alerts) {
     btn.className = "btn btn-ok btn-sm";
     btn.textContent = "Mark Done";
     btn.setAttribute("aria-label", `Mark "${al.title}" done today`);
-    btn.addEventListener("click", () => toggleInterventionToday(al.intervention_id, "done"));
+    btn.addEventListener("click", () => toggleInterventionToday(al.intervention_id, "done", btn));
     row.append(left, btn);
     list.append(row);
   }
@@ -1844,7 +2083,8 @@ function formatQuickRepeatMeta(item) {
 
 async function quickLogEntryAgain(template, triggerBtn = null) {
   if (!template?.title) return;
-  if (triggerBtn) triggerBtn.disabled = true;
+  const busyTok = beginAppBusy(`Logging "${template.title}"`, { immediate: true });
+  setChipBusy(triggerBtn, true);
   try {
     const created = await apiJson("/api/entries", {
       method: "POST",
@@ -1879,7 +2119,8 @@ async function quickLogEntryAgain(template, triggerBtn = null) {
   } catch (err) {
     showToast(`Could not log entry: ${err.message}`, { tone: "danger" });
   } finally {
-    if (triggerBtn) triggerBtn.disabled = false;
+    setChipBusy(triggerBtn, false);
+    endAppBusy(busyTok);
   }
 }
 
@@ -1988,7 +2229,8 @@ function renderOmniNudges(nudges) {
       } else if (nudge.action === "prefill_omni") {
         prefillOmniInput(nudge.prefill_text || "");
       } else if (nudge.action === "log_med_stack") {
-        actBtn.disabled = true;
+        const busyTok = beginAppBusy(`Logging ${nudge.label}`, { immediate: true });
+        setChipBusy(chip, true);
         try {
           const res = await apiJson("/api/meds/log-stack", {
             method: "POST",
@@ -2015,7 +2257,8 @@ function renderOmniNudges(nudges) {
         } catch (err) {
           showToast(`Could not log meds: ${err.message}`, { tone: "danger" });
         } finally {
-          actBtn.disabled = false;
+          setChipBusy(chip, false);
+          endAppBusy(busyTok);
         }
       }
     });
@@ -2397,7 +2640,7 @@ function buildDots7d(dots, interventionId = "") {
       const tip = `${d.date} (${dayDesc}): ${statusWord}${sourceTag} — tap to ${actionDesc}`;
       btn.title = tip;
       btn.setAttribute("aria-label", tip);
-      btn.addEventListener("click", () => toggleInterventionOnDate(interventionId, d.date, nextStatus));
+      btn.addEventListener("click", () => toggleInterventionOnDate(interventionId, d.date, nextStatus, btn));
       col.append(btn);
     } else {
       const el = document.createElement("span");
@@ -2494,7 +2737,7 @@ function renderDailyPlaybook(interventions) {
         ? "Confirm done for today"
         : "Mark done for today";
     doneBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, isManualDone ? "clear" : "done"),
+      toggleInterventionToday(iv.id, isManualDone ? "clear" : "done", doneBtn),
     );
 
     const missBtn = document.createElement("button");
@@ -2505,7 +2748,7 @@ function renderDailyPlaybook(interventions) {
       ? "Marked missed manually — tap again to clear override"
       : "Mark missed for today";
     missBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, isManualMiss ? "clear" : "missed"),
+      toggleInterventionToday(iv.id, isManualMiss ? "clear" : "missed", missBtn),
     );
     actions.append(doneBtn, missBtn);
     top.append(titleWrap, actions);
@@ -2545,7 +2788,10 @@ function renderDailyPlaybook(interventions) {
 }
 
 async function logSingleMedTaken(med, slot, btn = null) {
-  if (btn) btn.disabled = true;
+  const isChip = Boolean(btn?.classList?.contains("med-chip"));
+  const busyTok = beginAppBusy(`Logging ${med.name}`, { immediate: true });
+  if (isChip) setChipBusy(btn, true);
+  else if (btn) setButtonBusy(btn, true, "Saving…");
   try {
     const ev = await apiJson("/api/med-events", {
       method: "POST",
@@ -2577,13 +2823,18 @@ async function logSingleMedTaken(med, slot, btn = null) {
   } catch (err) {
     showToast(`Could not log ${med.name}: ${err.message}`, { tone: "danger" });
   } finally {
-    if (btn) btn.disabled = false;
+    if (isChip) setChipBusy(btn, false);
+    else if (btn) setButtonBusy(btn, false);
+    endAppBusy(busyTok);
   }
 }
 
 async function undoSingleMedTaken(med, slot, eventId, btn = null) {
   if (!eventId) return;
-  if (btn) btn.disabled = true;
+  const isChip = Boolean(btn?.classList?.contains("med-chip"));
+  const busyTok = beginAppBusy(`Undoing ${med.name}`, { immediate: true });
+  if (isChip) setChipBusy(btn, true);
+  else if (btn) setButtonBusy(btn, true, "Undoing…");
   try {
     await apiJson(`/api/med-events/${eventId}`, { method: "DELETE" });
     await loadAllData();
@@ -2598,7 +2849,9 @@ async function undoSingleMedTaken(med, slot, eventId, btn = null) {
   } catch (err) {
     showToast(`Could not undo ${med.name}: ${err.message}`, { tone: "danger" });
   } finally {
-    if (btn) btn.disabled = false;
+    if (isChip) setChipBusy(btn, false);
+    else if (btn) setButtonBusy(btn, false);
+    endAppBusy(busyTok);
   }
 }
 
@@ -2704,7 +2957,8 @@ function renderMedStacks(stacks, prnMeds = []) {
       btn.textContent = btnText;
       btn.setAttribute("aria-label", `${btnText} ${schedLabel}`);
       btn.addEventListener("click", async () => {
-        btn.disabled = true;
+        const busyTok = beginAppBusy(`Logging ${schedLabel}`, { immediate: true });
+        setButtonBusy(btn, true, "Saving…");
         const alreadyIds = new Set(meds.map((m) => m.today_event_id).filter(Boolean));
         try {
           const res = await apiJson("/api/meds/log-stack", {
@@ -2735,8 +2989,10 @@ function renderMedStacks(stacks, prnMeds = []) {
               : null,
           });
         } catch (err) {
-          btn.disabled = false;
+          setButtonBusy(btn, false);
           showToast(`Could not log medications: ${err.message}`, { tone: "danger" });
+        } finally {
+          endAppBusy(busyTok);
         }
       });
       actions.append(btn);
@@ -2750,7 +3006,8 @@ function renderMedStacks(stacks, prnMeds = []) {
         undoAllBtn.setAttribute("aria-label", `Undo ${schedLabel}`);
         undoAllBtn.title = `Undo ${schedLabel}`;
         undoAllBtn.addEventListener("click", async () => {
-          undoAllBtn.disabled = true;
+          const busyTok = beginAppBusy(`Undoing ${schedLabel}`, { immediate: true });
+          setButtonBusy(undoAllBtn, true, "Undoing…");
           try {
             await Promise.all(evIds.map((eid) => apiJson(`/api/med-events/${eid}`, { method: "DELETE" })));
             await loadAllData();
@@ -2777,8 +3034,10 @@ function renderMedStacks(stacks, prnMeds = []) {
               },
             });
           } catch (err) {
-            undoAllBtn.disabled = false;
+            setButtonBusy(undoAllBtn, false);
             showToast(`Could not undo stack: ${err.message}`, { tone: "danger" });
+          } finally {
+            endAppBusy(busyTok);
           }
         });
         actions.append(undoAllBtn);
@@ -3381,7 +3640,7 @@ function renderPlaybookTab(interventions, protocols = state.protocols || []) {
     doneBtn.className = iv.today_status === "done" ? "btn btn-ok btn-sm" : "btn btn-sm";
     doneBtn.textContent = iv.today_status === "done" ? "✓ Done Today" : "Mark Done";
     doneBtn.addEventListener("click", () =>
-      toggleInterventionToday(iv.id, isManualDone ? "clear" : "done"),
+      toggleInterventionToday(iv.id, isManualDone ? "clear" : "done", doneBtn),
     );
 
     const editBtn = document.createElement("button");
@@ -4864,7 +5123,11 @@ function renderMedsLabsProfile(prof) {
 
 // ── Actions & Modals ─────────────────────────────────────────────────────────
 
-async function toggleInterventionOnDate(id, localDate, status) {
+async function toggleInterventionOnDate(id, localDate, status, triggerBtn = null) {
+  const busyTok = beginAppBusy("Updating habit", { immediate: true });
+  const isDot = Boolean(triggerBtn?.classList?.contains("dot-day-btn"));
+  if (isDot) triggerBtn.disabled = true;
+  else if (triggerBtn) setButtonBusy(triggerBtn, true, "Saving…");
   try {
     await apiJson(`/api/interventions/${id}/checkin`, {
       method: "POST",
@@ -4875,11 +5138,15 @@ async function toggleInterventionOnDate(id, localDate, status) {
     await loadAllData();
   } catch (err) {
     showToast(`Could not update habit check-in: ${err.message}`, { tone: "danger" });
+  } finally {
+    if (isDot && triggerBtn?.isConnected) triggerBtn.disabled = false;
+    else if (triggerBtn?.isConnected) setButtonBusy(triggerBtn, false);
+    endAppBusy(busyTok);
   }
 }
 
-async function toggleInterventionToday(id, status) {
-  await toggleInterventionOnDate(id, activeTodayIso(), status);
+async function toggleInterventionToday(id, status, triggerBtn = null) {
+  await toggleInterventionOnDate(id, activeTodayIso(), status, triggerBtn);
 }
 
 function formatFileSize(bytes) {
@@ -5107,58 +5374,42 @@ async function submitOmniPayload({
   forceOffline = false,
 } = {}) {
   const hasPdf = queued.some((q) => q.isPdf);
-  const btn = $("omni-submit-btn");
-  if (btn) btn.disabled = true;
-
   const isDelayedShare = fromShare && sharedAtMs > 0 && Date.now() - sharedAtMs > 2 * 60 * 1000;
   const shareTimeLabel = fromShare ? formatSharedTimeLabel(occurredAt, sharedAtMs) : "";
   const shareNote = isDelayedShare && shareTimeLabel ? ` · shared ${shareTimeLabel}` : "";
   const verbPrefix = fromShare ? "Auto-logging shared screenshot" : "Extracting from screenshot";
 
-  setText(
-    "omni-status",
+  const initialBusy =
     queued.length > 1
-      ? `${fromShare ? "Auto-logging" : "Processing"} ${queued.length} ${fromShare ? "shared screenshots" : "attachments"}...`
+      ? {
+          phaseText: `${fromShare ? "Auto-logging" : "Processing"} ${queued.length} ${fromShare ? "shared screenshots" : "attachments"}…`,
+          buttonLabel: `Uploading 1/${queued.length}…`,
+          progressLabel: `Uploading ${queued.length} attachments`,
+          slowPhaseText: "",
+        }
       : hasPdf
-        ? "Extracting lab results from PDF..."
+        ? {
+            phaseText: "Extracting lab results from PDF…",
+            buttonLabel: "Extracting…",
+            progressLabel: "Extracting lab results from PDF",
+            slowPhaseText: "Reading lab PDF with AI…",
+          }
         : queued.length
-          ? `${verbPrefix}...`
-          : "Parsing & saving...",
-  );
+          ? {
+              phaseText: `${verbPrefix}…`,
+              buttonLabel: "Extracting…",
+              progressLabel: "Extracting metrics from screenshot",
+              slowPhaseText: "Analyzing screenshot with AI…",
+            }
+          : {
+              phaseText: "Parsing & saving…",
+              buttonLabel: "Logging…",
+              progressLabel: "Logging health entry",
+              slowPhaseText: "Analyzing entry with AI…",
+            };
 
-  // Check if offline or host server asleep — queue locally in IndexedDB with original timestamp!
-  const awake = !forceOffline && navigator.onLine && (await checkServerAwake(2200));
-  if (!awake) {
-    if (hasPdf) {
-      setText("omni-status", "Server is asleep/offline — wake the server before uploading lab PDFs.");
-      if (btn) btn.disabled = false;
-      return { ok: false, queuedOffline: false };
-    }
-    await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab });
-    if (!fromShare) {
-      $("omni-input").value = "";
-      clearAttachedFiles();
-    }
-    const countLabel =
-      fromShare
-        ? queued.length > 1
-          ? `${queued.length} shared screenshots`
-          : "shared screenshot"
-        : queued.length > 1
-          ? `${queued.length} attachments`
-          : "entry";
-    const offlineTimeNote = fromShare && shareTimeLabel ? ` (shared ${shareTimeLabel})` : "";
-    setText(
-      "omni-status",
-      `Server asleep/offline — saved ${countLabel}${offlineTimeNote} to local queue! Will sync once awake.`,
-    );
-    if (fromShare) {
-      showToast(`Queued ${countLabel}${offlineTimeNote} — will sync when server wakes.`, { tone: "warm" });
-    }
-    if (btn) btn.disabled = false;
-    await refreshOfflineQueueBanner();
-    return { ok: true, queuedOffline: true };
-  }
+  let finalStatus = null;
+  setOmniBusy(true, initialBusy);
 
   const submitOne = async (partText, fileObj) => {
     const fd = new FormData();
@@ -5203,6 +5454,41 @@ async function submitOmniPayload({
   };
 
   try {
+    // Check if offline or host server asleep — queue locally in IndexedDB with original timestamp!
+    const awake = !forceOffline && navigator.onLine && (await checkServerAwake(2200));
+    if (!awake) {
+      if (hasPdf) {
+        finalStatus = {
+          text: "Server is asleep/offline — wake the server before uploading lab PDFs.",
+          tone: "warm",
+        };
+        return { ok: false, queuedOffline: false };
+      }
+      await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab });
+      if (!fromShare) {
+        $("omni-input").value = "";
+        clearAttachedFiles();
+      }
+      const countLabel =
+        fromShare
+          ? queued.length > 1
+            ? `${queued.length} shared screenshots`
+            : "shared screenshot"
+          : queued.length > 1
+            ? `${queued.length} attachments`
+            : "entry";
+      const offlineTimeNote = fromShare && shareTimeLabel ? ` (shared ${shareTimeLabel})` : "";
+      finalStatus = {
+        text: `Server asleep/offline — saved ${countLabel}${offlineTimeNote} to local queue! Will sync once awake.`,
+        tone: "warm",
+      };
+      if (fromShare) {
+        showToast(`Queued ${countLabel}${offlineTimeNote} — will sync when server wakes.`, { tone: "warm" });
+      }
+      await refreshOfflineQueueBanner();
+      return { ok: true, queuedOffline: true };
+    }
+
     if (queued.length <= 1) {
       try {
         const res = await submitOne(text, queued[0]?.file || null);
@@ -5215,20 +5501,34 @@ async function submitOmniPayload({
           (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
         const purgeNote = res.screenshot_purged ? " · file purged" : "";
         if (total === 0) {
-          setText("omni-status", res.summary || "No structured items could be saved from that upload.");
+          finalStatus = {
+            text: res.summary || "No structured items could be saved from that upload.",
+            tone: "warm",
+          };
           if (fromShare) showToast(res.summary || "No structured items found in shared screenshot.", { tone: "warm" });
         } else if (res.summary) {
-          setText("omni-status", `${res.summary} (${total} saved${purgeNote}${shareNote})`);
+          finalStatus = {
+            text: `${res.summary} (${total} saved${purgeNote}${shareNote})`,
+            tone: "ok",
+          };
           if (fromShare) showToast(`Logged shared screenshot: ${res.summary}${shareNote}`, { tone: "ok" });
         } else {
-          setText("omni-status", `Logged ${total} item${total === 1 ? "" : "s"}${purgeNote}${shareNote}.`);
+          finalStatus = {
+            text: `Logged ${total} item${total === 1 ? "" : "s"}${purgeNote}${shareNote}.`,
+            tone: "ok",
+          };
           if (fromShare) showToast(`Logged ${total} item${total === 1 ? "" : "s"} from shared screenshot${shareNote}.`, { tone: "ok" });
         }
+        updateOmniBusy({
+          phaseText: "Updating dashboard…",
+          buttonLabel: "Refreshing…",
+          slowPhaseText: "",
+        });
         await loadAllData();
         return { ok: true, queuedOffline: false };
       } catch (err) {
         if (err?.isAuthError) {
-          setText("omni-status", "Please sign in to upload attachments.");
+          finalStatus = { text: "Please sign in to upload attachments.", tone: "warm" };
           return { ok: false, authRequired: true };
         }
         if (err?.isOfflineError && !hasPdf) {
@@ -5238,17 +5538,20 @@ async function submitOmniPayload({
             clearAttachedFiles();
           }
           const offlineTimeNote = fromShare && shareTimeLabel ? ` (shared ${shareTimeLabel})` : "";
-          setText("omni-status", `Server asleep/offline — saved to local queue${offlineTimeNote}! Will sync once awake.`);
+          finalStatus = {
+            text: `Server asleep/offline — saved to local queue${offlineTimeNote}! Will sync once awake.`,
+            tone: "warm",
+          };
           if (fromShare) showToast(`Queued shared screenshot${offlineTimeNote} for sync.`, { tone: "warm" });
           await refreshOfflineQueueBanner();
           return { ok: true, queuedOffline: true };
         }
-        setText("omni-status", `Error: ${err.message}`);
+        finalStatus = { text: `Error: ${err.message}`, tone: "danger" };
         return { ok: false, failedFiles: queued.map((q) => q.file), error: err.message };
       }
     }
 
-    // Multi-file sequential batch with live progress & partial-failure preservation
+    // Multi-file sequential batch with live determinate progress & partial-failure preservation
     let totalSaved = 0;
     let purgedCount = 0;
     let abortedAuth = false;
@@ -5258,16 +5561,21 @@ async function submitOmniPayload({
     const errors = [];
     for (let i = 0; i < queued.length; i += 1) {
       const item = queued[i];
-      setText(
-        "omni-status",
-        `${fromShare ? "Auto-logging shared screenshot" : "Processing attachment"} ${i + 1} of ${queued.length} (${item.file.name || "image"})...`,
-      );
+      updateOmniBusy({
+        phaseText: `${fromShare ? "Auto-logging shared screenshot" : "Processing attachment"} ${i + 1} of ${queued.length} (${item.file.name || "image"})…`,
+        buttonLabel: `Uploading ${i + 1}/${queued.length}…`,
+        progressLabel: `Processing attachment ${i + 1} of ${queued.length}`,
+        progressValue: i + 0.15,
+        progressMax: queued.length,
+        slowPhaseText: "",
+      });
       try {
         const res = await submitOne(i === 0 ? text : "", item.file);
         const c = res.created || {};
         totalSaved +=
           (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
         if (res.screenshot_purged) purgedCount += 1;
+        updateOmniBusy({ progressValue: i + 1, progressMax: queued.length });
       } catch (err) {
         if (err?.isAuthError) {
           abortedAuth = true;
@@ -5296,7 +5604,7 @@ async function submitOmniPayload({
         state.attachedFiles = state.attachedFiles.filter((x) => failedIds.has(x.id));
         renderAttachedFileChips();
       }
-      setText("omni-status", "Please sign in to upload attachments.");
+      finalStatus = { text: "Please sign in to upload attachments.", tone: "warm" };
       return { ok: false, authRequired: true, failedFiles };
     }
 
@@ -5307,20 +5615,27 @@ async function submitOmniPayload({
       }
       const purgeNote = purgedCount ? ` · ${purgedCount} file${purgedCount === 1 ? "" : "s"} purged` : "";
       if (queuedOfflineCount > 0) {
-        setText(
-          "omni-status",
-          `Saved ${totalSaved} item${totalSaved === 1 ? "" : "s"}; queued ${queuedOfflineCount} remaining file${queuedOfflineCount === 1 ? "" : "s"} offline${shareNote}.`,
-        );
+        finalStatus = {
+          text: `Saved ${totalSaved} item${totalSaved === 1 ? "" : "s"}; queued ${queuedOfflineCount} remaining file${queuedOfflineCount === 1 ? "" : "s"} offline${shareNote}.`,
+          tone: "warm",
+        };
       } else {
-        setText(
-          "omni-status",
-          `Processed ${queued.length} files — ${totalSaved} item${totalSaved === 1 ? "" : "s"} saved${purgeNote}${shareNote}.`,
-        );
+        finalStatus = {
+          text: `Processed ${queued.length} files — ${totalSaved} item${totalSaved === 1 ? "" : "s"} saved${purgeNote}${shareNote}.`,
+          tone: "ok",
+        };
         showToast(
           `Logged ${totalSaved} item${totalSaved === 1 ? "" : "s"} from ${queued.length} ${fromShare ? "shared screenshots" : "files"}${shareNote}`,
           { tone: "ok" },
         );
       }
+      updateOmniBusy({
+        phaseText: "Updating dashboard…",
+        buttonLabel: "Refreshing…",
+        progressValue: queued.length,
+        progressMax: queued.length,
+        slowPhaseText: "",
+      });
       await loadAllData();
       return { ok: true, queuedOffline: queuedOfflineCount > 0 };
     }
@@ -5330,29 +5645,38 @@ async function submitOmniPayload({
       renderAttachedFileChips();
       if (!failedIds.has(queued[0].id)) $("omni-input").value = "";
     }
-    setText(
-      "omni-status",
-      `Saved ${totalSaved} item${totalSaved === 1 ? "" : "s"}, ${failedIds.size} failed: ${errors[0]}`,
-    );
+    finalStatus = {
+      text: `Saved ${totalSaved} item${totalSaved === 1 ? "" : "s"}, ${failedIds.size} failed: ${errors[0]}`,
+      tone: "danger",
+    };
     showToast(`${failedIds.size} attachment${failedIds.size === 1 ? "" : "s"} failed — kept queued for retry.`, {
       tone: "danger",
+    });
+    updateOmniBusy({
+      phaseText: "Updating dashboard…",
+      buttonLabel: "Refreshing…",
+      slowPhaseText: "",
     });
     await loadAllData();
     return { ok: false, failedFiles, error: errors[0] };
   } catch (err) {
-    setText("omni-status", `Error: ${err.message}`);
+    finalStatus = { text: `Error: ${err.message}`, tone: "danger" };
     return { ok: false, failedFiles: queued.map((q) => q.file), error: err.message };
   } finally {
-    if (btn) btn.disabled = false;
+    setOmniBusy(false);
+    if (finalStatus) {
+      setOmniStatus(finalStatus.text, { tone: finalStatus.tone });
+    }
   }
 }
 
 async function handleOmniSubmit(e) {
   e.preventDefault();
+  if (_omniBusy) return;
   const text = $("omni-input").value.trim();
   const queued = [...state.attachedFiles];
   if (!text && !queued.length) {
-    setText("omni-status", "Type an entry or paste/attach screenshot(s) or lab PDF(s) first.");
+    setOmniStatus("Type an entry or paste/attach screenshot(s) or lab PDF(s) first.", { tone: "warm" });
     return;
   }
   const ts = state.pendingShareTimestamp;
@@ -5384,7 +5708,7 @@ async function drainPendingShares({ mode = "online" } = {}) {
       };
       const msg = errMap[code] || "Could not receive the shared screenshot.";
       switchTab("today", { syncHash: true, replaceHash: true });
-      setText("omni-status", msg);
+      setOmniStatus(msg, { tone: "warm" });
       showToast(msg, { tone: "warm" });
     }
 
@@ -5412,7 +5736,7 @@ async function drainPendingShares({ mode = "online" } = {}) {
         await deletePendingShare(meta.share_id);
         const timeLabel = formatSharedTimeLabel(occurredAt, sharedAtMs);
         const timeNote = timeLabel ? ` (shared ${timeLabel})` : "";
-        setText("omni-status", `Shared screenshot attached${timeNote} — tap Log Entry to submit.`);
+        setOmniStatus(`Shared screenshot attached${timeNote} — tap Log Entry to submit.`);
         showToast(`Shared screenshot ready in Omni-Log${timeNote}.`, { tone: "ok" });
         continue;
       }
@@ -7610,7 +7934,9 @@ function wireEvents() {
   }
 
   $("seed-demo-btn").addEventListener("click", async () => {
-    $("seed-demo-btn").disabled = true;
+    const seedBtn = $("seed-demo-btn");
+    const busyTok = beginAppBusy("Loading sample dataset", { immediate: true });
+    setButtonBusy(seedBtn, true, "Loading sample data…");
     try {
       await apiJson("/api/sample/seed", { method: "POST" });
       showToast("Loaded 35-day sample dataset", { tone: "ok" });
@@ -7618,7 +7944,8 @@ function wireEvents() {
     } catch (err) {
       showToast(`Could not load sample data: ${err.message}`, { tone: "danger" });
     } finally {
-      $("seed-demo-btn").disabled = false;
+      setButtonBusy(seedBtn, false);
+      endAppBusy(busyTok);
     }
   });
 
@@ -7647,7 +7974,7 @@ function wireEvents() {
   $("omni-form").addEventListener("submit", handleOmniSubmit);
   $("omni-input").addEventListener("keydown", (e) => {
     if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      if (e.isComposing || e.keyCode === 229) return;
+      if (e.isComposing || e.keyCode === 229 || _omniBusy) return;
       e.preventDefault();
       $("omni-form").requestSubmit();
     }
@@ -7657,8 +7984,7 @@ function wireEvents() {
     const added = addAttachedFiles(e.target.files);
     e.target.value = "";
     if (added > 0) {
-      setText(
-        "omni-status",
+      setOmniStatus(
         `Attached ${state.attachedFiles.length} file${state.attachedFiles.length === 1 ? "" : "s"} — click Log Entry to extract.`,
       );
     }
@@ -7682,8 +8008,7 @@ function wireEvents() {
       omniCard.classList.remove("is-dragover");
       const added = addAttachedFiles(e.dataTransfer?.files);
       if (added > 0) {
-        setText(
-          "omni-status",
+        setOmniStatus(
           `Attached ${state.attachedFiles.length} file${state.attachedFiles.length === 1 ? "" : "s"} — click Log Entry to extract.`,
         );
       }
@@ -7714,8 +8039,7 @@ function wireEvents() {
     e.preventDefault();
     const added = addAttachedFiles(files);
     if (added > 0) {
-      setText(
-        "omni-status",
+      setOmniStatus(
         `Pasted ${added} file${added === 1 ? "" : "s"} (${state.attachedFiles.length} queued)! Click Log Entry to extract metrics.`,
       );
     }
