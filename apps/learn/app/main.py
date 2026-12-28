@@ -110,8 +110,10 @@ class SectionExpandRequest(BaseModel):
 
 
 class MediaGenerateRequest(BaseModel):
-    section_id: str = ""
-    prompt_hint: str = Field(default="", max_length=240)
+    section_id: str = Field(default="", max_length=80)
+    prompt_hint: str = Field(default="", max_length=600)
+    style: str = Field(default="diagram", pattern="^(|diagram|drawing|painting|photorealistic)$")
+    replace_media_id: str = Field(default="", max_length=80)
 
 
 class QuizSubmitRequest(BaseModel):
@@ -192,7 +194,9 @@ class AdvisorChatRequest(BaseModel):
 
 
 class ProposalApplyRequest(BaseModel):
-    action: str = Field(pattern="^(add_card|branch_lesson|save_shelf_item)$")
+    action: str = Field(
+        pattern="^(add_card|branch_lesson|save_shelf_item|generate_illustration|remove_illustration)$"
+    )
     payload: dict[str, Any] = Field(default_factory=dict)
     lesson_id: str | None = None
 
@@ -559,7 +563,8 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
 
         chosen = random.SystemRandom().choice(picks)
         use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
-        generated, usage, model_used = await asyncio.to_thread(
+        use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
+        generated, usage, model_used, auth_mode = await asyncio.to_thread(
             generate_lesson,
             cfg,
             topic=chosen["title"],
@@ -567,9 +572,17 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             domain_name=domain["name"],
             deep=body.deep,
             fast_mode=use_fast,
+            use_admin_subscription=use_admin_sub,
+            user_id=user["id"],
         )
         if usage.get("total_tokens"):
-            db.record_usage(user["id"], workflow="lesson_generate", model=model_used, usage=usage)
+            db.record_usage(
+                user["id"],
+                workflow="lesson_generate",
+                model=model_used,
+                usage=usage,
+                auth_mode=auth_mode,
+            )
 
         bundle = db.create_lesson(
             user["id"],
@@ -638,7 +651,8 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                 parent_ctx = str(parent_row["title"])
 
         use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
-        generated, usage, model_used = await asyncio.to_thread(
+        use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
+        generated, usage, model_used, auth_mode = await asyncio.to_thread(
             generate_lesson,
             cfg,
             topic=body.topic.strip(),
@@ -647,9 +661,17 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             parent_context=parent_ctx,
             deep=body.deep,
             fast_mode=use_fast,
+            use_admin_subscription=use_admin_sub,
+            user_id=user["id"],
         )
         if usage.get("total_tokens"):
-            db.record_usage(user["id"], workflow="lesson_generate", model=model_used, usage=usage)
+            db.record_usage(
+                user["id"],
+                workflow="lesson_generate",
+                model=model_used,
+                usage=usage,
+                auth_mode=auth_mode,
+            )
 
         bundle = db.create_lesson(
             user["id"],
@@ -841,14 +863,23 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Lesson not found.")
         prefs = db.get_preferences(user["id"])
         use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
-        extra, usage, model_used = await asyncio.to_thread(
+        use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
+        extra, usage, model_used, auth_mode = await asyncio.to_thread(
             deepen_lesson,
             cfg,
             lesson_bundle=bundle,
             fast_mode=use_fast,
+            use_admin_subscription=use_admin_sub,
+            user_id=user["id"],
         )
         if usage.get("total_tokens"):
-            db.record_usage(user["id"], workflow="lesson_deepen", model=model_used, usage=usage)
+            db.record_usage(
+                user["id"],
+                workflow="lesson_deepen",
+                model=model_used,
+                usage=usage,
+                auth_mode=auth_mode,
+            )
         updated = db.append_deep_sections(
             user["id"],
             lesson_id,
@@ -900,27 +931,62 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         )
         return {"expansion": record, "reused": False}
 
-    @app.post("/api/lessons/{lesson_id}/media/generate")
-    async def api_generate_media(
+    def _unlink_media_file(user_id: str, lesson_id: str, filename: str) -> None:
+        if not filename:
+            return
+        media_dir = (cfg.users_dir / user_id / "lessons" / lesson_id / "media").resolve()
+        target = (media_dir / filename).resolve()
+        try:
+            target.relative_to(media_dir)
+        except ValueError:
+            return
+        if target.is_file():
+            try:
+                target.unlink()
+            except OSError:
+                pass
+
+    async def _generate_lesson_media(
+        user: dict[str, Any],
         lesson_id: str,
-        body: MediaGenerateRequest,
-        user: dict[str, Any] = Depends(require_user),
-    ) -> dict[str, Any]:
+        *,
+        section_id: str = "",
+        prompt_hint: str = "",
+        style: str = "diagram",
+        replace_media_id: str = "",
+    ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
         _check_usage_caps(user)
         bundle = db.get_lesson_bundle(user["id"], lesson_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="Lesson not found.")
+
+        clean_replace_id = (replace_media_id or "").strip()
+        old_media: dict[str, Any] | None = None
+        if clean_replace_id:
+            old_media = db.get_lesson_media_item(user["id"], lesson_id, clean_replace_id)
+            if not old_media:
+                raise HTTPException(status_code=404, detail="Illustration to replace not found.")
+
+        clean_section_id = (section_id or "").strip()
         section = (
-            next((s for s in bundle["sections"] if s["id"] == body.section_id), None)
-            if body.section_id
+            next((s for s in bundle["sections"] if s["id"] == clean_section_id), None)
+            if clean_section_id
             else None
         )
+        if clean_section_id and not section:
+            clean_section_id = ""
+
+        clean_style = (style or "diagram").strip().lower()
+        if clean_style not in {"diagram", "drawing", "painting", "photorealistic"}:
+            clean_style = "diagram"
+
         img_bytes, mime_type, caption, usage, model_used = await asyncio.to_thread(
             generate_static_illustration,
             cfg,
             lesson_bundle=bundle,
             section=section,
-            prompt_hint=body.prompt_hint,
+            prompt_hint=prompt_hint,
+            style=clean_style,
         )
         if usage.get("total_tokens"):
             db.record_usage(user["id"], workflow="image_generate", model=model_used, usage=usage)
@@ -936,7 +1002,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         media = db.add_lesson_media(
             user["id"],
             lesson_id,
-            section_id=body.section_id,
+            section_id=clean_section_id,
             source="gemini_image",
             title=(section["heading"] if section else bundle["title"]),
             caption=caption,
@@ -944,8 +1010,53 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             source_url="",
             filename=filename,
             mime_type=mime_type,
+            created_at=old_media["created_at"] if old_media else None,
         )
-        return {"media": media}
+        replaced_id = ""
+        if old_media:
+            deleted = db.delete_lesson_media(user["id"], lesson_id, old_media["id"])
+            if deleted:
+                replaced_id = deleted["id"]
+                _unlink_media_file(user["id"], lesson_id, deleted.get("filename", ""))
+        all_media = db.list_lesson_media(user["id"], lesson_id)
+        return media, replaced_id, all_media
+
+    @app.post("/api/lessons/{lesson_id}/media/generate")
+    async def api_generate_media(
+        lesson_id: str,
+        body: MediaGenerateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        media, replaced_id, all_media = await _generate_lesson_media(
+            user,
+            lesson_id,
+            section_id=body.section_id,
+            prompt_hint=body.prompt_hint,
+            style=body.style,
+            replace_media_id=body.replace_media_id,
+        )
+        return {
+            "media": media,
+            "replaced_media_id": replaced_id,
+            "all_media": all_media,
+        }
+
+    @app.delete("/api/lessons/{lesson_id}/media/{media_id}")
+    def api_delete_media(
+        lesson_id: str,
+        media_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        deleted = db.delete_lesson_media(user["id"], lesson_id, media_id)
+        if not deleted:
+            raise HTTPException(status_code=404, detail="Media not found.")
+        _unlink_media_file(user["id"], lesson_id, deleted.get("filename", ""))
+        all_media = db.list_lesson_media(user["id"], lesson_id)
+        return {
+            "ok": True,
+            "removed_media_id": media_id,
+            "all_media": all_media,
+        }
 
     @app.get("/api/lessons/{lesson_id}/media/{media_id}")
     def api_serve_media(
@@ -1514,9 +1625,14 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                                 workflow="advisor_artifact" if body.build_artifact else "advisor_chat",
                                 model=final_model,
                                 usage=ev["usage"],
-                                auth_mode="oauth"
-                                if (role == "admin" and cfg.admin_auth_mode != "api_key")
-                                else "api_key",
+                                auth_mode=str(
+                                    ev.get("auth_mode")
+                                    or (
+                                        "subscription"
+                                        if (role == "admin" and cfg.admin_auth_mode != "api_key")
+                                        else "api_key"
+                                    )
+                                ),
                             )
                         if active_lesson_id and lesson_bundle:
                             arts = list_lesson_artifacts(workspace_dir)
@@ -1568,6 +1684,47 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                 lesson_id=body.lesson_id,
             )
             return {"ok": True, "action": "save_shelf_item", "item": item}
+
+        if body.action == "generate_illustration":
+            if not body.lesson_id:
+                raise HTTPException(status_code=400, detail="Proposal requires an active lesson.")
+            prompt_text = str(payload.get("prompt") or payload.get("prompt_hint") or "").strip()[:600]
+            style = str(payload.get("style") or "diagram").strip().lower()
+            section_id = str(payload.get("section_id") or "").strip()[:80]
+            replace_media_id = str(payload.get("replace_media_id") or "").strip()[:80]
+            media, replaced_id, all_media = await _generate_lesson_media(
+                user,
+                body.lesson_id,
+                section_id=section_id,
+                prompt_hint=prompt_text,
+                style=style,
+                replace_media_id=replace_media_id,
+            )
+            return {
+                "ok": True,
+                "action": "generate_illustration",
+                "media": media,
+                "replaced_media_id": replaced_id,
+                "all_media": all_media,
+            }
+
+        if body.action == "remove_illustration":
+            if not body.lesson_id:
+                raise HTTPException(status_code=400, detail="Proposal requires an active lesson.")
+            media_id = str(payload.get("media_id") or "").strip()[:80]
+            if not media_id:
+                raise HTTPException(status_code=400, detail="Proposal missing media_id.")
+            deleted = db.delete_lesson_media(user["id"], body.lesson_id, media_id)
+            if not deleted:
+                raise HTTPException(status_code=404, detail="Illustration not found.")
+            _unlink_media_file(user["id"], body.lesson_id, deleted.get("filename", ""))
+            all_media = db.list_lesson_media(user["id"], body.lesson_id)
+            return {
+                "ok": True,
+                "action": "remove_illustration",
+                "removed_media_id": media_id,
+                "all_media": all_media,
+            }
 
         # branch_lesson
         topic = str(payload.get("title") or "").strip()

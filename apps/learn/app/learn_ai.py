@@ -5,7 +5,13 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -13,6 +19,11 @@ import requests
 
 from app.config import Settings
 from app.domains import fallback_topic_picks
+from toolbox_core.sandbox import (
+    build_docker_sandbox_args,
+    normalize_usage,
+    prepare_isolated_oauth_dir,
+)
 
 logger = logging.getLogger("learn.ai")
 
@@ -26,7 +37,7 @@ ADULT_VOICE = """Voice and audience rules (MANDATORY):
 - Anchor abstractions in concrete examples, historical actors, specific mechanisms, or visual mental models.
 - Never invent fabricated citations, fake dates, or bogus statistics. Distinguish consensus fact from scholarly debate.
 - Adapt the number of sections and length naturally to fit the subject — never pad a tight concept or rush a rich one.
-- Math & notation: lessons, takeaways, quizzes, and flashcards render LaTeX natively via KaTeX — use `$...$` for inline math and `$$...$$` on its own line for display equations whenever notation clarifies a concept, and escape literal currency dollars as `\$` when another `$` appears in the same paragraph."""
+- Math & notation: lessons, takeaways, quizzes, and flashcards render LaTeX natively via KaTeX — use `$...$` for inline math and `$$...$$` on its own line for display equations whenever notation clarifies a concept, and escape literal currency dollars as `\\$` when another `$` appears in the same paragraph."""
 
 # ── Response Schemas ────────────────────────────────────────────────────────
 
@@ -392,6 +403,184 @@ def _strip_json_fences(raw: str) -> str:
     return txt.strip()
 
 
+def _extract_json_dict(raw: str) -> dict[str, Any] | None:
+    """Parse a JSON object from raw model output, tolerating code fences or stray wrapper prose."""
+    cleaned = _strip_json_fences(raw)
+    if not cleaned:
+        return None
+    try:
+        parsed = json.loads(cleaned)
+        if isinstance(parsed, dict):
+            return parsed
+    except ValueError:
+        pass
+    first = cleaned.find("{")
+    last = cleaned.rfind("}")
+    if 0 <= first < last:
+        try:
+            parsed = json.loads(cleaned[first : last + 1])
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return None
+
+
+def _to_json_schema(obj: Any) -> Any:
+    """Convert Gemini OpenAPI-style uppercase types into standard JSON Schema lowercase types."""
+    if isinstance(obj, dict):
+        return {
+            k: (v.lower() if k == "type" and isinstance(v, str) else _to_json_schema(v))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_to_json_schema(item) for item in obj]
+    return obj
+
+
+def _resolve_agy_model(base_model: str, *, tier: str = "medium") -> str:
+    clean = (base_model or "gemini-helium").strip()
+    if clean.endswith(("-low", "-medium", "-high", "-xhigh")):
+        return clean
+    return f"{clean}-{tier.lower()}"
+
+
+def _has_admin_oauth_creds(admin_gemini_dir: Path) -> bool:
+    src = Path(admin_gemini_dir).expanduser()
+    return (
+        (src / "oauth_creds.json").is_file()
+        or (src / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+        or (src / "antigravity-cli" / "antigravity-oauth-token-unified-session").is_file()
+    )
+
+
+def call_agy_json(
+    settings: Settings,
+    *,
+    user_id: str,
+    model: str,
+    system_instruction: str,
+    user_prompt: str,
+    response_schema: dict[str, Any],
+    tier: str = "medium",
+    timeout: int = 150,
+) -> tuple[dict[str, Any] | None, dict[str, int], str]:
+    """Run a sandboxed one-shot Docker `agy` call using admin subscription OAuth for structured JSON."""
+    agy_model = _resolve_agy_model(model, tier=tier)
+    if settings.admin_auth_mode == "api_key" or not _has_admin_oauth_creds(settings.admin_gemini_dir):
+        return None, {}, agy_model
+
+    schema_json = json.dumps(_to_json_schema(response_schema), separators=(",", ":"))
+    full_prompt = (
+        f"{system_instruction.strip()}\n\n"
+        f"{user_prompt.strip()}\n\n"
+        "IMPORTANT: Do NOT call any tools, do NOT read or write files, and do NOT browse the web. "
+        "Respond immediately with ONLY a single raw JSON object (no markdown fences, no commentary) "
+        f"conforming strictly to this JSON schema:\n{schema_json}"
+    )
+
+    state_parent = settings.users_dir / (user_id or "_admin") / "gemini-state"
+    state_parent.mkdir(parents=True, exist_ok=True)
+    tmp_root = Path(tempfile.mkdtemp(prefix="agy-json-", dir=str(state_parent)))
+    container_name = f"app-run-learn-json-{os.getpid()}-{int(time.time() * 1000) % 100000}"
+    try:
+        oauth_dir = tmp_root / "oauth"
+        ws_dir = tmp_root / "ws"
+        ws_dir.mkdir(parents=True, exist_ok=True)
+        prepare_isolated_oauth_dir(settings.admin_gemini_dir, oauth_dir)
+
+        agy_settings = json.dumps({"showThinking": False, "disableSlashCommands": True})
+        cmd = build_docker_sandbox_args(
+            container_name=container_name,
+            image=settings.agent_image,
+            network=settings.sandbox_network,
+            memory="2g",
+            cpus="1.5",
+            pids_limit=256,
+            mounts=[
+                (ws_dir, "/workspace"),
+                (oauth_dir, "/home/student/.gemini"),
+            ],
+        )
+        cmd.extend(
+            [
+                "agy",
+                "-p",
+                full_prompt,
+                "--model",
+                agy_model,
+                "--output-format",
+                "stream-json",
+                "--dangerously-skip-permissions",
+                "--disable-slash-commands",
+                "--print-timeout",
+                "3m",
+                "--settings",
+                agy_settings,
+            ]
+        )
+
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            check=False,
+        )
+        accumulated: list[str] = []
+        final_response = ""
+        usage_out: dict[str, int] = {}
+        resolved_model = agy_model
+        for raw_line in (res.stdout or "").splitlines():
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                ev = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            kind = str(ev.get("event") or "").lower()
+            if kind == "init":
+                init_model = (ev.get("init") or {}).get("model")
+                if init_model:
+                    resolved_model = str(init_model)
+            elif kind == "step_update":
+                su = ev.get("step_update") or {}
+                if str(su.get("step_type") or "").lower() == "agent_response" and su.get("text_delta"):
+                    accumulated.append(str(su["text_delta"]))
+            elif kind == "result":
+                payload = ev.get("result") or {}
+                if isinstance(payload.get("response"), str) and payload["response"]:
+                    final_response = payload["response"]
+                raw_usage = payload.get("usage")
+                if isinstance(raw_usage, dict):
+                    norm = normalize_usage(raw_usage)
+                    norm["total_tokens"] = int(
+                        raw_usage.get("total_tokens")
+                        or (norm["input_tokens"] + norm["output_tokens"])
+                    )
+                    usage_out = norm
+
+        text = final_response or "".join(accumulated)
+        parsed = _extract_json_dict(text)
+        if parsed is not None:
+            return parsed, usage_out, resolved_model
+        logger.warning(
+            "agy structured JSON call returned unparseable output (rc=%s, model=%s): %s",
+            res.returncode,
+            resolved_model,
+            (res.stderr or text or "")[:240],
+        )
+        return None, usage_out, resolved_model
+    except (subprocess.SubprocessError, OSError) as exc:
+        logger.warning("agy structured JSON call failed on %s: %s", agy_model, exc)
+        return None, {}, agy_model
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+
+
 def call_gemini_json(
     settings: Settings,
     *,
@@ -559,7 +748,9 @@ def generate_lesson(
     parent_context: str = "",
     deep: bool = False,
     fast_mode: bool = False,
-) -> tuple[dict[str, Any], dict[str, int], str]:
+    use_admin_subscription: bool = False,
+    user_id: str = "",
+) -> tuple[dict[str, Any], dict[str, int], str, str]:
     """Generate a structured, topic-adaptive adult lesson (with optional inline SVG & Wikimedia cues)."""
     model = settings.fast_model if fast_mode else settings.lesson_model
     thinking = "MEDIUM"
@@ -584,16 +775,40 @@ def generate_lesson(
         "- Include an inline SVG diagram (`svg_markup`) in at most ONE section ONLY if a crisp schematic/layout/timeline genuinely makes the concept click (use clean geometric shapes, legible 12-14px sans labels, viewBox='0 0 640 300', colors using currentColor / var(--accent) / var(--muted) / var(--border)). Otherwise leave `svg_markup` empty.\n"
         "- Populate `wikimedia_queries` with 1-2 exact, specific Wikimedia Commons search queries ONLY when real-world paintings, historical photos, architecture, artifacts, or species meaningfully illustrate the topic."
     )
-    parsed, usage, model_used = call_gemini_json(
-        settings,
-        model=model,
-        system_instruction=ADULT_VOICE,
-        user_prompt=prompt,
-        response_schema=LESSON_SCHEMA,
-        thinking_level=thinking,
-        temperature=0.65,
-        timeout=90,
-    )
+    parsed: dict[str, Any] | None = None
+    usage: dict[str, int] = {}
+    model_used = ""
+    auth_mode = "api_key"
+
+    if use_admin_subscription and settings.admin_auth_mode != "api_key":
+        parsed, usage, model_used = call_agy_json(
+            settings,
+            user_id=user_id,
+            model=model,
+            system_instruction=ADULT_VOICE,
+            user_prompt=prompt,
+            response_schema=LESSON_SCHEMA,
+            tier="medium",
+            timeout=150,
+        )
+        if parsed and isinstance(parsed.get("sections"), list) and parsed["sections"]:
+            auth_mode = "subscription"
+        else:
+            parsed = None
+
+    if parsed is None:
+        parsed, usage, model_used = call_gemini_json(
+            settings,
+            model=model,
+            system_instruction=ADULT_VOICE,
+            user_prompt=prompt,
+            response_schema=LESSON_SCHEMA,
+            thinking_level=thinking,
+            temperature=0.65,
+            timeout=90,
+        )
+        auth_mode = "api_key"
+
     if parsed and isinstance(parsed.get("sections"), list) and parsed["sections"]:
         clean_sections: list[dict[str, Any]] = []
         for idx, sec in enumerate(parsed["sections"][:7]):
@@ -639,6 +854,7 @@ def generate_lesson(
                 },
                 usage,
                 model_used,
+                auth_mode,
             )
 
     # Clean deterministic fallback when offline / no API key configured
@@ -694,7 +910,7 @@ def generate_lesson(
         ],
         "wikimedia_queries": [],
     }
-    return fallback, usage, "fallback"
+    return fallback, usage, "fallback", "api_key"
 
 
 def deepen_lesson(
@@ -702,7 +918,9 @@ def deepen_lesson(
     *,
     lesson_bundle: dict[str, Any],
     fast_mode: bool = False,
-) -> tuple[dict[str, Any], dict[str, int], str]:
+    use_admin_subscription: bool = False,
+    user_id: str = "",
+) -> tuple[dict[str, Any], dict[str, int], str, str]:
     """Generate 2-3 additional rigorous sections for '+ More in depth'."""
     model = settings.fast_model if fast_mode else settings.lesson_model
     existing_headings = [s["heading"] for s in lesson_bundle.get("sections", [])]
@@ -717,16 +935,40 @@ def deepen_lesson(
         "counterintuitive consequences, or technical/structural detail. Do NOT repeat points already "
         f"covered in {', '.join(existing_headings)}."
     )
-    parsed, usage, model_used = call_gemini_json(
-        settings,
-        model=model,
-        system_instruction=ADULT_VOICE,
-        user_prompt=prompt,
-        response_schema=DEEPEN_SCHEMA,
-        thinking_level="MEDIUM",
-        temperature=0.6,
-        timeout=90,
-    )
+    parsed: dict[str, Any] | None = None
+    usage: dict[str, int] = {}
+    model_used = ""
+    auth_mode = "api_key"
+
+    if use_admin_subscription and settings.admin_auth_mode != "api_key":
+        parsed, usage, model_used = call_agy_json(
+            settings,
+            user_id=user_id,
+            model=model,
+            system_instruction=ADULT_VOICE,
+            user_prompt=prompt,
+            response_schema=DEEPEN_SCHEMA,
+            tier="medium",
+            timeout=150,
+        )
+        if parsed and isinstance(parsed.get("sections"), list) and parsed["sections"]:
+            auth_mode = "subscription"
+        else:
+            parsed = None
+
+    if parsed is None:
+        parsed, usage, model_used = call_gemini_json(
+            settings,
+            model=model,
+            system_instruction=ADULT_VOICE,
+            user_prompt=prompt,
+            response_schema=DEEPEN_SCHEMA,
+            thinking_level="MEDIUM",
+            temperature=0.6,
+            timeout=90,
+        )
+        auth_mode = "api_key"
+
     if parsed and isinstance(parsed.get("sections"), list) and parsed["sections"]:
         clean_sections: list[dict[str, Any]] = []
         for idx, sec in enumerate(parsed["sections"][:4]):
@@ -760,6 +1002,7 @@ def deepen_lesson(
                 },
                 usage,
                 model_used,
+                auth_mode,
             )
 
     return (
@@ -781,6 +1024,7 @@ def deepen_lesson(
         },
         usage,
         "fallback",
+        "api_key",
     )
 
 
@@ -1126,14 +1370,35 @@ def grade_short_answer(
     )
 
 
+ILLUSTRATION_STYLES: dict[str, tuple[str, str]] = {
+    "diagram": (
+        "visual diagram",
+        "Style: clean, crisp editorial visual diagram with clear hierarchy, accurate concise labels where helpful, and minimal clutter.",
+    ),
+    "drawing": (
+        "drawing",
+        "Style: expressive editorial ink-and-wash or pen drawing with crisp linework, visual wit, and clear composition.",
+    ),
+    "painting": (
+        "painting",
+        "Style: rich, evocative fine-art editorial painting with strong composition, brushwork, and lighting.",
+    ),
+    "photorealistic": (
+        "photorealistic scene",
+        "Style: grounded, high-detail photorealistic editorial photograph or scene with natural lighting and authentic textures.",
+    ),
+}
+
+
 def generate_static_illustration(
     settings: Settings,
     *,
     lesson_bundle: dict[str, Any],
     section: dict[str, Any] | None = None,
     prompt_hint: str = "",
+    style: str = "diagram",
 ) -> tuple[bytes | None, str, str, dict[str, int], str]:
-    """On-demand static conceptual illustration via Gemini native image generation API.
+    """On-demand static illustration via Gemini native image generation API (Nano Banana 3).
 
     Returns (image_bytes_or_None, mime_type, caption, usage, model_used).
     """
@@ -1143,14 +1408,25 @@ def generate_static_illustration(
 
     focus_title = section["heading"] if section else lesson_bundle["title"]
     focus_context = (section["body_md"] if section else lesson_bundle["hook"])[:500]
-    hint_line = f" Extra visual request: {prompt_hint.strip()}" if prompt_hint.strip() else ""
-    img_prompt = (
-        f"Create a clean, crisp editorial museum-guide illustration or visual diagram explaining "
-        f"'{focus_title}' in the context of '{lesson_bundle['title']}' ({lesson_bundle['domain_name']}). "
-        f"Context: {focus_context}.{hint_line} "
-        "Style: refined, legible editorial illustration on a warm off-white paper background, minimal clutter, "
-        "clear visual storytelling, avoid garbled tiny text."
-    )
+    style_key = (style or "diagram").strip().lower()
+    if style_key not in ILLUSTRATION_STYLES:
+        style_key = "diagram"
+    style_noun, style_directive = ILLUSTRATION_STYLES[style_key]
+    clean_hint = (prompt_hint or "").strip()
+
+    if clean_hint:
+        img_prompt = (
+            f"Create a {style_noun} for the lesson '{lesson_bundle['title']}' "
+            f"({lesson_bundle['domain_name']}), focused on '{focus_title}'. "
+            f"User request (follow this tone, humor, or creative angle faithfully): {clean_hint}. "
+            f"Lesson context: {focus_context}. {style_directive}"
+        )
+    else:
+        img_prompt = (
+            f"Create a clear, memorable {style_noun} illustrating '{focus_title}' "
+            f"in the context of '{lesson_bundle['title']}' ({lesson_bundle['domain_name']}). "
+            f"Context: {focus_context}. {style_directive}"
+        )
 
     model = settings.image_model
     url = f"{GEMINI_API_BASE}/{model}:generateContent"
@@ -1186,7 +1462,8 @@ def generate_static_illustration(
                 mime_type = str(inline.get("mimeType") or inline.get("mime_type") or "image/png")
                 img_bytes = base64.b64decode(raw_b64)
         if img_bytes:
-            clean_caption = caption[:240] or f"Editorial illustration: {focus_title}"
+            default_cap = f"{style_noun.capitalize()}: {focus_title}"
+            clean_caption = caption[:240] or default_cap
             return img_bytes, mime_type, clean_caption, usage, model
         return None, "", "", usage, model
     except (requests.RequestException, ValueError, KeyError) as exc:

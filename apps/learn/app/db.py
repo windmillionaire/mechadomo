@@ -18,6 +18,10 @@ MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
     ("gemini-helium", (0.30, 1.50, 0.03)),
     ("gemini-4-helium", (0.30, 1.50, 0.03)),
     ("gemini-4-hydrogen", (1.50, 7.50, 0.075)),
+    ("gemini-nano-banana-3", (2.00, 120.00, 0.20)),
+    ("gemini-nano-banana-2", (0.50, 40.00, 0.05)),
+    ("gemini-3-pro-image", (2.00, 120.00, 0.20)),
+    ("gemini-3.1-flash-image", (0.50, 40.00, 0.05)),
     ("gemini-2.5-flash-image", (0.30, 30.00, 0.03)),
     ("gemini-2.5-flash", (0.30, 2.50, 0.03)),
 )
@@ -717,9 +721,10 @@ class Database:
         source_url: str = "",
         filename: str,
         mime_type: str = "image/jpeg",
+        created_at: str | None = None,
     ) -> dict[str, Any]:
         mid = new_id("med")
-        now = utc_now_iso()
+        now = (created_at or "").strip() or utc_now_iso()
         with self.connect() as conn:
             conn.execute(
                 """INSERT INTO lesson_media (
@@ -742,6 +747,34 @@ class Database:
                 ),
             )
             row = conn.execute("SELECT * FROM lesson_media WHERE id = ?", (mid,)).fetchone()
+        return self._serialize_media(row)
+
+    def list_lesson_media(self, user_id: str, lesson_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT * FROM lesson_media
+                   WHERE lesson_id = ? AND user_id = ?
+                   ORDER BY created_at ASC""",
+                (lesson_id, user_id),
+            ).fetchall()
+        return [self._serialize_media(r) for r in rows]
+
+    def delete_lesson_media(self, user_id: str, lesson_id: str, media_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM lesson_media WHERE id = ? AND lesson_id = ? AND user_id = ?",
+                (media_id, lesson_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            conn.execute(
+                "DELETE FROM lesson_media WHERE id = ? AND lesson_id = ? AND user_id = ?",
+                (media_id, lesson_id, user_id),
+            )
+            conn.execute(
+                "UPDATE flashcards SET media_id = '' WHERE user_id = ? AND media_id = ?",
+                (user_id, media_id),
+            )
         return self._serialize_media(row)
 
     def get_lesson_media_item(self, user_id: str, lesson_id: str, media_id: str) -> dict[str, Any] | None:
@@ -1782,9 +1815,18 @@ class Database:
         u = usage or {}
         in_tok = int(u.get("input_tokens") or u.get("promptTokenCount") or 0)
         out_tok = int(u.get("output_tokens") or u.get("candidatesTokenCount") or 0)
-        cached_tok = int(u.get("cached_tokens") or u.get("cachedContentTokenCount") or 0)
+        cached_tok = int(
+            u.get("cached_tokens")
+            or u.get("cache_read_tokens")
+            or u.get("cachedContentTokenCount")
+            or 0
+        )
         tot_tok = int(u.get("total_tokens") or u.get("totalTokenCount") or (in_tok + out_tok))
-        est_usd = estimate_cost_usd(model, in_tok, out_tok, cached_tok)
+        est_usd = (
+            0.0
+            if auth_mode in {"subscription", "oauth"}
+            else estimate_cost_usd(model, in_tok, out_tok, cached_tok)
+        )
         with self.connect() as conn:
             conn.execute(
                 """INSERT INTO usage_events (

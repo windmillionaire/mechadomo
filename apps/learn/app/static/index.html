@@ -9,7 +9,7 @@
   <title>Learn</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=17">
+  <link rel="stylesheet" href="/static/styles.css?v=19">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -199,7 +199,7 @@
       <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
 
       <!-- Main Workspace -->
-      <main id="workspace-main" class="workspace-main">
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
         <!-- Offline / Asleep Sync Banner -->
         <div id="offline-banner" class="offline-banner" role="status" hidden>
           <span id="offline-banner-text">Offline mode — saved flashcards &amp; cached lessons remain available.</span>
@@ -553,6 +553,34 @@
             <div id="shelf-list" class="shelf-list"></div>
           </div>
         </section>
+
+        <!-- Floating Scroll Top / Bottom Carets -->
+        <div id="scroll-jump-controls" class="scroll-jump-controls no-print" role="group" aria-label="Scroll controls">
+          <button
+            type="button"
+            id="scroll-top-btn"
+            class="scroll-jump-btn"
+            aria-label="Scroll to top"
+            title="Scroll to top"
+            aria-disabled="true"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 10L8 5.5 12.5 10"/>
+            </svg>
+          </button>
+          <button
+            type="button"
+            id="scroll-bottom-btn"
+            class="scroll-jump-btn"
+            aria-label="Scroll to bottom"
+            title="Scroll to bottom"
+            aria-disabled="true"
+          >
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3.5 6L8 10.5 12.5 6"/>
+            </svg>
+          </button>
+        </div>
       </main>
     </div>
 
@@ -609,7 +637,63 @@
         <p id="lightbox-caption" class="muted"></p>
         <p id="lightbox-attribution" class="muted tiny"></p>
       </div>
+      <div id="lightbox-foot" class="modal-foot lightbox-foot" hidden>
+        <button type="button" id="lightbox-delete-btn" class="btn btn-danger-ghost btn-sm">Delete</button>
+        <button type="button" id="lightbox-replace-btn" class="btn btn-secondary btn-sm">Replace</button>
+      </div>
     </div>
+  </dialog>
+
+  <!-- Promptable Illustration Dialog -->
+  <dialog id="illustration-dialog" class="app-dialog" closedby="any" aria-labelledby="illustration-dialog-title">
+    <form id="illustration-form" class="dialog-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="illustration-dialog-title">Create Illustration</h2>
+        <button type="button" id="illustration-dialog-close" class="btn-icon" aria-label="Close illustration dialog">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body form-stack">
+        <div class="share-field-group">
+          <span class="field-label">Style</span>
+          <div id="illustration-style-chips" class="share-recipients-grid" role="group" aria-label="Illustration style">
+            <button type="button" class="share-recipient-chip selected" data-style="diagram" aria-pressed="true">Diagram</button>
+            <button type="button" class="share-recipient-chip" data-style="drawing" aria-pressed="false">Drawing</button>
+            <button type="button" class="share-recipient-chip" data-style="painting" aria-pressed="false">Painting</button>
+            <button type="button" class="share-recipient-chip" data-style="photorealistic" aria-pressed="false">Photorealistic</button>
+          </div>
+        </div>
+
+        <label class="field-label" for="illustration-section-select">Focus</label>
+        <select id="illustration-section-select"></select>
+
+        <label class="field-label" for="illustration-prompt-input">Prompt (optional)</label>
+        <textarea
+          id="illustration-prompt-input"
+          class="illustration-prompt-input"
+          rows="3"
+          maxlength="600"
+          autofocus
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        ></textarea>
+
+        <div id="illustration-replace-wrap" class="share-field-group" hidden>
+          <label class="toggle-chip">
+            <input id="illustration-replace-check" type="checkbox">
+            <span id="illustration-replace-label">Replace existing illustration</span>
+          </label>
+          <select id="illustration-replace-select" aria-label="Illustration to replace" hidden></select>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="illustration-cancel-btn" class="btn btn-ghost">Cancel</button>
+        <button type="submit" id="illustration-submit-btn" class="btn btn-primary">Generate</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Full-Viewport Interactive Artifact Dialog -->
@@ -807,6 +891,6 @@
     <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=16"></script>
+  <script type="module" src="/static/app.js?v=18"></script>
 </body>
 </html>

@@ -16,6 +16,7 @@ from app.prompts import PROPOSAL_FENCE_TAG
 from toolbox_core.sandbox import (
     StreamingProposalSanitizer,
     build_docker_sandbox_args,
+    normalize_usage,
     prepare_isolated_oauth_dir,
     summarize_tool_step,
 )
@@ -55,7 +56,7 @@ class DockerAgyRunner:
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
-    ) -> tuple[list[str], Path | None]:
+    ) -> tuple[list[str], Path | None, str]:
         env_file_path: Path | None = None
         use_admin_oauth = user_role == "admin" and self.settings.admin_auth_mode != "api_key"
         if use_admin_oauth:
@@ -123,12 +124,14 @@ class DockerAgyRunner:
         if conversation_id:
             cmd.extend(["--conversation", conversation_id])
         if model:
-            is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
-            resolved_model = model if is_api_helium else model
-            cmd.extend(["--model", resolved_model])
-        if effort:
+            cmd.extend(["--model", model])
+        is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
+        has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
+        if is_api_helium and has_tier_suffix:
+            cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
+        elif effort and not has_tier_suffix:
             cmd.extend(["--effort", effort])
-        return cmd, env_file_path
+        return cmd, env_file_path, ("subscription" if use_admin_oauth else "api_key")
 
     async def stream_turn(
         self,
@@ -143,7 +146,7 @@ class DockerAgyRunner:
         effort: str = "high",
     ) -> AsyncIterator[dict[str, Any]]:
         container_name = f"app-run-learn-{scope_id[:10]}-{int(time.time() * 1000) % 100000}"
-        cmd, env_file_path = self._build_docker_cmd(
+        cmd, env_file_path, auth_mode = self._build_docker_cmd(
             container_name=container_name,
             user_id=user_id,
             user_role=user_role,
@@ -157,16 +160,32 @@ class DockerAgyRunner:
         self._active_containers[scope_id] = container_name
         sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
         raw_parts: list[str] = []
-        steps: list[dict[str, Any]] = []
+        final_response = ""
+        steps_by_idx: dict[int, dict[str, Any]] = {}
+        fallback_steps: list[dict[str, Any]] = []
         conv_out = conversation_id
         model_out = model
         usage_out: dict[str, int] = {}
+        result_error = ""
 
         proc = await asyncio.create_subprocess_exec(
             *cmd,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            limit=4 * 1024 * 1024,
         )
+        stderr_chunks: list[str] = []
+
+        async def _drain_stderr() -> None:
+            if proc.stderr is None:
+                return
+            while True:
+                chunk = await proc.stderr.read(4096)
+                if not chunk:
+                    break
+                stderr_chunks.append(chunk.decode("utf-8", errors="replace"))
+
+        stderr_task = asyncio.create_task(_drain_stderr())
         try:
             assert proc.stdout is not None
             while True:
@@ -182,6 +201,57 @@ class DockerAgyRunner:
                     continue
                 if not isinstance(ev, dict):
                     continue
+
+                # Modern agy stream-json schema ("event": "init" | "step_update" | "result")
+                kind = str(ev.get("event") or "").lower()
+                if kind == "init":
+                    if ev.get("conversation_id"):
+                        conv_out = str(ev["conversation_id"])
+                    init_model = (ev.get("init") or {}).get("model")
+                    if init_model:
+                        model_out = str(init_model)
+                    continue
+                if kind == "step_update":
+                    su = ev.get("step_update") or {}
+                    step_type = str(su.get("step_type") or "").lower()
+                    if step_type == "agent_response" and su.get("text_delta"):
+                        chunk = str(su["text_delta"])
+                        raw_parts.append(chunk)
+                        clean_chunk, building = sanitizer.feed_chunk(chunk)
+                        if clean_chunk:
+                            yield {"type": "delta", "text": clean_chunk}
+                        if building:
+                            yield {"type": "proposal_building", "building": True}
+                    elif step_type == "tool":
+                        step_summary = summarize_tool_step(su)
+                        tool_name = str(step_summary.get("tool") or "tool")
+                        detail = str(step_summary.get("detail") or "")
+                        step_summary["label"] = f"{tool_name}: {detail}" if detail else tool_name
+                        idx = int(step_summary.get("index") or len(steps_by_idx))
+                        is_new = idx not in steps_by_idx
+                        steps_by_idx[idx] = step_summary
+                        if is_new or step_summary.get("state") == "DONE":
+                            yield {"type": "step", "step": step_summary}
+                    continue
+                if kind == "result":
+                    res = ev.get("result") or {}
+                    if res.get("conversation_id"):
+                        conv_out = str(res["conversation_id"])
+                    if isinstance(res.get("response"), str) and res["response"]:
+                        final_response = res["response"]
+                    raw_usage = res.get("usage")
+                    if isinstance(raw_usage, dict):
+                        norm = normalize_usage(raw_usage)
+                        norm["total_tokens"] = int(
+                            raw_usage.get("total_tokens")
+                            or (norm["input_tokens"] + norm["output_tokens"])
+                        )
+                        usage_out = norm
+                    if res.get("status") == "ERROR" or res.get("error"):
+                        result_error = str(res.get("error") or "Agent error")
+                    continue
+
+                # Legacy/mocked stream-json fallback ("type": "delta" | "step" | "result" | "error")
                 ev_type = str(ev.get("type") or "").lower()
                 if ev.get("conversation_id"):
                     conv_out = str(ev["conversation_id"])
@@ -198,9 +268,15 @@ class DockerAgyRunner:
                         if building:
                             yield {"type": "proposal_building", "building": True}
                 elif ev_type in {"tool_use", "tool_call", "step"}:
-                    label = summarize_tool_step(ev)
-                    step_item = {"label": label, "tool": str(ev.get("name") or ev.get("tool") or "")}
-                    steps.append(step_item)
+                    step_summary = summarize_tool_step(ev)
+                    tool_name = str(ev.get("name") or ev.get("tool") or step_summary.get("tool") or "tool")
+                    detail = str(step_summary.get("detail") or "")
+                    step_item = {
+                        **step_summary,
+                        "label": f"{tool_name}: {detail}" if detail else tool_name,
+                        "tool": tool_name,
+                    }
+                    fallback_steps.append(step_item)
                     yield {"type": "step", "step": step_item}
                 elif ev_type in {"result", "done", "final"}:
                     final_txt = str(ev.get("result") or ev.get("text") or "")
@@ -211,31 +287,41 @@ class DockerAgyRunner:
                         usage_out = {
                             "input_tokens": int(stats.get("input_tokens") or stats.get("prompt_tokens") or 0),
                             "output_tokens": int(stats.get("output_tokens") or stats.get("completion_tokens") or 0),
+                            "cached_tokens": int(stats.get("cache_read_tokens") or stats.get("cached_tokens") or 0),
                             "total_tokens": int(stats.get("total_tokens") or 0),
                         }
                 elif ev_type == "error":
-                    yield {"type": "error", "message": str(ev.get("message") or ev.get("error") or "Agent error")}
+                    result_error = str(ev.get("message") or ev.get("error") or "Agent error")
+                    yield {"type": "error", "message": result_error}
 
+            await stderr_task
             await proc.wait()
             rem = sanitizer.flush_chunk()
             if rem:
                 yield {"type": "delta", "text": rem}
 
-            if proc.returncode not in (0, None) and not raw_parts:
-                err_txt = ""
-                if proc.stderr:
-                    err_txt = (await proc.stderr.read()).decode("utf-8", errors="replace").strip()[-400:]
+            out_text = final_response or "".join(raw_parts)
+            ordered_steps = (
+                [steps_by_idx[k] for k in sorted(steps_by_idx)] if steps_by_idx else fallback_steps
+            )
+            if result_error and not out_text:
+                yield {"type": "error", "message": result_error}
+            elif proc.returncode not in (0, None) and not out_text:
+                err_txt = "".join(stderr_chunks).strip()[-400:]
                 yield {"type": "error", "message": err_txt or f"Agent exited with code {proc.returncode}"}
             else:
                 yield {
                     "type": "done",
-                    "raw_text": "".join(raw_parts),
+                    "raw_text": out_text,
                     "conversation_id": conv_out,
                     "model": model_out,
-                    "steps": steps,
+                    "steps": ordered_steps,
                     "usage": usage_out,
+                    "auth_mode": auth_mode,
                 }
         finally:
+            if not stderr_task.done():
+                stderr_task.cancel()
             self._active_containers.pop(scope_id, None)
             if env_file_path and env_file_path.exists():
                 try:

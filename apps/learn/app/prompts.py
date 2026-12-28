@@ -49,6 +49,10 @@ Supported proposal actions:
 - `add_card`: `{"front": "...", "back": "...", "hint": "..."}`
 - `branch_lesson`: `{"title": "Specific rabbit-hole topic", "domain_key": "art", "teaser": "Why explore this next"}`
 - `save_shelf_item`: `{"kind": "book|video", "title": "...", "creator": "...", "why": "...", "url": "..."}`
+- `generate_illustration`: `{"prompt": "Detailed visual prompt (can be funny, diagrammatic, painterly, photorealistic, etc.)", "style": "diagram|drawing|painting|photorealistic", "section_id": "(optional section id from lesson_context.json)", "replace_media_id": "(optional media id from lesson_context.json.media to replace in place)"}`
+- `remove_illustration`: `{"media_id": "med_... (id from lesson_context.json.media)"}`
+
+Current lesson illustrations and reference images are listed in `lesson_context.json` under `media`. When the user asks to remove, redo, replace, or generate an illustration, emit a `remove_illustration` or `generate_illustration` proposal (pass `replace_media_id` to replace an existing image in place).
 """
 
 
@@ -82,6 +86,7 @@ def write_workspace_context(
             "key_takeaways": lesson_bundle.get("key_takeaways", []),
             "sections": [
                 {
+                    "id": s.get("id"),
                     "heading": s.get("heading"),
                     "body_md": s.get("body_md"),
                     "expansions": [
@@ -90,6 +95,17 @@ def write_workspace_context(
                     ],
                 }
                 for s in lesson_bundle.get("sections", [])
+            ],
+            "media": [
+                {
+                    "id": m.get("id"),
+                    "source": m.get("source"),
+                    "title": m.get("title"),
+                    "caption": m.get("caption"),
+                    "attribution": m.get("attribution"),
+                    "section_id": m.get("section_id") or "",
+                }
+                for m in lesson_bundle.get("media", [])
             ],
         }
         (workspace_dir / "lesson_context.json").write_text(
