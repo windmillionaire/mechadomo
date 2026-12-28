@@ -9,7 +9,7 @@
   <title>Learn</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=13">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -407,32 +407,25 @@
 
         <!-- TAB 2: REVIEW (FSRS Flashcards + Deck Browser) -->
         <section id="panel-review" class="tab-panel" hidden aria-label="Review flashcards">
-          <div class="review-header-card">
-            <div class="review-stats-row">
-              <div>
-                <h1 class="panel-heading">Review Knowledge</h1>
-                <p id="review-summary-sub" class="muted tiny"></p>
-              </div>
-              <div class="review-header-actions">
-                <button type="button" id="add-manual-card-btn" class="btn btn-secondary btn-sm">+ Add Card</button>
-              </div>
+          <div class="review-top-bar no-print">
+            <h1 class="panel-heading">Review</h1>
+            <div class="review-top-actions">
+              <button type="button" id="review-deck-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle">Deck (0)</button>
+              <button type="button" id="add-manual-card-btn" class="btn btn-secondary btn-sm">+ Add</button>
             </div>
-            <div id="review-domain-filters" class="filter-pills"></div>
           </div>
 
-          <div class="subtab-row no-print">
-            <button type="button" class="subtab-btn active" data-review-view="session">Due Session</button>
-            <button type="button" class="subtab-btn" data-review-view="browse">Browse Deck</button>
-          </div>
+          <div id="review-domain-filters" class="filter-pills no-print" hidden></div>
 
           <!-- Active FSRS Session -->
           <div id="review-session-view" class="review-session-view">
             <div id="review-empty" class="empty-card" hidden>
+              <svg id="review-empty-icon" class="empty-card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.4l2.4 2.4 4.8-5.2"/></svg>
               <h2 id="review-empty-title">All caught up</h2>
-              <p id="review-empty-sub" class="muted">Save cards as you read lessons or finish quizzes to build your memory deck.</p>
+              <p id="review-empty-sub" class="muted"></p>
               <div class="empty-actions">
-                <button type="button" id="practice-upcoming-btn" class="btn btn-secondary" hidden>Practice upcoming cards</button>
-                <button type="button" id="review-go-explore-btn" class="btn btn-primary">Explore a new topic</button>
+                <button type="button" id="practice-upcoming-btn" class="btn btn-secondary" hidden>Practice</button>
+                <button type="button" id="review-go-explore-btn" class="btn btn-primary">Explore</button>
               </div>
             </div>
 
@@ -822,6 +815,6 @@
     <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=12"></script>
+  <script type="module" src="/static/app.js?v=14"></script>
 </body>
 </html>

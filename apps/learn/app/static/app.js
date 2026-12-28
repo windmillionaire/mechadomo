@@ -183,12 +183,13 @@ const els = {
   lessonCardsPanel: $("lesson-cards-panel"),
   lessonRecsPanel: $("lesson-recs-panel"),
   // Review
-  reviewSummarySub: $("review-summary-sub"),
+  reviewDeckToggleBtn: $("review-deck-toggle-btn"),
   addManualCardBtn: $("add-manual-card-btn"),
   reviewDomainFilters: $("review-domain-filters"),
   reviewSessionView: $("review-session-view"),
   reviewBrowseView: $("review-browse-view"),
   reviewEmpty: $("review-empty"),
+  reviewEmptyIcon: $("review-empty-icon"),
   reviewEmptyTitle: $("review-empty-title"),
   reviewEmptySub: $("review-empty-sub"),
   practiceUpcomingBtn: $("practice-upcoming-btn"),
@@ -681,6 +682,8 @@ let _applyingHistory = false;
 function makeIconSvg(kind, extraClass = "") {
   const paths = {
     check: "M3.2 8.4 L6.5 11.7 L12.8 4.6",
+    x: "M4 4l8 8M12 4l-8 8",
+    bookmark: "M4 2.5h8v11L8 10.7 4 13.5z",
     "arrow-right": "M3 8h10M9 4l4 4-4 4",
     "arrow-left": "M13 8H3M7 4L3 8l4 4",
     "arrow-up-right": "M5 11L11 5M6 5h5v5",
@@ -1587,13 +1590,46 @@ function buildExpansionNode(exp) {
   return wrap;
 }
 
+function buildCardPreviewSurface(draft) {
+  const surface = document.createElement("div");
+  surface.className = "card-preview-surface";
+
+  const frontEl = document.createElement("div");
+  frontEl.className = "card-preview-front";
+  renderInlineMarkdown(frontEl, draft.front || "");
+  surface.append(frontEl);
+
+  const backEl = document.createElement("div");
+  backEl.className = "card-preview-back";
+  renderMarkdown(backEl, draft.back || "");
+  surface.append(backEl);
+
+  if (draft.hint) {
+    const hintEl = document.createElement("div");
+    hintEl.className = "card-preview-hint";
+    const prefix = document.createElement("strong");
+    prefix.textContent = "Hint: ";
+    const hText = document.createElement("span");
+    renderInlineMarkdown(hText, draft.hint);
+    hintEl.append(prefix, hText);
+    surface.append(hintEl);
+  }
+  return surface;
+}
+
 async function openInlineCardDraft(mountEl, ctx) {
+  // Toggle closed if already open on this mount
+  if (mountEl.childElementCount > 0) {
+    mountEl.replaceChildren();
+    return;
+  }
+
   mountEl.replaceChildren();
   const box = document.createElement("div");
   box.className = "inline-card-draft";
   const loading = document.createElement("div");
   loading.className = "muted tiny";
-  loading.textContent = "Drafting card...";
+  loading.textContent = "Preparing card preview...";
   box.append(loading);
   mountEl.append(box);
 
@@ -1624,24 +1660,10 @@ async function openInlineCardDraft(mountEl, ctx) {
 
   box.replaceChildren();
   const title = document.createElement("div");
-  title.className = "tiny muted";
-  title.textContent = "Quick-confirm flashcard (edit or tap Save)";
+  title.className = "card-preview-label";
+  title.textContent = "Flashcard preview";
 
-  const frontTa = disableAutofill(document.createElement("textarea"));
-  frontTa.rows = 2;
-  frontTa.value = draft.front || "";
-  frontTa.setAttribute("aria-label", "Flashcard front");
-
-  const backTa = disableAutofill(document.createElement("textarea"));
-  backTa.rows = 3;
-  backTa.value = draft.back || "";
-  backTa.setAttribute("aria-label", "Flashcard back");
-
-  const hintInput = disableAutofill(document.createElement("input"));
-  hintInput.type = "text";
-  hintInput.placeholder = "Optional hint...";
-  hintInput.value = draft.hint || "";
-  hintInput.setAttribute("aria-label", "Flashcard hint");
+  const preview = buildCardPreviewSurface(draft);
 
   const btnRow = document.createElement("div");
   btnRow.className = "inline-card-draft-actions";
@@ -1656,8 +1678,8 @@ async function openInlineCardDraft(mountEl, ctx) {
   saveBtn.className = "btn btn-primary btn-sm";
   saveBtn.textContent = "Save Card";
   saveBtn.addEventListener("click", async () => {
-    const f = frontTa.value.trim();
-    const b = backTa.value.trim();
+    const f = (draft.front || "").trim();
+    const b = (draft.back || "").trim();
     if (!f || !b) return;
     saveBtn.disabled = true;
     saveBtn.textContent = "Saving...";
@@ -1667,7 +1689,7 @@ async function openInlineCardDraft(mountEl, ctx) {
         body: {
           front: f,
           back: b,
-          hint: hintInput.value.trim(),
+          hint: (draft.hint || "").trim(),
           lesson_id: ctx.lessonId || null,
           section_id: ctx.sectionId || "",
           domain_key: ctx.domainKey || "general",
@@ -1681,6 +1703,7 @@ async function openInlineCardDraft(mountEl, ctx) {
       state.totalCards += 1;
       updateDueBadges();
       mountEl.replaceChildren();
+      if (typeof ctx.onSaved === "function") ctx.onSaved();
       showToast("Saved to your Review deck.", { durationMs: 2600 });
     } catch (err) {
       saveBtn.disabled = false;
@@ -1690,7 +1713,7 @@ async function openInlineCardDraft(mountEl, ctx) {
   });
 
   btnRow.append(cancelBtn, saveBtn);
-  box.append(title, frontTa, backTa, hintInput, btnRow);
+  box.append(title, preview, btnRow);
 }
 
 // ── Interactive HTML Artifacts (Shared artifacts.<domain>/learn) ────────────
@@ -1921,6 +1944,19 @@ function renderQuizPanel(quiz, { expandCompleted = false } = {}) {
         optsWrap.append(optBtn);
       });
       qCard.append(optsWrap);
+    } else if (isCompleted && g) {
+      const submitted = String(g.answer || "").trim();
+      if (submitted) {
+        const ansBox = document.createElement("div");
+        ansBox.className = "quiz-submitted-answer";
+        const ansLbl = document.createElement("span");
+        ansLbl.className = "muted tiny";
+        ansLbl.textContent = "Your answer";
+        const ansText = document.createElement("p");
+        ansText.textContent = submitted;
+        ansBox.append(ansLbl, ansText);
+        qCard.append(ansBox);
+      }
     } else {
       const hintLine = document.createElement("span");
       hintLine.className = "muted tiny";
@@ -1931,49 +1967,55 @@ function renderQuizPanel(quiz, { expandCompleted = false } = {}) {
       ta.rows = 2;
       ta.placeholder = "In one sentence...";
       ta.setAttribute("aria-label", q.prompt);
-      if (isCompleted && g) {
-        ta.value = g.answer || "";
-        ta.disabled = true;
-      } else {
-        ta.addEventListener("input", () => {
-          localAnswers[q.id] = ta.value;
-        });
-      }
+      ta.addEventListener("input", () => {
+        localAnswers[q.id] = ta.value;
+      });
       qCard.append(ta);
     }
 
     if (isCompleted && g) {
       const fb = document.createElement("div");
       fb.className = "quiz-feedback";
-      const badge = document.createElement("span");
-      if (q.type === "mc") {
-        badge.className = g.correct ? "pill pill-ok" : "pill pill-danger";
-        badge.textContent = g.correct ? "Correct" : "Missed";
-      } else {
-        badge.className =
-          g.verdict === "strong"
-            ? "pill pill-ok"
-            : g.verdict === "partial"
-              ? "pill pill-warn"
-              : "badge";
-        badge.textContent =
-          g.verdict === "strong"
-            ? "Strong grasp"
-            : g.verdict === "partial"
-              ? "Partially there"
-              : g.verdict === "skipped"
-                ? "Skipped"
-                : "Needs review";
-      }
-      const expP = document.createElement("p");
-      expP.style.margin = "0";
-      renderInlineMarkdown(expP, q.type === "mc" ? g.explanation : `${g.feedback} ${g.ideal_takeaway || ""}`.trim());
 
-      const saveQBtn = document.createElement("button");
-      saveQBtn.type = "button";
-      saveQBtn.className = "btn btn-ghost btn-sm";
-      saveQBtn.textContent = "Save as card";
-      saveQBtn.addEventListener("click", () =>
+      const fbHead = document.createElement("div");
+      fbHead.className = "quiz-feedback-head";
+
+      const verdict = document.createElement("span");
+      let verdictTone = "is-muted";
+      let verdictText = "";
+      let verdictIcon = "";
+      if (q.type === "mc") {
+        verdictTone = g.correct ? "is-ok" : "is-danger";
+        verdictText = g.correct ? "Correct" : "Missed";
+        verdictIcon = g.correct ? "check" : "x";
+      } else if (g.verdict === "strong") {
+        verdictTone = "is-ok";
+        verdictText = "Strong grasp";
+        verdictIcon = "check";
+      } else if (g.verdict === "partial") {
+        verdictTone = "is-warn";
+        verdictText = "Partially there";
+      } else if (g.verdict === "skipped") {
+        verdictTone = "is-muted";
+        verdictText = "Skipped";
+      } else {
+        verdictTone = "is-danger";
+        verdictText = "Needs review";
+        verdictIcon = "x";
+      }
+      verdict.className = `quiz-verdict ${verdictTone}`;
+      if (verdictIcon) verdict.append(makeIconSvg(verdictIcon));
+      const vLabel = document.createElement("span");
+      vLabel.textContent = verdictText;
+      verdict.append(vLabel);
+
+      const remBtn = document.createElement("button");
+      remBtn.type = "button";
+      remBtn.className = "quiz-remember-btn";
+      const remLabel = document.createElement("span");
+      remLabel.textContent = "Remember";
+      remBtn.append(makeIconSvg("bookmark"), remLabel);
+      remBtn.addEventListener("click", () =>
         openInlineCardDraft(draftMount, {
           lessonId: lsn?.id,
           domainKey: lsn?.domain_key,
@@ -1981,9 +2023,24 @@ function renderQuizPanel(quiz, { expandCompleted = false } = {}) {
           lessonTitle: lsn?.title,
           prefillFront: q.card_front || q.prompt,
           prefillBack: q.card_back || q.explanation,
+          onSaved: () => {
+            const savedBadge = document.createElement("span");
+            savedBadge.className = "pill pill-ok";
+            const sLbl = document.createElement("span");
+            sLbl.textContent = "Saved";
+            savedBadge.append(makeCheckSvg(), sLbl);
+            remBtn.replaceWith(savedBadge);
+          },
         }),
       );
-      fb.append(badge, expP, saveQBtn);
+
+      fbHead.append(verdict, remBtn);
+
+      const expP = document.createElement("p");
+      expP.className = "quiz-feedback-body";
+      renderInlineMarkdown(expP, q.type === "mc" ? g.explanation : `${g.feedback} ${g.ideal_takeaway || ""}`.trim());
+
+      fb.append(fbHead, expP);
       qCard.append(fb, draftMount);
     }
 
@@ -2082,19 +2139,19 @@ async function generateLessonCardsPanel() {
       item.classList.toggle("is-selected", cb.checked);
     });
 
-    const frontTa = disableAutofill(document.createElement("textarea"));
-    frontTa.rows = 2;
-    frontTa.value = d.front || "";
-    frontTa.setAttribute("aria-label", `Card ${idx + 1} prompt`);
+    const preview = buildCardPreviewSurface({
+      front: d.front || "",
+      back: d.back || "",
+      hint: d.hint || "",
+    });
+    preview.addEventListener("click", () => {
+      cb.checked = !cb.checked;
+      item.classList.toggle("is-selected", cb.checked);
+    });
 
-    const backTa = disableAutofill(document.createElement("textarea"));
-    backTa.rows = 2;
-    backTa.value = d.back || "";
-    backTa.setAttribute("aria-label", `Card ${idx + 1} answer`);
-
-    item.append(checkLabel, frontTa, backTa);
+    item.append(checkLabel, preview);
     list.append(item);
-    entries.push({ cb, frontTa, backTa, hint: d.hint || "" });
+    entries.push({ cb, front: (d.front || "").trim(), back: (d.back || "").trim(), hint: (d.hint || "").trim() });
   });
 
   const saveAllBtn = document.createElement("button");
@@ -2103,10 +2160,10 @@ async function generateLessonCardsPanel() {
   saveAllBtn.textContent = "Save Selected Cards";
   saveAllBtn.addEventListener("click", async () => {
     const selected = entries
-      .filter((e) => e.cb.checked && e.frontTa.value.trim() && e.backTa.value.trim())
+      .filter((e) => e.cb.checked && e.front && e.back)
       .map((e) => ({
-        front: e.frontTa.value.trim(),
-        back: e.backTa.value.trim(),
+        front: e.front,
+        back: e.back,
         hint: e.hint,
       }));
     if (!selected.length) {
@@ -2385,13 +2442,25 @@ async function loadReviewData({ includeUpcoming = false } = {}) {
   }
 }
 
+function syncReviewDeckToggle() {
+  els.reviewDeckToggleBtn.replaceChildren();
+  if (state.reviewView === "browse") {
+    const lbl = document.createElement("span");
+    lbl.textContent = "Session";
+    els.reviewDeckToggleBtn.append(makeIconSvg("arrow-left"), lbl);
+  } else {
+    const n = Math.max(state.totalCards || 0, state.allCards.length);
+    const lbl = document.createElement("span");
+    lbl.textContent = n > 0 ? `Deck (${n})` : "Deck";
+    els.reviewDeckToggleBtn.append(lbl);
+  }
+}
+
 function setReviewSubView(view) {
   state.reviewView = view;
   els.reviewSessionView.hidden = view !== "session";
   els.reviewBrowseView.hidden = view !== "browse";
-  document.querySelectorAll("[data-review-view]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.reviewView === view);
-  });
+  syncReviewDeckToggle();
   updateHash();
 }
 
@@ -2403,6 +2472,12 @@ function renderReviewDomainFilters() {
       domainMap.set(c.domain_key, c.domain_name || c.domain_key);
     }
   }
+  if (domainMap.size < 2 && !state.reviewDomainFilter) {
+    els.reviewDomainFilters.hidden = true;
+    return;
+  }
+  els.reviewDomainFilters.hidden = false;
+
   const allBtn = document.createElement("button");
   allBtn.type = "button";
   allBtn.className = `filter-pill${!state.reviewDomainFilter ? " active" : ""}`;
@@ -2427,16 +2502,19 @@ function renderReviewDomainFilters() {
 }
 
 function renderReviewSession() {
-  els.reviewSummarySub.textContent = `${state.dueCount} due · ${state.reviewReviewedToday} reviewed today · ${state.totalCards} active cards`;
+  syncReviewDeckToggle();
   const card = state.reviewQueue[state.reviewIndex];
   if (!card) {
     els.reviewStage.hidden = true;
     els.reviewEmpty.hidden = false;
-    els.reviewEmptyTitle.textContent = state.totalCards > 0 ? "All caught up for now" : "No flashcards yet";
-    els.reviewEmptySub.textContent =
-      state.totalCards > 0
-        ? "Every due card has been reviewed. Practice upcoming cards or explore something new."
-        : "Tap “Save as card” on any lesson section or quiz question to build your personal spaced-repetition deck.";
+    els.reviewEmptyIcon.hidden = state.totalCards === 0;
+    els.reviewEmptyTitle.textContent = state.totalCards > 0 ? "All caught up" : "No flashcards yet";
+    if (state.totalCards > 0) {
+      const cardWord = state.totalCards === 1 ? "card" : "cards";
+      els.reviewEmptySub.textContent = `${state.reviewReviewedToday} reviewed today · ${state.totalCards} ${cardWord} saved`;
+    } else {
+      els.reviewEmptySub.textContent = "Tap Remember on quiz questions or Generate Cards after a lesson.";
+    }
     els.practiceUpcomingBtn.hidden = state.totalCards === 0;
     return;
   }
@@ -3717,8 +3795,8 @@ function wireEvents() {
   });
 
   // Review Tab events
-  document.querySelectorAll("[data-review-view]").forEach((btn) => {
-    btn.addEventListener("click", () => setReviewSubView(btn.dataset.reviewView));
+  els.reviewDeckToggleBtn.addEventListener("click", () => {
+    setReviewSubView(state.reviewView === "browse" ? "session" : "browse");
   });
   els.flashcardSurface.addEventListener("click", (ev) => {
     if (ev.target.closest("button, a")) return;
