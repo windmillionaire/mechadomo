@@ -817,11 +817,13 @@ kbd {
   justify-content: space-between;
   gap: 0.6rem;
   padding: 0.42rem 0.65rem;
-  margin-bottom: 0.5rem;
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--border);
   font-size: 0.82rem;
+}
+.chat-live-activity:has(~ :not([hidden]):not(:empty)) {
+  margin-bottom: 0.5rem;
 }
 .chat-live-main {
   display: inline-flex;

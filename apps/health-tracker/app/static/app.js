@@ -1755,7 +1755,7 @@ async function flushOfflineQueue(silent = false) {
   try {
     const awake = await checkServerAwake(2500);
     if (!awake) {
-      if (!silent) setOmniStatus("Server is still asleep — queued items are safe locally.", { tone: "warm" });
+      if (!silent) showToast("Server is still asleep — queued items are safe locally.", { tone: "warm" });
       return;
     }
     const res = await apiJson("/api/omni-log/batch-sync", {
@@ -1771,11 +1771,11 @@ async function flushOfflineQueue(silent = false) {
     }
     await refreshOfflineQueueBanner();
     if (synced > 0) {
-      setOmniStatus(`Synced ${synced} queued log${synced > 1 ? "s" : ""}!`, { tone: "ok" });
       await loadAllData();
+      showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 });
     }
   } catch (err) {
-    if (!silent) setOmniStatus(`Sync failed: ${err.message}`, { tone: "danger" });
+    if (!silent) showToast(`Sync failed: ${err.message}`, { tone: "danger" });
   } finally {
     if (btn && !silent) setButtonBusy(btn, false);
     else if (btn) btn.disabled = false;

@@ -1085,18 +1085,18 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v33 sync
-    assert '/static/styles.css?v=26"' in html
-    assert '/static/app.js?v=24"' in html
+    # Cache busting & SW v35 sync
+    assert '/static/styles.css?v=27"' in html
+    assert '/static/app.js?v=25"' in html
     assert 'from "./charts.js?v=4"' in app_js
     assert 'from "./offline_queue.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v33"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v35"' in sw_js
     for asset in (
-        '"/static/styles.css?v=26"',
+        '"/static/styles.css?v=27"',
         '"/static/markdown.js?v=3"',
         '"/static/offline_queue.js?v=2"',
         '"/static/charts.js?v=4"',
-        '"/static/app.js?v=24"',
+        '"/static/app.js?v=25"',
         '"/static/icon-192.png"',
         '"/static/badge-96.png"',
     ):
@@ -3141,6 +3141,10 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
         "if (_omniBusy) return;",
     ):
         assert sym in app_js, f"Missing {sym} in app.js"
+
+    # Offline queue sync feedback uses a calm auto-dismissing toast rather than persistent Omni-Log text
+    assert 'showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 })' in app_js
+    assert 'Synced ${synced} queued log${synced > 1 ? "s" : ""}!' not in app_js
 
 
 
