@@ -1402,7 +1402,8 @@ def create_spending_app(
     @app.post("/api/transactions/extract-receipt")
     async def extract_receipt_transaction(
         request: Request,
-        file: UploadFile = File(...),
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
         scope: str = Form(default=""),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
@@ -1412,13 +1413,28 @@ def create_spending_app(
             if used >= limits["member_monthly_token_limit"]:
                 raise HTTPException(status_code=429, detail="Monthly AI token quota reached.")
 
-        raw_bytes = await file.read()
-        if not raw_bytes:
-            raise HTTPException(status_code=400, detail="Uploaded receipt file is empty.")
-        if len(raw_bytes) > MAX_EXTRACT_BYTES:
+        clean_text = (text or "").strip()[:16000]
+        raw_bytes: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None:
+            raw_bytes = await file.read()
+            mime_type = file.content_type or ""
+            filename = file.filename or ""
+            if len(raw_bytes) > MAX_EXTRACT_BYTES:
+                raise HTTPException(
+                    status_code=413,
+                    detail="Receipt file is too large for instant extraction (12 MiB max).",
+                )
+            if not raw_bytes:
+                if not clean_text:
+                    raise HTTPException(status_code=400, detail="Uploaded receipt file is empty.")
+                raw_bytes = None
+
+        if raw_bytes is None and not clean_text:
             raise HTTPException(
-                status_code=413,
-                detail="Receipt file is too large for instant extraction (12 MiB max).",
+                status_code=400,
+                detail="Provide receipt text or upload an image/PDF to extract.",
             )
 
         categories = db.list_categories(user["id"])
@@ -1431,8 +1447,9 @@ def create_spending_app(
             result = await asyncio.to_thread(
                 receipt_extractor.extract,
                 raw_bytes=raw_bytes,
-                mime_type=file.content_type or "",
-                filename=file.filename or "",
+                mime_type=mime_type,
+                filename=filename,
+                text=clean_text,
                 categories=categories,
                 llc_label=llc_lbl,
                 default_scope=default_scope,

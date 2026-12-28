@@ -8,7 +8,11 @@ APP_DIR = Path(__file__).resolve().parents[1]
 
 
 def test_ux_and_autofill_hygiene() -> None:
-    assert_ux_and_autofill_hygiene(APP_DIR, ignored_ids={"reveal-card-btn", "yt-player-inner"})
+    assert_ux_and_autofill_hygiene(
+        APP_DIR,
+        ignored_ids={"reveal-card-btn", "yt-player-inner"},
+        check_close_buttons=True,
+    )
 
 
 def test_dark_mode_google_signin_and_no_manual_theme_toggle() -> None:

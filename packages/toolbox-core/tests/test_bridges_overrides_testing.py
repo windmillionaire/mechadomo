@@ -23,7 +23,10 @@ from toolbox_core.overrides import (
     load_custom_prompt,
     merge_managed_markdown,
 )
-from toolbox_core.testing import assert_ux_and_autofill_hygiene
+from toolbox_core.testing import (
+    assert_ux_and_autofill_hygiene,
+    audit_close_button_glyphs,
+)
 
 
 def test_verify_internal_bridge_request_security() -> None:
@@ -305,6 +308,105 @@ def test_assert_ux_and_autofill_hygiene_passes_and_catches_violations(tmp_path: 
     assert_ux_and_autofill_hygiene(bad_id, ignored_ids={"dynamic-ghost"})
 
 
+def test_audit_close_button_glyphs_flags_raw_glyphs_and_ignores_math_and_prose(
+    tmp_path: Path,
+) -> None:
+    # Clean app with SVG close button plus math/prose multiplication passes cleanly.
+    clean_app = _write_compliant_static_app(tmp_path / "clean-close")
+    clean_static = clean_app / "app" / "static"
+    (clean_static / "index.html").write_text(
+        (clean_static / "index.html").read_text(encoding="utf-8").replace(
+            "</body>",
+            """  <button type="button" id="modal-close" class="btn-icon" aria-label="Close">
+    <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8"/>
+    </svg>
+  </button>
+  <button type="button" id="speed-btn">1.5×</button>
+  <button type="button" id="double-btn">2×</button>
+  <button type="button" id="math-btn">2 × 3</button>
+  <button type="button" id="fail-btn">Fails must-have ✕</button>
+  <p>Dimensions: 10 × 20 cm</p>
+  <!-- <button type="button">✕</button> -->
+</body>""",
+        ),
+        encoding="utf-8",
+    )
+    (clean_static / "app.js").write_text(
+        (clean_static / "app.js").read_text(encoding="utf-8")
+        + """
+// Comment mentioning raw close glyph: btn.textContent = "✕"; <button>×<\\/button>
+/* Multi-line comment:
+   rm.textContent = "×";
+*/
+function renderCounts(el, n) {
+  el.textContent = `${n}×`;
+  el.textContent = `×${n}`;
+  el.textContent = "2 × 3";
+  el.textContent = "1.5×";
+  el.textContent = "Fails must-have ✕";
+  el.innerHTML = `<button type="button">2 × 3</button>`;
+}
+""",
+        encoding="utf-8",
+    )
+    assert audit_close_button_glyphs(clean_static) == []
+    assert_ux_and_autofill_hygiene(clean_app, check_close_buttons=True)
+
+    # Positive violations across HTML entities, Unicode glyphs, inline JS buttons,
+    # .textContent/.innerHTML assignments, unicode escapes, and object-literal builders.
+    bad_app = _write_compliant_static_app(tmp_path / "bad-close")
+    bad_static = bad_app / "app" / "static"
+    (bad_static / "index.html").write_text(
+        (bad_static / "index.html").read_text(encoding="utf-8").replace(
+            "</body>",
+            """  <button type="button" id="b1" aria-label="Close">×</button>
+  <button type="button" id="b2" aria-label="Close"> ✕ </button>
+  <button type="button" id="b3" aria-label="Close">&times;</button>
+  <button type="button" id="b4" aria-label="Close">&#215;</button>
+  <button type="button" id="b5" aria-label="Close">&#10005;</button>
+</body>""",
+        ),
+        encoding="utf-8",
+    )
+    (bad_static / "app.js").write_text(
+        (bad_static / "app.js").read_text(encoding="utf-8")
+        + r"""
+// Regression guard: a /* inside a single-line comment must not swallow later lines!
+function makeBadButtons(host) {
+  const a = document.createElement("button");
+  a.textContent = "✕";
+  const b = document.createElement("button");
+  b.textContent = "\u00d7";
+  const c = document.createElement("button");
+  c.textContent = "\u2715";
+  const d = document.createElement("button");
+  d.innerHTML = "&times;";
+  host.innerHTML = `<button type="button" class="btn-icon">✕</button>`;
+  const e = el("button", { type: "button", textContent: "×" });
+  return [a, b, c, d, e];
+}
+/* trailing block comment */
+""",
+        encoding="utf-8",
+    )
+
+    violations = audit_close_button_glyphs(bad_static)
+    assert len(violations) == 11, f"Expected 11 violations, got: {violations}"
+    assert any("b1" in v for v in violations)
+    assert any("b2" in v for v in violations)
+    assert any("b3" in v for v in violations)
+    assert any("b4" in v for v in violations)
+    assert any("b5" in v for v in violations)
+    assert sum(1 for v in violations if v.startswith("app.js:")) == 6
+
+    # Default check_close_buttons=True catches raw close glyphs automatically.
+    with pytest.raises(AssertionError, match="raw close glyph"):
+        assert_ux_and_autofill_hygiene(bad_app)
+    # Explicit check_close_buttons=False escape hatch skips close-button check.
+    assert_ux_and_autofill_hygiene(bad_app, check_close_buttons=False)
+
+
 def test_assert_ux_and_autofill_hygiene_on_real_monorepo_apps() -> None:
     root = find_monorepo_root(Path(__file__))
     assert root is not None
@@ -314,3 +416,6 @@ def test_assert_ux_and_autofill_hygiene_on_real_monorepo_apps() -> None:
         ignored_ids={"reveal-card-btn", "yt-player-inner"},
     )
     assert_ux_and_autofill_hygiene(root / "apps" / "travel-planner")
+    assert audit_close_button_glyphs(root / "portal" / "static") == []
+    for static_dir in sorted((root / "apps").glob("*/app/static")):
+        assert audit_close_button_glyphs(static_dir) == [], f"Raw close glyphs in {static_dir}"

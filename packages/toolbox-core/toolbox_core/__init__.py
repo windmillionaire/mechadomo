@@ -32,6 +32,15 @@ from toolbox_core.config import (
     touch_activity,
     validate_https_runtime,
 )
+from toolbox_core.gemini_extract import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_MAX_IMAGE_DIM,
+    DEFAULT_MAX_MEDIA_BYTES,
+    ExtractionError,
+    extract_structured_json,
+    prepare_media_part,
+    resolve_media_mime,
+)
 from toolbox_core.overrides import (
     DEFAULT_USER_NOTES_MARKER,
     clear_override_caches,
@@ -55,7 +64,10 @@ from toolbox_core.sandbox import (
     prepare_isolated_oauth_dir,
     summarize_tool_step,
 )
-from toolbox_core.testing import assert_ux_and_autofill_hygiene
+from toolbox_core.testing import (
+    assert_ux_and_autofill_hygiene,
+    audit_close_button_glyphs,
+)
 from toolbox_core.tz import (
     DEFAULT_TZ,
     TZ_COOKIE,
@@ -104,6 +116,14 @@ __all__ = [
     "load_catalog_suite_apps",
     "touch_activity",
     "validate_https_runtime",
+    # gemini_extract
+    "DEFAULT_GEMINI_MODEL",
+    "DEFAULT_MAX_IMAGE_DIM",
+    "DEFAULT_MAX_MEDIA_BYTES",
+    "ExtractionError",
+    "extract_structured_json",
+    "prepare_media_part",
+    "resolve_media_mime",
     # overrides
     "DEFAULT_USER_NOTES_MARKER",
     "clear_override_caches",
@@ -126,6 +146,7 @@ __all__ = [
     "summarize_tool_step",
     # testing
     "assert_ux_and_autofill_hygiene",
+    "audit_close_button_glyphs",
     # tz
     "DEFAULT_TZ",
     "TZ_COOKIE",

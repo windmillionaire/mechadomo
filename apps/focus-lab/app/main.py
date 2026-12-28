@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import json
@@ -9,7 +10,7 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -29,10 +30,12 @@ from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, ve
 from app.catalog import CATALOG_BY_KEY, EFFORTS, EXPERIMENT_CATALOG, GOALS, deal_experiments, normalize_effort
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import VALID_MED_EVENTS, FocusDB, new_id, slugify_tag, utc_now_iso
+from app.extractor import MAX_EXTRACT_BYTES, FocusExtractor
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import ExtractionError, resolve_media_mime
 from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("focus.main")
@@ -298,11 +301,13 @@ def create_focus_app(
     settings: Settings | None = None,
     *,
     coach_runner: DockerCoachRunner | None = None,
+    extractor: Any = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = FocusDB(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
     coach = coach_runner or DockerCoachRunner(cfg)
+    ext = extractor or FocusExtractor(cfg)
 
     app = FastAPI(title="Focus Lab", docs_url=None, redoc_url=None)
     install_origin_csrf_middleware(
@@ -813,6 +818,25 @@ def create_focus_app(
     def list_medications(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
         return {"medications": db.list_medications(user["id"])}
 
+    async def _read_extract_upload(
+        file: UploadFile | None,
+        text: str,
+        empty_detail: str,
+    ) -> tuple[bytes, str, str]:
+        file_bytes = b""
+        mime_type = ""
+        filename = ""
+        if file is not None and (file.filename or file.content_type):
+            filename = str(file.filename or "")
+            file_bytes = await file.read()
+            if len(file_bytes) > MAX_EXTRACT_BYTES:
+                raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
+            if file_bytes:
+                mime_type = resolve_media_mime(file.content_type or "", filename)
+        if not file_bytes and not text.strip():
+            raise HTTPException(status_code=400, detail=empty_detail)
+        return file_bytes, mime_type, filename
+
     @app.post("/api/medications")
     def create_medication(
         req: MedicationCreateRequest,
@@ -823,6 +847,34 @@ def create_focus_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"medication": med}
+
+    @app.post("/api/medications/extract")
+    async def extract_medication_from_input(
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        file_bytes, mime_type, filename = await _read_extract_upload(
+            file, text, "Attach/paste a bottle photo or label text first."
+        )
+        auth_mode = coach.auth_mode_for_role(user["role"])
+        _check_usage_limits(db, cfg, user, auth_mode)
+        try:
+            res = await asyncio.to_thread(
+                ext.extract_medication,
+                raw_bytes=file_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                snippet_text=text,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "extracted": res.get("extracted") or {},
+            "model": str(res.get("model") or "gemini-helium"),
+            "photo_purged": bool(file_bytes),
+        }
 
     @app.patch("/api/medications/{med_id}")
     def patch_medication(
@@ -1011,6 +1063,37 @@ def create_focus_app(
         data["start_date"] = _validate_date(req.start_date, fallback=today_iso_in_tz(tz))
         created = db.create_experiment(uid, data)
         return {"experiment": created}
+
+    @app.post("/api/experiments/extract")
+    async def extract_experiment_from_input(
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        mode: str = Form(default="experiment"),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        file_bytes, mime_type, filename = await _read_extract_upload(
+            file, text, "Paste a therapy note, ADHD tip screenshot, or idea first."
+        )
+        auth_mode = coach.auth_mode_for_role(user["role"])
+        _check_usage_limits(db, cfg, user, auth_mode)
+        clean_mode = "habit" if str(mode or "").strip().lower() == "habit" else "experiment"
+        try:
+            res = await asyncio.to_thread(
+                ext.extract_experiment,
+                raw_bytes=file_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                snippet_text=text,
+                mode=clean_mode,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {
+            "ok": True,
+            "extracted": res.get("extracted") or {},
+            "model": str(res.get("model") or "gemini-helium"),
+            "photo_purged": bool(file_bytes),
+        }
 
     @app.patch("/api/experiments/{experiment_id}")
     def patch_experiment(

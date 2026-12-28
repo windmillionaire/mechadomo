@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import mimetypes
@@ -1087,20 +1088,35 @@ def create_tax_app(
 
     @app.post("/api/documents/extract")
     async def extract_document_upload(
-        file: UploadFile = File(...),
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
         tax_year: int = Form(default=2026),
+        preview_only: bool = Form(default=False),
+        entry_kind: str = Form(default=""),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        raw = await file.read()
+        raw: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None:
+            raw = await file.read()
+            mime_type = file.content_type or ""
+            filename = file.filename or "document.pdf"
         try:
-            extracted = extract_tax_document(
+            extracted = await asyncio.to_thread(
+                extract_tax_document,
                 cfg,
                 raw,
-                mime_type=file.content_type or "",
-                filename=file.filename or "document.pdf",
+                mime_type=mime_type,
+                filename=filename,
+                text=text,
+                entry_kind=entry_kind,
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if preview_only:
+            return {"document": None, "extraction": extracted}
 
         yr = int(extracted.get("tax_year") or tax_year)
         if yr < 2024 or yr > 2030:

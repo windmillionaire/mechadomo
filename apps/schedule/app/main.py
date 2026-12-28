@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -7,16 +8,16 @@ from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.agent_runner import DockerCoachRunner
 from app.auth import AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import ScheduleDB, new_id
-from app.guided import generate_plan_note, generate_reality_check, parse_brain_dump
+from app.guided import extract_task_fields, generate_plan_note, generate_reality_check, parse_brain_dump
 from app.planner import (
     analyze_horizon,
     compute_day_capacity,
@@ -28,6 +29,7 @@ from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extrac
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("schedule.main")
@@ -175,6 +177,30 @@ def _validate_date(raw: str) -> str:
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid calendar date.") from exc
     return txt
+
+
+def _parse_backlog_ids_form(form: Any) -> list[str]:
+    ids: list[str] = []
+    raw_items = form.getlist("include_backlog_ids") if hasattr(form, "getlist") else []
+    for item in raw_items:
+        if not isinstance(item, str):
+            continue
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        if cleaned.startswith("["):
+            try:
+                parsed = json.loads(cleaned)
+                if isinstance(parsed, list):
+                    ids.extend(str(v).strip() for v in parsed if str(v).strip())
+                    continue
+            except ValueError:
+                pass
+        if "," in cleaned:
+            ids.extend(part.strip() for part in cleaned.split(",") if part.strip())
+        else:
+            ids.append(cleaned)
+    return ids
 
 
 def _sse_event(payload: dict[str, Any]) -> str:
@@ -669,6 +695,52 @@ def create_schedule_app(
             raise HTTPException(status_code=404, detail="Task not found.")
         return {"ok": True}
 
+    @app.post("/api/tasks/extract")
+    async def extract_task(
+        request: Request,
+        text: str = Form(default=""),
+        today: str = Form(default=""),
+        file: UploadFile | None = File(default=None),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        _check_usage_budget(user)
+        media_bytes: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None and (file.filename or file.content_type):
+            raw = await file.read()
+            if not raw:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+            media_bytes = raw
+            mime_type = file.content_type or ""
+            filename = file.filename or ""
+
+        clean_text = (text or "").strip()
+        if not clean_text and not media_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide task text or attach an image/PDF to extract.",
+            )
+
+        today_iso = _validate_date(today) if today.strip() else _user_today(request, user["id"])
+        profile = db.get_profile(user["id"])
+
+        try:
+            extracted = await asyncio.to_thread(
+                extract_task_fields,
+                cfg,
+                text=clean_text,
+                media_bytes=media_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                today_iso=today_iso,
+                available_tags=profile.get("tags") or [],
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        return {"ok": True, "task": extracted, **extracted}
+
     @app.post("/api/tasks/reorder")
     def reorder_tasks(
         req: TaskReorderRequest,
@@ -776,9 +848,8 @@ def create_schedule_app(
         return {"session": session}
 
     @app.post("/api/plan/sessions/{session_id}/parse")
-    def parse_plan_dump(
+    async def parse_plan_dump(
         session_id: str,
-        req: PlanParseRequest,
         request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
@@ -786,6 +857,47 @@ def create_schedule_app(
         session = db.get_planning_session(uid, session_id)
         if not session:
             raise HTTPException(status_code=404, detail="Planning session not found.")
+
+        content_type = (request.headers.get("content-type") or "").lower()
+        brain_dump = ""
+        include_backlog_ids: list[str] = []
+        media_bytes: bytes | None = None
+        mime_type = ""
+        filename = ""
+
+        if "multipart/form-data" in content_type:
+            form = await request.form()
+            for key in ("brain_dump", "text", "raw_dump"):
+                val = form.get(key)
+                if isinstance(val, str) and val.strip():
+                    brain_dump = val
+                    break
+            include_backlog_ids = _parse_backlog_ids_form(form)
+            upload = form.get("file")
+            if upload is not None and hasattr(upload, "read"):
+                up_name = getattr(upload, "filename", "") or ""
+                up_ct = getattr(upload, "content_type", "") or ""
+                if up_name or up_ct:
+                    raw = await upload.read()
+                    if not raw:
+                        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+                    media_bytes = raw
+                    mime_type = up_ct
+                    filename = up_name
+        else:
+            try:
+                raw_body = await request.json()
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+            if not isinstance(raw_body, dict):
+                raise HTTPException(status_code=400, detail="Expected a JSON object.")
+            try:
+                req = PlanParseRequest.model_validate(raw_body)
+            except ValidationError as exc:
+                raise HTTPException(status_code=422, detail=exc.errors()) from exc
+            brain_dump = req.brain_dump
+            include_backlog_ids = list(req.include_backlog_ids)
+
         today_iso = _user_today(request, uid)
         profile = db.get_profile(uid)
         day_overrides = (session.get("state") or {}).get("day_overrides") or {}
@@ -797,21 +909,29 @@ def create_schedule_app(
         )
         horizon_dates = [c["date"] for c in caps]
 
-        parsed, usage = parse_brain_dump(
-            cfg,
-            dump_text=req.brain_dump,
-            today_iso=today_iso,
-            horizon_dates=horizon_dates,
-            day_capacities=caps,
-            available_tags=profile.get("tags") or [],
-        )
+        try:
+            parsed, usage = await asyncio.to_thread(
+                parse_brain_dump,
+                cfg,
+                dump_text=brain_dump,
+                today_iso=today_iso,
+                horizon_dates=horizon_dates,
+                day_capacities=caps,
+                available_tags=profile.get("tags") or [],
+                media_bytes=media_bytes,
+                mime_type=mime_type,
+                filename=filename,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
         if usage:
             db.record_usage(uid, workflow="guided_parse", model="gemini-4-neon", usage=usage)
 
         tasks_out = list(parsed.get("tasks") or [])
-        if req.include_backlog_ids:
+        if include_backlog_ids:
             backlog_by_id = {t["id"]: t for t in db.list_tasks(uid, statuses=("todo",), scheduled_date="")}
-            for bid in req.include_backlog_ids:
+            for bid in include_backlog_ids:
                 bt = backlog_by_id.get(bid)
                 if not bt:
                     continue
@@ -839,7 +959,7 @@ def create_schedule_app(
             session_id,
             {
                 "current_step": 2,
-                "brain_dump": req.brain_dump,
+                "brain_dump": brain_dump,
                 "state": {
                     "tasks": tasks_out,
                     "day_hints": parsed.get("day_hints") or [],

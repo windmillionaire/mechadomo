@@ -13,7 +13,7 @@ import {
   resolveActiveTripTimezone,
   syncTimezoneCookie,
   tzHeaders,
-} from "/static/dates.js?v=14";
+} from "/static/dates.js?v=17";
 import {
   buildItineraryDigest,
   copyText,
@@ -27,7 +27,7 @@ import {
   googleMapsSearchUrl,
   haversineKm,
   makeUiIcon,
-} from "/static/travel_utils.js?v=14";
+} from "/static/travel_utils.js?v=17";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";

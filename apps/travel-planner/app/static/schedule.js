@@ -6,8 +6,8 @@ import {
   getTripTimingStatus,
   parseNextDayOffset,
   parseTimeMinutes,
-} from "/static/dates.js?v=14";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=14";
+} from "/static/dates.js?v=17";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=17";
 import {
   dayColor,
   formatBookingStatusLabel,
@@ -16,8 +16,9 @@ import {
   formatTimeSlotLabel,
   googleMapsMultiStopRouteUrl,
   haversineKm,
+  makeRobotIcon,
   makeUiIcon,
-} from "/static/travel_utils.js?v=14";
+} from "/static/travel_utils.js?v=17";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
@@ -27,7 +28,7 @@ import {
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=14";
+} from "/static/boards.js?v=17";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -716,10 +717,9 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
           : null,
         el("button", {
           type: "button",
-          className: "ghost-btn small",
-          textContent: "💬 Ask AI",
+          className: "ghost-btn small btn-ai",
           onClick: toggleItemAsk,
-        }),
+        }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
         el("button", {
           type: "button",
           className: "ghost-btn small",
@@ -730,12 +730,11 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
         canDelete
           ? el("button", {
               type: "button",
-              className: "ghost-btn small danger",
-              textContent: "✕",
+              className: "btn-icon btn-icon-danger",
               title: "Remove item",
               "aria-label": `Remove ${item.title}`,
               onClick: () => callbacks.deleteScheduleItem(item),
-            })
+            }, makeUiIcon("close"))
           : null,
       ),
     ),
@@ -823,12 +822,11 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
           canDelComment
             ? el("button", {
                 type: "button",
-                className: "comment-del-btn",
+                className: "btn-chip-close btn-icon-danger",
                 title: "Delete comment",
                 "aria-label": "Delete comment",
-                textContent: "✕",
                 onClick: () => callbacks.deleteScheduleComment(item.id, cm.id),
-              })
+              }, makeUiIcon("close", "ui-icon-sm"))
             : null,
         ),
       );
@@ -994,13 +992,12 @@ export function renderScheduleStage(container, state, callbacks) {
     el("div", { className: "suite-popover-header", textContent: "Schedule Tools" }),
     el("button", {
       type: "button",
-      className: "sched-popover-item",
-      textContent: "✦ Generate Plan / Shortlist",
+      className: "sched-popover-item btn-ai-item",
       onClick: () => {
         closeSchedPopover();
         callbacks.openGenerateArtifact({ stage: "schedule", templateType: "activity_food_shortlist" });
       },
-    }),
+    }, makeRobotIcon(), el("span", { textContent: "Generate Plan / Shortlist" })),
     el("button", {
       type: "button",
       className: "sched-popover-item",
@@ -1030,11 +1027,10 @@ export function renderScheduleStage(container, state, callbacks) {
 
   const positionSchedPopoverFallback = () => {
     const r = schedMoreBtn.getBoundingClientRect();
-    const popW = Math.min(240, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8));
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
     const top = Math.min(r.bottom + 6, window.innerHeight - 160);
     schedMorePopover.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    schedMorePopover.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    schedMorePopover.style.setProperty("--suite-pop-right", `${right}px`);
   };
   if (Object.hasOwn(HTMLElement.prototype, "popover")) {
     if (!CSS.supports("position-area: block-end")) {
@@ -1855,10 +1851,9 @@ export function renderScheduleStage(container, state, callbacks) {
             : null,
           el("button", {
             type: "button",
-            className: "ghost-btn small",
-            textContent: "✦ Suggest for Day",
+            className: "ghost-btn small btn-ai",
             onClick: () => callbacks.suggestForDay(day),
-          }),
+          }, makeRobotIcon(), el("span", { textContent: "Suggest for Day" })),
           el("button", {
             type: "button",
             className: "ghost-btn small",

@@ -9,7 +9,7 @@
   <title>Giving Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=11">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -38,16 +38,37 @@
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
-    <header class="topbar">
+    <header class="topbar no-print">
       <div class="topbar-left">
+        <button
+          id="toggle-advisor-btn"
+          type="button"
+          class="btn-icon advisor-toggle-btn"
+          aria-expanded="false"
+          aria-label="Open AI Giving Advisor"
+          title="AI Advisor (Ctrl/⌘+. or A)"
+        >
+          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
+            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
+            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
+            <path d="M2.25 11v3.5M21.75 11v3.5"/>
+            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <path d="M9.5 15.6h5"/>
+          </svg>
+        </button>
+        <div class="brand-title">Giving Planner</div>
+      </div>
+
+      <div class="topbar-right">
         <button
           id="suite-switcher-btn"
           type="button"
-          class="icon-btn"
+          class="btn-icon suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="Personal Suite menu"
-          title="Personal Suite apps"
-          hidden
+          aria-label="App menu &amp; Personal Suite"
+          title="App menu &amp; Personal Suite"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
@@ -57,72 +78,30 @@
           </svg>
         </button>
 
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
-          <div class="suite-mobile-actions">
-            <button id="suite-advisor-btn" type="button" class="suite-advisor-action" aria-expanded="false">
-              <span>AI Giving Advisor</span>
-              <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
-            </button>
-          </div>
-          <div id="suite-apps-section">
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
+          <div id="suite-apps-section" class="suite-apps-section">
             <div class="suite-popover-header">Personal Suite</div>
             <ul id="suite-app-list" class="suite-app-list"></ul>
           </div>
           <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-mobile-account">
-            <div id="suite-account-user" class="meta-inline" style="padding:0 0.55rem 0.25rem;" hidden></div>
+          <div class="suite-menu-utils">
+            <button id="suite-shortcuts-btn" type="button" class="suite-util-action">
+              <span>Keyboard Shortcuts</span>
+              <kbd>?</kbd>
+            </button>
+          </div>
+          <div id="suite-account-section" class="suite-account-section">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
             <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
+                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
+                <path d="M13.5 8H6"/>
+              </svg>
               <span>Sign Out</span>
             </button>
           </div>
         </nav>
-
-        <div class="brand-title">Giving Planner</div>
-        <span id="topbar-granted-pill" class="pill pill-accent num">—</span>
-        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false">
-          AI Advisor
-        </button>
-      </div>
-
-      <div class="topbar-right">
-        <div id="channel-segmented" class="segmented" role="group" aria-label="Giving channel">
-          <button type="button" data-channel="all" aria-pressed="true">All</button>
-          <button type="button" data-channel="daf" aria-pressed="false">DAF</button>
-          <button type="button" data-channel="direct" aria-pressed="false">Direct</button>
-        </div>
-        <select id="timeframe-select" class="select-sm" aria-label="Timeframe">
-          <option value="12m">Trailing 12M</option>
-          <option value="ytd">YTD</option>
-          <option value="full_year">Full Year</option>
-          <option value="3y">Trailing 3Y</option>
-          <option value="all">All Time</option>
-          <option value="custom">Custom</option>
-        </select>
-        <select id="year-select" class="select-sm" aria-label="Calendar year" hidden></select>
-        <input id="custom-from-input" type="date" class="select-sm" aria-label="Custom start date" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        <input id="custom-to-input" type="date" class="select-sm" aria-label="Custom end date" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        <span id="portfolio-pill" class="pill pill-muted num" hidden>Portfolio: —</span>
-        <span id="user-pill" class="pill pill-muted"></span>
-        <button
-          id="shortcuts-btn"
-          type="button"
-          class="icon-btn"
-          popovertarget="shortcuts-popover"
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-        >?</button>
-        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
-          <div class="suite-popover-header">Keyboard Shortcuts</div>
-          <dl class="shortcuts-list">
-            <div class="shortcut-row"><dt><kbd>Cmd/Ctrl</kbd>+<kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
-            <div class="shortcut-row"><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch sections</dd></div>
-            <div class="shortcut-row"><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Prev / next charity</dd></div>
-            <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
-            <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / modal</dd></div>
-            <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
-          </dl>
-        </div>
-        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
       </div>
     </header>
 
@@ -144,7 +123,7 @@
           </div>
           <div class="advisor-header-actions">
             <button id="chat-new-btn" type="button" class="btn btn-sm">+ New</button>
-            <button id="chat-close-btn" type="button" class="btn-icon" aria-label="Close AI Advisor" title="Close AI Advisor">✕</button>
+            <button id="chat-close-btn" type="button" class="btn-icon" aria-label="Close AI Advisor" title="Close AI Advisor"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
           </div>
         </div>
 
@@ -209,6 +188,27 @@
           </div>
         </div>
 
+        <div id="scope-filter-bar" class="scope-bar no-print" role="region" aria-label="Giving channel and timeframe filters">
+          <div class="scope-bar-controls">
+            <div id="channel-segmented" class="segmented" role="group" aria-label="Giving channel">
+              <button type="button" data-channel="all" aria-pressed="true">All</button>
+              <button type="button" data-channel="daf" aria-pressed="false">DAF</button>
+              <button type="button" data-channel="direct" aria-pressed="false">Direct</button>
+            </div>
+            <select id="timeframe-select" class="select-sm" aria-label="Timeframe">
+              <option value="12m">Trailing 12M</option>
+              <option value="ytd">YTD</option>
+              <option value="full_year">Full Year</option>
+              <option value="3y">Trailing 3Y</option>
+              <option value="all">All Time</option>
+              <option value="custom">Custom</option>
+            </select>
+            <select id="year-select" class="select-sm" aria-label="Calendar year" hidden></select>
+            <input id="custom-from-input" type="date" class="select-sm" aria-label="Custom start date" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="custom-to-input" type="date" class="select-sm" aria-label="Custom end date" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+        </div>
+
         <!-- TAB 1: OVERVIEW -->
         <section id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-overview">
           <div id="empty-state-card" class="card" hidden>
@@ -233,7 +233,7 @@
                   <h2 class="card-title">Cause Allocation (Target vs. Actual)</h2>
                   <p id="cause-alloc-sub" class="card-sub">Click any cause to filter your organization roster.</p>
                 </div>
-                <button id="rebalance-advisor-btn" type="button" class="btn btn-sm">Draft Rebalance Slate</button>
+                <button id="rebalance-advisor-btn" type="button" class="btn btn-ai btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Draft Rebalance Slate</span></button>
               </div>
               <div id="cause-bars-host"></div>
             </div>
@@ -270,7 +270,7 @@
                   <h2 class="card-title">Audit &amp; Pacing Radar</h2>
                   <p class="card-sub">Orgs overdue for review, high reserves (&ge;36 mo), or unreviewed active recipients.</p>
                 </div>
-                <button id="audit-overdue-advisor-btn" type="button" class="btn btn-sm">Audit Flagged Orgs</button>
+                <button id="audit-overdue-advisor-btn" type="button" class="btn btn-ai btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Audit Flagged Orgs</span></button>
               </div>
               <div id="attention-list" class="attention-list"></div>
             </div>
@@ -305,7 +305,7 @@
               </select>
             </div>
             <div class="row-inline">
-              <button id="auto-assign-causes-btn" type="button" class="btn btn-sm" hidden>Auto-Assign Causes with AI</button>
+              <button id="auto-assign-causes-btn" type="button" class="btn btn-ai btn-sm" hidden><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Auto-Assign Causes</span></button>
               <button id="enrich-missing-btn" type="button" class="btn btn-sm">Enrich Missing 990s</button>
               <button id="add-org-btn" type="button" class="btn btn-primary btn-sm">+ Add Org</button>
             </div>
@@ -346,7 +346,7 @@
             <div class="dossier-nav-actions">
               <button id="dossier-copy-link-btn" type="button" class="btn btn-sm">Copy Link</button>
               <button id="dossier-edit-btn" type="button" class="btn btn-sm">Edit / Score</button>
-              <button id="dossier-ai-audit-btn" type="button" class="btn btn-primary btn-sm">Audit with AI</button>
+              <button id="dossier-ai-audit-btn" type="button" class="btn btn-ai btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Audit with AI</span></button>
             </div>
           </div>
 
@@ -633,8 +633,8 @@
       </div>
       <div class="row-inline" style="flex-shrink:0;">
         <a id="org-modal-open-page-link" class="btn btn-sm" href="#"><span>Full Page</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg></a>
-        <button id="org-modal-ai-audit-btn" type="button" class="btn btn-primary btn-sm">Audit with AI</button>
-        <button id="org-modal-close-btn" type="button" class="btn-icon" aria-label="Close">✕</button>
+        <button id="org-modal-ai-audit-btn" type="button" class="btn btn-ai btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Audit with AI</span></button>
+        <button id="org-modal-close-btn" type="button" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
       </div>
     </div>
 
@@ -698,45 +698,79 @@
       </div>
 
       <div id="org-modal-pane-profile" class="modal-tab-pane" role="tabpanel" hidden>
-        <form id="org-profile-form" autocomplete="off" style="display:flex;flex-direction:column;gap:0.75rem;">
-          <div class="form-grid">
-            <div class="field">
-              <label for="org-ed-name">Organization Name</label>
-              <input id="org-ed-name" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-            <div class="field">
-              <label for="org-ed-ein">EIN (9 digits)</label>
-              <div class="row-inline" style="flex-wrap:nowrap;">
-                <input id="org-ed-ein" type="text" placeholder="XX-XXXXXXX" style="flex:1 1 auto;min-inline-size:0;width:0;" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                <button id="org-ed-enrich-btn" type="button" class="btn btn-sm" style="flex-shrink:0;">Fetch 990</button>
+        <div id="org-mode-toggle" class="segmented modal-mode-toggle" role="group" aria-label="Organization entry mode">
+          <button type="button" id="org-mode-autofill-btn" data-org-mode="autofill" aria-pressed="false"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Autofill</span></button>
+          <button type="button" id="org-mode-manual-btn" data-org-mode="manual" aria-pressed="true"><span>Manual</span></button>
+        </div>
+
+        <div id="org-autofill-pane" class="autofill-pane" hidden>
+          <div class="field">
+            <label for="org-autofill-text">Charity Name, Website URL, GiveWell Blurb, or Donation Email</label>
+            <textarea
+              id="org-autofill-text"
+              rows="3"
+              placeholder="e.g. https://www.againstmalaria.com or paste a charity blurb, GiveWell page excerpt, or donation receipt email…"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+          <div id="org-autofill-dropzone" class="receipt-dropzone" tabindex="0" role="button" aria-label="Paste, drop, or upload a charity screenshot or PDF">
+            <span class="receipt-drop-label"><strong>Paste (Ctrl/⌘+V), drop, or upload a screenshot / PDF</strong></span>
+            <span id="org-autofill-drop-hint" class="receipt-status meta-inline">Click to browse · PNG, JPG, WebP, GIF, HEIC, PDF</span>
+            <input id="org-autofill-file-input" type="file" accept="image/*,application/pdf,.heic,.heif" hidden>
+          </div>
+          <div id="org-autofill-file-chip" class="autofill-file-chip" hidden></div>
+          <div class="row-inline" style="justify-content:space-between;">
+            <span id="org-autofill-status" class="meta-inline" role="status" aria-live="polite"></span>
+            <button id="org-autofill-run-btn" type="button" class="btn btn-primary btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Extract &amp; Fill</span></button>
+          </div>
+        </div>
+
+        <div id="org-manual-pane" class="autofill-manual-pane">
+          <div id="org-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+          <form id="org-profile-form" autocomplete="off" style="display:flex;flex-direction:column;gap:0.75rem;">
+            <div class="form-grid">
+              <div class="field">
+                <label for="org-ed-name">Organization Name</label>
+                <input id="org-ed-name" type="text" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </div>
+              <div class="field">
+                <label for="org-ed-ein">EIN (9 digits)</label>
+                <div class="row-inline" style="flex-wrap:nowrap;">
+                  <input id="org-ed-ein" type="text" placeholder="XX-XXXXXXX" style="flex:1 1 auto;min-inline-size:0;width:0;" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <button id="org-ed-enrich-btn" type="button" class="btn btn-sm" style="flex-shrink:0;">Fetch 990</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="org-ed-cause">Cause Bucket</label>
+                <select id="org-ed-cause"></select>
+              </div>
+              <div class="field">
+                <label for="org-ed-status">Status</label>
+                <select id="org-ed-status">
+                  <option value="active">Active</option>
+                  <option value="candidate">Candidate</option>
+                  <option value="paused">Paused</option>
+                  <option value="sunset">Sunset</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="org-ed-website">Website</label>
+                <input id="org-ed-website" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
             </div>
-            <div class="field">
-              <label for="org-ed-cause">Cause Bucket</label>
-              <select id="org-ed-cause"></select>
+            <div id="propublica-picker" class="preview-file-card" hidden></div>
+            <div class="row-inline" style="justify-content:space-between;">
+              <button id="org-propublica-search-btn" type="button" class="btn btn-sm">Search ProPublica by Name</button>
+              <button id="org-profile-submit-btn" type="submit" class="btn btn-primary btn-sm">Save Profile</button>
             </div>
-            <div class="field">
-              <label for="org-ed-status">Status</label>
-              <select id="org-ed-status">
-                <option value="active">Active</option>
-                <option value="candidate">Candidate</option>
-                <option value="paused">Paused</option>
-                <option value="sunset">Sunset</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="org-ed-website">Website</label>
-              <input id="org-ed-website" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </div>
-          </div>
-          <div id="propublica-picker" class="preview-file-card" hidden></div>
-          <div class="row-inline" style="justify-content:space-between;">
-            <button id="org-propublica-search-btn" type="button" class="btn btn-sm">Search ProPublica by Name</button>
-            <button type="submit" class="btn btn-sm">Save Profile</button>
-          </div>
-        </form>
+          </form>
+        </div>
 
-        <div class="card" style="padding:0.85rem;">
+        <div id="org-990-card" class="card" style="padding:0.85rem;">
           <div class="card-head">
             <div>
               <strong style="font-size:0.9rem;">IRS Form 990 Financial History (ProPublica)</strong>
@@ -747,7 +781,7 @@
           <div id="org-990-chart-host"></div>
         </div>
 
-        <div class="card" style="padding:0.85rem;">
+        <div id="org-docs-card" class="card" style="padding:0.85rem;">
           <div class="card-head">
             <div>
               <strong style="font-size:0.9rem;">Annual Reports &amp; 990 PDFs</strong>
@@ -772,53 +806,85 @@
   <dialog id="grant-modal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="grant-modal-title">
     <div class="modal-head">
       <h3 id="grant-modal-title">Record Grant</h3>
-      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="grant-form" autocomplete="off" style="display:contents;">
       <div class="modal-body">
-        <div class="field">
-          <label for="gr-org-name">Organization Name</label>
-          <input id="gr-org-name" type="text" list="orgs-datalist" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          <datalist id="orgs-datalist"></datalist>
+        <div id="grant-mode-toggle" class="segmented modal-mode-toggle" role="group" aria-label="Grant entry mode">
+          <button type="button" id="grant-mode-autofill-btn" data-grant-mode="autofill" aria-pressed="true"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Autofill</span></button>
+          <button type="button" id="grant-mode-manual-btn" data-grant-mode="manual" aria-pressed="false"><span>Manual</span></button>
         </div>
-        <div class="form-grid">
+
+        <div id="grant-autofill-pane" class="autofill-pane">
           <div class="field">
-            <label for="gr-date">Grant Date</label>
-            <input id="gr-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <label for="grant-autofill-text">Grant Confirmation Email, Donation Receipt, or Note</label>
+            <textarea
+              id="grant-autofill-text"
+              rows="3"
+              placeholder="Paste a DAF grant confirmation email, charity thank-you receipt, or quick note (e.g. $1,000 DAF grant to Against Malaria Foundation on 2026-04-12)…"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
           </div>
-          <div class="field">
-            <label for="gr-amount">Amount ($)</label>
-            <input id="gr-amount" type="number" min="0.01" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <div id="grant-autofill-dropzone" class="receipt-dropzone" tabindex="0" role="button" aria-label="Paste, drop, or upload a grant receipt screenshot or PDF">
+            <span class="receipt-drop-label"><strong>Paste (Ctrl/⌘+V), drop, or upload a receipt</strong> <span class="muted">screenshot, photo, or PDF</span></span>
+            <span id="grant-autofill-drop-hint" class="receipt-status meta-inline">Click to browse · PNG, JPG, WebP, GIF, HEIC, PDF</span>
+            <input id="grant-autofill-file-input" type="file" accept="image/*,application/pdf,.heic,.heif" hidden>
           </div>
-          <div class="field">
-            <label for="gr-channel">Channel</label>
-            <select id="gr-channel">
-              <option value="daf">DAF Grant</option>
-              <option value="direct">Direct Donation</option>
-              <option value="employer_match">Employer Match</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="gr-status">Status</label>
-            <select id="gr-status">
-              <option value="approved">Approved</option>
-              <option value="paid">Paid</option>
-              <option value="pending">Pending</option>
-            </select>
-          </div>
+          <div id="grant-autofill-file-chip" class="autofill-file-chip" hidden></div>
+          <div id="grant-autofill-status" class="meta-inline" role="status" aria-live="polite" hidden></div>
         </div>
-        <div class="field">
-          <label for="gr-designation">Designation / Purpose</label>
-          <input id="gr-designation" type="text" placeholder="Where needed most" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </div>
-        <div class="field">
-          <label for="gr-memo">Memo</label>
-          <input id="gr-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+
+        <div id="grant-manual-pane" class="autofill-manual-pane" hidden>
+          <div id="grant-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+          <div class="field">
+            <label for="gr-org-name">Organization Name</label>
+            <input id="gr-org-name" type="text" list="orgs-datalist" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <datalist id="orgs-datalist"></datalist>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="gr-date">Grant Date</label>
+              <input id="gr-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="gr-amount">Amount ($)</label>
+              <input id="gr-amount" type="number" min="0.01" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="gr-channel">Channel</label>
+              <select id="gr-channel">
+                <option value="daf">DAF Grant</option>
+                <option value="direct">Direct Donation</option>
+                <option value="employer_match">Employer Match</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="gr-status">Status</label>
+              <select id="gr-status">
+                <option value="approved">Approved</option>
+                <option value="paid">Paid</option>
+                <option value="pending">Pending</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="gr-designation">Designation / Purpose</label>
+            <input id="gr-designation" type="text" placeholder="Where needed most" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="gr-memo">Memo</label>
+            <input id="gr-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
         </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-sm modal-close-x">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Grant</button>
+        <button id="grant-autofill-run-btn" type="button" class="btn btn-primary btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Extract &amp; Fill</span></button>
+        <button id="grant-submit-btn" type="submit" class="btn btn-primary btn-sm" hidden>Save Grant</button>
       </div>
     </form>
   </dialog>
@@ -827,49 +893,81 @@
   <dialog id="contrib-modal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="contrib-modal-title">
     <div class="modal-head">
       <h3 id="contrib-modal-title">Log DAF Contribution</h3>
-      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="contrib-form" autocomplete="off" style="display:contents;">
       <div class="modal-body">
-        <div class="form-grid">
-          <div class="field">
-            <label for="cn-date">Transfer Date</label>
-            <input id="cn-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="cn-asset-kind">Asset Type</label>
-            <select id="cn-asset-kind">
-              <option value="stock">Appreciated Stock</option>
-              <option value="etf_fund">ETF / Mutual Fund</option>
-              <option value="cash">Cash</option>
-              <option value="other">Other</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="cn-symbol">Ticker Symbol</label>
-            <input id="cn-symbol" type="text" placeholder="e.g. VTI" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="cn-shares">Shares</label>
-            <input id="cn-shares" type="number" min="0" step="0.0001" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="cn-fmv">Fair Market Value ($)</label>
-            <input id="cn-fmv" type="number" min="0.01" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="cn-basis">Original Cost Basis ($) <span class="muted">(optional)</span></label>
-            <input id="cn-basis" type="number" min="0" step="0.01" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
+        <div id="contrib-mode-toggle" class="segmented modal-mode-toggle" role="group" aria-label="DAF contribution entry mode">
+          <button type="button" id="contrib-mode-autofill-btn" data-contrib-mode="autofill" aria-pressed="true"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Autofill</span></button>
+          <button type="button" id="contrib-mode-manual-btn" data-contrib-mode="manual" aria-pressed="false"><span>Manual</span></button>
         </div>
-        <div class="field">
-          <label for="cn-memo">Notes</label>
-          <input id="cn-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+
+        <div id="contrib-autofill-pane" class="autofill-pane">
+          <div class="field">
+            <label for="contrib-autofill-text">DAF Transfer Confirmation Email, Lot Details, or Note</label>
+            <textarea
+              id="contrib-autofill-text"
+              rows="3"
+              placeholder="Paste a Schwab Charitable / brokerage transfer confirmation (e.g. 25 shares VTI, FMV $7,250, cost basis $3,100 on 2026-04-10)…"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+          <div id="contrib-autofill-dropzone" class="receipt-dropzone" tabindex="0" role="button" aria-label="Paste, drop, or upload a DAF contribution confirmation screenshot or PDF">
+            <span class="receipt-drop-label"><strong>Paste (Ctrl/⌘+V), drop, or upload a confirmation</strong> <span class="muted">screenshot, photo, or PDF</span></span>
+            <span id="contrib-autofill-drop-hint" class="receipt-status meta-inline">Click to browse · PNG, JPG, WebP, GIF, HEIC, PDF</span>
+            <input id="contrib-autofill-file-input" type="file" accept="image/*,application/pdf,.heic,.heif" hidden>
+          </div>
+          <div id="contrib-autofill-file-chip" class="autofill-file-chip" hidden></div>
+          <div id="contrib-autofill-status" class="meta-inline" role="status" aria-live="polite" hidden></div>
+        </div>
+
+        <div id="contrib-manual-pane" class="autofill-manual-pane" hidden>
+          <div id="contrib-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="cn-date">Transfer Date</label>
+              <input id="cn-date" type="date" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="cn-asset-kind">Asset Type</label>
+              <select id="cn-asset-kind">
+                <option value="stock">Appreciated Stock</option>
+                <option value="etf_fund">ETF / Mutual Fund</option>
+                <option value="cash">Cash</option>
+                <option value="other">Other</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cn-symbol">Ticker Symbol</label>
+              <input id="cn-symbol" type="text" placeholder="e.g. VTI" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="cn-shares">Shares</label>
+              <input id="cn-shares" type="number" min="0" step="0.0001" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="cn-fmv">Fair Market Value ($)</label>
+              <input id="cn-fmv" type="number" min="0.01" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="cn-basis">Original Cost Basis ($) <span class="muted">(optional)</span></label>
+              <input id="cn-basis" type="number" min="0" step="0.01" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+          </div>
+          <div class="field">
+            <label for="cn-memo">Notes</label>
+            <input id="cn-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
         </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-sm modal-close-x">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Contribution</button>
+        <button id="contrib-autofill-run-btn" type="button" class="btn btn-primary btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Extract &amp; Fill</span></button>
+        <button id="contrib-submit-btn" type="submit" class="btn btn-primary btn-sm" hidden>Save Contribution</button>
       </div>
     </form>
   </dialog>
@@ -878,7 +976,7 @@
   <dialog id="checkpoint-modal" class="modal-dialog modal-sm" closedby="any" aria-labelledby="checkpoint-modal-title">
     <div class="modal-head">
       <h3 id="checkpoint-modal-title">Record DAF Balance Checkpoint</h3>
-      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="checkpoint-form" autocomplete="off" style="display:contents;">
       <div class="modal-body">
@@ -908,7 +1006,7 @@
   <dialog id="slate-modal" class="modal-dialog" closedby="any" aria-labelledby="slate-modal-title">
     <div class="modal-head">
       <h3 id="slate-modal-title">Draft Grant Slate</h3>
-      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="slate-form" autocomplete="off" style="display:contents;">
       <div class="modal-body">
@@ -943,7 +1041,7 @@
   <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-title">
     <div class="modal-head">
       <h3 id="confirm-title">Confirm Action</h3>
-      <button type="button" class="btn-icon modal-close-x" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <div class="modal-body">
       <p id="confirm-message"></p>
@@ -954,10 +1052,28 @@
     </div>
   </dialog>
 
+  <!-- MODAL: Keyboard Shortcuts -->
+  <dialog id="shortcuts-dialog" class="modal-dialog modal-sm shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
+    <div class="modal-head">
+      <h3 id="shortcuts-dialog-title">Keyboard Shortcuts</h3>
+      <button type="button" class="btn-icon modal-close-x" aria-label="Close keyboard shortcuts" autofocus><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <dl class="shortcuts-list">
+        <div class="shortcut-row"><dt><kbd>Cmd/Ctrl</kbd> + <kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
+        <div class="shortcut-row"><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch sections</dd></div>
+        <div class="shortcut-row"><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Prev / next charity</dd></div>
+        <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus search</dd></div>
+        <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / modal</dd></div>
+        <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
+      </dl>
+    </div>
+  </dialog>
+
   <!-- Manual Popover Toast Notifications Container -->
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=11"></script>
+  <script type="module" src="/static/app.js?v=13"></script>
 </body>
 </html>

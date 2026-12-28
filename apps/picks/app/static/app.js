@@ -9,12 +9,16 @@ const ICON_PATHS = {
   "chevron-left": "M10 3.5L5.5 8 10 12.5",
   "chevron-right": "M6 3.5L10.5 8 6 12.5",
   check: "M3.5 8.5L6.5 11.5L12.5 4.5",
+  close: "M4 4l8 8M12 4l-8 8",
 };
 
 function makeIconSvg(kind, extraClass = "") {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
+  const isSm = extraClass.includes("ui-icon-sm");
   svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+  svg.setAttribute("width", isSm ? "12" : "14");
+  svg.setAttribute("height", isSm ? "12" : "14");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -26,6 +30,70 @@ function makeIconSvg(kind, extraClass = "") {
   path.setAttribute("d", ICON_PATHS[kind] || ICON_PATHS["arrow-right"]);
   svg.append(path);
   return svg;
+}
+
+function makeRobotIcon(size = 14) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const ant = document.createElementNS(ns, "line");
+  ant.setAttribute("x1", "12");
+  ant.setAttribute("y1", "3.4");
+  ant.setAttribute("x2", "12");
+  ant.setAttribute("y2", "6.5");
+
+  const bulb = document.createElementNS(ns, "circle");
+  bulb.setAttribute("cx", "12");
+  bulb.setAttribute("cy", "2.9");
+  bulb.setAttribute("r", "1.25");
+  bulb.setAttribute("fill", "currentColor");
+  bulb.setAttribute("stroke", "none");
+
+  const head = document.createElementNS(ns, "rect");
+  head.setAttribute("x", "4.5");
+  head.setAttribute("y", "6.5");
+  head.setAttribute("width", "15");
+  head.setAttribute("height", "12.5");
+  head.setAttribute("rx", "3.5");
+
+  const ears = document.createElementNS(ns, "path");
+  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
+
+  const eyeL = document.createElementNS(ns, "circle");
+  eyeL.setAttribute("cx", "9.25");
+  eyeL.setAttribute("cy", "12");
+  eyeL.setAttribute("r", "1.25");
+  eyeL.setAttribute("fill", "currentColor");
+  eyeL.setAttribute("stroke", "none");
+
+  const eyeR = document.createElementNS(ns, "circle");
+  eyeR.setAttribute("cx", "14.75");
+  eyeR.setAttribute("cy", "12");
+  eyeR.setAttribute("r", "1.25");
+  eyeR.setAttribute("fill", "currentColor");
+  eyeR.setAttribute("stroke", "none");
+
+  const mouth = document.createElementNS(ns, "path");
+  mouth.setAttribute("d", "M9.5 15.6h5");
+
+  svg.append(ant, bulb, head, ears, eyeL, eyeR, mouth);
+  return svg;
+}
+
+function setLabelWithRobotIcon(btn, label) {
+  const span = document.createElement("span");
+  span.textContent = label;
+  btn.replaceChildren(makeRobotIcon(14), span);
 }
 
 const LS = {
@@ -121,7 +189,7 @@ function wirePopoverAnchorFallback(btn, pop) {
   const position = () => {
     const rect = btn.getBoundingClientRect();
     pop.style.setProperty("--suite-pop-top", `${Math.round(rect.bottom + 6)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.max(12, Math.round(rect.left))}px`);
+    pop.style.setProperty("--suite-pop-right", `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`);
   };
   pop.addEventListener("toggle", (e) => {
     if (e.newState === "open") position();
@@ -341,12 +409,14 @@ function showAuthGate() {
 function renderSuiteSwitcher() {
   const list = $("suite-app-list");
   const footer = $("suite-popover-footer");
+  const appsSection = $("suite-apps-section");
   if (!list) return;
   list.replaceChildren();
   footer.replaceChildren();
   footer.hidden = true;
 
   const apps = state.suite?.suite_apps || [];
+  if (appsSection) appsSection.hidden = apps.length === 0;
   for (const app of apps) {
     const li = document.createElement("li");
     const a = document.createElement("a");
@@ -400,9 +470,8 @@ async function onSignedIn(payload) {
 
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  $("user-pill").textContent = state.user.name || state.user.email;
-  $("suite-account-user").textContent = state.user.email;
-  $("suite-account-user").hidden = false;
+  $("suite-account-user").textContent = state.user.email || "";
+  $("suite-account-user").hidden = !state.user.email;
 
   renderSuiteSwitcher();
   applyMediumUi();
@@ -546,8 +615,6 @@ function updateCountsUi() {
 
 function renderSyncBadges() {
   const s = state.sync;
-  const topBtn = $("sync-pill-btn");
-  const topLabel = $("sync-pill-label");
   const cardBadge = $("sync-status-badge");
   const cardTitle = $("sync-card-title");
   const metaRows = $("sync-meta-rows");
@@ -557,7 +624,6 @@ function renderSyncBadges() {
   const flushBtn = $("sync-flush-btn");
 
   if (!s || !s.configured) {
-    topBtn.hidden = true;
     cardTitle.textContent = "External Sync Connector";
     cardBadge.className = "badge";
     cardBadge.textContent = "Not configured";
@@ -569,7 +635,6 @@ function renderSyncBadges() {
     return;
   }
 
-  topBtn.hidden = false;
   cardTitle.textContent = s.name || "External Sync Connector";
   pullBtn.hidden = false;
   fullPullBtn.hidden = false;
@@ -578,23 +643,18 @@ function renderSyncBadges() {
   if (!s.ready) {
     cardBadge.className = "pill pill-warn";
     cardBadge.textContent = "Setup needed";
-    topLabel.textContent = "Sync setup";
   } else if (s.syncing) {
     cardBadge.className = "pill pill-accent";
     cardBadge.textContent = "Syncing...";
-    topLabel.textContent = "Syncing...";
   } else if (s.error_count > 0) {
     cardBadge.className = "pill pill-danger";
     cardBadge.textContent = `${s.error_count} sync error${s.error_count > 1 ? "s" : ""}`;
-    topLabel.textContent = `${s.error_count} sync err`;
   } else if (s.pending_count > 0) {
     cardBadge.className = "pill pill-warn";
     cardBadge.textContent = `${s.pending_count} pending`;
-    topLabel.textContent = `Syncing (${s.pending_count})`;
   } else {
     cardBadge.className = "pill pill-ok";
     cardBadge.textContent = "Connected";
-    topLabel.textContent = "Synced";
   }
 
   metaRows.replaceChildren();
@@ -899,11 +959,9 @@ function renderTrailView() {
     msg.textContent = "All suggestions in this round are handled — deal 4 fresh picks or refine above.";
     const rerollNow = document.createElement("button");
     rerollNow.type = "button";
-    rerollNow.className = "btn btn-primary btn-sm";
+    rerollNow.className = "btn btn-ai btn-sm";
     rerollNow.style.marginTop = "0.75rem";
-    const lbl = document.createElement("span");
-    lbl.textContent = "Reroll 4";
-    rerollNow.append(lbl);
+    setLabelWithRobotIcon(rerollNow, "Reroll 4");
     rerollNow.addEventListener("click", () => refineExploration({ reroll: true }));
     empty.append(msg, rerollNow);
     grid.append(empty);
@@ -1031,8 +1089,8 @@ function buildPickCard(pick) {
 
   const moreBtn = document.createElement("button");
   moreBtn.type = "button";
-  moreBtn.className = "btn btn-secondary btn-sm";
-  moreBtn.textContent = "More like this";
+  moreBtn.className = "btn btn-ai btn-sm";
+  setLabelWithRobotIcon(moreBtn, "More like this");
   moreBtn.addEventListener("click", () =>
     refineExploration({
       anchorTitle: pick.title,
@@ -1427,10 +1485,10 @@ function renderShelfList() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
+    delBtn.className = "btn-icon btn-icon-danger";
     delBtn.title = "Delete";
     delBtn.setAttribute("aria-label", `Delete ${item.title}`);
-    delBtn.textContent = "\u00D7";
+    delBtn.append(makeIconSvg("close"));
     delBtn.addEventListener("click", () => {
       const removed = item;
       state.shelfItems = state.shelfItems.filter((x) => x.id !== item.id);
@@ -1529,31 +1587,332 @@ function buildBarRow(label, count, maxVal) {
   return row;
 }
 
-// ── Add / Edit Modal ─────────────────────────────────────────────────────────
+// ── Add / Edit Modal (Autofill | Manual) ─────────────────────────────────────
+
+const ITEM_EXTRACTABLE_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
+let _itemDialogMode = "autofill";
+let _itemAutofillFile = null;
+let _itemAutofillThumbUrl = "";
+let _itemAutofillAbort = null;
+let _itemDragDepth = 0;
+
+function isItemExtractableFile(file) {
+  if (!file) return false;
+  if (file.type && (file.type.startsWith("image/") || file.type === "application/pdf")) return true;
+  return ITEM_EXTRACTABLE_EXT_RE.test(file.name || "");
+}
+
+function clearItemAutofillFile() {
+  _itemAutofillFile = null;
+  if (_itemAutofillThumbUrl) {
+    URL.revokeObjectURL(_itemAutofillThumbUrl);
+    _itemAutofillThumbUrl = "";
+  }
+  const chip = $("item-autofill-preview-chip");
+  const thumb = $("item-autofill-thumb");
+  const badge = $("item-autofill-file-badge");
+  const nameEl = $("item-autofill-filename");
+  const fileEl = $("item-autofill-file");
+  if (chip) chip.hidden = true;
+  if (thumb) {
+    thumb.hidden = true;
+    thumb.removeAttribute("src");
+  }
+  if (badge) badge.hidden = true;
+  if (nameEl) nameEl.textContent = "";
+  if (fileEl) fileEl.value = "";
+}
+
+function setItemAutofillFile(file) {
+  clearItemAutofillFile();
+  if (!file) return;
+  if (!isItemExtractableFile(file)) {
+    const errEl = $("item-autofill-error");
+    errEl.textContent = "Please attach a PNG, JPEG, WebP, GIF, HEIC image or PDF.";
+    errEl.hidden = false;
+    return;
+  }
+  $("item-autofill-error").hidden = true;
+  _itemAutofillFile = file;
+  const chip = $("item-autofill-preview-chip");
+  const thumb = $("item-autofill-thumb");
+  const badge = $("item-autofill-file-badge");
+  const nameEl = $("item-autofill-filename");
+  nameEl.textContent = file.name || (file.type === "application/pdf" ? "document.pdf" : "pasted-image.png");
+  if (file.type && file.type.startsWith("image/")) {
+    _itemAutofillThumbUrl = URL.createObjectURL(file);
+    thumb.src = _itemAutofillThumbUrl;
+    thumb.hidden = false;
+    badge.hidden = true;
+  } else {
+    thumb.hidden = true;
+    badge.textContent = (file.name || "").toLowerCase().endsWith(".pdf") || file.type === "application/pdf" ? "PDF" : "IMG";
+    badge.hidden = false;
+  }
+  chip.hidden = false;
+}
+
+function flashItemAutofilledFields(elements) {
+  for (const el of elements) {
+    if (!el) continue;
+    el.classList.remove("autofilled-flash");
+    void el.offsetWidth;
+    el.classList.add("autofilled-flash");
+  }
+}
+
+function resetItemAutofillState() {
+  if (_itemAutofillAbort) {
+    _itemAutofillAbort.abort();
+    _itemAutofillAbort = null;
+  }
+  _itemDragDepth = 0;
+  clearItemAutofillFile();
+  $("item-autofill-dropzone")?.classList.remove("drag-over");
+  $("item-autofill-text").value = "";
+  $("item-autofill-error").hidden = true;
+  $("item-autofill-error").textContent = "";
+  $("item-autofilled-banner").hidden = true;
+  $("item-autofilled-cover").hidden = true;
+  $("item-autofilled-cover").removeAttribute("src");
+  const afBtn = $("item-autofill-submit-btn");
+  afBtn.disabled = false;
+  setLabelWithRobotIcon(afBtn, "Research & Fill");
+}
+
+function setItemDialogMode(mode, { focusField = false } = {}) {
+  const isEdit = Boolean($("item-edit-id").value.trim());
+  const nextMode = isEdit ? "manual" : (mode === "manual" ? "manual" : "autofill");
+  _itemDialogMode = nextMode;
+  const isAutofill = nextMode === "autofill";
+
+  $("item-dialog").classList.toggle("modal-dialog-compact", isAutofill);
+  $("item-mode-toggle").hidden = isEdit;
+  $("item-autofill-pane").hidden = !isAutofill;
+  $("item-manual-top").hidden = isAutofill;
+  $("item-advanced-fields").hidden = isAutofill;
+  $("item-autofill-submit-btn").hidden = !isAutofill;
+  $("item-dialog-submit").hidden = isAutofill;
+  $("item-title-input").required = !isAutofill;
+
+  document.querySelectorAll("#item-mode-toggle .modal-seg-btn").forEach((btn) => {
+    const active = btn.dataset.itemMode === nextMode;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+
+  syncItemDialogUi();
+  if (focusField) {
+    if (isAutofill) $("item-autofill-text").focus();
+    else $("item-title-input").focus();
+  }
+}
 
 function openItemDialog(item = null, { defaultStatus = "" } = {}) {
   const dlg = $("item-dialog");
+  const isEdit = Boolean(item?.id);
   const medium = item?.medium || state.medium;
-  $("item-dialog-title").textContent = item ? `Edit "${item.title}"` : "Add to Library";
+  const status = defaultStatus || item?.status || "want";
+  const rating = status === "consumed" ? (item?.rating || "") : "";
+
+  resetItemAutofillState();
+  $("item-dialog-title").textContent = isEdit ? `Edit "${item.title}"` : "Add to Library";
   $("item-edit-id").value = item?.id || "";
   $("item-medium-input").value = medium;
-  $("item-status-input").value = defaultStatus || item?.status || "want";
+  $("item-autofill-medium-input").value = "auto";
+  $("item-status-input").value = status;
+  $("item-rating-input").value = rating;
+  $("item-cover-url-input").value = item?.cover_url || "";
+  $("item-length-input").value = item?.runtime_or_pages || "";
   $("item-title-input").value = item?.title || "";
   $("item-creator-input").value = item?.creator || "";
   $("item-year-input").value = item?.release_year || "";
   $("item-genres-input").value = (item?.genres || []).join(", ");
   $("item-subgenre-input").value = item?.subgenre || "";
-  $("item-rating-input").value = item?.rating || "";
   $("item-extra-input").value = medium === "book" ? item?.translator || "" : item?.trailer_url || "";
   $("item-desc-input").value = item?.description || "";
   $("item-notes-input").value = item?.notes || "";
-  updateItemDialogLabels(medium);
+
+  const submitBtn = $("item-dialog-submit");
+  submitBtn.disabled = false;
+  submitBtn.querySelector("span").textContent = "Save";
+
+  setItemDialogMode(isEdit ? "manual" : "autofill");
   dlg.showModal();
+  if (isEdit) {
+    $("item-title-input").focus();
+  } else {
+    $("item-autofill-text").focus();
+  }
 }
 
-function updateItemDialogLabels(medium) {
-  $("item-creator-label").textContent = medium === "book" ? "Author" : "Director";
-  $("item-extra-label").textContent = medium === "book" ? "Translator" : "Trailer URL";
+function syncItemDialogUi() {
+  const autofillMedium = $("item-autofill-medium-input").value || "auto";
+  const manualMedium = $("item-medium-input").value || "book";
+  const effectiveMedium = _itemDialogMode === "autofill"
+    ? (autofillMedium === "auto" ? state.medium : autofillMedium)
+    : manualMedium;
+  const status = $("item-status-input").value || "want";
+  const rating = $("item-rating-input").value || "";
+  const isBook = effectiveMedium === "book";
+
+  $("item-status-want-label").textContent = isBook ? "To Read" : "To Watch";
+  $("item-status-consumed-label").textContent = isBook ? "Read" : "Watched";
+  $("item-title-input").placeholder = manualMedium === "book" ? "e.g. The Secret History" : "e.g. The Wailing";
+  $("item-creator-label").textContent = manualMedium === "book" ? "Author" : "Director";
+  $("item-extra-label").textContent = manualMedium === "book" ? "Translator" : "Trailer URL";
+  $("item-research-hint").textContent = isBook
+    ? "Looks up author, year, genres, summary & cover, then flips to Manual to review and save."
+    : "Looks up director, year, genres, summary, cover & trailer, then flips to Manual to review and save.";
+
+  document.querySelectorAll("#item-autofill-medium-toggle .modal-seg-btn").forEach((btn) => {
+    const active = btn.dataset.autofillMedium === autofillMedium;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  document.querySelectorAll("#item-medium-toggle .modal-seg-btn").forEach((btn) => {
+    const active = btn.dataset.itemMedium === manualMedium;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  document.querySelectorAll("#item-status-toggle .modal-seg-btn").forEach((btn) => {
+    const active = btn.dataset.itemStatus === status;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+
+  const ratingWrap = $("item-rating-picker");
+  const showRating = status === "consumed";
+  ratingWrap.hidden = !showRating;
+  ratingWrap.replaceChildren();
+  if (showRating) {
+    for (const r of RATING_TIERS) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const active = rating === r.value;
+      btn.className = `shelf-rating-chip${active ? " active" : ""}`;
+      btn.dataset.ratingTier = r.tier;
+      btn.setAttribute("aria-pressed", String(active));
+      const em = document.createElement("span");
+      em.className = "rating-emoji";
+      em.setAttribute("aria-hidden", "true");
+      em.textContent = r.emoji;
+      const lbl = document.createElement("span");
+      lbl.textContent = r.value;
+      btn.append(em, lbl);
+      btn.addEventListener("click", () => {
+        $("item-rating-input").value = rating === r.value ? "" : r.value;
+        syncItemDialogUi();
+      });
+      ratingWrap.append(btn);
+    }
+  }
+}
+
+async function runItemAutofill() {
+  const query = $("item-autofill-text").value.trim();
+  const file = _itemAutofillFile;
+  const errEl = $("item-autofill-error");
+  errEl.hidden = true;
+  errEl.textContent = "";
+
+  if (!query && !file) {
+    errEl.textContent = "Type a title/URL or paste a book cover, movie poster, or screenshot first.";
+    errEl.hidden = false;
+    $("item-autofill-text").focus();
+    return;
+  }
+
+  if (_itemAutofillAbort) _itemAutofillAbort.abort();
+  const ctrl = new AbortController();
+  _itemAutofillAbort = ctrl;
+
+  const afBtn = $("item-autofill-submit-btn");
+  afBtn.disabled = true;
+  setLabelWithRobotIcon(afBtn, "Researching...");
+
+  const form = new FormData();
+  form.append("medium", $("item-autofill-medium-input").value || "auto");
+  if (query) form.append("query", query);
+  if (file) form.append("file", file);
+
+  try {
+    const res = await fetch("/api/library/research-preview", {
+      method: "POST",
+      credentials: "same-origin",
+      body: form,
+      signal: ctrl.signal,
+    });
+    if (res.status === 401) {
+      showAuthGate();
+      return;
+    }
+    const raw = await res.text();
+    let data = {};
+    try {
+      data = raw ? JSON.parse(raw) : {};
+    } catch {
+      data = { detail: raw };
+    }
+    if (!res.ok) {
+      throw new Error(data.detail || data.error || `Autofill failed (${res.status})`);
+    }
+    if (ctrl.signal.aborted || !$("item-dialog").open) return;
+
+    const found = data.item || {};
+    const resolvedMedium = found.medium === "movie" ? "movie" : "book";
+    $("item-medium-input").value = resolvedMedium;
+
+    const filled = [];
+    const setField = (id, val) => {
+      const el = $(id);
+      const clean = val === null || val === undefined ? "" : String(val).trim();
+      el.value = clean;
+      if (clean) filled.push(el);
+    };
+
+    setField("item-title-input", found.title || query);
+    setField("item-creator-input", found.creator || "");
+    setField("item-year-input", found.release_year || "");
+    setField("item-genres-input", Array.isArray(found.genres) ? found.genres.join(", ") : "");
+    setField("item-subgenre-input", found.subgenre || "");
+    setField("item-extra-input", resolvedMedium === "book" ? (found.translator || "") : (found.trailer_url || ""));
+    setField("item-desc-input", found.description || "");
+    $("item-cover-url-input").value = found.cover_url || "";
+    $("item-length-input").value = found.runtime_or_pages || "";
+
+    const banner = $("item-autofilled-banner");
+    const bannerText = $("item-autofilled-banner-text");
+    const coverImg = $("item-autofilled-cover");
+    const extras = [found.runtime_or_pages, found.verified ? "verified" : ""].filter(Boolean).join(" · ");
+    bannerText.textContent = extras
+      ? `Autofilled (${extras}) — review & save`
+      : "Autofilled — review & save";
+    if (found.cover_url) {
+      coverImg.src = found.cover_url;
+      coverImg.hidden = false;
+    } else {
+      coverImg.hidden = true;
+      coverImg.removeAttribute("src");
+    }
+    banner.hidden = false;
+
+    setItemDialogMode("manual");
+    flashItemAutofilledFields(filled);
+    if ($("item-title-input").value.trim()) {
+      $("item-dialog-submit").focus();
+    } else {
+      $("item-title-input").focus();
+    }
+  } catch (err) {
+    if (err?.name === "AbortError") return;
+    errEl.textContent = err?.message || "Could not autofill details.";
+    errEl.hidden = false;
+  } finally {
+    if (_itemAutofillAbort === ctrl) _itemAutofillAbort = null;
+    afBtn.disabled = false;
+    setLabelWithRobotIcon(afBtn, "Research & Fill");
+  }
 }
 
 // ── AI Curator Split-Pane & Zero-Leak Proposal Streaming ─────────────────────
@@ -1604,9 +1963,10 @@ function setAdvisorOpen(open, { persist = true } = {}) {
   layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
   const isNarrow = window.innerWidth <= 960;
   $("advisor-scrim").hidden = !(state.advisorOpen && isNarrow);
-  $("toggle-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
-  $("mobile-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
-  $("suite-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
+  const advBtn = $("toggle-advisor-btn");
+  advBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  advBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Curator" : "Open AI Curator");
+  advBtn.title = state.advisorOpen ? "Close AI Curator (Ctrl/⌘+. or A)" : "AI Curator (Ctrl/⌘+. or A)";
   if (persist && !isNarrow) {
     localStorage.setItem(LS.advisorOpen, String(state.advisorOpen));
   }
@@ -1970,10 +2330,10 @@ function wireAdvisorResizer() {
 
 function wireEvents() {
   wirePopoverAnchorFallback($("suite-switcher-btn"), $("suite-switcher-popover"));
-  wirePopoverAnchorFallback($("shortcuts-btn"), $("shortcuts-popover"));
   wireDialogLightDismissFallback($("item-dialog"));
   wireDialogLightDismissFallback($("csv-dialog"));
   wireDialogLightDismissFallback($("confirm-dialog"));
+  wireDialogLightDismissFallback($("shortcuts-dialog"));
   wireAdvisorResizer();
 
   $("dev-login-btn").addEventListener("click", async () => {
@@ -1986,8 +2346,16 @@ function wireEvents() {
     }
   });
 
-  $("logout-btn").addEventListener("click", signOut);
-  $("suite-logout-btn").addEventListener("click", signOut);
+  $("suite-logout-btn").addEventListener("click", () => {
+    hidePopoverSafe($("suite-switcher-popover"));
+    signOut();
+  });
+
+  $("suite-shortcuts-btn").addEventListener("click", () => {
+    hidePopoverSafe($("suite-switcher-popover"));
+    $("shortcuts-dialog").showModal();
+  });
+  $("shortcuts-dialog-close").addEventListener("click", () => $("shortcuts-dialog").close("cancel"));
 
   // Tabs & Medium
   document.querySelectorAll(".tab-btn, .mobile-nav-btn").forEach((btn) => {
@@ -1999,23 +2367,13 @@ function wireEvents() {
 
   // Topbar & Suite shortcuts
   $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("mobile-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("suite-advisor-btn").addEventListener("click", () => {
-    hidePopoverSafe($("suite-switcher-popover"));
-    setAdvisorOpen(!state.advisorOpen);
-  });
   $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
   $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
   $("topbar-add-btn").addEventListener("click", () => openItemDialog());
-  $("suite-add-btn").addEventListener("click", () => {
-    hidePopoverSafe($("suite-switcher-popover"));
-    openItemDialog();
-  });
   $("suite-export-btn").addEventListener("click", () => {
     hidePopoverSafe($("suite-switcher-popover"));
     window.location.href = "/api/export?format=json";
   });
-  $("sync-pill-btn").addEventListener("click", () => setActiveTab("taste"));
 
   // Explore Home actions
   $("seed-form").addEventListener("submit", (e) => {
@@ -2053,11 +2411,6 @@ function wireEvents() {
     syncHash();
   });
   $("reroll-btn").addEventListener("click", () => refineExploration({ reroll: true }));
-  $("ask-curator-trail-btn").addEventListener("click", async () => {
-    setAdvisorOpen(true);
-    await ensureAdvisorLoaded();
-    $("advisor-input").focus();
-  });
   $("delete-trail-btn").addEventListener("click", async () => {
     if (!state.activeTrail) return;
     const ok = await confirmModal("Delete trail", `Delete exploration trail "${state.activeTrail.title}"?`, "Delete");
@@ -2151,45 +2504,199 @@ function wireEvents() {
     }
   });
 
-  // Item modal
-  $("item-medium-input").addEventListener("change", (e) => updateItemDialogLabels(e.target.value));
+  // Item modal (Autofill | Manual)
+  document.querySelectorAll("#item-mode-toggle .modal-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.itemMode;
+      if (next === "manual" && !$("item-title-input").value.trim()) {
+        const draft = $("item-autofill-text").value.trim();
+        if (draft && !/^https?:\/\//i.test(draft) && !draft.includes("\n")) {
+          $("item-title-input").value = draft;
+        }
+      }
+      setItemDialogMode(next, { focusField: true });
+    });
+  });
+  document.querySelectorAll("#item-autofill-medium-toggle .modal-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = btn.dataset.autofillMedium;
+      $("item-autofill-medium-input").value = val;
+      if (val === "book" || val === "movie") {
+        $("item-medium-input").value = val;
+      }
+      syncItemDialogUi();
+    });
+  });
+  document.querySelectorAll("#item-medium-toggle .modal-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      $("item-medium-input").value = btn.dataset.itemMedium;
+      syncItemDialogUi();
+    });
+  });
+  document.querySelectorAll("#item-status-toggle .modal-seg-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.itemStatus;
+      $("item-status-input").value = next;
+      if (next !== "consumed") {
+        $("item-rating-input").value = "";
+      }
+      syncItemDialogUi();
+    });
+  });
+
+  $("item-autofill-browse-btn").addEventListener("click", () => $("item-autofill-file").click());
+  $("item-autofill-file").addEventListener("change", () => {
+    const f = $("item-autofill-file").files?.[0];
+    if (f) setItemAutofillFile(f);
+  });
+  $("item-autofill-clear-file").addEventListener("click", () => clearItemAutofillFile());
+  $("item-autofill-submit-btn").addEventListener("click", () => runItemAutofill());
+  $("item-autofill-text").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey || (!e.shiftKey && !$("item-autofill-text").value.includes("\n")))) {
+      e.preventDefault();
+      runItemAutofill();
+    }
+  });
+
+  const itemDlg = $("item-dialog");
+  const itemDropzone = $("item-autofill-dropzone");
+  window.addEventListener("paste", (e) => {
+    if (!itemDlg.open || _itemDialogMode !== "autofill") return;
+    const dt = e.clipboardData;
+    if (!dt) return;
+    let file = null;
+    for (const item of dt.items || []) {
+      if (item.kind === "file") {
+        const cand = item.getAsFile();
+        if (isItemExtractableFile(cand)) {
+          file = cand;
+          break;
+        }
+      }
+    }
+    if (!file) {
+      for (const cand of dt.files || []) {
+        if (isItemExtractableFile(cand)) {
+          file = cand;
+          break;
+        }
+      }
+    }
+    if (file) {
+      e.preventDefault();
+      setItemAutofillFile(file);
+    }
+  });
+  itemDlg.addEventListener("dragenter", (e) => {
+    if (_itemDialogMode !== "autofill") return;
+    if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+    e.preventDefault();
+    _itemDragDepth += 1;
+    itemDropzone.classList.add("drag-over");
+  });
+  itemDlg.addEventListener("dragover", (e) => {
+    if (_itemDialogMode !== "autofill") return;
+    if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  });
+  itemDlg.addEventListener("dragleave", (e) => {
+    if (_itemDialogMode !== "autofill") return;
+    if (!Array.from(e.dataTransfer?.types || []).includes("Files")) return;
+    _itemDragDepth = Math.max(0, _itemDragDepth - 1);
+    if (_itemDragDepth === 0) itemDropzone.classList.remove("drag-over");
+  });
+  itemDlg.addEventListener("drop", (e) => {
+    if (_itemDialogMode !== "autofill") return;
+    const files = e.dataTransfer?.files;
+    if (!files?.length) return;
+    e.preventDefault();
+    _itemDragDepth = 0;
+    itemDropzone.classList.remove("drag-over");
+    const cand = Array.from(files).find(isItemExtractableFile);
+    if (cand) setItemAutofillFile(cand);
+    else {
+      const errEl = $("item-autofill-error");
+      errEl.textContent = "Please drop a PNG, JPEG, WebP, GIF, HEIC image or PDF.";
+      errEl.hidden = false;
+    }
+  });
+  itemDlg.addEventListener("close", () => {
+    resetItemAutofillState();
+  });
+
   $("item-dialog-close").addEventListener("click", () => $("item-dialog").close());
   $("item-dialog-cancel").addEventListener("click", () => $("item-dialog").close());
   $("item-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (_itemDialogMode === "autofill") {
+      await runItemAutofill();
+      return;
+    }
     const editId = $("item-edit-id").value.trim();
     const medium = $("item-medium-input").value;
+    const status = $("item-status-input").value;
+    const title = $("item-title-input").value.trim();
+    const rating = status === "consumed" ? $("item-rating-input").value : "";
+    if (!title) {
+      $("item-title-input").focus();
+      return;
+    }
+
+    const submitBtn = $("item-dialog-submit");
+    const submitLabel = submitBtn.querySelector("span");
+    const prevLabel = submitLabel.textContent;
+    submitBtn.disabled = true;
+    submitLabel.textContent = "Saving...";
+
     const payload = {
       medium,
-      status: $("item-status-input").value,
-      title: $("item-title-input").value.trim(),
+      status,
+      title,
       creator: $("item-creator-input").value.trim(),
       release_year: $("item-year-input").value.trim() || null,
       genres: $("item-genres-input").value.trim(),
       subgenre: $("item-subgenre-input").value.trim(),
-      rating: $("item-rating-input").value,
+      rating,
       translator: medium === "book" ? $("item-extra-input").value.trim() : "",
       trailer_url: medium === "movie" ? $("item-extra-input").value.trim() : "",
+      cover_url: $("item-cover-url-input").value.trim(),
+      runtime_or_pages: $("item-length-input").value.trim(),
       description: $("item-desc-input").value.trim(),
       notes: $("item-notes-input").value.trim(),
     };
+
     try {
       if (editId) {
         await apiJson(`/api/library/${encodeURIComponent(editId)}`, {
           method: "PATCH",
           body: JSON.stringify(payload),
         });
+        $("item-dialog").close();
+        showToast(`Saved "${title}".`);
       } else {
-        await apiJson("/api/library", {
+        const res = await apiJson("/api/library", {
           method: "POST",
-          body: JSON.stringify(payload),
+          body: JSON.stringify({ ...payload, source: "manual" }),
         });
+        $("item-dialog").close();
+        const saved = res.item || {};
+        const detail = [saved.creator, saved.release_year].filter(Boolean).join(", ");
+        const displayTitle = detail ? `"${saved.title || title}" (${detail})` : `"${saved.title || title}"`;
+        const syncTarget = state.sync?.name || "connector";
+        showToast(
+          res.sync_queued
+            ? `Added ${displayTitle} — syncing to ${syncTarget}.`
+            : `Added ${displayTitle}.`
+        );
       }
-      $("item-dialog").close();
-      showToast(`Saved "${payload.title}".`);
       await refreshAllData();
     } catch (err) {
       showToast(err.message || "Could not save item.");
+    } finally {
+      submitBtn.disabled = false;
+      submitLabel.textContent = prevLabel;
     }
   });
 
@@ -2274,6 +2781,14 @@ function wireEvents() {
   // Global keyboard shortcuts
   document.addEventListener("keydown", (e) => {
     if ($("app-shell").hidden) return;
+    const tag = (e.target?.tagName || "").toLowerCase();
+    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+    const shortcutsDialog = $("shortcuts-dialog");
+    if (e.key === "?" && !inEditable && !e.metaKey && !e.ctrlKey && !e.altKey && shortcutsDialog?.open) {
+      e.preventDefault();
+      shortcutsDialog.close("cancel");
+      return;
+    }
     if (document.querySelector("dialog:modal")) return;
     if (e.key === "Escape" && state.advisorOpen && window.innerWidth <= 960) {
       setAdvisorOpen(false);
@@ -2284,8 +2799,8 @@ function wireEvents() {
       setAdvisorOpen(!state.advisorOpen);
       return;
     }
-    const tag = (e.target?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+    if (inEditable) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === "a") {
       e.preventDefault();
       setAdvisorOpen(!state.advisorOpen);
@@ -2302,6 +2817,10 @@ function wireEvents() {
     } else if (e.key === "n") {
       e.preventDefault();
       openItemDialog();
+    } else if (e.key === "?") {
+      e.preventDefault();
+      hidePopoverSafe($("suite-switcher-popover"));
+      shortcutsDialog?.showModal();
     }
   });
 

@@ -1,33 +1,26 @@
 from __future__ import annotations
 
 import base64
-import io
-import json
 import logging
 import math
 import re
 from typing import Any
 
-import requests
-
 from app.config import Settings
 from app.privacy import mask_account_number
+from toolbox_core.gemini_extract import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_MAX_MEDIA_BYTES,
+    ExtractionError,
+    extract_structured_json,
+    prepare_media_part,
+)
 
 logger = logging.getLogger("portfolio_planner.extractor")
 
-HELIUM_MODEL = "gemini-helium"
-MAX_EXTRACT_BYTES = 12 * 1024 * 1024  # 12 MB
-SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif"}
-
-_EXT_TO_MIME = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-    ".heic": "image/heic",
-    ".heif": "image/heif",
-}
+HELIUM_MODEL = DEFAULT_GEMINI_MODEL
+MAX_EXTRACT_BYTES = DEFAULT_MAX_MEDIA_BYTES
+SUPPORTED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".pdf"}
 
 _CASH_TICKERS = {
     "CASH",
@@ -45,56 +38,20 @@ _CASH_TICKERS = {
 }
 
 
-class ExtractionError(RuntimeError):
-    """Raised when screenshot extraction cannot complete."""
-
-    def __init__(self, message: str, *, status_code: int = 502) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
 def normalize_screenshot_bytes(
     raw_bytes: bytes,
     filename: str = "screenshot.png",
     content_type: str = "",
 ) -> tuple[bytes, str]:
-    """Validate screenshot upload and transcode HEIC/HEIF to PNG for Gemini vision."""
-    if not raw_bytes:
-        raise ExtractionError("Uploaded screenshot is empty.", status_code=400)
-    if len(raw_bytes) > MAX_EXTRACT_BYTES:
-        raise ExtractionError("Screenshot exceeds 12 MB limit.", status_code=413)
-
-    ext = ""
-    if filename and "." in filename:
-        ext = "." + filename.rsplit(".", 1)[-1].lower()
-    ct = (content_type or "").split(";")[0].strip().lower()
-
-    if ext in _EXT_TO_MIME:
-        mime = _EXT_TO_MIME[ext]
-    elif ct.startswith("image/"):
-        mime = ct
-    else:
-        raise ExtractionError(
-            f"Unsupported image format ({ext or ct or 'unknown'}). Use PNG, JPG, WebP, GIF, or HEIC.",
-            status_code=400,
-        )
-
-    if mime in {"image/heic", "image/heif"} or ext in {".heic", ".heif"}:
-        try:
-            import pillow_heif
-            from PIL import Image, ImageOps
-
-            pillow_heif.register_heif_opener()
-            with Image.open(io.BytesIO(raw_bytes)) as img:
-                converted = ImageOps.exif_transpose(img).convert("RGB")
-                buf = io.BytesIO()
-                converted.save(buf, format="PNG")
-                return buf.getvalue(), "image/png"
-        except Exception as exc:
-            logger.warning("HEIC conversion failed: %s", exc)
-            raise ExtractionError("Failed to decode HEIC/HEIF screenshot.", status_code=400) from exc
-
-    return raw_bytes, mime
+    """Validate uploaded screenshot/PDF, transcode HEIC, and optionally resize via toolbox_core."""
+    part, final_mime = prepare_media_part(
+        raw_bytes,
+        content_type,
+        filename,
+        max_bytes=MAX_EXTRACT_BYTES,
+    )
+    encoded = str((part.get("inline_data") or {}).get("data") or "")
+    return base64.b64decode(encoded), final_mime
 
 
 _EXTRACTION_SCHEMA: dict[str, Any] = {
@@ -116,6 +73,11 @@ _EXTRACTION_SCHEMA: dict[str, Any] = {
                     "price_usd": {"type": "NUMBER", "nullable": True},
                     "market_value_usd": {"type": "NUMBER", "nullable": True},
                     "cost_basis_usd": {"type": "NUMBER", "nullable": True},
+                    "rebalance_policy": {
+                        "type": "STRING",
+                        "enum": ["normal", "attrition_only"],
+                    },
+                    "daf_priority": {"type": "BOOLEAN"},
                     "is_cash": {"type": "BOOLEAN"},
                     "has_short_term_lots": {"type": "BOOLEAN"},
                 },
@@ -126,8 +88,8 @@ _EXTRACTION_SCHEMA: dict[str, Any] = {
 }
 
 
-_SYSTEM_PROMPT = """You are a financial document & brokerage screenshot extractor.
-Extract portfolio holdings visible in the provided brokerage screenshot or position detail image.
+_SYSTEM_PROMPT = """You are a financial document, brokerage screenshot, and holding-note extractor.
+Extract portfolio holdings visible in the provided brokerage screenshot, PDF, or pasted text snippet.
 
 Rules:
 - Extract EVERY visible holding row (stocks, ETFs, mutual funds, bonds, money market, cash sweep).
@@ -138,6 +100,8 @@ Rules:
 - price_usd: per-share price in USD if visible, else null.
 - market_value_usd: current market value / balance in USD (positive number; omit commas/currency signs).
 - cost_basis_usd: total cost basis in USD (NOT per-share average cost; if only avg cost per share and shares are shown, multiply shares * avg cost). Use null if cost basis is not shown.
+- rebalance_policy: "attrition_only" ONLY if explicitly described as legacy, do-not-sell, or attrition-only; otherwise "normal".
+- daf_priority: true ONLY if explicitly marked for DAF gifting or charitable donation; otherwise false.
 - is_cash: true for cash balances, settlement funds, or money-market funds (e.g. SPAXX, VMFXX, SWVXX, Core Cash).
 - has_short_term_lots: true only if explicitly labeled as short-term (<1 year).
 - account_name / institution / as_of_date (YYYY-MM-DD): include if clearly shown, otherwise "".
@@ -204,6 +168,9 @@ def _normalize_extracted_payload(raw: dict[str, Any]) -> dict[str, Any]:
         if not name:
             name = raw_ticker or "Holding"
 
+        policy_raw = str(item.get("rebalance_policy") or "normal").strip().lower()
+        rebalance_policy = "attrition_only" if policy_raw == "attrition_only" else "normal"
+
         holdings.append(
             {
                 "ticker": raw_ticker,
@@ -212,6 +179,8 @@ def _normalize_extracted_payload(raw: dict[str, Any]) -> dict[str, Any]:
                 "price_usd": round(price, 4) if price is not None else None,
                 "market_value_usd": round(value, 2) if value is not None else 0.0,
                 "cost_basis_usd": round(basis, 2) if basis is not None else None,
+                "rebalance_policy": rebalance_policy,
+                "daf_priority": bool(item.get("daf_priority")),
                 "is_cash": is_cash,
                 "has_short_term_lots": bool(item.get("has_short_term_lots")),
             }
@@ -230,31 +199,8 @@ def _normalize_extracted_payload(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _extract_json_text(text: str) -> dict[str, Any]:
-    cleaned = (text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return parsed
-    except json.JSONDecodeError:
-        pass
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start != -1 and end > start:
-        try:
-            parsed = json.loads(cleaned[start : end + 1])
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-    raise ExtractionError("Could not parse structured holdings JSON from Gemini response.", status_code=502)
-
-
 class GeminiHoldingExtractor:
-    """Fast multimodal brokerage screenshot extractor backed by Gemini Helium."""
+    """Fast multimodal brokerage screenshot, PDF, and text extractor backed by Gemini Helium."""
 
     def __init__(self, settings: Settings, *, model: str = HELIUM_MODEL, timeout: int = 60) -> None:
         self.settings = settings
@@ -264,99 +210,45 @@ class GeminiHoldingExtractor:
     def extract(
         self,
         *,
-        raw_bytes: bytes,
-        mime_type: str,
+        raw_bytes: bytes | None = None,
+        mime_type: str = "",
+        filename: str = "",
+        text: str = "",
         mode: str = "table",
     ) -> dict[str, Any]:
-        api_key = (self.settings.gemini_api_key or "").strip()
-        if not api_key:
+        clean_text = (text or "").strip()
+        has_media = raw_bytes is not None and len(raw_bytes) > 0
+        if not has_media and not clean_text:
             raise ExtractionError(
-                "Screenshot extraction is unavailable because GEMINI_API_KEY is not configured on this server.",
-                status_code=503,
+                "Provide pasted holding text or a brokerage screenshot/PDF to extract.",
+                status_code=400,
             )
 
         hint = (
-            "Extract the primary holding shown in this screenshot for prefilling a single holding form (if multiple holdings are visible, include all of them in order with the most prominent first)."
+            "Extract the primary holding shown for prefilling a single holding form "
+            "(if multiple holdings are visible, include all of them in order with the most prominent first)."
             if mode == "single"
-            else "Extract all brokerage holding rows visible in this screenshot."
+            else "Extract all brokerage holding rows visible."
         )
+        prompt_text = f"{hint}\n\nPasted holding text / notes:\n{clean_text[:20000]}" if clean_text else hint
 
-        body: dict[str, Any] = {
-            "systemInstruction": {"parts": [{"text": _SYSTEM_PROMPT}]},
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [
-                        {"text": hint},
-                        {
-                            "inline_data": {
-                                "mime_type": mime_type,
-                                "data": base64.b64encode(raw_bytes).decode("ascii"),
-                            }
-                        },
-                    ],
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseSchema": _EXTRACTION_SCHEMA,
-                "temperature": 0.1,
-                "thinkingConfig": {"thinkingLevel": "LOW"},
-            },
-        }
-
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.model}:generateContent"
-        try:
-            resp = requests.post(
-                url,
-                headers={
-                    "x-goog-api-key": api_key,
-                    "Content-Type": "application/json",
-                },
-                json=body,
-                timeout=self.timeout,
-            )
-        except requests.RequestException as exc:
-            logger.warning("Gemini screenshot extraction request error: %s", exc)
-            raise ExtractionError(f"Could not reach Gemini API: {exc}", status_code=502) from exc
-
-        if resp.status_code >= 400:
-            err_msg = ""
-            try:
-                err_msg = str(resp.json().get("error", {}).get("message") or "")
-            except Exception:
-                err_msg = resp.text[:240]
-            logger.warning("Gemini screenshot extraction HTTP %s: %s", resp.status_code, err_msg)
-            raise ExtractionError(
-                f"Screenshot extraction failed (HTTP {resp.status_code}): {err_msg or 'upstream error'}",
-                status_code=502,
-            )
-
-        data = resp.json()
-        candidates = data.get("candidates") or []
-        text_parts: list[str] = []
-        if candidates and isinstance(candidates[0], dict):
-            content = candidates[0].get("content") or {}
-            for part in content.get("parts") or []:
-                if isinstance(part, dict) and part.get("text"):
-                    text_parts.append(str(part["text"]))
-
-        raw_text = "\n".join(text_parts).strip()
-        if not raw_text:
-            raise ExtractionError("Gemini returned an empty response for this screenshot.", status_code=502)
-
-        parsed = _extract_json_text(raw_text)
+        parsed = extract_structured_json(
+            api_key=self.settings.gemini_api_key,
+            system_prompt=_SYSTEM_PROMPT,
+            response_schema=_EXTRACTION_SCHEMA,
+            text=prompt_text,
+            media_bytes=raw_bytes if has_media else None,
+            mime_type=mime_type,
+            filename=filename,
+            model=self.model,
+            timeout=float(self.timeout),
+            temperature=0.1,
+            max_bytes=MAX_EXTRACT_BYTES,
+            thinking_level="LOW",
+        )
         normalized = _normalize_extracted_payload(parsed)
-
-        meta = data.get("usageMetadata") or {}
-        usage = {
-            "input_tokens": int(meta.get("promptTokenCount") or 0),
-            "output_tokens": int(meta.get("candidatesTokenCount") or 0),
-            "cached_tokens": int(meta.get("cachedContentTokenCount") or 0),
-            "total_tokens": int(meta.get("totalTokenCount") or 0),
-        }
         return {
             "extracted": normalized,
             "model": self.model,
-            "usage": usage,
+            "usage": {},
         }

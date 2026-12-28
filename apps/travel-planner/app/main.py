@@ -1797,7 +1797,7 @@ def create_travel_app(
             "target": target.strip().lower(),
             "trip_context": trip_context,
         }
-        if clean_snippet and not file_bytes:
+        if clean_snippet:
             extract_kwargs["snippet_text"] = clean_snippet
 
         try:

@@ -6,7 +6,7 @@
  * - Plain-text / Markdown itinerary digest generator
  */
 
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=14";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=17";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -18,11 +18,15 @@ const UI_ICON_PATHS = {
   "arrow-up-right": "M5 11L11 5M6 5h5v5",
   "chevron-left": "M10 3.5L5.5 8 10 12.5",
   "chevron-right": "M6 3.5L10.5 8 6 12.5",
+  close: "M4 4l8 8M12 4l-8 8",
 };
 
-export function makeUiIcon(kind) {
+export function makeUiIcon(kind, extraClass = "") {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "ui-icon");
+  const isSm = extraClass.includes("ui-icon-sm");
+  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+  svg.setAttribute("width", isSm ? "12" : "14");
+  svg.setAttribute("height", isSm ? "12" : "14");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -33,6 +37,36 @@ export function makeUiIcon(kind) {
   const path = document.createElementNS(SVG_NS, "path");
   path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
   svg.append(path);
+  return svg;
+}
+
+export function makeRobotIcon(size = 14) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ui-icon robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const mk = (tag, attrs) => {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+  svg.append(
+    mk("line", { x1: 12, y1: 3.4, x2: 12, y2: 6.5 }),
+    mk("circle", { cx: 12, cy: 2.9, r: 1.25, fill: "currentColor", stroke: "none" }),
+    mk("rect", { x: 4.5, y: 6.5, width: 15, height: 12.5, rx: 3.5 }),
+    mk("path", { d: "M2.25 11v3.5M21.75 11v3.5" }),
+    mk("circle", { cx: 9.25, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }),
+    mk("circle", { cx: 14.75, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }),
+    mk("path", { d: "M9.5 15.6h5" }),
+  );
   return svg;
 }
 

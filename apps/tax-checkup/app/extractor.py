@@ -1,36 +1,68 @@
 from __future__ import annotations
 
-import base64
-import json
 import logging
-import mimetypes
-from io import BytesIO
+import re
 from pathlib import Path
 from typing import Any
 
-import requests
-
 from app.config import Settings
-from app.privacy import extract_pdf_text_bytes, parse_tax_text_locally, scrub_text
+from app.privacy import extract_pdf_text_bytes, parse_tax_text_locally, scrub_pii, scrub_text
+from toolbox_core.gemini_extract import (
+    DEFAULT_GEMINI_MODEL,
+    HEIC_MIMES,
+    SUPPORTED_MEDIA_MIMES,
+    ExtractionError,
+    extract_structured_json,
+    resolve_media_mime,
+)
 
 logger = logging.getLogger("tax_checkup.extractor")
 
-GEMINI_MODEL = "gemini-helium"
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+GEMINI_MODEL = DEFAULT_GEMINI_MODEL
 MAX_EXTRACT_BYTES = 20 * 1024 * 1024
 MAX_IMAGE_EDGE = 2200
 
-SUPPORTED_MIMES: frozenset[str] = frozenset(
-    {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
+SUPPORTED_MIMES: frozenset[str] = SUPPORTED_MEDIA_MIMES | HEIC_MIMES
+
+_VALID_INCOME_CATS = frozenset(
+    {
+        "w2",
+        "interest_bank",
+        "interest_treasury",
+        "div_ordinary",
+        "div_qualified",
+        "stcg",
+        "ltcg",
+        "ira_dist",
+        "other",
+    }
 )
-EXT_TO_MIME: dict[str, str] = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-    ".pdf": "application/pdf",
-}
+_VALID_STATE_SOURCES = frozenset({"auto", "ca", "ny", "split", "trailing_ca"})
+_VALID_DEDUCTION_CATS = frozenset(
+    {
+        "state_income_tax",
+        "property_tax",
+        "mortgage_interest",
+        "charity_cash",
+        "charity_stock",
+        "hsa",
+        "other_above_line",
+        "other_itemized",
+    }
+)
+_VALID_JURISDICTIONS = frozenset({"federal", "ca", "ny", "nyc"})
+_VALID_PAYMENT_TYPES = frozenset(
+    {
+        "estimated_q1",
+        "estimated_q2",
+        "estimated_q3",
+        "estimated_q4",
+        "extension",
+        "balance_due",
+        "refund",
+    }
+)
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 TAX_DOC_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
@@ -98,10 +130,16 @@ TAX_DOC_SCHEMA: dict[str, Any] = {
                     "label": {"type": "STRING"},
                     "payer": {"type": "STRING"},
                     "amount_usd": {"type": "NUMBER"},
+                    "state_source": {
+                        "type": "STRING",
+                        "enum": ["auto", "ca", "ny", "split", "trailing_ca"],
+                    },
+                    "event_date": {"type": "STRING", "description": "ISO date YYYY-MM-DD if shown, else empty."},
                     "fed_withheld_usd": {"type": "NUMBER"},
                     "ca_withheld_usd": {"type": "NUMBER"},
                     "ny_withheld_usd": {"type": "NUMBER"},
                     "nyc_withheld_usd": {"type": "NUMBER"},
+                    "memo": {"type": "STRING"},
                 },
                 "required": ["category", "label", "amount_usd"],
             },
@@ -128,6 +166,9 @@ TAX_DOC_SCHEMA: dict[str, Any] = {
                     "recipient": {"type": "STRING"},
                     "amount_usd": {"type": "NUMBER"},
                     "cost_basis_usd": {"type": "NUMBER", "nullable": True},
+                    "event_date": {"type": "STRING", "description": "ISO date YYYY-MM-DD if shown, else empty."},
+                    "receipt_verified": {"type": "BOOLEAN"},
+                    "memo": {"type": "STRING"},
                 },
                 "required": ["category", "label", "amount_usd"],
             },
@@ -159,47 +200,6 @@ TAX_DOC_SCHEMA: dict[str, Any] = {
 }
 
 
-class ExtractionError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
-def _resolve_mime(mime_type: str, filename: str) -> str:
-    clean = (mime_type or "").split(";")[0].strip().lower()
-    if clean == "image/jpg":
-        clean = "image/jpeg"
-    if clean in SUPPORTED_MIMES:
-        return clean
-    ext = Path(filename or "").suffix.lower()
-    if ext in EXT_TO_MIME:
-        return EXT_TO_MIME[ext]
-    guessed = (mimetypes.guess_type(filename or "")[0] or "").lower()
-    return "image/jpeg" if guessed == "image/jpg" else (guessed or clean)
-
-
-def _resize_image_if_large(raw_bytes: bytes, mime: str) -> tuple[bytes, str]:
-    if mime not in {"image/jpeg", "image/png", "image/webp"} or len(raw_bytes) <= 4 * 1024 * 1024:
-        return raw_bytes, mime
-    try:
-        from PIL import Image, ImageOps
-
-        with Image.open(BytesIO(raw_bytes)) as img:
-            img = ImageOps.exif_transpose(img)
-            if max(img.size) > MAX_IMAGE_EDGE:
-                img.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
-                buf = BytesIO()
-                fmt = "PNG" if mime == "image/png" else ("WEBP" if mime == "image/webp" else "JPEG")
-                if fmt == "JPEG":
-                    img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
-                else:
-                    img.save(buf, format=fmt)
-                return buf.getvalue(), mime
-    except Exception:
-        pass
-    return raw_bytes, mime
-
-
 def _opt_num(val: Any) -> float | None:
     if val in (None, ""):
         return None
@@ -209,70 +209,43 @@ def _opt_num(val: Any) -> float | None:
         return None
 
 
-def extract_tax_document(
-    settings: Settings,
-    raw_bytes: bytes,
-    *,
-    mime_type: str = "",
-    filename: str = "",
-) -> dict[str, Any]:
-    """
-    Privacy-first tax document & prior-year 1040/CA-540 extractor:
-    - Digital PDFs: extracts text locally and scrubs SSNs/EINs/IP PINs/routing/addresses BEFORE sending text to Gemini.
-    - Falls back cleanly to local deterministic regex parsing if GEMINI_API_KEY is unset or Gemini fails.
-    - Raw bytes are never persisted to disk.
-    """
-    if not raw_bytes:
-        raise ExtractionError("Uploaded file is empty.", status_code=400)
-    if len(raw_bytes) > MAX_EXTRACT_BYTES:
-        raise ExtractionError("File exceeds 20 MiB limit.", status_code=413)
+def _clean_iso_date(val: Any) -> str:
+    s = str(val or "").strip()[:10]
+    return s if _ISO_DATE_RE.match(s) else ""
 
-    resolved_mime = _resolve_mime(mime_type, filename)
-    if resolved_mime not in SUPPORTED_MIMES:
-        raise ExtractionError(
-            f"Unsupported file type '{resolved_mime or 'unknown'}'. Upload a PDF, PNG, JPEG, or WebP.",
-            status_code=400,
+
+def _merge_redactions(target: dict[str, int], extra: dict[str, int]) -> dict[str, int]:
+    merged = dict(target)
+    for k, v in (extra or {}).items():
+        if v:
+            merged[k] = merged.get(k, 0) + int(v)
+    return merged
+
+
+def _build_system_prompt(entry_kind: str) -> str:
+    focus = ""
+    if entry_kind == "income":
+        focus = (
+            "\n- FOCUS: The user is autofilling a single Income & Withholding form. "
+            "Prioritize populating `suggested_income` with exact category, label, payer, amount_usd, "
+            "state_source (`auto`, `ca`, `ny`, `split`, or `trailing_ca`), event_date (YYYY-MM-DD if shown), "
+            "all withholding boxes (`fed_withheld_usd`, `ca_withheld_usd`, `ny_withheld_usd`, `nyc_withheld_usd`), and a concise non-PII memo."
+        )
+    elif entry_kind == "deduction":
+        focus = (
+            "\n- FOCUS: The user is autofilling a single Deduction form (Form 1098, property tax bill, HSA, or charity/DAF receipt). "
+            "Prioritize populating `suggested_deductions` with exact category, label, recipient, amount_usd (or FMV), "
+            "cost_basis_usd (for appreciated stock gifts, else null), event_date (YYYY-MM-DD if shown), receipt_verified, and a concise non-PII memo."
+        )
+    elif entry_kind == "payment":
+        focus = (
+            "\n- FOCUS: The user is autofilling a single Tax Payment form (IRS Direct Pay, EFTPS, CA FTB Web Pay, or NY DTF confirmation). "
+            "Prioritize populating `suggested_payments` with exact tax_year, jurisdiction (`federal`, `ca`, `ny`, `nyc`), "
+            "payment_type (`estimated_q1`..`estimated_q4`, `extension`, `balance_due`, `refund`), pay_date (YYYY-MM-DD), amount_usd, and concise non-PII memo."
         )
 
-    pii_redactions: dict[str, int] = {}
-    scrubbed_text = ""
-    is_scanned_pdf = False
-    local_result: dict[str, Any] = {
-        "form_type": "Other",
-        "tax_year": None,
-        "issuer": Path(filename or "Tax Document").stem[:80],
-        "account_mask": "",
-        "suggested_income": [],
-        "suggested_deductions": [],
-        "suggested_payments": [],
-        "prior_return_summary": None,
-        "notes": "",
-        "extractor_mode": "local_regex",
-    }
-
-    if resolved_mime == "application/pdf":
-        pdf_info = extract_pdf_text_bytes(raw_bytes)
-        pii_redactions = pdf_info["pii_redactions"]
-        scrubbed_text = pdf_info["scrubbed_text"]
-        is_scanned_pdf = bool(pdf_info["is_scanned"])
-        if scrubbed_text:
-            local_result = parse_tax_text_locally(scrubbed_text, filename)
-
-    if not settings.gemini_api_key:
-        if resolved_mime != "application/pdf" or is_scanned_pdf:
-            local_result["notes"] = (
-                (local_result.get("notes") or "")
-                + " Configure GEMINI_API_KEY for OCR on scanned PDFs/images, or enter boxes manually."
-            ).strip()
-        return {
-            **local_result,
-            "pii_redactions": pii_redactions,
-            "scrubbed_preview": scrubbed_text[:1200],
-            "raw_file_purged": True,
-        }
-
-    prompt = (
-        "Extract structured US Federal / California / New York tax form fields from this document.\n"
+    return (
+        "Extract structured US Federal / California / New York tax form fields from this document or pasted text.\n"
         "- If this is a complete filed tax return (Form 1040, CA Form 540/540NR, NY IT-201/IT-203, or combined Federal+State PDF packet):\n"
         "  1) Populate `prior_return_summary` with return_year, filing_status, Form 1040 Line 11 AGI (fed_agi_usd), Line 24 Total Tax (fed_total_tax_usd), "
         "Line 12 deduction (fed_deduction_usd), CA Form 540 Total Tax (ca_total_tax_usd), NY+NYC Total Tax (ny_total_tax_usd), any U.S. Treasury interest subtraction (treasury_interest_usd), "
@@ -283,54 +256,144 @@ def extract_tax_document(
         "  3) Populate `suggested_deductions` with Schedule A items (Line 5a state_income_tax, Line 5b property_tax, Line 8a mortgage_interest, Line 11 charity_cash, Line 12 charity_stock) "
         "and Schedule 1 HSA deduction (hsa).\n"
         "  4) Populate `suggested_payments` with Form 1040 Line 26 estimated payments and CA/NY estimated payments if shown.\n"
-        "- If this is a payment confirmation or payment history screenshot/PDF from IRS.gov, IRS Direct Pay, EFTPS, California FTB Web Pay, or NY DTF:\n"
+        "- If this is a payment confirmation or payment history screenshot/PDF/text from IRS.gov, IRS Direct Pay, EFTPS, California FTB Web Pay, or NY DTF:\n"
         "  1) Set `form_type` to `Payment-Confirmation` and leave `prior_return_summary` null.\n"
         "  2) Extract EVERY visible payment row into `suggested_payments` with exact `tax_year` (the tax period/year the payment applies to, e.g. 2025 for a 2025 Form 1040-ES paid on 2026-01-15), `jurisdiction` (`federal`, `ca`, `ny`, or `nyc`), `payment_type` (`estimated_q1`..`estimated_q4`, `extension`, `balance_due`, or `refund`), `pay_date` (YYYY-MM-DD), `amount_usd`, and a concise non-PII `memo` (e.g. 'IRS Direct Pay 1040-ES' or 'CA FTB Web Pay').\n"
-        "- If this is a standalone W-2, 1099, 1098, DAF receipt, or NYC DOF notice, leave `prior_return_summary` null.\n"
+        "- If this is a standalone W-2, 1099, 1098, DAF receipt, property tax bill, or NYC DOF notice, leave `prior_return_summary` null.\n"
         "- Separate U.S. Treasury interest (exempt from CA/NY) from regular bank interest, and separate qualified dividends from non-qualified dividends.\n"
-        "- NEVER include taxpayer names, SSNs, EINs, IP PINs, full bank/account numbers, street addresses, emails, or phone numbers in any output field.\n"
+        "- NEVER include taxpayer names, SSNs, EINs, IP PINs, full bank/account numbers, street addresses, emails, or phone numbers in any output field."
+        f"{focus}\n"
         "Return strict JSON matching the schema."
     )
-    parts: list[dict[str, Any]] = [{"text": prompt}]
-    if resolved_mime == "application/pdf" and scrubbed_text and not is_scanned_pdf:
-        parts.append({"text": f"Filename: {filename}\n\nPII-SCRUBBED TEXT:\n{scrubbed_text[:65000]}"})
-        mode_used = "gemini_scrubbed_text"
-    else:
-        prepared, final_mime = _resize_image_if_large(raw_bytes, resolved_mime)
-        parts.append(
-            {
-                "inline_data": {
-                    "mime_type": final_mime,
-                    "data": base64.b64encode(prepared).decode("ascii"),
-                }
-            }
-        )
+
+
+def extract_tax_document(
+    settings: Settings,
+    raw_bytes: bytes | None = None,
+    *,
+    mime_type: str = "",
+    filename: str = "",
+    text: str = "",
+    entry_kind: str = "",
+) -> dict[str, Any]:
+    """
+    Privacy-first tax document, prior-year 1040/CA-540, and single-entry autofill extractor:
+    - Digital PDFs & pasted text: extracts and scrubs SSNs/EINs/IP PINs/routing/addresses locally BEFORE sending text to Gemini.
+    - Supports file-only, text-only, or combined text + image/PDF inputs via ``toolbox_core.gemini_extract``.
+    - Falls back cleanly to local deterministic regex parsing if GEMINI_API_KEY is unset or Gemini fails.
+    - Raw bytes are never persisted to disk.
+    """
+    clean_text = (text or "").strip()
+    has_file = raw_bytes is not None and len(raw_bytes) > 0
+    if raw_bytes is not None and len(raw_bytes) == 0 and not clean_text:
+        raise ExtractionError("Uploaded file is empty.", status_code=400)
+    if not has_file and not clean_text:
+        raise ExtractionError("Provide pasted text or upload a PDF/image to extract.", status_code=400)
+
+    resolved_mime = ""
+    if has_file and raw_bytes is not None:
+        if len(raw_bytes) > MAX_EXTRACT_BYTES:
+            raise ExtractionError("File exceeds 20 MiB limit.", status_code=413)
+        resolved_mime = resolve_media_mime(mime_type, filename)
+        if resolved_mime not in SUPPORTED_MIMES:
+            raise ExtractionError(
+                f"Unsupported file type '{resolved_mime or 'unknown'}'. Upload a PDF, PNG, JPEG, WebP, GIF, or HEIC.",
+                status_code=400,
+            )
+
+    pii_redactions: dict[str, int] = {}
+    pdf_scrubbed_text = ""
+    is_scanned_pdf = False
+
+    if has_file and raw_bytes is not None and resolved_mime == "application/pdf":
+        pdf_info = extract_pdf_text_bytes(raw_bytes)
+        pii_redactions = _merge_redactions(pii_redactions, pdf_info["pii_redactions"])
+        pdf_scrubbed_text = pdf_info["scrubbed_text"]
+        is_scanned_pdf = bool(pdf_info["is_scanned"])
+
+    pasted_scrubbed_text = ""
+    if clean_text:
+        pasted_scrubbed_text, text_redactions = scrub_pii(clean_text)
+        pii_redactions = _merge_redactions(pii_redactions, text_redactions)
+
+    combined_scrubbed = "\n\n".join(part for part in (pasted_scrubbed_text, pdf_scrubbed_text) if part).strip()
+
+    local_result: dict[str, Any] = {
+        "form_type": "Other",
+        "tax_year": None,
+        "issuer": Path(filename or "Pasted Tax Text").stem[:80],
+        "account_mask": "",
+        "suggested_income": [],
+        "suggested_deductions": [],
+        "suggested_payments": [],
+        "prior_return_summary": None,
+        "notes": "",
+        "extractor_mode": "local_regex",
+    }
+    if combined_scrubbed:
+        local_result = parse_tax_text_locally(combined_scrubbed, filename or "pasted_text")
+
+    if not settings.gemini_api_key:
+        if has_file and (resolved_mime != "application/pdf" or is_scanned_pdf) and not pasted_scrubbed_text:
+            local_result["notes"] = (
+                (local_result.get("notes") or "")
+                + " Configure GEMINI_API_KEY for OCR on scanned PDFs/images, or enter fields manually."
+            ).strip()
+        return {
+            **local_result,
+            "pii_redactions": pii_redactions,
+            "scrubbed_preview": combined_scrubbed[:1200],
+            "raw_file_purged": True,
+        }
+
+    system_prompt = _build_system_prompt((entry_kind or "").strip().lower())
+    use_media = bool(has_file and raw_bytes is not None and (resolved_mime != "application/pdf" or is_scanned_pdf))
+
+    if use_media:
         mode_used = "gemini_multimodal"
+        user_text_parts: list[str] = []
+        if filename:
+            user_text_parts.append(f"Filename: {filename}")
+        if pasted_scrubbed_text:
+            user_text_parts.append(f"Additional PII-SCRUBBED user text:\n{pasted_scrubbed_text[:20000]}")
+        user_text = "\n\n".join(user_text_parts)
+    else:
+        mode_used = "gemini_scrubbed_text"
+        header = f"Filename: {filename}\n\n" if filename else ""
+        user_text = f"{header}PII-SCRUBBED TEXT:\n{combined_scrubbed[:65000]}"
 
     try:
-        resp = requests.post(
-            f"{GEMINI_API_BASE}/{GEMINI_MODEL}:generateContent",
-            params={"key": settings.gemini_api_key},
-            json={
-                "contents": [{"parts": parts}],
-                "generationConfig": {
-                    "temperature": 0.1,
-                    "responseMimeType": "application/json",
-                    "responseSchema": TAX_DOC_SCHEMA,
-                },
-            },
+        parsed = extract_structured_json(
+            api_key=settings.gemini_api_key,
+            system_prompt=system_prompt,
+            response_schema=TAX_DOC_SCHEMA,
+            text=user_text,
+            media_bytes=raw_bytes if use_media else None,
+            mime_type=resolved_mime if use_media else "",
+            filename=filename if use_media else "",
+            model=GEMINI_MODEL,
             timeout=50.0,
+            temperature=0.1,
+            max_bytes=MAX_EXTRACT_BYTES,
+            max_image_dim=MAX_IMAGE_EDGE,
+            thinking_level="LOW",
         )
-        if resp.status_code != 200:
-            raise RuntimeError(f"HTTP {resp.status_code}")
-        data = resp.json()
-        parsed = json.loads(data["candidates"][0]["content"]["parts"][0]["text"])
+    except ExtractionError as exc:
+        if exc.status_code in {400, 413}:
+            raise
+        logger.warning("Gemini tax form extraction fell back to local parser: %s", exc)
+        return {
+            **local_result,
+            "pii_redactions": pii_redactions,
+            "scrubbed_preview": combined_scrubbed[:1200],
+            "raw_file_purged": True,
+        }
     except Exception as exc:
         logger.warning("Gemini tax form extraction fell back to local parser: %s", exc)
         return {
             **local_result,
             "pii_redactions": pii_redactions,
-            "scrubbed_preview": scrubbed_text[:1200],
+            "scrubbed_preview": combined_scrubbed[:1200],
             "raw_file_purged": True,
         }
 
@@ -338,33 +401,50 @@ def extract_tax_document(
     for item in parsed.get("suggested_income") or []:
         if not isinstance(item, dict):
             continue
+        cat = str(item.get("category") or "other")
+        if cat not in _VALID_INCOME_CATS:
+            cat = "other"
+        src = str(item.get("state_source") or "auto")
+        if src not in _VALID_STATE_SOURCES:
+            src = "auto"
         clean_income.append(
             {
-                "category": str(item.get("category") or "other"),
+                "category": cat,
                 "label": scrub_text(str(item.get("label") or "Income item"))[:140],
                 "payer": scrub_text(str(item.get("payer") or parsed.get("issuer") or ""))[:100],
                 "amount_usd": round(float(item.get("amount_usd") or 0.0), 2),
+                "state_source": src,
+                "event_date": _clean_iso_date(item.get("event_date")),
                 "fed_withheld_usd": round(max(0.0, float(item.get("fed_withheld_usd") or 0.0)), 2),
                 "ca_withheld_usd": round(max(0.0, float(item.get("ca_withheld_usd") or 0.0)), 2),
                 "ny_withheld_usd": round(max(0.0, float(item.get("ny_withheld_usd") or 0.0)), 2),
                 "nyc_withheld_usd": round(max(0.0, float(item.get("nyc_withheld_usd") or 0.0)), 2),
+                "memo": scrub_text(str(item.get("memo") or ""))[:200],
             }
         )
+
     clean_deds = []
     for item in parsed.get("suggested_deductions") or []:
         if not isinstance(item, dict):
             continue
+        cat = str(item.get("category") or "other_itemized")
+        if cat not in _VALID_DEDUCTION_CATS:
+            cat = "other_itemized"
         cb = _opt_num(item.get("cost_basis_usd"))
+        raw_verified = item.get("receipt_verified")
         clean_deds.append(
             {
-                "category": str(item.get("category") or "other_itemized"),
+                "category": cat,
                 "label": scrub_text(str(item.get("label") or "Deduction"))[:140],
                 "recipient": scrub_text(str(item.get("recipient") or parsed.get("issuer") or ""))[:100],
                 "amount_usd": round(max(0.0, float(item.get("amount_usd") or 0.0)), 2),
                 "cost_basis_usd": max(0.0, cb) if cb is not None else None,
-                "receipt_verified": True,
+                "event_date": _clean_iso_date(item.get("event_date")),
+                "receipt_verified": True if raw_verified is None else bool(raw_verified),
+                "memo": scrub_text(str(item.get("memo") or ""))[:200],
             }
         )
+
     clean_pays = []
     for item in parsed.get("suggested_payments") or []:
         if not isinstance(item, dict):
@@ -374,12 +454,18 @@ def extract_tax_document(
             continue
         raw_ty = item.get("tax_year")
         pay_ty = int(raw_ty) if isinstance(raw_ty, (int, float)) and 2023 <= int(raw_ty) <= 2030 else None
+        jur = str(item.get("jurisdiction") or "federal")
+        if jur not in _VALID_JURISDICTIONS:
+            jur = "federal"
+        ptype = str(item.get("payment_type") or "estimated_q4")
+        if ptype not in _VALID_PAYMENT_TYPES:
+            ptype = "estimated_q4"
         clean_pays.append(
             {
                 "tax_year": pay_ty,
-                "jurisdiction": str(item.get("jurisdiction") or "federal"),
-                "payment_type": str(item.get("payment_type") or "estimated_q4"),
-                "pay_date": str(item.get("pay_date") or "")[:10],
+                "jurisdiction": jur,
+                "payment_type": ptype,
+                "pay_date": _clean_iso_date(item.get("pay_date")),
                 "amount_usd": abs(amt),
                 "memo": scrub_text(str(item.get("memo") or ""))[:200],
             }
@@ -412,7 +498,7 @@ def extract_tax_document(
         "suggested_payments": clean_pays,
         "prior_return_summary": clean_prs,
         "pii_redactions": pii_redactions,
-        "scrubbed_preview": scrubbed_text[:1200],
+        "scrubbed_preview": combined_scrubbed[:1200],
         "extractor_mode": mode_used,
         "raw_file_purged": True,
     }

@@ -1,128 +1,140 @@
 from __future__ import annotations
 
-import base64
-import json
 import logging
-import mimetypes
 import re
 from datetime import date
 from io import BytesIO
-from pathlib import Path
 from typing import Any
-
-import requests
+from urllib.parse import urlparse
 
 from app.config import Settings
-from app.db import normalize_ein
+from app.db import format_ein, normalize_ein
 from app.parsers import scrub_text
+from toolbox_core.gemini_extract import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_MAX_MEDIA_BYTES,
+    EXT_TO_MIME,
+    HEIC_MIMES,
+    SUPPORTED_MEDIA_MIMES,
+    ExtractionError,
+    extract_structured_json,
+)
 
 logger = logging.getLogger("giving_planner.extractor")
 
-GEMINI_MODEL = "gemini-helium"
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-MAX_EXTRACT_BYTES = 12 * 1024 * 1024
+GEMINI_MODEL = DEFAULT_GEMINI_MODEL
+MAX_EXTRACT_BYTES = DEFAULT_MAX_MEDIA_BYTES
 MAX_IMAGE_EDGE = 2400
+SUPPORTED_MIMES = SUPPORTED_MEDIA_MIMES
 
-SUPPORTED_MIMES: frozenset[str] = frozenset(
-    {"image/png", "image/jpeg", "image/webp", "image/gif", "application/pdf"}
-)
-HEIC_MIMES: frozenset[str] = frozenset({"image/heic", "image/heif"})
-EXT_TO_MIME: dict[str, str] = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".webp": "image/webp",
-    ".gif": "image/gif",
-    ".pdf": "application/pdf",
-    ".heic": "image/heic",
-    ".heif": "image/heif",
-}
+VALID_CHANNELS: frozenset[str] = frozenset({"daf", "direct", "employer_match"})
+VALID_ASSET_KINDS: frozenset[str] = frozenset({"stock", "etf_fund", "cash", "other"})
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+__all__ = [
+    "EXT_TO_MIME",
+    "ExtractionError",
+    "GEMINI_MODEL",
+    "HEIC_MIMES",
+    "MAX_EXTRACT_BYTES",
+    "MAX_IMAGE_EDGE",
+    "ORG_SCHEMA",
+    "RECEIPT_SCHEMA",
+    "SUPPORTED_MIMES",
+    "extract_donation_receipt",
+    "extract_org_profile",
+    "extract_pdf_text_local",
+]
 
 RECEIPT_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "properties": {
         "entry_kind": {"type": "STRING", "enum": ["grant", "contribution"]},
-        "tx_date": {"type": "STRING", "description": "YYYY-MM-DD date of donation/grant/transfer, or empty string."},
-        "org_name": {"type": "STRING", "description": "Charity legal/display name (for grants), or empty string."},
-        "ein": {"type": "STRING", "description": "9-digit EIN if printed on receipt, or empty string."},
-        "amount_usd": {"type": "NUMBER", "nullable": True, "description": "Positive USD amount or FMV."},
+        "tx_date": {
+            "type": "STRING",
+            "description": "YYYY-MM-DD date of donation/grant/transfer, or empty string.",
+        },
+        "org_name": {
+            "type": "STRING",
+            "description": "Charity legal/display name (for grants), or empty string.",
+        },
+        "ein": {
+            "type": "STRING",
+            "description": "9-digit EIN if printed on receipt, or empty string.",
+        },
+        "amount_usd": {
+            "type": "NUMBER",
+            "nullable": True,
+            "description": "Positive USD amount or Fair Market Value (FMV).",
+        },
+        "cost_basis_usd": {
+            "type": "NUMBER",
+            "nullable": True,
+            "description": "Original cost basis in USD if listed for a DAF stock/ETF contribution, else null.",
+        },
+        "asset_kind": {
+            "type": "STRING",
+            "enum": ["stock", "etf_fund", "cash", "other"],
+            "description": "Asset type for DAF contributions (stock, etf_fund, cash, or other).",
+        },
         "channel": {"type": "STRING", "enum": ["daf", "direct", "employer_match"]},
-        "designation": {"type": "STRING", "description": "Fund/purpose designation if listed."},
-        "symbol": {"type": "STRING", "description": "Ticker symbol if stock contribution, else empty."},
-        "shares": {"type": "NUMBER", "nullable": True, "description": "Share count if stock contribution."},
-        "memo": {"type": "STRING", "description": "Concise non-PII summary from receipt."},
+        "designation": {
+            "type": "STRING",
+            "description": "Fund/purpose designation if listed.",
+        },
+        "symbol": {
+            "type": "STRING",
+            "description": "Ticker symbol if stock/ETF contribution, else empty.",
+        },
+        "shares": {
+            "type": "NUMBER",
+            "nullable": True,
+            "description": "Share count if stock/ETF contribution.",
+        },
+        "memo": {
+            "type": "STRING",
+            "description": "Concise non-PII summary from receipt.",
+        },
     },
-    "required": ["entry_kind", "tx_date", "org_name", "ein", "channel", "designation", "symbol", "memo"],
+    "required": [
+        "entry_kind",
+        "tx_date",
+        "org_name",
+        "ein",
+        "asset_kind",
+        "channel",
+        "designation",
+        "symbol",
+        "memo",
+    ],
 }
 
-
-class ExtractionError(RuntimeError):
-    def __init__(self, message: str, *, status_code: int = 400) -> None:
-        super().__init__(message)
-        self.status_code = status_code
-
-
-def _resolve_mime(mime_type: str, filename: str) -> str:
-    clean = (mime_type or "").split(";")[0].strip().lower()
-    if clean == "image/jpg":
-        clean = "image/jpeg"
-    if clean in SUPPORTED_MIMES or clean in HEIC_MIMES:
-        return clean
-    ext = Path(filename or "").suffix.lower()
-    if ext in EXT_TO_MIME:
-        return EXT_TO_MIME[ext]
-    guessed = (mimetypes.guess_type(filename or "")[0] or "").lower()
-    return "image/jpeg" if guessed == "image/jpg" else (guessed or clean)
-
-
-def _prepare_bytes(raw_bytes: bytes, mime_type: str, filename: str = "") -> tuple[bytes, str]:
-    if not raw_bytes:
-        raise ExtractionError("Uploaded file is empty.", status_code=400)
-    if len(raw_bytes) > MAX_EXTRACT_BYTES:
-        raise ExtractionError("File exceeds 12 MiB limit.", status_code=413)
-    resolved = _resolve_mime(mime_type, filename)
-
-    if resolved in HEIC_MIMES:
-        try:
-            import pillow_heif
-            from PIL import Image, ImageOps
-
-            pillow_heif.register_heif_opener()
-            with Image.open(BytesIO(raw_bytes)) as img:
-                img = ImageOps.exif_transpose(img)
-                if max(img.size) > MAX_IMAGE_EDGE:
-                    img.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
-                buf = BytesIO()
-                img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
-                return buf.getvalue(), "image/jpeg"
-        except Exception as exc:
-            raise ExtractionError("Could not decode HEIC/HEIF image.", status_code=400) from exc
-
-    if resolved not in SUPPORTED_MIMES:
-        raise ExtractionError(
-            f"Unsupported file type '{resolved or 'unknown'}'. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.",
-            status_code=400,
-        )
-
-    if resolved in {"image/jpeg", "image/png", "image/webp"} and len(raw_bytes) > 4 * 1024 * 1024:
-        try:
-            from PIL import Image, ImageOps
-
-            with Image.open(BytesIO(raw_bytes)) as img:
-                img = ImageOps.exif_transpose(img)
-                if max(img.size) > MAX_IMAGE_EDGE:
-                    img.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
-                    buf = BytesIO()
-                    fmt = "PNG" if resolved == "image/png" else ("WEBP" if resolved == "image/webp" else "JPEG")
-                    if fmt == "JPEG":
-                        img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
-                    else:
-                        img.save(buf, format=fmt)
-                    return buf.getvalue(), resolved
-        except Exception:
-            pass
-    return raw_bytes, resolved
+ORG_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "name": {
+            "type": "STRING",
+            "description": "Official charity or nonprofit organization name.",
+        },
+        "ein": {
+            "type": "STRING",
+            "description": "9-digit US IRS EIN (XX-XXXXXXX) if shown or clearly known, else empty string.",
+        },
+        "website": {
+            "type": "STRING",
+            "description": "Official organization homepage URL (https://...), or empty string.",
+        },
+        "suggested_cause": {
+            "type": "STRING",
+            "description": "Best matching cause slug from the provided cause buckets, or short cause label if none match.",
+        },
+        "notes": {
+            "type": "STRING",
+            "description": "Concise 1-2 sentence non-PII mission or program summary from the input.",
+        },
+    },
+    "required": ["name", "ein", "website", "suggested_cause", "notes"],
+}
 
 
 def extract_pdf_text_local(raw_bytes: bytes, *, max_pages: int = 40, max_chars: int = 100_000) -> str:
@@ -148,82 +160,215 @@ def extract_pdf_text_local(raw_bytes: bytes, *, max_pages: int = 40, max_chars: 
         return ""
 
 
+def _clean_iso_date(raw: Any) -> str:
+    s = str(raw or "").strip()[:10]
+    if not s or not _ISO_DATE_RE.match(s):
+        return ""
+    try:
+        date.fromisoformat(s)
+    except ValueError:
+        return ""
+    return s
+
+
+def _clean_number(raw: Any, *, decimals: int = 2, allow_zero: bool = False) -> float | None:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, str):
+        cleaned = re.sub(r"[^0-9.\-]", "", raw)
+        if not cleaned:
+            return None
+        raw = cleaned
+    try:
+        val = abs(float(raw))
+    except (TypeError, ValueError):
+        return None
+    if val < 0 or (val == 0 and not allow_zero):
+        return None
+    return round(val, decimals)
+
+
+def _clean_website(raw: Any) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    if "://" not in s and re.match(r"^[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?:/.*)?$", s):
+        s = f"https://{s}"
+    try:
+        parsed = urlparse(s)
+    except ValueError:
+        return ""
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    return s[:240]
+
+
 def extract_donation_receipt(
     settings: Settings,
-    raw_bytes: bytes,
+    raw_bytes: bytes | None = None,
     *,
+    text: str = "",
     mime_type: str = "",
     filename: str = "",
+    default_entry_kind: str = "",
 ) -> dict[str, Any]:
-    """Use Gemini multimodal API to parse a charity tax receipt or DAF confirmation screenshot/PDF."""
-    if not settings.gemini_api_key:
-        raise ExtractionError("GEMINI_API_KEY is not configured for multimodal receipt extraction.", status_code=503)
+    """Use Gemini multimodal API to parse a charity tax receipt, email, or DAF confirmation."""
+    api_key = (settings.gemini_api_key or "").strip()
+    if not api_key:
+        raise ExtractionError(
+            "GEMINI_API_KEY is not configured for multimodal receipt extraction.",
+            status_code=503,
+        )
 
-    prepared, resolved_mime = _prepare_bytes(raw_bytes, mime_type, filename)
-    b64 = base64.b64encode(prepared).decode("ascii")
-    prompt = (
-        "Extract charitable donation or DAF contribution fields from this receipt or confirmation. "
+    clean_text = (text or "").strip()
+    has_media = raw_bytes is not None and len(raw_bytes) > 0
+    if raw_bytes is not None and not has_media and not clean_text:
+        raise ExtractionError("Uploaded file is empty.", status_code=400)
+    if not has_media and not clean_text:
+        raise ExtractionError("Provide receipt text or upload an image/PDF to extract.", status_code=400)
+
+    kind_hint = ""
+    if default_entry_kind == "grant":
+        kind_hint = " The user opened the Record Grant modal; prefer entry_kind='grant' unless clearly a DAF contribution transfer."
+    elif default_entry_kind == "contribution":
+        kind_hint = " The user opened the Log DAF Contribution modal; prefer entry_kind='contribution' unless clearly a grant to a charity."
+
+    system_prompt = (
+        "Extract charitable grant or Donor-Advised Fund (DAF) contribution fields from the provided text, "
+        "email confirmation, screenshot, photo, or PDF."
+        f"{kind_hint} "
+        "For DAF stock/ETF contributions, extract `asset_kind` (`stock`, `etf_fund`, `cash`, or `other`), "
+        "`symbol`, `shares`, `amount_usd` (Fair Market Value), and `cost_basis_usd` if present. "
+        "For grants, extract `org_name`, `ein`, `amount_usd`, `channel`, and `designation`. "
+        "Use YYYY-MM-DD for `tx_date` (leave empty if unknown). "
         "Do NOT include personal street addresses, account numbers, emails, or phone numbers in memo. "
         "Return strict JSON matching the schema."
     )
-    body = {
-        "contents": [
-            {
-                "parts": [
-                    {"text": prompt},
-                    {"inline_data": {"mime_type": resolved_mime, "data": b64}},
-                ]
-            }
-        ],
-        "generationConfig": {
-            "temperature": 0.1,
-            "responseMimeType": "application/json",
-            "responseSchema": RECEIPT_SCHEMA,
-        },
-    }
-    try:
-        resp = requests.post(
-            f"{GEMINI_API_BASE}/{GEMINI_MODEL}:generateContent",
-            params={"key": settings.gemini_api_key},
-            json=body,
-            timeout=35.0,
-        )
-    except requests.RequestException as exc:
-        raise ExtractionError("Failed to contact Gemini API for receipt extraction.", status_code=503) from exc
 
-    if resp.status_code != 200:
-        raise ExtractionError(f"Gemini extraction returned HTTP {resp.status_code}.", status_code=502)
+    parsed = extract_structured_json(
+        api_key=api_key,
+        system_prompt=system_prompt,
+        response_schema=RECEIPT_SCHEMA,
+        text=clean_text,
+        media_bytes=raw_bytes if has_media else None,
+        mime_type=mime_type,
+        filename=filename,
+        model=GEMINI_MODEL,
+        timeout=35.0,
+        temperature=0.1,
+        max_bytes=MAX_EXTRACT_BYTES,
+        max_image_dim=MAX_IMAGE_EDGE,
+        thinking_level="LOW",
+    )
 
-    try:
-        data = resp.json()
-        text = data["candidates"][0]["content"]["parts"][0]["text"]
-        parsed = json.loads(text)
-    except Exception as exc:
-        raise ExtractionError("Could not parse structured receipt response.", status_code=502) from exc
+    symbol = str(parsed.get("symbol") or "").strip().upper()[:20]
+    raw_kind = str(parsed.get("entry_kind") or "").strip().lower()
+    if raw_kind in {"grant", "contribution"}:
+        entry_kind = raw_kind
+    elif default_entry_kind in {"grant", "contribution"}:
+        entry_kind = default_entry_kind
+    else:
+        entry_kind = "grant"
 
-    tx_dt = str(parsed.get("tx_date") or "").strip()[:10]
-    if tx_dt and not _ISO_DATE_RE.match(tx_dt):
-        tx_dt = ""
-    elif tx_dt:
-        try:
-            date.fromisoformat(tx_dt)
-        except ValueError:
-            tx_dt = ""
+    raw_asset_kind = str(parsed.get("asset_kind") or "").strip().lower()
+    if raw_asset_kind in VALID_ASSET_KINDS:
+        asset_kind = raw_asset_kind
+    else:
+        asset_kind = "stock" if symbol else "cash"
 
-    amt_raw = parsed.get("amount_usd")
-    amt = round(abs(float(amt_raw)), 2) if amt_raw not in (None, "") else None
-    sh_raw = parsed.get("shares")
-    shares = round(abs(float(sh_raw)), 6) if sh_raw not in (None, "") else None
+    raw_channel = str(parsed.get("channel") or "").strip().lower()
+    channel = raw_channel if raw_channel in VALID_CHANNELS else "daf"
 
     return {
-        "entry_kind": "contribution" if parsed.get("entry_kind") == "contribution" else "grant",
-        "tx_date": tx_dt,
+        "entry_kind": entry_kind,
+        "tx_date": _clean_iso_date(parsed.get("tx_date")),
         "org_name": scrub_text(str(parsed.get("org_name") or ""))[:160],
         "ein": normalize_ein(parsed.get("ein")),
-        "amount_usd": amt,
-        "channel": parsed.get("channel") if parsed.get("channel") in {"daf", "direct", "employer_match"} else "daf",
+        "amount_usd": _clean_number(parsed.get("amount_usd"), decimals=2),
+        "cost_basis_usd": _clean_number(parsed.get("cost_basis_usd"), decimals=2, allow_zero=True),
+        "asset_kind": asset_kind,
+        "channel": channel,
         "designation": scrub_text(str(parsed.get("designation") or ""))[:300],
-        "symbol": str(parsed.get("symbol") or "").strip().upper()[:20],
-        "shares": shares,
+        "symbol": symbol,
+        "shares": _clean_number(parsed.get("shares"), decimals=6),
         "memo": scrub_text(str(parsed.get("memo") or ""))[:400],
+    }
+
+
+def extract_org_profile(
+    settings: Settings,
+    raw_bytes: bytes | None = None,
+    *,
+    text: str = "",
+    mime_type: str = "",
+    filename: str = "",
+    causes: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Use Gemini multimodal API to extract charity metadata from a URL, blurb, email, or screenshot/PDF."""
+    api_key = (settings.gemini_api_key or "").strip()
+    if not api_key:
+        raise ExtractionError(
+            "GEMINI_API_KEY is not configured for multimodal organization extraction.",
+            status_code=503,
+        )
+
+    clean_text = (text or "").strip()
+    has_media = raw_bytes is not None and len(raw_bytes) > 0
+    if raw_bytes is not None and not has_media and not clean_text:
+        raise ExtractionError("Uploaded file is empty.", status_code=400)
+    if not has_media and not clean_text:
+        raise ExtractionError(
+            "Provide a charity name, URL, blurb, or screenshot/PDF to extract.",
+            status_code=400,
+        )
+
+    cause_list = causes or []
+    cause_lines = [
+        f"- `{c['slug']}`: {c['name']}"
+        for c in cause_list[:40]
+        if c.get("slug") and c.get("name")
+    ]
+    causes_block = "\n".join(cause_lines) if cause_lines else "- (no custom cause buckets configured)"
+
+    system_prompt = f"""Extract charitable organization details from the provided charity URL, GiveWell/charity blurb, donation email, screenshot, or PDF so the user can add the organization to their giving portfolio.
+
+Available user cause buckets (`slug`: name):
+{causes_block}
+
+Rules:
+- Extract the official charity `name`, 9-digit US IRS `ein` (if visible or unambiguous, otherwise `""`), and official homepage `website` (`https://...`, or `""`).
+- Choose `suggested_cause` as the single best matching cause `slug` from the list above (or a short cause label if none match, or `""` if unknown).
+- Put a concise 1-2 sentence non-PII summary of the organization's mission/focus in `notes`. Do NOT include donor names, addresses, emails, or account numbers.
+- Never fabricate EINs. Return strict JSON matching the schema."""
+
+    parsed = extract_structured_json(
+        api_key=api_key,
+        system_prompt=system_prompt,
+        response_schema=ORG_SCHEMA,
+        text=clean_text,
+        media_bytes=raw_bytes if has_media else None,
+        mime_type=mime_type,
+        filename=filename,
+        model=GEMINI_MODEL,
+        timeout=35.0,
+        temperature=0.1,
+        max_bytes=MAX_EXTRACT_BYTES,
+        max_image_dim=MAX_IMAGE_EDGE,
+        thinking_level="LOW",
+    )
+
+    ein = normalize_ein(parsed.get("ein"))
+    raw_cause = str(parsed.get("suggested_cause") or "").strip()
+    cause_by_slug = {str(c.get("slug") or "").strip().lower(): c for c in cause_list if c.get("slug")}
+    cause_by_name = {str(c.get("name") or "").strip().lower(): c for c in cause_list if c.get("name")}
+    matched_cause = cause_by_slug.get(raw_cause.lower()) or cause_by_name.get(raw_cause.lower())
+
+    return {
+        "name": scrub_text(str(parsed.get("name") or ""))[:160],
+        "ein": ein,
+        "ein_formatted": format_ein(ein) if ein else "",
+        "website": _clean_website(parsed.get("website")),
+        "suggested_cause": str(matched_cause.get("slug") or "") if matched_cause else scrub_text(raw_cause)[:80],
+        "suggested_cause_id": matched_cause.get("id") if matched_cause else None,
+        "notes": scrub_text(str(parsed.get("notes") or ""))[:600],
     }

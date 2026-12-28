@@ -18,6 +18,12 @@ import requests
 from app.config import Settings
 from app.db import VALID_EFFORTS, VALID_SLOTS, VALID_TIERS
 from app.planner import WEEKDAY_NAMES, format_minutes_short
+from toolbox_core.gemini_extract import (
+    DEFAULT_GEMINI_MODEL,
+    ExtractionError,
+    extract_structured_json,
+    prepare_media_part,
+)
 
 logger = logging.getLogger("schedule.guided")
 
@@ -142,12 +148,178 @@ PLAN_NOTE_SCHEMA: dict[str, Any] = {
     "required": ["note"],
 }
 
+TASK_EXTRACT_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {
+            "type": "STRING",
+            "description": "Short, concrete, actionable task title (<= 180 chars).",
+        },
+        "tier": {
+            "type": "STRING",
+            "enum": ["must", "should", "want"],
+            "description": "must (hard deadline/obligation), should (important/ongoing), or want (hobby/fun/rest/social).",
+        },
+        "est_minutes": {
+            "type": "INTEGER",
+            "description": "Realistic duration in minutes (5 to 480, multiples of 5 or 15).",
+        },
+        "scheduled_date": {
+            "type": "STRING",
+            "description": "YYYY-MM-DD if the input specifies a day to work on this task, otherwise empty string.",
+        },
+        "slot": {
+            "type": "STRING",
+            "enum": ["anytime", "morning", "afternoon", "evening"],
+            "description": "Preferred time of day: anytime, morning, afternoon, or evening.",
+        },
+        "effort": {
+            "type": "STRING",
+            "enum": ["light", "medium", "deep"],
+            "description": "Focus level required: light, medium, or deep.",
+        },
+        "tag": {
+            "type": "STRING",
+            "description": "Best matching tag from the user's tag list, or empty string if none fit.",
+        },
+        "due_date": {
+            "type": "STRING",
+            "description": "YYYY-MM-DD deadline if mentioned, otherwise empty string.",
+        },
+        "notes": {
+            "type": "STRING",
+            "description": "Concise helpful details from the input (links, chapter pages, submission notes, time/location), or empty string.",
+        },
+    },
+    "required": [
+        "title",
+        "tier",
+        "est_minutes",
+        "scheduled_date",
+        "slot",
+        "effort",
+        "tag",
+        "due_date",
+        "notes",
+    ],
+}
+
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _clean_valid_date(raw: Any) -> str:
+    txt = str(raw or "").strip()
+    if not _ISO_DATE_RE.match(txt):
+        return ""
+    try:
+        date.fromisoformat(txt)
+    except ValueError:
+        return ""
+    return txt
+
+
+def _normalize_extracted_task(
+    raw: dict[str, Any],
+    *,
+    available_tags: list[str] | None = None,
+) -> dict[str, Any]:
+    title = str(raw.get("title") or "").strip()[:240]
+    tier = str(raw.get("tier") or "should").strip().lower()
+    if tier not in VALID_TIERS:
+        tier = "should"
+
+    try:
+        est_minutes = max(5, min(480, int(round(float(raw.get("est_minutes") or 30) / 5.0) * 5)))
+    except (TypeError, ValueError):
+        est_minutes = 30
+
+    scheduled_date = _clean_valid_date(raw.get("scheduled_date"))
+    due_date = _clean_valid_date(raw.get("due_date"))
+
+    slot = str(raw.get("slot") or raw.get("time_slot") or "anytime").strip().lower()
+    if slot not in VALID_SLOTS:
+        slot = "anytime"
+
+    effort = str(raw.get("effort") or "medium").strip().lower()
+    if effort not in VALID_EFFORTS:
+        effort = "medium"
+
+    raw_tag = str(raw.get("tag") or "").strip()[:32]
+    tags_list = [str(t).strip() for t in (available_tags or []) if str(t).strip()]
+    if tags_list:
+        tag_map = {t.lower(): t for t in tags_list}
+        tag = tag_map.get(raw_tag.lower(), "")
+    else:
+        tag = raw_tag
+
+    notes = str(raw.get("notes") or "").strip()[:2000]
+
+    return {
+        "title": title,
+        "tier": tier,
+        "est_minutes": est_minutes,
+        "scheduled_date": scheduled_date,
+        "slot": slot,
+        "effort": effort,
+        "tag": tag,
+        "due_date": due_date,
+        "notes": notes,
+    }
+
+
+def extract_task_fields(
+    settings: Settings,
+    *,
+    text: str = "",
+    media_bytes: bytes | None = None,
+    mime_type: str = "",
+    filename: str = "",
+    today_iso: str = "",
+    available_tags: list[str] | None = None,
+    model: str = DEFAULT_GEMINI_MODEL,
+) -> dict[str, Any]:
+    """Extract structured single-task form fields from pasted text and/or an image/PDF."""
+    today_clean = _clean_valid_date(today_iso) or date.today().isoformat()
+    weekday_name = WEEKDAY_NAMES[date.fromisoformat(today_clean).weekday()]
+    tags_clean = [str(t).strip() for t in (available_tags or []) if str(t).strip()]
+    tags_hint = ", ".join(tags_clean) if tags_clean else "(none)"
+
+    system_prompt = (
+        f"{GUIDE_VOICE}\n\n"
+        f"Today is {today_clean} ({weekday_name}).\n"
+        f"User's available tags: {tags_hint}.\n\n"
+        "Extract a single structured task from the user's pasted text (email, Canvas/LMS assignment, "
+        "message, or rough note) and/or attached screenshot, photo, or PDF.\n"
+        "- Resolve relative dates ('today', 'tomorrow', 'Friday', 'next Tuesday') into YYYY-MM-DD using Today.\n"
+        "- Set due_date to the hard deadline if one is mentioned or visible.\n"
+        "- Set scheduled_date ONLY if the input specifies when the user should work on or attend it; otherwise leave it empty.\n"
+        "- Choose a realistic est_minutes (5 to 480, multiples of 5 or 15).\n"
+        "- Pick tier from must (hard deadline/obligation), should (important/ongoing), or want (fun/hobby/rest).\n"
+        "- Pick slot from anytime, morning, afternoon, evening.\n"
+        "- Pick effort from light, medium, deep.\n"
+        "- Pick tag from the user's available tags when one fits clearly, else empty string.\n"
+        "- Put useful context (pages, rubric details, links, meeting time/location) concisely into notes."
+    )
+
+    raw = extract_structured_json(
+        api_key=settings.gemini_api_key,
+        system_prompt=system_prompt,
+        response_schema=TASK_EXTRACT_SCHEMA,
+        text=text,
+        media_bytes=media_bytes,
+        mime_type=mime_type,
+        filename=filename,
+        model=model,
+    )
+    return _normalize_extracted_task(raw, available_tags=tags_clean)
+
 
 def _call_gemini_json(
     settings: Settings,
     *,
     prompt: str,
     schema: dict[str, Any],
+    media_part: dict[str, Any] | None = None,
     model: str = DRAFT_MODEL,
     thinking_level: str = DRAFT_THINKING_LEVEL,
     timeout_seconds: float = 45.0,
@@ -157,8 +329,13 @@ def _call_gemini_json(
     if not api_key:
         return None, {}
 
+    user_parts: list[dict[str, Any]] = []
+    if media_part is not None:
+        user_parts.append(media_part)
+    user_parts.append({"text": prompt})
+
     payload = {
-        "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+        "contents": [{"role": "user", "parts": user_parts}],
         "generationConfig": {
             "responseMimeType": "application/json",
             "responseSchema": schema,
@@ -463,10 +640,23 @@ def parse_brain_dump(
     horizon_dates: list[str],
     day_capacities: list[dict[str, Any]],
     available_tags: list[str],
+    media_bytes: bytes | None = None,
+    mime_type: str = "",
+    filename: str = "",
 ) -> tuple[dict[str, Any], dict[str, int]]:
     clean_dump = str(dump_text or "").strip()
-    if not clean_dump:
+    has_media = media_bytes is not None and len(media_bytes) > 0
+    if not clean_dump and not has_media:
         return {"tasks": [], "day_hints": [], "used_ai": False}, {}
+
+    media_part: dict[str, Any] | None = None
+    if has_media and media_bytes is not None:
+        media_part, _ = prepare_media_part(media_bytes, mime_type, filename)
+        if not settings.gemini_api_key.strip() and not clean_dump:
+            raise ExtractionError(
+                "GEMINI_API_KEY is not configured on the server.",
+                status_code=503,
+            )
 
     day_lines = [
         f"- {c['date']} ({WEEKDAY_NAMES[date.fromisoformat(c['date']).weekday()]}): "
@@ -474,22 +664,41 @@ def parse_brain_dump(
         + (f", note: {c['note']}" if c.get("note") else "")
         for c in day_capacities
     ]
+    if has_media and clean_dump:
+        source_block = (
+            "Extract tasks from BOTH the attached image/PDF (e.g. whiteboard, syllabus, assignment list, "
+            "or email screenshot) AND the user's brain dump below.\n\n"
+            f"Brain dump:\n{clean_dump[:4000]}"
+        )
+    elif has_media:
+        source_block = (
+            "Extract all distinct tasks, assignments, deadlines, and fixed appointments/events visible in "
+            "the attached image/PDF (e.g. whiteboard, syllabus, assignment list, or email screenshot)."
+        )
+    else:
+        source_block = f"Brain dump:\n{clean_dump[:4000]}"
+
     prompt = (
         f"{GUIDE_VOICE}\n\n"
         f"Today is {today_iso} ({WEEKDAY_NAMES[date.fromisoformat(today_iso).weekday()]}).\n"
         f"Planning horizon days:\n" + "\n".join(day_lines) + "\n"
         f"User tags: {', '.join(available_tags)}\n\n"
-        "Turn the user's messy brain dump below into concrete tasks with realistic time estimates.\n"
-        "- Preserve every distinct task or fun/personal want-to the user mentioned.\n"
+        "Turn the user's messy brain dump or attached material into concrete tasks with realistic time estimates.\n"
+        "- Preserve every distinct task or fun/personal want-to mentioned or shown.\n"
         "- If an item is big or vague (like writing a paper, studying for a test, or a multi-step project, typically >= 75m), "
         "keep the realistic total in est_minutes AND populate split_suggestion with 2-4 bite-sized 20-50m chunks.\n"
         "- Set preferred_date ONLY if the user explicitly tied the item to a specific day in the horizon.\n"
-        "- Set due_date if the user mentioned a deadline.\n"
+        "- Set due_date if a deadline is mentioned or shown.\n"
         "- Put fixed appointments/events (like 'dentist Tue 2pm' or 'dinner out Wed') in day_hints rather than inflating task time unless preparation is needed.\n\n"
-        f"Brain dump:\n{clean_dump[:4000]}"
+        f"{source_block}"
     )
 
-    parsed, usage = _call_gemini_json(settings, prompt=prompt, schema=PARSE_DUMP_SCHEMA)
+    parsed, usage = _call_gemini_json(
+        settings,
+        prompt=prompt,
+        schema=PARSE_DUMP_SCHEMA,
+        media_part=media_part,
+    )
     if parsed and isinstance(parsed.get("tasks"), list):
         tasks = _normalize_parsed_tasks(parsed.get("tasks"), horizon_dates)
         horizon_set = set(horizon_dates)
@@ -506,12 +715,18 @@ def parse_brain_dump(
         if tasks or hints:
             return {"tasks": tasks, "day_hints": hints, "used_ai": True}, usage
 
-    return _fallback_parse_dump(
-        clean_dump,
-        today_iso=today_iso,
-        horizon_dates=horizon_dates,
-        available_tags=available_tags,
-    ), {}
+    if clean_dump:
+        return _fallback_parse_dump(
+            clean_dump,
+            today_iso=today_iso,
+            horizon_dates=horizon_dates,
+            available_tags=available_tags,
+        ), {}
+
+    raise ExtractionError(
+        "Could not extract tasks from the attached image/PDF. Please try again or type items directly.",
+        status_code=502,
+    )
 
 
 def _fallback_reality_check(analysis: dict[str, Any]) -> dict[str, Any]:

@@ -7,11 +7,11 @@ import {
   getTripTimingStatus,
   parsePlainDate,
   syncTimezoneCookie,
-} from "/static/dates.js?v=14";
-import { renderMarkdown } from "/static/markdown.js?v=14";
-import { invalidateMapSize } from "/static/map_view.js?v=14";
-import { renderStageBoard } from "/static/boards.js?v=14";
-import { renderScheduleStage } from "/static/schedule.js?v=14";
+} from "/static/dates.js?v=17";
+import { renderMarkdown } from "/static/markdown.js?v=17";
+import { invalidateMapSize } from "/static/map_view.js?v=17";
+import { renderStageBoard } from "/static/boards.js?v=17";
+import { renderScheduleStage } from "/static/schedule.js?v=17";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
@@ -19,7 +19,7 @@ import {
   flashCopyButtonState,
   flashTemporaryLabel,
   makeUiIcon,
-} from "/static/travel_utils.js?v=14";
+} from "/static/travel_utils.js?v=17";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -69,13 +69,11 @@ const activeTripTitleEl = document.getElementById("active-trip-title");
 const stageBar = document.getElementById("stage-bar");
 const mobileStageBar = document.getElementById("mobile-stage-bar");
 const offlinePlanLink = document.getElementById("offline-plan-link");
-const mobileTopbarPlanLink = document.getElementById("mobile-topbar-plan-link");
-const mobileOfflinePlanLink = document.getElementById("mobile-offline-plan-link");
 const topbarQuotaPill = document.getElementById("topbar-quota-pill");
+const suiteQuotaWrap = document.getElementById("suite-quota-wrap");
 const adminUsageBtn = document.getElementById("admin-usage-btn");
-const mobileUsageBtn = document.getElementById("mobile-usage-btn");
-const userBadge = document.getElementById("user-badge");
-const mobileUserBadge = document.getElementById("mobile-user-badge");
+const suiteShortcutsBtn = document.getElementById("suite-shortcuts-btn");
+const shortcutsDialog = document.getElementById("shortcuts-dialog");
 
 const sidebar = document.getElementById("sidebar");
 const sidebarScrim = document.getElementById("sidebar-scrim");
@@ -240,9 +238,9 @@ function showToast(
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "toast-close-btn";
+  closeBtn.className = "btn-icon btn-icon-ghost";
   closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.textContent = "✕";
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true, commit: true }));
   toast.append(closeBtn);
 
@@ -370,12 +368,16 @@ function wireAnchoredPopoverFallbacks(btnId, popId, { alignEnd = false } = {}) {
 
   const positionFallback = () => {
     const r = btn.getBoundingClientRect();
-    const popW = Math.min(280, window.innerWidth - 16);
-    const rawLeft = alignEnd ? r.right - popW : r.left;
-    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - popW - 8));
     const top = Math.min(r.bottom + 6, window.innerHeight - 140);
     pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    if (alignEnd) {
+      const right = Math.max(8, Math.round(window.innerWidth - r.right));
+      pop.style.setProperty("--suite-pop-right", `${right}px`);
+    } else {
+      const popW = Math.min(280, window.innerWidth - 16);
+      const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
+      pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    }
   };
 
   if (Object.hasOwn(HTMLElement.prototype, "popover")) {
@@ -474,7 +476,7 @@ async function apiJson(url, options = {}) {
 }
 
 function initSuiteSwitcherFallbacks() {
-  wireAnchoredPopoverFallbacks("suite-switcher-btn", "suite-switcher-popover", { alignEnd: false });
+  wireAnchoredPopoverFallbacks("suite-switcher-btn", "suite-switcher-popover", { alignEnd: true });
 }
 
 function closeSuiteSwitcherPopover() {
@@ -502,7 +504,7 @@ function updateSuiteAccountUser(label = "") {
   el.hidden = !text;
 }
 
-function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.me?.user) } = {}) {
+function renderSuiteSwitcher(suite) {
   const btn = document.getElementById("suite-switcher-btn");
   const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
@@ -515,18 +517,11 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.me?.user) 
   const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   const isAdmin = Boolean(suite?.is_admin);
-  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
   if (appsSection) appsSection.hidden = apps.length === 0;
-
-  if (!hasSuiteLinks && !allowMobileMenu) {
-    btn.hidden = true;
-    btn.classList.remove("suite-switcher-mobile-only");
-    return;
-  }
 
   for (const app of apps) {
     const li = document.createElement("li");
@@ -579,21 +574,15 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.me?.user) 
   } else {
     footer.hidden = true;
   }
-
-  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
-  btn.hidden = false;
 }
 
 function showAuthView(message = "") {
   closeSuiteSwitcherPopover();
+  if (shortcutsDialog?.open) shortcutsDialog.close("");
   updateSuiteAccountUser("");
+  renderSuiteSwitcher(null);
   closeEventSource();
   clearStreamingControllers();
-  const switcherBtn = document.getElementById("suite-switcher-btn");
-  if (switcherBtn) {
-    switcherBtn.hidden = true;
-    switcherBtn.classList.remove("suite-switcher-mobile-only");
-  }
   appShell.hidden = true;
   authView.hidden = false;
   if (message) {
@@ -720,6 +709,7 @@ function renderMemberQuota() {
   if (!me || me.user?.role === "admin") {
     memberQuotaCard.hidden = true;
     topbarQuotaPill.hidden = true;
+    if (suiteQuotaWrap) suiteQuotaWrap.hidden = true;
     return;
   }
   const usage = me.usage || {};
@@ -756,8 +746,10 @@ function renderMemberQuota() {
     topbarQuotaPill.className = `tag-chip num ${tone}`.trim();
     topbarQuotaPill.title = detailText;
     topbarQuotaPill.hidden = false;
+    if (suiteQuotaWrap) suiteQuotaWrap.hidden = false;
   } else {
     topbarQuotaPill.hidden = true;
+    if (suiteQuotaWrap) suiteQuotaWrap.hidden = true;
   }
 }
 
@@ -786,12 +778,8 @@ async function bootstrapApp() {
 
   const u = state.me.user;
   const isAdmin = u.role === "admin";
-  const badgeText = `${u.name || u.email} (${u.role})`;
-  userBadge.textContent = badgeText;
-  mobileUserBadge.textContent = badgeText;
   updateSuiteAccountUser(u.email || u.name);
-  adminUsageBtn.hidden = !isAdmin;
-  mobileUsageBtn.hidden = !isAdmin;
+  if (adminUsageBtn) adminUsageBtn.hidden = !isAdmin;
   newTripBtn.hidden = !isAdmin;
   emptyNewTripBtn.hidden = !isAdmin;
   editTripBtn.hidden = !isAdmin;
@@ -1166,8 +1154,6 @@ function renderActiveTrip() {
     pendingUpdatesHost.replaceChildren();
     boardContent.hidden = true;
     offlinePlanLink.href = "/plan";
-    if (mobileTopbarPlanLink) mobileTopbarPlanLink.href = "/plan";
-    mobileOfflinePlanLink.href = "/plan";
     return;
   }
 
@@ -1191,8 +1177,6 @@ function renderActiveTrip() {
 
   const planUrl = `/plan/${encodeURIComponent(detail.trip.id)}`;
   offlinePlanLink.href = planUrl;
-  if (mobileTopbarPlanLink) mobileTopbarPlanLink.href = planUrl;
-  mobileOfflinePlanLink.href = planUrl;
 
   if (state.selectedModel !== null) {
     modelSelect.value = state.selectedModel;
@@ -1549,8 +1533,8 @@ function renderUploads() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "text-btn";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.title = "Delete file";
     delBtn.setAttribute("aria-label", `Delete ${u.original_name || u.filename}`);
     delBtn.addEventListener("click", () => {
@@ -2332,8 +2316,8 @@ function renderPendingAttachments() {
     label.textContent = meta?.original_name || fname;
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.className = "text-btn";
-    rm.textContent = "✕";
+    rm.className = "btn-chip-close btn-icon-danger";
+    rm.append(makeUiIcon("close", "ui-icon-sm"));
     rm.setAttribute("aria-label", `Remove ${meta?.original_name || fname}`);
     rm.addEventListener("click", () => {
       state.pendingAttachments = state.pendingAttachments.filter((f) => f !== fname);
@@ -3089,7 +3073,8 @@ function openArtifactDialog({ stage = state.activeStage, templateType = "", arti
   document.getElementById("artifact-dialog-subtitle").textContent = artifact
     ? "Updates this board in place while preserving participant comments & approvals on unchanged options."
     : "Choose a structured template and constraints. The AI will research and populate the board.";
-  document.getElementById("art-submit-btn").textContent = artifact ? "Refine with AI" : "Generate with AI";
+  const artSubmitLabel = document.getElementById("art-submit-label");
+  if (artSubmitLabel) artSubmitLabel.textContent = artifact ? "Refine with AI" : "Generate with AI";
   document.getElementById("art-focus-input").value = "";
   artifactDialog.showModal();
 }
@@ -3207,7 +3192,13 @@ function openManualOptionDialog(artifact, { option = null, groupId = "", item = 
       option?.tagline || option?.summary || option?.why_go || option?.notes || "";
   }
   optExtractor.reset();
+  optExtractor.setMode(isEdit ? "manual" : "autofill");
   optionDialog.showModal();
+  if (isEdit) {
+    document.getElementById("opt-name-input").focus();
+  } else {
+    document.getElementById("opt-snippet-input").focus();
+  }
 }
 
 optionDialog.addEventListener("close", async () => {
@@ -3368,17 +3359,30 @@ function flashAutofilled(elements) {
 function createScreenshotExtractor({
   dialog,
   prefix,
+  primaryInputEl = null,
   attachSelectEl = null,
   snippetInputEl = null,
   snippetBtnEl = null,
+  saveBtnEl = null,
   target,
   getStage,
   getTemplateType = null,
   getExistingTitle,
   onExtracted,
 }) {
+  const closeBtn = document.getElementById(`${prefix}-dialog-close`);
+  const autofillModeBtn = document.getElementById(`${prefix}-mode-autofill-btn`);
+  const manualModeBtn = document.getElementById(`${prefix}-mode-manual-btn`);
+  const autofillPane = document.getElementById(`${prefix}-autofill-pane`);
+  const manualPane = document.getElementById(`${prefix}-manual-pane`);
+  const bannerEl = document.getElementById(`${prefix}-autofilled-banner`);
+
   const zone = document.getElementById(`${prefix}-extract-zone`);
+  const previewChip = document.getElementById(`${prefix}-extract-preview-chip`);
   const thumb = document.getElementById(`${prefix}-extract-thumb`);
+  const fileBadge = document.getElementById(`${prefix}-extract-file-badge`);
+  const fileNameEl = document.getElementById(`${prefix}-extract-filename`);
+  const clearFileBtn = document.getElementById(`${prefix}-extract-clear-file`);
   const browseBtn = document.getElementById(`${prefix}-extract-browse-btn`);
   const attachBtn = document.getElementById(`${prefix}-extract-attach-btn`);
   const fileEl = document.getElementById(`${prefix}-extract-file-input`);
@@ -3386,6 +3390,8 @@ function createScreenshotExtractor({
   const statusEl = document.getElementById(`${prefix}-extract-status`);
   const errorEl = document.getElementById(`${prefix}-extract-error`);
 
+  let mode = "autofill";
+  let stagedFile = null;
   let abortCtrl = null;
   let previewUrl = "";
   let dragDepth = 0;
@@ -3397,6 +3403,89 @@ function createScreenshotExtractor({
     }
   }
 
+  function clearStagedFile() {
+    stagedFile = null;
+    revokePreview();
+    if (previewChip) previewChip.hidden = true;
+    if (thumb) {
+      thumb.hidden = true;
+      thumb.removeAttribute("src");
+    }
+    if (fileBadge) fileBadge.hidden = true;
+    if (fileNameEl) fileNameEl.textContent = "";
+    if (fileEl) fileEl.value = "";
+  }
+
+  function stageFile(file) {
+    clearStagedFile();
+    if (!file) return;
+    if (!isExtractableFile(file)) {
+      errorEl.textContent = "Please choose or drop an image (PNG, JPEG, WebP, GIF, HEIC) or PDF.";
+      errorEl.hidden = false;
+      return;
+    }
+    errorEl.hidden = true;
+    errorEl.textContent = "";
+    stagedFile = file;
+    const displayName = file.name || (file.type === "application/pdf" ? "confirmation.pdf" : "pasted-screenshot.png");
+    if (fileNameEl) fileNameEl.textContent = displayName;
+    if (file.type && file.type.startsWith("image/")) {
+      previewUrl = URL.createObjectURL(file);
+      if (thumb) {
+        thumb.src = previewUrl;
+        thumb.hidden = false;
+      }
+      if (fileBadge) fileBadge.hidden = true;
+    } else {
+      if (thumb) thumb.hidden = true;
+      if (fileBadge) {
+        fileBadge.textContent = displayName.toLowerCase().endsWith(".pdf") || file.type === "application/pdf" ? "PDF" : "IMG";
+        fileBadge.hidden = false;
+      }
+    }
+    if (previewChip) previewChip.hidden = false;
+  }
+
+  function showBanner(text, { tone = "ok" } = {}) {
+    if (!bannerEl) return;
+    bannerEl.textContent = text;
+    bannerEl.dataset.tone = tone;
+    bannerEl.hidden = !text;
+  }
+
+  function hideBanner() {
+    if (!bannerEl) return;
+    bannerEl.hidden = true;
+    bannerEl.textContent = "";
+    delete bannerEl.dataset.tone;
+  }
+
+  function setMode(nextMode, { focus = false } = {}) {
+    mode = nextMode === "manual" ? "manual" : "autofill";
+    const isAutofill = mode === "autofill";
+    if (autofillPane) autofillPane.hidden = !isAutofill;
+    if (manualPane) manualPane.hidden = isAutofill;
+    if (snippetBtnEl) snippetBtnEl.hidden = !isAutofill;
+    if (saveBtnEl) saveBtnEl.hidden = isAutofill;
+    if (primaryInputEl) primaryInputEl.required = !isAutofill;
+    if (autofillModeBtn) {
+      autofillModeBtn.classList.toggle("active", isAutofill);
+      autofillModeBtn.setAttribute("aria-pressed", String(isAutofill));
+    }
+    if (manualModeBtn) {
+      manualModeBtn.classList.toggle("active", !isAutofill);
+      manualModeBtn.setAttribute("aria-pressed", String(!isAutofill));
+    }
+    if (focus) {
+      if (isAutofill) snippetInputEl?.focus();
+      else primaryInputEl?.focus();
+    }
+  }
+
+  function getMode() {
+    return mode;
+  }
+
   function syncAttachBtn() {
     if (attachBtn && attachSelectEl) {
       attachBtn.hidden = !isExtractableUploadFilename(attachSelectEl.value);
@@ -3406,34 +3495,11 @@ function createScreenshotExtractor({
   function setBusy(busy) {
     loadingEl.hidden = !busy;
     browseBtn.disabled = busy;
+    if (clearFileBtn) clearFileBtn.disabled = busy;
     if (attachBtn) attachBtn.disabled = busy;
     if (snippetBtnEl) snippetBtnEl.disabled = busy;
     if (snippetInputEl) snippetInputEl.disabled = busy;
     zone.classList.toggle("is-busy", busy);
-  }
-
-  function showPreviewForFile(file) {
-    revokePreview();
-    if (file && file.type && file.type.startsWith("image/")) {
-      previewUrl = URL.createObjectURL(file);
-      thumb.src = previewUrl;
-      thumb.hidden = false;
-    } else {
-      thumb.hidden = true;
-      thumb.removeAttribute("src");
-    }
-  }
-
-  function showPreviewForUpload(filename) {
-    revokePreview();
-    const hit = (state.tripDetail?.uploads || []).find((u) => u.filename === filename);
-    if (filename && state.activeTripId && hit?.mime_type?.startsWith("image/")) {
-      thumb.src = `/api/trips/${encodeURIComponent(state.activeTripId)}/uploads/${encodeURIComponent(filename)}`;
-      thumb.hidden = false;
-    } else {
-      thumb.hidden = true;
-      thumb.removeAttribute("src");
-    }
   }
 
   function reset() {
@@ -3443,22 +3509,21 @@ function createScreenshotExtractor({
     }
     dragDepth = 0;
     zone.classList.remove("drag-over", "is-busy");
-    revokePreview();
-    thumb.hidden = true;
-    thumb.removeAttribute("src");
+    clearStagedFile();
+    hideBanner();
     loadingEl.hidden = true;
     statusEl.hidden = true;
     statusEl.textContent = "";
     errorEl.hidden = true;
     errorEl.textContent = "";
     browseBtn.disabled = false;
+    if (clearFileBtn) clearFileBtn.disabled = false;
     if (attachBtn) attachBtn.disabled = false;
     if (snippetBtnEl) snippetBtnEl.disabled = false;
     if (snippetInputEl) {
       snippetInputEl.disabled = false;
       snippetInputEl.value = "";
     }
-    fileEl.value = "";
     syncAttachBtn();
   }
 
@@ -3481,16 +3546,16 @@ function createScreenshotExtractor({
     if (file) {
       const named = normalizeScreenshotFile(file, getExistingTitle ? getExistingTitle() : "");
       form.append("file", named);
-      showPreviewForFile(named);
     } else if (existingFilename) {
       form.append("existing_filename", existingFilename);
-      showPreviewForUpload(existingFilename);
-    } else if (cleanSnippet) {
+    }
+    if (cleanSnippet) {
       form.append("snippet_text", cleanSnippet.slice(0, 8000));
-      revokePreview();
-      thumb.hidden = true;
-      thumb.removeAttribute("src");
-    } else {
+    }
+    if (!file && !existingFilename && !cleanSnippet) {
+      errorEl.textContent = "Paste text/URL or attach a screenshot or PDF first.";
+      errorEl.hidden = false;
+      snippetInputEl?.focus();
       return;
     }
 
@@ -3510,14 +3575,17 @@ function createScreenshotExtractor({
         }
       }
       const filled = onExtracted(res.extracted || {}, res.upload || null) || [];
-      flashAutofilled(filled.map((f) => f.el));
+      clearStagedFile();
       const labels = filled.map((f) => f.label).filter(Boolean);
       const attachNote = res.upload?.filename ? ` · Attached ${res.upload.filename}` : "";
-      const sourceLabel = cleanSnippet && !file && !existingFilename ? "Snippet" : "Screenshot";
-      statusEl.textContent = labels.length
-        ? `✓ Filled by Gemini Helium: ${labels.join(", ")}${attachNote}`
-        : `✓ ${sourceLabel} read by Gemini Helium${attachNote} — no new fields found to fill.`;
-      statusEl.hidden = false;
+      const summaryText = labels.length
+        ? `✓ Autofilled — review & save (${labels.join(", ")}${attachNote})`
+        : `✓ Read by Gemini Helium${attachNote} — review & save`;
+      showBanner(summaryText, { tone: "ok" });
+      setMode("manual");
+      flashAutofilled(filled.map((f) => f.el));
+      const focusTarget = filled[0]?.el || primaryInputEl || saveBtnEl;
+      focusTarget?.focus();
     } catch (err) {
       if (err?.name === "AbortError") return;
       errorEl.textContent = err?.message || "Could not extract details.";
@@ -3527,44 +3595,39 @@ function createScreenshotExtractor({
     }
   }
 
+  closeBtn?.addEventListener("click", () => dialog.close("cancel"));
+  autofillModeBtn?.addEventListener("click", () => setMode("autofill", { focus: true }));
+  manualModeBtn?.addEventListener("click", () => setMode("manual", { focus: true }));
+
   browseBtn.addEventListener("click", () => fileEl.click());
   fileEl.addEventListener("change", () => {
     const f = fileEl.files?.[0];
     fileEl.value = "";
-    if (f) runExtraction({ file: f });
+    if (f) stageFile(f);
   });
+  clearFileBtn?.addEventListener("click", () => clearStagedFile());
   attachSelectEl?.addEventListener("change", syncAttachBtn);
   attachBtn?.addEventListener("click", () => {
     if (attachSelectEl?.value) runExtraction({ existingFilename: attachSelectEl.value });
   });
-  if (snippetBtnEl && snippetInputEl) {
-    const triggerSnippet = () => {
-      const txt = snippetInputEl.value.trim();
-      if (!txt) {
-        snippetInputEl.focus();
-        return;
-      }
-      runExtraction({ snippetText: txt });
+
+  if (snippetBtnEl) {
+    const triggerExtract = () => {
+      const txt = snippetInputEl ? snippetInputEl.value.trim() : "";
+      runExtraction({ file: stagedFile, snippetText: txt });
     };
-    snippetBtnEl.addEventListener("click", triggerSnippet);
-    snippetInputEl.addEventListener("keydown", (event) => {
-      if (event.key === "Enter") {
+    snippetBtnEl.addEventListener("click", triggerExtract);
+    snippetInputEl?.addEventListener("keydown", (event) => {
+      if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
         if (event.isComposing || event.keyCode === 229) return;
         event.preventDefault();
-        triggerSnippet();
+        triggerExtract();
       }
     });
   }
 
   function isZoneDisabled() {
     return !zone || zone.hidden || Boolean(zone.closest("[hidden]"));
-  }
-
-  function ensureZoneDisclosed() {
-    const parentDetails = zone?.closest("details");
-    if (parentDetails && !parentDetails.open) {
-      parentDetails.open = true;
-    }
   }
 
   window.addEventListener("paste", (event) => {
@@ -3589,25 +3652,11 @@ function createScreenshotExtractor({
         }
       }
     }
+    if (!imageFile) return;
     const plainText = (dt.getData("text/plain") || "").trim();
-    if (!imageFile) {
-      if (
-        snippetInputEl
-        && plainText.length >= 8
-        && zone.contains(event.target)
-        && event.target !== snippetInputEl
-      ) {
-        ensureZoneDisclosed();
-        event.preventDefault();
-        snippetInputEl.value = plainText.slice(0, 2000);
-        runExtraction({ snippetText: plainText.slice(0, 2000) });
-      }
-      return;
-    }
-    if (plainText && !zone.contains(event.target)) return;
-    ensureZoneDisclosed();
+    if (plainText && event.target === snippetInputEl) return;
     event.preventDefault();
-    runExtraction({ file: imageFile });
+    stageFile(imageFile);
   });
 
   dialog.addEventListener("dragenter", (event) => {
@@ -3636,24 +3685,25 @@ function createScreenshotExtractor({
     event.preventDefault();
     dragDepth = 0;
     zone.classList.remove("drag-over");
-    ensureZoneDisclosed();
     const candidate = Array.from(files).find(isExtractableFile);
     if (candidate) {
-      runExtraction({ file: candidate });
+      stageFile(candidate);
     } else {
       errorEl.textContent = "Please drop an image screenshot (PNG, JPEG, WebP, HEIC) or PDF confirmation.";
       errorEl.hidden = false;
     }
   });
 
-  return { reset, syncAttachBtn };
+  return { reset, syncAttachBtn, setMode, getMode, showBanner, hideBanner };
 }
 
 const optExtractor = createScreenshotExtractor({
   dialog: optionDialog,
   prefix: "opt",
+  primaryInputEl: document.getElementById("opt-name-input"),
   snippetInputEl: document.getElementById("opt-snippet-input"),
   snippetBtnEl: document.getElementById("opt-extract-text-btn"),
+  saveBtnEl: document.getElementById("opt-submit-btn"),
   target: "option",
   getStage: () => optionDialogCtx.artifact?.stage || state.activeStage,
   getTemplateType: () => optionDialogCtx.artifact?.template_type || "",
@@ -3712,11 +3762,15 @@ const optExtractor = createScreenshotExtractor({
 const decExtractor = createScreenshotExtractor({
   dialog: decisionDialog,
   prefix: "dec",
+  primaryInputEl: document.getElementById("dec-title-input"),
   attachSelectEl: document.getElementById("dec-attach-select"),
+  snippetInputEl: document.getElementById("dec-snippet-input"),
+  snippetBtnEl: document.getElementById("dec-extract-text-btn"),
+  saveBtnEl: document.getElementById("dec-submit-btn"),
   target: "decision",
   getStage: () => decisionCtx.stage || state.activeStage,
   getExistingTitle: () => document.getElementById("dec-title-input").value.trim(),
-  onExtracted(ext) {
+  onExtracted(ext, upload) {
     cancelDecisionHeliumPrefill();
     const filled = [];
     const titleEl = document.getElementById("dec-title-input");
@@ -3726,6 +3780,8 @@ const decExtractor = createScreenshotExtractor({
     const confEl = document.getElementById("dec-conf-input");
     const costEl = document.getElementById("dec-cost-input");
     const urlEl = document.getElementById("dec-url-input");
+    const bookingDet = document.getElementById("dec-booking-details");
+    let revealBookingDetails = Boolean(upload?.filename);
 
     if (ext.title && !titleEl.value.trim()) {
       titleEl.value = ext.title;
@@ -3755,14 +3811,17 @@ const decExtractor = createScreenshotExtractor({
     if (ext.booking_status && ["decided", "to_book", "booked"].includes(ext.booking_status)) {
       statusEl.value = ext.booking_status;
       filled.push({ el: statusEl, label: "Status" });
+      if (ext.booking_status === "booked") revealBookingDetails = true;
     }
     if (ext.confirmation_code) {
       confEl.value = ext.confirmation_code;
       filled.push({ el: confEl, label: "Confirmation code" });
+      revealBookingDetails = true;
     }
     if (ext.estimated_cost !== null && ext.estimated_cost !== undefined) {
       costEl.value = String(ext.estimated_cost);
       filled.push({ el: costEl, label: "Cost" });
+      revealBookingDetails = true;
     }
     if (ext.currency) {
       decisionCtx.extractedCurrency = ext.currency;
@@ -3773,6 +3832,10 @@ const decExtractor = createScreenshotExtractor({
     if (ext.booking_url && !urlEl.value.trim()) {
       urlEl.value = ext.booking_url;
       filled.push({ el: urlEl, label: "Booking URL" });
+      revealBookingDetails = true;
+    }
+    if (revealBookingDetails && bookingDet && !bookingDet.hidden) {
+      bookingDet.open = true;
     }
     decisionCtx.extractedDetails = {
       ...(decisionCtx.extractedDetails || {}),
@@ -3788,6 +3851,7 @@ const decPrefillBar = document.getElementById("dec-prefill-bar");
 const decPrefillDot = document.getElementById("dec-prefill-dot");
 const decPrefillStatus = document.getElementById("dec-prefill-status");
 const decPrefillBtn = document.getElementById("dec-prefill-btn");
+const decPrefillLabel = document.getElementById("dec-prefill-label");
 const decApplyLegsBox = document.getElementById("dec-apply-legs-box");
 const decApplyLegsCheck = document.getElementById("dec-apply-legs-check");
 const decStartDateWrap = document.getElementById("dec-start-date-wrap");
@@ -3871,7 +3935,7 @@ function cancelDecisionHeliumPrefill() {
   if (decPrefillBtn) decPrefillBtn.disabled = false;
 }
 
-async function runDecisionHeliumPrefill({ force = false } = {}) {
+async function runDecisionHeliumPrefill({ force = false, flipToManual = false } = {}) {
   if (!state.activeTripId || !decisionDialog.open) return;
   cancelDecisionHeliumPrefill();
   const ctrl = new AbortController();
@@ -3884,11 +3948,14 @@ async function runDecisionHeliumPrefill({ force = false } = {}) {
   }
   if (decPrefillDot) decPrefillDot.hidden = false;
   if (decPrefillStatus) {
-    decPrefillStatus.textContent = "Auto-filling decision from trip context with Gemini Helium…";
+    decPrefillStatus.textContent = "Synthesizing decision from trip chat & boards…";
   }
   if (decPrefillBtn) {
     decPrefillBtn.disabled = true;
-    decPrefillBtn.textContent = "Filling…";
+    if (decPrefillLabel) decPrefillLabel.textContent = "Filling…";
+  }
+  if (!flipToManual && decExtractor.getMode() === "manual") {
+    decExtractor.showBanner("Filling details from trip context…", { tone: "info" });
   }
 
   try {
@@ -4010,29 +4077,35 @@ async function runDecisionHeliumPrefill({ force = false } = {}) {
       ...(pf.address ? { address: pf.address } : {}),
     };
 
-    flashAutofilled(filled.map((f) => f.el));
     const labels = filled.map((f) => f.label).filter(Boolean);
     if (decPrefillBar) decPrefillBar.classList.add("is-ready");
     if (decPrefillDot) decPrefillDot.hidden = true;
-    if (decPrefillStatus) {
-      decPrefillStatus.textContent = labels.length
-        ? `✓ Filled by Gemini Helium: ${labels.join(", ")}`
-        : "✓ Verified by Gemini Helium from trip context";
-    }
+    const statusText = labels.length
+      ? `✓ Autofilled from trip chat — review & save (${labels.join(", ")})`
+      : "✓ Verified from trip context — review & save";
+    if (decPrefillStatus) decPrefillStatus.textContent = statusText;
     if (decPrefillBtn) {
       decPrefillBtn.disabled = false;
-      decPrefillBtn.textContent = "↻ Re-fill";
+      if (decPrefillLabel) decPrefillLabel.textContent = "Re-fill from chat";
     }
+    decExtractor.showBanner(statusText, { tone: "ok" });
+    if (flipToManual) {
+      decExtractor.setMode("manual");
+      const focusTarget = filled[0]?.el || titleEl;
+      focusTarget?.focus();
+    }
+    flashAutofilled(filled.map((f) => f.el));
   } catch (err) {
     if (err?.name === "AbortError" || ctrl.signal.aborted) return;
     if (decPrefillDot) decPrefillDot.hidden = true;
     if (decPrefillStatus) {
-      decPrefillStatus.textContent = "Using local trip defaults — click Fill with Helium to retry.";
+      decPrefillStatus.textContent = "Using local trip defaults — click Fill from trip chat to retry.";
     }
     if (decPrefillBtn) {
       decPrefillBtn.disabled = false;
-      decPrefillBtn.textContent = "✦ Fill with Helium";
+      if (decPrefillLabel) decPrefillLabel.textContent = "Fill from trip chat";
     }
+    if (!flipToManual) decExtractor.hideBanner();
   } finally {
     if (decPrefillAbort === ctrl) decPrefillAbort = null;
   }
@@ -4047,7 +4120,7 @@ decForm?.addEventListener("change", (event) => {
   if (id) decDirtyFields.add(id);
 });
 decPrefillBtn?.addEventListener("click", () => {
-  runDecisionHeliumPrefill({ force: true });
+  runDecisionHeliumPrefill({ force: true, flipToManual: true });
 });
 
 decApplyLegsCheck?.addEventListener("change", () => {
@@ -4137,6 +4210,8 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
     canApplyLegs ? (legs.find((l) => l.start_date)?.start_date || "") : "";
 
   decExtractor.reset();
+  const initialDecMode = (!decision && !option) ? "autofill" : "manual";
+  decExtractor.setMode(initialDecMode);
   decisionDialog.showModal();
 
   if (decPrefillBar) {
@@ -4144,18 +4219,23 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
     decPrefillBar.classList.remove("is-ready");
   }
   if (!decision && option) {
-    runDecisionHeliumPrefill({ force: false });
+    runDecisionHeliumPrefill({ force: false, flipToManual: false });
   } else {
     if (decPrefillDot) decPrefillDot.hidden = true;
     if (decPrefillStatus) {
       decPrefillStatus.textContent = decision
-        ? "Refresh details from your trip & chat with Gemini Helium."
-        : "Already decided in chat? Let Gemini Helium fill this from trip context.";
+        ? "Refresh details from your trip chat & boards."
+        : "Already decided in chat or boards? Synthesize fields from trip context.";
     }
     if (decPrefillBtn) {
       decPrefillBtn.disabled = false;
-      decPrefillBtn.textContent = "✦ Fill with Helium";
+      if (decPrefillLabel) decPrefillLabel.textContent = "Fill from trip chat";
     }
+  }
+  if (initialDecMode === "autofill") {
+    document.getElementById("dec-snippet-input").focus();
+  } else {
+    document.getElementById("dec-title-input").focus();
   }
 }
 
@@ -4388,7 +4468,11 @@ function ensureDayOption(daySel, isoDate) {
 const schedExtractor = createScreenshotExtractor({
   dialog: scheduleDialog,
   prefix: "sched",
+  primaryInputEl: document.getElementById("sched-title-input"),
   attachSelectEl: document.getElementById("sched-attach-select"),
+  snippetInputEl: document.getElementById("sched-snippet-input"),
+  snippetBtnEl: document.getElementById("sched-extract-text-btn"),
+  saveBtnEl: document.getElementById("sched-submit-btn"),
   target: "schedule",
   getStage: () => "schedule",
   getExistingTitle: () => document.getElementById("sched-title-input").value.trim(),
@@ -4529,7 +4613,14 @@ function openScheduleDialog(itemOrDefaults = null) {
   fillAttachmentSelect(document.getElementById("sched-attach-select"), scheduleSeedMeta.attachment_filename || "");
 
   schedExtractor.reset();
+  const initialSchedMode = (isExisting || Boolean(scheduleSeedMeta.title)) ? "manual" : "autofill";
+  schedExtractor.setMode(initialSchedMode);
   scheduleDialog.showModal();
+  if (initialSchedMode === "autofill") {
+    document.getElementById("sched-snippet-input").focus();
+  } else {
+    document.getElementById("sched-title-input").focus();
+  }
   if (scheduleSeedMeta._flashPrefill) {
     flashAutofilled([
       document.getElementById("sched-title-input"),
@@ -4881,11 +4972,18 @@ function setMobilePanel(panel) {
 
 // ── Event Listeners ─────────────────────────────────────────────────────
 
-document.getElementById("logout-btn").addEventListener("click", logout);
-document.getElementById("mobile-logout-btn").addEventListener("click", logout);
 document.getElementById("suite-logout-btn")?.addEventListener("click", logout);
-adminUsageBtn.addEventListener("click", openUsageDialog);
-mobileUsageBtn.addEventListener("click", () => { closeDrawer(); openUsageDialog(); });
+adminUsageBtn?.addEventListener("click", () => {
+  closeSuiteSwitcherPopover();
+  openUsageDialog();
+});
+suiteShortcutsBtn?.addEventListener("click", () => {
+  closeSuiteSwitcherPopover();
+  if (shortcutsDialog && !shortcutsDialog.open) shortcutsDialog.showModal();
+});
+shortcutsDialog?.addEventListener("close", () => {
+  shortcutsDialog.returnValue = "";
+});
 
 newTripBtn.addEventListener("click", () => { closeDrawer(); openTripDialog(null); });
 emptyNewTripBtn.addEventListener("click", () => openTripDialog(null));
@@ -5152,7 +5250,21 @@ function isTypingInField(target) {
 const STAGE_ORDER = ["destinations", "flights", "accommodations", "schedule"];
 
 window.addEventListener("keydown", (event) => {
-  if (appShell.hidden || document.querySelector("dialog:modal, dialog[open]")) return;
+  if (appShell.hidden) return;
+  const openModal = document.querySelector("dialog:modal, dialog[open]");
+  if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey && !isTypingInField(event.target)) {
+    if (openModal && openModal !== shortcutsDialog) return;
+    if (!shortcutsDialog) return;
+    event.preventDefault();
+    if (shortcutsDialog.open) {
+      shortcutsDialog.close("");
+    } else {
+      closeSuiteSwitcherPopover();
+      shortcutsDialog.showModal();
+    }
+    return;
+  }
+  if (openModal) return;
   if (event.key === "Escape") {
     if (workspaceEl.classList.contains("drawer-open")) return;
     if (appShell.classList.contains("board-expanded")) {
@@ -5162,19 +5274,6 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.ctrlKey || event.metaKey || event.altKey) return;
   if (isTypingInField(event.target)) return;
-
-  if (event.key === "?") {
-    const pop = document.getElementById("shortcuts-popover");
-    const btn = document.getElementById("shortcuts-btn");
-    if (!pop) return;
-    event.preventDefault();
-    if (typeof pop.togglePopover === "function") {
-      pop.togglePopover();
-    } else {
-      btn?.click();
-    }
-    return;
-  }
 
   if (event.key === "/") {
     if (!state.activeTripId || composerForm.hidden) return;
@@ -5208,6 +5307,5 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") syncTimezoneCookie();
 });
 window.addEventListener("hashchange", applyHashState);
-wireAnchoredPopoverFallbacks("shortcuts-btn", "shortcuts-popover", { alignEnd: true });
 installDialogLightDismissFallback();
 bootstrapApp();

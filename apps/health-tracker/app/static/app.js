@@ -1,12 +1,17 @@
 import { renderBarChart, renderLineChart, renderMiniSparkline } from "./charts.js?v=4";
 
-function makeUiIcon(kind) {
+function makeUiIcon(kind, extraClass = "") {
   const paths = {
     "arrow-right": "M3 8h10M9 4l4 4-4 4",
     "arrow-up-right": "M5 11L11 5M6 5h5v5",
+    close: "M4 4l8 8M12 4l-8 8",
   };
+  const isSmall = String(extraClass || "").includes("ui-icon-sm");
+  const size = isSmall ? "12" : "14";
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -17,6 +22,36 @@ function makeUiIcon(kind) {
   const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
   p.setAttribute("d", paths[kind] || paths["arrow-right"]);
   svg.append(p);
+  return svg;
+}
+
+function makeRobotIcon(size = 14) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", size === 14 ? "ui-icon robot-icon" : "robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const specs = [
+    ["line", { x1: "12", y1: "3.4", x2: "12", y2: "6.5" }],
+    ["circle", { cx: "12", cy: "2.9", r: "1.25", fill: "currentColor", stroke: "none" }],
+    ["rect", { x: "4.5", y: "6.5", width: "15", height: "12.5", rx: "3.5" }],
+    ["path", { d: "M2.25 11v3.5M21.75 11v3.5" }],
+    ["circle", { cx: "9.25", cy: "12", r: "1.25", fill: "currentColor", stroke: "none" }],
+    ["circle", { cx: "14.75", cy: "12", r: "1.25", fill: "currentColor", stroke: "none" }],
+    ["path", { d: "M9.5 15.6h5" }],
+  ];
+  for (const [tag, attrs] of specs) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  }
   return svg;
 }
 import { renderMarkdown } from "./markdown.js?v=3";
@@ -544,9 +579,9 @@ function showToast(
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "toast-close-btn";
+  closeBtn.className = "btn-icon btn-icon-ghost";
   closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.textContent = "✕";
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true, undone: false }));
   toast.append(closeBtn);
 
@@ -663,75 +698,30 @@ function writeHashState(nextState, { replace = true } = {}) {
   }
 }
 
-function initAnchoredPopoverFallback(btn, pop, cssPrefix, { alignEnd = false } = {}) {
-  if (!btn || !pop || pop.dataset.popoverFallbackWired === "1") return;
-  pop.dataset.popoverFallbackWired = "1";
-
-  const positionFallback = () => {
-    const r = btn.getBoundingClientRect();
-    const popW = Math.min(320, window.innerWidth - 16);
-    const rawLeft = alignEnd ? r.right - popW : r.left;
-    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - popW - 8));
-    const top = Math.min(r.bottom + 6, window.innerHeight - 160);
-    pop.style.setProperty(`${cssPrefix}-top`, `${Math.round(top)}px`);
-    pop.style.setProperty(`${cssPrefix}-left`, `${Math.round(left)}px`);
-  };
-
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    if (!CSS.supports("position-area: block-end")) {
-      pop.addEventListener("toggle", (e) => {
-        if (e.newState === "open") positionFallback();
-      });
-      window.addEventListener(
-        "resize",
-        () => {
-          if (pop.matches(":popover-open")) positionFallback();
-        },
-        { passive: true },
-      );
-    }
-    return;
-  }
-
-  const setOpen = (open) => {
-    pop.classList.toggle(":popover-open", open);
-    btn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) positionFallback();
-  };
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setOpen(!pop.classList.contains(":popover-open"));
-  });
-  document.addEventListener("click", (e) => {
-    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
-      setOpen(false);
-    }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
-      setOpen(false);
-      btn.focus();
-    }
-  });
-}
-
 function wireSharedShortcuts({ onTabIndex, focusSearch }) {
-  const btn = $("shortcuts-btn");
-  const pop = $("shortcuts-popover");
-  initAnchoredPopoverFallback(btn, pop, "--shortcuts-pop", { alignEnd: true });
+  const shortcutsDialog = $("shortcuts-dialog");
+  $("suite-shortcuts-btn")?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    if (shortcutsDialog && !shortcutsDialog.open) shortcutsDialog.showModal();
+  });
 
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
-    if (document.querySelector("dialog:modal")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
 
     if (e.key === "?") {
+      if (shortcutsDialog?.open) {
+        e.preventDefault();
+        shortcutsDialog.close("");
+        return;
+      }
+      if (document.querySelector("dialog:modal")) return;
       e.preventDefault();
-      if (pop?.togglePopover) pop.togglePopover();
-      else pop?.classList.toggle(":popover-open");
+      shortcutsDialog?.showModal();
       return;
     }
+    if (document.querySelector("dialog:modal")) return;
     if (e.key === "/" && typeof focusSearch === "function") {
       e.preventDefault();
       focusSearch();
@@ -1565,11 +1555,10 @@ function initSuiteSwitcherFallbacks() {
 
   const positionFallback = () => {
     const r = btn.getBoundingClientRect();
-    const popW = Math.min(260, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
     const top = Math.min(r.bottom + 6, window.innerHeight - 120);
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
     pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    pop.style.setProperty("--suite-pop-right", `${right}px`);
   };
 
   // Fallback 1: Firefox / browsers with Popover API but without CSS Anchor Positioning
@@ -1637,7 +1626,7 @@ function updateSuiteAccountUser(label = "") {
   el.hidden = !text;
 }
 
-function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+function renderSuiteSwitcher(suite) {
   const btn = $("suite-switcher-btn");
   const appsSection = $("suite-apps-section");
   const list = $("suite-app-list");
@@ -1649,18 +1638,11 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   const apps = (Array.isArray(suite?.suite_apps) ? suite.suite_apps : []).filter((a) => a && a.url);
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
-  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
   if (appsSection) appsSection.hidden = apps.length === 0;
-
-  if (!hasSuiteLinks && !allowMobileMenu) {
-    btn.hidden = true;
-    btn.classList.remove("suite-switcher-mobile-only");
-    return;
-  }
 
   for (const app of apps) {
     const li = document.createElement("li");
@@ -1713,9 +1695,6 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   } else {
     footer.hidden = true;
   }
-
-  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
-  btn.hidden = false;
 }
 
 // ── Service Worker & Offline Queue ───────────────────────────────────────────
@@ -1902,9 +1881,8 @@ async function checkAuthAndBoot() {
     // Host server might be asleep while PWA opened from home screen — show app shell in offline capture mode!
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;
-    setText("user-pill", "Offline Capture");
     updateSuiteAccountUser("Offline Capture");
-    renderSuiteSwitcher(null, { allowMobileMenu: true });
+    renderSuiteSwitcher(null);
     setOmniStatus("Server unreachable/asleep — entries & screenshots will queue locally on this device.", { tone: "warm" });
     await refreshOfflineQueueBanner();
     await drainPendingShares({ mode: "offline" });
@@ -1931,7 +1909,6 @@ async function bootstrapAuthenticated() {
   renderSuiteSwitcher(state.suite);
   if (state.user) {
     const label = state.user.email || state.user.name || "Signed in";
-    setText("user-pill", `${label} (${state.user.role || "member"})`);
     updateSuiteAccountUser(label);
   }
   await refreshOfflineQueueBanner();
@@ -2289,10 +2266,10 @@ function renderOmniNudges(nudges) {
 
     const disBtn = document.createElement("button");
     disBtn.type = "button";
-    disBtn.className = "nudge-chip-dismiss";
+    disBtn.className = "btn-chip-close nudge-chip-dismiss";
     disBtn.setAttribute("aria-label", `Dismiss reminder "${nudge.label}"`);
     disBtn.title = nudge.source === "advisor" ? "Remove reminder" : "Dismiss for today";
-    disBtn.textContent = "×";
+    disBtn.append(makeUiIcon("close", "ui-icon-sm"));
     disBtn.addEventListener("click", async () => {
       if (nudge.source === "advisor" && nudge.nudge_note_id) {
         try {
@@ -3514,10 +3491,10 @@ function renderTimeline() {
             : "24h context: no high-risk flags logged";
           const analyzeBtn = document.createElement("button");
           analyzeBtn.type = "button";
-          analyzeBtn.className = "btn btn-ghost btn-sm";
+          analyzeBtn.className = "btn btn-ai btn-sm";
           const aLbl = document.createElement("span");
           aLbl.textContent = "Analyze triggers";
-          analyzeBtn.append(aLbl, makeUiIcon("arrow-right"));
+          analyzeBtn.append(makeRobotIcon(14), aLbl);
           analyzeBtn.addEventListener("click", () => {
             openAdvisorWithPrompt(
               `Analyze potential triggers for my symptom "${e.title}" on ${grp.date}${m.severity_1_5 ? ` (severity ${m.severity_1_5}/5)` : ""}${triggers.length ? ` (24h context: ${triggers.join(", ")})` : ""}. Check my meals, caffeine, sodium, alcohol, sleep, meds, and stress over the 24–48 hours before every occurrence of this symptom in Python.`,
@@ -4207,8 +4184,6 @@ function openPrefilledInterventionDialog(corr) {
     duration_days: 14,
   };
   $("intervention-form").reset();
-  if ($("if-quickfill")) $("if-quickfill").value = "";
-  setQuickFillStatus("if-quickfill-status", "Prefilled from 90-day correlation — review & start.");
   $("int-dialog-title").textContent = "Start Experiment";
   $("if-submit-btn").textContent = "Start Experiment";
   $("if-id").value = "";
@@ -4234,8 +4209,13 @@ function openPrefilledInterventionDialog(corr) {
   $("if-hyp").value = corr?.summary
     ? `Based on 90d correlation (${corr.factor} → ${corr.outcome_label}): ${corr.summary}`
     : "";
+  entryAutofillControllers.intervention?.reset({
+    mode: "manual",
+    bannerText: "Prefilled from 90-day correlation — review & start.",
+  });
   $("intervention-dialog").showModal();
   flashAutofilled([$("if-title"), $("if-rule"), $("if-metric"), $("if-auto"), $("if-hyp")]);
+  $("if-title")?.focus();
 }
 
 function renderBpChart(dash) {
@@ -4373,10 +4353,10 @@ function renderTrendsTab(dash) {
 
       const askBtn = document.createElement("button");
       askBtn.type = "button";
-      askBtn.className = "btn btn-ghost btn-sm";
+      askBtn.className = "btn btn-ai btn-sm";
       const askLbl = document.createElement("span");
-      askLbl.textContent = "Ask Advisor";
-      askBtn.append(askLbl, makeUiIcon("arrow-right"));
+      askLbl.textContent = "Analyze";
+      askBtn.append(makeRobotIcon(14), askLbl);
       askBtn.addEventListener("click", () => {
         openAdvisorWithPrompt(
           `Dig deeper into this pattern in my data: "${c.factor} → ${c.outcome_label} (${c.summary})". Is it confounded by anything else, and should I run an intervention?`,
@@ -4598,9 +4578,11 @@ function renderLabsTable() {
     }
     const askBtn = document.createElement("button");
     askBtn.type = "button";
-    askBtn.className = "btn btn-ghost btn-sm";
-    askBtn.textContent = "Ask";
-    askBtn.title = `Ask AI Advisor about ${lb.biomarker}`;
+    askBtn.className = "btn btn-ai btn-sm";
+    const askLabLbl = document.createElement("span");
+    askLabLbl.textContent = "Analyze";
+    askBtn.append(makeRobotIcon(14), askLabLbl);
+    askBtn.title = `Analyze ${lb.biomarker} in AI Advisor`;
     askBtn.addEventListener("click", () => askAdvisorAboutLab(lb.biomarker, allDraws));
 
     const editBtn = document.createElement("button");
@@ -4611,8 +4593,8 @@ function renderLabsTable() {
 
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "btn btn-ghost btn-sm text-danger";
-    del.textContent = "✕";
+    del.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    del.append(makeUiIcon("close"));
     del.setAttribute("aria-label", `Delete ${lb.biomarker}`);
     del.addEventListener("click", () => {
       const snapshot = lb;
@@ -5232,8 +5214,8 @@ function renderAttachedFileChips() {
 
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.className = "omni-chip-remove";
-    rm.textContent = "✕";
+    rm.className = "btn-chip-close btn-icon-danger";
+    rm.append(makeUiIcon("close", "ui-icon-sm"));
     rm.setAttribute("aria-label", `Remove ${item.file.name || "attachment"}`);
     rm.addEventListener("click", () => removeAttachedFile(item.id));
 
@@ -5827,15 +5809,324 @@ async function drainPendingShares({ mode = "online" } = {}) {
   }
 }
 
-function setQuickFillStatus(elId, msg, { isError = false } = {}) {
-  const el = $(elId);
-  if (!el) return;
-  el.textContent = msg;
-  el.classList.toggle("is-error", Boolean(isError));
+const entryAutofillControllers = {};
+let extractedLabItems = [];
+let activeExtractedLabIdx = 0;
+
+function isSupportedExtractFile(file) {
+  if (!file) return false;
+  const mime = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  return (
+    mime === "application/pdf" ||
+    mime.startsWith("image/") ||
+    /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i.test(name)
+  );
 }
 
-function applyMedFields(fields, { sourceLabel = "quick fill" } = {}) {
-  if (!fields || typeof fields !== "object") return 0;
+function createEntryAutofillController({
+  dialogId,
+  prefix,
+  endpoint,
+  defaultFocusManualId,
+  emptyError,
+  busyLabel = "Reading with AI…",
+  applyExtracted,
+  offlineFallback = null,
+  onReset = null,
+}) {
+  const dialog = $(dialogId);
+  const toggleGroup = $(`${prefix}-mode-toggle`);
+  const autofillPane = $(`${prefix}-autofill-pane`);
+  const manualPane = $(`${prefix}-manual-pane`);
+  const textEl = $(`${prefix}-autofill-text`);
+  const dropzone = $(`${prefix}-dropzone`);
+  const fileInput = $(`${prefix}-file-input`);
+  const pickBtn = $(`${prefix}-pick-file-btn`);
+  const previewWrap = $(`${prefix}-file-preview`);
+  const statusEl = $(`${prefix}-autofill-status`);
+  const bannerEl = $(`${prefix}-autofill-banner`);
+  const runBtn = $(`${prefix}-autofill-run-btn`);
+
+  let mode = "autofill";
+  let attachedFile = null;
+  let previewUrl = "";
+  let busy = false;
+
+  const setStatus = (msg, { isError = false } = {}) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg || "";
+    statusEl.classList.toggle("is-error", Boolean(isError));
+  };
+
+  const setBanner = (msg) => {
+    if (!bannerEl) return;
+    bannerEl.textContent = msg || "";
+    bannerEl.hidden = !msg;
+  };
+
+  const revokePreview = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = "";
+    }
+  };
+
+  const renderPreview = () => {
+    if (!previewWrap) return;
+    previewWrap.replaceChildren();
+    if (!attachedFile) {
+      previewWrap.hidden = true;
+      return;
+    }
+    previewWrap.hidden = false;
+    const chip = document.createElement("div");
+    chip.className = "autofill-file-chip";
+
+    const isPdf =
+      attachedFile.type === "application/pdf" ||
+      String(attachedFile.name || "").toLowerCase().endsWith(".pdf");
+    if (!isPdf && previewUrl) {
+      const img = document.createElement("img");
+      img.className = "autofill-file-thumb";
+      img.src = previewUrl;
+      img.alt = attachedFile.name || "Attached preview";
+      chip.append(img);
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "autofill-file-badge";
+      badge.textContent = isPdf ? "PDF" : "IMG";
+      chip.append(badge);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "autofill-file-meta";
+    const nameEl = document.createElement("span");
+    nameEl.className = "autofill-file-name";
+    nameEl.textContent = attachedFile.name || "Pasted image";
+    nameEl.title = attachedFile.name || "Pasted image";
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "autofill-file-size num";
+    sizeEl.textContent = formatFileSize(attachedFile.size);
+    meta.append(nameEl, sizeEl);
+
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "btn-chip-close btn-icon-danger";
+    rm.setAttribute("aria-label", `Remove ${attachedFile.name || "attachment"}`);
+    rm.append(makeUiIcon("close", "ui-icon-sm"));
+    rm.addEventListener("click", () => {
+      clearFile();
+      setStatus("");
+    });
+
+    chip.append(meta, rm);
+    previewWrap.append(chip);
+  };
+
+  const clearFile = () => {
+    revokePreview();
+    attachedFile = null;
+    if (fileInput) fileInput.value = "";
+    renderPreview();
+  };
+
+  const attachFile = (file, { focusRun = false } = {}) => {
+    if (!isSupportedExtractFile(file)) {
+      setStatus("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.", { isError: true });
+      return false;
+    }
+    revokePreview();
+    attachedFile = file;
+    const isPdf =
+      file.type === "application/pdf" || String(file.name || "").toLowerCase().endsWith(".pdf");
+    if (!isPdf && typeof URL.createObjectURL === "function") {
+      try {
+        previewUrl = URL.createObjectURL(file);
+      } catch {
+        previewUrl = "";
+      }
+    }
+    if (mode !== "autofill") setMode("autofill", { focus: false });
+    renderPreview();
+    setStatus(`Attached ${file.name || "image"} — click Autofill Fields to extract.`);
+    if (focusRun) runBtn?.focus();
+    return true;
+  };
+
+  const setMode = (nextMode, { focus = true } = {}) => {
+    mode = nextMode === "manual" ? "manual" : "autofill";
+    if (toggleGroup) {
+      for (const btn of toggleGroup.querySelectorAll("button[data-entry-mode]")) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.entryMode === mode));
+      }
+    }
+    if (autofillPane) autofillPane.hidden = mode !== "autofill";
+    if (manualPane) manualPane.hidden = mode !== "manual";
+    if (focus) {
+      window.requestAnimationFrame(() => {
+        if (mode === "autofill") {
+          textEl?.focus();
+        } else {
+          $(defaultFocusManualId)?.focus();
+        }
+      });
+    }
+  };
+
+  const setBusy = (flag) => {
+    busy = flag;
+    if (runBtn) {
+      runBtn.disabled = flag;
+      const lbl = runBtn.querySelector("span");
+      if (lbl) lbl.textContent = flag ? "Extracting…" : "Autofill Fields";
+    }
+    if (pickBtn) pickBtn.disabled = flag;
+  };
+
+  const runExtract = async () => {
+    if (busy) return;
+    const rawText = textEl?.value.trim() || "";
+    if (!rawText && !attachedFile) {
+      setStatus(emptyError || "Paste text or attach an image/PDF first.", { isError: true });
+      textEl?.focus();
+      return;
+    }
+
+    setBusy(true);
+    setStatus(attachedFile ? `Reading ${attachedFile.name || "attachment"} with AI…` : busyLabel);
+
+    try {
+      const fd = new FormData();
+      if (rawText) fd.append("text", rawText);
+      if (attachedFile) fd.append("file", attachedFile, attachedFile.name || "attachment.png");
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        body: fd,
+        credentials: "same-origin",
+        headers: tzHeaders(),
+      });
+      if (resp.status === 401) {
+        showAuthGate();
+        $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
+        initGoogleSignIn();
+        return;
+      }
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        const err = new Error(errBody.detail || `Autofill failed (${resp.status})`);
+        err.status = resp.status;
+        throw err;
+      }
+      const res = await resp.json();
+      const outcome = applyExtracted(res, { offline: false, hasFile: Boolean(attachedFile) });
+      const touched = outcome?.touched || [];
+      if (!touched.length) {
+        setStatus("Could not detect fields from that input — switch to Manual or try another snippet.", {
+          isError: true,
+        });
+        return;
+      }
+      const bannerText =
+        outcome?.bannerText ||
+        `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review & save.`;
+      setBanner(bannerText);
+      setStatus("");
+      setMode("manual", { focus: false });
+      flashAutofilled(touched);
+      window.requestAnimationFrame(() => {
+        (outcome?.focusEl || touched[0] || $(defaultFocusManualId))?.focus();
+      });
+    } catch (err) {
+      if (!attachedFile && rawText && typeof offlineFallback === "function") {
+        const fallbackOutcome = offlineFallback(rawText);
+        const touched = fallbackOutcome?.touched || [];
+        if (touched.length) {
+          setBanner(
+            fallbackOutcome.bannerText ||
+              `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"} offline — review & save.`,
+          );
+          setStatus("");
+          setMode("manual", { focus: false });
+          flashAutofilled(touched);
+          window.requestAnimationFrame(() => {
+            (fallbackOutcome.focusEl || touched[0] || $(defaultFocusManualId))?.focus();
+          });
+          return;
+        }
+      }
+      setStatus(err.message || "Autofill failed — switch to Manual to enter details.", { isError: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  toggleGroup?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-entry-mode]");
+    if (!btn) return;
+    setMode(btn.dataset.entryMode);
+  });
+  pickBtn?.addEventListener("click", () => fileInput?.click());
+  fileInput?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f) attachFile(f, { focusRun: true });
+  });
+  runBtn?.addEventListener("click", runExtract);
+  textEl?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      runExtract();
+    }
+  });
+  if (dialog && dropzone) {
+    dialog.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dialog.addEventListener("dragleave", (e) => {
+      if (!dialog.contains(e.relatedTarget)) dropzone.classList.remove("is-dragover");
+    });
+    dialog.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("is-dragover");
+      const f = e.dataTransfer?.files?.[0];
+      if (f) attachFile(f, { focusRun: true });
+    });
+    dialog.addEventListener("close", () => {
+      clearFile();
+      setStatus("");
+      setBanner("");
+      if (typeof onReset === "function") onReset();
+    });
+  }
+
+  return {
+    reset({ mode: startMode = "autofill", bannerText = "" } = {}) {
+      clearFile();
+      if (textEl) textEl.value = "";
+      setStatus("");
+      setBanner(bannerText);
+      if (typeof onReset === "function") onReset();
+      setMode(startMode, { focus: false });
+    },
+    focusActive() {
+      if (mode === "autofill") {
+        textEl?.focus();
+      } else {
+        $(defaultFocusManualId)?.focus();
+      }
+    },
+    attachFile,
+    setMode,
+    setBanner,
+    isOpen: () => Boolean(dialog?.open),
+  };
+}
+
+function applyMedFields(fields) {
+  if (!fields || typeof fields !== "object") return { touched: [] };
   const touched = [];
   if (fields.name) {
     $("mf-name").value = fields.name;
@@ -5866,102 +6157,176 @@ function applyMedFields(fields, { sourceLabel = "quick fill" } = {}) {
     $("mf-notes").value = fields.notes;
     touched.push($("mf-notes"));
   }
-  flashAutofilled(touched);
-  if (touched.length) {
-    setQuickFillStatus(
-      "mf-quickfill-status",
-      `Prefilled ${touched.length} field${touched.length === 1 ? "" : "s"} from ${sourceLabel}. Review & save.`,
-    );
-  } else {
-    setQuickFillStatus("mf-quickfill-status", "No fields detected — enter details below.", { isError: true });
-  }
-  return touched.length;
+  return { touched, focusEl: touched[0] || $("mf-name") };
 }
 
-async function extractMedFromPhoto(file) {
-  if (!file) return;
-  const photoBtn = $("mf-photo-btn");
-  if (photoBtn) photoBtn.disabled = true;
-  setQuickFillStatus("mf-quickfill-status", `Reading ${file.name || "bottle photo"} with AI...`);
-  try {
-    const fd = new FormData();
-    fd.append("file", file, file.name || "bottle.png");
-    const extraTxt = $("mf-quickfill")?.value.trim() || "";
-    if (extraTxt) fd.append("text", extraTxt);
-    const resp = await fetch("/api/meds/extract", {
-      method: "POST",
-      body: fd,
-      credentials: "same-origin",
-      headers: tzHeaders(),
-    });
-    if (resp.status === 401) {
-      showAuthGate();
-      $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
-      initGoogleSignIn();
-      return;
-    }
-    if (!resp.ok) {
-      const errBody = await resp.json().catch(() => ({}));
-      throw new Error(errBody.detail || `Extraction failed (${resp.status})`);
-    }
-    const res = await resp.json();
-    applyMedFields(res.extracted, { sourceLabel: "bottle photo (image purged)" });
-  } catch (err) {
-    setQuickFillStatus("mf-quickfill-status", err.message, { isError: true });
-    showToast(`Bottle scan unavailable: ${err.message}`, { tone: "warm" });
-  } finally {
-    if (photoBtn) photoBtn.disabled = false;
-  }
-}
-
-function applyInterventionQuickFill(rawText) {
-  const parsed = parseInterventionQuickFill(rawText);
-  if (!parsed) {
-    setQuickFillStatus("if-quickfill-status", "Type a short habit or experiment first.", { isError: true });
-    return;
-  }
+function applyInterventionFields(fields) {
+  if (!fields || typeof fields !== "object") return { touched: [] };
   const touched = [];
-  if (parsed.title) {
-    $("if-title").value = parsed.title;
+  if (fields.title) {
+    $("if-title").value = fields.title;
     touched.push($("if-title"));
   }
-  if (parsed.rule_text) {
-    $("if-rule").value = parsed.rule_text;
+  if (fields.rule_text) {
+    $("if-rule").value = fields.rule_text;
     touched.push($("if-rule"));
   }
-  if (parsed.status) {
-    $("if-status").value = parsed.status;
+  const stage = fields.stage || fields.status;
+  if (stage && ["testing", "playbook", "idea", "paused", "archived"].includes(stage)) {
+    $("if-status").value = stage;
     touched.push($("if-status"));
   }
-  if (parsed.target_metric) {
-    $("if-metric").value = parsed.target_metric;
+  if (fields.target_metric && $("if-metric").querySelector(`option[value="${fields.target_metric}"]`)) {
+    $("if-metric").value = fields.target_metric;
     touched.push($("if-metric"));
   }
-  if (parsed.target_direction) {
-    $("if-dir").value = parsed.target_direction;
+  const dir = fields.goal_direction || fields.target_direction;
+  if (dir && ["higher", "lower"].includes(dir)) {
+    $("if-dir").value = dir;
     touched.push($("if-dir"));
   }
-  if (parsed.auto_detect_rule !== undefined) {
-    $("if-auto").value = parsed.auto_detect_rule;
-    if (parsed.auto_detect_rule) touched.push($("if-auto"));
+  if (fields.auto_detect_rule !== undefined) {
+    $("if-auto").value = fields.auto_detect_rule || "";
+    if (fields.auto_detect_rule) touched.push($("if-auto"));
   }
-  if (parsed.outcome_lag_days !== undefined && $("if-lag")) {
-    $("if-lag").value = String(parsed.outcome_lag_days ? 1 : 0);
+  if (fields.outcome_lag_days !== undefined && $("if-lag")) {
+    $("if-lag").value = String(Number(fields.outcome_lag_days) >= 1 ? 1 : 0);
     touched.push($("if-lag"));
   }
-  if (parsed.duration_days && !$("if-days-wrap").hidden) {
-    $("if-days").value = String(parsed.duration_days);
+  const days = fields.trial_days || fields.duration_days;
+  if (days && !$("if-days-wrap").hidden) {
+    $("if-days").value = String(Math.max(5, Math.min(90, Number(days) || 14)));
     touched.push($("if-days"));
   }
-  if (parsed.hypothesis) {
-    $("if-hyp").value = parsed.hypothesis;
+  if (fields.hypothesis) {
+    $("if-hyp").value = fields.hypothesis;
     touched.push($("if-hyp"));
   }
-  flashAutofilled(touched);
-  setQuickFillStatus(
-    "if-quickfill-status",
-    `Prefilled ${touched.length} field${touched.length === 1 ? "" : "s"}. Review & save.`,
-  );
+  return { touched, focusEl: touched[0] || $("if-title") };
+}
+
+function applyLabItemFields(item) {
+  if (!item || typeof item !== "object") return { touched: [] };
+  const touched = [];
+  if (item.test_date) {
+    $("lf-date").value = item.test_date;
+    touched.push($("lf-date"));
+  }
+  const panel = item.panel || item.panel_name;
+  if (panel) {
+    $("lf-panel").value = panel;
+    touched.push($("lf-panel"));
+  }
+  if (item.biomarker) {
+    $("lf-bio").value = item.biomarker;
+    touched.push($("lf-bio"));
+  }
+  const val = item.value ?? item.value_text;
+  if (val !== undefined && val !== null && String(val).trim() !== "") {
+    $("lf-val").value = String(val).trim();
+    touched.push($("lf-val"));
+  }
+  if (item.unit !== undefined) {
+    $("lf-unit").value = item.unit || "";
+    if (item.unit) touched.push($("lf-unit"));
+  }
+  if (item.ref_low !== undefined && item.ref_low !== null && item.ref_low !== "") {
+    $("lf-ref-low").value = String(item.ref_low);
+    touched.push($("lf-ref-low"));
+  } else {
+    $("lf-ref-low").value = "";
+  }
+  if (item.ref_high !== undefined && item.ref_high !== null && item.ref_high !== "") {
+    $("lf-ref-high").value = String(item.ref_high);
+    touched.push($("lf-ref-high"));
+  } else {
+    $("lf-ref-high").value = "";
+  }
+  if (item.flag && ["normal", "high", "low", "borderline", "abnormal"].includes(item.flag)) {
+    $("lf-flag").value = item.flag;
+    touched.push($("lf-flag"));
+  }
+  if (item.notes !== undefined) {
+    $("lf-notes").value = item.notes || "";
+    if (item.notes) touched.push($("lf-notes"));
+  }
+  return { touched, focusEl: touched[0] || $("lf-bio") };
+}
+
+function syncCurrentLabFormIntoExtractedList() {
+  if (!extractedLabItems.length || !extractedLabItems[activeExtractedLabIdx]) return;
+  const rawLow = $("lf-ref-low").value.trim();
+  const rawHigh = $("lf-ref-high").value.trim();
+  extractedLabItems[activeExtractedLabIdx] = {
+    test_date: $("lf-date").value.trim() || localIsoDate(),
+    panel: $("lf-panel").value.trim() || "General",
+    biomarker: $("lf-bio").value.trim(),
+    value: $("lf-val").value.trim(),
+    unit: $("lf-unit").value.trim(),
+    ref_low: rawLow !== "" ? Number(rawLow) : null,
+    ref_high: rawHigh !== "" ? Number(rawHigh) : null,
+    flag: $("lf-flag").value || "normal",
+    notes: $("lf-notes").value.trim(),
+  };
+}
+
+function renderExtractedLabMultiStrip() {
+  const strip = $("lf-multi-strip");
+  const chips = $("lf-multi-chips");
+  const saveAllBtn = $("lf-save-all-btn");
+  if (!strip || !chips) return;
+  chips.replaceChildren();
+  if (extractedLabItems.length <= 1) {
+    strip.hidden = true;
+    return;
+  }
+  strip.hidden = false;
+  if (saveAllBtn) saveAllBtn.textContent = `Save All (${extractedLabItems.length})`;
+  extractedLabItems.forEach((item, idx) => {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "autofill-multi-chip";
+    btn.setAttribute("aria-pressed", String(idx === activeExtractedLabIdx));
+    btn.textContent = item.value ? `${item.biomarker || "Lab"}: ${item.value}` : item.biomarker || `Lab ${idx + 1}`;
+    btn.addEventListener("click", () => {
+      syncCurrentLabFormIntoExtractedList();
+      activeExtractedLabIdx = idx;
+      const { touched } = applyLabItemFields(extractedLabItems[idx]);
+      flashAutofilled(touched);
+      renderExtractedLabMultiStrip();
+    });
+    chips.append(btn);
+  });
+}
+
+function clearExtractedLabItems() {
+  extractedLabItems = [];
+  activeExtractedLabIdx = 0;
+  if ($("lf-multi-strip")) $("lf-multi-strip").hidden = true;
+  if ($("lf-multi-chips")) $("lf-multi-chips").replaceChildren();
+}
+
+function applyProtocolFields(fields) {
+  if (!fields || typeof fields !== "object") return { touched: [] };
+  const touched = [];
+  if (fields.title) {
+    $("pf-title").value = fields.title;
+    touched.push($("pf-title"));
+  }
+  if (fields.when_to_use) {
+    $("pf-when").value = fields.when_to_use;
+    touched.push($("pf-when"));
+  }
+  if (Array.isArray(fields.tags) && fields.tags.length) {
+    $("pf-tags").value = fields.tags.join(", ");
+    touched.push($("pf-tags"));
+  }
+  const body = fields.body || fields.body_md;
+  if (body) {
+    $("pf-body").value = body;
+    touched.push($("pf-body"));
+  }
+  return { touched, focusEl: touched[0] || $("pf-title") };
 }
 
 function openEditEntryDialog(entry) {
@@ -6016,8 +6381,6 @@ function openEditVitalDialog(vital) {
 
 function openEditInterventionDialog(iv) {
   $("intervention-form").reset();
-  if ($("if-quickfill")) $("if-quickfill").value = "";
-  setQuickFillStatus("if-quickfill-status", "");
   $("int-dialog-title").textContent = "Edit Habit / Experiment";
   $("if-submit-btn").textContent = "Save Changes";
   $("if-id").value = iv.id;
@@ -6034,7 +6397,9 @@ function openEditInterventionDialog(iv) {
   $("if-proven").value = iv.proven_effect_summary || "";
   $("if-outcome").value = iv.outcome_notes || "";
   $("if-edit-extras").hidden = false;
+  entryAutofillControllers.intervention?.reset({ mode: "manual" });
   $("intervention-dialog").showModal();
+  entryAutofillControllers.intervention?.focusActive();
 }
 
 function openNewProtocolDialog({ title = "", when_to_use = "", tags = "", body_md = "", source = "manual" } = {}) {
@@ -6047,8 +6412,14 @@ function openNewProtocolDialog({ title = "", when_to_use = "", tags = "", body_m
   $("pf-when").value = when_to_use || "";
   $("pf-tags").value = Array.isArray(tags) ? tags.join(", ") : String(tags || "");
   $("pf-body").value = body_md || "";
+  const prefilled = Boolean(title || body_md);
+  entryAutofillControllers.protocol?.reset({
+    mode: prefilled ? "manual" : "autofill",
+    bannerText: prefilled ? "Prefilled from Advisor — review & save." : "",
+  });
   $("protocol-modal").showModal();
-  if (title || body_md) {
+  entryAutofillControllers.protocol?.focusActive();
+  if (prefilled) {
     flashAutofilled([$("pf-title"), $("pf-body")]);
   }
 }
@@ -6063,13 +6434,13 @@ function openEditProtocolDialog(proto) {
   $("pf-when").value = proto.when_to_use || "";
   $("pf-tags").value = Array.isArray(proto.tags) ? proto.tags.join(", ") : "";
   $("pf-body").value = proto.body_md || "";
+  entryAutofillControllers.protocol?.reset({ mode: "manual" });
   $("protocol-modal").showModal();
+  entryAutofillControllers.protocol?.focusActive();
 }
 
 function openNewIdeaDialog({ title = "", rule_text = "", hypothesis = "", rawText = "" } = {}) {
   $("intervention-form").reset();
-  if ($("if-quickfill")) $("if-quickfill").value = "";
-  setQuickFillStatus("if-quickfill-status", rawText ? "Prefilled from Advisor reply — review & save to Ideas / Up Next." : "");
   $("int-dialog-title").textContent = "New Experiment Idea";
   $("if-submit-btn").textContent = "Save Idea";
   $("if-id").value = "";
@@ -6099,7 +6470,13 @@ function openNewIdeaDialog({ title = "", rule_text = "", hypothesis = "", rawTex
   if ($("if-lag")) $("if-lag").value = String(finalLag);
   $("if-days").value = String(parsed?.duration_days || 14);
   $("if-hyp").value = hypothesis || "";
+  const prefilled = Boolean(rawText || title);
+  entryAutofillControllers.intervention?.reset({
+    mode: prefilled ? "manual" : "autofill",
+    bannerText: rawText ? "Prefilled from Advisor reply — review & save to Ideas / Up Next." : "",
+  });
   $("intervention-dialog").showModal();
+  entryAutofillControllers.intervention?.focusActive();
   if (rawText) {
     flashAutofilled([$("if-title"), $("if-rule"), $("if-status"), $("if-hyp")]);
   }
@@ -6107,8 +6484,6 @@ function openNewIdeaDialog({ title = "", rule_text = "", hypothesis = "", rawTex
 
 function openEditMedDialog(med) {
   $("med-form").reset();
-  if ($("mf-quickfill")) $("mf-quickfill").value = "";
-  setQuickFillStatus("mf-quickfill-status", "");
   $("med-dialog-title").textContent = "Edit Medication / Supplement";
   $("mf-submit-btn").textContent = "Save Changes";
   $("mf-id").value = med.id;
@@ -6122,7 +6497,9 @@ function openEditMedDialog(med) {
   $("mf-ended").value = med.ended_on || "";
   $("mf-ended-wrap").hidden = false;
   $("mf-notes").value = med.notes || "";
+  entryAutofillControllers.med?.reset({ mode: "manual" });
   $("med-dialog").showModal();
+  entryAutofillControllers.med?.focusActive();
 }
 
 function openEditLabDialog(lb) {
@@ -6139,7 +6516,9 @@ function openEditLabDialog(lb) {
   $("lf-ref-high").value = lb.ref_high ?? "";
   $("lf-flag").value = lb.flag || "normal";
   $("lf-notes").value = lb.notes || "";
+  entryAutofillControllers.lab?.reset({ mode: "manual" });
   $("lab-dialog").showModal();
+  entryAutofillControllers.lab?.focusActive();
 }
 
 async function downloadExport(format) {
@@ -7705,7 +8084,6 @@ function wireAdvisorSplitPane(appPrefix) {
   const layout = $("workspace-layout");
   const resizer = $("advisor-resizer");
   const toggleBtn = $("toggle-advisor-btn");
-  const menuAdvisorBtn = $("suite-advisor-btn");
   const scrim = $("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -7755,8 +8133,11 @@ function wireAdvisorSplitPane(appPrefix) {
     const next = Boolean(open);
     state.advisorOpen = next;
     layout.classList.toggle("advisor-collapsed", !next);
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
-    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", next ? "Close AI Health Advisor" : "Open AI Health Advisor");
+      toggleBtn.title = next ? "Close AI Advisor (Ctrl/⌘+. or A)" : "AI Advisor (Ctrl/⌘+. or A)";
+    }
     syncScrim(next);
     if (persist && !isMobile()) {
       try {
@@ -7858,10 +8239,6 @@ function wireAdvisorSplitPane(appPrefix) {
   toggleBtn?.addEventListener("click", () => {
     setOpen(layout.classList.contains("advisor-collapsed"));
   });
-  menuAdvisorBtn?.addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    setOpen(layout.classList.contains("advisor-collapsed"));
-  });
   scrim?.addEventListener("click", () => setOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -7874,8 +8251,7 @@ function wireAdvisorSplitPane(appPrefix) {
     }
     if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
       setOpen(false, { persist: false });
-      const returnFocusEl = toggleBtn && toggleBtn.offsetParent !== null ? toggleBtn : $("suite-switcher-btn");
-      returnFocusEl?.focus();
+      toggleBtn?.focus();
       return;
     }
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
@@ -7934,12 +8310,12 @@ function wireEvents() {
     clearPendingShares().catch(() => {});
     state.user = null;
     state.suite = null;
-    renderSuiteSwitcher(null, { allowMobileMenu: false });
+    updateSuiteAccountUser("");
+    renderSuiteSwitcher(null);
     showAuthGate();
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
     initGoogleSignIn();
   };
-  $("logout-btn").addEventListener("click", handleLogout);
   $("suite-logout-btn")?.addEventListener("click", handleLogout);
 
   $("days-select").addEventListener("change", (e) => {
@@ -8043,7 +8419,7 @@ function wireEvents() {
     });
   }
 
-  // Global clipboard paste: routes bottle photo to #med-dialog when open, else screenshots to Omni-Log
+  // Global clipboard paste: routes pasted images/PDFs to any open Autofill modal, else to Omni-Log
   document.addEventListener("paste", (e) => {
     if (e.defaultPrevented || $("app-shell")?.hidden) return;
     const items = Array.from(e.clipboardData?.items || []);
@@ -8056,10 +8432,12 @@ function wireEvents() {
     }
     if (!files.length) return;
 
-    if ($("med-dialog")?.open) {
-      e.preventDefault();
-      extractMedFromPhoto(files[0]);
-      return;
+    for (const ctrl of Object.values(entryAutofillControllers)) {
+      if (ctrl?.isOpen()) {
+        e.preventDefault();
+        ctrl.attachFile(files[0], { focusRun: true });
+        return;
+      }
     }
     if (document.querySelector("dialog:modal")) return;
     if (state.activeTab !== "today") return;
@@ -8227,17 +8605,69 @@ function wireEvents() {
     }
   });
 
-  // Interventions modal (New + Edit + NL Quick Fill)
-  $("if-quickfill-btn")?.addEventListener("click", () => {
-    applyInterventionQuickFill($("if-quickfill")?.value || "");
+  // Canonical [ 🤖 Autofill | Manual ] modal controllers (Meds, Labs, Interventions, Protocols)
+  entryAutofillControllers.intervention = createEntryAutofillController({
+    dialogId: "intervention-dialog",
+    prefix: "if",
+    endpoint: "/api/interventions/extract",
+    defaultFocusManualId: "if-title",
+    emptyError: "Paste doctor advice, a screenshot, or a habit idea first.",
+    applyExtracted: (res) => applyInterventionFields(res?.extracted),
+    offlineFallback: (rawText) => {
+      const parsed = parseInterventionQuickFill(rawText);
+      if (!parsed) return { touched: [] };
+      return applyInterventionFields(parsed);
+    },
   });
-  $("if-quickfill")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      if (e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      applyInterventionQuickFill($("if-quickfill")?.value || "");
-    }
+
+  entryAutofillControllers.med = createEntryAutofillController({
+    dialogId: "med-dialog",
+    prefix: "mf",
+    endpoint: "/api/meds/extract",
+    defaultFocusManualId: "mf-name",
+    emptyError: "Paste medication text or attach a bottle photo first.",
+    applyExtracted: (res) => applyMedFields(res?.extracted),
+    offlineFallback: (rawText) => {
+      const parsed = parseMedQuickFill(rawText);
+      if (!parsed) return { touched: [] };
+      return applyMedFields(parsed);
+    },
   });
+
+  entryAutofillControllers.lab = createEntryAutofillController({
+    dialogId: "lab-dialog",
+    prefix: "lf",
+    endpoint: "/api/labs/extract",
+    defaultFocusManualId: "lf-bio",
+    emptyError: "Paste lab results or attach a MyChart screenshot / PDF first.",
+    onReset: clearExtractedLabItems,
+    applyExtracted: (res) => {
+      const items = Array.isArray(res?.items) && res.items.length
+        ? res.items
+        : res?.extracted?.biomarker || res?.extracted?.value
+          ? [res.extracted]
+          : [];
+      extractedLabItems = items.map((it) => ({ ...it }));
+      activeExtractedLabIdx = 0;
+      const primary = extractedLabItems[0] || res?.extracted;
+      const out = applyLabItemFields(primary);
+      renderExtractedLabMultiStrip();
+      if (extractedLabItems.length > 1) {
+        out.bannerText = `Autofilled ${extractedLabItems.length} biomarkers${res.photo_purged ? " (image purged)" : ""} — review below or click Save All.`;
+      }
+      return out;
+    },
+  });
+
+  entryAutofillControllers.protocol = createEntryAutofillController({
+    dialogId: "protocol-modal",
+    prefix: "pf",
+    endpoint: "/api/protocols/extract",
+    defaultFocusManualId: "pf-title",
+    emptyError: "Paste a discharge sheet, care guide, or attach a handout photo / PDF first.",
+    applyExtracted: (res) => applyProtocolFields(res?.extracted),
+  });
+
   const syncInferredLag = () => {
     if ($("if-id").value || !$("if-lag")) return;
     $("if-lag").value = String(
@@ -8259,15 +8689,15 @@ function wireEvents() {
   $("if-auto")?.addEventListener("change", syncInferredLag);
   $("new-intervention-btn").addEventListener("click", () => {
     $("intervention-form").reset();
-    if ($("if-quickfill")) $("if-quickfill").value = "";
-    setQuickFillStatus("if-quickfill-status", "");
     $("int-dialog-title").textContent = "New Intervention";
     $("if-submit-btn").textContent = "Save Intervention";
     $("if-id").value = "";
     if ($("if-lag")) $("if-lag").value = "0";
     $("if-days-wrap").hidden = false;
     $("if-edit-extras").hidden = true;
+    entryAutofillControllers.intervention?.reset({ mode: "autofill" });
     $("intervention-dialog").showModal();
+    entryAutofillControllers.intervention?.focusActive();
   });
   $("new-idea-btn")?.addEventListener("click", () => openNewIdeaDialog());
   $("new-protocol-btn")?.addEventListener("click", () => openNewProtocolDialog());
@@ -8351,64 +8781,22 @@ function wireEvents() {
     }
   });
 
-  // Meds & Labs modals (Add + Edit + NL Quick Fill + Bottle Photo Scan) + Labs filter & direct PDF upload
+  // Meds & Labs modals (Add + Edit + Multimodal Autofill) + Labs filter & direct PDF upload
   const syncMedDayVisibility = () => {
     $("mf-day-wrap").hidden = $("mf-slot").value !== "weekly";
   };
-  const runMedQuickFill = () => {
-    const raw = $("mf-quickfill")?.value || "";
-    const parsed = parseMedQuickFill(raw);
-    if (!parsed) {
-      setQuickFillStatus("mf-quickfill-status", "Enter a medication description or paste a bottle photo.", {
-        isError: true,
-      });
-      return;
-    }
-    applyMedFields(parsed, { sourceLabel: "quick fill" });
-  };
-  $("mf-quickfill-btn")?.addEventListener("click", runMedQuickFill);
-  $("mf-quickfill")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      if (e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      runMedQuickFill();
-    }
-  });
-  $("mf-photo-btn")?.addEventListener("click", () => $("mf-photo-input")?.click());
-  $("mf-photo-input")?.addEventListener("change", (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
-    if (f) extractMedFromPhoto(f);
-  });
-  const medDialogEl = $("med-dialog");
-  const medQuickBox = $("med-quickfill-box");
-  if (medDialogEl && medQuickBox) {
-    medDialogEl.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      medQuickBox.classList.add("is-dragover");
-    });
-    medDialogEl.addEventListener("dragleave", (e) => {
-      if (!medDialogEl.contains(e.relatedTarget)) medQuickBox.classList.remove("is-dragover");
-    });
-    medDialogEl.addEventListener("drop", (e) => {
-      e.preventDefault();
-      medQuickBox.classList.remove("is-dragover");
-      const f = e.dataTransfer?.files?.[0];
-      if (f) extractMedFromPhoto(f);
-    });
-  }
   $("mf-slot").addEventListener("change", syncMedDayVisibility);
   $("new-med-btn").addEventListener("click", () => {
     $("med-form").reset();
-    if ($("mf-quickfill")) $("mf-quickfill").value = "";
-    setQuickFillStatus("mf-quickfill-status", "");
     $("med-dialog-title").textContent = "Add Medication / Supplement";
     $("mf-submit-btn").textContent = "Add to Regimen";
     $("mf-id").value = "";
     $("mf-started").value = localIsoDate();
     $("mf-ended-wrap").hidden = true;
     syncMedDayVisibility();
+    entryAutofillControllers.med?.reset({ mode: "autofill" });
     $("med-dialog").showModal();
+    entryAutofillControllers.med?.focusActive();
   });
   $("med-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -8527,7 +8915,48 @@ function wireEvents() {
     $("lf-submit-btn").textContent = "Save Lab";
     $("lf-id").value = "";
     $("lf-date").value = localIsoDate();
+    entryAutofillControllers.lab?.reset({ mode: "autofill" });
     $("lab-dialog").showModal();
+    entryAutofillControllers.lab?.focusActive();
+  });
+  $("lf-save-all-btn")?.addEventListener("click", async () => {
+    syncCurrentLabFormIntoExtractedList();
+    const toSave = extractedLabItems.filter((it) => it && it.biomarker && String(it.value ?? "").trim() !== "");
+    if (!toSave.length) {
+      showToast("No complete lab items to save.", { tone: "warm" });
+      return;
+    }
+    const btn = $("lf-save-all-btn");
+    if (btn) btn.disabled = true;
+    try {
+      for (const item of toSave) {
+        const valText = String(item.value ?? "").trim();
+        const valNum = /^[+-]?\d+(?:\.\d+)?$/.test(valText) ? Number(valText) : null;
+        await apiJson("/api/labs", {
+          method: "POST",
+          body: JSON.stringify({
+            test_date: item.test_date || localIsoDate(),
+            panel_name: item.panel || "General",
+            biomarker: item.biomarker,
+            value_num: valNum,
+            value_text: valText,
+            unit: item.unit || "",
+            ref_low: item.ref_low ?? null,
+            ref_high: item.ref_high ?? null,
+            flag: item.flag || "normal",
+            notes: item.notes || "",
+          }),
+        });
+      }
+      clearExtractedLabItems();
+      $("lab-dialog").close();
+      showToast(`Saved ${toSave.length} lab result${toSave.length === 1 ? "" : "s"}`, { tone: "ok" });
+      await loadAllData();
+    } catch (err) {
+      showToast(`Could not save lab results: ${err.message}`, { tone: "danger" });
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   });
   $("lab-form").addEventListener("submit", async (e) => {
     e.preventDefault();

@@ -1,17 +1,21 @@
 from __future__ import annotations
 
+import base64
 import json
 from collections.abc import AsyncIterator
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app import guided as guided_mod
 from app.config import Settings
 from app.main import create_schedule_app
 from app.planner import analyze_horizon, compute_day_capacity, pack_tasks_into_days
 from app.prompts import StreamingProposalSanitizer, extract_proposals_from_response
+from toolbox_core.gemini_extract import ExtractionError
 
 
 class FakeCoachRunner:
@@ -66,7 +70,12 @@ class FakeCoachRunner:
         }
 
 
-def _make_settings(tmp_path: Path, *, dev_email: str = "parent@example.com") -> Settings:
+def _make_settings(
+    tmp_path: Path,
+    *,
+    dev_email: str = "parent@example.com",
+    gemini_api_key: str = "",
+) -> Settings:
     data_dir = tmp_path / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
     return Settings(
@@ -78,7 +87,7 @@ def _make_settings(tmp_path: Path, *, dev_email: str = "parent@example.com") -> 
         app_secret_key="0" * 64,
         admin_emails=frozenset({"parent@example.com"}),
         member_emails=frozenset({"teen@example.com", "sibling@example.com"}),
-        gemini_api_key="",
+        gemini_api_key=gemini_api_key,
         member_default_model="auto",
         member_default_effort="high",
         admin_default_model="auto",
@@ -97,8 +106,9 @@ def _authed_client(
     *,
     dev_email: str = "parent@example.com",
     runner: FakeCoachRunner | None = None,
+    gemini_api_key: str = "",
 ) -> TestClient:
-    settings = _make_settings(tmp_path, dev_email=dev_email)
+    settings = _make_settings(tmp_path, dev_email=dev_email, gemini_api_key=gemini_api_key)
     app = create_schedule_app(settings, coach_runner=runner)
     client = TestClient(app, base_url="http://127.0.0.1:8180")
     resp = client.post("/api/auth/dev", headers={"Origin": "http://127.0.0.1:8180"})
@@ -467,3 +477,245 @@ def test_advisor_streaming_and_all_five_proposals(tmp_path: Path) -> None:
     assert export.status_code == 200
     assert export.json()["app"] == "schedule"
     assert len(export.json()["tasks"]) >= 4
+
+
+def test_task_extract_text_image_empty_and_errors(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unauth = TestClient(create_schedule_app(_make_settings(tmp_path)), base_url="http://127.0.0.1:8180")
+    assert unauth.post("/api/tasks/extract", data={"text": "Read chapter 6"}).status_code == 401
+
+    client = _authed_client(tmp_path, gemini_api_key="test-gemini-key")
+
+    # 1. Empty input -> 400
+    empty_resp = client.post("/api/tasks/extract", data={"text": "   "})
+    assert empty_resp.status_code == 400
+
+    empty_file_resp = client.post(
+        "/api/tasks/extract",
+        files={"file": ("blank.png", b"", "image/png")},
+    )
+    assert empty_file_resp.status_code == 400
+
+    # 2. Text-only extraction + field normalization
+    captured: list[dict[str, Any]] = []
+
+    def fake_extract_text(**kwargs: Any) -> dict[str, Any]:
+        captured.append(kwargs)
+        return {
+            "title": "  AP Bio Lab 4 writeup  ",
+            "tier": "MUST",
+            "est_minutes": 73,
+            "scheduled_date": "2026-12-29",
+            "slot": "AFTERNOON",
+            "effort": "DEEP",
+            "tag": "school",
+            "due_date": "2026-12-30",
+            "notes": "Include graph from page 42",
+        }
+
+    monkeypatch.setattr(guided_mod, "extract_structured_json", fake_extract_text)
+    res = client.post(
+        "/api/tasks/extract",
+        data={"text": "AP Bio Lab 4 due Dec 30, work on it Tuesday afternoon", "today": "2026-12-28"},
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    assert body["title"] == "AP Bio Lab 4 writeup"
+    assert body["tier"] == "must"
+    assert body["est_minutes"] == 75
+    assert body["scheduled_date"] == "2026-12-29"
+    assert body["slot"] == "afternoon"
+    assert body["effort"] == "deep"
+    assert body["tag"] == "School"
+    assert body["due_date"] == "2026-12-30"
+    assert body["notes"] == "Include graph from page 42"
+    assert body["task"]["title"] == "AP Bio Lab 4 writeup"
+    assert captured[-1]["media_bytes"] is None
+    assert "2026-12-28" in captured[-1]["system_prompt"]
+
+    # 3. Image + text extraction + clamping of invalid enums/dates/tags
+    png_stub = b"\x89PNG\r\n\x1a\nfake-image-payload"
+
+    def fake_extract_media(**kwargs: Any) -> dict[str, Any]:
+        captured.append(kwargs)
+        return {
+            "title": "Whiteboard Math Problem Set",
+            "tier": "urgent",
+            "est_minutes": 999,
+            "scheduled_date": "2026-02-30",
+            "slot": "midnight",
+            "effort": "extreme",
+            "tag": "NotInProfileTags",
+            "due_date": "2026-12-31",
+            "notes": "Problems 1-12",
+        }
+
+    monkeypatch.setattr(guided_mod, "extract_structured_json", fake_extract_media)
+    res_img = client.post(
+        "/api/tasks/extract",
+        data={"text": "Photo from class"},
+        files={"file": ("board.png", png_stub, "image/png")},
+    )
+    assert res_img.status_code == 200
+    img_body = res_img.json()
+    assert img_body["title"] == "Whiteboard Math Problem Set"
+    assert img_body["tier"] == "should"
+    assert img_body["est_minutes"] == 480
+    assert img_body["scheduled_date"] == ""
+    assert img_body["slot"] == "anytime"
+    assert img_body["effort"] == "medium"
+    assert img_body["tag"] == ""
+    assert img_body["due_date"] == "2026-12-31"
+    assert captured[-1]["media_bytes"] == png_stub
+    assert captured[-1]["mime_type"] == "image/png"
+    assert captured[-1]["filename"] == "board.png"
+
+    # 4. ExtractionError translated to HTTPException with matching status_code
+    def fake_extract_rate_limited(**kwargs: Any) -> dict[str, Any]:
+        raise ExtractionError("Upstream rate limit hit.", status_code=429)
+
+    monkeypatch.setattr(guided_mod, "extract_structured_json", fake_extract_rate_limited)
+    err_resp = client.post("/api/tasks/extract", data={"text": "Finish essay"})
+    assert err_resp.status_code == 429
+    assert "Upstream rate limit hit." in err_resp.json()["detail"]
+
+    def fake_extract_missing_key(**kwargs: Any) -> dict[str, Any]:
+        raise ExtractionError("GEMINI_API_KEY is not configured on the server.", status_code=503)
+
+    monkeypatch.setattr(guided_mod, "extract_structured_json", fake_extract_missing_key)
+    key_resp = client.post("/api/tasks/extract", data={"text": "Finish essay"})
+    assert key_resp.status_code == 503
+
+
+def test_plan_parse_multipart_image_and_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _authed_client(tmp_path, gemini_api_key="test-gemini-key")
+    board = client.get("/api/board").json()
+    today = board["today"]
+    day2 = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+
+    bl = client.post(
+        "/api/tasks",
+        json={"title": "Clean locker", "tier": "should", "est_minutes": 15, "scheduled_date": ""},
+    ).json()["task"]
+    sess = client.post(
+        "/api/plan/sessions",
+        json={"horizon_start": today, "horizon_days": 3},
+    ).json()["session"]
+    sid = sess["id"]
+
+    gemini_payloads: list[dict[str, Any]] = []
+
+    class _FakeResp:
+        ok = True
+        status_code = 200
+        text = ""
+
+        def json(self) -> dict[str, Any]:
+            result = {
+                "tasks": [
+                    {
+                        "title": "Read Ch 7 notes",
+                        "tier": "must",
+                        "tag": "School",
+                        "effort": "deep",
+                        "est_minutes": 45,
+                        "due_date": day2,
+                        "preferred_date": today,
+                        "preferred_slot": "afternoon",
+                        "estimate_note": "",
+                        "split_suggestion": [],
+                    },
+                    {
+                        "title": "Sketch poster layout",
+                        "tier": "want",
+                        "tag": "Fun",
+                        "effort": "light",
+                        "est_minutes": 30,
+                        "due_date": "",
+                        "preferred_date": "",
+                        "preferred_slot": "evening",
+                        "estimate_note": "",
+                        "split_suggestion": [],
+                    },
+                ],
+                "day_hints": [
+                    {
+                        "date": day2,
+                        "anchor": "Dentist 3pm",
+                        "suggested_energy": "light",
+                    }
+                ],
+            }
+            return {
+                "candidates": [{"content": {"parts": [{"text": json.dumps(result)}]}}],
+                "usageMetadata": {
+                    "promptTokenCount": 250,
+                    "candidatesTokenCount": 140,
+                    "totalTokenCount": 390,
+                },
+            }
+
+    def fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float) -> _FakeResp:
+        gemini_payloads.append(json)
+        return _FakeResp()
+
+    monkeypatch.setattr(guided_mod.requests, "post", fake_post)
+
+    # 1. Multipart image + text + backlog pull-in (using raw_dump alias)
+    png_stub = b"\x89PNG\r\n\x1a\nwhiteboard-bytes"
+    resp_both = client.post(
+        f"/api/plan/sessions/{sid}/parse",
+        data={
+            "raw_dump": "Dentist tomorrow 3pm",
+            "include_backlog_ids": json.dumps([bl["id"]]),
+        },
+        files={"file": ("whiteboard.png", png_stub, "image/png")},
+    )
+    assert resp_both.status_code == 200
+    data_both = resp_both.json()
+    assert data_both["used_ai"] is True
+    assert len(data_both["tasks"]) == 3
+    assert any(t["existing_task_id"] == bl["id"] for t in data_both["tasks"] if "existing_task_id" in t)
+    assert data_both["day_hints"][0]["anchor"] == "Dentist 3pm"
+
+    sent_parts = gemini_payloads[-1]["contents"][0]["parts"]
+    assert len(sent_parts) == 2
+    assert sent_parts[0]["inline_data"]["mime_type"] == "image/png"
+    assert base64.b64decode(sent_parts[0]["inline_data"]["data"]) == png_stub
+    assert "Dentist tomorrow 3pm" in sent_parts[1]["text"]
+
+    # 2. Multipart image-only (empty text + PDF attachment)
+    pdf_stub = b"%PDF-1.4 syllabus content"
+    resp_img_only = client.post(
+        f"/api/plan/sessions/{sid}/parse",
+        files={"file": ("syllabus.pdf", pdf_stub, "application/pdf")},
+    )
+    assert resp_img_only.status_code == 200
+    data_img_only = resp_img_only.json()
+    assert data_img_only["used_ai"] is True
+    assert len(data_img_only["tasks"]) == 2
+    sent_pdf_parts = gemini_payloads[-1]["contents"][0]["parts"]
+    assert sent_pdf_parts[0]["inline_data"]["mime_type"] == "application/pdf"
+    assert base64.b64decode(sent_pdf_parts[0]["inline_data"]["data"]) == pdf_stub
+
+    # 3. Existing JSON body still works seamlessly
+    resp_json = client.post(
+        f"/api/plan/sessions/{sid}/parse",
+        json={"brain_dump": "Read Ch 7 notes", "include_backlog_ids": []},
+    )
+    assert resp_json.status_code == 200
+    assert resp_json.json()["used_ai"] is True
+    assert len(gemini_payloads[-1]["contents"][0]["parts"]) == 1
+
+    # 4. Unsupported media file rejected with 400
+    bad_file = client.post(
+        f"/api/plan/sessions/{sid}/parse",
+        files={"file": ("malware.exe", b"MZ1234", "application/octet-stream")},
+    )
+    assert bad_file.status_code == 400

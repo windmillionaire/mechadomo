@@ -418,7 +418,7 @@ def test_portal_static_autofill_hygiene_and_contract() -> None:
     static_dir = REPO_ROOT / "portal" / "static"
     for html_name in ("index.html", "admin.html", "feedback.html"):
         text = (static_dir / html_name).read_text(encoding="utf-8")
-        assert "/static/styles.css?v=7" in text, f"Stale styles.css version in {html_name}"
+        assert "/static/styles.css?v=8" in text, f"Stale styles.css version in {html_name}"
         for form_tag in re.findall(r"<form\b[^>]*>", text, re.IGNORECASE):
             assert 'autocomplete="off"' in form_tag, f"Missing autocomplete=off in {html_name}: {form_tag}"
         for inp_tag in re.findall(r"<(?:input|textarea)\b[^>]*>", text, re.IGNORECASE):

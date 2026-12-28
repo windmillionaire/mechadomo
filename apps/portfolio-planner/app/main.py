@@ -1013,38 +1013,56 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/holdings/extract-screenshot")
     async def extract_holding_screenshot(
         request: Request,
-        file: UploadFile = File(...),
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
         stage: bool = Form(default=False),
         mode: str = Form(default="table"),
         existing_account_id: str = Form(default=""),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        """Extract holding row(s) from a brokerage screenshot via Gemini Helium vision."""
+        """Extract holding row(s) from pasted text and/or a brokerage screenshot/PDF via Gemini Helium."""
         limits = cfg.effective_limits()
         if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
             used = db.monthly_token_usage(user["id"])
             if used >= limits["member_monthly_token_limit"]:
                 raise HTTPException(status_code=429, detail="Monthly AI token limit reached.")
 
-        raw_bytes = await file.read()
-        orig_name = _safe_filename(file.filename or "screenshot.png")
-        try:
-            img_bytes, mime_type = normalize_screenshot_bytes(
-                raw_bytes,
-                filename=orig_name,
-                content_type=file.content_type or "",
+        clean_text = (text or "").strip()
+        img_bytes: bytes | None = None
+        mime_type = ""
+        orig_name = "pasted_text"
+
+        if file is not None:
+            raw_bytes = await file.read()
+            if raw_bytes or not clean_text:
+                orig_name = _safe_filename(file.filename or "screenshot.png")
+                try:
+                    img_bytes, mime_type = normalize_screenshot_bytes(
+                        raw_bytes,
+                        filename=orig_name,
+                        content_type=file.content_type or "",
+                    )
+                except ExtractionError as exc:
+                    raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if not img_bytes and not clean_text:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide pasted holding text or a brokerage screenshot/PDF to extract.",
             )
-        except ExtractionError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        norm_mode = "single" if mode == "single" else "table"
+        extract_kwargs: dict[str, Any] = {
+            "raw_bytes": img_bytes,
+            "mime_type": mime_type,
+            "mode": norm_mode,
+        }
+        if clean_text:
+            extract_kwargs["text"] = clean_text
 
         t0 = time.monotonic()
         try:
-            res = await asyncio.to_thread(
-                app.state.extractor.extract,
-                raw_bytes=img_bytes,
-                mime_type=mime_type,
-                mode="single" if mode == "single" else "table",
-            )
+            res = await asyncio.to_thread(app.state.extractor.extract, **extract_kwargs)
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         elapsed = time.monotonic() - t0

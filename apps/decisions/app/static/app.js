@@ -1,8 +1,9 @@
-import { renderMarkdown } from "/static/markdown.js?v=20";
+import { renderMarkdown } from "/static/markdown.js?v=24";
 
 const $ = (id) => document.getElementById(id);
 
 const UI_ICON_PATHS = {
+  close: "M4 4l8 8M12 4l-8 8",
   "arrow-left": "M13 8H3M7 4L3 8l4 4",
   "arrow-right": "M3 8h10M9 4l4 4-4 4",
   "arrow-up": "M8 13V3M4 7l4-4 4 4",
@@ -12,10 +13,10 @@ const UI_ICON_PATHS = {
   "chevron-right": "M6 3.5L10.5 8 6 12.5",
 };
 
-function makeUiIcon(kind) {
+function makeUiIcon(kind, extraClass = "") {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -34,6 +35,70 @@ function setLabelWithIcon(node, label, kind, position = "end") {
   span.textContent = label;
   const icon = makeUiIcon(kind);
   node.replaceChildren(...(position === "start" ? [icon, span] : [span, icon]));
+}
+
+function makeRobotIcon(size = 14) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const ant = document.createElementNS(ns, "line");
+  ant.setAttribute("x1", "12");
+  ant.setAttribute("y1", "3.4");
+  ant.setAttribute("x2", "12");
+  ant.setAttribute("y2", "6.5");
+
+  const bulb = document.createElementNS(ns, "circle");
+  bulb.setAttribute("cx", "12");
+  bulb.setAttribute("cy", "2.9");
+  bulb.setAttribute("r", "1.25");
+  bulb.setAttribute("fill", "currentColor");
+  bulb.setAttribute("stroke", "none");
+
+  const head = document.createElementNS(ns, "rect");
+  head.setAttribute("x", "4.5");
+  head.setAttribute("y", "6.5");
+  head.setAttribute("width", "15");
+  head.setAttribute("height", "12.5");
+  head.setAttribute("rx", "3.5");
+
+  const ears = document.createElementNS(ns, "path");
+  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
+
+  const eyeL = document.createElementNS(ns, "circle");
+  eyeL.setAttribute("cx", "9.25");
+  eyeL.setAttribute("cy", "12");
+  eyeL.setAttribute("r", "1.25");
+  eyeL.setAttribute("fill", "currentColor");
+  eyeL.setAttribute("stroke", "none");
+
+  const eyeR = document.createElementNS(ns, "circle");
+  eyeR.setAttribute("cx", "14.75");
+  eyeR.setAttribute("cy", "12");
+  eyeR.setAttribute("r", "1.25");
+  eyeR.setAttribute("fill", "currentColor");
+  eyeR.setAttribute("stroke", "none");
+
+  const mouth = document.createElementNS(ns, "path");
+  mouth.setAttribute("d", "M9.5 15.6h5");
+
+  svg.append(ant, bulb, head, ears, eyeL, eyeR, mouth);
+  return svg;
+}
+
+function setLabelWithRobotIcon(node, label) {
+  const span = document.createElement("span");
+  span.textContent = label;
+  node.replaceChildren(makeRobotIcon(14), span);
 }
 
 const STORAGE_PREFIX = "decisions.";
@@ -197,23 +262,6 @@ function makeForm(className = "") {
   return form;
 }
 
-function makeCloseIcon() {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("width", "12");
-  svg.setAttribute("height", "12");
-  svg.setAttribute("viewBox", "0 0 12 12");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.6");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", "M2.5 2.5l7 7M9.5 2.5l-7 7");
-  svg.append(path);
-  return svg;
-}
-
 function announceSR(text, hasActions = false) {
   const msg = hasActions ? `${text} Actions available.` : text;
   if (typeof document.ariaNotify === "function") {
@@ -349,10 +397,8 @@ function setupPopoverPositionFallback(triggerBtn, popoverEl) {
   if (!triggerBtn || !popoverEl) return;
   const updatePos = () => {
     const r = triggerBtn.getBoundingClientRect();
-    const popW = Math.min(320, window.innerWidth - 24);
-    const left = Math.max(12, Math.min(r.left, window.innerWidth - popW - 12));
     popoverEl.style.setProperty("--suite-pop-top", `${Math.round(r.bottom + 6)}px`);
-    popoverEl.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    popoverEl.style.setProperty("--suite-pop-right", `${Math.max(8, Math.round(window.innerWidth - r.right))}px`);
   };
   popoverEl.addEventListener("toggle", (ev) => {
     if (ev.newState === "open") updatePos();
@@ -650,7 +696,6 @@ function renderSuiteSwitcher() {
   }
 
   const email = state.user?.email || "";
-  $("user-pill").textContent = email;
   const acctEl = $("suite-account-user");
   acctEl.textContent = email;
   acctEl.hidden = !email;
@@ -973,7 +1018,6 @@ function renderWorkbench() {
   pinnedEl.hidden = !pinnedEl.textContent;
 
   $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
-  $("dec-ask-ai-btn").textContent = dec.mode === "guided" ? "Stuck? Talk it through" : "Ask Adviser";
 
   // Step rail
   const steps = stepsForMode(dec.mode);
@@ -1138,8 +1182,8 @@ function renderStepFrame(container, dec) {
 
   const untangleBtn = document.createElement("button");
   untangleBtn.type = "button";
-  untangleBtn.className = "btn btn-secondary btn-sm";
-  untangleBtn.textContent = "Ask Adviser to Draft Board";
+  untangleBtn.className = "btn btn-ai btn-sm";
+  setLabelWithRobotIcon(untangleBtn, "Draft Board");
   untangleBtn.addEventListener("click", () => {
     openAdvisorWithPrompt(
       "Draft starter lists for this decision right now (3–4 concrete options and 3–5 priorities) using 1-click proposals so I can just keep, edit, or delete them. Do not ask open-ended questions.",
@@ -2373,16 +2417,19 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
   headActs.className = "action-row";
   const draftScoresBtn = document.createElement("button");
   draftScoresBtn.type = "button";
-  draftScoresBtn.className = "btn btn-secondary btn-sm";
+  draftScoresBtn.className = "btn btn-ai btn-sm";
   draftScoresBtn.disabled = isGeneratingScores;
   const hasMissing = missingKeys.length > 0;
-  draftScoresBtn.textContent = isGeneratingScores
-    ? "Drafting..."
-    : scoredCount === 0
-      ? "Draft Starting Scores"
-      : hasMissing
-        ? "Fill Missing Scores"
-        : "Re-draft Scores";
+  setLabelWithRobotIcon(
+    draftScoresBtn,
+    isGeneratingScores
+      ? "Drafting..."
+      : scoredCount === 0
+        ? "Draft Starting Scores"
+        : hasMissing
+          ? "Fill Missing Scores"
+          : "Re-draft Scores",
+  );
   draftScoresBtn.addEventListener("click", () =>
     generateScoresForDecision(dec, { onlyMissing: scoredCount > 0 && hasMissing }),
   );
@@ -2777,9 +2824,9 @@ function renderQuickCompareStep(container, dec, analysis) {
   }
   const genOptBtn = document.createElement("button");
   genOptBtn.type = "button";
-  genOptBtn.className = "btn btn-secondary btn-sm";
+  genOptBtn.className = "btn btn-ai btn-sm";
   genOptBtn.disabled = isGenOpts;
-  genOptBtn.textContent = isGenOpts ? "Drafting..." : allOpts.length === 0 ? "Suggest Options" : "+ Suggest More";
+  setLabelWithRobotIcon(genOptBtn, isGenOpts ? "Drafting..." : allOpts.length === 0 ? "Suggest Options" : "Suggest More");
   genOptBtn.addEventListener("click", () => {
     generateOptionsForDecision(dec, { count: allOpts.length === 0 ? 3 : 2 });
   });
@@ -2868,10 +2915,10 @@ function renderQuickCompareStep(container, dec, analysis) {
       });
       const delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "btn-icon";
+      delBtn.className = "btn-icon btn-icon-danger";
       delBtn.setAttribute("aria-label", `Remove ${opt.title}`);
       delBtn.title = "Delete option";
-      delBtn.append(makeCloseIcon());
+      delBtn.append(makeUiIcon("close"));
       delBtn.addEventListener("click", async () => {
         try {
           const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
@@ -2947,9 +2994,9 @@ function renderQuickCompareStep(container, dec, analysis) {
   critTitleWrap.append(ch3, csub);
   const genCritBtn = document.createElement("button");
   genCritBtn.type = "button";
-  genCritBtn.className = "btn btn-secondary btn-sm";
+  genCritBtn.className = "btn btn-ai btn-sm";
   genCritBtn.disabled = isGenCrits;
-  genCritBtn.textContent = isGenCrits ? "Drafting..." : allCrits.length === 0 ? "Suggest Factors" : "+ Suggest More";
+  setLabelWithRobotIcon(genCritBtn, isGenCrits ? "Drafting..." : allCrits.length === 0 ? "Suggest Factors" : "Suggest More");
   genCritBtn.addEventListener("click", () => {
     generatePrioritiesForDecision(dec, { count: allCrits.length === 0 ? 3 : 2 });
   });
@@ -2978,11 +3025,9 @@ function renderQuickCompareStep(container, dec, analysis) {
       lbl.textContent = c.name;
       const rm = document.createElement("button");
       rm.type = "button";
-      rm.className = "btn btn-ghost btn-sm";
-      rm.style.minBlockSize = "22px";
-      rm.style.padding = "0 0.25rem";
+      rm.className = "btn-chip-close btn-icon-danger";
       rm.setAttribute("aria-label", `Remove ${c.name}`);
-      rm.textContent = "×";
+      rm.append(makeUiIcon("close", "ui-icon-sm"));
       rm.addEventListener("click", async () => {
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
           method: "DELETE",
@@ -3081,13 +3126,16 @@ function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
   if (!guided) {
     const genOptsBtn = document.createElement("button");
     genOptsBtn.type = "button";
-    genOptsBtn.className = "btn btn-secondary btn-sm";
+    genOptsBtn.className = "btn btn-ai btn-sm";
     genOptsBtn.disabled = isGenerating;
-    genOptsBtn.textContent = isGenerating
-      ? "Drafting..."
-      : allOpts.length === 0
-        ? "Suggest Options"
-        : "+ Suggest More";
+    setLabelWithRobotIcon(
+      genOptsBtn,
+      isGenerating
+        ? "Drafting..."
+        : allOpts.length === 0
+          ? "Suggest Options"
+          : "Suggest More",
+    );
     genOptsBtn.addEventListener("click", () => {
       generateOptionsForDecision(dec, { count: allOpts.length === 0 ? 4 : 3 });
     });
@@ -3187,10 +3235,10 @@ function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
+    delBtn.className = "btn-icon btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete ${opt.title}`);
     delBtn.title = "Delete option";
-    delBtn.append(makeCloseIcon());
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", async () => {
       try {
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/options/${encodeURIComponent(opt.id)}`, {
@@ -3234,9 +3282,9 @@ function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
           body.textContent = txt;
           const rm = document.createElement("button");
           rm.type = "button";
-          rm.className = "option-note-rm";
+          rm.className = "btn-chip-close btn-icon-danger option-note-rm";
           rm.setAttribute("aria-label", `Remove ${kind === "pros" ? "upside" : "downside"}: ${txt}`);
-          rm.textContent = "×";
+          rm.append(makeUiIcon("close", "ui-icon-sm"));
           rm.addEventListener("click", async () => {
             rm.disabled = true;
             try {
@@ -3603,13 +3651,16 @@ function renderDeepCriteriaStep(container, dec, { guided = false } = {}) {
   if (!guided) {
     const genBtn = document.createElement("button");
     genBtn.type = "button";
-    genBtn.className = "btn btn-secondary btn-sm";
+    genBtn.className = "btn btn-ai btn-sm";
     genBtn.disabled = isGenerating;
-    genBtn.textContent = isGenerating
-      ? "Drafting..."
-      : criteria.length === 0
-        ? "Suggest Priorities"
-        : "+ Suggest More";
+    setLabelWithRobotIcon(
+      genBtn,
+      isGenerating
+        ? "Drafting..."
+        : criteria.length === 0
+          ? "Suggest Priorities"
+          : "Suggest More",
+    );
     genBtn.addEventListener("click", () => {
       generatePrioritiesForDecision(dec, { count: criteria.length === 0 ? 5 : 3 });
     });
@@ -3763,9 +3814,9 @@ function renderDeepCriteriaStep(container, dec, { guided = false } = {}) {
 
       const delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "btn-icon";
+      delBtn.className = "btn-icon btn-icon-danger";
       delBtn.setAttribute("aria-label", `Remove ${c.name}`);
-      delBtn.append(makeCloseIcon());
+      delBtn.append(makeUiIcon("close"));
       delBtn.addEventListener("click", async () => {
         state.criterionClarify.delete(c.id);
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
@@ -4394,13 +4445,16 @@ function renderCommitStep(container, dec, analysis) {
   commitBtn.textContent = "Commit & Close Loop";
   const draftAiBtn = document.createElement("button");
   draftAiBtn.type = "button";
-  draftAiBtn.className = "btn btn-secondary";
+  draftAiBtn.className = "btn btn-ai";
   draftAiBtn.disabled = isDraftingCommit;
-  draftAiBtn.textContent = isDraftingCommit
-    ? "Drafting..."
-    : state.commitDraft.decision_reason
-      ? "Re-draft Summary"
-      : "Draft Summary";
+  setLabelWithRobotIcon(
+    draftAiBtn,
+    isDraftingCommit
+      ? "Drafting..."
+      : state.commitDraft.decision_reason
+        ? "Re-draft Summary"
+        : "Draft Summary",
+  );
   draftAiBtn.addEventListener("click", () => draftCommitForDecision(dec));
   submitRow.append(commitBtn, draftAiBtn);
 
@@ -4734,8 +4788,10 @@ function setAdvisorOpen(open, { persist = true } = {}) {
   state.advisorOpen = Boolean(open);
   const layout = $("workspace-layout");
   layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
-  $("toggle-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
-  $("suite-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
+  const advBtn = $("toggle-advisor-btn");
+  advBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  advBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Adviser" : "Open AI Adviser");
+  advBtn.title = state.advisorOpen ? "Close AI Adviser (Ctrl/⌘+. or A)" : "AI Adviser (Ctrl/⌘+. or A)";
   const scrim = $("advisor-scrim");
   scrim.hidden = !(state.advisorOpen && isMobileViewport());
   if (persist && !isMobileViewport()) {
@@ -5476,8 +5532,8 @@ function bindEvents() {
   setupDialogLightDismissFallback($("pairwise-dialog"));
   setupDialogLightDismissFallback($("outcome-dialog"));
   setupDialogLightDismissFallback($("confirm-dialog"));
+  setupDialogLightDismissFallback($("shortcuts-dialog"));
   setupPopoverPositionFallback($("suite-switcher-btn"), $("suite-switcher-popover"));
-  setupPopoverPositionFallback($("shortcuts-btn"), $("shortcuts-popover"));
   initToastEvents();
   initAdvisorResizer();
 
@@ -5493,7 +5549,7 @@ function bindEvents() {
     }
   });
 
-  // Sign out (both desktop and mobile menu)
+  // Sign out
   const doLogout = async () => {
     flushPendingDelete();
     try {
@@ -5506,20 +5562,22 @@ function bindEvents() {
     }
     showAuthGate();
   };
-  $("logout-btn").addEventListener("click", doLogout);
   $("suite-logout-btn").addEventListener("click", () => {
     hidePopoverSafe($("suite-switcher-popover"));
     doLogout();
   });
 
-  // Topbar & mobile menu actions
+  // Keyboard shortcuts dialog
+  $("suite-shortcuts-btn").addEventListener("click", () => {
+    hidePopoverSafe($("suite-switcher-popover"));
+    $("shortcuts-dialog").showModal();
+  });
+  $("shortcuts-dialog-close").addEventListener("click", () => $("shortcuts-dialog").close("cancel"));
+
+  // Topbar actions
   $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
   $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
   $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
-  $("suite-advisor-btn").addEventListener("click", () => {
-    hidePopoverSafe($("suite-switcher-popover"));
-    setAdvisorOpen(!state.advisorOpen);
-  });
 
   const openStartScreen = () => {
     state.currentDecision = null;
@@ -5532,10 +5590,6 @@ function bindEvents() {
   };
   $("topbar-new-btn").addEventListener("click", openStartScreen);
   $("list-new-btn").addEventListener("click", openStartScreen);
-  $("suite-new-btn").addEventListener("click", () => {
-    hidePopoverSafe($("suite-switcher-popover"));
-    openStartScreen();
-  });
 
   // Tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -5604,10 +5658,6 @@ function bindEvents() {
     renderWorkbench();
     syncUrlHash();
     showToast("Upgraded to Deep Mode (5 steps).");
-  });
-  $("dec-ask-ai-btn").addEventListener("click", () => {
-    setAdvisorOpen(true);
-    $("advisor-input").focus();
   });
   $("dec-export-md-btn").addEventListener("click", () => {
     if (!state.currentDecision) return;
@@ -5826,6 +5876,14 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     const appShell = $("app-shell");
     if (appShell?.hidden) return;
+    const tag = (e.target?.tagName || "").toLowerCase();
+    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+    const shortcutsDialog = $("shortcuts-dialog");
+    if (e.key === "?" && !inEditable && !e.metaKey && !e.ctrlKey && !e.altKey && shortcutsDialog?.open) {
+      e.preventDefault();
+      shortcutsDialog.close("cancel");
+      return;
+    }
     if (document.querySelector("dialog:modal")) return;
 
     if ((e.metaKey || e.ctrlKey) && e.key === ".") {
@@ -5838,8 +5896,7 @@ function bindEvents() {
       return;
     }
 
-    const tag = (e.target?.tagName || "").toLowerCase();
-    if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
+    if (inEditable) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
     if (e.key === "a") {
@@ -5858,12 +5915,8 @@ function bindEvents() {
       openStartScreen();
     } else if (e.key === "?") {
       e.preventDefault();
-      const pop = $("shortcuts-popover");
-      if (pop.matches(":popover-open") || pop.classList.contains(":popover-open")) {
-        hidePopoverSafe(pop);
-      } else {
-        showPopoverSafe(pop);
-      }
+      hidePopoverSafe($("suite-switcher-popover"));
+      shortcutsDialog?.showModal();
     }
   });
 

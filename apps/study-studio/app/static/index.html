@@ -8,7 +8,7 @@
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Study Studio</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e4e79'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='19' font-weight='700' fill='%23ffffff'%3ES%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=11">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script
@@ -34,16 +34,44 @@
 
   <!-- Main Workspace -->
   <div id="app-shell" class="app-shell" hidden>
-    <header class="topbar">
+    <header class="topbar no-print">
       <div class="topbar-left">
+        <button
+          id="sidebar-toggle-btn"
+          type="button"
+          class="btn-icon sidebar-toggle-btn"
+          aria-label="Toggle topics sidebar"
+          aria-expanded="true"
+          title="Toggle sidebar (Ctrl/Cmd+B)"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="2" y="2.5" width="12" height="11" rx="2"/>
+            <line x1="6" y1="2.5" x2="6" y2="13.5"/>
+          </svg>
+        </button>
+        <span class="brand-title">Study Studio</span>
+        <span id="active-topic-title" class="topbar-topic"></span>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          id="mobile-new-topic-btn"
+          type="button"
+          class="btn-icon topbar-add-btn mobile-only"
+          aria-label="New Topic"
+          title="New Topic"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
+            <path d="M8 3.25v9.5M3.25 8h9.5"/>
+          </svg>
+        </button>
         <button
           id="suite-switcher-btn"
           type="button"
-          class="icon-btn suite-switcher-btn"
+          class="btn-icon suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="App menu"
-          title="App menu &amp; Personal Suite"
-          hidden
+          aria-label="App menu &amp; Personal Suite"
+          title="Personal Suite &amp; Account"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
@@ -58,7 +86,16 @@
             <ul id="suite-app-list" class="suite-app-list"></ul>
           </div>
           <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div id="suite-mobile-account" class="suite-mobile-account">
+          <div class="suite-menu-utils">
+            <button id="admin-usage-btn" type="button" class="suite-action-row" hidden>
+              <span>Usage</span>
+            </button>
+            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
+              <span>Keyboard Shortcuts</span>
+              <kbd>?</kbd>
+            </button>
+          </div>
+          <div id="suite-account-section" class="suite-account-section">
             <div id="suite-account-user" class="suite-account-user" hidden></div>
             <button id="suite-logout-btn" type="button" class="suite-logout-action">
               <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -70,48 +107,6 @@
             </button>
           </div>
         </nav>
-        <button
-          id="sidebar-toggle-btn"
-          type="button"
-          class="icon-btn sidebar-toggle-btn"
-          aria-label="Toggle topics sidebar"
-          aria-expanded="true"
-          title="Toggle sidebar (Ctrl/Cmd+B)"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2" y="2.5" width="12" height="11" rx="2"/>
-            <line x1="6" y1="2.5" x2="6" y2="13.5"/>
-          </svg>
-        </button>
-        <span class="brand-title">Study Studio</span>
-        <span id="active-topic-title" class="topbar-topic"></span>
-      </div>
-
-      <button id="mobile-new-topic-btn" type="button" class="primary-btn small mobile-only topbar-new-btn">+ New</button>
-
-      <div class="topbar-right desktop-only">
-        <button id="admin-usage-btn" type="button" class="ghost-btn" hidden>Usage</button>
-        <button
-          id="shortcuts-btn"
-          type="button"
-          class="icon-btn shortcuts-btn"
-          popovertarget="shortcuts-popover"
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-        >?</button>
-        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
-          <div class="suite-popover-header">Keyboard Shortcuts</div>
-          <dl class="shortcuts-list">
-            <div class="shortcut-row"><dt><kbd>Ctrl/⌘</kbd> + <kbd>B</kbd></dt><dd>Toggle sidebar</dd></div>
-            <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus message or topic search</dd></div>
-            <div class="shortcut-row"><dt><kbd>Enter</kbd></dt><dd>Send message</dd></div>
-            <div class="shortcut-row"><dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>New line</dd></div>
-            <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer or exit full screen</dd></div>
-            <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle this cheatsheet</dd></div>
-          </dl>
-        </div>
-        <span id="user-badge" class="user-badge"></span>
-        <button id="logout-btn" type="button" class="ghost-btn">Sign out</button>
       </div>
     </header>
 
@@ -126,7 +121,7 @@
       <aside id="sidebar" class="sidebar" aria-label="Topics and files">
         <div class="sidebar-header">
           <button id="new-topic-btn" type="button" class="primary-btn full-width">+ New Topic</button>
-          <button id="drawer-close" type="button" class="icon-btn tablet-drawer-only" aria-label="Close topics">✕</button>
+          <button id="drawer-close" type="button" class="btn-icon tablet-drawer-only" aria-label="Close topics"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
         </div>
 
         <section class="sidebar-section">
@@ -218,14 +213,6 @@
             <div id="quota-bar-fill" class="quota-bar-fill"></div>
           </div>
         </section>
-
-        <div class="sidebar-footer mobile-only">
-          <span id="mobile-user-badge" class="sidebar-user-badge"></span>
-          <div class="sidebar-footer-actions">
-            <button id="mobile-usage-btn" type="button" class="ghost-btn small" hidden>Usage</button>
-            <button id="mobile-logout-btn" type="button" class="ghost-btn small">Sign out</button>
-          </div>
-        </div>
       </aside>
 
       <!-- Center Chat Pane -->
@@ -312,9 +299,9 @@
             <div id="pending-attachments" class="attachment-chips" hidden></div>
             <div id="attachment-quick-actions" class="attachment-quick-actions" hidden>
               <span class="attachment-quick-label">Quick start:</span>
-              <button type="button" class="attachment-action-chip" data-attach-action="explain">Explain</button>
-              <button type="button" class="attachment-action-chip" data-attach-action="practice-test">Generate Practice Test</button>
-              <button type="button" class="attachment-action-chip" data-attach-action="review">Review Missed Work</button>
+              <button type="button" class="attachment-action-chip btn-ai" data-attach-action="explain"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Explain</span></button>
+              <button type="button" class="attachment-action-chip btn-ai" data-attach-action="practice-test"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Generate Practice Test</span></button>
+              <button type="button" class="attachment-action-chip btn-ai" data-attach-action="review"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Review Missed Work</span></button>
             </div>
             <div class="composer-row">
               <label for="prompt-input" class="visually-hidden">Message</label>
@@ -377,11 +364,11 @@
           <div id="artifact-create-chips" class="artifact-create-chips" hidden>
             <span class="artifact-create-kicker">Create from this topic…</span>
             <div class="artifact-create-grid">
-              <button type="button" class="artifact-chip-btn" data-create-tool="practice-test">Practice Test</button>
-              <button type="button" class="artifact-chip-btn" data-create-tool="formula-sheet">Formula / Cheat Sheet</button>
-              <button type="button" class="artifact-chip-btn" data-create-tool="flashcards">Flashcards</button>
-              <button type="button" class="artifact-chip-btn" data-create-tool="study-guide">Study Guide</button>
-              <button type="button" class="artifact-chip-btn" data-create-tool="visualizer">Visualizer</button>
+              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="practice-test"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Practice Test</span></button>
+              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="formula-sheet"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Formula / Cheat Sheet</span></button>
+              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="flashcards"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Flashcards</span></button>
+              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="study-guide"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Study Guide</span></button>
+              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="visualizer"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Visualizer</span></button>
             </div>
           </div>
         </div>
@@ -465,7 +452,7 @@
       </label>
       <div class="dialog-actions">
         <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button type="submit" value="generate" class="primary-btn">Generate Test</button>
+        <button type="submit" value="generate" class="primary-btn btn-ai"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Generate Test</span></button>
       </div>
     </form>
   </dialog>
@@ -488,6 +475,27 @@
     </form>
   </dialog>
 
+  <!-- Native Keyboard Shortcuts Dialog -->
+  <dialog id="shortcuts-dialog" class="modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
+    <div class="shortcuts-dialog-header">
+      <h1 id="shortcuts-dialog-title">Keyboard Shortcuts</h1>
+      <form method="dialog" autocomplete="off">
+        <button type="submit" value="close" class="btn-icon" aria-label="Close keyboard shortcuts" autofocus><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+      </form>
+    </div>
+    <dl class="shortcuts-list">
+      <div class="shortcut-row"><dt><kbd>Ctrl/⌘</kbd> + <kbd>B</kbd></dt><dd>Toggle sidebar</dd></div>
+      <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus message or topic search</dd></div>
+      <div class="shortcut-row"><dt><kbd>Enter</kbd></dt><dd>Send message</dd></div>
+      <div class="shortcut-row"><dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>New line</dd></div>
+      <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer or exit full screen</dd></div>
+      <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle this cheatsheet</dd></div>
+    </dl>
+    <form method="dialog" autocomplete="off" class="dialog-actions">
+      <button type="submit" value="close" class="primary-btn">Done</button>
+    </form>
+  </dialog>
+
   <!-- Shared Native Confirmation Dialog -->
   <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
     <form method="dialog" autocomplete="off" class="suite-dialog-form">
@@ -503,6 +511,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=11"></script>
+  <script type="module" src="/static/app.js?v=13"></script>
 </body>
 </html>

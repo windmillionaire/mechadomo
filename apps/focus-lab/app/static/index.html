@@ -9,7 +9,7 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=17">
+  <link rel="stylesheet" href="/static/styles.css?v=19">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -36,13 +36,37 @@
     <header class="topbar no-print">
       <div class="topbar-left">
         <button
+          type="button"
+          id="toggle-advisor-btn"
+          class="btn-icon advisor-toggle-btn"
+          aria-expanded="false"
+          aria-label="Open AI Advisor"
+          title="AI Advisor (Ctrl/⌘+. or A)"
+        >
+          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
+            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
+            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
+            <path d="M2.25 11v3.5M21.75 11v3.5"/>
+            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <path d="M9.5 15.6h5"/>
+          </svg>
+        </button>
+        <div class="brand-group">
+          <span class="brand-name">Focus Lab</span>
+        </div>
+        <span id="offline-pill" class="status-pill" hidden></span>
+      </div>
+
+      <div class="topbar-right">
+        <button
           id="suite-switcher-btn"
           type="button"
-          class="icon-btn suite-switcher-btn"
+          class="btn-icon suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="App menu"
-          title="App menu &amp; Personal Suite"
-          hidden
+          aria-label="App menu &amp; Personal Suite"
+          title="Personal Suite &amp; Account"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
@@ -53,69 +77,24 @@
         </button>
 
         <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-mobile-actions" class="suite-mobile-actions">
-            <button id="suite-advisor-btn" type="button" class="suite-advisor-action" aria-expanded="false">
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M8 1.75 9.65 6.35 14.25 8 9.65 9.65 8 14.25 6.35 9.65 1.75 8 6.35 6.35 8 1.75Z"/>
-              </svg>
-              <span class="suite-action-label">AI Advisor</span>
-              <svg class="ui-icon suite-action-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
-            </button>
-          </div>
-          <div id="suite-apps-section" class="suite-apps-section">
+          <div id="suite-apps-section" class="suite-apps-section" hidden>
             <div class="suite-popover-header">Personal Suite</div>
             <ul id="suite-app-list" class="suite-app-list"></ul>
           </div>
           <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div id="suite-mobile-account" class="suite-mobile-account">
+          <div class="suite-menu-utils">
+            <button id="suite-shortcuts-btn" type="button" class="suite-menu-action">
+              <span>Keyboard Shortcuts</span>
+              <kbd>?</kbd>
+            </button>
+          </div>
+          <div id="suite-account-section" class="suite-account-section">
             <div id="suite-account-user" class="suite-account-user" hidden></div>
             <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
-                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
-                <path d="M13.5 8H6"/>
-              </svg>
               <span>Sign Out</span>
             </button>
           </div>
         </nav>
-
-        <div class="brand-group">
-          <span class="brand-name">Focus Lab</span>
-        </div>
-        <span id="offline-pill" class="status-pill" hidden></span>
-        <button type="button" id="toggle-advisor-btn" class="btn btn-primary btn-compact" aria-expanded="false" title="Toggle AI Advisor (Ctrl/Cmd+. or a)">
-          AI Advisor
-        </button>
-      </div>
-
-      <div class="topbar-right topbar-controls">
-        <select id="days-select" class="select-sm" aria-label="Trend timeframe">
-          <option value="14">14 Days</option>
-          <option value="30" selected>30 Days</option>
-          <option value="60">60 Days</option>
-          <option value="90">90 Days</option>
-        </select>
-        <button
-          type="button"
-          id="shortcuts-btn"
-          class="icon-btn suite-switcher-btn"
-          popovertarget="shortcuts-popover"
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-        >?</button>
-        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
-          <div class="suite-popover-header">Keyboard Shortcuts</div>
-          <dl class="shortcuts-list">
-            <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
-            <div><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Switch sections</dd></div>
-            <div><dt><kbd>/</kbd></dt><dd>Add note / focus chat</dd></div>
-            <div><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
-            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-          </dl>
-        </div>
-        <span id="user-pill" class="user-pill muted tiny"></span>
-        <button type="button" id="logout-btn" class="btn btn-ghost btn-compact">Sign Out</button>
       </div>
     </header>
 
@@ -129,7 +108,7 @@
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-secondary btn-compact">+ New</button>
-            <button type="button" id="chat-close-btn" class="btn btn-icon icon-btn" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">✕</button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
           </div>
         </div>
 
@@ -352,7 +331,7 @@
 
               <div id="timeline-card" class="timeline-disclosure-body" aria-labelledby="timeline-heading">
                 <div class="date-bar timeline-head">
-                  <button type="button" id="prev-day-btn" class="btn btn-icon" aria-label="Previous day"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
+                  <button type="button" id="prev-day-btn" class="btn-icon" aria-label="Previous day"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
                   <div class="date-bar-center">
                     <div class="timeline-title-row">
                       <h2 id="timeline-heading">Today's entries</h2>
@@ -374,7 +353,7 @@
                     </div>
                     <span id="coverage-sub" class="muted tiny"></span>
                   </div>
-                  <button type="button" id="next-day-btn" class="btn btn-icon" aria-label="Next day"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
+                  <button type="button" id="next-day-btn" class="btn-icon" aria-label="Next day"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
                 </div>
 
                 <div id="timeline-filter-bar" class="timeline-filter-bar" hidden>
@@ -506,14 +485,17 @@
         <!-- TAB 4: PATTERNS -->
         <section id="panel-patterns" role="tabpanel" aria-labelledby="tab-patterns" class="panel-body" hidden>
           <div class="panel-inner">
-            <div class="mobile-window-bar">
-              <label for="patterns-days-select" class="tiny muted">Timeframe</label>
-              <select id="patterns-days-select" class="select-sm window-days-mirror" aria-label="Patterns timeframe">
-                <option value="14">14 Days</option>
-                <option value="30" selected>30 Days</option>
-                <option value="60">60 Days</option>
-                <option value="90">90 Days</option>
-              </select>
+            <div class="patterns-header-bar">
+              <span class="patterns-header-title">Patterns</span>
+              <div class="patterns-timeframe-wrap">
+                <label for="days-select" class="tiny muted">Timeframe</label>
+                <select id="days-select" class="select-sm" aria-label="Trend timeframe">
+                  <option value="14">14 Days</option>
+                  <option value="30" selected>30 Days</option>
+                  <option value="60">60 Days</option>
+                  <option value="90">90 Days</option>
+                </select>
+              </div>
             </div>
 
             <div id="mood-watch-banner" class="mood-watch-card" hidden>
@@ -522,7 +504,7 @@
                 <p id="mood-watch-text"></p>
               </div>
               <div class="summary-btns">
-                <button type="button" id="mood-watch-ask-btn" class="btn btn-secondary btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="mood-watch-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Mood</span></button>
                 <button type="button" id="mood-watch-summary-btn" class="btn btn-secondary btn-compact">Doctor Summary</button>
               </div>
             </div>
@@ -533,7 +515,7 @@
                   <h2 id="med-compare-heading">Meds vs. No-Med Days</h2>
                   <p id="med-window-sub" class="muted tiny">Comparing days with vs. without medication.</p>
                 </div>
-                <button type="button" id="med-compare-ask-btn" class="btn btn-ghost btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="med-compare-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Meds</span></button>
               </div>
               <div id="med-compare-body"></div>
             </section>
@@ -544,7 +526,7 @@
                   <h2 id="post-dose-heading">Post-Dose Curve &amp; Crash Window</h2>
                   <p class="muted tiny">Ratings and wear-off timing across 2-hour post-dose buckets.</p>
                 </div>
-                <button type="button" id="post-dose-ask-btn" class="btn btn-ghost btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="post-dose-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Curve</span></button>
               </div>
               <div id="crash-fingerprint-box" class="crash-fingerprint" hidden></div>
               <div id="post-dose-chart-wrap" class="chart-wrap"></div>
@@ -586,7 +568,7 @@
                   <h2 id="signals-heading">Tag Correlations</h2>
                   <p class="muted tiny">Shown once a tag appears on 2+ days with and 2+ days without.</p>
                 </div>
-                <button type="button" id="signals-ask-btn" class="btn btn-ghost btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="signals-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Tags</span></button>
               </div>
               <div id="signals-body" class="stack-xs"></div>
             </section>
@@ -682,77 +664,11 @@
                   <h2 id="setup-meds-heading">Medications &amp; Supplements</h2>
                   <p class="muted tiny">Adding a medication automatically shows the Medication bar on the Log screen.</p>
                 </div>
+                <button type="button" id="open-add-med-btn" class="btn btn-primary btn-compact">+ Add medication</button>
               </div>
 
               <div class="stack-sm">
                 <div id="meds-list" class="stack-xs"></div>
-
-                <form id="add-med-form" class="sub-panel" autocomplete="off">
-                  <div class="tiny"><strong>Add medication or supplement</strong></div>
-                  <div class="two-col compact-two-col">
-                    <div class="field-row">
-                      <label for="new-med-name" class="field-label">Name</label>
-                      <input
-                        type="text"
-                        id="new-med-name"
-                        name="name"
-                        required
-                        maxlength="80"
-                        placeholder="e.g. Vyvanse, Lexapro, Wellbutrin"
-                        autocomplete="off"
-                        data-1p-ignore="true"
-                        data-lpignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                      >
-                    </div>
-                    <div class="field-row">
-                      <label for="new-med-dose" class="field-label">Dose <span class="muted normal-weight">(optional)</span></label>
-                      <input
-                        type="text"
-                        id="new-med-dose"
-                        name="dose"
-                        maxlength="60"
-                        placeholder="e.g. 15mg"
-                        autocomplete="off"
-                        data-1p-ignore="true"
-                        data-lpignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                      >
-                    </div>
-                  </div>
-                  <div class="two-col compact-two-col">
-                    <div class="field-row">
-                      <label for="new-med-type" class="field-label">Type</label>
-                      <select id="new-med-type" name="med_type">
-                        <option value="stimulant" selected>Stimulant (ADHD)</option>
-                        <option value="non_stimulant">Non-stimulant (ADHD)</option>
-                        <option value="antidepressant">Antidepressant / Mood</option>
-                        <option value="anxiety_sleep">Anxiety / Sleep</option>
-                        <option value="supplement">Supplement / Other</option>
-                      </select>
-                    </div>
-                    <div class="field-row">
-                      <label for="new-med-notes" class="field-label">Note <span class="muted normal-weight">(optional)</span></label>
-                      <input
-                        type="text"
-                        id="new-med-notes"
-                        name="notes"
-                        maxlength="300"
-                        placeholder="e.g. daily AM, as needed, with food"
-                        autocomplete="off"
-                        data-1p-ignore="true"
-                        data-lpignore="true"
-                        data-bwignore="true"
-                        data-form-type="other"
-                      >
-                    </div>
-                  </div>
-                  <div class="capture-actions">
-                    <button type="submit" class="btn btn-primary btn-compact">Add medication</button>
-                  </div>
-                </form>
               </div>
             </section>
 
@@ -828,7 +744,6 @@
                 <div class="summary-btns">
                   <button type="button" id="export-csv-btn" class="btn btn-secondary btn-compact">Export CSV</button>
                   <button type="button" id="export-json-btn" class="btn btn-secondary btn-compact">Export JSON</button>
-                  <button type="button" id="mobile-logout-btn" class="btn btn-ghost btn-compact mobile-only-btn">Sign Out</button>
                 </div>
               </div>
             </section>
@@ -854,7 +769,7 @@
                   <p class="muted tiny">Private unless you copy, export, or print it.</p>
                 </div>
                 <div class="summary-btns">
-                  <button type="button" id="doctor-draft-questions-btn" class="btn btn-secondary btn-compact advisor-only">Draft visit questions</button>
+                  <button type="button" id="doctor-draft-questions-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Draft visit questions</span></button>
                   <button type="button" id="summary-export-csv-btn" class="btn btn-secondary btn-compact">CSV</button>
                   <button type="button" id="summary-export-json-btn" class="btn btn-secondary btn-compact">JSON</button>
                   <button type="button" id="copy-summary-btn" class="btn btn-secondary btn-compact">Copy text</button>
@@ -877,7 +792,7 @@
         <h2 id="verdict-dialog-title">Review experiment</h2>
         <p id="verdict-exp-name" class="muted tiny"></p>
       </div>
-      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="verdict-form" class="modal-body" autocomplete="off">
       <div id="verdict-stats-box" class="sub-panel"></div>
@@ -937,76 +852,119 @@
   <dialog id="custom-exp-dialog" class="modal-dialog" closedby="any" aria-labelledby="custom-exp-title">
     <div class="modal-head">
       <h2 id="custom-exp-title">Custom experiment</h2>
-      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="custom-exp-form" class="modal-body" autocomplete="off">
-      <div class="field-row">
-        <label for="custom-exp-name" class="field-label">Name</label>
-        <input
-          type="text"
-          id="custom-exp-name"
-          name="title"
-          required
-          maxlength="140"
-          placeholder="e.g. Morning walk before school"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
+      <div class="entry-mode-toggle" id="exp-mode-toggle" role="group" aria-label="Entry mode">
+        <button type="button" class="entry-mode-btn" data-entry-mode="autofill" aria-pressed="true">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Autofill</span>
+        </button>
+        <button type="button" class="entry-mode-btn" data-entry-mode="manual" aria-pressed="false">
+          <span>Manual</span>
+        </button>
       </div>
-      <div class="field-row">
-        <label for="custom-exp-rule" class="field-label">Simple rule</label>
-        <textarea
-          id="custom-exp-rule"
-          name="rule_text"
-          rows="2"
-          maxlength="320"
-          placeholder="What counts as done for the day?"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        ></textarea>
-      </div>
-      <div class="two-col compact-two-col">
+      <div id="exp-autofill-pane" class="autofill-pane">
         <div class="field-row">
-          <label for="custom-exp-goal" class="field-label">Area</label>
-          <select id="custom-exp-goal" name="goal">
-            <option value="start">Starting</option>
-            <option value="focus">Focus</option>
-            <option value="mood">Mood</option>
-            <option value="meds">Med effects</option>
-            <option value="sleep">Sleep</option>
-            <option value="custom" selected>General</option>
-          </select>
+          <label for="exp-autofill-text" class="field-label">Paste a therapy note, ADHD tip, or rough idea</label>
+          <textarea
+            id="exp-autofill-text"
+            rows="3"
+            placeholder='e.g. "Put phone in hallway for 20 min before starting homework, try for a week"'
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
         </div>
-        <div class="field-row">
-          <label for="custom-exp-effort" class="field-label">Effort</label>
-          <select id="custom-exp-effort" name="effort">
-            <option value="low" selected>Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-          </select>
+        <div id="exp-dropzone" class="autofill-dropzone">
+          <input type="file" id="exp-file-input" accept="image/*,.pdf" class="visually-hidden">
+          <div class="autofill-dropzone-row">
+            <button type="button" id="exp-pick-file-btn" class="btn btn-secondary btn-compact">Upload Screenshot / PDF</button>
+            <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a therapy note or tip screenshot</span>
+          </div>
+          <div id="exp-file-preview" class="autofill-file-preview" hidden></div>
+        </div>
+        <div id="exp-autofill-status" class="autofill-status" role="status" aria-live="polite"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
+          <button type="button" id="exp-autofill-run-btn" class="btn btn-primary btn-ai">
+            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+            <span>Autofill Fields</span>
+          </button>
         </div>
       </div>
-      <div class="field-row" id="custom-exp-days-row">
-        <label for="custom-exp-days" class="field-label">Trial length</label>
-        <select id="custom-exp-days" name="target_days">
-          <option value="5">5 days</option>
-          <option value="7" selected>7 days</option>
-          <option value="14">14 days</option>
-          <option value="21">21 days</option>
-          <option value="30">30 days</option>
-        </select>
-      </div>
-      <div class="modal-foot space-between">
-        <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-        <div class="foot-right">
-          <button type="button" id="save-idea-only-btn" class="btn btn-secondary">Save idea</button>
-          <button type="submit" id="custom-exp-submit-btn" class="btn btn-primary">Start 7-day test</button>
+      <div id="exp-manual-pane" class="manual-pane" hidden>
+        <div id="exp-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+        <div class="field-row">
+          <label for="custom-exp-name" class="field-label">Name</label>
+          <input
+            type="text"
+            id="custom-exp-name"
+            name="title"
+            required
+            maxlength="140"
+            placeholder="e.g. Morning walk before school"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+        <div class="field-row">
+          <label for="custom-exp-rule" class="field-label">Simple rule</label>
+          <textarea
+            id="custom-exp-rule"
+            name="rule_text"
+            rows="2"
+            maxlength="320"
+            placeholder="What counts as done for the day?"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+        <div class="two-col compact-two-col">
+          <div class="field-row">
+            <label for="custom-exp-goal" class="field-label">Area</label>
+            <select id="custom-exp-goal" name="goal">
+              <option value="start">Starting</option>
+              <option value="focus">Focus</option>
+              <option value="mood">Mood</option>
+              <option value="meds">Med effects</option>
+              <option value="sleep">Sleep</option>
+              <option value="custom" selected>General</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="custom-exp-effort" class="field-label">Effort</label>
+            <select id="custom-exp-effort" name="effort">
+              <option value="low" selected>Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+        </div>
+        <div class="field-row" id="custom-exp-days-row">
+          <label for="custom-exp-days" class="field-label">Trial length</label>
+          <select id="custom-exp-days" name="target_days">
+            <option value="5">5 days</option>
+            <option value="7" selected>7 days</option>
+            <option value="14">14 days</option>
+            <option value="21">21 days</option>
+            <option value="30">30 days</option>
+          </select>
+        </div>
+        <div class="modal-foot space-between">
+          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
+          <div class="foot-right">
+            <button type="button" id="save-idea-only-btn" class="btn btn-secondary">Save idea</button>
+            <button type="submit" id="custom-exp-submit-btn" class="btn btn-primary">Start 7-day test</button>
+          </div>
         </div>
       </div>
     </form>
@@ -1016,7 +974,7 @@
   <dialog id="edit-pulse-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-pulse-title">
     <div class="modal-head">
       <h2 id="edit-pulse-title">Edit entry</h2>
-      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="edit-pulse-form" class="modal-body" autocomplete="off">
       <div class="two-col compact-two-col">
@@ -1188,75 +1146,252 @@
     </form>
   </dialog>
 
+  <!-- MODAL: Add Medication / Supplement -->
+  <dialog id="add-med-dialog" class="modal-dialog" closedby="any" aria-labelledby="add-med-title">
+    <div class="modal-head">
+      <h2 id="add-med-title">Add medication or supplement</h2>
+      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <form id="add-med-form" class="modal-body" autocomplete="off">
+      <div class="entry-mode-toggle" id="add-med-mode-toggle" role="group" aria-label="Entry mode">
+        <button type="button" class="entry-mode-btn" data-entry-mode="autofill" aria-pressed="true">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Autofill</span>
+        </button>
+        <button type="button" class="entry-mode-btn" data-entry-mode="manual" aria-pressed="false">
+          <span>Manual</span>
+        </button>
+      </div>
+      <div id="add-med-autofill-pane" class="autofill-pane">
+        <div class="field-row">
+          <label for="add-med-autofill-text" class="field-label">Paste prescription label or medication details</label>
+          <textarea
+            id="add-med-autofill-text"
+            rows="3"
+            placeholder='e.g. "Vyvanse 30mg every morning with protein" or paste pharmacy label text'
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+        <div id="add-med-dropzone" class="autofill-dropzone">
+          <input type="file" id="add-med-file-input" accept="image/*,.pdf" class="visually-hidden">
+          <div class="autofill-dropzone-row">
+            <button type="button" id="add-med-pick-file-btn" class="btn btn-secondary btn-compact">Upload Bottle Photo / PDF</button>
+            <span class="muted tiny">or drop / paste (Ctrl/⌘+V) an Rx bottle photo (auto-purged)</span>
+          </div>
+          <div id="add-med-file-preview" class="autofill-file-preview" hidden></div>
+        </div>
+        <div id="add-med-autofill-status" class="autofill-status" role="status" aria-live="polite"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
+          <button type="button" id="add-med-autofill-run-btn" class="btn btn-primary btn-ai">
+            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+            <span>Autofill Fields</span>
+          </button>
+        </div>
+      </div>
+      <div id="add-med-manual-pane" class="manual-pane" hidden>
+        <div id="add-med-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+        <div class="two-col compact-two-col">
+          <div class="field-row">
+            <label for="new-med-name" class="field-label">Name</label>
+            <input
+              type="text"
+              id="new-med-name"
+              name="name"
+              required
+              maxlength="80"
+              placeholder="e.g. Vyvanse, Lexapro, Wellbutrin"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div class="field-row">
+            <label for="new-med-dose" class="field-label">Dose <span class="muted normal-weight">(optional)</span></label>
+            <input
+              type="text"
+              id="new-med-dose"
+              name="dose"
+              maxlength="60"
+              placeholder="e.g. 15mg"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+        </div>
+        <div class="two-col compact-two-col">
+          <div class="field-row">
+            <label for="new-med-type" class="field-label">Type</label>
+            <select id="new-med-type" name="med_type">
+              <option value="stimulant" selected>Stimulant (ADHD)</option>
+              <option value="non_stimulant">Non-stimulant (ADHD)</option>
+              <option value="antidepressant">Antidepressant / Mood</option>
+              <option value="anxiety_sleep">Anxiety / Sleep</option>
+              <option value="supplement">Supplement / Other</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="new-med-notes" class="field-label">Note <span class="muted normal-weight">(optional)</span></label>
+            <input
+              type="text"
+              id="new-med-notes"
+              name="notes"
+              maxlength="300"
+              placeholder="e.g. daily AM, as needed, with food"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Add medication</button>
+        </div>
+      </div>
+    </form>
+  </dialog>
+
   <!-- MODAL: Edit Medication -->
   <dialog id="edit-med-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-med-title">
     <div class="modal-head">
       <h2 id="edit-med-title">Edit medication</h2>
-      <button type="button" class="btn btn-icon icon-btn dialog-close-btn" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="edit-med-form" class="modal-body" autocomplete="off">
-      <div class="two-col compact-two-col">
+      <div class="entry-mode-toggle" id="edit-med-mode-toggle" role="group" aria-label="Entry mode">
+        <button type="button" class="entry-mode-btn" data-entry-mode="autofill" aria-pressed="false">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Autofill</span>
+        </button>
+        <button type="button" class="entry-mode-btn" data-entry-mode="manual" aria-pressed="true">
+          <span>Manual</span>
+        </button>
+      </div>
+      <div id="edit-med-autofill-pane" class="autofill-pane" hidden>
         <div class="field-row">
-          <label for="edit-med-name" class="field-label">Name</label>
-          <input
-            type="text"
-            id="edit-med-name"
-            name="name"
-            required
-            maxlength="80"
+          <label for="edit-med-autofill-text" class="field-label">Paste updated prescription label or medication details</label>
+          <textarea
+            id="edit-med-autofill-text"
+            rows="3"
+            placeholder='e.g. "Vyvanse 40mg daily AM" or paste new pharmacy label'
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
             data-bwignore="true"
             data-form-type="other"
-          >
+          ></textarea>
         </div>
-        <div class="field-row">
-          <label for="edit-med-dose" class="field-label">Dose</label>
-          <input
-            type="text"
-            id="edit-med-dose"
-            name="dose"
-            maxlength="60"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          >
+        <div id="edit-med-dropzone" class="autofill-dropzone">
+          <input type="file" id="edit-med-file-input" accept="image/*,.pdf" class="visually-hidden">
+          <div class="autofill-dropzone-row">
+            <button type="button" id="edit-med-pick-file-btn" class="btn btn-secondary btn-compact">Upload Bottle Photo / PDF</button>
+            <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a new bottle photo</span>
+          </div>
+          <div id="edit-med-file-preview" class="autofill-file-preview" hidden></div>
+        </div>
+        <div id="edit-med-autofill-status" class="autofill-status" role="status" aria-live="polite"></div>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
+          <button type="button" id="edit-med-autofill-run-btn" class="btn btn-primary btn-ai">
+            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+            <span>Autofill Fields</span>
+          </button>
         </div>
       </div>
-      <div class="two-col compact-two-col">
-        <div class="field-row">
-          <label for="edit-med-type" class="field-label">Type</label>
-          <select id="edit-med-type" name="med_type">
-            <option value="stimulant">Stimulant (ADHD)</option>
-            <option value="non_stimulant">Non-stimulant (ADHD)</option>
-            <option value="antidepressant">Antidepressant / Mood</option>
-            <option value="anxiety_sleep">Anxiety / Sleep</option>
-            <option value="supplement">Supplement / Other</option>
-          </select>
+      <div id="edit-med-manual-pane" class="manual-pane">
+        <div id="edit-med-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+        <div class="two-col compact-two-col">
+          <div class="field-row">
+            <label for="edit-med-name" class="field-label">Name</label>
+            <input
+              type="text"
+              id="edit-med-name"
+              name="name"
+              required
+              maxlength="80"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div class="field-row">
+            <label for="edit-med-dose" class="field-label">Dose</label>
+            <input
+              type="text"
+              id="edit-med-dose"
+              name="dose"
+              maxlength="60"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
         </div>
-        <div class="field-row">
-          <label for="edit-med-notes" class="field-label">Note</label>
-          <input
-            type="text"
-            id="edit-med-notes"
-            name="notes"
-            maxlength="300"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          >
+        <div class="two-col compact-two-col">
+          <div class="field-row">
+            <label for="edit-med-type" class="field-label">Type</label>
+            <select id="edit-med-type" name="med_type">
+              <option value="stimulant">Stimulant (ADHD)</option>
+              <option value="non_stimulant">Non-stimulant (ADHD)</option>
+              <option value="antidepressant">Antidepressant / Mood</option>
+              <option value="anxiety_sleep">Anxiety / Sleep</option>
+              <option value="supplement">Supplement / Other</option>
+            </select>
+          </div>
+          <div class="field-row">
+            <label for="edit-med-notes" class="field-label">Note</label>
+            <input
+              type="text"
+              id="edit-med-notes"
+              name="notes"
+              maxlength="300"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
         </div>
-      </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save</button>
+        <div class="modal-foot">
+          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
+          <button type="submit" class="btn btn-primary">Save</button>
+        </div>
       </div>
     </form>
+  </dialog>
+
+  <!-- MODAL: Keyboard Shortcuts -->
+  <dialog id="shortcuts-dialog" class="modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
+    <div class="modal-head">
+      <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
+      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="modal-body shortcuts-dialog-body">
+      <dl class="shortcuts-list">
+        <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd><kbd>.</kbd> or <kbd>A</kbd></dt><dd>Toggle AI Advisor</dd></div>
+        <div><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Switch sections</dd></div>
+        <div><dt><kbd>/</kbd></dt><dd>Add note / focus chat</dd></div>
+        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
+        <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
+      </dl>
+    </div>
   </dialog>
 
   <!-- MODAL: Shared Native Confirmation Dialog (§5.3) -->
@@ -1274,6 +1409,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=17"></script>
+  <script type="module" src="/static/app.js?v=19"></script>
 </body>
 </html>

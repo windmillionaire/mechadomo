@@ -1,8 +1,8 @@
-const CACHE_NAME = "picks-shell-v11";
+const CACHE_NAME = "picks-shell-v14";
 const SHELL_URLS = [
   "/",
-  "/static/styles.css?v=7",
-  "/static/app.js?v=11",
+  "/static/styles.css?v=10",
+  "/static/app.js?v=14",
   "/static/markdown.js?v=3",
   "/static/icon.svg",
   "/manifest.json",

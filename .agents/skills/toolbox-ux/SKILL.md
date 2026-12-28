@@ -46,7 +46,35 @@ Companion to `toolbox-hosting` (infrastructure/auth/allowlists). Always check mo
   ```
   - **Pitfall:** Never use `font: inherit` on inputs/textareas (resets `font-size` to `0.9375rem`) or set unconditional `<1rem` font sizes outside `@media (pointer: fine)` — both break iOS Safari `1rem` anti-zoom; use `font-family: inherit; line-height: inherit;` instead. Use `font-variant-numeric: tabular-nums` (`.num`) on figures and timers.
   - **Touch targets without visual bloat:** Never apply `min-block-size: var(--target-size)` (`44px`) directly to thin progress/allocation bars (`12–14px`) or compact inline chips — keep their sleek visual height and expand touch hit areas invisibly via `position: relative;` + `::after { content: ""; position: absolute; inset-block: -12px; inset-inline: -4px; }`.
-  - **Square `.btn-icon` / close `✕` buttons:** Standardize icon/close buttons across all apps as quiet squares: `min-inline-size: max(30px, var(--target-size)); min-block-size: max(30px, var(--target-size)); padding: 0; display: inline-grid; place-items: center; line-height: 1; font-weight: 400; font-size: 0.9rem; color: var(--muted); background: transparent; border: 1px solid var(--border); border-radius: var(--radius-sm); text-box: normal; flex-shrink: 0;` (hover `color: var(--text); background: var(--surface-2);`). Never let `text-box: trim-both` or `.btn` `padding-block` rules stretch `.btn-icon` into a tall pill.
+  - **Canonical Close-Button SVG Standard (2 tiers, zero raw `×`/`✕`/`&times;`):** Never use raw Unicode or HTML-entity cross glyphs (`×`, `✕`, `&times;`, `&#215;`, `&#10005;`) as close/dismiss/remove button labels anywhere in static HTML or dynamic JS (math multipliers like `2 × 3` or `×2` in non-close prose/badges are unaffected). Always render the single canonical `16×16` `.ui-icon` cross SVG (`stroke-width="1.85"`, `d="M4 4l8 8M12 4l-8 8"`):
+    ```html
+    <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M4 4l8 8M12 4l-8 8"/>
+    </svg>
+    ```
+    In JS, add `"close": "M4 4l8 8M12 4l-8 8"` to the shared `makeUiIcon(kind, extraClass)` helper (default `14×14` `.ui-icon`; `12×12` `.ui-icon.ui-icon-sm` inside compact chips/pills via `makeUiIcon("close", "ui-icon-sm")`) instead of ad-hoc `makeCloseIcon()` helpers. Use exactly **two button tiers** (never stack redundant `.btn`/`.icon-btn`/`.toast-close-btn` wrappers or hardcode `width: 34px; height: 34px;`):
+    1. **Tier 1 — `.btn-icon`** (all overlays, modals, drawers, panels, lightboxes, toast dismiss, and table-row/card delete buttons):
+       ```css
+       .ui-icon { width: 14px; height: 14px; flex-shrink: 0; display: block; }
+       .ui-icon-sm { width: 12px; height: 12px; }
+       .btn-icon {
+         min-inline-size: max(30px, var(--target-size)); min-block-size: max(30px, var(--target-size));
+         padding: 0; display: inline-grid; place-items: center; line-height: 1;
+         color: var(--muted); background: transparent; border: 1px solid var(--border);
+         border-radius: var(--radius-sm); text-box: normal; flex-shrink: 0; cursor: pointer;
+       }
+       .btn-icon svg { display: block; }
+       .btn-icon:hover:where(:not(:disabled)) { color: var(--text); background: var(--surface-2); }
+       .btn-icon-ghost { border-color: transparent; } /* toast dismiss & borderless inline dismiss */
+       .btn-icon-danger:hover:where(:not(:disabled)) {
+         color: var(--danger);
+         background: color-mix(in srgb, var(--danger) 12%, transparent);
+         border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+       }
+       ```
+       Always set `type="button"` (or `type="submit" value="cancel"` inside `<form method="dialog">`) and an explicit `aria-label` (`Close`, `Close AI Advisor`, `Dismiss notification`, `Delete <item>`). Never let `text-box: trim-both` or `.btn` `padding-block` rules stretch `.btn-icon` into a tall pill.
+    2. **Tier 2 — `.btn-chip-close`** (inside compact `22–26px` attachment/email/tag/nudge chips & inline notes):
+       Borderless `20×20` square (`width: 20px; height: 20px; min-inline-size: 20px; min-block-size: 20px; padding: 0; border: 0; border-radius: 4px; display: inline-grid; place-items: center; background: transparent; color: var(--muted); flex-shrink: 0; cursor: pointer; position: relative; text-box: normal;`) holding `<svg class="ui-icon ui-icon-sm" width="12" height="12" ...>`, with coarse-pointer hit expansion via `@media (pointer: coarse) { .btn-chip-close::after { content: ""; position: absolute; inset: -12px -10px; } }` (zero chip height bloat; pair with `.btn-icon-danger` for destructive chip removals). Clickable whole-pill filter clears keep `<span>Label</span>` + `makeUiIcon("close", "ui-icon-sm")` inside the flex `.pill` button.
   - **`text-box: trim-both` & Chromium's anonymous-flex-item pitfall (Buttons, Chips & Badges):** `text-box-trim` is **not inherited** and does **not** propagate into anonymous flex/grid items created for direct text nodes inside `display: inline-flex` / `display: flex`. Putting `text-box: trim-both cap alphabetic` directly on a flex `<button class="btn">Label</button>` or `<span class="pill">Label</span>` is silently ignored in Chromium — leaving buttons both taller than expected (full untrimmed `line-height` + expanded `padding-block`) and vertically off-center! Always apply one of two patterns inside `@supports (text-box: trim-both cap alphabetic)`:
     1. **Text-only buttons/badges (`:not(:has(*))`):** Switch to `display: inline-block; align-content: center; text-align: center; vertical-align: middle; text-box: trim-both cap alphabetic;` so the element itself is a block container and trims directly.
     2. **Flex icon+text buttons/badges (`:has(*)`):** Keep `display: inline-flex; align-items: center;`, wrap **every** text segment in a child `<span>` (never mix a `<span>` with a bare sibling text node), and set `text-box: trim-both cap alphabetic` on `> span` (never on truncated `overflow: hidden` / `text-overflow: ellipsis` spans).
@@ -89,7 +117,45 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 
 - **Adding a new app:** Run `./setup.sh scaffold <key> --name "..."` — it automatically picks an unused WCAG AA jewel hue (**Cobalt Sapphire**, **Cerulean Cyan**, **Warm Umber**, **Deep Orchid**, **Slate Teal**, **Burgundy Fig**, or custom `--accent-light` / `--accent-dark` achieving ≥4.5:1 contrast on light `#ffffff` and dark `#1b1e23`) and registers the app in gitignored `catalog.local.json`.
 
-## 2. Catalog-Driven Allowlist-Aware `⊞` Suite Switcher & Portal Sync
+## 2. Canonical Top Bar, Right-Aligned `⊞` Suite & Account Menu, & Classic Robot AI Language
+
+### Unified Single-Row Top Bar (`54px`, `flex-wrap: nowrap`, `960px` breakpoint)
+
+Every Personal Toolbox app shares one calm, single-row, never-wrapping top bar (`--topbar-min-h: 54px; flex-wrap: nowrap; z-index: 25;`) with identical left-to-right spatial semantics on both desktop and mobile:
+
+```text
+Group A (Advisor):  [ 🤖 ]  App Name  [transient status pill]    ···    [optional + / year]  [ ⊞ ]
+Group B (Studio):   [ ◧  ]  App Name  [active topic/trip]        ···    [optional + / link]  [ ⊞ ]
+```
+
+- **Far left (left-pane toggle + brand):**
+  - **Group A (Advisor apps):** `#toggle-advisor-btn` (`class="btn-icon advisor-toggle-btn"`) opens/closes the left AI Advisor drawer directly underneath it on both desktop and mobile — never duplicated as a separate mobile button and never buried inside `⊞`.
+  - **Group B (Studio apps):** `#sidebar-toggle-btn` (`◧`) toggles the left topics/trips sidebar.
+  - **Brand title (`.brand-title` / `.brand-name`):** Always `font-size: 1rem; font-weight: 700; letter-spacing: -0.015em; color: var(--text); white-space: nowrap;` (never accent-colored). Optional transient system pills (`Offline Queue`, busy progress bar) appear only when active.
+- **Far right (at most 1 optional slot + always-visible `⊞` menu):**
+  - **Optional slot:** At most **one** compact control when genuinely workspace-wide — prefer a quiet square `.btn-icon` **`+`** icon button (`16px` geometric plus SVG) for create-new flows (`decisions`, `learn`, `picks`, `study`), or a compact workspace switcher/link (`tax` year `<select>`, `travel` Pocket Plan).
+  - **Zero heavy filters or account chrome in the top bar:** Never place `#user-pill`, `#logout-btn`, `#shortcuts-btn` (`?`), or tab-scoped timeframe/scope filters in the top bar. Place tab-scoped filters inside the tabs where they apply (e.g., Overview / Transactions / Patterns), and keep Account, Sign Out, and Keyboard Shortcuts inside the `⊞` menu on **both desktop and mobile**.
+
+### Shared Classic Robot AI Visual Language
+
+The **Classic Robot** geometric SVG (`24×24` viewBox, `stroke-width="1.85"`, `stroke-linecap="round"`, `stroke-linejoin="round"`) is the suite-wide visual signifier for *"this triggers or opens an AI action"*:
+
+```html
+<svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+  <line x1="12" y1="3.4" x2="12" y2="6.5"/>
+  <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
+  <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
+  <path d="M2.25 11v3.5M21.75 11v3.5"/>
+  <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+  <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+  <path d="M9.5 15.6h5"/>
+</svg>
+```
+
+- **Top-left AI Drawer toggle (`.advisor-toggle-btn`):** Uses the `18px` Classic Robot inside a `max(32px, var(--target-size))` button. **Classic Tinted** at rest (`color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, transparent); border-color: color-mix(in srgb, var(--accent) 36%, var(--border));`) and flips to **Solid** (`color: var(--accent-fg); background: var(--accent); border-color: var(--accent);`) when `aria-expanded="true"`. Always include descriptive `aria-label` and `title` (including `Ctrl/⌘+.` or `A`).
+- **In-page AI actions (`.btn-ai`):** Remove redundant generic *"Ask Advisor"* / *"Ask Curator"* buttons that only open the drawer without specific context. Prefix every genuine contextual AI action button (categorize, audit, analyze, rebalance, draft, deep-dive, generate) with the **`14px` Classic Robot** (`class="ui-icon robot-icon"`) + `<span>` label and soft accent tint (`color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--surface)); border-color: color-mix(in srgb, var(--accent) 32%, var(--border));`). For multi-field Add/Edit dialogs, use the same `14px` Classic Robot on the `🤖 Autofill | Manual` segmented toggle (see Section 5).
+
+### Catalog-Driven Allowlist-Aware Right-Aligned `⊞` Menu & Portal Sync
 
 - **Shared `packages/toolbox-core` backend (zero per-app duplication):** All apps delegate suite discovery to `toolbox_core.config.build_suite_switcher_payload()` / `get_suite_apps_for_user()`, which reads `catalog.json` + optional gitignored `catalog.local.json` (mtime+size cached) and works automatically across all three hosting modes:
   1. **`local` mode:** Scans configured sibling apps' `.env` files (non-secret allowlist & port keys only) and resolves `http://127.0.0.1:<effective_port>`.
@@ -97,18 +163,21 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
   3. **`wake_mode: "gce"`:** Scans synced `/var/lib/wake-hub/allowlists/*.json` and derives `https://<subdomain>.<base_domain>` from `WAKE_ORIGIN` (plus `Wake Hub ↗` / `Manage Allowlists ↗` links).
   - **Zero edits to sibling app `config.py` files** when adding a new app, and **zero personal domains or emails in code or tests**.
 - **Auth boundary:** Return `"suite": { "suite_apps": [...], "wake_origin": "...", "is_admin": bool }` **only** for authenticated `/api/me` or `/api/auth/me` requests — never unauthenticated calls.
-- **Topbar popover:** `#suite-switcher-btn` (`popovertarget="suite-switcher-popover"`) + `<nav id="suite-switcher-popover" popover="auto" aria-label="Personal Suite apps">` with `.suite-dot`, `aria-current="page"` on current app, and `Wake Hub ↗` (+ `Manage Allowlists ↗` when `is_admin` and `wake_origin` is configured).
-  - **Accessibility:** Never add `role="menu"`, `role="menuitem"`, or `aria-haspopup`, and never mix `popovertarget` with `commandfor`.
-  - **Anchor positioning (Firefox pitfall):** Never set `inset: auto; margin: 0` unconditionally on `[popover]` (strands it at `(0,0)` in Firefox). Always gate inside `@supports`:
+- **Right-aligned `⊞` Suite & Account popover:** `#suite-switcher-btn` (`popovertarget="suite-switcher-popover"`, always visible on desktop and mobile — never `hidden`) + `<nav id="suite-switcher-popover" popover="auto" aria-label="App menu and Personal Suite">` containing:
+  1. **Personal Suite** list (`.suite-dot`, `aria-current="page"` on current app) + `Wake Hub ↗` / `Manage Allowlists ↗` footer when `wake_origin` is configured.
+  2. **Utilities** (`#suite-shortcuts-btn` → closes popover and opens `<dialog id="shortcuts-dialog" closedby="any">`, also bound to `?`; plus admin `Usage` in Studio apps).
+  3. **Account** (always visible on desktop and mobile): signed-in email (`#suite-account-user`) + `#suite-logout-btn` (`Sign Out`).
+  - **Accessibility:** Never add `role="menu"`, `role="menuitem"`, or `aria-haspopup`, and never mix `popovertarget` with `commandfor`. Keep `<dialog id="shortcuts-dialog" closedby="any">` free of `role="dialog"`/`aria-modal`, opened with `showModal()`.
+  - **Right-aligned anchor positioning (Firefox pitfall):** Never set `inset: auto; margin: 0` unconditionally on `[popover]` (strands it at `(0,0)` in Firefox). Always gate inside `@supports` and align to the inline-end edge (`span-inline-start` in LTR):
     ```css
     @supports (position-area: block-end) {
-      .suite-popover { inset: auto; margin: 6px 0 0 0; position-area: block-end span-inline-end; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+      .suite-popover { inset: auto; margin: 6px 0 0 0; position-area: block-end span-inline-start; position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
     }
     @supports not (position-area: block-end) {
-      .suite-popover:is(:popover-open, .\:popover-open) { position: fixed; inset: var(--suite-pop-top, 56px) auto auto var(--suite-pop-left, 12px); margin: 0; }
+      .suite-popover:is(:popover-open, .\:popover-open) { position: fixed; inset: var(--suite-pop-top, 56px) var(--suite-pop-right, 12px) auto auto; margin: 0; }
     }
     ```
-    Populate `--suite-pop-top`/`--suite-pop-left` on `toggle` & `resize` from `btn.getBoundingClientRect()`, and add a tiny `Object.hasOwn(HTMLElement.prototype, "popover")` fallback toggling `.\:popover-open`.
+    Populate `--suite-pop-top` (`rect.bottom + 6`) and `--suite-pop-right` (`Math.max(8, window.innerWidth - rect.right)`) on `toggle` & `resize` from `btn.getBoundingClientRect()`, and keep the `Object.hasOwn(HTMLElement.prototype, "popover")` fallback toggling `.\:popover-open`.
 - **Dynamic Wake Portal accents (zero Portal CSS/JS edits):** `portal/config.py` (`load_portal_catalog()`) reads app names and light/dark jewel accents dynamically from `catalog.json` (+ optional `catalog.local.json`), and `portal/static/{styles.css,app.js,admin.js,feedback.js}` render `.app-accent-dot` via inline `--app-accent-light` / `--app-accent-dark` CSS custom properties — **no hardcoded `APP_ACCENT_KEYS`, no `[data-app-key="..."]` CSS rules, and no Cloud Run redeploy needed** when adding a new local app!
 
 ## 3. AI Advisor & 3-Pane Split-Pane Standard
@@ -155,9 +224,24 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 ## 5. Dialogs, Undo Safety, Navigation & Shortcuts
 
 - **Zero native popups:** Never use `window.confirm()`, `window.prompt()`, or `window.alert()`.
-- **Confirmation & form modals (`<dialog id="confirm-dialog" closedby="any">`):** Open with `showModal()`, `autofocus` on Cancel, `overscroll-behavior: contain` on `:modal`/`::backdrop`, reset `dialog.returnValue = ""` on close, Safari backdrop-click fallback when `!("closedBy" in HTMLDialogElement.prototype)`. Give tall form dialogs a flex-column layout (`max-height: min(90dvh, 720px)`) with scrollable `.modal-body` and pinned `.modal-foot` so Submit/Cancel stay visible on short viewports and mobile.
+- **Confirmation & form modals (`<dialog id="confirm-dialog" closedby="any">`):** Open with `showModal()`, `autofocus` on Cancel, `overscroll-behavior: contain` on `:modal`/`::backdrop`, reset `dialog.returnValue = ""` on close, Safari backdrop-click fallback when `!("closedBy" in HTMLDialogElement.prototype)`. Use the canonical Tier 1 `.btn-icon` SVG close button (`makeUiIcon("close")` / `16×16` `.ui-icon`) in dialog headers and Tier 1 `.btn-icon.btn-icon-ghost` in toasts (Section 1). Give tall form dialogs a flex-column layout (`max-height: min(90dvh, 720px)`) with scrollable `.modal-body` and pinned `.modal-foot` so Submit/Cancel stay visible on short viewports and mobile.
 - **5-second Undo toasts (`popover="manual"`):** Pause on hover/focus, defer while `dialog:modal` is open, `keepalive: true` on deferred `DELETE`, snapshot & clear `pendingDeletes` **before** dismissing toast and flush before logout/topic switch.
 - **URL hash persistence & shortcuts:** Use `URLSearchParams` in `location.hash`, pass `{ resetDefaults: true }` on `hashchange`, and guard every global `keydown` handler with `if (appShell?.hidden) return;` and `if (document.querySelector("dialog:modal")) return;`.
+
+### Canonical `🤖 Autofill | Manual` Entry Modal Standard
+
+For multi-field **Add / Edit** modals across Personal Toolbox apps (transactions, gifts, labs, medications, readings, books/movies, tasks, bookings, contacts), provide one consistent AI-assisted intake flow that keeps manual entry effortless and offline-safe:
+
+- **2-segment top toggle `[ 🤖 Autofill | Manual ]`:**
+  - Place a compact 2-button segmented control (`role="group"` with `aria-pressed`) in the modal header or top of `.modal-body`.
+  - Prefix the `Autofill` segment with the `14px` Classic Robot SVG (`<svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" ...>`) + `<span>Autofill</span>`, paired with `<span>Manual</span>`.
+  - **Mode defaults:** Open on **`Autofill`** for **Add** flows; open on **`Manual`** for **Edit** flows (with one click to switch between modes at any time).
+- **Autofill pane (multimodal paste, drag, or upload):**
+  - Accepts **pasted text or URL** (in a `<textarea>` carrying full autofill-suppression attributes) **and/or** an attached **screenshot, photo, or PDF** via clipboard paste (`Cmd/Ctrl+V` on the dialog/pane), drag-and-drop onto a drop zone, or file picker (`PNG`, `JPEG`, `WebP`, `GIF`, `HEIC`, `PDF`), showing a removable preview chip using `.btn-chip-close` + `makeUiIcon("close", "ui-icon-sm")`.
+  - Submits to a dedicated app extract endpoint powered by **`toolbox_core.gemini_extract`** (`prepare_media_part` + `extract_structured_json`, defaulting to fast **`gemini-helium`** with strict `responseSchema` JSON output).
+- **Review-before-save handoff:**
+  - When extraction finishes, **populate the `Manual` form fields and automatically switch the modal to `Manual`** (announcing completion quietly in a status note and moving focus to the first populated field or Save button) so the user can review, adjust any detail, and click **Save**.
+  - Never silently save unreviewed AI extractions in this modal, and ensure clicking **`Manual`** works immediately with zero network/AI dependency (offline-capable).
 
 ## 6. Charts, Responsive Tables, Multimodal Capture, Export & PWA
 
@@ -176,4 +260,4 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
   ./setup.sh test --app <key> --json    # runs ruff (root ruff.toml), node --check, and pytest (incl. test_autofill_hygiene.py)
   ./setup.sh reload --app <key> --json  # reloads the live service when the user is ready to try changes
   ```
-  Verify DOM ID parity, zero native popups / manual theme toggles / stale `?v=` strings, and zero personal domains/emails/project IDs/secrets in tracked files. Do **not** ask the user to test locally via `./setup.sh dev <key> --ephemeral`; after automated tests pass, at most ask if they want the live service restarted so they can test it out. (`./setup.sh dev <key> --ephemeral` is only for optional automated headless checks when explicitly needed.)
+  Verify DOM ID parity, zero raw `×`/`✕`/`&times;` close buttons, zero native popups / manual theme toggles / stale `?v=` strings, and zero personal domains/emails/project IDs/secrets in tracked files. Do **not** ask the user to test locally via `./setup.sh dev <key> --ephemeral`; after automated tests pass, at most ask if they want the live service restarted so they can test it out. (`./setup.sh dev <key> --ephemeral` is only for optional automated headless checks when explicitly needed.)

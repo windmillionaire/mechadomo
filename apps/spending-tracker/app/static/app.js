@@ -1,12 +1,12 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=30";
-import { renderMarkdown } from "/static/markdown.js?v=29";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=33";
+import { renderMarkdown } from "/static/markdown.js?v=33";
 import {
   checkServerAwake,
   clearOfflineActions,
   enqueueOfflineAction,
   listOfflineActions,
   removeOfflineActions,
-} from "/static/offline_queue.js?v=29";
+} from "/static/offline_queue.js?v=33";
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -173,42 +173,98 @@ function syncEntityLabels() {
   if (runwayAskBtn) {
     runwayAskBtn.replaceChildren();
     const lblSpan = document.createElement("span");
-    lblSpan.textContent = `Ask Advisor: Runway & ${lbl}`;
-    runwayAskBtn.append(lblSpan, makeSvgIcon("arrow-right"));
+    lblSpan.textContent = `Analyze Runway & ${lbl}`;
+    runwayAskBtn.append(makeRobotIcon(14), lblSpan);
   }
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
-function makeSvgIcon(kind) {
+function makeRobotIcon(size = 14) {
   const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", size <= 16 ? "ui-icon robot-icon" : "robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const line = document.createElementNS(SVG_NS, "line");
+  line.setAttribute("x1", "12");
+  line.setAttribute("y1", "3.4");
+  line.setAttribute("x2", "12");
+  line.setAttribute("y2", "6.5");
+  const dotTop = document.createElementNS(SVG_NS, "circle");
+  dotTop.setAttribute("cx", "12");
+  dotTop.setAttribute("cy", "2.9");
+  dotTop.setAttribute("r", "1.25");
+  dotTop.setAttribute("fill", "currentColor");
+  dotTop.setAttribute("stroke", "none");
+  const head = document.createElementNS(SVG_NS, "rect");
+  head.setAttribute("x", "4.5");
+  head.setAttribute("y", "6.5");
+  head.setAttribute("width", "15");
+  head.setAttribute("height", "12.5");
+  head.setAttribute("rx", "3.5");
+  const ears = document.createElementNS(SVG_NS, "path");
+  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
+  const eyeL = document.createElementNS(SVG_NS, "circle");
+  eyeL.setAttribute("cx", "9.25");
+  eyeL.setAttribute("cy", "12");
+  eyeL.setAttribute("r", "1.25");
+  eyeL.setAttribute("fill", "currentColor");
+  eyeL.setAttribute("stroke", "none");
+  const eyeR = document.createElementNS(SVG_NS, "circle");
+  eyeR.setAttribute("cx", "14.75");
+  eyeR.setAttribute("cy", "12");
+  eyeR.setAttribute("r", "1.25");
+  eyeR.setAttribute("fill", "currentColor");
+  eyeR.setAttribute("stroke", "none");
+  const mouth = document.createElementNS(SVG_NS, "path");
+  mouth.setAttribute("d", "M9.5 15.6h5");
+  svg.append(line, dotTop, head, ears, eyeL, eyeR, mouth);
+  return svg;
+}
+const UI_ICON_PATHS = {
+  "arrow-right": "M3 8h10M9.5 4.5 13 8l-3.5 3.5",
+  "arrow-up-right": "M5 11L11 5M6 5h5v5",
+  "chevron-down": "M4 6l4 4 4-4",
+  "chevron-up": "M4 10l4-4 4 4",
+  "chevron-left": "M10 4L6 8l4 4",
+  "chevron-right": "M6 4l4 4-4 4",
+  "chevrons-vertical": "M5 6l3-3 3 3M5 10l3 3 3-3",
+  "close": "M4 4l8 8M12 4l-8 8",
+  "x": "M4 4l8 8M12 4l-8 8",
+};
+
+function makeUiIcon(kind, extraClass = "") {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  const isSm = extraClass.split(/\s+/).includes("ui-icon-sm");
+  svg.setAttribute("width", isSm ? "12" : "14");
+  svg.setAttribute("height", isSm ? "12" : "14");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.75");
+  svg.setAttribute("stroke-width", "1.85");
   svg.setAttribute("stroke-linecap", "round");
   svg.setAttribute("stroke-linejoin", "round");
   svg.setAttribute("aria-hidden", "true");
   svg.classList.add("ui-icon", `ui-icon-${kind}`);
-  const path = document.createElementNS(SVG_NS, "path");
-  if (kind === "arrow-right") {
-    path.setAttribute("d", "M3 8h10M9.5 4.5 13 8l-3.5 3.5");
-  } else if (kind === "arrow-up-right") {
-    path.setAttribute("d", "M5 11L11 5M6 5h5v5");
-  } else if (kind === "chevron-down") {
-    path.setAttribute("d", "M4 6l4 4 4-4");
-  } else if (kind === "chevron-up") {
-    path.setAttribute("d", "M4 10l4-4 4 4");
-  } else if (kind === "chevron-left") {
-    path.setAttribute("d", "M10 4L6 8l4 4");
-  } else if (kind === "chevron-right") {
-    path.setAttribute("d", "M6 4l4 4-4 4");
-  } else if (kind === "chevrons-vertical") {
-    path.setAttribute("d", "M5 6l3-3 3 3M5 10l3 3 3-3");
-  } else if (kind === "x") {
-    path.setAttribute("d", "M4.5 4.5l7 7M11.5 4.5l-7 7");
+  if (extraClass) {
+    for (const cls of extraClass.split(/\s+/).filter(Boolean)) {
+      svg.classList.add(cls);
+    }
   }
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
   svg.append(path);
   return svg;
+}
+
+function makeSvgIcon(kind, extraClass = "") {
+  return makeUiIcon(kind, extraClass);
 }
 
 // ── 5-Second Undo Toast (§5.4, popover="manual") ──────────────────────────────
@@ -295,9 +351,9 @@ function showToast(message, optsOrDuration = {}) {
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "toast-close-btn";
+  closeBtn.className = "btn-icon btn-icon-ghost";
   closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.textContent = "✕";
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true }));
   toast.append(closeBtn);
 
@@ -1145,57 +1201,7 @@ function confirmAction({
   });
 }
 
-function wirePopoverFallbacks(btnId, popId, alignRight = false) {
-  const btn = document.getElementById(btnId);
-  const pop = document.getElementById(popId);
-  if (!btn || !pop || pop.dataset.popFallbackWired === "1") return;
-  pop.dataset.popFallbackWired = "1";
-
-  const positionFallback = () => {
-    const r = btn.getBoundingClientRect();
-    const popW = Math.min(280, window.innerWidth - 16);
-    const rawLeft = alignRight ? r.right - popW : r.left;
-    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - popW - 8));
-    const top = Math.min(r.bottom + 6, window.innerHeight - 140);
-    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
-  };
-
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    if (!CSS.supports("position-area: block-end")) {
-      pop.addEventListener("toggle", (e) => {
-        if (e.newState === "open") positionFallback();
-      });
-      window.addEventListener("resize", () => {
-        if (pop.matches(":popover-open")) positionFallback();
-      }, { passive: true });
-    }
-    return;
-  }
-
-  const setOpen = (open) => {
-    pop.classList.toggle(":popover-open", open);
-    btn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) positionFallback();
-  };
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setOpen(!pop.classList.contains(":popover-open"));
-  });
-  document.addEventListener("click", (e) => {
-    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
-      setOpen(false);
-    }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
-      setOpen(false);
-      btn.focus();
-    }
-  });
-}
-
-// ── Suite Switcher (Allowlist-Aware, Native Popover + Fallbacks) ──────────────
+// ── Suite Switcher (Allowlist-Aware, Right-Aligned Native Popover + Fallbacks) ──
 
 function initSuiteSwitcherFallbacks() {
   const btn = document.getElementById("suite-switcher-btn");
@@ -1205,11 +1211,10 @@ function initSuiteSwitcherFallbacks() {
 
   const positionFallback = () => {
     const r = btn.getBoundingClientRect();
-    const popW = Math.min(260, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
-    const top = Math.min(r.bottom + 6, window.innerHeight - 120);
-    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    const top = Math.min(Math.round(r.bottom + 6), Math.max(8, window.innerHeight - 120));
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
+    pop.style.setProperty("--suite-pop-top", `${top}px`);
+    pop.style.setProperty("--suite-pop-right", `${right}px`);
   };
 
   // Fallback 1: Firefox / browsers with Popover API but without CSS Anchor Positioning
@@ -1273,7 +1278,7 @@ function updateSuiteAccountUser(label = "") {
   el.hidden = !text;
 }
 
-function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+function renderSuiteSwitcher(suite) {
   const btn = document.getElementById("suite-switcher-btn");
   const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
@@ -1285,18 +1290,11 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
-  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
   if (appsSection) appsSection.hidden = apps.length === 0;
-
-  if (!hasSuiteLinks && !allowMobileMenu) {
-    btn.hidden = true;
-    btn.classList.remove("suite-switcher-mobile-only");
-    return;
-  }
 
   for (const app of apps) {
     const li = document.createElement("li");
@@ -1350,7 +1348,6 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     footer.hidden = true;
   }
 
-  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
   btn.hidden = false;
 }
 
@@ -1389,7 +1386,7 @@ function showAuthGate(errorText = "") {
   clearDupScanPoll({ resetCount: true });
   state.user = null;
   state.suite = null;
-  renderSuiteSwitcher(null, { allowMobileMenu: false });
+  renderSuiteSwitcher(null);
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   const errEl = $("auth-error");
@@ -1443,7 +1440,6 @@ async function bootAuthenticated() {
   }
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  $("user-pill").textContent = state.user.email;
   updateSuiteAccountUser(state.user.email);
   renderSuiteSwitcher(state.suite);
   await refreshPendingOfflineActions();
@@ -1689,9 +1685,6 @@ function syncTimeframeControls() {
   if (tfSel && tfSel.value !== state.timeframe) tfSel.value = state.timeframe;
 
   $("sample-banner").hidden = !ov.is_sample_data;
-  const spendPill = $("topbar-spend-pill");
-  spendPill.textContent = `${fmtUsd(ov.kpis?.baseline_spend_usd || 0)} Base`;
-  spendPill.title = `${fmtUsd(ov.kpis?.baseline_spend_usd || 0)} Baseline Spend · ${ov.timeframe_label}`;
 
   const scopeTitle = state.scope === "combined" ? `Combined (Personal + ${llcLabel()})` : scopeLabel(state.scope);
   const winCap = $("overview-window-caption");
@@ -2253,9 +2246,9 @@ function renderMonthlyTrendSection() {
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "btn btn-ghost btn-sm";
+  closeBtn.className = "btn-icon btn-icon-ghost";
   closeBtn.setAttribute("aria-label", "Close monthly category breakdown");
-  closeBtn.append(makeSvgIcon("x"));
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => {
     state.selectedTrendMonth = "";
     renderMonthlyTrendSection();
@@ -3213,7 +3206,7 @@ function renderTransactionsTable() {
       monthChip.hidden = false;
       const monthLabel = document.createElement("span");
       monthLabel.textContent = formatMonthLabel(state.txFilters.month);
-      monthChip.replaceChildren(monthLabel, makeSvgIcon("x"));
+      monthChip.replaceChildren(monthLabel, makeUiIcon("close", "ui-icon-sm"));
     } else {
       monthChip.hidden = true;
     }
@@ -3575,10 +3568,10 @@ function renderTransactionsTable() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm text-danger tx-del-btn";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger tx-del-btn";
     delBtn.title = "Delete transaction";
     delBtn.setAttribute("aria-label", `Delete ${tx.merchant_name}`);
-    delBtn.append(makeSvgIcon("x"));
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
         title: "Delete transaction?",
@@ -3800,10 +3793,10 @@ function renderSettingsTab() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm text-danger tx-del-btn cat-chip-del-btn";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger cat-chip-del-btn";
     delBtn.title = `Delete category "${c.name}"`;
     delBtn.setAttribute("aria-label", `Delete category ${c.name}`);
-    delBtn.append(makeSvgIcon("x"));
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", () => openDeleteCategoryDialog(c));
     catActs.append(editBtn, delBtn);
     item.append(left, catActs);
@@ -3984,51 +3977,239 @@ function applyExtractedTxToForm(fields, { statusEl = null, sourceLabel = "Quick-
   return flashed.length;
 }
 
-async function extractReceiptFile(file) {
-  if (!file) return;
-  const dz = $("tx-receipt-dropzone");
+let pendingTxAutofillFile = null;
+let pendingTxAutofillPreviewUrl = "";
+
+function formatBytesCompact(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function clearTxAutofillFile() {
+  pendingTxAutofillFile = null;
+  if (pendingTxAutofillPreviewUrl) {
+    URL.revokeObjectURL(pendingTxAutofillPreviewUrl);
+    pendingTxAutofillPreviewUrl = "";
+  }
+  const chip = $("tx-autofill-file-chip");
+  if (chip) {
+    chip.replaceChildren();
+    chip.hidden = true;
+  }
+  const fileIn = $("tx-receipt-file-input");
+  if (fileIn) fileIn.value = "";
+  const statusEl = $("tx-receipt-status");
+  if (statusEl) statusEl.textContent = "Click to browse · PNG, JPG, WebP, GIF, HEIC, PDF";
+}
+
+function setTxAutofillFile(file) {
+  if (!file) return false;
   const statusEl = $("tx-receipt-status");
   const nlStatus = $("tx-nl-status");
-
   const allowedExt = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
   const isSupported =
     (file.type && (file.type.startsWith("image/") || file.type === "application/pdf")) ||
     allowedExt.test(file.name || "");
   if (!isSupported) {
-    if (statusEl) statusEl.textContent = "Unsupported file — paste or drop a PNG, JPEG, WebP, GIF, HEIC, or PDF receipt.";
+    if (nlStatus) {
+      nlStatus.hidden = false;
+      nlStatus.textContent = "Unsupported file — attach PNG, JPEG, WebP, GIF, HEIC, or PDF.";
+    }
     showToast("Unsupported receipt file type.", { tone: "warm" });
+    return false;
+  }
+  if (file.size > 12 * 1024 * 1024) {
+    if (nlStatus) {
+      nlStatus.hidden = false;
+      nlStatus.textContent = "Receipt file exceeds the 12 MiB limit.";
+    }
+    showToast("File is larger than 12 MiB.", { tone: "warm" });
+    return false;
+  }
+
+  clearTxAutofillFile();
+  pendingTxAutofillFile = file;
+
+  const chip = $("tx-autofill-file-chip");
+  if (chip) {
+    chip.replaceChildren();
+    const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+    if (!isPdf && file.type && file.type.startsWith("image/") && !/heic|heif/i.test(file.type)) {
+      pendingTxAutofillPreviewUrl = URL.createObjectURL(file);
+      const img = document.createElement("img");
+      img.className = "autofill-chip-thumb";
+      img.src = pendingTxAutofillPreviewUrl;
+      img.alt = "";
+      chip.append(img);
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "autofill-chip-badge";
+      badge.textContent = isPdf ? "PDF" : "IMG";
+      chip.append(badge);
+    }
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "autofill-chip-name";
+    nameSpan.textContent = file.name || "receipt.png";
+    const sizeSpan = document.createElement("span");
+    sizeSpan.className = "autofill-chip-size num";
+    sizeSpan.textContent = formatBytesCompact(file.size);
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn-chip-close btn-icon-danger";
+    rmBtn.setAttribute("aria-label", `Remove ${file.name || "receipt"}`);
+    rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
+    rmBtn.addEventListener("click", () => clearTxAutofillFile());
+    chip.append(nameSpan, sizeSpan, rmBtn);
+    chip.hidden = false;
+  }
+  if (statusEl) {
+    statusEl.textContent = "Attached — click Extract & Fill or drop another file to replace";
+  }
+  if (nlStatus) {
+    nlStatus.hidden = true;
+    nlStatus.textContent = "";
+  }
+  return true;
+}
+
+function setTxModalMode(mode, { focusField = false } = {}) {
+  const isAutofill = mode === "autofill";
+  $("tx-mode-autofill-btn")?.setAttribute("aria-pressed", String(isAutofill));
+  $("tx-mode-manual-btn")?.setAttribute("aria-pressed", String(!isAutofill));
+  const autoPane = $("tx-autofill-pane");
+  const manualPane = $("tx-manual-pane");
+  if (autoPane) autoPane.hidden = !isAutofill;
+  if (manualPane) manualPane.hidden = isAutofill;
+  const runBtn = $("tx-autofill-run-btn");
+  const submitBtn = $("tx-submit-btn");
+  if (runBtn) runBtn.hidden = !isAutofill;
+  if (submitBtn) submitBtn.hidden = isAutofill;
+  if (focusField) {
+    if (isAutofill) {
+      $("tx-nl-input")?.focus();
+    } else {
+      $("tx-add-merchant")?.focus();
+    }
+  }
+}
+
+function showTxAutofillBanner(message) {
+  const banner = $("tx-autofill-banner");
+  if (!banner) return;
+  if (!message) {
+    banner.hidden = true;
+    banner.replaceChildren();
     return;
   }
-  if (!navigator.onLine) {
-    if (statusEl) statusEl.textContent = "Offline — receipt scan requires a connection. Use Quick-Add above instead.";
-    showToast("Offline — use Quick-Add above for instant offline capture.", { tone: "warm" });
+  banner.replaceChildren();
+  const textSpan = document.createElement("span");
+  textSpan.textContent = message;
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn-chip-close";
+  closeBtn.setAttribute("aria-label", "Dismiss autofill notice");
+  closeBtn.append(makeUiIcon("close", "ui-icon-sm"));
+  closeBtn.addEventListener("click", () => {
+    banner.hidden = true;
+    banner.replaceChildren();
+  });
+  banner.append(textSpan, closeBtn);
+  banner.hidden = false;
+}
+
+async function runTxAutofill() {
+  const rawText = $("tx-nl-input")?.value.trim() || "";
+  const file = pendingTxAutofillFile;
+  const nlStatus = $("tx-nl-status");
+  const dz = $("tx-receipt-dropzone");
+  const runBtn = $("tx-autofill-run-btn");
+
+  if (!rawText && !file) {
+    if (nlStatus) {
+      nlStatus.hidden = false;
+      nlStatus.textContent = "Paste receipt text/notes or attach a screenshot/PDF first.";
+    }
+    $("tx-nl-input")?.focus();
     return;
   }
 
+  const applyLocalFallback = (labelPrefix) => {
+    if (!rawText) return false;
+    const parsed = parseNaturalLanguageTx(rawText, state.categories, llcLabel());
+    const count = applyExtractedTxToForm(parsed, { sourceLabel: labelPrefix });
+    if (count > 0) {
+      setTxModalMode("manual");
+      showTxAutofillBanner(`${labelPrefix} — review & save.`);
+      $("tx-add-merchant")?.focus();
+      return true;
+    }
+    return false;
+  };
+
+  if (!navigator.onLine) {
+    if (applyLocalFallback("Autofilled locally (offline)")) {
+      return;
+    }
+    const msg = "Offline — receipt image extraction requires a connection. Enter details on Manual tab.";
+    if (nlStatus) {
+      nlStatus.hidden = false;
+      nlStatus.textContent = msg;
+    }
+    return;
+  }
+
+  if (runBtn) runBtn.disabled = true;
   dz?.classList.add("is-loading");
-  if (statusEl) statusEl.textContent = "Scanning receipt with Gemini Helium…";
+  if (nlStatus) {
+    nlStatus.hidden = false;
+    nlStatus.textContent = file ? "Extracting receipt with Gemini Helium…" : "Parsing transaction details…";
+  }
+
   try {
     const fd = new FormData();
-    fd.append("file", file, file.name || "receipt.png");
+    if (file) fd.append("file", file, file.name || "receipt.png");
+    if (rawText) fd.append("text", rawText);
     fd.append("scope", $("tx-add-scope").value || "personal");
     const res = await api("/api/transactions/extract-receipt", {
       method: "POST",
       body: fd,
     });
     const extracted = res.extracted || {};
-    applyExtractedTxToForm(extracted, { statusEl: nlStatus, sourceLabel: "Receipt auto-filled" });
-    if (statusEl) statusEl.textContent = `Scanned ${file.name || "receipt"} (${res.model || "gemini-helium"}) — review fields below.`;
-    showToast("Receipt scanned — review and click Add Transaction.", { tone: "ok" });
+    const filledCount = applyExtractedTxToForm(extracted, { sourceLabel: "Autofilled" });
+    setTxModalMode("manual");
+    const summaryBits = [
+      extracted.merchant_name,
+      extracted.amount_usd ? fmtExactUsd(extracted.amount_usd) : "",
+      extracted.tx_date,
+    ].filter(Boolean);
+    const bannerText = summaryBits.length
+      ? `Autofilled — review & save (${summaryBits.join(" · ")})`
+      : "Autofilled — review & save.";
+    showTxAutofillBanner(bannerText);
+    if (filledCount === 0 && nlStatus) {
+      nlStatus.hidden = false;
+      nlStatus.textContent = "No clear transaction fields detected — enter details manually.";
+    }
+    ($("tx-add-merchant")?.value ? $("tx-submit-btn") : $("tx-add-merchant"))?.focus();
   } catch (err) {
+    if (rawText && !file && applyLocalFallback("Autofilled locally (AI unavailable)")) {
+      return;
+    }
+    if (rawText && file && (err?.isOffline || !navigator.onLine) && applyLocalFallback("Autofilled locally (offline)")) {
+      return;
+    }
     const msg = err?.isOffline
-      ? "Server asleep or offline — use Quick-Add above instead."
-      : (err.message || "Could not extract receipt.");
-    if (statusEl) statusEl.textContent = msg;
-    showToast(msg, { tone: "warm" });
+      ? "Server asleep or offline — switch to Manual or enter text for local capture."
+      : (err.message || "Could not extract receipt details.");
+    if (nlStatus) {
+      nlStatus.hidden = false;
+      nlStatus.textContent = msg;
+    }
   } finally {
+    if (runBtn) runBtn.disabled = false;
     dz?.classList.remove("is-loading");
-    const fileIn = $("tx-receipt-file-input");
-    if (fileIn) fileIn.value = "";
   }
 }
 
@@ -4056,10 +4237,8 @@ function openAddTransactionDialog() {
     $("tx-nl-status").textContent = "";
     $("tx-nl-status").hidden = true;
   }
-  if ($("tx-receipt-status")) {
-    $("tx-receipt-status").textContent = "Click to browse · PNG, JPG, WebP, HEIC, PDF";
-  }
-  if ($("tx-receipt-file-input")) $("tx-receipt-file-input").value = "";
+  clearTxAutofillFile();
+  showTxAutofillBanner("");
 
   const slot = $("tx-add-cat-slot");
   txAddCategoryPicker = createCategoryPicker({
@@ -4068,6 +4247,7 @@ function openAddTransactionDialog() {
     ariaLabel: "Manual transaction category",
   });
   slot.replaceChildren(txAddCategoryPicker);
+  setTxModalMode("autofill");
   $("transaction-dialog").showModal();
   $("tx-nl-input")?.focus();
 }
@@ -4257,10 +4437,10 @@ function renderRulesManager() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-ghost btn-sm text-danger tx-del-btn";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger tx-del-btn";
     delBtn.title = `Delete rule "${r.pattern}"`;
     delBtn.setAttribute("aria-label", `Delete rule ${r.pattern}`);
-    delBtn.append(makeSvgIcon("x"));
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", async () => {
       const ruleSnapshot = {
         pattern: r.pattern,
@@ -4313,22 +4493,11 @@ function renderRulesManager() {
 }
 
 function renderPortfolioBridge() {
-  const pill = $("portfolio-pill");
   const card = $("portfolio-bridge-card");
   card.replaceChildren();
-  const portfolioApp = (state.suite?.suite_apps || []).find((a) => a.key === "portfolio");
-  const portfolioUrl = portfolioApp?.url || "";
-  if (portfolioUrl) {
-    pill.setAttribute("href", portfolioUrl);
-    pill.title = "Open Portfolio Planner";
-  } else {
-    pill.removeAttribute("href");
-    pill.removeAttribute("title");
-  }
 
   const p = state.portfolio;
   if (!p || !p.configured) {
-    pill.hidden = true;
     const div = document.createElement("p");
     div.className = "muted";
     div.textContent = "Portfolio Planner bridge is not configured on this server.";
@@ -4337,10 +4506,7 @@ function renderPortfolioBridge() {
     return;
   }
 
-  pill.hidden = false;
   if (!p.found) {
-    pill.className = "pill muted portfolio-pill-link";
-    pill.textContent = p.connected ? "Portfolio: No User Data" : "Portfolio: Offline";
     const div = document.createElement("p");
     div.className = "muted";
     div.textContent = p.reason || "No Portfolio Planner summary found for your email.";
@@ -4348,9 +4514,6 @@ function renderPortfolioBridge() {
     renderPortfolioRunwayStrip();
     return;
   }
-
-  pill.className = "pill pill-ok num portfolio-pill-link";
-  pill.textContent = `Portfolio: ${fmtUsd(p.total_investable_usd)}`;
 
   const life = p.life_context || {};
   const box = document.createElement("div");
@@ -4638,9 +4801,9 @@ function renderCsvRoutingPanel() {
 
     const rmBtn = document.createElement("button");
     rmBtn.type = "button";
-    rmBtn.className = "btn btn-ghost btn-sm";
+    rmBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     rmBtn.setAttribute("aria-label", `Remove ${route.name} from import queue`);
-    rmBtn.textContent = "✕";
+    rmBtn.append(makeUiIcon("close"));
     rmBtn.addEventListener("click", () => {
       state.pendingCsvRoutes.splice(idx, 1);
       renderCsvRoutingPanel();
@@ -4819,8 +4982,14 @@ function renderAiCategorizeCard() {
     aiCountPill.textContent = `${savedCnt} Saved Suggestion${savedCnt === 1 ? "" : "s"}`;
   }
   $("categorize-results-wrap").classList.toggle("is-busy", state.swarmRunning);
-  $("cat-start-swarm-btn").textContent = savedCnt > 0 ? "Re-run on Unknowns" : "Run AI Categorize";
-  $("cat-start-swarm-btn").hidden = state.swarmRunning || uncatCnt === 0;
+  const startSwarmBtn = $("cat-start-swarm-btn");
+  if (startSwarmBtn) {
+    const startLbl = startSwarmBtn.querySelector("span");
+    const nextLbl = savedCnt > 0 ? "Re-run on Unknowns" : "Run AI Categorize";
+    if (startLbl) startLbl.textContent = nextLbl;
+    else startSwarmBtn.replaceChildren(makeRobotIcon(14), Object.assign(document.createElement("span"), { textContent: nextLbl }));
+    startSwarmBtn.hidden = state.swarmRunning || uncatCnt === 0;
+  }
   $("cat-cancel-swarm-btn").hidden = !state.swarmRunning;
   $("cat-clear-all-btn").hidden = state.swarmRunning || savedCnt === 0;
 
@@ -5060,10 +5229,10 @@ function renderCategorizeSuggestions() {
     if (s.id) {
       const disBtn = document.createElement("button");
       disBtn.type = "button";
-      disBtn.className = "btn btn-ghost btn-sm muted";
-      disBtn.style.padding = "0.1rem 0.35rem";
+      disBtn.className = "btn-icon btn-icon-ghost";
       disBtn.title = "Dismiss this suggestion";
-      disBtn.textContent = "✕";
+      disBtn.setAttribute("aria-label", "Dismiss this suggestion");
+      disBtn.append(makeUiIcon("close"));
       disBtn.addEventListener("click", async () => {
         await api(`/api/categorize/suggestions/${s.id}`, { method: "DELETE" });
         state.swarmSuggestions = state.swarmSuggestions.filter((x) => x.id !== s.id);
@@ -6186,23 +6355,45 @@ function switchTab(tabName, { updateHash = true } = {}) {
   for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
     panel.hidden = panel.id !== `panel-${tabName}`;
   }
+  const scopeBar = $("scope-filter-bar");
+  if (scopeBar) {
+    scopeBar.hidden = !(tabName === "overview" || tabName === "transactions");
+  }
   if (updateHash) {
     persistViewState({ replace: false });
   }
 }
 
+function toggleShortcutsDialog() {
+  const dlg = document.getElementById("shortcuts-dialog");
+  if (!dlg) return;
+  closeSuiteSwitcherPopover();
+  if (dlg.open) {
+    dlg.close();
+  } else {
+    dlg.returnValue = "";
+    dlg.showModal();
+  }
+}
+
 function wireSharedShortcuts({ onTabIndex, focusSearch }) {
-  const pop = document.getElementById("shortcuts-popover");
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
-    if (document.querySelector("dialog:modal")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
 
+    const openModal = document.querySelector("dialog:modal");
+    if (openModal) {
+      if (e.key === "?" && openModal.id === "shortcuts-dialog") {
+        e.preventDefault();
+        openModal.close();
+      }
+      return;
+    }
+
     if (e.key === "?") {
       e.preventDefault();
-      if (pop?.togglePopover) pop.togglePopover();
-      else pop?.classList.toggle(":popover-open");
+      toggleShortcutsDialog();
       return;
     }
     if (e.key === "/" && typeof focusSearch === "function") {
@@ -6215,44 +6406,6 @@ function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       onTabIndex(Number(e.key) - 1);
     }
   });
-}
-
-function buildViewAdvisorPrompt(viewKind = "overview") {
-  const ov = state.overview || {};
-  const lbl = llcLabel();
-  const scopeStr = state.scope === "combined" ? `Combined (Personal + ${lbl})` : scopeLabel(state.scope);
-  const tfStr = ov.timeframe_label
-    ? `${ov.timeframe_label} (${ov.date_from || "—"} to ${ov.date_to || "—"})`
-    : state.timeframe;
-
-  if (viewKind === "transactions") {
-    const f = state.txFilters;
-    const smart = parseSmartTxSearch(f.search, lbl);
-    const activeScope = smart.scope ? scopeLabel(smart.scope) : scopeStr;
-    const parts = [`Scope: ${activeScope}`, `Window: ${f.date_from || f.date_to ? `${f.date_from || "…"} to ${f.date_to || "…"}` : (f.month ? formatMonthLabel(f.month) : tfStr)}`];
-    if (f.account_id) {
-      const acc = state.accounts.find((a) => a.id === f.account_id);
-      if (acc) parts.push(`Account: ${acc.name}`);
-    }
-    if (f.category_id) {
-      const cat = state.categories.find((c) => c.id === f.category_id);
-      if (cat) parts.push(`Category: ${cat.name}`);
-    }
-    if (f.flow_kind) parts.push(`Flow: ${f.flow_kind}`);
-    if (smart.text) parts.push(`Search: "${smart.text}"`);
-    const minA = f.min_amount !== "" ? f.min_amount : (smart.min_amount ?? "");
-    const maxA = f.max_amount !== "" ? f.max_amount : (smart.max_amount ?? "");
-    if (minA !== "") parts.push(`Min: $${minA}`);
-    if (maxA !== "") parts.push(`Max: $${maxA}`);
-    if (f.only_one_off || smart.only_one_off) parts.push("One-offs only");
-    if (smart.only_uncategorized) parts.push("Uncategorized only");
-    parts.push(`${state.txTotalCount || state.transactions.length} matching transactions`);
-
-    return `Analyze the transactions in my current view (${parts.join(" · ")}). Highlight top merchants, recurring patterns, anomalies, and any items that should be recategorized or flagged as one-offs.`;
-  }
-
-  const k = ov.kpis || {};
-  return `Analyze my Overview spending view (Scope: ${scopeStr} · Window: ${tfStr} · Baseline spend ${fmtUsd(k.baseline_spend_usd || 0)}, Total spend ${fmtUsd(k.total_spend_usd || 0)}, One-offs ${fmtUsd(k.one_off_spend_usd || 0)}, Taxes ${fmtUsd(k.taxes_usd || 0)}). What are the main drivers, unexpected spikes, and best levers to optimize?`;
 }
 
 function openAdvisorWithPrefill(promptText) {
@@ -6304,7 +6457,6 @@ function wireAdvisorSplitPane(appPrefix) {
   const layout = document.getElementById("workspace-layout");
   const resizer = document.getElementById("advisor-resizer");
   const toggleBtn = document.getElementById("toggle-advisor-btn");
-  const menuAdvisorBtn = document.getElementById("suite-advisor-btn");
   const scrim = document.getElementById("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -6345,8 +6497,11 @@ function wireAdvisorSplitPane(appPrefix) {
   const setAdvisorOpen = (open, { persist = true } = {}) => {
     const next = Boolean(open);
     layout.classList.toggle("advisor-collapsed", !next);
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
-    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", next ? "Close AI Finance Advisor" : "Open AI Finance Advisor");
+      toggleBtn.title = `${next ? "Close" : "Open"} AI Finance Advisor (Ctrl/⌘+. or A)`;
+    }
     syncScrim(next);
     if (persist && !isMobile()) {
       try { localStorage.setItem(OPEN_KEY, next ? "1" : "0"); } catch { /* ignore */ }
@@ -6424,10 +6579,6 @@ function wireAdvisorSplitPane(appPrefix) {
   toggleBtn?.addEventListener("click", () => {
     setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
   });
-  menuAdvisorBtn?.addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
-  });
   scrim?.addEventListener("click", () => setAdvisorOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -6455,7 +6606,6 @@ function wireAdvisorSplitPane(appPrefix) {
 
 function wireEvents() {
   wireLightDismissDialogs();
-  wirePopoverFallbacks("shortcuts-btn", "shortcuts-popover", true);
   advisorPaneCtrl = wireAdvisorSplitPane("spending");
   restoreViewStateFromUrlAndStorage();
 
@@ -6527,25 +6677,24 @@ function wireEvents() {
     }
     showAuthGate();
   };
-  $("logout-btn").addEventListener("click", handleLogout);
   $("suite-logout-btn")?.addEventListener("click", handleLogout);
+  $("suite-shortcuts-btn")?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    const dlg = $("shortcuts-dialog");
+    if (dlg && !dlg.open) {
+      dlg.returnValue = "";
+      dlg.showModal();
+    }
+  });
 
   $("offline-sync-btn")?.addEventListener("click", () => {
     syncOfflineQueue({ silent: false });
-  });
-
-  $("overview-ask-advisor-btn")?.addEventListener("click", () => {
-    openAdvisorWithPrefill(buildViewAdvisorPrompt("overview"));
   });
 
   $("portfolio-runway-ask-btn")?.addEventListener("click", () => {
     openAdvisorWithPrefill(
       `Using my live Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway WITH vs. WITHOUT ${llcLabel()} spend.`,
     );
-  });
-
-  $("tx-ask-advisor-btn")?.addEventListener("click", () => {
-    openAdvisorWithPrefill(buildViewAdvisorPrompt("transactions"));
   });
 
   window.addEventListener("online", () => {
@@ -6617,12 +6766,16 @@ function wireEvents() {
     if (state.timeframe === "custom") await refreshAll();
   });
 
-  // Overview export & print actions
+  // Export & print actions
   $("overview-export-tax-btn").addEventListener("click", () => downloadExport("tax_csv"));
-  $("overview-print-btn").addEventListener("click", () => window.print());
+  $("overview-print-btn").addEventListener("click", () => {
+    if (state.activeTab !== "overview") {
+      switchTab("overview", { updateHash: false });
+    }
+    window.requestAnimationFrame(() => window.print());
+  });
   $("settings-export-json-btn").addEventListener("click", () => downloadExport("json"));
   $("settings-export-csv-btn").addEventListener("click", () => downloadExport("csv"));
-  $("settings-export-tax-btn").addEventListener("click", () => downloadExport("tax_csv"));
   $("tx-export-csv-btn").addEventListener("click", () => downloadExport("csv"));
 
   document.querySelectorAll("[data-trend-mode]").forEach((btn) => {
@@ -6807,31 +6960,19 @@ function wireEvents() {
     renderTransactionsTable();
   });
 
-  // Manual Transaction Entry Modal + NL Quick-Add + Receipt Screenshot Auto-Fill
+  // Transaction Entry Modal + Autofill / Manual Toggle
   $("open-add-tx-btn").addEventListener("click", openAddTransactionDialog);
-
-  const runNlQuickAdd = () => {
-    const raw = $("tx-nl-input")?.value.trim() || "";
-    if (!raw) return;
-    const parsed = parseNaturalLanguageTx(raw, state.categories, llcLabel());
-    const count = applyExtractedTxToForm(parsed, {
-      statusEl: $("tx-nl-status"),
-      sourceLabel: "Quick-Add filled",
-    });
-    if (count > 0) {
-      $("tx-add-merchant")?.focus();
-    } else {
-      showToast("Couldn't parse amount or merchant — edit fields directly below.", { tone: "warm" });
-    }
-  };
-  $("tx-nl-parse-btn")?.addEventListener("click", runNlQuickAdd);
+  $("tx-mode-autofill-btn")?.addEventListener("click", () => setTxModalMode("autofill", { focusField: true }));
+  $("tx-mode-manual-btn")?.addEventListener("click", () => setTxModalMode("manual", { focusField: true }));
+  $("tx-autofill-run-btn")?.addEventListener("click", runTxAutofill);
   $("tx-nl-input")?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       if (e.isComposing || e.keyCode === 229) return;
       e.preventDefault();
-      runNlQuickAdd();
+      runTxAutofill();
     }
   });
+  $("transaction-dialog")?.addEventListener("close", () => clearTxAutofillFile());
 
   const receiptDz = $("tx-receipt-dropzone");
   const receiptIn = $("tx-receipt-file-input");
@@ -6851,11 +6992,17 @@ function wireEvents() {
     e.preventDefault();
     receiptDz.classList.remove("dragover");
     const file = e.dataTransfer?.files?.[0];
-    if (file) extractReceiptFile(file);
+    if (file) {
+      setTxAutofillFile(file);
+      $("tx-autofill-run-btn")?.focus();
+    }
   });
   receiptIn?.addEventListener("change", () => {
     const file = receiptIn.files?.[0];
-    if (file) extractReceiptFile(file);
+    if (file) {
+      setTxAutofillFile(file);
+      $("tx-autofill-run-btn")?.focus();
+    }
   });
 
   document.addEventListener("paste", (e) => {
@@ -6871,7 +7018,10 @@ function wireEvents() {
           const named = f.name && f.name !== "image.png"
             ? f
             : new File([f], `receipt_${Date.now()}.${ext}`, { type: f.type });
-          extractReceiptFile(named);
+          setTxModalMode("autofill");
+          if (setTxAutofillFile(named)) {
+            $("tx-autofill-run-btn")?.focus();
+          }
           return;
         }
       }

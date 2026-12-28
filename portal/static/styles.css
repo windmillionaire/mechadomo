@@ -423,6 +423,93 @@ a {
   padding: 0.3rem 0.7rem;
 }
 
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.ui-icon-sm {
+  width: 12px;
+  height: 12px;
+}
+
+.btn-icon {
+  min-inline-size: max(30px, var(--target-size));
+  min-block-size: max(30px, var(--target-size));
+  padding: 0;
+  display: inline-grid;
+  place-items: center;
+  line-height: 1;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  text-box: normal;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.btn-icon svg {
+  display: block;
+}
+
+.btn-icon:hover:where(:not(:disabled)) {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+
+.btn-icon-ghost {
+  border-color: transparent;
+}
+
+.btn-icon-danger:hover:where(:not(:disabled)) {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+}
+
+.btn-chip-close {
+  width: 20px;
+  height: 20px;
+  min-inline-size: 20px;
+  min-block-size: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  color: var(--text-muted);
+  text-box: normal;
+  flex-shrink: 0;
+  cursor: pointer;
+  position: relative;
+}
+
+.btn-chip-close svg {
+  display: block;
+}
+
+.btn-chip-close:hover:where(:not(:disabled)) {
+  color: var(--text);
+  background: var(--surface-muted);
+}
+
+.btn-chip-close.btn-icon-danger:hover:where(:not(:disabled)) {
+  color: var(--danger);
+  background: var(--danger-bg);
+}
+
+@media (pointer: coarse) {
+  .btn-chip-close::after {
+    content: "";
+    position: absolute;
+    inset: -12px -10px;
+  }
+}
+
 /* Toggle-all label visibility */
 [command="--toggle-all"][aria-expanded="true"] .expand-label,
 [command="--toggle-all"][aria-expanded="false"] .collapse-label {
@@ -921,26 +1008,6 @@ details[open] > .disclosure-summary > .disclosure-lead::before {
 
 .chip-email {
   overflow-wrap: anywhere;
-}
-
-.chip-remove {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 24px;
-  min-height: 24px;
-  border: 0;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-muted);
-  font-size: 0.95rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.chip-remove:hover {
-  background: var(--danger-bg);
-  color: var(--danger);
 }
 
 .add-email-form {

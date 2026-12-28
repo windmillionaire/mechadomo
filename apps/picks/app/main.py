@@ -6,9 +6,9 @@ import asyncio
 import json
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -21,13 +21,19 @@ from toolbox_core.auth import (
     verify_google_id_token,
 )
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.runtime import detect_git_release, init_sentry
 
 from app.agent_runner import DockerAgyRunner
 from app.config import Settings, load_settings
 from app.csv_io import export_csv_text, import_csv_text
 from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, PicksDB
-from app.picks_ai import deal_recommendations, explain_pick_deep_look
+from app.picks_ai import (
+    deal_recommendations,
+    explain_pick_deep_look,
+    research_library_item,
+    research_library_item_preview,
+)
 from app.prompts import write_workspace_context
 from app.sync_hooks import ExternalSyncManager
 
@@ -73,6 +79,14 @@ class PatchLibraryPayload(BaseModel):
     rating: str | None = None
     pass_reason: str | None = None
     notes: str | None = None
+
+
+class QuickAddPayload(BaseModel):
+    medium: str = "book"
+    title: str
+    status: str = "want"
+    rating: str = ""
+    verify_external: bool = True
 
 
 class CsvImportPayload(BaseModel):
@@ -356,6 +370,134 @@ def create_app(
         if queue_writeback:
             sync_mgr.schedule_push(user["email"])
         return {"item": item, "created": created, "sync_queued": queue_writeback}
+
+    @app.post("/api/library/quick-add")
+    async def quick_add_library(
+        body: QuickAddPayload,
+        user: dict[str, str] = Depends(current_user),
+    ) -> dict[str, Any]:
+        if body.medium not in VALID_MEDIA:
+            raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
+        clean_title = " ".join(body.title.split())
+        if not clean_title:
+            raise HTTPException(status_code=400, detail="Title is required.")
+        status = body.status if body.status in ("want", "consumed") else "want"
+        rating = body.rating.strip() if status == "consumed" else ""
+        if rating and rating not in VALID_RATINGS:
+            raise HTTPException(status_code=400, detail="Rating must be Great, Good, Meh, or Bad.")
+
+        use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
+        researched = await asyncio.to_thread(
+            research_library_item,
+            cfg,
+            medium=body.medium,
+            title=clean_title,
+            use_admin_subscription=use_admin_sub,
+            user_id=user["email"],
+            verify_external=body.verify_external,
+        )
+
+        hook_active = sync_mgr.hook_path.is_file()
+        try:
+            item, created = db.upsert_item(
+                user["email"],
+                medium=body.medium,
+                title=researched["title"],
+                creator=researched.get("creator", ""),
+                translator=researched.get("translator", ""),
+                release_year=researched.get("release_year"),
+                genres=researched.get("genres") or [],
+                subgenre=researched.get("subgenre", ""),
+                description=researched.get("description", ""),
+                cover_url=researched.get("cover_url", ""),
+                trailer_url=researched.get("trailer_url", ""),
+                runtime_or_pages=researched.get("runtime_or_pages", ""),
+                status=status,
+                rating=rating,
+                source="manual",
+                mark_sync_pending=hook_active,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if hook_active:
+            sync_mgr.schedule_push(user["email"])
+        return {
+            "item": item,
+            "created": created,
+            "sync_queued": hook_active,
+            "researched": {
+                "model_used": researched.get("model_used", ""),
+                "auth_mode": researched.get("auth_mode", ""),
+            },
+        }
+
+    @app.post("/api/library/research-preview")
+    async def research_preview_library(
+        medium: Annotated[str, Form()] = "",
+        query: Annotated[str, Form()] = "",
+        text: Annotated[str, Form()] = "",
+        verify_external: Annotated[bool, Form()] = True,
+        file: Annotated[UploadFile | None, File()] = None,
+        user: dict[str, str] = Depends(current_user),
+    ) -> dict[str, Any]:
+        raw_medium = medium.strip().lower()
+        if raw_medium and raw_medium not in ("book", "movie", "auto"):
+            raise HTTPException(status_code=400, detail="Medium must be 'book', 'movie', or 'auto'.")
+        combined_query = " ".join((query or text or "").split())[:2000]
+        media_bytes: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None and (file.filename or file.content_type):
+            media_bytes = await file.read()
+            mime_type = str(file.content_type or "")
+            filename = str(file.filename or "")
+            if not media_bytes and not combined_query:
+                raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if not combined_query and not media_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide a title, URL, text snippet, or cover/poster image to autofill.",
+            )
+
+        use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
+        try:
+            researched = await asyncio.to_thread(
+                research_library_item_preview,
+                cfg,
+                medium="" if raw_medium == "auto" else raw_medium,
+                query=combined_query,
+                media_bytes=media_bytes if media_bytes else None,
+                mime_type=mime_type,
+                filename=filename,
+                use_admin_subscription=use_admin_sub,
+                user_id=user["email"],
+                verify_external=verify_external,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        resolved_medium = researched.get("medium") or ("movie" if raw_medium == "movie" else "book")
+        return {
+            "item": {
+                "medium": resolved_medium,
+                "title": researched.get("title", ""),
+                "creator": researched.get("creator", ""),
+                "translator": researched.get("translator", "") if resolved_medium == "book" else "",
+                "release_year": researched.get("release_year"),
+                "genres": researched.get("genres") or [],
+                "subgenre": researched.get("subgenre", ""),
+                "description": researched.get("description", ""),
+                "cover_url": researched.get("cover_url", ""),
+                "trailer_url": researched.get("trailer_url", "") if resolved_medium == "movie" else "",
+                "runtime_or_pages": researched.get("runtime_or_pages", ""),
+                "verified": bool(researched.get("verified", False)),
+            },
+            "researched": {
+                "model_used": researched.get("model_used", ""),
+                "auth_mode": researched.get("auth_mode", ""),
+            },
+        }
 
     @app.patch("/api/library/{item_id}")
     def patch_library(

@@ -750,9 +750,10 @@ class GeminiBookingExtractor:
         if raw_bytes:
             encoded = base64.b64encode(raw_bytes).decode("ascii")
             parts.append({"inline_data": {"mime_type": mime_type, "data": encoded}})
-            parts.append({"text": prompt})
-        else:
+        if clean_snippet:
             parts.append({"text": f"{prompt}\n\nPasted travel snippet:\n{clean_snippet}"})
+        else:
+            parts.append({"text": prompt})
 
         parsed, usage = self._call_helium_json(
             parts=parts,

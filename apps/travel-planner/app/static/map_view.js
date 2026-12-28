@@ -1,6 +1,6 @@
 /* Interactive Leaflet + OpenStreetMap pin/route viewer + Google Maps deep links. */
 
-import { googleMapsSearchUrl, makeUiIcon } from "/static/travel_utils.js?v=14";
+import { googleMapsSearchUrl, makeUiIcon } from "/static/travel_utils.js?v=17";
 
 let activeMap = null;
 

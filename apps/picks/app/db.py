@@ -356,6 +356,7 @@ class PicksDB:
         external_url: str = "",
         external_sync_status: str | None = None,
         mark_consumed_sync_pending: bool = False,
+        mark_sync_pending: bool = False,
         item_id: str | None = None,
     ) -> tuple[dict[str, Any], bool]:
         """Insert or update a library item. Returns (item_dict, created)."""
@@ -414,7 +415,7 @@ class PicksDB:
                 if external_sync_status == "synced":
                     sync_error = ""
                     synced_at = now
-            elif mark_consumed_sync_pending and clean_status == "consumed":
+            elif mark_sync_pending or (mark_consumed_sync_pending and clean_status == "consumed"):
                 sync_status = "pending"
                 sync_error = ""
 
@@ -466,7 +467,9 @@ class PicksDB:
         new_item_id = new_id("itm")
         consumed_at = now if clean_status == "consumed" else ""
         sync_status = external_sync_status or (
-            "pending" if (mark_consumed_sync_pending and clean_status == "consumed") else ""
+            "pending"
+            if (mark_sync_pending or (mark_consumed_sync_pending and clean_status == "consumed"))
+            else ""
         )
         synced_at = now if sync_status == "synced" else ""
         with self.connect() as conn:
@@ -714,7 +717,7 @@ class PicksDB:
                 """
                 SELECT * FROM library_items
                 WHERE user_email = ?
-                  AND status = 'consumed'
+                  AND status IN ('want', 'consumed')
                   AND external_sync_status IN ('pending', 'error')
                 ORDER BY updated_at ASC
                 """,

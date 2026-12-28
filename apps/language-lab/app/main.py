@@ -43,6 +43,7 @@ from app.auth import (
 )
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, current_month_prefix
+from app.extractor import extract_cards, extract_drill
 from app.fsrs import parse_iso_utc
 from app.prompts import (
     StreamingProposalSanitizer,
@@ -54,6 +55,7 @@ from app.tz import resolve_request_tz, today_iso_in_tz
 from app.youtube import YouTubeCurator, YouTubeError, extract_youtube_id
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.overrides import load_custom_prompt
 
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
@@ -634,6 +636,38 @@ def create_language_app(
         created = db.add_cards_bulk(user["id"], prof["id"], body.cards[:250], source="import")
         return {"ok": True, "imported": len(created), "cards": created}
 
+    @app.post("/api/cards/extract")
+    async def extract_cards_route(
+        text: str = Form(default=""),
+        profile_id: str = Form(default=""),
+        file: UploadFile | None = File(default=None),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        _enforce_usage_caps(user)
+        pid = profile_id.strip()
+        prof = (db.get_profile(user["id"], pid) if pid else None) or db.get_active_profile(user["id"])
+        media_bytes: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None:
+            media_bytes = await file.read()
+            mime_type = file.content_type or ""
+            filename = file.filename or ""
+        try:
+            extracted = await asyncio.to_thread(
+                extract_cards,
+                api_key=cfg.gemini_api_key,
+                profile=prof,
+                text=text,
+                media_bytes=media_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                model=cfg.fast_accent_model,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {"ok": True, "profile_id": prof["id"], **extracted}
+
     @app.patch("/api/cards/{card_id}")
     def update_card(
         card_id: str,
@@ -848,6 +882,38 @@ def create_language_app(
             source="manual",
         )
         return {"ok": True, "drill": drill}
+
+    @app.post("/api/drills/extract")
+    async def extract_drill_route(
+        text: str = Form(default=""),
+        profile_id: str = Form(default=""),
+        file: UploadFile | None = File(default=None),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        _enforce_usage_caps(user)
+        pid = profile_id.strip()
+        prof = (db.get_profile(user["id"], pid) if pid else None) or db.get_active_profile(user["id"])
+        media_bytes: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None:
+            media_bytes = await file.read()
+            mime_type = file.content_type or ""
+            filename = file.filename or ""
+        try:
+            extracted = await asyncio.to_thread(
+                extract_drill,
+                api_key=cfg.gemini_api_key,
+                profile=prof,
+                text=text,
+                media_bytes=media_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                model=cfg.fast_accent_model,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return {"ok": True, "profile_id": prof["id"], **extracted}
 
     @app.patch("/api/trouble-spots/{trouble_id}")
     def update_trouble_spot(

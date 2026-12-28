@@ -6,6 +6,26 @@
   const HEX_COLOR_RE = /^#[0-9a-f]{3,8}$/i;
   const RESERVED_KEYS = new Set(["admin", "api", "internal", "static", "healthz", "auth", "feedback"]);
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+  const UI_ICON_PATHS = {
+    close: "M4 4l8 8M12 4l-8 8",
+  };
+
+  function makeUiIcon(kind, extraClass = "") {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.85");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS.close);
+    svg.append(path);
+    return svg;
+  }
 
   const state = {
     publicConfig: { hub_title: "Wake Hub", google_oauth_client_id: "" },
@@ -397,9 +417,9 @@
 
         const rm = document.createElement("button");
         rm.type = "button";
-        rm.className = "chip-remove";
-        rm.textContent = "×";
+        rm.className = "btn-chip-close btn-icon-danger";
         rm.setAttribute("aria-label", `Remove ${email} from ${app.name} ${roleKey}`);
+        rm.append(makeUiIcon("close", "ui-icon-sm"));
         rm.addEventListener("click", () => {
           app[roleKey] = app[roleKey].filter((e) => e !== email);
           state.openKeys.add(appKey);

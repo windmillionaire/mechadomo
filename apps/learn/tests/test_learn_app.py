@@ -452,12 +452,18 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
-    assert "styles.css?v=22" in html and "styles.css?v=22" in sw
-    assert "app.js?v=20" in html and "app.js?v=20" in sw
+    assert "styles.css?v=24" in html and "styles.css?v=24" in sw
+    assert "app.js?v=22" in html and "app.js?v=22" in sw
+    assert "learn-shell-v26" in sw
     assert "markdown.js?v=10" in js and "markdown.js?v=10" in sw
     assert "offline_queue.js?v=10" in js and "offline_queue.js?v=10" in sw
+    assert "viewBox=\"0 0 12 12\"" not in html and "M2.5 2.5l7 7" not in js
+    assert 'id="card-mode-toggle"' in html and 'id="card-autofill-pane"' in html
+    assert 'id="card-autofill-dropzone"' in html and 'id="card-autofill-submit"' in html
+    assert ".btn-chip-close" in css and ".entry-mode-toggle" in css
+    assert "makeUiIcon(" in js and "runCardAutofill" in js
     assert "katex.min.css" in html and "katex.min.js" in html
-    assert 'id="share-dialog"' in html and ">+ New</button>" in html
+    assert 'id="share-dialog"' in html and 'id="topbar-new-btn"' in html and 'id="shortcuts-dialog"' in html
     assert 'id="scroll-jump-controls"' in html and 'id="scroll-top-btn"' in html and 'id="scroll-bottom-btn"' in html
     assert "closeOpenQuizIfAny" in js and "scroll-jump-controls" in css
     assert "recs-group-head" in js and "recs-group-head" in css
@@ -1178,6 +1184,155 @@ def test_agent_runner_parses_agy_stream_json_and_effort_flags(
     assert done["auth_mode"] == "subscription"
     assert done["usage"]["total_tokens"] == 5800
     assert done["usage"]["cached_tokens"] == 200
+
+
+def test_card_draft_json_and_multimodal_autofill(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    import app.learn_ai as learn_ai_mod
+    from toolbox_core.gemini_extract import ExtractionError
+
+    settings = replace(_make_settings(tmp_path), gemini_api_key="test-key-not-real")
+    app = create_learn_app(settings)
+    client = TestClient(app, base_url="http://127.0.0.1:8190")
+    assert client.post("/api/auth/dev").status_code == 200
+
+    # Create a lesson before monkeypatching call_gemini_json so only card drafting is captured
+    lsn = client.post("/api/lessons", json={"topic": "Mannerism", "domain_key": "art"}).json()["lesson"]
+
+    # 1. Existing JSON mode (lesson-section callers) remains unchanged
+    json_calls: list[dict[str, Any]] = []
+
+    def _fake_call_gemini_json(
+        _settings: Settings,
+        *,
+        model: str,
+        system_instruction: str,
+        user_prompt: str,
+        response_schema: dict[str, Any],
+        **kwargs: Any,
+    ) -> tuple[dict[str, Any], dict[str, int], str]:
+        json_calls.append({"model": model, "prompt": user_prompt, "schema": response_schema})
+        return (
+            {
+                "front": "What distinguishes Mannerist proportion from High Renaissance balance?",
+                "back": "Deliberate elongation and artificial poise replace harmonious naturalism.",
+                "hint": "Parmigianino",
+            },
+            {"input_tokens": 80, "output_tokens": 40, "total_tokens": 120},
+            model,
+        )
+
+    monkeypatch.setattr(learn_ai_mod, "call_gemini_json", _fake_call_gemini_json)
+
+    json_resp = client.post(
+        "/api/cards/draft",
+        json={
+            "lesson_id": lsn["id"],
+            "source_heading": "Elongation",
+            "source_text": "Mannerist painters stretched limbs and twisted postures beyond classical harmony.",
+        },
+    )
+    assert json_resp.status_code == 200
+    json_body = json_resp.json()
+    assert json_body["model_used"] == "gemini-helium"
+    assert json_body["draft"]["front"].startswith("What distinguishes Mannerist")
+    assert json_body["draft"]["back"].startswith("Deliberate elongation")
+    assert json_body["draft"]["hint"] == "Parmigianino"
+    assert len(json_calls) == 1
+
+    # 2. Multipart text-only extraction via toolbox_core.gemini_extract.extract_structured_json
+    extract_calls: list[dict[str, Any]] = []
+
+    def _fake_extract_structured_json(**kwargs: Any) -> dict[str, Any]:
+        extract_calls.append(kwargs)
+        if kwargs.get("media_bytes"):
+            return {
+                "front": "What does the Rosetta Stone's trilingual decree record?",
+                "back": "A 196 BCE priestly decree affirming Ptolemy V's royal cult in hieroglyphs, Demotic, and Greek.",
+                "hint": "Memphis decree",
+            }
+        return {
+            "front": "Why did Bretton Woods peg currencies to the US dollar?",
+            "back": "The dollar was convertible to gold at $35/oz, anchoring postwar exchange rates without rigid gold transport.",
+            "hint": "1944 gold-exchange standard",
+        }
+
+    monkeypatch.setattr(learn_ai_mod, "extract_structured_json", _fake_extract_structured_json)
+
+    text_resp = client.post(
+        "/api/cards/draft",
+        data={"text": "In 1944, 44 nations pegged currencies to the gold-backed US dollar at Bretton Woods."},
+    )
+    assert text_resp.status_code == 200
+    text_body = text_resp.json()
+    assert text_body["model_used"] == "gemini-helium"
+    assert "Bretton Woods" in text_body["draft"]["front"]
+    assert "$35/oz" in text_body["draft"]["back"]
+    assert text_body["draft"]["hint"] == "1944 gold-exchange standard"
+    assert extract_calls[-1]["media_bytes"] is None
+    assert extract_calls[-1]["model"] == "gemini-helium"
+    assert "1944" in extract_calls[-1]["text"]
+
+    # 3. Multipart image + text extraction
+    fake_png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRfake-plaque-bytes"
+    media_resp = client.post(
+        "/api/cards/draft",
+        data={"text": "Museum plaque from British Museum"},
+        files={"file": ("rosetta-plaque.png", fake_png, "image/png")},
+    )
+    assert media_resp.status_code == 200
+    media_body = media_resp.json()
+    assert "Rosetta Stone" in media_body["draft"]["front"]
+    assert "Ptolemy V" in media_body["draft"]["back"]
+    assert media_body["draft"]["hint"] == "Memphis decree"
+    assert extract_calls[-1]["media_bytes"] == fake_png
+    assert extract_calls[-1]["mime_type"] == "image/png"
+    assert extract_calls[-1]["filename"] == "rosetta-plaque.png"
+    assert "Museum plaque" in extract_calls[-1]["text"]
+
+    # 3b. Multipart image-only extraction (no text field)
+    img_only_resp = client.post(
+        "/api/cards/draft",
+        files={"file": ("diagram.png", fake_png, "image/png")},
+    )
+    assert img_only_resp.status_code == 200
+    assert "Rosetta Stone" in img_only_resp.json()["draft"]["front"]
+    assert extract_calls[-1]["media_bytes"] == fake_png
+    assert extract_calls[-1]["text"] == ""
+
+    # 4. Empty multipart input returns 400 (whitespace text, and 0-byte upload)
+    empty_resp = client.post("/api/cards/draft", data={"text": "   "})
+    assert empty_resp.status_code == 400
+
+    empty_file_resp = client.post(
+        "/api/cards/draft",
+        files={"file": ("empty.png", b"", "image/png")},
+    )
+    assert empty_file_resp.status_code == 400
+
+    # 5. ExtractionError status_code and detail propagate cleanly as HTTPException
+    def _raise_rate_limit(**_kwargs: Any) -> dict[str, Any]:
+        raise ExtractionError("Gemini rate limit exceeded.", status_code=429)
+
+    monkeypatch.setattr(learn_ai_mod, "extract_structured_json", _raise_rate_limit)
+    err_429 = client.post("/api/cards/draft", data={"text": "Noether's theorem"})
+    assert err_429.status_code == 429
+    assert err_429.json()["detail"] == "Gemini rate limit exceeded."
+
+    def _raise_too_large(**_kwargs: Any) -> dict[str, Any]:
+        raise ExtractionError("File is too large for extraction (12 MiB max).", status_code=413)
+
+    monkeypatch.setattr(learn_ai_mod, "extract_structured_json", _raise_too_large)
+    err_413 = client.post(
+        "/api/cards/draft",
+        files={"file": ("huge.pdf", b"%PDF-1.4...", "application/pdf")},
+    )
+    assert err_413.status_code == 413
+    assert "12 MiB" in err_413.json()["detail"]
 
 
 

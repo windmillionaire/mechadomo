@@ -1,7 +1,7 @@
 /* Service Worker for Language Lab mobile-first PWA.
  * Resilient to offline use AND sleeping Wake Portal hosts (Cloudflare 530 or 302 -> Wake Hub).
  */
-const SHELL_CACHE = "language-lab-shell-v6";
+const SHELL_CACHE = "language-lab-shell-v8";
 const DATA_CACHE = "language-lab-data-v1";
 const AUDIO_CACHE = "language-lab-audio-v1";
 
@@ -9,10 +9,10 @@ const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=6",
-  "/static/markdown.js?v=4",
-  "/static/offline_queue.js?v=4",
-  "/static/app.js?v=5",
+  "/static/styles.css?v=8",
+  "/static/markdown.js?v=5",
+  "/static/offline_queue.js?v=5",
+  "/static/app.js?v=7",
 ];
 
 self.addEventListener("install", (event) => {

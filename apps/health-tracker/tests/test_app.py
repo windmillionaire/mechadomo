@@ -1066,7 +1066,7 @@ def test_med_photo_extract_endpoint_and_fallback(tmp_path: Path) -> None:
         ],
         "usageMetadata": {"promptTokenCount": 90, "candidatesTokenCount": 30},
     }
-    with patch("app.extractor.requests.post", return_value=mock_resp) as mock_post:
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=mock_resp) as mock_post:
         out = real_ext.extract(raw_bytes=png_bytes, mime_type="image/png")
     assert mock_post.called
     assert out["extracted"]["name"] == "Vitamin D3"
@@ -1074,7 +1074,13 @@ def test_med_photo_extract_endpoint_and_fallback(tmp_path: Path) -> None:
     assert out["extracted"]["schedule_slot"] == "morning"
     assert out["extracted"]["schedule_day"] == ""  # cleared because not weekly
     assert out["extracted"]["started_on"] == "2026-03-15"
-    assert out["usage"]["input_tokens"] == 90
+    assert out["model"] == "gemini-helium"
+
+    # Text-only extraction via POST /api/meds/extract works cleanly too
+    r_txt = client.post("/api/meds/extract", data={"text": "Metformin 500mg twice daily with meals"})
+    assert r_txt.status_code == 200, r_txt.text
+    assert r_txt.json()["photo_purged"] is False
+    assert r_txt.json()["extracted"]["name"] == "Metformin"
 
 
 def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
@@ -1085,18 +1091,18 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v36 sync
-    assert '/static/styles.css?v=28"' in html
-    assert '/static/app.js?v=26"' in html
+    # Cache busting & SW v38 sync
+    assert '/static/styles.css?v=30"' in html
+    assert '/static/app.js?v=28"' in html
     assert 'from "./charts.js?v=4"' in app_js
     assert 'from "./offline_queue.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v36"' in sw_js
+    assert 'SHELL_CACHE = "health-tracker-shell-v38"' in sw_js
     for asset in (
-        '"/static/styles.css?v=28"',
+        '"/static/styles.css?v=30"',
         '"/static/markdown.js?v=3"',
         '"/static/offline_queue.js?v=2"',
         '"/static/charts.js?v=4"',
-        '"/static/app.js?v=26"',
+        '"/static/app.js?v=28"',
         '"/static/icon-192.png"',
         '"/static/badge-96.png"',
     ):
@@ -1113,19 +1119,27 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     assert ".btn:not(.btn-icon):not(:has(*))" in css
     assert "align-content: center;" in css
 
-    # Clean mobile menu (Advisor + Sign Out in upper-left popover), no topbar H badge, timeframe in Trends tab
-    assert 'id="suite-advisor-btn"' in html
+    # Canonical single-row topbar (left robot AI toggle + right Suite & Account menu), timeframe in Trends tab
+    assert 'id="suite-shortcuts-btn"' in html
+    assert 'id="shortcuts-dialog"' in html
     assert 'id="suite-logout-btn"' in html
+    assert 'id="suite-advisor-btn"' not in html
     topbar_html = html[html.index('<header class="topbar') : html.index("</header>")]
     assert "brand-mark" not in topbar_html
+    assert 'id="toggle-advisor-btn"' in topbar_html
+    assert 'id="suite-switcher-btn"' in topbar_html
+    assert 'id="user-pill"' not in topbar_html
+    assert 'id="logout-btn"' not in topbar_html
     assert 'id="days-select"' not in topbar_html
     trends_html = html[html.index('id="panel-trends"') : html.index('id="panel-meds"')]
     assert 'id="days-select"' in trends_html
 
-    # Multi-file Omni-Log, quick-fill boxes, glucose option, inline marker legend
+    # Multi-file Omni-Log, canonical [ 🤖 Autofill | Manual ] modal toggles, glucose option, inline marker legend
     assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
-    assert 'id="mf-quickfill"' in html
-    assert 'id="if-quickfill"' in html
+    for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"', 'id="if-mode-toggle"', 'id="pf-mode-toggle"'):
+        assert toggle_id in html
+    assert 'id="med-quickfill-box"' not in html
+    assert 'id="if-quickfill-box"' not in html
     assert 'value="glucose_mg_dl"' in html
     assert 'id="trends-marker-legend"' in html
 
@@ -3145,6 +3159,144 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     # Offline queue sync feedback uses a calm auto-dismissing toast rather than persistent Omni-Log text
     assert 'showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 })' in app_js
     assert 'Synced ${synced} queued log${synced > 1 ? "s" : ""}!' not in app_js
+
+
+def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock, patch
+
+    from app.extractor import GeminiMedExtractor
+    from toolbox_core.testing import audit_close_button_glyphs
+
+    cfg = make_settings(tmp_path)
+    app = create_health_app(cfg, runner=FakeRunner(), med_extractor=GeminiMedExtractor(cfg))
+    anon = TestClient(app)
+    client = TestClient(app)
+    _login(client)
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+
+    def _mock_gemini(payload: dict[str, Any]) -> MagicMock:
+        m = MagicMock()
+        m.ok = True
+        m.status_code = 200
+        m.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]
+        }
+        return m
+
+    # Unauth & empty validation across all 3 new endpoints
+    for route in ("/api/labs/extract", "/api/interventions/extract", "/api/protocols/extract"):
+        assert anon.post(route, data={"text": "sample"}).status_code == 401
+        assert client.post(route).status_code == 400
+
+    # 1. POST /api/labs/extract (multi-biomarker MyChart screenshot -> extracted + items[])
+    lab_payload = {
+        "test_date": "03/20/2026",
+        "panel": "Lipid Panel",
+        "items": [
+            {
+                "biomarker": "LDL Cholesterol",
+                "value": "122",
+                "unit": "mg/dL",
+                "ref_low": "",
+                "ref_high": "<100",
+                "flag": "H",
+                "notes": "Fasting",
+            },
+            {
+                "biomarker": "HDL Cholesterol",
+                "value": "58",
+                "unit": "mg/dL",
+                "ref_low": "40",
+                "ref_high": "",
+                "flag": "normal",
+                "notes": "",
+            },
+        ],
+    }
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(lab_payload)):
+        r_lab = client.post(
+            "/api/labs/extract",
+            files={"file": ("mychart.png", png_bytes, "image/png")},
+        )
+    assert r_lab.status_code == 200, r_lab.text
+    lab_body = r_lab.json()
+    assert lab_body["ok"] is True
+    assert lab_body["photo_purged"] is True
+    assert len(lab_body["items"]) == 2
+    assert lab_body["extracted"]["test_date"] == "2026-03-20"
+    assert lab_body["extracted"]["panel"] == "Lipid Panel"
+    assert lab_body["extracted"]["biomarker"] == "LDL Cholesterol"
+    assert lab_body["extracted"]["value"] == "122"
+    assert lab_body["extracted"]["ref_low"] is None
+    assert lab_body["extracted"]["ref_high"] == 100.0
+    assert lab_body["extracted"]["flag"] == "high"
+    assert lab_body["items"][1]["biomarker"] == "HDL Cholesterol"
+    assert lab_body["items"][1]["ref_low"] == 40.0
+
+    # 2. POST /api/interventions/extract (text + screenshot -> 9 normalized fields)
+    iv_payload = {
+        "title": "Walk 30 min after dinner",
+        "rule_text": "Take a brisk 30-minute walk within 30 minutes of finishing dinner.",
+        "stage": "testing",
+        "target_metric": "glucose_mg_dl",
+        "goal_direction": "lower",
+        "auto_detect_rule": "walk_30m",
+        "outcome_lag_days": 0,
+        "trial_days": 21,
+        "hypothesis": "Post-prandial walking blunts evening glucose spikes.",
+    }
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(iv_payload)):
+        r_iv = client.post(
+            "/api/interventions/extract",
+            data={"text": "Doctor suggested walking 30 min after dinner for 3 weeks to lower glucose"},
+        )
+    assert r_iv.status_code == 200, r_iv.text
+    iv_body = r_iv.json()
+    assert iv_body["ok"] is True
+    assert iv_body["photo_purged"] is False
+    ex_iv = iv_body["extracted"]
+    assert ex_iv["title"] == "Walk 30 min after dinner"
+    assert ex_iv["stage"] == "testing"
+    assert ex_iv["target_metric"] == "glucose_mg_dl"
+    assert ex_iv["goal_direction"] == "lower"
+    assert ex_iv["auto_detect_rule"] == "walk_30m"
+    assert ex_iv["outcome_lag_days"] == 0
+    assert ex_iv["trial_days"] == 21
+    assert "glucose" in ex_iv["hypothesis"]
+
+    # 3. POST /api/protocols/extract (discharge / PT handout photo -> title, when_to_use, tags, markdown body)
+    proto_payload = {
+        "title": "Knee PT Mobility Routine",
+        "when_to_use": "Before runs or whenever knee stiffness flares up",
+        "tags": ["PT", "Knee Recovery", "Mobility"],
+        "body": "## Warmup\n- 10 heel slides\n- 2x15 quad sets\n",
+    }
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(proto_payload)):
+        r_proto = client.post(
+            "/api/protocols/extract",
+            files={"file": ("pt_sheet.png", png_bytes, "image/png")},
+        )
+    assert r_proto.status_code == 200, r_proto.text
+    p_body = r_proto.json()
+    assert p_body["ok"] is True
+    assert p_body["photo_purged"] is True
+    assert p_body["extracted"]["title"] == "Knee PT Mobility Routine"
+    assert p_body["extracted"]["when_to_use"].startswith("Before runs")
+    assert p_body["extracted"]["tags"] == ["pt", "knee_recovery", "mobility"]
+    assert "## Warmup" in p_body["extracted"]["body"]
+
+    # 4. Canonical close-button SVG audit & zero triple-class leftovers
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    assert audit_close_button_glyphs(static_dir) == []
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    assert "btn btn-icon icon-btn" not in html
+    assert ".btn-chip-close" in css
+    assert ".omni-chip-remove {" not in css
+    assert 'id="upload-lab-pdf-btn"' in html
 
 
 

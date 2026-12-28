@@ -8,11 +8,16 @@ const UI_ICON_PATHS = {
   "arrow-up-right": "M5 11L11 5M6 5h5v5",
   "chevron-left": "M10 3.5L5.5 8 10 12.5",
   "chevron-right": "M6 3.5L10.5 8 6 12.5",
+  "close": "M4 4l8 8M12 4l-8 8",
 };
 
-export function makeUiIcon(kind) {
+export function makeUiIcon(kind, extraClass = "") {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "ui-icon");
+  const cls = extraClass ? `ui-icon ${extraClass}` : "ui-icon";
+  const size = cls.split(/\s+/).includes("ui-icon-sm") ? "12" : "14";
+  svg.setAttribute("class", cls);
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -23,6 +28,31 @@ export function makeUiIcon(kind) {
   const path = document.createElementNS(SVG_NS, "path");
   path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
   svg.append(path);
+  return svg;
+}
+
+export function makeRobotIcon(size = 14) {
+  const svg = svgEl("svg", {
+    class: size === 14 ? "ui-icon robot-icon" : "robot-icon",
+    width: size,
+    height: size,
+    viewBox: "0 0 24 24",
+    fill: "none",
+    stroke: "currentColor",
+    "stroke-width": "1.85",
+    "stroke-linecap": "round",
+    "stroke-linejoin": "round",
+    "aria-hidden": "true",
+  });
+  svg.append(
+    svgEl("line", { x1: "12", y1: "3.4", x2: "12", y2: "6.5" }),
+    svgEl("circle", { cx: "12", cy: "2.9", r: "1.25", fill: "currentColor", stroke: "none" }),
+    svgEl("rect", { x: "4.5", y: "6.5", width: "15", height: "12.5", rx: "3.5" }),
+    svgEl("path", { d: "M2.25 11v3.5M21.75 11v3.5" }),
+    svgEl("circle", { cx: "9.25", cy: "12", r: "1.25", fill: "currentColor", stroke: "none" }),
+    svgEl("circle", { cx: "14.75", cy: "12", r: "1.25", fill: "currentColor", stroke: "none" }),
+    svgEl("path", { d: "M9.5 15.6h5" }),
+  );
   return svg;
 }
 
@@ -334,10 +364,10 @@ export function renderAllocationBars(container, allocations, opts = {}) {
     if (onAskAdvisor) {
       const askBtn = document.createElement("button");
       askBtn.type = "button";
-      askBtn.className = "btn btn-ghost btn-sm ask-advisor-link";
+      askBtn.className = "btn btn-ai btn-sm ask-advisor-link";
       const askLabel = document.createElement("span");
-      askLabel.textContent = "Ask Advisor";
-      askBtn.append(askLabel, makeUiIcon("arrow-right"));
+      askLabel.textContent = "Analyze";
+      askBtn.append(makeRobotIcon(14), askLabel);
       askBtn.setAttribute("aria-label", `Ask AI Advisor about ${b.name} allocation`);
       askBtn.addEventListener("click", (e) => {
         e.stopPropagation();

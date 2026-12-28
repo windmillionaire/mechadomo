@@ -19,6 +19,11 @@ import requests
 
 from app.config import Settings
 from app.domains import fallback_topic_picks
+from toolbox_core.gemini_extract import (
+    DEFAULT_GEMINI_MODEL,
+    ExtractionError,
+    extract_structured_json,
+)
 from toolbox_core.sandbox import (
     build_docker_sandbox_args,
     normalize_usage,
@@ -1144,6 +1149,70 @@ def draft_flashcard(
         usage,
         "fallback",
     )
+
+
+CARD_AUTOFILL_SYSTEM_PROMPT = (
+    f"{ADULT_VOICE}\n\n"
+    "Task: Extract ONE high-retention spaced-repetition flashcard (Anki style) from the provided "
+    "excerpt, URL/concept, photo of a book page, diagram, museum plaque, or PDF.\n"
+    "- front: a crisp, self-contained active-recall question or memory trigger (<= 24 words) that "
+    "makes sense weeks from now on its own (explicitly name the concept, work, figure, or mechanism).\n"
+    "- back: a concise, memorable answer (1-3 sentences max) capturing the core mechanism, "
+    "distinguishing feature, or takeaway.\n"
+    "- hint: an optional short memory cue/trigger (<= 10 words), or empty string if unnecessary.\n"
+    "- Stay grounded in the provided text/media; never invent fabricated dates, quotes, or citations."
+)
+
+
+def extract_flashcard_draft(
+    settings: Settings,
+    *,
+    text: str = "",
+    media_bytes: bytes | None = None,
+    mime_type: str = "",
+    filename: str = "",
+    lesson_title: str = "",
+    domain_name: str = "",
+) -> tuple[dict[str, str], str]:
+    """Extract a structured flashcard draft from pasted text/URL and/or an image/PDF."""
+    clean_text = (text or "").strip()[:12000]
+    has_media = media_bytes is not None and len(media_bytes) > 0
+    if not clean_text and not has_media:
+        raise ExtractionError(
+            "Provide text, a URL, or an image/PDF to extract a flashcard.",
+            status_code=400,
+        )
+
+    prompt_parts: list[str] = []
+    if lesson_title.strip():
+        ctx = f"Lesson context: {lesson_title.strip()}"
+        if domain_name.strip():
+            ctx += f" ({domain_name.strip()})"
+        prompt_parts.append(ctx)
+    if clean_text:
+        prompt_parts.append(clean_text)
+
+    model = (settings.fast_model or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+    parsed = extract_structured_json(
+        api_key=settings.gemini_api_key,
+        system_prompt=CARD_AUTOFILL_SYSTEM_PROMPT,
+        response_schema=CARD_DRAFT_SCHEMA,
+        text="\n\n".join(prompt_parts),
+        media_bytes=media_bytes if has_media else None,
+        mime_type=mime_type,
+        filename=filename,
+        model=model,
+        temperature=0.25,
+    )
+    front = str(parsed.get("front") or "").strip()[:400]
+    back = str(parsed.get("back") or "").strip()[:900]
+    hint = str(parsed.get("hint") or "").strip()[:200]
+    if not front or not back:
+        raise ExtractionError(
+            "Could not extract a complete flashcard from the provided input.",
+            status_code=502,
+        )
+    return {"front": front, "back": back, "hint": hint}, model
 
 
 def generate_lesson_cards(

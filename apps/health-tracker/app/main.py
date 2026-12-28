@@ -27,7 +27,7 @@ from app.analytics import (
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id
-from app.extractor import EXT_TO_MIME, GeminiMedExtractor, MedExtractionError
+from app.extractor import GeminiMedExtractor, MedExtractionError
 from app.parsers import (
     extract_pdf_text,
     infer_local_datetime,
@@ -47,6 +47,7 @@ from app.push_client import PushClientError, WorkerPushClient, subscription_id_f
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import ExtractionError, resolve_media_mime
 from toolbox_core.overrides import load_custom_prompt
 
 logger = logging.getLogger("health_tracker.main")
@@ -1429,26 +1430,40 @@ def create_health_app(
             data["started_on"] = today_iso_in_tz(_user_tz(request, user["id"]))
         return db.create_med(user["id"], data)
 
+    async def _read_extract_upload(
+        file: UploadFile | None,
+        text: str,
+        empty_detail: str,
+    ) -> tuple[bytes, str, str]:
+        file_bytes = b""
+        mime_type = ""
+        filename = ""
+        if file is not None and (file.filename or file.content_type):
+            filename = str(file.filename or "")
+            file_bytes = await file.read()
+            if len(file_bytes) > MAX_UPLOAD_BYTES:
+                raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
+            if file_bytes:
+                mime_type = resolve_media_mime(file.content_type or "", filename)
+        if not file_bytes and not text.strip():
+            raise HTTPException(status_code=400, detail=empty_detail)
+        return file_bytes, mime_type, filename
+
+    def _get_extractor_method(method_name: str) -> Any:
+        fn = getattr(extractor, method_name, None)
+        if fn is not None:
+            return fn
+        return getattr(GeminiMedExtractor(cfg), method_name)
+
     @app.post("/api/meds/extract")
     async def extract_med_from_photo(
         file: UploadFile | None = File(default=None),
         text: str = Form(default=""),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes = b""
-        mime_type = ""
-        if file is not None and (file.filename or file.content_type):
-            file_bytes = await file.read()
-            if len(file_bytes) > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=400, detail="Photo exceeds 12 MB limit.")
-            ext = Path(file.filename or "").suffix.lower()
-            raw_ct = (file.content_type or "").split(";", 1)[0].strip().lower()
-            if raw_ct and raw_ct != "application/octet-stream":
-                mime_type = raw_ct
-            elif ext in EXT_TO_MIME:
-                mime_type = EXT_TO_MIME[ext]
-        if not file_bytes and not text.strip():
-            raise HTTPException(status_code=400, detail="Attach/paste a bottle photo or label text first.")
+        file_bytes, mime_type, filename = await _read_extract_upload(
+            file, text, "Attach/paste a bottle photo or label text first."
+        )
 
         auth_mode = agy.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
@@ -1457,9 +1472,10 @@ def create_health_app(
                 extractor.extract,
                 raw_bytes=file_bytes,
                 mime_type=mime_type,
+                filename=filename,
                 snippet_text=text,
             )
-        except MedExtractionError as exc:
+        except (MedExtractionError, ExtractionError) as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
         if res.get("usage"):
@@ -1547,6 +1563,44 @@ def create_health_app(
             data["test_date"] = today_iso_in_tz(_user_tz(request, user["id"]))
         return db.create_lab(user["id"], data)
 
+    @app.post("/api/labs/extract")
+    async def extract_lab_from_input(
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        file_bytes, mime_type, filename = await _read_extract_upload(
+            file, text, "Attach/paste a MyChart screenshot, lab PDF, or lab text first."
+        )
+        auth_mode = agy.auth_mode_for_role(user["role"])
+        _check_usage_limits(db, cfg, user, auth_mode)
+        try:
+            res = await asyncio.to_thread(
+                _get_extractor_method("extract_lab"),
+                raw_bytes=file_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                snippet_text=text,
+            )
+        except (MedExtractionError, ExtractionError) as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if res.get("usage"):
+            db.record_usage(
+                user["id"],
+                workflow="lab_extract",
+                model=str(res.get("model") or "gemini-helium"),
+                auth_mode="api_key",
+                usage=res.get("usage"),
+            )
+        return {
+            "ok": True,
+            "extracted": res.get("extracted") or {},
+            "items": res.get("items") or [],
+            "model": str(res.get("model") or "gemini-helium"),
+            "photo_purged": bool(file_bytes),
+        }
+
     @app.patch("/api/labs/{lab_id}")
     def update_lab(
         lab_id: str, req: LabUpdateRequest, user: dict[str, Any] = Depends(_current_user)
@@ -1608,6 +1662,43 @@ def create_health_app(
                 date.fromisoformat(start_s) + timedelta(days=int(data.get("duration_days") or 14))
             ).isoformat()
         return db.create_intervention(user["id"], data)
+
+    @app.post("/api/interventions/extract")
+    async def extract_intervention_from_input(
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        file_bytes, mime_type, filename = await _read_extract_upload(
+            file, text, "Paste doctor advice, a screenshot, or a habit idea first."
+        )
+        auth_mode = agy.auth_mode_for_role(user["role"])
+        _check_usage_limits(db, cfg, user, auth_mode)
+        try:
+            res = await asyncio.to_thread(
+                _get_extractor_method("extract_intervention"),
+                raw_bytes=file_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                snippet_text=text,
+            )
+        except (MedExtractionError, ExtractionError) as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if res.get("usage"):
+            db.record_usage(
+                user["id"],
+                workflow="intervention_extract",
+                model=str(res.get("model") or "gemini-helium"),
+                auth_mode="api_key",
+                usage=res.get("usage"),
+            )
+        return {
+            "ok": True,
+            "extracted": res.get("extracted") or {},
+            "model": str(res.get("model") or "gemini-helium"),
+            "photo_purged": bool(file_bytes),
+        }
 
     @app.patch("/api/interventions/{intervention_id}")
     def update_intervention(
@@ -1687,6 +1778,43 @@ def create_health_app(
         req: ProtocolCreateRequest, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
         return db.create_protocol(user["id"], req.model_dump())
+
+    @app.post("/api/protocols/extract")
+    async def extract_protocol_from_input(
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        file_bytes, mime_type, filename = await _read_extract_upload(
+            file, text, "Attach/paste a discharge sheet, handout photo, or guide text first."
+        )
+        auth_mode = agy.auth_mode_for_role(user["role"])
+        _check_usage_limits(db, cfg, user, auth_mode)
+        try:
+            res = await asyncio.to_thread(
+                _get_extractor_method("extract_protocol"),
+                raw_bytes=file_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                snippet_text=text,
+            )
+        except (MedExtractionError, ExtractionError) as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if res.get("usage"):
+            db.record_usage(
+                user["id"],
+                workflow="protocol_extract",
+                model=str(res.get("model") or "gemini-helium"),
+                auth_mode="api_key",
+                usage=res.get("usage"),
+            )
+        return {
+            "ok": True,
+            "extracted": res.get("extracted") or {},
+            "model": str(res.get("model") or "gemini-helium"),
+            "photo_purged": bool(file_bytes),
+        }
 
     @app.patch("/api/protocols/{protocol_id}")
     def update_protocol(

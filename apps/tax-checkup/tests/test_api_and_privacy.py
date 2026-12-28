@@ -826,4 +826,185 @@ def test_suite_switcher_modes_custom_prompt_sandbox_isolation_and_custom_tax_yea
     assert (isolated_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
 
 
+def test_documents_extract_preview_only_text_and_multimodal_across_entry_kinds(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from dataclasses import replace
+
+    import app.extractor as extractor_mod
+
+    cfg = replace(_make_settings(tmp_path), gemini_api_key="test-gemini-key")
+    app = create_tax_app(cfg)
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    # 1. Empty request (neither text nor file) returns 400
+    empty = client.post("/api/documents/extract", data={"tax_year": "2026", "preview_only": "true"})
+    assert empty.status_code == 400
+
+    captured: list[dict] = []
+
+    def fake_extract_structured_json(**kwargs):
+        captured.append(kwargs)
+        sys_prompt = kwargs.get("system_prompt") or ""
+        if "single Income" in sys_prompt:
+            return {
+                "form_type": "W-2",
+                "tax_year": 2026,
+                "issuer": "Acme Robotics Inc",
+                "account_mask": "",
+                "notes": "W-2 parsed cleanly",
+                "prior_return_summary": None,
+                "suggested_income": [
+                    {
+                        "category": "w2",
+                        "label": "W-2 Wages (Acme Robotics)",
+                        "payer": "Acme Robotics Inc",
+                        "amount_usd": 240000.0,
+                        "state_source": "ca",
+                        "event_date": "2026-12-31",
+                        "fed_withheld_usd": 52000.0,
+                        "ca_withheld_usd": 18500.0,
+                        "ny_withheld_usd": 0.0,
+                        "nyc_withheld_usd": 0.0,
+                        "memo": "2026 W-2 Box 1/2/17",
+                    }
+                ],
+                "suggested_deductions": [],
+                "suggested_payments": [],
+            }
+        if "single Deduction" in sys_prompt:
+            return {
+                "form_type": "DAF-Receipt",
+                "tax_year": 2026,
+                "issuer": "Schwab Charitable",
+                "account_mask": "****9988",
+                "notes": "Appreciated stock gift",
+                "prior_return_summary": None,
+                "suggested_income": [],
+                "suggested_deductions": [
+                    {
+                        "category": "charity_stock",
+                        "label": "DAF Stock Gift (40 sh VTI)",
+                        "recipient": "Schwab Charitable",
+                        "amount_usd": 11400.0,
+                        "cost_basis_usd": 3200.0,
+                        "event_date": "2026-11-18",
+                        "receipt_verified": True,
+                        "memo": "Substantiated DAF receipt",
+                    }
+                ],
+                "suggested_payments": [],
+            }
+        return {
+            "form_type": "Payment-Confirmation",
+            "tax_year": 2026,
+            "issuer": "IRS Direct Pay",
+            "account_mask": "",
+            "notes": "Confirmed",
+            "prior_return_summary": None,
+            "suggested_income": [],
+            "suggested_deductions": [],
+            "suggested_payments": [
+                {
+                    "tax_year": 2026,
+                    "jurisdiction": "federal",
+                    "payment_type": "estimated_q2",
+                    "pay_date": "2026-06-15",
+                    "amount_usd": 10000.0,
+                    "memo": "IRS Direct Pay 1040-ES Q2",
+                }
+            ],
+        }
+
+    monkeypatch.setattr(extractor_mod, "extract_structured_json", fake_extract_structured_json)
+
+    # 2. Income preview_only + text-only: scrubs SSN locally before Gemini AND creates zero tax_documents rows!
+    inc_res = client.post(
+        "/api/documents/extract",
+        data={
+            "tax_year": "2026",
+            "preview_only": "true",
+            "entry_kind": "income",
+            "text": "Form W-2 2026 SSN 123-45-6789 Acme Robotics Wages $240,000 Fed $52,000 CA $18,500",
+        },
+    )
+    assert inc_res.status_code == 200
+    inc_body = inc_res.json()
+    assert inc_body["document"] is None
+    assert inc_body["extraction"]["extractor_mode"] == "gemini_scrubbed_text"
+    assert inc_body["extraction"]["pii_redactions"].get("ssn", 0) >= 1
+    assert "123-45-6789" not in captured[0]["text"]
+    assert captured[0]["media_bytes"] is None
+    inc_item = inc_body["extraction"]["suggested_income"][0]
+    assert inc_item["category"] == "w2"
+    assert inc_item["state_source"] == "ca"
+    assert inc_item["event_date"] == "2026-12-31"
+    assert inc_item["ca_withheld_usd"] == 18500.0
+    assert inc_item["memo"] == "2026 W-2 Box 1/2/17"
+
+    # 3. Deduction preview_only + text-only
+    ded_res = client.post(
+        "/api/documents/extract",
+        data={
+            "tax_year": "2026",
+            "preview_only": "true",
+            "entry_kind": "deduction",
+            "text": "Schwab Charitable DAF stock gift: 40 sh VTI FMV $11,400, basis $3,200 on 2026-11-18",
+        },
+    )
+    assert ded_res.status_code == 200
+    assert ded_res.json()["document"] is None
+    ded_item = ded_res.json()["extraction"]["suggested_deductions"][0]
+    assert ded_item["category"] == "charity_stock"
+    assert ded_item["amount_usd"] == 11400.0
+    assert ded_item["cost_basis_usd"] == 3200.0
+    assert ded_item["event_date"] == "2026-11-18"
+    assert ded_item["receipt_verified"] is True
+
+    # 4. Payment preview_only + screenshot upload (multimodal)
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    pay_res = client.post(
+        "/api/documents/extract",
+        files={"file": ("irs_q2.png", fake_png, "image/png")},
+        data={"tax_year": "2026", "preview_only": "true", "entry_kind": "payment"},
+    )
+    assert pay_res.status_code == 200
+    assert pay_res.json()["document"] is None
+    assert pay_res.json()["extraction"]["extractor_mode"] == "gemini_multimodal"
+    assert captured[2]["media_bytes"] == fake_png
+    pay_item = pay_res.json()["extraction"]["suggested_payments"][0]
+    assert pay_item["jurisdiction"] == "federal"
+    assert pay_item["payment_type"] == "estimated_q2"
+    assert pay_item["pay_date"] == "2026-06-15"
+    assert pay_item["amount_usd"] == 10000.0
+
+    # Verify ZERO tax_documents rows were created across all 3 preview_only calls!
+    assert client.get("/api/overview?tax_year=2026").json()["documents"] == []
+
+    # 5. Digital PDF PII redaction stays intact & preview_only=false still records a tax_documents row
+    monkeypatch.setattr(
+        extractor_mod,
+        "extract_pdf_text_bytes",
+        lambda _raw: {
+            "page_count": 1,
+            "is_scanned": False,
+            "scrubbed_text": "IRS Direct Pay Payment Confirmation [REDACTED-SSN] $10,000.00 2026-06-15",
+            "pii_redactions": {"ssn": 1},
+        },
+    )
+    full_res = client.post(
+        "/api/documents/extract",
+        files={"file": ("irs_2026_q2.pdf", b"%PDF-1.4 dummy", "application/pdf")},
+        data={"tax_year": "2026", "preview_only": "false"},
+    )
+    assert full_res.status_code == 200
+    assert full_res.json()["document"] is not None
+    assert full_res.json()["extraction"]["extractor_mode"] == "gemini_scrubbed_text"
+    assert full_res.json()["extraction"]["pii_redactions"] == {"ssn": 1}
+    assert captured[3]["media_bytes"] is None
+    assert len(client.get("/api/overview?tax_year=2026").json()["documents"]) == 1
+
+
+
 

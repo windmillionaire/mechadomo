@@ -6,8 +6,8 @@ import {
   renderCauseDonut,
   renderMonthlyFlowChart,
   renderOrg990MiniChart,
-} from "./charts.js?v=11";
-import { formatAuditMarkdown, renderMarkdown } from "./markdown.js?v=11";
+} from "./charts.js?v=13";
+import { formatAuditMarkdown, renderMarkdown } from "./markdown.js?v=13";
 
 const LS_PREFIX = "giving.";
 const PROPS_FENCE = "giving-proposal";
@@ -22,12 +22,16 @@ const UI_ICON_PATHS = {
   "arrow-up-right": "M5 11L11 5M6 5h5v5",
   "chevron-left": "M10 3.5L5.5 8 10 12.5",
   "chevron-right": "M6 3.5L10.5 8 6 12.5",
+  "close": "M4 4l8 8M12 4l-8 8",
 };
 
-function makeUiIcon(kind) {
+function makeUiIcon(kind, extraClass = "") {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "ui-icon");
+  const isSm = extraClass.split(/\s+/).includes("ui-icon-sm");
+  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+  svg.setAttribute("width", isSm ? "12" : "14");
+  svg.setAttribute("height", isSm ? "12" : "14");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -38,6 +42,56 @@ function makeUiIcon(kind) {
   const path = document.createElementNS(ns, "path");
   path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
   svg.append(path);
+  return svg;
+}
+
+function makeRobotIcon(size = 14) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", size <= 16 ? "ui-icon robot-icon" : "robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const line = document.createElementNS(ns, "line");
+  line.setAttribute("x1", "12");
+  line.setAttribute("y1", "3.4");
+  line.setAttribute("x2", "12");
+  line.setAttribute("y2", "6.5");
+  const dotTop = document.createElementNS(ns, "circle");
+  dotTop.setAttribute("cx", "12");
+  dotTop.setAttribute("cy", "2.9");
+  dotTop.setAttribute("r", "1.25");
+  dotTop.setAttribute("fill", "currentColor");
+  dotTop.setAttribute("stroke", "none");
+  const head = document.createElementNS(ns, "rect");
+  head.setAttribute("x", "4.5");
+  head.setAttribute("y", "6.5");
+  head.setAttribute("width", "15");
+  head.setAttribute("height", "12.5");
+  head.setAttribute("rx", "3.5");
+  const ears = document.createElementNS(ns, "path");
+  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
+  const eyeL = document.createElementNS(ns, "circle");
+  eyeL.setAttribute("cx", "9.25");
+  eyeL.setAttribute("cy", "12");
+  eyeL.setAttribute("r", "1.25");
+  eyeL.setAttribute("fill", "currentColor");
+  eyeL.setAttribute("stroke", "none");
+  const eyeR = document.createElementNS(ns, "circle");
+  eyeR.setAttribute("cx", "14.75");
+  eyeR.setAttribute("cy", "12");
+  eyeR.setAttribute("r", "1.25");
+  eyeR.setAttribute("fill", "currentColor");
+  eyeR.setAttribute("stroke", "none");
+  const mouth = document.createElementNS(ns, "path");
+  mouth.setAttribute("d", "M9.5 15.6h5");
+  svg.append(line, dotTop, head, ears, eyeL, eyeR, mouth);
   return svg;
 }
 
@@ -276,9 +330,9 @@ function showToast({ message, tone = "normal", durationMs = 4500, undoAction = n
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "btn-icon";
+  closeBtn.className = "btn-icon btn-icon-ghost";
   closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.textContent = "✕";
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => closeToast(true));
   actions.append(closeBtn);
 
@@ -404,7 +458,6 @@ async function onAuthenticated(authData) {
   state.suite = authData.suite || null;
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  $("user-pill").textContent = state.user.email;
   const acctEl = $("suite-account-user");
   if (acctEl) {
     acctEl.textContent = state.user.email;
@@ -416,7 +469,20 @@ async function onAuthenticated(authData) {
   await refreshAll();
 }
 
-// ── Suite Switcher (Allowlist-Aware + Firefox Fallback) ──────────────────────
+// ── Suite Switcher (Allowlist-Aware + Right-Aligned Firefox Fallback) ────────
+
+function closeSuiteSwitcherPopover() {
+  const pop = $("suite-switcher-popover");
+  if (!pop) return;
+  try {
+    if (typeof pop.hidePopover === "function" && pop.matches(":popover-open")) {
+      pop.hidePopover();
+    }
+  } catch {
+    // ignore
+  }
+  pop.classList.remove(":popover-open");
+}
 
 function renderSuiteSwitcher() {
   const btn = $("suite-switcher-btn");
@@ -425,8 +491,8 @@ function renderSuiteSwitcher() {
   const apps = Array.isArray(state.suite?.suite_apps) ? state.suite.suite_apps : [];
   const wakeOrigin = String(state.suite?.wake_origin || "").trim().replace(/\/+$/, "");
 
-  // Always show on mobile so Advisor & Sign Out live in popover, or on desktop when suite apps exist
-  btn.hidden = !mobileMedia.matches && apps.length === 0 && !wakeOrigin;
+  // Always accessible on desktop and mobile (menu also holds Keyboard Shortcuts & Account)
+  btn.hidden = false;
 
   list.replaceChildren();
   const isDark = darkMedia.matches;
@@ -480,10 +546,9 @@ function wirePopoverPositionFallback(btnId, popId) {
 
   const updatePos = () => {
     const r = btn.getBoundingClientRect();
-    const popW = pop.offsetWidth || 240;
-    const left = Math.max(8, Math.min(window.innerWidth - popW - 8, r.left));
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
     pop.style.setProperty("--suite-pop-top", `${Math.round(r.bottom + 6)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    pop.style.setProperty("--suite-pop-right", `${right}px`);
   };
 
   if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
@@ -626,6 +691,10 @@ function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHistory = f
     $(`panel-${k}`).hidden = showDossier || k !== tabKey;
   });
   $("panel-org-detail").hidden = !showDossier;
+  const scopeBar = $("scope-filter-bar");
+  if (scopeBar) {
+    scopeBar.hidden = showDossier || !(tabKey === "overview" || tabKey === "ledger");
+  }
   if (updateHash) syncHashState({ push: pushHistory || wasViewingOrg });
 }
 
@@ -687,7 +756,6 @@ function renderTopbarAndYears() {
   const ov = state.overview;
   if (!ov) return;
   const kpis = ov.kpis || {};
-  $("topbar-granted-pill").textContent = `${fmtUsd(kpis.total_granted_usd)} · ${ov.timeframe_label}`;
   $("sample-banner").hidden = !ov.is_sample_data;
 
   // Populate calendar years dropdown
@@ -701,17 +769,6 @@ function renderTopbarAndYears() {
   }
   if (!state.year && ov.available_years?.length) state.year = String(ov.available_years[0]);
   yrSel.value = state.year;
-
-  // Optional Portfolio bridge pill
-  const pb = ov.portfolio_bridge || {};
-  const pp = $("portfolio-pill");
-  if (pb.found && pb.giving_pct_of_portfolio !== null) {
-    pp.textContent = `${pb.giving_pct_of_portfolio.toFixed(2)}% of Portfolio`;
-    pp.title = `Investable: ${fmtUsd(pb.total_investable_usd)} · Taxable: ${fmtUsd(pb.taxable_usd)}`;
-    pp.hidden = false;
-  } else {
-    pp.hidden = true;
-  }
 
   // Tab counters
   const attnCount = Number(kpis.overdue_orgs_count || 0) + Number(kpis.unreviewed_active_count || 0);
@@ -931,7 +988,10 @@ function renderOrgsTable() {
   const autoAssignBtn = $("auto-assign-causes-btn");
   if (autoAssignBtn) {
     autoAssignBtn.hidden = unassignedCount === 0;
-    autoAssignBtn.textContent = `Categorize ${unassignedCount} Unassigned with AI`;
+    const lbl = autoAssignBtn.querySelector("span");
+    const nextText = `Auto-Assign ${unassignedCount} Causes`;
+    if (lbl) lbl.textContent = nextText;
+    else autoAssignBtn.replaceChildren(makeRobotIcon(14), Object.assign(document.createElement("span"), { textContent: nextText }));
   }
   const filtered = getFilteredOrgs();
 
@@ -1067,8 +1127,10 @@ function renderOrgsTable() {
     });
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
-    aiBtn.className = "btn btn-sm";
-    aiBtn.textContent = "AI Check";
+    aiBtn.className = "btn btn-ai btn-sm";
+    const aiLbl = document.createElement("span");
+    aiLbl.textContent = "AI Check";
+    aiBtn.append(makeRobotIcon(14), aiLbl);
     aiBtn.setAttribute("aria-label", `AI Check ${o.name}`);
     aiBtn.addEventListener("click", () => promptOrgAiAudit(o));
     acts.append(reviewLink, aiBtn);
@@ -1139,9 +1201,9 @@ function renderLedgerTables() {
       edBtn.addEventListener("click", () => openGrantModal(g));
       const delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "btn-icon";
+      delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
       delBtn.setAttribute("aria-label", `Delete grant to ${g.org_name}`);
-      delBtn.textContent = "×";
+      delBtn.append(makeUiIcon("close"));
       delBtn.addEventListener("click", () => {
         const snapshot = [...state.grants];
         scheduleUndoableDelete(`grant:${g.id}`, {
@@ -1247,9 +1309,9 @@ function renderLedgerTables() {
       edBtn.addEventListener("click", () => openContribModal(c));
       const delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "btn-icon";
+      delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
       delBtn.setAttribute("aria-label", "Delete contribution");
-      delBtn.textContent = "×";
+      delBtn.append(makeUiIcon("close"));
       delBtn.addEventListener("click", () => {
         const snapshot = [...state.contributions];
         scheduleUndoableDelete(`contrib:${c.id}`, {
@@ -1308,9 +1370,9 @@ function renderLedgerTables() {
       tdAct.className = "num";
       const delBtn = document.createElement("button");
       delBtn.type = "button";
-      delBtn.className = "btn-icon";
+      delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
       delBtn.setAttribute("aria-label", "Delete balance checkpoint");
-      delBtn.textContent = "×";
+      delBtn.append(makeUiIcon("close"));
       delBtn.addEventListener("click", async () => {
         const ok = await confirmAction({
           title: "Delete Checkpoint",
@@ -1383,9 +1445,9 @@ function renderSlates() {
     }
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete slate ${s.title}`);
-    delBtn.textContent = "×";
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
         title: "Delete Grant Slate",
@@ -1504,9 +1566,9 @@ function renderThesisSettings() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete cause ${c.name}`);
-    delBtn.textContent = "×";
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
         title: "Delete Cause Bucket",
@@ -2158,9 +2220,9 @@ function renderOrgDocumentsList(container, org, { onAfterDelete }) {
     left.textContent = `${d.filename} (${Math.round((d.text_length || 0) / 1000)}k chars extracted)`;
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete document ${d.filename}`);
-    delBtn.textContent = "×";
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", async () => {
       await apiFetch(`/api/orgs/${org.id}/documents/${d.id}`, { method: "DELETE" });
       await onAfterDelete();
@@ -2420,8 +2482,10 @@ function renderOrgDossier(org) {
     acts.className = "row-inline";
     const aiBtn = document.createElement("button");
     aiBtn.type = "button";
-    aiBtn.className = "btn btn-primary btn-sm";
-    aiBtn.textContent = "Audit with AI";
+    aiBtn.className = "btn btn-ai btn-sm";
+    const aiLbl = document.createElement("span");
+    aiLbl.textContent = "Audit with AI";
+    aiBtn.append(makeRobotIcon(14), aiLbl);
     aiBtn.addEventListener("click", () => promptOrgAiAudit(merged));
     const manBtn = document.createElement("button");
     manBtn.type = "button";
@@ -2480,7 +2544,293 @@ function renderOrgDossier(org) {
   });
 }
 
+// ── Shared Modal Autofill / Manual Toggle Controller ─────────────────────────
+
+function flashAutofilled(...elements) {
+  for (const el of elements) {
+    if (!el) continue;
+    el.classList.remove("autofilled-flash");
+    void el.offsetWidth;
+    el.classList.add("autofilled-flash");
+  }
+}
+
+function formatBytesCompact(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function createModalAutofill({
+  dialogId,
+  autofillBtnId,
+  manualBtnId,
+  autofillPaneId,
+  manualPaneId,
+  textareaId,
+  dropzoneId,
+  dropHintId,
+  fileInputId,
+  fileChipId,
+  statusId,
+  bannerId,
+  runBtnId,
+  submitBtnId = "",
+  defaultHint = "Click to browse · PNG, JPG, WebP, GIF, HEIC, PDF",
+  onFocusManual = null,
+  onExtract = null,
+}) {
+  let pendingFile = null;
+  let previewUrl = "";
+
+  const setBanner = (msg) => {
+    const banner = $(bannerId);
+    if (!banner) return;
+    if (!msg) {
+      banner.hidden = true;
+      banner.replaceChildren();
+      return;
+    }
+    banner.replaceChildren();
+    const span = document.createElement("span");
+    span.textContent = msg;
+    const closeBtn = document.createElement("button");
+    closeBtn.type = "button";
+    closeBtn.className = "btn-chip-close";
+    closeBtn.setAttribute("aria-label", "Dismiss autofill notice");
+    closeBtn.append(makeUiIcon("close", "ui-icon-sm"));
+    closeBtn.addEventListener("click", () => {
+      banner.hidden = true;
+      banner.replaceChildren();
+    });
+    banner.append(span, closeBtn);
+    banner.hidden = false;
+  };
+
+  const setStatus = (msg) => {
+    const el = $(statusId);
+    if (!el) return;
+    el.textContent = msg || "";
+    el.hidden = !msg;
+  };
+
+  const clearFile = () => {
+    pendingFile = null;
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = "";
+    }
+    const chip = $(fileChipId);
+    if (chip) {
+      chip.replaceChildren();
+      chip.hidden = true;
+    }
+    const fileIn = $(fileInputId);
+    if (fileIn) fileIn.value = "";
+    const hint = $(dropHintId);
+    if (hint) hint.textContent = defaultHint;
+  };
+
+  const attachFile = (file) => {
+    if (!file) return false;
+    const allowedExt = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
+    const isSupported =
+      (file.type && (file.type.startsWith("image/") || file.type === "application/pdf")) ||
+      allowedExt.test(file.name || "");
+    if (!isSupported) {
+      setStatus("Unsupported file — attach PNG, JPEG, WebP, GIF, HEIC, or PDF.");
+      return false;
+    }
+    if (file.size > 12 * 1024 * 1024) {
+      setStatus("File exceeds the 12 MiB limit.");
+      return false;
+    }
+    clearFile();
+    pendingFile = file;
+
+    const chip = $(fileChipId);
+    if (chip) {
+      chip.replaceChildren();
+      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
+      if (!isPdf && file.type && file.type.startsWith("image/") && !/heic|heif/i.test(file.type)) {
+        previewUrl = URL.createObjectURL(file);
+        const img = document.createElement("img");
+        img.className = "autofill-chip-thumb";
+        img.src = previewUrl;
+        img.alt = "";
+        chip.append(img);
+      } else {
+        const badge = document.createElement("span");
+        badge.className = "autofill-chip-badge";
+        badge.textContent = isPdf ? "PDF" : "IMG";
+        chip.append(badge);
+      }
+      const nameSpan = document.createElement("span");
+      nameSpan.className = "autofill-chip-name";
+      nameSpan.textContent = file.name || "attachment.png";
+      const sizeSpan = document.createElement("span");
+      sizeSpan.className = "autofill-chip-size num";
+      sizeSpan.textContent = formatBytesCompact(file.size);
+      const rmBtn = document.createElement("button");
+      rmBtn.type = "button";
+      rmBtn.className = "btn-chip-close btn-icon-danger";
+      rmBtn.setAttribute("aria-label", `Remove ${file.name || "attachment"}`);
+      rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
+      rmBtn.addEventListener("click", () => clearFile());
+      chip.append(nameSpan, sizeSpan, rmBtn);
+      chip.hidden = false;
+    }
+    const hint = $(dropHintId);
+    if (hint) hint.textContent = "Attached — click Extract & Fill or drop another file to replace";
+    setStatus("");
+    return true;
+  };
+
+  const setMode = (mode, { focus = false } = {}) => {
+    const isAutofill = mode === "autofill";
+    $(autofillBtnId)?.setAttribute("aria-pressed", String(isAutofill));
+    $(manualBtnId)?.setAttribute("aria-pressed", String(!isAutofill));
+    const autoPane = $(autofillPaneId);
+    const manualPane = $(manualPaneId);
+    if (autoPane) autoPane.hidden = !isAutofill;
+    if (manualPane) manualPane.hidden = isAutofill;
+    if (submitBtnId) {
+      const runBtn = $(runBtnId);
+      const submitBtn = $(submitBtnId);
+      if (runBtn) runBtn.hidden = !isAutofill;
+      if (submitBtn) submitBtn.hidden = isAutofill;
+    }
+    if (focus) {
+      if (isAutofill) {
+        $(textareaId)?.focus();
+      } else if (typeof onFocusManual === "function") {
+        onFocusManual();
+      }
+    }
+  };
+
+  const reset = ({ mode = "autofill", banner = "" } = {}) => {
+    const ta = $(textareaId);
+    if (ta) ta.value = "";
+    clearFile();
+    setStatus("");
+    setBanner(banner);
+    setMode(mode);
+  };
+
+  const run = async () => {
+    const text = $(textareaId)?.value.trim() || "";
+    const file = pendingFile;
+    if (!text && !file) {
+      setStatus("Paste text/URL or attach a screenshot or PDF first.");
+      $(textareaId)?.focus();
+      return;
+    }
+    const runBtn = $(runBtnId);
+    const dz = $(dropzoneId);
+    if (runBtn) runBtn.disabled = true;
+    dz?.classList.add("is-loading");
+    setStatus("Extracting with Gemini Helium…");
+    try {
+      await onExtract({ text, file, setBanner, setStatus, setMode });
+    } catch (err) {
+      setStatus(err?.message || "Extraction failed. Switch to Manual to enter details.");
+    } finally {
+      if (runBtn) runBtn.disabled = false;
+      dz?.classList.remove("is-loading");
+    }
+  };
+
+  const wire = () => {
+    $(autofillBtnId)?.addEventListener("click", () => setMode("autofill", { focus: true }));
+    $(manualBtnId)?.addEventListener("click", () => setMode("manual", { focus: true }));
+    $(runBtnId)?.addEventListener("click", run);
+    $(textareaId)?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        if (e.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        run();
+      }
+    });
+    const dz = $(dropzoneId);
+    const fileIn = $(fileInputId);
+    dz?.addEventListener("click", () => fileIn?.click());
+    dz?.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fileIn?.click();
+      }
+    });
+    dz?.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dz.classList.add("dragover");
+    });
+    dz?.addEventListener("dragleave", () => dz.classList.remove("dragover"));
+    dz?.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dz.classList.remove("dragover");
+      const file = e.dataTransfer?.files?.[0];
+      if (file && attachFile(file)) $(runBtnId)?.focus();
+    });
+    fileIn?.addEventListener("change", () => {
+      const file = fileIn.files?.[0];
+      if (file && attachFile(file)) $(runBtnId)?.focus();
+    });
+    $(dialogId)?.addEventListener("close", () => clearFile());
+  };
+
+  return {
+    dialogId,
+    attachFile,
+    clearFile,
+    reset,
+    run,
+    setBanner,
+    setMode,
+    setStatus,
+    wire,
+  };
+}
+
+let grantAutofillCtrl = null;
+let contribAutofillCtrl = null;
+let orgAutofillCtrl = null;
+
 // ── Organization Detail Modal, ProPublica 990 Lookup & Audits ────────────────
+
+function setOrgModalEditChromeVisible(isEdit) {
+  $("org-modal-tabs").hidden = !isEdit;
+  $("org-modal-ai-audit-btn").hidden = !isEdit;
+  $("org-modal-delete-btn").hidden = !isEdit;
+  $("org-990-card").hidden = !isEdit;
+  $("org-docs-card").hidden = !isEdit;
+  $("org-ed-enrich-btn").hidden = !isEdit;
+  if (!isEdit) {
+    $("org-modal-open-page-link").hidden = true;
+  }
+  $("org-profile-submit-btn").textContent = isEdit ? "Save Profile" : "Create Organization";
+  $("org-modal-done-btn").textContent = isEdit ? "Close" : "Cancel";
+}
+
+function openAddOrgModal() {
+  state.activeOrgId = "";
+  state.pendingOrgNotes = "";
+  setOrgModalEditChromeVisible(false);
+  $("org-modal-title").textContent = "Add Organization";
+  $("org-modal-sub").textContent = "Paste a charity URL, blurb, or screenshot — or enter details manually.";
+  $("org-ed-name").value = "";
+  $("org-ed-ein").value = "";
+  $("org-ed-cause").value = "";
+  $("org-ed-status").value = "candidate";
+  $("org-ed-website").value = "";
+  $("propublica-picker").hidden = true;
+  $("propublica-picker").replaceChildren();
+  switchOrgModalTab("profile");
+  orgAutofillCtrl?.reset({ mode: "autofill" });
+  openModal($("org-modal"));
+  $("org-autofill-text")?.focus();
+}
 
 function switchOrgModalTab(tabKey) {
   state.orgModalTab = tabKey;
@@ -2495,8 +2845,11 @@ function switchOrgModalTab(tabKey) {
 
 async function openOrgModal(orgId, { tab = null } = {}) {
   state.activeOrgId = orgId;
+  state.pendingOrgNotes = "";
+  setOrgModalEditChromeVisible(true);
   const org = await apiFetch(`/api/orgs/${orgId}`);
   populateOrgModal(org);
+  orgAutofillCtrl?.reset({ mode: "manual" });
   const defaultTab = tab || ((org.audits || []).length ? "analysis" : "profile");
   switchOrgModalTab(defaultTab);
   openModal($("org-modal"));
@@ -2668,8 +3021,18 @@ function renderProPublicaPicker(candidates, orgId) {
     const pickBtn = document.createElement("button");
     pickBtn.type = "button";
     pickBtn.className = "btn btn-primary btn-sm";
-    pickBtn.textContent = "Link & Fetch 990";
-    pickBtn.addEventListener("click", () => enrichSingleOrg(orgId, pickBtn, c.ein));
+    pickBtn.textContent = orgId ? "Link & Fetch 990" : "Use EIN";
+    pickBtn.addEventListener("click", () => {
+      if (orgId) {
+        enrichSingleOrg(orgId, pickBtn, c.ein);
+      } else {
+        if (!$("org-ed-name").value.trim() && c.name) $("org-ed-name").value = c.name;
+        $("org-ed-ein").value = c.ein_formatted || c.ein || "";
+        flashAutofilled($("org-ed-ein"));
+        box.hidden = true;
+        showToast({ message: `Selected EIN ${c.ein_formatted || c.ein} (${c.name}).` });
+      }
+    });
     row.append(info, pickBtn);
     box.append(row);
   }
@@ -2682,23 +3045,97 @@ function promptOrgAiAudit(org) {
 
 // ── Grant / Contribution / Checkpoint / Slate Modals ─────────────────────────
 
-function openGrantModal(grant = null, { defaultOrgName = "" } = {}) {
+function applyExtractedGrantFields(ext) {
+  const flashed = [];
+  if (ext.org_name) {
+    $("gr-org-name").value = ext.org_name;
+    flashed.push($("gr-org-name"));
+  }
+  if (ext.tx_date) {
+    $("gr-date").value = ext.tx_date;
+    flashed.push($("gr-date"));
+  }
+  if (ext.amount_usd !== null && ext.amount_usd !== undefined && Number(ext.amount_usd) > 0) {
+    $("gr-amount").value = Number(ext.amount_usd).toFixed(2);
+    flashed.push($("gr-amount"));
+  }
+  if (ext.channel && ["daf", "direct", "employer_match"].includes(ext.channel)) {
+    $("gr-channel").value = ext.channel;
+    flashed.push($("gr-channel"));
+  }
+  if (ext.designation) {
+    $("gr-designation").value = ext.designation;
+    flashed.push($("gr-designation"));
+  }
+  if (ext.memo) {
+    $("gr-memo").value = ext.memo;
+    flashed.push($("gr-memo"));
+  }
+  flashAutofilled(...flashed);
+  return flashed.length;
+}
+
+function applyExtractedContribFields(ext) {
+  const flashed = [];
+  if (ext.tx_date) {
+    $("cn-date").value = ext.tx_date;
+    flashed.push($("cn-date"));
+  }
+  const kind = ext.asset_kind && ["stock", "etf_fund", "cash", "other"].includes(ext.asset_kind)
+    ? ext.asset_kind
+    : (ext.symbol ? "stock" : "cash");
+  $("cn-asset-kind").value = kind;
+  flashed.push($("cn-asset-kind"));
+  if (ext.symbol) {
+    $("cn-symbol").value = ext.symbol;
+    flashed.push($("cn-symbol"));
+  }
+  if (ext.shares !== null && ext.shares !== undefined && Number(ext.shares) > 0) {
+    $("cn-shares").value = ext.shares;
+    flashed.push($("cn-shares"));
+  }
+  if (ext.amount_usd !== null && ext.amount_usd !== undefined && Number(ext.amount_usd) > 0) {
+    $("cn-fmv").value = Number(ext.amount_usd).toFixed(2);
+    flashed.push($("cn-fmv"));
+  }
+  if (ext.cost_basis_usd !== null && ext.cost_basis_usd !== undefined && Number(ext.cost_basis_usd) >= 0) {
+    $("cn-basis").value = Number(ext.cost_basis_usd).toFixed(2);
+    flashed.push($("cn-basis"));
+  }
+  if (ext.memo) {
+    $("cn-memo").value = ext.memo;
+    flashed.push($("cn-memo"));
+  }
+  flashAutofilled(...flashed);
+  return flashed.length;
+}
+
+function openGrantModal(grant = null, { defaultOrgName = "", initialMode = "", autofillBanner = "" } = {}) {
+  const isEdit = Boolean(grant?.id);
   state.editingGrantId = grant?.id || "";
-  $("grant-modal-title").textContent = grant ? "Edit Grant" : "Record Grant";
+  $("grant-modal-title").textContent = isEdit ? "Edit Grant" : "Record Grant";
   $("gr-org-name").value = grant?.org_name || defaultOrgName || "";
-  $("gr-org-name").disabled = Boolean(grant);
+  $("gr-org-name").disabled = isEdit;
   $("gr-date").value = grant?.grant_date || new Date().toISOString().slice(0, 10);
   $("gr-amount").value = grant?.amount_usd ?? "";
   $("gr-channel").value = grant?.channel || "daf";
   $("gr-status").value = grant?.status || "approved";
   $("gr-designation").value = grant?.designation || "";
   $("gr-memo").value = grant?.memo || "";
+  const mode = initialMode || (isEdit ? "manual" : "autofill");
+  grantAutofillCtrl?.reset({ mode, banner: autofillBanner });
   openModal($("grant-modal"));
+  if (mode === "autofill") {
+    $("grant-autofill-text")?.focus();
+  } else {
+    $("gr-org-name")?.focus();
+  }
 }
 
-function openContribModal(contrib = null) {
+function openContribModal(contrib = null, { initialMode = "", autofillBanner = "" } = {}) {
+  const isEdit = Boolean(contrib?.id);
   state.editingContribId = contrib?.id || "";
-  $("contrib-modal-title").textContent = contrib ? "Edit DAF Contribution" : "Log DAF Contribution";
+  $("contrib-modal-title").textContent = isEdit ? "Edit DAF Contribution" : "Log DAF Contribution";
   $("cn-date").value = contrib?.contrib_date || new Date().toISOString().slice(0, 10);
   $("cn-asset-kind").value = contrib?.asset_kind || "stock";
   $("cn-symbol").value = contrib?.symbol || "";
@@ -2706,7 +3143,14 @@ function openContribModal(contrib = null) {
   $("cn-fmv").value = contrib?.fmv_usd ?? "";
   $("cn-basis").value = contrib?.cost_basis_usd ?? "";
   $("cn-memo").value = contrib?.memo || "";
+  const mode = initialMode || (isEdit ? "manual" : "autofill");
+  contribAutofillCtrl?.reset({ mode, banner: autofillBanner });
   openModal($("contrib-modal"));
+  if (mode === "autofill") {
+    $("contrib-autofill-text")?.focus();
+  } else {
+    $("cn-symbol")?.focus();
+  }
 }
 
 function openSlateModal(slate = null) {
@@ -2746,9 +3190,9 @@ function appendSlateItemRow(host, item = {}) {
 
   const rmBtn = document.createElement("button");
   rmBtn.type = "button";
-  rmBtn.className = "btn-icon";
+  rmBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
   rmBtn.setAttribute("aria-label", "Remove slate item");
-  rmBtn.textContent = "×";
+  rmBtn.append(makeUiIcon("close"));
   rmBtn.addEventListener("click", () => row.remove());
 
   top.append(orgSel, amtIn, rmBtn);
@@ -2804,9 +3248,12 @@ function setAdvisorOpen(open, { persist = true } = {}) {
   state.advisorOpen = Boolean(open);
   const layout = $("workspace-layout");
   layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
-  $("toggle-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
-  const mobBtn = $("suite-advisor-btn");
-  if (mobBtn) mobBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  const toggleBtn = $("toggle-advisor-btn");
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+    toggleBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Giving Advisor" : "Open AI Giving Advisor");
+    toggleBtn.title = `${state.advisorOpen ? "Close" : "Open"} AI Giving Advisor (Ctrl/⌘+. or A)`;
+  }
   $("advisor-scrim").hidden = !(state.advisorOpen && mobileMedia.matches);
   if (persist && !mobileMedia.matches) lsSet("advisorOpen", state.advisorOpen ? "1" : "0");
   if (state.advisorOpen) {
@@ -3321,7 +3768,6 @@ function wireEvents() {
   });
 
   wirePopoverPositionFallback("suite-switcher-btn", "suite-switcher-popover");
-  wirePopoverPositionFallback("shortcuts-btn", "shortcuts-popover");
   wireAdvisorResizer();
 
   // Auto-grow fallback when CSS field-sizing is unsupported
@@ -3357,6 +3803,7 @@ function wireEvents() {
   });
 
   const doLogout = async () => {
+    closeSuiteSwitcherPopover();
     flushAllPendingDeletes();
     await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     if (navigator.serviceWorker?.controller) {
@@ -3364,15 +3811,14 @@ function wireEvents() {
     }
     showAuthGate();
   };
-  $("logout-btn").addEventListener("click", doLogout);
   $("suite-logout-btn").addEventListener("click", doLogout);
+  $("suite-shortcuts-btn").addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    openModal($("shortcuts-dialog"));
+  });
 
   // Advisor toggle & controls
   $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("suite-advisor-btn").addEventListener("click", () => {
-    try { $("suite-switcher-popover").hidePopover?.(); } catch {}
-    setAdvisorOpen(!state.advisorOpen);
-  });
   $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
   $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
   $("chat-new-btn").addEventListener("click", async () => {
@@ -3485,13 +3931,8 @@ function wireEvents() {
       "Review all of my organizations and actual giving history. Propose a clean set of cause buckets and target weights tailored to what I actually donate to (creating any needed buckets and pruning unused defaults via delete_slugs), and assign every unassigned organization to the right cause bucket in a single 1-click update_cause_targets proposal.",
     ),
   );
-  $("add-org-btn").addEventListener("click", async () => {
-    const created = await apiFetch("/api/orgs", {
-      method: "POST",
-      body: { name: "New Organization", status: "candidate" },
-    });
-    await refreshAll();
-    await openOrgModal(created.id, { tab: "profile" });
+  $("add-org-btn").addEventListener("click", () => {
+    openAddOrgModal();
   });
   $("enrich-missing-btn").addEventListener("click", async () => {
     const btn = $("enrich-missing-btn");
@@ -3505,8 +3946,20 @@ function wireEvents() {
       if (res.enriched?.length) parts.push(`Synced Form 990s for ${res.enriched.length} org(s): ${res.enriched.join(", ")}.`);
       if (res.needs_review?.length) parts.push(`${res.needs_review.length} org(s) had multiple ProPublica matches — click Inspect to pick the exact EIN.`);
       if (!parts.length) parts.push("All active organizations already have cached 990 filings.");
-      banner.innerHTML = `<div class="row-inline" style="justify-content:space-between;"><span>${escapeHtml(parts.join(" "))}</span><button type="button" class="btn-icon" aria-label="Dismiss">✕</button></div>`;
-      banner.querySelector("button").addEventListener("click", () => { banner.hidden = true; });
+      banner.replaceChildren();
+      const row = document.createElement("div");
+      row.className = "row-inline";
+      row.style.justifyContent = "space-between";
+      const msgSpan = document.createElement("span");
+      msgSpan.textContent = parts.join(" ");
+      const disBtn = document.createElement("button");
+      disBtn.type = "button";
+      disBtn.className = "btn-icon btn-icon-ghost";
+      disBtn.setAttribute("aria-label", "Dismiss");
+      disBtn.append(makeUiIcon("close"));
+      disBtn.addEventListener("click", () => { banner.hidden = true; });
+      row.append(msgSpan, disBtn);
+      banner.append(row);
       await refreshAll();
     } catch (err) {
       showToast({ message: err.message, tone: "danger" });
@@ -3593,27 +4046,56 @@ function wireEvents() {
   });
   $("org-profile-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    const payload = {
+      name: $("org-ed-name").value.trim(),
+      ein: $("org-ed-ein").value.trim(),
+      cause_bucket_id: $("org-ed-cause").value || null,
+      status: $("org-ed-status").value,
+      website: $("org-ed-website").value.trim(),
+    };
+    if (!payload.name) {
+      showToast({ message: "Organization name is required.", tone: "danger" });
+      $("org-ed-name").focus();
+      return;
+    }
+    if (!state.activeOrgId) {
+      if (state.pendingOrgNotes) {
+        payload.summary_notes = state.pendingOrgNotes;
+      }
+      const created = await apiFetch("/api/orgs", {
+        method: "POST",
+        body: payload,
+      });
+      state.pendingOrgNotes = "";
+      $("org-modal").close();
+      showToast({
+        message: created.created === false
+          ? `Updated existing organization "${created.name}".`
+          : `Added organization "${created.name}".`,
+      });
+      await refreshAll();
+      return;
+    }
     await apiFetch(`/api/orgs/${state.activeOrgId}`, {
       method: "PATCH",
-      body: {
-        name: $("org-ed-name").value.trim(),
-        ein: $("org-ed-ein").value.trim(),
-        cause_bucket_id: $("org-ed-cause").value || null,
-        status: $("org-ed-status").value,
-        website: $("org-ed-website").value.trim(),
-      },
+      body: payload,
     });
     showToast({ message: "Saved organization profile." });
     await refreshAll();
     const refreshed = await apiFetch(`/api/orgs/${state.activeOrgId}`);
     populateOrgModal(refreshed);
   });
-  $("org-ed-enrich-btn").addEventListener("click", () =>
-    enrichSingleOrg(state.activeOrgId, $("org-ed-enrich-btn"), $("org-ed-ein").value.trim()),
-  );
+  $("org-ed-enrich-btn").addEventListener("click", () => {
+    if (!state.activeOrgId) return;
+    enrichSingleOrg(state.activeOrgId, $("org-ed-enrich-btn"), $("org-ed-ein").value.trim());
+  });
   $("org-propublica-search-btn").addEventListener("click", async () => {
     const q = $("org-ed-name").value.trim();
-    if (q.length < 2) return;
+    if (q.length < 2) {
+      showToast({ message: "Enter at least 2 characters of an organization name first.", tone: "danger" });
+      $("org-ed-name").focus();
+      return;
+    }
     try {
       const res = await apiFetch(`/api/propublica/search?q=${encodeURIComponent(q)}`);
       if (!res.results?.length) {
@@ -3623,6 +4105,172 @@ function wireEvents() {
       renderProPublicaPicker(res.results, state.activeOrgId);
     } catch (err) {
       showToast({ message: err.message, tone: "danger" });
+    }
+  });
+
+  // Wire shared Autofill / Manual controllers for Grant, Contribution & Org modals
+  grantAutofillCtrl = createModalAutofill({
+    dialogId: "grant-modal",
+    autofillBtnId: "grant-mode-autofill-btn",
+    manualBtnId: "grant-mode-manual-btn",
+    autofillPaneId: "grant-autofill-pane",
+    manualPaneId: "grant-manual-pane",
+    textareaId: "grant-autofill-text",
+    dropzoneId: "grant-autofill-dropzone",
+    dropHintId: "grant-autofill-drop-hint",
+    fileInputId: "grant-autofill-file-input",
+    fileChipId: "grant-autofill-file-chip",
+    statusId: "grant-autofill-status",
+    bannerId: "grant-autofill-banner",
+    runBtnId: "grant-autofill-run-btn",
+    submitBtnId: "grant-submit-btn",
+    onFocusManual: () => $("gr-org-name")?.focus(),
+    onExtract: async ({ text, file, setBanner, setMode }) => {
+      const fd = new FormData();
+      if (file) fd.append("file", file, file.name || "receipt.png");
+      if (text) fd.append("text", text);
+      fd.append("entry_kind", "grant");
+      const ext = await apiFetch("/api/extract-receipt", { method: "POST", body: fd });
+      if (ext.entry_kind === "contribution" && !ext.org_name && (ext.symbol || ext.shares) && !state.editingGrantId) {
+        $("grant-modal").close();
+        openContribModal(
+          {
+            contrib_date: ext.tx_date,
+            asset_kind: ext.asset_kind || (ext.symbol ? "stock" : "cash"),
+            symbol: ext.symbol,
+            shares: ext.shares,
+            fmv_usd: ext.amount_usd,
+            cost_basis_usd: ext.cost_basis_usd,
+            memo: ext.memo,
+          },
+          { initialMode: "manual", autofillBanner: "Autofilled DAF contribution — review & save." },
+        );
+        return;
+      }
+      applyExtractedGrantFields(ext);
+      setMode("manual");
+      const bits = [ext.org_name, ext.amount_usd ? fmtExactUsd(ext.amount_usd) : "", ext.tx_date].filter(Boolean);
+      setBanner(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.");
+      ($("gr-org-name")?.value ? $("grant-submit-btn") : $("gr-org-name"))?.focus();
+    },
+  });
+  grantAutofillCtrl.wire();
+
+  contribAutofillCtrl = createModalAutofill({
+    dialogId: "contrib-modal",
+    autofillBtnId: "contrib-mode-autofill-btn",
+    manualBtnId: "contrib-mode-manual-btn",
+    autofillPaneId: "contrib-autofill-pane",
+    manualPaneId: "contrib-manual-pane",
+    textareaId: "contrib-autofill-text",
+    dropzoneId: "contrib-autofill-dropzone",
+    dropHintId: "contrib-autofill-drop-hint",
+    fileInputId: "contrib-autofill-file-input",
+    fileChipId: "contrib-autofill-file-chip",
+    statusId: "contrib-autofill-status",
+    bannerId: "contrib-autofill-banner",
+    runBtnId: "contrib-autofill-run-btn",
+    submitBtnId: "contrib-submit-btn",
+    onFocusManual: () => $("cn-symbol")?.focus(),
+    onExtract: async ({ text, file, setBanner, setMode }) => {
+      const fd = new FormData();
+      if (file) fd.append("file", file, file.name || "confirmation.png");
+      if (text) fd.append("text", text);
+      fd.append("entry_kind", "contribution");
+      const ext = await apiFetch("/api/extract-receipt", { method: "POST", body: fd });
+      applyExtractedContribFields(ext);
+      setMode("manual");
+      const bits = [ext.symbol || ext.asset_kind, ext.amount_usd ? fmtExactUsd(ext.amount_usd) : "", ext.tx_date].filter(Boolean);
+      setBanner(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.");
+      ($("cn-fmv")?.value ? $("contrib-submit-btn") : $("cn-fmv"))?.focus();
+    },
+  });
+  contribAutofillCtrl.wire();
+
+  orgAutofillCtrl = createModalAutofill({
+    dialogId: "org-modal",
+    autofillBtnId: "org-mode-autofill-btn",
+    manualBtnId: "org-mode-manual-btn",
+    autofillPaneId: "org-autofill-pane",
+    manualPaneId: "org-manual-pane",
+    textareaId: "org-autofill-text",
+    dropzoneId: "org-autofill-dropzone",
+    dropHintId: "org-autofill-drop-hint",
+    fileInputId: "org-autofill-file-input",
+    fileChipId: "org-autofill-file-chip",
+    statusId: "org-autofill-status",
+    bannerId: "org-autofill-banner",
+    runBtnId: "org-autofill-run-btn",
+    onFocusManual: () => $("org-ed-name")?.focus(),
+    onExtract: async ({ text, file, setBanner, setMode }) => {
+      const fd = new FormData();
+      if (file) fd.append("file", file, file.name || "charity.png");
+      if (text) fd.append("text", text);
+      const ext = await apiFetch("/api/orgs/extract", { method: "POST", body: fd });
+      const flashed = [];
+      if (ext.name) {
+        $("org-ed-name").value = ext.name;
+        flashed.push($("org-ed-name"));
+      }
+      if (ext.ein_formatted || ext.ein) {
+        $("org-ed-ein").value = ext.ein_formatted || ext.ein;
+        flashed.push($("org-ed-ein"));
+      }
+      if (ext.website) {
+        $("org-ed-website").value = ext.website;
+        flashed.push($("org-ed-website"));
+      }
+      let causeId = ext.suggested_cause_id || "";
+      if (!causeId && ext.suggested_cause) {
+        const needle = String(ext.suggested_cause).trim().toLowerCase();
+        const hit = (state.overview?.causes || []).find(
+          (c) => String(c.slug || "").toLowerCase() === needle || String(c.name || "").toLowerCase() === needle,
+        );
+        if (hit) causeId = hit.id;
+      }
+      if (causeId) {
+        $("org-ed-cause").value = causeId;
+        flashed.push($("org-ed-cause"));
+      }
+      state.pendingOrgNotes = ext.notes || "";
+      if (ext.propublica && !ext.propublica.matched && ext.propublica.candidates?.length) {
+        renderProPublicaPicker(ext.propublica.candidates, state.activeOrgId);
+      } else {
+        $("propublica-picker").hidden = true;
+      }
+      flashAutofilled(...flashed);
+      setMode("manual");
+      const bits = [
+        ext.name,
+        ext.ein_formatted ? `EIN ${ext.ein_formatted}` : "",
+        ext.propublica?.matched ? "990 verified" : "",
+      ].filter(Boolean);
+      setBanner(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.");
+      ($("org-ed-name")?.value ? $("org-profile-submit-btn") : $("org-ed-name"))?.focus();
+    },
+  });
+  orgAutofillCtrl.wire();
+
+  document.addEventListener("paste", (e) => {
+    const controllers = [grantAutofillCtrl, contribAutofillCtrl, orgAutofillCtrl];
+    const activeCtrl = controllers.find((c) => c && $(c.dialogId)?.open);
+    if (!activeCtrl) return;
+    if (activeCtrl === orgAutofillCtrl && state.orgModalTab !== "profile") return;
+    const items = Array.from(e.clipboardData?.items || []);
+    for (const item of items) {
+      if (item.kind === "file") {
+        const f = item.getAsFile();
+        if (f && (f.type.startsWith("image/") || f.type === "application/pdf")) {
+          e.preventDefault();
+          const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+          const named = f.name && f.name !== "image.png"
+            ? f
+            : new File([f], `capture_${Date.now()}.${ext}`, { type: f.type });
+          activeCtrl.setMode("autofill");
+          activeCtrl.attachFile(named);
+          return;
+        }
+      }
     }
   });
   $("org-audit-form").addEventListener("submit", async (e) => {
@@ -3697,22 +4345,24 @@ function wireEvents() {
     try {
       const ext = await apiFetch("/api/extract-receipt", { method: "POST", body: fd });
       if (ext.entry_kind === "contribution") {
-        openContribModal({
-          contrib_date: ext.tx_date,
-          symbol: ext.symbol,
-          shares: ext.shares,
-          fmv_usd: ext.amount_usd,
-          memo: ext.memo,
-          asset_kind: ext.symbol ? "stock" : "cash",
-        });
+        openContribModal(
+          {
+            contrib_date: ext.tx_date,
+            symbol: ext.symbol,
+            shares: ext.shares,
+            fmv_usd: ext.amount_usd,
+            cost_basis_usd: ext.cost_basis_usd,
+            memo: ext.memo,
+            asset_kind: ext.asset_kind || (ext.symbol ? "stock" : "cash"),
+          },
+          { initialMode: "manual", autofillBanner: `Autofilled from ${file.name} — review & save.` },
+        );
       } else {
-        openGrantModal(null);
-        $("gr-org-name").value = ext.org_name || "";
-        if (ext.tx_date) $("gr-date").value = ext.tx_date;
-        if (ext.amount_usd) $("gr-amount").value = ext.amount_usd;
-        $("gr-channel").value = ext.channel || "direct";
-        $("gr-designation").value = ext.designation || "";
-        $("gr-memo").value = ext.memo || "";
+        openGrantModal(null, {
+          initialMode: "manual",
+          autofillBanner: `Autofilled from ${file.name} — review & save.`,
+        });
+        applyExtractedGrantFields(ext);
       }
     } catch (err) {
       showToast({ message: err.message, tone: "danger" });
@@ -3871,7 +4521,16 @@ function wireEvents() {
   document.addEventListener("keydown", (e) => {
     const shell = $("app-shell");
     if (!shell || shell.hidden) return;
-    if (document.querySelector("dialog:modal")) return;
+    const tag = (e.target?.tagName || "").toLowerCase();
+    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+    const openModal = document.querySelector("dialog:modal");
+    if (openModal) {
+      if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && openModal.id === "shortcuts-dialog") {
+        e.preventDefault();
+        openModal.close();
+      }
+      return;
+    }
 
     if ((e.metaKey || e.ctrlKey) && e.key === ".") {
       e.preventDefault();
@@ -3879,8 +4538,6 @@ function wireEvents() {
       return;
     }
 
-    const tag = (e.target?.tagName || "").toLowerCase();
-    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
     if (e.key === "Escape" && state.advisorOpen && mobileMedia.matches) {
       setAdvisorOpen(false);
       return;
@@ -3918,7 +4575,10 @@ function wireEvents() {
       }
     } else if (e.key === "?") {
       e.preventDefault();
-      $("shortcuts-popover")?.togglePopover?.();
+      closeSuiteSwitcherPopover();
+      const dlg = $("shortcuts-dialog");
+      if (dlg?.open) dlg.close();
+      else openModal(dlg);
     }
   });
 

@@ -1,13 +1,14 @@
-import { renderMarkdown } from "/static/markdown.js?v=11";
+import { renderMarkdown } from "/static/markdown.js?v=13";
 
-function makeUiIcon(kind) {
+function makeUiIcon(kind, extraClass = "") {
   const paths = {
+    close: "M4 4l8 8M12 4l-8 8",
     "arrow-up-right": "M5 11L11 5M6 5h5v5",
     "arrow-right": "M3 8h10M9 4l4 4-4 4",
     "arrow-left": "M13 8H3M7 4L3 8l4 4",
   };
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -84,14 +85,9 @@ const els = {
   drawerScrim: $("drawer-scrim"),
   paneResizer: $("pane-resizer"),
   activeTopicTitle: $("active-topic-title"),
-  userBadge: $("user-badge"),
-  mobileUserBadge: $("mobile-user-badge"),
   adminUsageBtn: $("admin-usage-btn"),
-  mobileUsageBtn: $("mobile-usage-btn"),
-  shortcutsBtn: $("shortcuts-btn"),
-  shortcutsPopover: $("shortcuts-popover"),
-  logoutBtn: $("logout-btn"),
-  mobileLogoutBtn: $("mobile-logout-btn"),
+  suiteShortcutsBtn: $("suite-shortcuts-btn"),
+  shortcutsDialog: $("shortcuts-dialog"),
   newTopicBtn: $("new-topic-btn"),
   mobileNewTopicBtn: $("mobile-new-topic-btn"),
   emptyNewTopicBtn: $("empty-new-topic-btn"),
@@ -268,11 +264,10 @@ function initSuiteSwitcherFallbacks() {
 
   const positionFallback = () => {
     const r = btn.getBoundingClientRect();
-    const popW = Math.min(260, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
     const top = Math.min(r.bottom + 6, window.innerHeight - 120);
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
     pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    pop.style.setProperty("--suite-pop-right", `${right}px`);
   };
 
   if (Object.hasOwn(HTMLElement.prototype, "popover")) {
@@ -332,7 +327,7 @@ function updateSuiteAccountUser(label = "") {
   el.hidden = !text;
 }
 
-function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+function renderSuiteSwitcher(suite) {
   const btn = $("suite-switcher-btn");
   const appsSection = $("suite-apps-section");
   const list = $("suite-app-list");
@@ -345,18 +340,11 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   const isAdmin = Boolean(suite?.is_admin);
-  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
   if (appsSection) appsSection.hidden = apps.length === 0;
-
-  if (!hasSuiteLinks && !allowMobileMenu) {
-    btn.hidden = true;
-    btn.classList.remove("suite-switcher-mobile-only");
-    return;
-  }
 
   for (const app of apps) {
     const li = document.createElement("li");
@@ -409,9 +397,6 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   } else {
     footer.hidden = true;
   }
-
-  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
-  btn.hidden = false;
 }
 
 function detectClientTimezone() {
@@ -773,11 +758,12 @@ function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, maxWidth =
 
 function showAuthView(errorMsg = "") {
   closeSuiteSwitcherPopover();
+  if (els.shortcutsDialog?.open) els.shortcutsDialog.close("");
   updateSuiteAccountUser("");
   selectTopicSeq += 1;
   stopRunningTopicPoll();
   state.user = null;
-  renderSuiteSwitcher(null, { allowMobileMenu: false });
+  renderSuiteSwitcher(null);
   state.searchResults = null;
   hideSelectionPopover();
   if (els.searchResultsPanel) {
@@ -953,69 +939,37 @@ function isTypingTarget(el) {
   return Boolean(el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
 }
 
-function initShortcutsPopover() {
-  const btn = els.shortcutsBtn;
-  const pop = els.shortcutsPopover;
-  if (!btn || !pop || pop.dataset.shortcutsWired === "1") return;
-  pop.dataset.shortcutsWired = "1";
-
-  const positionFallback = () => {
-    const r = btn.getBoundingClientRect();
-    const popW = Math.min(320, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8));
-    const top = Math.min(r.bottom + 6, window.innerHeight - 160);
-    pop.style.setProperty("--shortcuts-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--shortcuts-pop-left", `${Math.round(left)}px`);
-  };
-
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    if (!CSS.supports("position-area: block-end")) {
-      pop.addEventListener("toggle", (e) => {
-        if (e.newState === "open") positionFallback();
-      });
-      window.addEventListener("resize", () => {
-        if (pop.matches(":popover-open")) positionFallback();
-      }, { passive: true });
-    }
-  } else {
-    const setOpen = (open) => {
-      pop.classList.toggle(":popover-open", open);
-      btn.setAttribute("aria-expanded", open ? "true" : "false");
-      if (open) positionFallback();
-    };
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      setOpen(!pop.classList.contains(":popover-open"));
-    });
-    document.addEventListener("click", (e) => {
-      if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
-        setOpen(false);
-      }
-    });
-    document.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
-        setOpen(false);
-        btn.focus();
-      }
-    });
+function initShortcutsDialog() {
+  const dlg = els.shortcutsDialog;
+  if (dlg) {
+    initDialogClosedByFallback(dlg);
+    dlg.addEventListener("close", () => { dlg.returnValue = ""; });
   }
+  els.suiteShortcutsBtn?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    if (dlg && !dlg.open) dlg.showModal();
+  });
 
   document.addEventListener("keydown", (e) => {
-    if (els.appShell.hidden || document.querySelector("dialog[open]")) return;
+    if (els.appShell.hidden) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
 
+    const openModal = document.querySelector("dialog:modal, dialog[open]");
     if (e.key === "?") {
+      if (openModal && openModal !== dlg) return;
+      if (!dlg) return;
       e.preventDefault();
-      if (typeof pop.togglePopover === "function") {
-        pop.togglePopover();
+      if (dlg.open) {
+        dlg.close("");
       } else {
-        const next = !pop.classList.contains(":popover-open");
-        pop.classList.toggle(":popover-open", next);
-        if (next) positionFallback();
+        closeSuiteSwitcherPopover();
+        dlg.showModal();
       }
       return;
     }
+
+    if (openModal) return;
 
     if (e.key === "/") {
       e.preventDefault();
@@ -1032,7 +986,7 @@ function initShortcutsPopover() {
   });
 }
 
-initShortcutsPopover();
+initShortcutsDialog();
 wireAnchoredPopover(els.pinnedTurnsBtn, els.pinnedTurnsPopover, "pinned-pop", { alignEnd: true, maxWidth: 360 });
 wireAnchoredPopover(els.newArtifactBtn, els.newArtifactPopover, "artifact-pop", { alignEnd: false, maxWidth: 300 });
 
@@ -1427,10 +1381,10 @@ function renderUploads() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "upload-del";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.title = "Delete file";
     delBtn.setAttribute("aria-label", `Delete ${u.filename}`);
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", () => {
       const topicId = state.activeTopicId;
       const origIdx = state.uploads.findIndex((x) => x.id === u.id);
@@ -1596,9 +1550,9 @@ function renderPendingAttachments() {
     label.title = staged.name;
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.className = "upload-del";
-    rm.textContent = "✕";
+    rm.className = "btn-chip-close btn-icon-danger";
     rm.setAttribute("aria-label", `Remove ${staged.name}`);
+    rm.append(makeUiIcon("close", "ui-icon-sm"));
     rm.addEventListener("click", () => {
       if (staged.previewUrl) URL.revokeObjectURL(staged.previewUrl);
       state.stagedFiles = state.stagedFiles.filter((s) => s.id !== staged.id);
@@ -1627,9 +1581,9 @@ function renderPendingAttachments() {
     label.title = name;
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.className = "upload-del";
-    rm.textContent = "✕";
+    rm.className = "btn-chip-close btn-icon-danger";
     rm.setAttribute("aria-label", `Remove ${name}`);
+    rm.append(makeUiIcon("close", "ui-icon-sm"));
     rm.addEventListener("click", () => {
       state.pendingAttachments = state.pendingAttachments.filter((n) => n !== name);
       renderPendingAttachments();
@@ -1947,10 +1901,10 @@ function renderArtifacts() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "artifact-del-btn";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger artifact-del-btn";
     delBtn.title = "Delete practice test";
     delBtn.setAttribute("aria-label", `Delete ${art.title}`);
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
 
     li.append(sideBtn, delBtn);
@@ -2030,10 +1984,10 @@ function renderArtifacts() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "artifact-del-btn";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger artifact-del-btn";
     delBtn.title = "Delete artifact";
     delBtn.setAttribute("aria-label", `Delete ${art.title}`);
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
 
     li.append(sideBtn, delBtn);
@@ -3154,9 +3108,9 @@ function showToast(
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "toast-close-btn";
+  closeBtn.className = "btn-icon btn-icon-ghost toast-close-btn";
   closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.textContent = "✕";
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true }));
   toast.append(closeBtn);
 
@@ -4633,11 +4587,11 @@ async function openUsageDialog(selectedMonth = "") {
   }
 }
 
-els.logoutBtn.addEventListener("click", handleLogout);
-els.mobileLogoutBtn.addEventListener("click", handleLogout);
 $("suite-logout-btn")?.addEventListener("click", handleLogout);
-els.adminUsageBtn.addEventListener("click", () => openUsageDialog(""));
-els.mobileUsageBtn.addEventListener("click", () => openUsageDialog(""));
+els.adminUsageBtn?.addEventListener("click", () => {
+  closeSuiteSwitcherPopover();
+  openUsageDialog("");
+});
 els.usageMonthSelect?.addEventListener("change", () => {
   openUsageDialog(els.usageMonthSelect.value);
 });
@@ -4667,13 +4621,9 @@ async function bootAuthenticated() {
   renderMemberQuota();
   els.authView.hidden = true;
   els.appShell.hidden = false;
-  const badgeText = `${me.user.name} (${me.user.role})`;
-  els.userBadge.textContent = badgeText;
-  els.mobileUserBadge.textContent = badgeText;
   updateSuiteAccountUser(me.user.email || me.user.name);
   const isAdmin = me.user.role === "admin";
-  els.adminUsageBtn.hidden = !isAdmin;
-  els.mobileUsageBtn.hidden = !isAdmin;
+  if (els.adminUsageBtn) els.adminUsageBtn.hidden = !isAdmin;
 
   const list = await api("/api/topics");
   state.topics = list.topics;

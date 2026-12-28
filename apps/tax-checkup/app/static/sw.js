@@ -1,15 +1,15 @@
 /* Service Worker for Tax Checkup PWA — resilient to offline mode and sleeping host (Wake Hub). */
-const SHELL_CACHE = "tax-checkup-shell-v10";
+const SHELL_CACHE = "tax-checkup-shell-v12";
 const DATA_CACHE = "tax-checkup-data-v9";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=10",
-  "/static/markdown.js?v=10",
-  "/static/charts.js?v=10",
-  "/static/app.js?v=10",
+  "/static/styles.css?v=12",
+  "/static/markdown.js?v=12",
+  "/static/charts.js?v=12",
+  "/static/app.js?v=12",
 ];
 
 const CACHEABLE_API_PATHS = new Set([

@@ -9,11 +9,16 @@ const UI_ICON_PATHS = {
   "arrow-up-right": "M5 11L11 5M6 5h5v5",
   "chevron-left": "M10 3.5L5.5 8 10 12.5",
   "chevron-right": "M6 3.5L10.5 8 6 12.5",
+  close: "M4 4l8 8M12 4l-8 8",
 };
 
-export function makeUiIcon(kind) {
+export function makeUiIcon(kind, extraClass = "") {
+  const isSmall = String(extraClass || "").includes("ui-icon-sm");
+  const size = isSmall ? "12" : "14";
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");

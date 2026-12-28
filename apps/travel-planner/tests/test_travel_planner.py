@@ -1856,19 +1856,29 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v14
+    # Verify static cache-busters & sw.js v17
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v14" in sw_text
-    assert "/static/travel_utils.js?v=14" in sw_text
-    assert not re.search(r"\?v=(?:[1-9]|1[0-3])\b", sw_text)
+    assert "travel-plan-shell-v17" in sw_text
+    assert "/static/travel_utils.js?v=17" in sw_text
+    assert not re.search(r"\?v=(?:[1-9]|1[0-6])\b", sw_text)
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=15" in index_html
-    assert "/static/app.js?v=14" in index_html
-    assert not re.search(r"\?v=(?:[1-9]|1[0-3])\b", index_html)
+    assert "/static/styles.css?v=17" in index_html
+    assert "/static/app.js?v=17" in index_html
+    assert not re.search(r"\?v=(?:[1-9]|1[0-6])\b", index_html)
+    assert '<header class="topbar no-print">' in index_html
+    assert 'id="shortcuts-dialog"' in index_html
+    assert 'id="suite-shortcuts-btn"' in index_html
+    assert 'id="suite-account-section"' in index_html
+    assert 'id="user-badge"' not in index_html
+    assert 'id="logout-btn"' not in index_html
+    assert 'id="shortcuts-btn"' not in index_html
+    assert 'id="shortcuts-popover"' not in index_html
+    assert "robot-icon" in index_html
+    assert "btn-ai" in index_html
     plan_html = alice.get("/plan").text
-    assert "/static/plan.css?v=14" in plan_html
-    assert "/static/plan.js?v=14" in plan_html
-    assert not re.search(r"\?v=(?:[1-9]|1[0-3])\b", plan_html)
+    assert "/static/plan.css?v=17" in plan_html
+    assert "/static/plan.js?v=17" in plan_html
+    assert not re.search(r"\?v=(?:[1-9]|1[0-6])\b", plan_html)
 
 
 def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
@@ -1877,7 +1887,7 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
 
-    # 1. Decision dialog DOM structure & progressive disclosure elements
+    # 1. Decision dialog DOM structure, Autofill/Manual toggle & progressive disclosure elements
     dec_dialog_match = re.search(
         r'<dialog id="decision-dialog"[^>]*>(.*?)</dialog>',
         index_html,
@@ -1887,10 +1897,20 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     dec_dialog_html = dec_dialog_match.group(1)
 
     for required_id in (
+        'id="dec-mode-toggle"',
+        'id="dec-mode-autofill-btn"',
+        'id="dec-mode-manual-btn"',
+        'id="dec-autofill-pane"',
+        'id="dec-manual-pane"',
+        'id="dec-autofilled-banner"',
         'id="dec-prefill-bar"',
         'id="dec-prefill-dot"',
         'id="dec-prefill-status"',
         'id="dec-prefill-btn"',
+        'id="dec-extract-zone"',
+        'id="dec-snippet-input"',
+        'id="dec-extract-preview-chip"',
+        'id="dec-extract-clear-file"',
         'id="dec-title-input"',
         'id="dec-summary-input"',
         'id="dec-apply-legs-box"',
@@ -1910,8 +1930,8 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     assert details_match, '<details id="dec-booking-details" class="decision-booking-details"> missing'
     details_html = details_match.group(1)
     assert "<summary>Booking &amp; confirmation details (optional)</summary>" in details_html
+    assert 'id="dec-extract-zone"' not in details_html, "#dec-extract-zone should live in Autofill pane, not buried in <details>"
     for nested_id in (
-        'id="dec-extract-zone"',
         'id="dec-conf-input"',
         'id="dec-cost-input"',
         'id="dec-currency-select"',
@@ -1919,6 +1939,19 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
         'id="dec-attach-select"',
     ):
         assert nested_id in details_html, f"{nested_id} must live inside #dec-booking-details"
+
+    # Also verify Option & Schedule modals expose unified Autofill/Manual toggle & snippet textareas
+    for modal_prefix in ("opt", "sched"):
+        for req_id in (
+            f'id="{modal_prefix}-mode-toggle"',
+            f'id="{modal_prefix}-autofill-pane"',
+            f'id="{modal_prefix}-manual-pane"',
+            f'id="{modal_prefix}-snippet-input"',
+            f'id="{modal_prefix}-extract-preview-chip"',
+            f'id="{modal_prefix}-extract-clear-file"',
+            f'id="{modal_prefix}-autofilled-banner"',
+        ):
+            assert req_id in index_html, f"{req_id} missing from index.html"
 
     # Non-auth autofill suppression on #decision-form & its text/number/url/date inputs
     assert '<form id="decision-form" method="dialog" autocomplete="off">' in dec_dialog_html
@@ -1983,16 +2016,15 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     assert 'decStatusSelect.value === "booked"' in app_js
     assert "decStartDateWrap.hidden = !decApplyLegsCheck.checked" in app_js
     assert 'zone.closest("[hidden]")' in app_js
-    assert 'zone?.closest("details")' in app_js
 
-    # 4. Zero stale cache-busters (?v=1..13) across all static HTML/JS files
+    # 4. Zero stale cache-busters (?v=1..16) across all static HTML/JS files
     for static_file in sorted(static_dir.iterdir()):
         if static_file.suffix not in {".html", ".js"}:
             continue
         text = static_file.read_text(encoding="utf-8")
-        stale = re.findall(r"\?v=(?:[1-9]|1[0-3])\b", text)
+        stale = re.findall(r"\?v=(?:[1-9]|1[0-6])\b", text)
         assert not stale, f"Stale cache-buster(s) {stale} in {static_file.name}"
-    assert "travel-plan-shell-v14" in (static_dir / "sw.js").read_text(encoding="utf-8")
+    assert "travel-plan-shell-v17" in (static_dir / "sw.js").read_text(encoding="utf-8")
 
 
 def test_helium_decision_prefill_endpoint_and_normalization(tmp_path: Path) -> None:

@@ -38,8 +38,14 @@ from app.auth import (
     verify_google_credential,
 )
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import Database, normalize_ein, normalize_org_key
-from app.extractor import ExtractionError, extract_donation_receipt, extract_pdf_text_local
+from app.db import Database, format_ein, normalize_ein, normalize_org_key
+from app.extractor import (
+    MAX_EXTRACT_BYTES,
+    ExtractionError,
+    extract_donation_receipt,
+    extract_org_profile,
+    extract_pdf_text_local,
+)
 from app.parsers import parse_giving_csv
 from app.portfolio_bridge import fetch_portfolio_context
 from app.prompts import (
@@ -625,6 +631,89 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    @app.post("/api/orgs/extract")
+    async def api_extract_org(
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        lookup_propublica: bool = Form(default=True),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        clean_text = (text or "").strip()[:16000]
+        raw: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None:
+            raw = await file.read()
+            mime_type = file.content_type or ""
+            filename = file.filename or ""
+            if len(raw) > MAX_EXTRACT_BYTES:
+                raise HTTPException(status_code=413, detail="File exceeds 12 MiB limit.")
+            if not raw:
+                if not clean_text:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+                raw = None
+
+        if raw is None and not clean_text:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide a charity name, URL, blurb, or screenshot/PDF to extract.",
+            )
+
+        causes = db.list_causes(user["id"])
+        try:
+            extracted = await asyncio.to_thread(
+                extract_org_profile,
+                cfg,
+                raw,
+                text=clean_text,
+                mime_type=mime_type,
+                filename=filename,
+                causes=causes,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        propublica_info: dict[str, Any] | None = None
+        if lookup_propublica:
+            target_ein = normalize_ein(extracted.get("ein"))
+            candidates: list[dict[str, Any]] = []
+            try:
+                if not target_ein and len(extracted.get("name") or "") >= 2:
+                    candidates = await asyncio.to_thread(search_nonprofits, extracted["name"], limit=5)
+                    if candidates:
+                        ckey = normalize_org_key(extracted["name"])
+                        exact = [c for c in candidates if normalize_org_key(c["name"]) == ckey]
+                        if exact:
+                            target_ein = exact[0]["ein"]
+                        elif len(candidates) == 1:
+                            target_ein = candidates[0]["ein"]
+
+                if target_ein:
+                    res = await asyncio.to_thread(fetch_org_990, target_ein)
+                    org_meta = res.get("org_meta") or {}
+                    filings = res.get("filings") or []
+                    extracted["ein"] = res["ein"]
+                    extracted["ein_formatted"] = format_ein(res["ein"])
+                    if not extracted["name"] and org_meta.get("name"):
+                        extracted["name"] = str(org_meta["name"])[:160]
+                    propublica_info = {
+                        "matched": True,
+                        "ein": res["ein"],
+                        "ein_formatted": format_ein(res["ein"]),
+                        "org_meta": org_meta,
+                        "filings_count": len(filings),
+                        "latest_990": filings[0] if filings else None,
+                    }
+                elif candidates:
+                    propublica_info = {
+                        "matched": False,
+                        "candidates": candidates,
+                    }
+            except ProPublicaError as exc:
+                logger.debug("Optional ProPublica enrichment skipped during org extract: %s", exc)
+
+        return {**extracted, "propublica": propublica_info}
+
     @app.get("/api/orgs/{org_id}")
     def api_get_org(org_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         org = db.get_org(user["id"], org_id)
@@ -1144,13 +1233,41 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/extract-receipt")
     async def api_extract_receipt(
-        file: UploadFile = File(...),
+        file: UploadFile | None = File(default=None),
+        text: str = Form(default=""),
+        entry_kind: str = Form(default=""),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        raw = await file.read()
+        clean_text = (text or "").strip()[:16000]
+        raw: bytes | None = None
+        mime_type = ""
+        filename = ""
+        if file is not None:
+            raw = await file.read()
+            mime_type = file.content_type or ""
+            filename = file.filename or ""
+            if len(raw) > MAX_EXTRACT_BYTES:
+                raise HTTPException(status_code=413, detail="File exceeds 12 MiB limit.")
+            if not raw:
+                if not clean_text:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+                raw = None
+
+        if raw is None and not clean_text:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide receipt text or upload an image/PDF to extract.",
+            )
+
         try:
-            return extract_donation_receipt(
-                cfg, raw, mime_type=file.content_type or "", filename=file.filename or ""
+            return await asyncio.to_thread(
+                extract_donation_receipt,
+                cfg,
+                raw,
+                text=clean_text,
+                mime_type=mime_type,
+                filename=filename,
+                default_entry_kind=entry_kind.strip().lower(),
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc

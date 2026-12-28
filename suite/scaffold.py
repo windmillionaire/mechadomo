@@ -509,21 +509,36 @@ def _render_index_html(key: str, name: str, tagline: str) -> str:
   <div id="app-shell" class="app-shell" hidden>
     <header class="topbar">
       <div class="topbar-left">
+        <h1 class="brand-name">{name}</h1>
+      </div>
+      <div class="topbar-right">
         <button
           id="suite-switcher-btn"
           type="button"
-          class="btn-icon"
+          class="btn-icon suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="Switch Personal Toolbox app"
-        >&#8862;</button>
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
-          <div id="suite-switcher-list" class="suite-list"></div>
+          aria-label="App menu &amp; Personal Suite"
+          title="Personal Suite &amp; Account"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <div id="suite-switcher-list" class="suite-list"></div>
+          </div>
+          <div class="suite-account-section">
+            <div id="suite-account-user" class="suite-account-user muted" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <span>Sign Out</span>
+            </button>
+          </div>
         </nav>
-        <h1 class="app-title">{name}</h1>
-      </div>
-      <div class="topbar-right">
-        <span id="user-badge" class="muted"></span>
-        <button id="signout-btn" type="button" class="btn btn-sm">Sign out</button>
       </div>
     </header>
 
@@ -701,26 +716,36 @@ body {{
 }}
 
 .topbar {{
+  min-block-size: 54px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.65rem 1.1rem;
+  flex-wrap: nowrap;
+  gap: 0.65rem;
+  padding: 0.45rem max(0.85rem, env(safe-area-inset-right, 0px)) 0.45rem max(0.85rem, env(safe-area-inset-left, 0px));
+  padding-top: max(0.45rem, env(safe-area-inset-top, 0px));
   background: var(--surface);
   border-bottom: 1px solid var(--border);
+  position: relative;
+  z-index: 25;
 }}
 
 .topbar-left,
 .topbar-right {{
   display: flex;
   align-items: center;
-  gap: 0.6rem;
+  gap: 0.5rem;
   min-width: 0;
+  flex-wrap: nowrap;
 }}
 
-.app-title {{
+.brand-name {{
   margin: 0;
-  font-size: 1.05rem;
+  font-size: 1rem;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: var(--text);
+  white-space: nowrap;
 }}
 
 .btn {{
@@ -758,6 +783,11 @@ body {{
   display: block;
 }}
 
+.ui-icon-sm {{
+  width: 12px;
+  height: 12px;
+}}
+
 .btn-icon {{
   min-inline-size: max(30px, var(--target-size));
   min-block-size: max(30px, var(--target-size));
@@ -765,35 +795,89 @@ body {{
   display: inline-grid;
   place-items: center;
   line-height: 1;
-  font-weight: 400;
-  font-size: 0.9rem;
   color: var(--muted);
   background: transparent;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  cursor: pointer;
+  text-box: normal;
   flex-shrink: 0;
+  cursor: pointer;
 }}
 
-.btn-icon:hover {{
+.btn-icon svg {{
+  display: block;
+}}
+
+.btn-icon:hover:where(:not(:disabled)) {{
   color: var(--text);
   background: var(--surface-2);
 }}
 
+.btn-icon-ghost {{
+  border-color: transparent;
+}}
+
+.btn-icon-danger:hover:where(:not(:disabled)) {{
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--border));
+}}
+
+.btn-chip-close {{
+  width: 20px;
+  height: 20px;
+  min-inline-size: 20px;
+  min-block-size: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  display: inline-grid;
+  place-items: center;
+  background: transparent;
+  color: var(--muted);
+  text-box: normal;
+  flex-shrink: 0;
+  cursor: pointer;
+  position: relative;
+}}
+
+.btn-chip-close svg {{
+  display: block;
+}}
+
+.btn-chip-close:hover:where(:not(:disabled)) {{
+  color: var(--text);
+  background: var(--surface-2);
+}}
+
+.btn-chip-close.btn-icon-danger:hover:where(:not(:disabled)) {{
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}}
+
+@media (pointer: coarse) {{
+  .btn-chip-close::after {{
+    content: "";
+    position: absolute;
+    inset: -12px -10px;
+  }}
+}}
+
 .suite-popover {{
-  padding: 0.4rem;
-  min-width: 210px;
+  padding: 0.45rem;
+  min-width: 220px;
   border-radius: var(--radius);
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.14);
 }}
 
 @supports (position-area: block-end) {{
   .suite-popover {{
     inset: auto;
     margin: 6px 0 0 0;
-    position-area: block-end span-inline-end;
+    position-area: block-end span-inline-start;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
   }}
 }}
@@ -801,15 +885,61 @@ body {{
 @supports not (position-area: block-end) {{
   .suite-popover:is(:popover-open, .\\:popover-open) {{
     position: fixed;
-    inset: var(--suite-pop-top, 56px) auto auto var(--suite-pop-left, 12px);
+    inset: var(--suite-pop-top, 56px) var(--suite-pop-right, 12px) auto auto;
     margin: 0;
   }}
+}}
+
+.suite-popover-header {{
+  padding: 0.25rem 0.55rem 0.35rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
 }}
 
 .suite-list {{
   display: flex;
   flex-direction: column;
   gap: 0.2rem;
+}}
+
+.suite-account-section {{
+  margin-top: 0.45rem;
+  padding-top: 0.45rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}}
+
+.suite-account-user {{
+  padding: 0.15rem 0.55rem;
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+
+.suite-logout-action {{
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0.45rem 0.55rem;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+}}
+
+.suite-logout-action:hover {{
+  background: var(--surface-2);
 }}
 
 .suite-link {{
@@ -896,6 +1026,30 @@ def _render_app_js() -> str:
   "use strict";
 
   const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+  const UI_ICON_PATHS = {
+    close: "M4 4l8 8M12 4l-8 8",
+    "arrow-left": "M13 8H3M7 4L3 8l4 4",
+    "arrow-right": "M3 8h10M9 4l4 4-4 4",
+    "arrow-up-right": "M5 11L11 5M6 5h5v5",
+  };
+
+  function makeUiIcon(kind, extraClass = "") {
+    const ns = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", "1.85");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(ns, "path");
+    path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS.close);
+    svg.append(path);
+    return svg;
+  }
+
   const state = {
     publicConfig: null,
     user: null,
@@ -911,9 +1065,10 @@ def _render_app_js() -> str:
     appShell: document.getElementById("app-shell"),
     suiteBtn: document.getElementById("suite-switcher-btn"),
     suitePopover: document.getElementById("suite-switcher-popover"),
+    suiteAppsSection: document.getElementById("suite-apps-section"),
     suiteList: document.getElementById("suite-switcher-list"),
-    userBadge: document.getElementById("user-badge"),
-    signoutBtn: document.getElementById("signout-btn"),
+    suiteAccountUser: document.getElementById("suite-account-user"),
+    suiteLogoutBtn: document.getElementById("suite-logout-btn"),
     noteForm: document.getElementById("note-form"),
     noteInput: document.getElementById("note-input"),
     statusBanner: document.getElementById("status-banner"),
@@ -924,7 +1079,7 @@ def _render_app_js() -> str:
     if (!els.suiteBtn || !els.suitePopover) return;
     const rect = els.suiteBtn.getBoundingClientRect();
     els.suitePopover.style.setProperty("--suite-pop-top", `${Math.round(rect.bottom + 6)}px`);
-    els.suitePopover.style.setProperty("--suite-pop-left", `${Math.round(rect.left)}px`);
+    els.suitePopover.style.setProperty("--suite-pop-right", `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`);
   }
 
   if (els.suitePopover) {
@@ -1007,6 +1162,7 @@ def _render_app_js() -> str:
   function renderSuiteSwitcher() {
     els.suiteList.textContent = "";
     const apps = state.suite?.suite_apps || [];
+    if (els.suiteAppsSection) els.suiteAppsSection.hidden = apps.length === 0;
     for (const app of apps) {
       const a = document.createElement("a");
       a.className = "suite-link";
@@ -1038,7 +1194,10 @@ def _render_app_js() -> str:
   async function enterApp(payload) {
     state.user = payload.user;
     state.suite = payload.suite || null;
-    els.userBadge.textContent = state.user?.email || "";
+    if (els.suiteAccountUser) {
+      els.suiteAccountUser.textContent = state.user?.email || "";
+      els.suiteAccountUser.hidden = !state.user?.email;
+    }
     renderSuiteSwitcher();
     els.authGate.hidden = true;
     els.appShell.hidden = false;
@@ -1063,7 +1222,8 @@ def _render_app_js() -> str:
     }
   });
 
-  els.signoutBtn.addEventListener("click", async () => {
+  els.suiteLogoutBtn.addEventListener("click", async () => {
+    try { els.suitePopover?.hidePopover?.(); } catch {}
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     showAuthGate();
   });

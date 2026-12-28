@@ -2340,3 +2340,129 @@ def test_manage_tags_merge_folds_duplicates_and_retags_history(tmp_path: Path) -
 
     for pulse in client.get("/api/pulses?date=2026-12-24").json()["pulses"]:
         assert pulse["tags"] == ["exercised"]
+
+
+def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: Path) -> None:
+    import base64
+    from dataclasses import replace
+    from unittest.mock import MagicMock, patch
+
+    from toolbox_core.testing import audit_close_button_glyphs
+
+    cfg = replace(_make_settings(tmp_path), gemini_api_key="test-gemini-key")
+    app = create_focus_app(cfg, coach_runner=FakeCoachRunner("ok"))
+    anon = TestClient(app)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    png_bytes = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+    )
+
+    def _mock_gemini(payload: dict[str, Any]) -> MagicMock:
+        m = MagicMock()
+        m.ok = True
+        m.status_code = 200
+        m.json.return_value = {
+            "candidates": [{"content": {"parts": [{"text": json.dumps(payload)}]}}]
+        }
+        return m
+
+    # Unauth & empty validation
+    for route in ("/api/medications/extract", "/api/experiments/extract"):
+        assert anon.post(route, data={"text": "sample"}).status_code == 401
+        assert client.post(route).status_code == 400
+
+    # 1. POST /api/medications/extract (Rx bottle photo -> normalized fields + photo purged)
+    med_payload = {
+        "name": "Vyvanse",
+        "dose": "30mg",
+        "med_type": "stimulant",
+        "notes": "Take 1 capsule every morning with breakfast",
+    }
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(med_payload)):
+        r_med = client.post(
+            "/api/medications/extract",
+            files={"file": ("rx_bottle.png", png_bytes, "image/png")},
+        )
+    assert r_med.status_code == 200, r_med.text
+    med_body = r_med.json()
+    assert med_body["ok"] is True
+    assert med_body["photo_purged"] is True
+    assert med_body["extracted"] == med_payload
+
+    # Text-only medication extraction + fallback normalization on unknown med_type
+    with patch(
+        "toolbox_core.gemini_extract.requests.post",
+        return_value=_mock_gemini({"name": "Magnesium Glycinate", "dose": "400mg", "med_type": "supplement", "notes": "bedtime"}),
+    ):
+        r_med_txt = client.post("/api/medications/extract", data={"text": "Magnesium Glycinate 400mg bedtime"})
+    assert r_med_txt.status_code == 200
+    assert r_med_txt.json()["photo_purged"] is False
+    assert r_med_txt.json()["extracted"]["med_type"] == "supplement"
+
+    # 2. POST /api/experiments/extract (therapy note screenshot + trial_days snapping)
+    exp_payload = {
+        "name": "Phone in hallway for 20m",
+        "rule": "Leave phone outside the room during the first 20-minute study block.",
+        "area": "focus",
+        "effort": "low",
+        "trial_days": 10,  # snaps to nearest valid option (7)
+    }
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(exp_payload)):
+        r_exp = client.post(
+            "/api/experiments/extract",
+            files={"file": ("adhd_tip.png", png_bytes, "image/png")},
+            data={"mode": "experiment"},
+        )
+    assert r_exp.status_code == 200, r_exp.text
+    exp_body = r_exp.json()
+    assert exp_body["ok"] is True
+    assert exp_body["photo_purged"] is True
+    assert exp_body["extracted"]["name"] == "Phone in hallway for 20m"
+    assert exp_body["extracted"]["area"] == "focus"
+    assert exp_body["extracted"]["effort"] == "low"
+    assert exp_body["extracted"]["trial_days"] == 7
+
+    # Habit mode text-only extraction
+    habit_payload = {
+        "name": "Morning protein before meds",
+        "rule": "Eat 20g+ protein within 30 minutes of taking morning medication.",
+        "area": "meds",
+        "effort": "low",
+        "trial_days": 14,
+    }
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(habit_payload)):
+        r_hab = client.post("/api/experiments/extract", data={"text": "Protein before Vyvanse", "mode": "habit"})
+    assert r_hab.status_code == 200
+    assert r_hab.json()["extracted"]["area"] == "meds"
+    assert r_hab.json()["extracted"]["trial_days"] == 14
+
+    # 3. Missing GEMINI_API_KEY returns graceful 503
+    no_key_cfg = replace(_make_settings(tmp_path / "nokey"), gemini_api_key="")
+    c_nokey = TestClient(create_focus_app(no_key_cfg, coach_runner=FakeCoachRunner("ok")))
+    _login_as(c_nokey, no_key_cfg, "admin@example.com")
+    r_503 = c_nokey.post("/api/medications/extract", data={"text": "Vyvanse 30mg"})
+    assert r_503.status_code == 503
+    assert "GEMINI_API_KEY" in r_503.json()["detail"]
+
+    # 4. Canonical SVG close-button audit, cache-busting, Autofill toggles, and untouched #pulse-form
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    assert audit_close_button_glyphs(static_dir) == []
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
+
+    assert "btn btn-icon icon-btn" not in html
+    assert ".btn-chip-close" in css
+    assert 'id="add-med-mode-toggle"' in html
+    assert 'id="edit-med-mode-toggle"' in html
+    assert 'id="exp-mode-toggle"' in html
+    assert 'id="pulse-form"' in html
+    assert '/static/styles.css?v=19"' in html
+    assert '/static/app.js?v=19"' in html
+    assert 'from "/static/charts.js?v=17"' in app_js
+    assert 'SHELL_CACHE = "focus-lab-shell-v20"' in sw_js
+    for asset in ('"/static/styles.css?v=19"', '"/static/charts.js?v=17"', '"/static/app.js?v=19"'):
+        assert asset in sw_js

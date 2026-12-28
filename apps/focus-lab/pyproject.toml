@@ -13,6 +13,7 @@ dependencies = [
     "personal-toolbox-core",
     "fastapi>=0.115.0",
     "uvicorn[standard]>=0.34.0",
+    "python-multipart>=0.0.20",
     "google-auth>=2.38.0",
     "requests>=2.32.0",
     "itsdangerous>=2.2.0",
@@ -41,4 +42,4 @@ pythonpath = ["."]
 extend = "../../ruff.toml"
 
 [tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["fastapi.Depends"]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]

@@ -1306,6 +1306,90 @@ def test_custom_prompt_override_active_tab_and_sandbox_isolation(tmp_path: Path,
     assert not (iso_dir / "conversation_summaries.db").exists()
 
 
+def test_holding_autofill_text_only_and_text_plus_image_via_toolbox_core(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    import app.extractor as extractor_mod
+
+    cfg = replace(_make_settings(tmp_path), gemini_api_key="test-gemini-key")
+    app = create_portfolio_app(cfg)
+    alice = TestClient(app)
+    _login(alice, "alice@example.com")
+
+    # Reject empty request with neither text nor file
+    empty_res = alice.post("/api/holdings/extract-screenshot", data={"mode": "single", "stage": "false"})
+    assert empty_res.status_code == 400
+
+    captured_calls: list[dict] = []
+
+    def fake_extract_structured_json(**kwargs):
+        captured_calls.append(kwargs)
+        return {
+            "account_name": "Schwab Taxable",
+            "institution": "Charles Schwab",
+            "account_mask": "12345678",
+            "as_of_date": "2026-12-28",
+            "notes": "Parsed cleanly",
+            "holdings": [
+                {
+                    "ticker": "AAPL",
+                    "name": "Apple Inc.",
+                    "shares": 150,
+                    "price_usd": 240.0,
+                    "market_value_usd": 36000.0,
+                    "cost_basis_usd": 9000.0,
+                    "rebalance_policy": "attrition_only",
+                    "daf_priority": True,
+                    "is_cash": False,
+                    "has_short_term_lots": False,
+                }
+            ],
+        }
+
+    monkeypatch.setattr(extractor_mod, "extract_structured_json", fake_extract_structured_json)
+
+    # 1. Text-only extraction (no file upload)
+    text_res = alice.post(
+        "/api/holdings/extract-screenshot",
+        data={
+            "text": "Legacy AAPL 150 shares @ $240, cost basis $9k, prefer for DAF gifting",
+            "mode": "single",
+            "stage": "false",
+        },
+    )
+    assert text_res.status_code == 200
+    body = text_res.json()
+    assert body["model"] == "gemini-helium"
+    assert body["extracted"]["account_mask"] == "****5678"
+    h0 = body["extracted"]["holdings"][0]
+    assert h0["ticker"] == "AAPL"
+    assert h0["shares"] == 150.0
+    assert h0["market_value_usd"] == 36000.0
+    assert h0["cost_basis_usd"] == 9000.0
+    assert h0["rebalance_policy"] == "attrition_only"
+    assert h0["daf_priority"] is True
+    assert captured_calls[0]["media_bytes"] is None
+    assert "Legacy AAPL 150 shares" in captured_calls[0]["text"]
+
+    # 2. Combined text + screenshot extraction
+    fake_png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 64
+    combo_res = alice.post(
+        "/api/holdings/extract-screenshot",
+        files={"file": ("lot.png", fake_png, "image/png")},
+        data={
+            "text": "Hold this position for DAF gifting",
+            "mode": "single",
+            "stage": "false",
+        },
+    )
+    assert combo_res.status_code == 200
+    assert len(captured_calls) == 2
+    assert captured_calls[1]["media_bytes"] == fake_png
+    assert captured_calls[1]["mime_type"] == "image/png"
+    assert "Hold this position for DAF gifting" in captured_calls[1]["text"]
+
+
+
 
 
 

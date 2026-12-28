@@ -70,6 +70,9 @@ const state = {
   activeLightboxLesson: null,
   illustrationContext: null,
   editingCardId: null,
+  cardModalMode: "autofill",
+  cardAutofillFile: null,
+  cardAutofillBusy: false,
   offlineMode: false,
   pendingSyncCount: 0,
   quizLoading: false,
@@ -84,6 +87,7 @@ let _toastTimer = null;
 let _toastPaused = false;
 let _toastRemainingMs = 5000;
 let _toastStartedAt = 0;
+let _cardAutofillPreviewUrl = "";
 
 // ── DOM References ──────────────────────────────────────────────────────────
 
@@ -96,22 +100,19 @@ const els = {
   appShell: $("app-shell"),
   suiteSwitcherBtn: $("suite-switcher-btn"),
   suitePopover: $("suite-switcher-popover"),
+  suiteAppsSection: $("suite-apps-section"),
   suiteAppList: $("suite-app-list"),
   suitePopoverFooter: $("suite-popover-footer"),
   suiteAccountUser: $("suite-account-user"),
-  suiteAdvisorBtn: $("suite-advisor-btn"),
-  suiteNewBtn: $("suite-new-btn"),
   suiteDomainsBtn: $("suite-domains-btn"),
   suiteExportBtn: $("suite-export-btn"),
+  suiteShortcutsBtn: $("suite-shortcuts-btn"),
   suiteLogoutBtn: $("suite-logout-btn"),
   toggleAdvisorBtn: $("toggle-advisor-btn"),
   topbarShareBtn: $("topbar-share-btn"),
-  mobileAdvisorBtn: $("mobile-advisor-btn"),
   topbarNewBtn: $("topbar-new-btn"),
-  shortcutsBtn: $("shortcuts-btn"),
-  shortcutsPopover: $("shortcuts-popover"),
-  userPill: $("user-pill"),
-  logoutBtn: $("logout-btn"),
+  shortcutsDialog: $("shortcuts-dialog"),
+  shortcutsDialogClose: $("shortcuts-dialog-close"),
   workspaceLayout: $("workspace-layout"),
   workspaceMain: $("workspace-main"),
   scrollJumpControls: $("scroll-jump-controls"),
@@ -304,6 +305,20 @@ const els = {
   cardDialogTitle: $("card-dialog-title"),
   cardDialogClose: $("card-dialog-close"),
   cardDialogCancel: $("card-dialog-cancel"),
+  cardModeToggle: $("card-mode-toggle"),
+  cardModeAutofillBtn: $("card-mode-autofill-btn"),
+  cardModeManualBtn: $("card-mode-manual-btn"),
+  cardAutofillPane: $("card-autofill-pane"),
+  cardAutofillText: $("card-autofill-text"),
+  cardAutofillDropzone: $("card-autofill-dropzone"),
+  cardAutofillFile: $("card-autofill-file"),
+  cardAutofillBrowseBtn: $("card-autofill-browse-btn"),
+  cardAutofillFileChipWrap: $("card-autofill-file-chip-wrap"),
+  cardAutofillError: $("card-autofill-error"),
+  cardAutofillSubmit: $("card-autofill-submit"),
+  cardManualPane: $("card-manual-pane"),
+  cardAutofillStatus: $("card-autofill-status"),
+  cardSaveBtn: $("card-save-btn"),
   cardFrontInput: $("card-front-input"),
   cardBackInput: $("card-back-input"),
   cardHintInput: $("card-hint-input"),
@@ -367,17 +382,24 @@ function wireDialogLightDismiss(dialog) {
     dialog.returnValue = "";
   });
   if (!("closedBy" in HTMLDialogElement.prototype)) {
-    dialog.addEventListener("click", (event) => {
-      if (event.target !== dialog) return;
+    let pressedOutside = false;
+    const isOutside = (event) => {
       const rect = dialog.getBoundingClientRect();
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width;
-      if (!inside) {
+      return (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      );
+    };
+    dialog.addEventListener("pointerdown", (event) => {
+      pressedOutside = event.target === dialog && isOutside(event);
+    });
+    dialog.addEventListener("pointerup", (event) => {
+      if (pressedOutside && isOutside(event)) {
         dialog.close("cancel");
       }
+      pressedOutside = false;
     });
   }
 }
@@ -398,18 +420,14 @@ function openConfirmDialog({ title, message, confirmLabel = "Delete", danger = t
   });
 }
 
-function wireAnchoredPopover(triggerBtn, popoverEl, { alignEnd = false } = {}) {
+function wireAnchoredPopover(triggerBtn, popoverEl) {
   if (!triggerBtn || !popoverEl) return;
   const hasNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
   const updateFallbackPos = () => {
     if (CSS.supports("position-area: block-end")) return;
     const rect = triggerBtn.getBoundingClientRect();
-    const popW = Math.min(280, window.innerWidth - 24);
-    const left = alignEnd
-      ? Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW))
-      : Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
     popoverEl.style.setProperty("--suite-pop-top", `${Math.round(rect.bottom + 6)}px`);
-    popoverEl.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    popoverEl.style.setProperty("--suite-pop-right", `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`);
   };
 
   if (hasNativePopover) {
@@ -652,6 +670,7 @@ function renderSuiteSwitcher() {
   els.suiteAppList.replaceChildren();
   const suite = state.suite || {};
   const apps = Array.isArray(suite.suite_apps) ? suite.suite_apps : [];
+  if (els.suiteAppsSection) els.suiteAppsSection.hidden = apps.length === 0;
   for (const app of apps) {
     const li = document.createElement("li");
     const a = document.createElement("a");
@@ -681,7 +700,7 @@ function renderSuiteSwitcher() {
     hub.rel = "noopener noreferrer";
     const hubLbl = document.createElement("span");
     hubLbl.textContent = "Wake Hub";
-    hub.append(hubLbl, makeIconSvg("arrow-up-right"));
+    hub.append(hubLbl, makeUiIcon("arrow-up-right"));
     els.suitePopoverFooter.append(hub);
     if (suite.is_admin) {
       const admin = document.createElement("a");
@@ -691,7 +710,7 @@ function renderSuiteSwitcher() {
       admin.rel = "noopener noreferrer";
       const adminLbl = document.createElement("span");
       adminLbl.textContent = "Manage Allowlists";
-      admin.append(adminLbl, makeIconSvg("arrow-up-right"));
+      admin.append(adminLbl, makeUiIcon("arrow-up-right"));
       els.suitePopoverFooter.append(admin);
     }
   } else {
@@ -699,9 +718,8 @@ function renderSuiteSwitcher() {
   }
 
   if (state.user) {
-    els.userPill.textContent = state.user.email;
-    els.suiteAccountUser.textContent = state.user.email;
-    els.suiteAccountUser.hidden = false;
+    els.suiteAccountUser.textContent = state.user.email || "";
+    els.suiteAccountUser.hidden = !state.user.email;
   }
 }
 
@@ -709,8 +727,9 @@ function renderSuiteSwitcher() {
 
 let _applyingHistory = false;
 
-function makeIconSvg(kind, extraClass = "") {
+function makeUiIcon(kind, extraClass = "") {
   const paths = {
+    close: "M4 4l8 8M12 4l-8 8",
     check: "M3.2 8.4 L6.5 11.7 L12.8 4.6",
     x: "M4 4l8 8M12 4l-8 8",
     bookmark: "M4 2.5h8v11L8 10.7 4 13.5z",
@@ -720,9 +739,13 @@ function makeIconSvg(kind, extraClass = "") {
     "chevron-right": "M6 3.5L10.5 8 6 12.5",
     "corner-down-right": "M4 3v6h8M9 6l3 3-3 3",
   };
+  const isSm = /\bui-icon-sm\b/.test(extraClass);
+  const size = isSm ? "12" : "14";
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
   svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -737,7 +760,7 @@ function makeIconSvg(kind, extraClass = "") {
 }
 
 function makeCheckSvg() {
-  return makeIconSvg("check", "check-icon");
+  return makeUiIcon("check", "check-icon");
 }
 
 function setButtonWithCheck(btn, label) {
@@ -751,6 +774,70 @@ function setTileLabel(btn, text) {
   const span = btn.querySelector("span");
   if (span) span.textContent = text;
   else btn.textContent = text;
+}
+
+function makeRobotIcon(size = 14) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const ant = document.createElementNS(ns, "line");
+  ant.setAttribute("x1", "12");
+  ant.setAttribute("y1", "3.4");
+  ant.setAttribute("x2", "12");
+  ant.setAttribute("y2", "6.5");
+
+  const bulb = document.createElementNS(ns, "circle");
+  bulb.setAttribute("cx", "12");
+  bulb.setAttribute("cy", "2.9");
+  bulb.setAttribute("r", "1.25");
+  bulb.setAttribute("fill", "currentColor");
+  bulb.setAttribute("stroke", "none");
+
+  const head = document.createElementNS(ns, "rect");
+  head.setAttribute("x", "4.5");
+  head.setAttribute("y", "6.5");
+  head.setAttribute("width", "15");
+  head.setAttribute("height", "12.5");
+  head.setAttribute("rx", "3.5");
+
+  const ears = document.createElementNS(ns, "path");
+  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
+
+  const eyeL = document.createElementNS(ns, "circle");
+  eyeL.setAttribute("cx", "9.25");
+  eyeL.setAttribute("cy", "12");
+  eyeL.setAttribute("r", "1.25");
+  eyeL.setAttribute("fill", "currentColor");
+  eyeL.setAttribute("stroke", "none");
+
+  const eyeR = document.createElementNS(ns, "circle");
+  eyeR.setAttribute("cx", "14.75");
+  eyeR.setAttribute("cy", "12");
+  eyeR.setAttribute("r", "1.25");
+  eyeR.setAttribute("fill", "currentColor");
+  eyeR.setAttribute("stroke", "none");
+
+  const mouth = document.createElementNS(ns, "path");
+  mouth.setAttribute("d", "M9.5 15.6h5");
+
+  svg.append(ant, bulb, head, ears, eyeL, eyeR, mouth);
+  return svg;
+}
+
+function setLabelWithRobotIcon(btn, label) {
+  const span = document.createElement("span");
+  span.textContent = label;
+  btn.replaceChildren(makeRobotIcon(14), span);
 }
 
 function renderFinishButton(isFinished) {
@@ -1016,27 +1103,15 @@ function renderHomeQuickBanners() {
         copy.append(noteEl);
       }
 
-      openBtn.append(copy, makeIconSvg("arrow-right", "resume-banner-arrow"));
+      openBtn.append(copy, makeUiIcon("arrow-right", "resume-banner-arrow"));
       openBtn.addEventListener("click", () => openSharedTopic(item.id));
 
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = "btn-icon shared-inbox-dismiss";
+      dismissBtn.className = "btn-icon btn-icon-ghost shared-inbox-dismiss";
       dismissBtn.setAttribute("aria-label", `Dismiss shared topic ${item.lesson_title}`);
       dismissBtn.title = "Dismiss";
-      const xSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      xSvg.setAttribute("width", "12");
-      xSvg.setAttribute("height", "12");
-      xSvg.setAttribute("viewBox", "0 0 12 12");
-      xSvg.setAttribute("fill", "none");
-      xSvg.setAttribute("stroke", "currentColor");
-      xSvg.setAttribute("stroke-width", "1.6");
-      xSvg.setAttribute("stroke-linecap", "round");
-      xSvg.setAttribute("aria-hidden", "true");
-      const xPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      xPath.setAttribute("d", "M2.5 2.5l7 7M9.5 2.5l-7 7");
-      xSvg.append(xPath);
-      dismissBtn.append(xSvg);
+      dismissBtn.append(makeUiIcon("close"));
       dismissBtn.addEventListener("click", async (ev) => {
         ev.stopPropagation();
         state.sharedInbox = state.sharedInbox.filter((s) => s.id !== item.id);
@@ -1222,7 +1297,7 @@ function renderTopicDeal() {
     foot.className = "deal-card-foot";
     const cta = document.createElement("span");
     cta.textContent = "Read lesson";
-    foot.append(cta, makeIconSvg("arrow-right"));
+    foot.append(cta, makeUiIcon("arrow-right"));
 
     card.append(top, foot);
     card.addEventListener("click", () => {
@@ -1370,7 +1445,7 @@ function renderActiveLesson() {
       btn.className = "crumb-btn";
       btn.textContent = c.title;
       btn.addEventListener("click", () => openLesson(c.id));
-      const sep = makeIconSvg("chevron-right", "muted");
+      const sep = makeUiIcon("chevron-right", "muted");
       els.lessonBreadcrumbs.append(btn, sep);
     }
     const cur = document.createElement("span");
@@ -1517,7 +1592,7 @@ function renderLessonMediaStrip(lsn) {
         a.className = "tiny inline-link-icon";
         const aLbl = document.createElement("span");
         aLbl.textContent = "Source";
-        a.append(aLbl, makeIconSvg("arrow-up-right"));
+        a.append(aLbl, makeUiIcon("arrow-up-right"));
         cap.append(a);
       }
     }
@@ -1578,7 +1653,7 @@ function syncIllustrationModalUi() {
   els.illustrationReplaceSelect.hidden = !(replacing && mediaList.length > 1);
   els.illustrationDialogTitle.textContent = replacing ? "Replace Illustration" : "Create Illustration";
   if (!els.illustrationSubmitBtn.disabled) {
-    els.illustrationSubmitBtn.textContent = replacing ? "Replace" : "Generate";
+    setTileLabel(els.illustrationSubmitBtn, replacing ? "Replace" : "Generate");
   }
 }
 
@@ -1801,7 +1876,7 @@ function buildRelatedTableElement(threads, { heading = "Related", onSelect }) {
       copy.append(teaserEl);
     }
 
-    row.append(copy, makeIconSvg("arrow-right", "related-row-arrow"));
+    row.append(copy, makeUiIcon("arrow-right", "related-row-arrow"));
     row.addEventListener("click", () => onSelect(th));
     rows.append(row);
   }
@@ -2153,8 +2228,8 @@ function renderQuizPanel(quiz, { expandCompleted = false, expandActive = true } 
     retakeNote.textContent = "Saved quiz results";
     const retakeBtn = document.createElement("button");
     retakeBtn.type = "button";
-    retakeBtn.className = "btn btn-ghost btn-sm";
-    retakeBtn.textContent = "New quiz";
+    retakeBtn.className = "btn btn-ai btn-sm";
+    setLabelWithRobotIcon(retakeBtn, "New quiz");
     retakeBtn.addEventListener("click", () => startLessonQuiz({ forceNew: true }));
     retakeRow.append(retakeNote, retakeBtn);
     body.append(retakeRow);
@@ -2270,7 +2345,7 @@ function renderQuizPanel(quiz, { expandCompleted = false, expandActive = true } 
         verdictIcon = "x";
       }
       verdict.className = `quiz-verdict ${verdictTone}`;
-      if (verdictIcon) verdict.append(makeIconSvg(verdictIcon));
+      if (verdictIcon) verdict.append(makeUiIcon(verdictIcon));
       const vLabel = document.createElement("span");
       vLabel.textContent = verdictText;
       verdict.append(vLabel);
@@ -2280,7 +2355,7 @@ function renderQuizPanel(quiz, { expandCompleted = false, expandActive = true } 
       remBtn.className = "quiz-remember-btn";
       const remLabel = document.createElement("span");
       remLabel.textContent = "Remember";
-      remBtn.append(makeIconSvg("bookmark"), remLabel);
+      remBtn.append(makeUiIcon("bookmark"), remLabel);
       remBtn.addEventListener("click", () =>
         openInlineCardDraft(draftMount, {
           lessonId: lsn?.id,
@@ -2924,7 +2999,7 @@ function syncReviewDeckToggle() {
   if (state.reviewView === "browse") {
     const lbl = document.createElement("span");
     lbl.textContent = "Session";
-    els.reviewDeckToggleBtn.append(makeIconSvg("arrow-left"), lbl);
+    els.reviewDeckToggleBtn.append(makeUiIcon("arrow-left"), lbl);
   } else {
     const n = Math.max(state.totalCards || 0, state.allCards.length);
     const lbl = document.createElement("span");
@@ -3144,13 +3219,229 @@ function renderDeckBrowser() {
   }
 }
 
+const CARD_AUTOFILL_MAX_BYTES = 12 * 1024 * 1024;
+const CARD_AUTOFILL_ALLOWED_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "image/heic",
+  "image/heif",
+  "application/pdf",
+]);
+const CARD_AUTOFILL_PREVIEW_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+const CARD_AUTOFILL_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
+
+function formatCompactFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function setCardAutofillError(msg = "") {
+  const clean = String(msg || "").trim();
+  els.cardAutofillError.textContent = clean;
+  els.cardAutofillError.hidden = !clean;
+}
+
+function clearCardAutofillFile() {
+  state.cardAutofillFile = null;
+  if (_cardAutofillPreviewUrl) {
+    URL.revokeObjectURL(_cardAutofillPreviewUrl);
+    _cardAutofillPreviewUrl = "";
+  }
+  if (els.cardAutofillFile) {
+    els.cardAutofillFile.value = "";
+  }
+  els.cardAutofillFileChipWrap.replaceChildren();
+  els.cardAutofillFileChipWrap.hidden = true;
+}
+
+function renderCardAutofillFileChip() {
+  els.cardAutofillFileChipWrap.replaceChildren();
+  if (_cardAutofillPreviewUrl) {
+    URL.revokeObjectURL(_cardAutofillPreviewUrl);
+    _cardAutofillPreviewUrl = "";
+  }
+  const file = state.cardAutofillFile;
+  if (!file) {
+    els.cardAutofillFileChipWrap.hidden = true;
+    return;
+  }
+  const chip = document.createElement("div");
+  chip.className = "autofill-file-chip";
+
+  const mime = String(file.type || "").toLowerCase();
+  const name = file.name || "attached-file";
+  if (CARD_AUTOFILL_PREVIEW_MIMES.has(mime)) {
+    _cardAutofillPreviewUrl = URL.createObjectURL(file);
+    const thumb = document.createElement("img");
+    thumb.className = "autofill-chip-thumb";
+    thumb.src = _cardAutofillPreviewUrl;
+    thumb.alt = "";
+    chip.append(thumb);
+  } else {
+    const extBadge = document.createElement("span");
+    extBadge.className = "badge";
+    extBadge.textContent =
+      mime === "application/pdf" || /\.pdf$/i.test(name)
+        ? "PDF"
+        : mime === "image/heic" || mime === "image/heif" || /\.heic$|\.heif$/i.test(name)
+          ? "HEIC"
+          : "File";
+    chip.append(extBadge);
+  }
+
+  const nameSpan = document.createElement("span");
+  nameSpan.className = "autofill-chip-name";
+  nameSpan.textContent = name;
+  chip.append(nameSpan);
+
+  const sizeLabel = formatCompactFileSize(file.size);
+  if (sizeLabel) {
+    const sizeSpan = document.createElement("span");
+    sizeSpan.className = "muted tiny num";
+    sizeSpan.textContent = sizeLabel;
+    chip.append(sizeSpan);
+  }
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "btn-chip-close btn-icon-danger";
+  removeBtn.setAttribute("aria-label", `Remove ${name}`);
+  removeBtn.title = "Remove file";
+  removeBtn.append(makeUiIcon("close", "ui-icon-sm"));
+  removeBtn.addEventListener("click", () => {
+    clearCardAutofillFile();
+    setCardAutofillError("");
+  });
+  chip.append(removeBtn);
+
+  els.cardAutofillFileChipWrap.append(chip);
+  els.cardAutofillFileChipWrap.hidden = false;
+}
+
+function setCardAutofillFile(file) {
+  if (!file) return;
+  const mime = String(file.type || "").toLowerCase();
+  const name = String(file.name || "");
+  if (!CARD_AUTOFILL_ALLOWED_MIMES.has(mime) && !CARD_AUTOFILL_EXT_RE.test(name)) {
+    setCardAutofillError("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.");
+    return;
+  }
+  if (file.size <= 0) {
+    setCardAutofillError("Attached file is empty.");
+    return;
+  }
+  if (file.size > CARD_AUTOFILL_MAX_BYTES) {
+    setCardAutofillError("File is too large (12 MB max).");
+    return;
+  }
+  setCardAutofillError("");
+  state.cardAutofillFile = file;
+  renderCardAutofillFileChip();
+}
+
+function setCardModalMode(mode, { focusField = false, preserveStatus = false } = {}) {
+  const isAutofill = mode === "autofill";
+  state.cardModalMode = isAutofill ? "autofill" : "manual";
+
+  els.cardModeAutofillBtn.classList.toggle("active", isAutofill);
+  els.cardModeAutofillBtn.setAttribute("aria-pressed", isAutofill ? "true" : "false");
+  els.cardModeManualBtn.classList.toggle("active", !isAutofill);
+  els.cardModeManualBtn.setAttribute("aria-pressed", isAutofill ? "false" : "true");
+
+  els.cardAutofillPane.hidden = !isAutofill;
+  els.cardManualPane.hidden = isAutofill;
+  els.cardAutofillSubmit.hidden = !isAutofill;
+  els.cardSaveBtn.hidden = isAutofill;
+
+  els.cardFrontInput.required = !isAutofill;
+  els.cardBackInput.required = !isAutofill;
+
+  if (!isAutofill) {
+    setCardAutofillError("");
+  } else if (!preserveStatus) {
+    els.cardAutofillStatus.hidden = true;
+    els.cardAutofillStatus.textContent = "";
+  }
+
+  if (focusField) {
+    if (isAutofill) {
+      els.cardAutofillText.focus();
+    } else {
+      els.cardFrontInput.focus();
+    }
+  }
+}
+
+async function runCardAutofill() {
+  if (state.cardAutofillBusy) return;
+  const text = els.cardAutofillText.value.trim();
+  const file = state.cardAutofillFile;
+  if (!text && !file) {
+    setCardAutofillError("Paste an excerpt, URL, or concept, or attach an image or PDF.");
+    els.cardAutofillText.focus();
+    return;
+  }
+
+  setCardAutofillError("");
+  state.cardAutofillBusy = true;
+  els.cardAutofillSubmit.disabled = true;
+  setTileLabel(els.cardAutofillSubmit, "Extracting...");
+
+  try {
+    const fd = new FormData();
+    if (text) fd.append("text", text);
+    if (file) fd.append("file", file, file.name || "pasted-media");
+    const res = await apiJson("/api/cards/draft", {
+      method: "POST",
+      body: fd,
+    });
+    const draft = res.draft || {};
+    els.cardFrontInput.value = draft.front || "";
+    els.cardBackInput.value = draft.back || "";
+    els.cardHintInput.value = draft.hint || "";
+
+    setCardModalMode("manual", { preserveStatus: true });
+    els.cardAutofillStatus.hidden = false;
+    els.cardAutofillStatus.textContent = "Autofilled — review & save";
+    els.cardFrontInput.focus();
+  } catch (err) {
+    setCardAutofillError(err.message || "Could not extract flashcard right now.");
+  } finally {
+    state.cardAutofillBusy = false;
+    els.cardAutofillSubmit.disabled = false;
+    setTileLabel(els.cardAutofillSubmit, "Extract & Fill");
+  }
+}
+
 function openCardEditDialog(card = null) {
   state.editingCardId = card ? card.id : null;
   els.cardDialogTitle.textContent = card ? "Edit Flashcard" : "Add Flashcard";
   els.cardFrontInput.value = card ? card.front : "";
   els.cardBackInput.value = card ? card.back : "";
   els.cardHintInput.value = card ? card.hint || "" : "";
+  els.cardAutofillText.value = "";
+  clearCardAutofillFile();
+  setCardAutofillError("");
+  els.cardAutofillStatus.hidden = true;
+  els.cardAutofillStatus.textContent = "";
+  setCardModalMode(card ? "manual" : "autofill");
   els.cardEditDialog.showModal();
+  if (card) {
+    els.cardFrontInput.focus();
+  } else {
+    els.cardAutofillText.focus();
+  }
 }
 
 function deleteCardWithUndo(card) {
@@ -3199,7 +3490,7 @@ function syncAtlasShelfToggle() {
   if (state.atlasView === "shelf") {
     const lbl = document.createElement("span");
     lbl.textContent = "Topics";
-    els.atlasShelfToggleBtn.append(makeIconSvg("arrow-left"), lbl);
+    els.atlasShelfToggleBtn.append(makeUiIcon("arrow-left"), lbl);
   } else {
     const lbl = document.createElement("span");
     lbl.textContent = savedCount > 0 ? `Shelf (${savedCount})` : "Shelf";
@@ -3278,7 +3569,7 @@ function renderAtlasTopicDetail() {
   backBtn.className = "btn btn-ghost btn-sm";
   const backLbl = document.createElement("span");
   backLbl.textContent = "Atlas";
-  backBtn.append(makeIconSvg("arrow-left"), backLbl);
+  backBtn.append(makeUiIcon("arrow-left"), backLbl);
   backBtn.addEventListener("click", () => closeAtlasTopicDetail({ pushHistory: false }));
 
   const navRight = document.createElement("div");
@@ -3366,7 +3657,7 @@ function renderAtlasTopicDetail() {
     trailLine.append(fromTxt);
     crumbs.forEach((c, idx) => {
       if (idx > 0) {
-        trailLine.append(makeIconSvg("chevron-right", "muted"));
+        trailLine.append(makeUiIcon("chevron-right", "muted"));
       }
       const btn = document.createElement("button");
       btn.type = "button";
@@ -3402,7 +3693,7 @@ function renderAtlasTopicDetail() {
   openLessonBtn.className = "btn btn-primary btn-block";
   const openLbl = document.createElement("span");
   openLbl.textContent = "Open Lesson";
-  openLessonBtn.append(openLbl, makeIconSvg("arrow-right"));
+  openLessonBtn.append(openLbl, makeUiIcon("arrow-right"));
   openLessonBtn.addEventListener("click", () => openLesson(lsn.id));
   card.append(openLessonBtn);
 
@@ -3442,7 +3733,7 @@ function renderAtlasTopicDetail() {
         s.textContent = art.summary;
         copy.append(s);
       }
-      row.append(copy, makeIconSvg("arrow-right", "related-row-arrow"));
+      row.append(copy, makeUiIcon("arrow-right", "related-row-arrow"));
       row.addEventListener("click", () => openArtifactDialog(lsn, art));
       rows.append(row);
     }
@@ -3506,7 +3797,7 @@ function renderAtlasTopicDetail() {
     qS.className = "related-row-teaser";
     qS.textContent = "Not taken yet";
     qCopy.append(qT, qS);
-    qRow.append(qCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    qRow.append(qCopy, makeUiIcon("arrow-right", "related-row-arrow"));
     qRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "new-quiz" }));
     actRows.append(qRow);
   }
@@ -3539,8 +3830,8 @@ function renderAtlasTopicDetail() {
     });
     const moreCardsBtn = document.createElement("button");
     moreCardsBtn.type = "button";
-    moreCardsBtn.className = "btn btn-ghost btn-sm";
-    moreCardsBtn.textContent = "+ Generate";
+    moreCardsBtn.className = "btn btn-ai btn-sm";
+    setLabelWithRobotIcon(moreCardsBtn, "Generate");
     moreCardsBtn.addEventListener("click", () => openLesson(lsn.id, { autoAction: "gen-cards" }));
     cBtns.append(deckBtn, moreCardsBtn);
     cRow.append(cCopy, cBtns);
@@ -3558,7 +3849,7 @@ function renderAtlasTopicDetail() {
     cS.className = "related-row-teaser";
     cS.textContent = "No cards saved for this topic yet";
     cCopy.append(cT, cS);
-    cRow.append(cCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    cRow.append(cCopy, makeUiIcon("arrow-right", "related-row-arrow"));
     cRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "gen-cards" }));
     actRows.append(cRow);
   }
@@ -3577,7 +3868,7 @@ function renderAtlasTopicDetail() {
     dS.className = "related-row-teaser";
     dS.textContent = "Add deeper sections to this lesson";
     dCopy.append(dT, dS);
-    dRow.append(dCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    dRow.append(dCopy, makeUiIcon("arrow-right", "related-row-arrow"));
     dRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "deepen" }));
     actRows.append(dRow);
   }
@@ -3595,7 +3886,7 @@ function renderAtlasTopicDetail() {
     vS.className = "related-row-teaser";
     vS.textContent = "Create an interactive diagram or explorer";
     vCopy.append(vT, vS);
-    vRow.append(vCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    vRow.append(vCopy, makeUiIcon("arrow-right", "related-row-arrow"));
     vRow.addEventListener("click", () => openLesson(lsn.id, { autoAction: "build-artifact" }));
     actRows.append(vRow);
   }
@@ -3652,7 +3943,7 @@ function renderAtlasTopicDetail() {
     fS.className = "related-row-teaser";
     fS.textContent = `Get tailored reading & YouTube recommendations for ${lsn.title}`;
     fCopy.append(fT, fS);
-    findRow.append(fCopy, makeIconSvg("arrow-right", "related-row-arrow"));
+    findRow.append(fCopy, makeUiIcon("arrow-right", "related-row-arrow"));
     findRow.addEventListener("click", () => {
       recHead.remove();
       findRow.remove();
@@ -3699,7 +3990,7 @@ function renderAtlasTopicDetail() {
         dot.title = "Finished";
         right.append(dot);
       }
-      right.append(makeIconSvg("chevron-right", "muted"));
+      right.append(makeUiIcon("chevron-right", "muted"));
       row.append(copy, right);
       row.addEventListener("click", () => openAtlasTopicDetail(child.id));
       chRows.append(row);
@@ -3872,7 +4163,7 @@ function renderAtlasTopicsList() {
       qz.textContent = `${lesson.quiz_score}/${lesson.quiz_total}`;
       right.append(qz);
     }
-    right.append(makeIconSvg("chevron-right", "muted"));
+    right.append(makeUiIcon("chevron-right", "muted"));
 
     row.append(copy, right);
     table.append(row);
@@ -4117,8 +4408,8 @@ function setAdvisorOpen(open) {
   state.advisorOpen = Boolean(open);
   els.workspaceLayout.classList.toggle("advisor-collapsed", !state.advisorOpen);
   els.toggleAdvisorBtn.setAttribute("aria-expanded", String(state.advisorOpen));
-  els.mobileAdvisorBtn.setAttribute("aria-expanded", String(state.advisorOpen));
-  els.suiteAdvisorBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  els.toggleAdvisorBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Guide" : "Open AI Guide");
+  els.toggleAdvisorBtn.title = state.advisorOpen ? "Close AI Guide (Ctrl/⌘+. or A)" : "AI Guide (Ctrl/⌘+. or A)";
   const isMobileDrawer = window.matchMedia("(max-width: 960px)").matches;
   els.advisorScrim.hidden = !(state.advisorOpen && isMobileDrawer);
   try {
@@ -4619,8 +4910,7 @@ function wireAdvisorResizer() {
 // ── Event Wiring & Bootstrap ────────────────────────────────────────────────
 
 function wireEvents() {
-  wireAnchoredPopover(els.suiteSwitcherBtn, els.suitePopover, { alignEnd: false });
-  wireAnchoredPopover(els.shortcutsBtn, els.shortcutsPopover, { alignEnd: true });
+  wireAnchoredPopover(els.suiteSwitcherBtn, els.suitePopover);
   wireDialogLightDismiss(els.confirmDialog);
   wireDialogLightDismiss(els.lightboxDialog);
   wireDialogLightDismiss(els.illustrationDialog);
@@ -4628,6 +4918,7 @@ function wireEvents() {
   wireDialogLightDismiss(els.shareDialog);
   wireDialogLightDismiss(els.domainsDialog);
   wireDialogLightDismiss(els.cardEditDialog);
+  wireDialogLightDismiss(els.shortcutsDialog);
   wireAdvisorResizer();
 
   // Toast hover/focus pause
@@ -4659,16 +4950,17 @@ function wireEvents() {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
     showAuthGate();
   };
-  els.logoutBtn.addEventListener("click", handleLogout);
   els.suiteLogoutBtn.addEventListener("click", handleLogout);
+
+  // Keyboard shortcuts dialog
+  els.suiteShortcutsBtn.addEventListener("click", () => {
+    closePopoverSafe(els.suitePopover);
+    els.shortcutsDialog.showModal();
+  });
+  els.shortcutsDialogClose.addEventListener("click", () => els.shortcutsDialog.close("cancel"));
 
   // Topbar & Suite menu actions
   els.toggleAdvisorBtn.addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  els.mobileAdvisorBtn.addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  els.suiteAdvisorBtn.addEventListener("click", () => {
-    closePopoverSafe(els.suitePopover);
-    setAdvisorOpen(!state.advisorOpen);
-  });
   els.chatCloseBtn.addEventListener("click", () => setAdvisorOpen(false));
   els.advisorScrim.addEventListener("click", () => setAdvisorOpen(false));
 
@@ -4679,7 +4971,6 @@ function wireEvents() {
     els.customTopicInput.focus();
   };
   els.topbarNewBtn.addEventListener("click", goNewTopic);
-  els.suiteNewBtn.addEventListener("click", goNewTopic);
   els.suiteDomainsBtn.addEventListener("click", () => {
     closePopoverSafe(els.suitePopover);
     openDomainsDialog();
@@ -4851,8 +5142,92 @@ function wireEvents() {
   // Card Edit Dialog
   els.cardDialogClose.addEventListener("click", () => els.cardEditDialog.close("cancel"));
   els.cardDialogCancel.addEventListener("click", () => els.cardEditDialog.close("cancel"));
+  els.cardEditDialog.addEventListener("close", () => {
+    clearCardAutofillFile();
+    setCardAutofillError("");
+  });
+  els.cardModeAutofillBtn.addEventListener("click", () => {
+    setCardModalMode("autofill", { focusField: true });
+  });
+  els.cardModeManualBtn.addEventListener("click", () => {
+    setCardModalMode("manual", { focusField: true, preserveStatus: true });
+  });
+  els.cardAutofillBrowseBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    els.cardAutofillFile.click();
+  });
+  els.cardAutofillDropzone.addEventListener("click", (ev) => {
+    if (ev.target.closest("button, input")) return;
+    els.cardAutofillFile.click();
+  });
+  els.cardAutofillFile.addEventListener("change", () => {
+    const picked = els.cardAutofillFile.files?.[0];
+    if (picked) setCardAutofillFile(picked);
+  });
+  els.cardAutofillDropzone.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    els.cardAutofillDropzone.classList.add("is-dragover");
+  });
+  els.cardAutofillDropzone.addEventListener("dragleave", (ev) => {
+    if (!els.cardAutofillDropzone.contains(ev.relatedTarget)) {
+      els.cardAutofillDropzone.classList.remove("is-dragover");
+    }
+  });
+  els.cardAutofillDropzone.addEventListener("drop", (ev) => {
+    ev.preventDefault();
+    els.cardAutofillDropzone.classList.remove("is-dragover");
+    const dropped = ev.dataTransfer?.files?.[0];
+    if (dropped) setCardAutofillFile(dropped);
+  });
+  els.cardAutofillPane.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+  });
+  els.cardAutofillPane.addEventListener("drop", (ev) => {
+    if (els.cardAutofillDropzone.contains(ev.target)) return;
+    ev.preventDefault();
+    const dropped = ev.dataTransfer?.files?.[0];
+    if (dropped) setCardAutofillFile(dropped);
+  });
+  els.cardEditDialog.addEventListener("paste", (ev) => {
+    if (!els.cardEditDialog.open || state.cardModalMode !== "autofill") return;
+    const cd = ev.clipboardData;
+    if (!cd) return;
+    const html = cd.getData("text/html") || "";
+    if (/<table\b/i.test(html)) return;
+    const items = Array.from(cd.items || []);
+    const fileItem = items.find(
+      (item) =>
+        item.kind === "file" &&
+        (item.type.startsWith("image/") || item.type === "application/pdf"),
+    );
+    if (!fileItem) return;
+    const pastedFile = fileItem.getAsFile();
+    if (!pastedFile) return;
+    ev.preventDefault();
+    if (pastedFile.name) {
+      setCardAutofillFile(pastedFile);
+    } else {
+      const ext = pastedFile.type === "application/pdf"
+        ? "pdf"
+        : (pastedFile.type.split("/")[1] || "png").replace("jpeg", "jpg");
+      const named = new File([pastedFile], `pasted-media.${ext}`, { type: pastedFile.type });
+      setCardAutofillFile(named);
+    }
+  });
+  els.cardAutofillText.addEventListener("keydown", (ev) => {
+    if (ev.isComposing || ev.keyCode === 229) return;
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === "Enter") {
+      ev.preventDefault();
+      runCardAutofill();
+    }
+  });
+  els.cardAutofillSubmit.addEventListener("click", () => runCardAutofill());
   els.cardEditForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
+    if (state.cardModalMode === "autofill") {
+      runCardAutofill();
+      return;
+    }
     const front = els.cardFrontInput.value.trim();
     const back = els.cardBackInput.value.trim();
     const hint = els.cardHintInput.value.trim();
@@ -4982,7 +5357,7 @@ function wireEvents() {
     const replaceMediaId = replacing ? els.illustrationReplaceSelect.value || "" : "";
 
     els.illustrationSubmitBtn.disabled = true;
-    els.illustrationSubmitBtn.textContent = replacing ? "Replacing..." : "Generating...";
+    setTileLabel(els.illustrationSubmitBtn, replacing ? "Replacing..." : "Generating...");
     try {
       const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/media/generate`, {
         method: "POST",
@@ -5201,6 +5576,14 @@ function wireEvents() {
   // Global keyboard shortcuts (guarded when auth-gated or modal open)
   document.addEventListener("keydown", (ev) => {
     if (els.appShell.hidden) return;
+    const active = document.activeElement;
+    const inEditable =
+      active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable);
+    if (ev.key === "?" && !inEditable && !ev.metaKey && !ev.ctrlKey && !ev.altKey && els.shortcutsDialog?.open) {
+      ev.preventDefault();
+      els.shortcutsDialog.close("cancel");
+      return;
+    }
     if (document.querySelector("dialog:modal")) return;
 
     if ((ev.metaKey || ev.ctrlKey) && ev.key === ".") {
@@ -5213,10 +5596,8 @@ function wireEvents() {
       return;
     }
 
-    const active = document.activeElement;
-    const inEditable =
-      active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable);
     if (inEditable) return;
+    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
     if (ev.key === "a") {
       ev.preventDefault();
@@ -5224,6 +5605,10 @@ function wireEvents() {
     } else if (ev.key === "n") {
       ev.preventDefault();
       goNewTopic();
+    } else if (ev.key === "?") {
+      ev.preventDefault();
+      closePopoverSafe(els.suitePopover);
+      els.shortcutsDialog?.showModal();
     } else if (state.activeTab === "review" && state.reviewView === "session" && state.reviewQueue[state.reviewIndex]) {
       if (ev.key === " ") {
         ev.preventDefault();

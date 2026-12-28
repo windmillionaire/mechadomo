@@ -4,12 +4,14 @@ import json
 import re
 from pathlib import Path
 from typing import Any
+from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.extractor import HELIUM_MODEL, normalize_extracted_receipt
 from app.main import create_spending_app
+from toolbox_core.testing import audit_close_button_glyphs
 
 
 def _make_settings(tmp_path: Path, *, gemini_api_key: str = "") -> Settings:
@@ -51,9 +53,10 @@ class _FakeReceiptExtractor:
     def extract(
         self,
         *,
-        raw_bytes: bytes,
-        mime_type: str,
+        raw_bytes: bytes | None = None,
+        mime_type: str = "",
         filename: str = "",
+        text: str = "",
         categories: list[dict[str, Any]] | None = None,
         llc_label: str = "LLC",
         default_scope: str = "personal",
@@ -61,9 +64,10 @@ class _FakeReceiptExtractor:
     ) -> dict[str, Any]:
         self.calls.append(
             {
-                "size": len(raw_bytes),
+                "size": len(raw_bytes) if raw_bytes is not None else 0,
                 "mime_type": mime_type,
                 "filename": filename,
+                "text": text,
                 "llc_label": llc_label,
                 "default_scope": default_scope,
                 "today_iso": today_iso,
@@ -91,17 +95,17 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert r_sw.headers["cache-control"] == "no-cache"
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
-    assert "spending-tracker-shell-v31" in sw_text
+    assert "spending-tracker-shell-v33" in sw_text
     assert "spending-tracker-data-v29" in sw_text
     assert "CLEAR_USER_CACHES" in sw_text
     assert "opaqueredirect" in sw_text
     assert "530" in sw_text
     for asset in (
-        "/static/styles.css?v=31",
-        "/static/markdown.js?v=29",
-        "/static/charts.js?v=30",
-        "/static/offline_queue.js?v=29",
-        "/static/app.js?v=30",
+        "/static/styles.css?v=33",
+        "/static/markdown.js?v=33",
+        "/static/charts.js?v=33",
+        "/static/offline_queue.js?v=33",
+        "/static/app.js?v=33",
     ):
         assert asset in sw_text
 
@@ -150,6 +154,10 @@ def test_extract_receipt_auth_missing_key_and_validation(tmp_path: Path) -> None
         files={"file": ("empty.png", b"", "image/png")},
     )
     assert r_empty.status_code == 400
+
+    # Neither file nor text rejected cleanly
+    r_neither = client.post("/api/transactions/extract-receipt", data={"text": "   "})
+    assert r_neither.status_code == 400
 
     # Missing GEMINI_API_KEY returns graceful 503
     r_no_key = client.post(
@@ -238,6 +246,95 @@ def test_extract_receipt_with_mocked_extractor_and_normalizer(tmp_path: Path) ->
     assert norm_edge["entity_scope"] == "llc"
 
 
+def test_extract_receipt_text_only_and_multimodal_via_toolbox_core(tmp_path: Path) -> None:
+    app = create_spending_app(_make_settings(tmp_path, gemini_api_key="test-gemini-key"))
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    def _mock_gemini_resp(payload: dict[str, Any]) -> MagicMock:
+        resp = MagicMock()
+        resp.ok = True
+        resp.status_code = 200
+        resp.json.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": json.dumps(payload)},
+                        ]
+                    }
+                }
+            ]
+        }
+        return resp
+
+    captured_payloads: list[dict[str, Any]] = []
+
+    def _fake_post(url: str, *, headers: dict[str, str], json: dict[str, Any], timeout: float) -> MagicMock:
+        assert headers["x-goog-api-key"] == "test-gemini-key"
+        assert "gemini-helium:generateContent" in url
+        captured_payloads.append(json)
+        if len(captured_payloads) == 1:
+            return _mock_gemini_resp(
+                {
+                    "tx_date": "2026-04-19",
+                    "merchant_name": "Anthropic",
+                    "amount_usd": 120.0,
+                    "flow_kind": "expense",
+                    "entity_scope": "llc",
+                    "category_slug": "llc_software",
+                    "is_one_off": False,
+                    "memo": "API credits email receipt",
+                }
+            )
+        return _mock_gemini_resp(
+            {
+                "tx_date": "2026-04-20",
+                "merchant_name": "Green Valley Nursery",
+                "amount_usd": 84.25,
+                "flow_kind": "expense",
+                "entity_scope": "personal",
+                "category_slug": "home",
+                "is_one_off": True,
+                "memo": "Soil and planters + cash note",
+            }
+        )
+
+    with patch("toolbox_core.gemini_extract.requests.post", side_effect=_fake_post):
+        # 1. Text-only extraction (pasted email/SMS receipt)
+        r_text = client.post(
+            "/api/transactions/extract-receipt",
+            data={"text": "Receipt from Anthropic: $120.00 paid 2026-04-19 for API credits (LLC)", "scope": "llc"},
+        )
+        assert r_text.status_code == 200
+        ext1 = r_text.json()["extracted"]
+        assert ext1["merchant_name"] == "Anthropic"
+        assert ext1["amount_usd"] == 120.0
+        assert ext1["entity_scope"] == "llc"
+        assert ext1["category_slug"] == "llc_software"
+
+        # 2. Combined text + image extraction
+        r_both = client.post(
+            "/api/transactions/extract-receipt",
+            data={"text": "Paid cash for backyard planters", "scope": "personal"},
+            files={"file": ("nursery.png", b"\x89PNG\r\n\x1a\nfakebytes", "image/png")},
+        )
+        assert r_both.status_code == 200
+        ext2 = r_both.json()["extracted"]
+        assert ext2["merchant_name"] == "Green Valley Nursery"
+        assert ext2["amount_usd"] == 84.25
+        assert ext2["is_one_off"] is True
+
+    assert len(captured_payloads) == 2
+    parts_text_only = captured_payloads[0]["contents"][0]["parts"]
+    assert all("inline_data" not in p for p in parts_text_only)
+    assert any("Anthropic" in p.get("text", "") for p in parts_text_only)
+
+    parts_both = captured_payloads[1]["contents"][0]["parts"]
+    assert any("inline_data" in p and p["inline_data"]["mime_type"] == "image/png" for p in parts_both)
+    assert any("backyard planters" in p.get("text", "") for p in parts_both)
+
+
 def test_stage3_frontend_contracts_and_v24_assets() -> None:
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
@@ -246,19 +343,38 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
 
-    # Cache-bust bumped cleanly to ?v=29 with zero stale ?v=19..28
-    for stale in ("?v=19", "?v=20", "?v=21", "?v=22", "?v=23", "?v=24", "?v=25", "?v=26", "?v=27", "?v=28"):
+    # Cache-bust bumped cleanly to ?v=33 with zero stale ?v=19..32
+    for stale in (
+        "?v=19", "?v=20", "?v=21", "?v=22", "?v=23", "?v=24", "?v=25",
+        "?v=26", "?v=27", "?v=28", "?v=29", "?v=30", "?v=31", "?v=32",
+    ):
         assert stale not in html
         assert stale not in js
         assert stale not in sw
-    assert "/static/styles.css?v=31" in html
-    assert "/static/app.js?v=30" in html
+    assert "/static/styles.css?v=33" in html
+    assert "/static/app.js?v=33" in html
     assert 'rel="manifest" href="/manifest.json"' in html
     assert 'id="tx-nl-input"' in html
     assert 'id="tx-receipt-dropzone"' in html
+    assert 'id="tx-mode-toggle"' in html
+    assert 'id="tx-autofill-file-chip"' in html
+    assert 'id="tx-autofill-banner"' in html
+    assert 'id="tx-autofill-run-btn"' in html
+    assert audit_close_button_glyphs(static_dir) == []
     assert 'id="offline-queue-banner"' in html
-    assert 'id="overview-ask-advisor-btn"' in html
-    assert 'id="tx-ask-advisor-btn"' in html
+    assert 'id="scope-filter-bar"' in html
+    assert 'id="shortcuts-dialog"' in html
+    assert 'id="suite-shortcuts-btn"' in html
+    assert 'id="suite-account-section"' in html
+    assert 'class="btn-icon advisor-toggle-btn"' in html
+    assert 'class="robot-icon"' in html
+    assert 'id="overview-ask-advisor-btn"' not in html
+    assert 'id="tx-ask-advisor-btn"' not in html
+    assert 'id="topbar-spend-pill"' not in html
+    assert 'id="portfolio-pill"' not in html
+    assert 'id="shortcuts-popover"' not in html
+    assert 'id="user-pill"' not in html
+    assert 'id="logout-btn"' not in html
 
     # Editorial Badge & Pill Contract (§1): crisp 6px badges, restrained semantic tints, 999px counters only
     assert "padding: 0.36rem 0.6rem" not in css

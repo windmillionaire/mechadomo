@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
+from toolbox_core.gemini_extract import ExtractionError, extract_structured_json
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.sandbox import (
     build_docker_sandbox_args,
@@ -876,3 +877,305 @@ def explain_pick_deep_look(
         "model_used": model_used,
         "auth_mode": auth_mode,
     }
+
+
+RESEARCH_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING", "description": "Canonical properly capitalized book or movie title."},
+        "creator": {"type": "STRING", "description": "Primary Author (for books) or Director (for movies)."},
+        "translator": {"type": "STRING", "description": "Translator name if a translated book, else empty string."},
+        "release_year": {"type": "INTEGER", "description": "Original publication or theatrical release year."},
+        "genres": {
+            "type": "ARRAY",
+            "items": {"type": "STRING"},
+            "description": "1-3 primary genres chosen strictly from the medium's standard genre list.",
+        },
+        "subgenre": {"type": "STRING", "description": "Crisp 2-5 word subgenre label."},
+        "description": {"type": "STRING", "description": "Tight 1-2 sentence spoiler-free premise."},
+        "runtime_or_pages": {
+            "type": "STRING",
+            "description": "Approximate length (e.g. '~320 pp.' or '1h 58m'), else empty string.",
+        },
+    },
+    "required": [
+        "title",
+        "creator",
+        "translator",
+        "release_year",
+        "genres",
+        "subgenre",
+        "description",
+        "runtime_or_pages",
+    ],
+}
+
+RESEARCH_PREVIEW_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "medium": {
+            "type": "STRING",
+            "enum": ["book", "movie"],
+            "description": "Detected or confirmed medium: 'book' or 'movie'.",
+        },
+        **RESEARCH_ITEM_SCHEMA["properties"],
+    },
+    "required": ["medium", *RESEARCH_ITEM_SCHEMA["required"]],
+}
+
+
+def _clean_release_year(raw: Any) -> int | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        yr = int(str(raw).strip()[:4])
+    except ValueError:
+        return None
+    return yr if 1400 <= yr <= 2100 else None
+
+
+def research_library_item_preview(
+    settings: Settings,
+    *,
+    medium: str = "",
+    query: str = "",
+    media_bytes: bytes | None = None,
+    mime_type: str = "",
+    filename: str = "",
+    use_admin_subscription: bool = False,
+    user_id: str = "",
+    verify_external: bool = True,
+) -> dict[str, Any]:
+    """Identify & research full metadata from text/URL and/or image/PDF without saving."""
+    raw_medium = (medium or "").strip().lower()
+    medium_hint = raw_medium if raw_medium in ("book", "movie") else ""
+    clean_query = " ".join(str(query or "").split())[:2000]
+    has_media = media_bytes is not None and len(media_bytes) > 0
+    if not has_media and not clean_query:
+        raise ExtractionError(
+            "Provide a title, URL, text snippet, or cover/poster image to autofill.",
+            status_code=400,
+        )
+
+    book_genres = ", ".join(DEFAULT_GENRES.get("book", []))
+    movie_genres = ", ".join(DEFAULT_GENRES.get("movie", []))
+    sys_prompt = (
+        "You are an accurate, concise bibliographic and film metadata researcher. "
+        "Identify the real published book or released feature film from the user's title, URL, text blurb, "
+        "or attached image/screenshot/cover/poster/PDF (handling minor typos, partial titles, or remakes sensibly — "
+        "pick the most notable/canonical match unless a year, creator, URL, or image specifies another). "
+        "Never invent facts or include spoilers."
+    )
+    medium_line = (
+        f"Preferred medium hint: {medium_hint.upper()} (unless the image or URL clearly depicts the opposite medium, return medium='{medium_hint}')."
+        if medium_hint
+        else "Medium: Auto-detect whether this is a 'book' or a 'movie'."
+    )
+    query_line = (
+        f"User text / URL: {clean_query}"
+        if clean_query
+        else "User text / URL: (none — identify the book or movie from the attached image/document)"
+    )
+    user_prompt = (
+        f"{medium_line}\n"
+        f"{query_line}\n"
+        f"Standard book genres: {book_genres}\n"
+        f"Standard movie genres: {movie_genres}\n\n"
+        "Return medium ('book' or 'movie'), canonical title, primary author (for books) or director (for movies), "
+        "translator (if translated book else empty string), original release year, 1-3 standard genres strictly "
+        "from that medium's list, a crisp 2-5 word subgenre, a tight 1-2 sentence spoiler-free premise, and "
+        "approximate page count or runtime."
+    )
+
+    parsed: dict[str, Any] | None = None
+    model_used = ""
+    auth_mode = "api_key"
+
+    if has_media:
+        parsed = extract_structured_json(
+            api_key=settings.gemini_api_key,
+            system_prompt=sys_prompt,
+            response_schema=RESEARCH_PREVIEW_SCHEMA,
+            text=user_prompt,
+            media_bytes=media_bytes,
+            mime_type=mime_type,
+            filename=filename,
+            model=settings.fast_model,
+            temperature=0.2,
+            timeout=45.0,
+        )
+        model_used = settings.fast_model
+        auth_mode = "api_key"
+    else:
+        if use_admin_subscription and settings.admin_auth_mode != "api_key":
+            parsed, model_used = call_agy_json(
+                settings,
+                user_id=user_id,
+                model=settings.fast_model,
+                system_instruction=sys_prompt,
+                user_prompt=user_prompt,
+                response_schema=RESEARCH_PREVIEW_SCHEMA,
+                tier="medium",
+                timeout=90,
+            )
+            if parsed and parsed.get("title"):
+                auth_mode = "subscription"
+            else:
+                parsed = None
+
+        if parsed is None and settings.gemini_api_key.strip():
+            parsed = extract_structured_json(
+                api_key=settings.gemini_api_key,
+                system_prompt=sys_prompt,
+                response_schema=RESEARCH_PREVIEW_SCHEMA,
+                text=user_prompt,
+                model=settings.fast_model,
+                temperature=0.2,
+                timeout=45.0,
+            )
+            model_used = settings.fast_model
+            auth_mode = "api_key"
+        elif parsed is None:
+            auth_mode = "fallback"
+            model_used = "fallback"
+
+    logger.info(
+        "Picks research preview via %s (%s) media=%s for %r",
+        auth_mode,
+        model_used or "fallback",
+        has_media,
+        clean_query[:80],
+    )
+
+    detected_medium = str((parsed or {}).get("medium") or "").strip().lower()
+    resolved_medium = detected_medium if detected_medium in ("book", "movie") else (medium_hint or "book")
+
+    allowed_genres = DEFAULT_GENRES.get(resolved_medium, [])
+    allowed_map = {g.casefold(): g for g in allowed_genres}
+    raw_genres = [str(g).strip() for g in ((parsed or {}).get("genres") or []) if str(g).strip()]
+    clean_genres: list[str] = []
+    for g in raw_genres:
+        canon = allowed_map.get(g.casefold(), g)
+        if canon not in clean_genres:
+            clean_genres.append(canon)
+        if len(clean_genres) >= 3:
+            break
+
+    fallback_title = clean_query[:220] if clean_query else ""
+    candidate: dict[str, Any] = {
+        "medium": resolved_medium,
+        "title": " ".join(str((parsed or {}).get("title") or fallback_title).split())[:220] or fallback_title,
+        "creator": " ".join(str((parsed or {}).get("creator") or "").split())[:160],
+        "translator": str((parsed or {}).get("translator") or "").strip()[:140] if resolved_medium == "book" else "",
+        "release_year": _clean_release_year((parsed or {}).get("release_year")),
+        "genres": clean_genres,
+        "subgenre": str((parsed or {}).get("subgenre") or "").strip()[:100],
+        "description": str((parsed or {}).get("description") or "").strip()[:700],
+        "runtime_or_pages": str((parsed or {}).get("runtime_or_pages") or "").strip()[:40],
+        "cover_url": "",
+        "trailer_url": "",
+    }
+    verified = verify_candidates_parallel(
+        settings,
+        resolved_medium,
+        [candidate],
+        verify_external=verify_external,
+    )[0]
+    verified["medium"] = resolved_medium
+    verified["model_used"] = model_used or "fallback"
+    verified["auth_mode"] = auth_mode
+    return verified
+
+
+def research_library_item(
+    settings: Settings,
+    *,
+    medium: str,
+    title: str,
+    use_admin_subscription: bool = False,
+    user_id: str = "",
+    verify_external: bool = True,
+) -> dict[str, Any]:
+    """Use Helium + TMDB/Open Library to research full metadata from just a title."""
+    clean_query = " ".join(str(title or "").split())[:220]
+    allowed_genres = DEFAULT_GENRES.get(medium, [])
+    sys_prompt = (
+        "You are an accurate, concise bibliographic and film metadata researcher. "
+        "Identify the real published book or released feature film the user named (handling minor typos, "
+        "optional year/creator hints, or remakes sensibly — pick the most notable/canonical match unless "
+        "a year or creator hint specifies another). Never invent facts or include spoilers."
+    )
+    user_prompt = (
+        f"Medium: {medium.upper()}\n"
+        f"User input: {clean_query}\n"
+        f"Standard genres (choose 1-3 strictly from this list): {', '.join(allowed_genres)}\n\n"
+        "Return canonical title, primary author/director, translator (if translated book else empty string), "
+        "original release year, 1-3 standard genres, a crisp 2-5 word subgenre, a tight 1-2 sentence "
+        "spoiler-free premise, and approximate runtime/page count."
+    )
+
+    parsed: dict[str, Any] | None = None
+    model_used = ""
+    auth_mode = "api_key"
+    if use_admin_subscription and settings.admin_auth_mode != "api_key":
+        parsed, model_used = call_agy_json(
+            settings,
+            user_id=user_id,
+            model=settings.fast_model,
+            system_instruction=sys_prompt,
+            user_prompt=user_prompt,
+            response_schema=RESEARCH_ITEM_SCHEMA,
+            tier="medium",
+            timeout=90,
+        )
+        if parsed and parsed.get("title"):
+            auth_mode = "subscription"
+        else:
+            parsed = None
+
+    if parsed is None:
+        parsed, model_used = call_gemini_json(
+            settings,
+            model=settings.fast_model,
+            system_instruction=sys_prompt,
+            user_prompt=user_prompt,
+            response_schema=RESEARCH_ITEM_SCHEMA,
+            temperature=0.2,
+            timeout=45,
+        )
+        auth_mode = "api_key" if parsed else "fallback"
+
+    logger.info("Picks quick-add research via %s (%s) for %r", auth_mode, model_used or "fallback", clean_query)
+
+    allowed_map = {g.casefold(): g for g in allowed_genres}
+    raw_genres = [str(g).strip() for g in ((parsed or {}).get("genres") or []) if str(g).strip()]
+    clean_genres: list[str] = []
+    for g in raw_genres:
+        canon = allowed_map.get(g.casefold(), g)
+        if canon not in clean_genres:
+            clean_genres.append(canon)
+        if len(clean_genres) >= 3:
+            break
+
+    candidate: dict[str, Any] = {
+        "medium": medium,
+        "title": " ".join(str((parsed or {}).get("title") or clean_query).split())[:220] or clean_query,
+        "creator": " ".join(str((parsed or {}).get("creator") or "").split())[:160],
+        "translator": str((parsed or {}).get("translator") or "").strip()[:140] if medium == "book" else "",
+        "release_year": (parsed or {}).get("release_year"),
+        "genres": clean_genres,
+        "subgenre": str((parsed or {}).get("subgenre") or "").strip()[:100],
+        "description": str((parsed or {}).get("description") or "").strip()[:700],
+        "runtime_or_pages": str((parsed or {}).get("runtime_or_pages") or "").strip()[:40],
+        "cover_url": "",
+        "trailer_url": "",
+    }
+    verified = verify_candidates_parallel(
+        settings,
+        medium,
+        [candidate],
+        verify_external=verify_external,
+    )[0]
+    verified["model_used"] = model_used or "fallback"
+    verified["auth_mode"] = auth_mode
+    return verified

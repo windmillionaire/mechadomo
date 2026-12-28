@@ -705,3 +705,173 @@ def test_custom_prompt_override_suite_modes_csrf_and_sandbox_isolation(tmp_path:
     assert not (iso_dir / "conversation_summaries.db").exists()
 
 
+def test_multimodal_cards_and_drills_extract_endpoints(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    import app.extractor as ext_mod
+    from toolbox_core.gemini_extract import ExtractionError
+
+    client, _, _ = _signed_in_client(tmp_path)
+
+    captured_calls: list[dict[str, Any]] = []
+
+    def _fake_extract_cards(**kwargs: Any) -> dict[str, Any]:
+        captured_calls.append(kwargs)
+        if not str(kwargs.get("text") or "").strip() and not kwargs.get("media_bytes"):
+            raise ExtractionError("Provide text or an image/PDF to extract.", status_code=400)
+        if kwargs.get("media_bytes"):
+            return {
+                "cards": [
+                    {
+                        "deck": "Signs & Menus",
+                        "card_type": "sign",
+                        "front": "Pa amb tomàquet",
+                        "back": "Toasted bread rubbed with tomato and olive oil",
+                        "example": "Voldria un pa amb tomàquet, si us plau.",
+                        "tts_dialect": "ca",
+                        "notes": "Classic Catalan starter across Barcelona.",
+                    },
+                    {
+                        "deck": "Signs & Menus",
+                        "card_type": "sign",
+                        "front": "Patates braves",
+                        "back": "Crispy fried potatoes with spicy brava sauce",
+                        "example": "Compartim unes patates braves?",
+                        "tts_dialect": "ca",
+                        "notes": "Spelled 'patatas bravas' in Castilian Spanish.",
+                    },
+                ]
+            }
+        return {
+            "cards": [
+                {
+                    "deck": "Ordering & Tapas",
+                    "card_type": "speak",
+                    "front": "Ask for an iced coffee to go",
+                    "back": "¿Me pones un café con hielo para llevar, por favor?",
+                    "example": "Hola, ¿me pones un café con hielo para llevar?",
+                    "tts_dialect": "es-MX",
+                    "notes": "In Spain, 'poner' is the natural verb for ordering at a bar.",
+                }
+            ]
+        }
+
+    monkeypatch.setattr(ext_mod, "extract_structured_json", _fake_extract_cards)
+
+    # 1. Text-only single flashcard extraction uses active Barcelona profile context
+    r_single = client.post(
+        "/api/cards/extract",
+        data={"text": "How do I order an iced coffee to go in Barcelona?"},
+    )
+    assert r_single.status_code == 200
+    body_single = r_single.json()
+    assert body_single["ok"] is True
+    assert body_single["deck"] == "Ordering & Tapas"
+    assert body_single["card_type"] == "speak"
+    assert body_single["tts_dialect"] == "es-MX"
+    assert body_single["front"] == "Ask for an iced coffee to go"
+    assert "café con hielo" in body_single["back"]
+    assert len(body_single["cards"]) == 1
+    assert "es-MX" in captured_calls[-1]["system_prompt"]
+    assert "es-ES" in captured_calls[-1]["system_prompt"]
+
+    # 2. Create a second profile (French) and pass explicit profile_id with menu photo upload
+    fr_prof = client.post(
+        "/api/profiles",
+        json={
+            "preset_key": "custom",
+            "name": "French — Paris Trip",
+            "target_lang": "fr",
+            "spoken_dialect": "fr-FR",
+            "listening_dialect": "fr-FR",
+            "cefr_level": "B1",
+        },
+    ).json()["profile"]
+
+    fake_png = b"\x89PNG\r\n\x1a\nfake-menu-image"
+    r_multi = client.post(
+        "/api/cards/extract",
+        data={"text": "Tapas menu photo", "profile_id": fr_prof["id"]},
+        files={"file": ("menu.png", fake_png, "image/png")},
+    )
+    assert r_multi.status_code == 200
+    body_multi = r_multi.json()
+    assert body_multi["profile_id"] == fr_prof["id"]
+    assert len(body_multi["cards"]) == 2
+    assert body_multi["cards"][0]["voice_dialect"] == "ca"
+    assert "fr-FR" in captured_calls[-1]["system_prompt"]
+    assert captured_calls[-1]["media_bytes"] == fake_png
+
+    # Batch import extracted cards via existing POST /api/cards/import
+    imp = client.post("/api/cards/import", json={"cards": body_multi["cards"]})
+    assert imp.status_code == 200
+    assert imp.json()["imported"] == 2
+
+    # 3. Empty input returns 400
+    r_empty = client.post("/api/cards/extract", data={"text": "   "})
+    assert r_empty.status_code == 400
+
+    # 4. Speaking drill extraction (text + photo) with enum normalization
+    def _fake_extract_drill(**kwargs: Any) -> dict[str, Any]:
+        captured_calls.append(kwargs)
+        if not str(kwargs.get("text") or "").strip() and not kwargs.get("media_bytes"):
+            raise ExtractionError("Provide text or an image/PDF to extract.", status_code=400)
+        return {
+            "title": "Ordering Vermut in Gràcia",
+            "category": "scenario",
+            "cefr_level": "B1",
+            "instructions": "Greet the bartender and order two glasses of house vermut with olives.",
+            "reference_phrase": "Hola, ¿nos pones dos vermuts de la casa con aceitunas, por favor?",
+        }
+
+    monkeypatch.setattr(ext_mod, "extract_structured_json", _fake_extract_drill)
+
+    r_drill = client.post(
+        "/api/drills/extract",
+        data={"text": "Ordering vermut in Gràcia"},
+        files={"file": ("cafe.jpg", b"\xff\xd8\xff\xe0fake-jpeg", "image/jpeg")},
+    )
+    assert r_drill.status_code == 200
+    drill_body = r_drill.json()
+    assert drill_body["ok"] is True
+    assert drill_body["title"] == "Ordering Vermut in Gràcia"
+    assert drill_body["category"] == "scenario"
+    assert drill_body["cefr_level"] == "B1"
+    assert "vermut" in drill_body["instructions"].lower()
+    assert "vermuts" in drill_body["reference_phrase"].lower()
+    assert captured_calls[-1]["mime_type"] == "image/jpeg"
+
+    r_drill_empty = client.post("/api/drills/extract", data={})
+    assert r_drill_empty.status_code == 400
+
+    # 5. Missing GEMINI_API_KEY propagates 503 cleanly through real extract_structured_json
+    monkeypatch.undo()
+    no_key_settings = replace(_make_settings(tmp_path / "nokey"), gemini_api_key="")
+    no_key_client = TestClient(
+        create_language_app(
+            no_key_settings,
+            audio_coach=_FakeAudioCoach(no_key_settings),
+            tts_client=_FakeTTS(no_key_settings),
+            youtube_curator=_FakeYouTube(no_key_settings),
+            runner=_FakeRunner(),  # type: ignore[arg-type]
+        )
+    )
+    assert no_key_client.post("/api/auth/dev-login").status_code == 200
+    r_503 = no_key_client.post("/api/cards/extract", data={"text": "Hola"})
+    assert r_503.status_code == 503
+    r_bad_mime = no_key_client.post(
+        "/api/drills/extract",
+        files={"file": ("notes.txt", b"plain text", "text/plain")},
+    )
+    # Missing API key checked first -> 503; with key set, bad mime -> 400
+    assert r_bad_mime.status_code == 503
+    r_bad_mime_keyed = client.post(
+        "/api/drills/extract",
+        files={"file": ("notes.txt", b"plain text", "text/plain")},
+    )
+    assert r_bad_mime_keyed.status_code == 400
+    assert client.post("/api/cards/extract", data={"text": "   "}).status_code == 400
+    assert client.post("/api/drills/extract", data={"text": "   "}).status_code == 400
+
+
+

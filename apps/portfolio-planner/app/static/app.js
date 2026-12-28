@@ -1,6 +1,7 @@
 import {
   fmtPct,
   fmtUsd,
+  makeRobotIcon,
   makeUiIcon,
   renderAllocationBars,
   renderDonutChart,
@@ -8,8 +9,8 @@ import {
   renderTaxBucketsBar,
   renderTimelineChart,
   renderTreasuryCurveChart,
-} from "./charts.js?v=12";
-import { renderMarkdown } from "./markdown.js?v=11";
+} from "./charts.js?v=15";
+import { renderMarkdown } from "./markdown.js?v=15";
 
 const HOLDINGS_VIEW_STORAGE_KEY = "portfolio.holdingsView";
 
@@ -237,9 +238,9 @@ function showToast(message, optsOrIsError = {}) {
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "toast-close-btn";
+  closeBtn.className = "btn-icon btn-icon-ghost";
   closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.textContent = "✕";
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true }));
   toast.append(closeBtn);
 
@@ -629,11 +630,10 @@ function wirePopoverFallbacks(btn, pop) {
 
   const positionFallback = () => {
     const r = btn.getBoundingClientRect();
-    const popW = Math.min(300, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
-    const top = Math.min(r.bottom + 6, window.innerHeight - 140);
+    const top = Math.min(r.bottom + 6, Math.max(8, window.innerHeight - 140));
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
     pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    pop.style.setProperty("--suite-pop-right", `${right}px`);
   };
 
   // Fallback 1: Firefox / browsers with Popover API but without CSS Anchor Positioning
@@ -681,10 +681,6 @@ function initSuiteSwitcherFallbacks() {
     document.getElementById("suite-switcher-btn"),
     document.getElementById("suite-switcher-popover"),
   );
-  wirePopoverFallbacks(
-    document.getElementById("shortcuts-btn"),
-    document.getElementById("shortcuts-popover"),
-  );
 }
 
 function closeSuiteSwitcherPopover() {
@@ -712,7 +708,7 @@ function updateSuiteAccountUser(label = "") {
   el.hidden = !text;
 }
 
-function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = {}) {
+function renderSuiteSwitcher(suite) {
   const btn = document.getElementById("suite-switcher-btn");
   const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
@@ -724,18 +720,11 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   const apps = (Array.isArray(suite?.suite_apps) ? suite.suite_apps : []).filter((a) => a && a.url);
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const isAdmin = Boolean(suite?.is_admin);
-  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
   if (appsSection) appsSection.hidden = apps.length === 0;
-
-  if (!hasSuiteLinks && !allowMobileMenu) {
-    btn.hidden = true;
-    btn.classList.remove("suite-switcher-mobile-only");
-    return;
-  }
 
   for (const app of apps) {
     const li = document.createElement("li");
@@ -788,9 +777,6 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
   } else {
     footer.hidden = true;
   }
-
-  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
-  btn.hidden = false;
 }
 
 function showAuthView(errorMsg = "") {
@@ -805,11 +791,6 @@ function showAuthView(errorMsg = "") {
   updateRebalanceTodoBadge();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
-  const switcherBtn = $("suite-switcher-btn");
-  if (switcherBtn) {
-    switcherBtn.hidden = true;
-    switcherBtn.classList.remove("suite-switcher-mobile-only");
-  }
   const errEl = $("auth-error");
   if (errorMsg) {
     errEl.textContent = errorMsg;
@@ -903,17 +884,32 @@ function applyStateFromHash({ triggerRefresh = false } = {}) {
 }
 
 function wireSharedShortcuts({ onTabIndex, focusSearch }) {
-  const pop = document.getElementById("shortcuts-popover");
+  const shortcutsDialog = document.getElementById("shortcuts-dialog");
+  document.getElementById("suite-shortcuts-btn")?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    if (shortcutsDialog && !shortcutsDialog.open) shortcutsDialog.showModal();
+  });
+
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
-    if (document.querySelector("dialog:modal")) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
 
+    const openModal = document.querySelector("dialog:modal");
+    if (openModal) {
+      if (openModal === shortcutsDialog && e.key === "?") {
+        e.preventDefault();
+        shortcutsDialog.close();
+      }
+      return;
+    }
+
     if (e.key === "?") {
       e.preventDefault();
-      if (pop?.togglePopover) pop.togglePopover();
-      else pop?.classList.toggle(":popover-open");
+      if (shortcutsDialog) {
+        if (shortcutsDialog.open) shortcutsDialog.close();
+        else shortcutsDialog.showModal();
+      }
       return;
     }
     if (e.key === "/" && typeof focusSearch === "function") {
@@ -984,7 +980,6 @@ async function bootstrap() {
 async function enterApp() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  $("user-pill").textContent = state.user.email;
   updateSuiteAccountUser(state.user.email);
   renderSuiteSwitcher(state.suite);
   await Promise.all([refreshOverview(), refreshImports(), refreshRebalancePlans(), refreshWhatIfScenarios(), loadChatThread()]);
@@ -1013,12 +1008,19 @@ function setActiveTab(tabName, { syncHash = true, replace = false } = {}) {
   for (const t of tabs) {
     const selected = t.dataset.tab === valid;
     t.setAttribute("aria-selected", selected ? "true" : "false");
-    if (selected) t.scrollIntoView({ block: "nearest", inline: "nearest" });
+    if (selected) {
+      t.scrollIntoView({
+        block: "nearest",
+        inline: window.matchMedia("(max-width: 960px)").matches ? "center" : "nearest",
+      });
+    }
   }
   VALID_TABS.forEach((name) => {
     const panel = $(`panel-${name}`);
     if (panel) panel.hidden = name !== valid;
   });
+  const valBar = $("valuation-bar");
+  if (valBar) valBar.hidden = !["overview", "holdings", "rebalance"].includes(valid);
   if (syncHash) {
     writeHashState({ tab: valid, pricing: state.pricingMode }, { replace });
   }
@@ -1047,10 +1049,9 @@ function wireTopbarAndTabs() {
     await api("/api/auth/logout", { method: "POST" });
     state.user = null;
     state.suite = null;
-    renderSuiteSwitcher(null, { allowMobileMenu: false });
+    renderSuiteSwitcher(null);
     showAuthView();
   };
-  $("logout-btn").addEventListener("click", handleLogout);
   $("suite-logout-btn")?.addEventListener("click", handleLogout);
 
   const tabs = Array.from(document.querySelectorAll('.tabs-bar [role="tab"]'));
@@ -1168,7 +1169,6 @@ function wireAdvisorSplitPane(appPrefix) {
   const layout = document.getElementById("workspace-layout");
   const resizer = document.getElementById("advisor-resizer");
   const toggleBtn = document.getElementById("toggle-advisor-btn");
-  const menuAdvisorBtn = document.getElementById("suite-advisor-btn");
   const scrim = document.getElementById("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -1218,8 +1218,11 @@ function wireAdvisorSplitPane(appPrefix) {
     const next = Boolean(open);
     state.advisorOpen = next;
     layout.classList.toggle("advisor-collapsed", !next);
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
-    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", next ? "Close AI Portfolio Advisor" : "Open AI Portfolio Advisor");
+      toggleBtn.setAttribute("title", next ? "Close AI Advisor (Ctrl/⌘+. or A)" : "AI Advisor (Ctrl/⌘+. or A)");
+    }
     syncScrim(next);
     if (persist && !isMobile()) {
       try {
@@ -1321,10 +1324,6 @@ function wireAdvisorSplitPane(appPrefix) {
   toggleBtn?.addEventListener("click", () => {
     setOpen(layout.classList.contains("advisor-collapsed"));
   });
-  menuAdvisorBtn?.addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    setOpen(layout.classList.contains("advisor-collapsed"));
-  });
   scrim?.addEventListener("click", () => setOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -1367,7 +1366,6 @@ async function refreshOverview() {
 function renderAllFromOverview() {
   const ov = state.overview;
   if (!ov) return;
-  $("topbar-total").textContent = fmtUsd(ov.total_value_usd);
   $("sample-banner").hidden = !ov.is_sample_portfolio;
   $("reset-all-data-btn").hidden = !ov.accounts || ov.accounts.length === 0;
 
@@ -1877,11 +1875,11 @@ function renderFinancialRunwayCard(ov) {
           "button",
           {
             type: "button",
-            className: "btn btn-ghost btn-sm ask-advisor-link",
+            className: "btn btn-ai btn-sm ask-advisor-link",
             onClick: () => openAdvisorWithPrompt(promptSummary),
           },
-          el("span", { textContent: "Stress-Test in Advisor" }),
-          makeUiIcon("arrow-right"),
+          makeRobotIcon(14),
+          el("span", { textContent: "Stress-Test" }),
         ),
       ),
     ),
@@ -2000,7 +1998,7 @@ function renderTaxBucketSection(ov) {
             "button",
             {
               type: "button",
-              className: "btn btn-ghost btn-sm ask-advisor-link",
+              className: "btn btn-ai btn-sm ask-advisor-link",
               onClick: () => {
                 const breakdown = cashByAccount
                   .map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}]: ${fmtUsd(a.cash_usd)}`)
@@ -2010,8 +2008,8 @@ function renderTaxBucketSection(ov) {
                 );
               },
             },
+            makeRobotIcon(14),
             el("span", { textContent: "Deploy Cash" }),
-            makeUiIcon("arrow-right"),
           ),
         ),
         el(
@@ -2163,14 +2161,14 @@ function renderTaxBucketSection(ov) {
             "button",
             {
               type: "button",
-              className: "btn btn-ghost btn-sm ask-advisor-link",
+              className: "btn btn-ai btn-sm ask-advisor-link",
               onClick: () =>
                 openAdvisorWithPrompt(
                   `Review my Asset-Location Matrix. These sleeves sit partially outside their preferred tax buckets: ${desc}. Suggest tax-free exchanges inside IRA/Roth or future cash flows to improve asset location without triggering unnecessary capital gains.`,
                 ),
             },
-            el("span", { textContent: "Optimize Placement in Advisor" }),
-            makeUiIcon("arrow-right"),
+            makeRobotIcon(14),
+            el("span", { textContent: "Optimize Placement" }),
           ),
         ),
       );
@@ -2337,14 +2335,14 @@ function renderTaxOpportunitiesCard(ov) {
               "button",
               {
                 type: "button",
-                className: "btn btn-ghost btn-sm ask-advisor-link",
+                className: "btn btn-ai btn-sm ask-advisor-link",
                 onClick: () =>
                   openAdvisorWithPrompt(
                     `Plan a tax-loss harvest for ${lot.ticker || lot.name} in ${lot.account_name} (value ${fmtUsd(lot.effective_value_usd)}, unrealized loss ${fmtUsd(lot.unrealized_gain_usd, true)}, est. ${fmtUsd(lot.estOffsetUsd)} offset @ ${lot.taxRate}%).${lot.washAccounts.length ? ` Note: I also hold ${lot.ticker} in ${lot.washAccounts.join(", ")}, so check 30-day IRA/Roth wash-sale rules and dividend reinvestment.` : ""} Recommend a clean non-substantially-identical replacement ETF.`,
                   ),
               },
+              makeRobotIcon(14),
               el("span", { textContent: "Plan" }),
-              makeUiIcon("arrow-right"),
             ),
           ),
         ),
@@ -2400,14 +2398,14 @@ function renderTaxOpportunitiesCard(ov) {
               "button",
               {
                 type: "button",
-                className: "btn btn-ghost btn-sm ask-advisor-link",
+                className: "btn btn-ai btn-sm ask-advisor-link",
                 onClick: () =>
                   openAdvisorWithPrompt(
                     `Evaluate gifting appreciated shares of ${cand.ticker || cand.name} from ${cand.account_name} to my Donor-Advised Fund (value ${fmtUsd(cand.effective_value_usd)}, unrealized gain ${fmtUsd(cand.gain, true)}, ${cand.embeddedSharePct.toFixed(0)}% embedded gain, ~${fmtUsd(cand.estLtcgAvoidedUsd)} LTCG avoided on full lot @ ${ltcgRate}%). How much should I donate and pair with cash re-entry?`,
                   ),
               },
+              makeRobotIcon(14),
               el("span", { textContent: "Plan" }),
-              makeUiIcon("arrow-right"),
             ),
           ),
         ),
@@ -2446,14 +2444,14 @@ function renderTaxOpportunitiesCard(ov) {
           "button",
           {
             type: "button",
-            className: "btn btn-primary btn-sm",
+            className: "btn btn-ai btn-sm",
             onClick: () =>
               openAdvisorWithPrompt(
                 `Review my Taxable Opportunities and help me build a concrete tax-saving checklist.\n${summaryPromptParts.join("\n")}\nFlag wash-sale traps, pick replacement ETFs for any harvested losses, and recommend optimal DAF gift sizing.`,
               ),
           },
-          el("span", { textContent: "Plan in Advisor" }),
-          makeUiIcon("arrow-right"),
+          makeRobotIcon(14),
+          el("span", { textContent: "Plan Strategy" }),
         ),
       ),
     ),
@@ -2714,11 +2712,11 @@ function renderFixedIncomeCard(ov) {
               "button",
               {
                 type: "button",
-                className: "btn btn-primary btn-sm",
+                className: "btn btn-ai btn-sm",
                 onClick: () => openAdvisorWithPrompt(rolloverPrompt(maturingSoonBonds)),
               },
-              el("span", { textContent: "Plan Rollover in Advisor" }),
-              makeUiIcon("arrow-right"),
+              makeRobotIcon(14),
+              el("span", { textContent: "Plan Rollover" }),
             )
           : null,
         el("button", {
@@ -2780,11 +2778,11 @@ function renderFixedIncomeCard(ov) {
               "button",
               {
                 type: "button",
-                className: "btn btn-ghost btn-sm ask-advisor-link",
+                className: "btn btn-ai btn-sm ask-advisor-link",
                 onClick: () => openAdvisorWithPrompt(rolloverPrompt([b])),
               },
+              makeRobotIcon(14),
               el("span", { textContent: b.maturingSoon ? "Rollover" : "Ask" }),
-              makeUiIcon("arrow-right"),
             ),
           ),
         ),
@@ -2972,75 +2970,152 @@ function wireHoldingsAndImport() {
     if (rows.length > 0) {
       e.preventDefault();
       prefillHoldingModalFromRow(rows[0]);
-      if ($("hld-quick-status")) {
-        $("hld-quick-status").textContent =
-          rows.length > 1
-            ? `Prefilled 1st of ${rows.length} pasted rows — use Holdings → Quick Paste to stage all rows.`
-            : "Prefilled holding fields from pasted row.";
-      }
+      showHoldingAutofillBanner(
+        rows.length > 1
+          ? `Autofilled 1st of ${rows.length} pasted rows — review & save (use Holdings → Quick Paste to stage all rows)`
+          : "Autofilled from pasted row — review & save",
+      );
     }
   });
 
-  // Stage 3: Screenshot paste / drop / upload inside #holding-dialog
+  // Canonical [ 🤖 Autofill | Manual ] modal controller inside #holding-dialog
   const holdingDialog = $("holding-dialog");
-  const hldQuickZone = $("hld-quick-zone");
-  const hldShotInput = $("hld-shot-input");
-  const handleHoldingModalScreenshot = async (file) => {
-    if (!file) return;
-    const statusEl = $("hld-quick-status");
-    const shotBtn = $("hld-shot-btn");
-    if (statusEl) statusEl.textContent = `Extracting holding from ${file.name || "screenshot"}...`;
-    if (shotBtn) shotBtn.disabled = true;
+  const hldDropzone = $("hld-autofill-dropzone");
+  const hldFileInput = $("hld-autofill-file");
+  const hldText = $("hld-autofill-text");
+  const hldSubmitBtn = $("hld-autofill-submit-btn");
+
+  const runHoldingAutofill = async () => {
+    const statusEl = $("hld-autofill-status");
+    const rawText = (hldText?.value || "").trim();
+    const file = holdingAutofillState.file;
+    if (!rawText && !file) {
+      if (statusEl) statusEl.textContent = "Paste a holding line/snippet or attach a screenshot or PDF first.";
+      hldText?.focus();
+      return;
+    }
+
+    if (statusEl) {
+      statusEl.textContent = file
+        ? `Extracting holding from ${file.name || "attachment"}...`
+        : "Extracting holding details...";
+    }
+    if (hldSubmitBtn) hldSubmitBtn.disabled = true;
+
     try {
       const form = new FormData();
-      form.append("file", file);
+      if (file) form.append("file", file);
+      if (rawText) form.append("text", rawText);
       form.append("stage", "false");
       form.append("mode", "single");
       const data = await api("/api/holdings/extract-screenshot", { method: "POST", body: form });
       const holdings = data.extracted?.holdings || [];
       if (!holdings.length) {
-        if (statusEl) statusEl.textContent = "No holdings detected in screenshot — enter manually.";
-        showToast("No holdings detected in screenshot.", true);
+        if (rawText) {
+          const fallbackRows = parseQuickPasteRows(rawText, holdingAutofillState.lastPastedHtml);
+          if (fallbackRows.length > 0) {
+            const filled = prefillHoldingModalFromRow(fallbackRows[0]);
+            setHoldingDialogMode("manual", { focusTarget: filled[0] || $("hld-ticker") });
+            showHoldingAutofillBanner("Autofilled locally — review & save");
+            return;
+          }
+        }
+        if (statusEl) statusEl.textContent = "No holding details detected — adjust your input or switch to Manual.";
         return;
       }
-      prefillHoldingModalFromRow(holdings[0]);
-      const msg =
+      const filled = prefillHoldingModalFromRow(holdings[0]);
+      setHoldingDialogMode("manual", { focusTarget: filled[0] || $("hld-ticker") });
+      const bannerMsg =
         holdings.length > 1
-          ? `Prefilled 1st of ${holdings.length} holdings (${data.model}) — use Holdings → Quick Paste to stage all rows.`
-          : `Prefilled from screenshot (${data.model}). Review and click Save Holding.`;
-      if (statusEl) statusEl.textContent = msg;
-      showToast(msg, { tone: "ok" });
+          ? `Autofilled 1st of ${holdings.length} holdings — review & save (use Holdings → Quick Paste to stage all rows)`
+          : "Autofilled — review & save";
+      showHoldingAutofillBanner(bannerMsg);
     } catch (err) {
-      if (statusEl) statusEl.textContent = err.message;
-      showToast(err.message, true);
+      // Offline / missing GEMINI_API_KEY graceful local regex fallback for pasted text
+      if (rawText) {
+        const fallbackRows = parseQuickPasteRows(rawText, holdingAutofillState.lastPastedHtml);
+        if (fallbackRows.length > 0) {
+          const filled = prefillHoldingModalFromRow(fallbackRows[0]);
+          setHoldingDialogMode("manual", { focusTarget: filled[0] || $("hld-ticker") });
+          showHoldingAutofillBanner("Autofilled locally (offline fallback) — review & save");
+          return;
+        }
+      }
+      if (statusEl) statusEl.textContent = err.message || "Extraction failed — try Manual entry.";
     } finally {
-      if (shotBtn) shotBtn.disabled = false;
+      if (hldSubmitBtn) hldSubmitBtn.disabled = false;
     }
   };
 
-  $("hld-shot-btn")?.addEventListener("click", () => hldShotInput?.click());
-  hldShotInput?.addEventListener("change", async () => {
-    const file = hldShotInput.files?.[0];
-    hldShotInput.value = "";
-    if (file) await handleHoldingModalScreenshot(file);
+  $("hld-mode-autofill")?.addEventListener("click", () => {
+    setHoldingDialogMode("autofill", { focusTarget: hldText });
   });
-  holdingDialog?.addEventListener("paste", async (e) => {
+  $("hld-mode-manual")?.addEventListener("click", () => {
+    setHoldingDialogMode("manual", { focusTarget: $("hld-ticker") });
+  });
+  $("hld-autofill-browse-btn")?.addEventListener("click", () => hldFileInput?.click());
+  hldFileInput?.addEventListener("change", () => {
+    const file = hldFileInput.files?.[0];
+    hldFileInput.value = "";
+    if (file) {
+      if (!isAutofillMediaFile(file)) {
+        if ($("hld-autofill-status")) {
+          $("hld-autofill-status").textContent = "Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.";
+        }
+        return;
+      }
+      setHoldingAutofillFile(file);
+    }
+  });
+  hldSubmitBtn?.addEventListener("click", () => {
+    void runHoldingAutofill();
+  });
+  hldText?.addEventListener("input", () => {
+    holdingAutofillState.lastPastedHtml = "";
+  });
+  hldText?.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      void runHoldingAutofill();
+    }
+  });
+  hldText?.addEventListener("paste", (e) => {
+    const html = e.clipboardData?.getData("text/html") || "";
+    if (html && /<table\b/i.test(html)) {
+      holdingAutofillState.lastPastedHtml = html;
+    }
+  });
+  holdingDialog?.addEventListener("paste", (e) => {
     if (e.defaultPrevented) return;
-    const imgFile = extractClipboardImage(e.clipboardData);
-    if (!imgFile) return;
+    const html = e.clipboardData?.getData("text/html") || "";
+    if (html && /<table\b/i.test(html)) return;
+    const mediaFile = extractClipboardMediaFile(e.clipboardData);
+    if (!mediaFile) return;
     e.preventDefault();
-    await handleHoldingModalScreenshot(imgFile);
+    setHoldingAutofillFile(mediaFile);
+    if ($("hld-autofill-pane")?.hidden) {
+      setHoldingDialogMode("autofill");
+    }
+    hldSubmitBtn?.focus();
   });
-  hldQuickZone?.addEventListener("dragover", (e) => {
+  hldDropzone?.addEventListener("dragover", (e) => {
     e.preventDefault();
-    hldQuickZone.classList.add("dragover");
+    hldDropzone.classList.add("dragover");
   });
-  hldQuickZone?.addEventListener("dragleave", () => hldQuickZone.classList.remove("dragover"));
-  hldQuickZone?.addEventListener("drop", async (e) => {
+  hldDropzone?.addEventListener("dragleave", () => hldDropzone.classList.remove("dragover"));
+  hldDropzone?.addEventListener("drop", (e) => {
     e.preventDefault();
-    hldQuickZone.classList.remove("dragover");
-    const file = Array.from(e.dataTransfer?.files || []).find((f) => isImageFile(f));
-    if (file) await handleHoldingModalScreenshot(file);
+    hldDropzone.classList.remove("dragover");
+    const file = Array.from(e.dataTransfer?.files || []).find((f) => isAutofillMediaFile(f));
+    if (file) {
+      setHoldingAutofillFile(file);
+    } else if ($("hld-autofill-status")) {
+      $("hld-autofill-status").textContent = "Drop a PNG, JPEG, WebP, GIF, HEIC, or PDF file.";
+    }
+  });
+  holdingDialog?.addEventListener("close", () => {
+    clearHoldingAutofillState();
   });
 
   // Stage 3: Quick Paste Rows / Screenshot panel in Holdings & Import
@@ -3351,6 +3426,13 @@ function isImageFile(file) {
   return /\.(png|jpe?g|webp|gif|heic|heif)$/i.test(file.name || "");
 }
 
+function isAutofillMediaFile(file) {
+  if (!file) return false;
+  if (isImageFile(file)) return true;
+  if ((file.type || "").toLowerCase() === "application/pdf") return true;
+  return /\.pdf$/i.test(file.name || "");
+}
+
 function extractClipboardImage(clipboardData) {
   if (!clipboardData) return null;
   for (const item of Array.from(clipboardData.items || [])) {
@@ -3363,6 +3445,116 @@ function extractClipboardImage(clipboardData) {
     if (isImageFile(f)) return f;
   }
   return null;
+}
+
+function extractClipboardMediaFile(clipboardData) {
+  if (!clipboardData) return null;
+  for (const item of Array.from(clipboardData.items || [])) {
+    if (item.kind === "file") {
+      const f = item.getAsFile();
+      if (f && isAutofillMediaFile(f)) {
+        if (!f.name || f.name === "image.png") {
+          const ext = (f.type || "").split("/")[1]?.replace("jpeg", "jpg") || "png";
+          return new File([f], `pasted-screenshot.${ext}`, { type: f.type || "image/png" });
+        }
+        return f;
+      }
+    }
+  }
+  for (const f of Array.from(clipboardData.files || [])) {
+    if (isAutofillMediaFile(f)) return f;
+  }
+  return null;
+}
+
+const holdingAutofillState = {
+  file: null,
+  previewUrl: "",
+  lastPastedHtml: "",
+};
+
+function clearHoldingAutofillFile() {
+  if (holdingAutofillState.previewUrl) {
+    URL.revokeObjectURL(holdingAutofillState.previewUrl);
+    holdingAutofillState.previewUrl = "";
+  }
+  holdingAutofillState.file = null;
+  const slot = $("hld-autofill-chip-slot");
+  if (slot) {
+    slot.replaceChildren();
+    slot.hidden = true;
+  }
+}
+
+function setHoldingAutofillFile(file) {
+  clearHoldingAutofillFile();
+  if (!file) return;
+  holdingAutofillState.file = file;
+  const slot = $("hld-autofill-chip-slot");
+  if (!slot) return;
+  const isPdf = (file.type || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(file.name || "");
+  let leadNode;
+  if (isPdf) {
+    leadNode = el("span", { className: "autofill-chip-badge", textContent: "PDF" });
+  } else {
+    const url = URL.createObjectURL(file);
+    holdingAutofillState.previewUrl = url;
+    leadNode = el("img", { className: "autofill-chip-thumb", src: url, alt: "" });
+  }
+  const fname = file.name || (isPdf ? "statement.pdf" : "screenshot.png");
+  const chip = el(
+    "span",
+    { className: "autofill-file-chip" },
+    leadNode,
+    el("span", { className: "autofill-chip-name", textContent: fname, title: fname }),
+    el(
+      "button",
+      {
+        type: "button",
+        className: "btn-chip-close btn-icon-danger",
+        "aria-label": `Remove ${fname}`,
+        onClick: () => clearHoldingAutofillFile(),
+      },
+      makeUiIcon("close", "ui-icon-sm"),
+    ),
+  );
+  slot.replaceChildren(chip);
+  slot.hidden = false;
+  if ($("hld-autofill-status")) {
+    $("hld-autofill-status").textContent = `Attached ${fname} — click Autofill Fields to extract.`;
+  }
+}
+
+function showHoldingAutofillBanner(message) {
+  const banner = $("hld-autofill-banner");
+  const txt = $("hld-autofill-banner-text");
+  if (txt) txt.textContent = message || "Autofilled — review & save";
+  if (banner) banner.hidden = false;
+}
+
+function clearHoldingAutofillState() {
+  clearHoldingAutofillFile();
+  holdingAutofillState.lastPastedHtml = "";
+  if ($("hld-autofill-text")) $("hld-autofill-text").value = "";
+  if ($("hld-autofill-status")) $("hld-autofill-status").textContent = "";
+  if ($("hld-autofill-banner")) $("hld-autofill-banner").hidden = true;
+}
+
+function setHoldingDialogMode(mode, { focusTarget = null } = {}) {
+  const isAutofill = mode === "autofill";
+  const autoBtn = $("hld-mode-autofill");
+  const manBtn = $("hld-mode-manual");
+  const autoPane = $("hld-autofill-pane");
+  const manPane = $("hld-manual-pane");
+  const saveBtn = $("hld-save-btn");
+  if (autoBtn) autoBtn.setAttribute("aria-pressed", String(isAutofill));
+  if (manBtn) manBtn.setAttribute("aria-pressed", String(!isAutofill));
+  if (autoPane) autoPane.hidden = !isAutofill;
+  if (manPane) manPane.hidden = isAutofill;
+  if (saveBtn) saveBtn.hidden = isAutofill;
+  if (focusTarget && typeof focusTarget.focus === "function") {
+    requestAnimationFrame(() => focusTarget.focus());
+  }
 }
 
 const CASH_TICKER_SET = new Set([
@@ -3738,7 +3930,7 @@ function populateQuickPasteAccountSelector() {
 }
 
 function prefillHoldingModalFromRow(row) {
-  if (!row) return;
+  if (!row) return [];
   const filled = [];
   if (row.ticker) {
     $("hld-ticker").value = row.ticker;
@@ -3765,6 +3957,13 @@ function prefillHoldingModalFromRow(row) {
     $("hld-basis").value = String(row.cost_basis_usd);
     filled.push($("hld-basis"));
   }
+  if (row.rebalance_policy === "attrition_only" || row.rebalance_policy === "normal") {
+    $("hld-rebalance-policy").value = row.rebalance_policy;
+    filled.push($("hld-rebalance-policy"));
+  }
+  if (row.daf_priority != null) {
+    $("hld-daf-priority").checked = Boolean(row.daf_priority);
+  }
   if (row.is_cash != null) {
     $("hld-is-cash").checked = Boolean(row.is_cash);
   }
@@ -3772,6 +3971,7 @@ function prefillHoldingModalFromRow(row) {
     $("hld-short-term").checked = Boolean(row.has_short_term_lots);
   }
   filled.forEach((field) => flashAutofilled(field));
+  return filled;
 }
 
 async function handleStatementUpload(file) {
@@ -3904,29 +4104,36 @@ function renderStagedImports() {
           ),
         );
       }
-      const runBtn = el("button", {
-        type: "button",
-        className: "btn btn-primary btn-sm",
-        textContent: isScanned ? "Extract Image with Sandboxed AI" : "Extract Scrubbed PDF Text with Sandboxed AI",
-        onClick: async () => {
-          if (isScanned && (!allowImgBox || !allowImgBox.checked)) {
-            showToast("Check the approval box first to send an image/scanned PDF to sandboxed AI.", true);
-            return;
-          }
-          runBtn.disabled = true;
-          runBtn.textContent = "Extracting with sandboxed agy...";
-          try {
-            await api(`/api/imports/${imp.id}/parse-with-ai?allow_raw_image=${isScanned ? "true" : "false"}`, {
-              method: "POST",
-            });
-            await refreshImports();
-          } catch (err) {
-            showToast(err.message, true);
-            runBtn.disabled = false;
-            runBtn.textContent = "Retry AI Extraction";
-          }
-        },
+      const runLabel = el("span", {
+        textContent: isScanned ? "Extract Image" : "Extract Scrubbed PDF",
       });
+      const runBtn = el(
+        "button",
+        {
+          type: "button",
+          className: "btn btn-ai btn-sm",
+          onClick: async () => {
+            if (isScanned && (!allowImgBox || !allowImgBox.checked)) {
+              showToast("Check the approval box first to send an image/scanned PDF to sandboxed AI.", true);
+              return;
+            }
+            runBtn.disabled = true;
+            runLabel.textContent = "Extracting...";
+            try {
+              await api(`/api/imports/${imp.id}/parse-with-ai?allow_raw_image=${isScanned ? "true" : "false"}`, {
+                method: "POST",
+              });
+              await refreshImports();
+            } catch (err) {
+              showToast(err.message, true);
+              runBtn.disabled = false;
+              runLabel.textContent = "Retry Extraction";
+            }
+          },
+        },
+        makeRobotIcon(14),
+        runLabel,
+      );
       actionBar.append(runBtn);
       card.append(actionBar);
     }
@@ -4594,7 +4801,7 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
             "button",
             {
               type: "button",
-              className: "btn btn-ghost btn-sm ask-advisor-link",
+              className: "btn btn-ai btn-sm ask-advisor-link",
               onClick: () => {
                 const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
                 openAdvisorWithPrompt(
@@ -4602,8 +4809,8 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
                 );
               },
             },
+            makeRobotIcon(14),
             el("span", { textContent: "Ask" }),
-            makeUiIcon("arrow-right"),
           ),
         ),
       ),
@@ -4943,7 +5150,7 @@ function renderAccountsList() {
                   "button",
                   {
                     type: "button",
-                    className: "btn btn-ghost btn-sm ask-advisor-link",
+                    className: "btn btn-ai btn-sm ask-advisor-link",
                     title: `Ask AI Advisor about ${h.ticker || h.name}`,
                     "aria-label": `Ask AI Advisor about ${h.ticker || h.name}`,
                     onClick: () => {
@@ -4953,8 +5160,8 @@ function renderAccountsList() {
                       );
                     },
                   },
+                  makeRobotIcon(14),
                   el("span", { textContent: "Ask" }),
-                  makeUiIcon("arrow-right"),
                 ),
                 el("button", {
                   type: "button",
@@ -4962,45 +5169,48 @@ function renderAccountsList() {
                   textContent: "Edit",
                   onClick: () => openHoldingDialog(h, acc),
                 }),
-                el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm text-danger",
-                  textContent: "✕",
-                  "aria-label": `Delete ${h.ticker || h.name}`,
-                  onClick: async () => {
-                    const snapId = h.snapshot_id || snap?.id;
-                    const backup = {
-                      ticker: h.ticker || "",
-                      name: h.name,
-                      shares: h.shares,
-                      price_usd: h.price_usd,
-                      market_value_usd: h.market_value_usd,
-                      cost_basis_usd: h.cost_basis_usd,
-                      is_cash: Boolean(h.is_cash),
-                      has_short_term_lots: Boolean(h.has_short_term_lots),
-                      rebalance_policy: h.rebalance_policy || "normal",
-                      daf_priority: Boolean(h.daf_priority),
-                      notes: h.notes || "",
-                    };
-                    try {
-                      await api(`/api/holdings/${h.id}`, { method: "DELETE" });
-                      await refreshOverview();
-                      showToast(`Deleted ${h.ticker || h.name} from ${acc.name}`, {
-                        tone: "warm",
-                        durationMs: 5000,
-                        onUndo: snapId
-                          ? async () => {
-                              await api(`/api/snapshots/${snapId}/holdings`, { method: "POST", body: backup });
-                              await refreshOverview();
-                              showToast(`Restored ${h.ticker || h.name}.`, { tone: "ok" });
-                            }
-                          : null,
-                      });
-                    } catch (err) {
-                      showToast(err.message, true);
-                    }
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn-icon btn-icon-danger",
+                    "aria-label": `Delete ${h.ticker || h.name}`,
+                    onClick: async () => {
+                      const snapId = h.snapshot_id || snap?.id;
+                      const backup = {
+                        ticker: h.ticker || "",
+                        name: h.name,
+                        shares: h.shares,
+                        price_usd: h.price_usd,
+                        market_value_usd: h.market_value_usd,
+                        cost_basis_usd: h.cost_basis_usd,
+                        is_cash: Boolean(h.is_cash),
+                        has_short_term_lots: Boolean(h.has_short_term_lots),
+                        rebalance_policy: h.rebalance_policy || "normal",
+                        daf_priority: Boolean(h.daf_priority),
+                        notes: h.notes || "",
+                      };
+                      try {
+                        await api(`/api/holdings/${h.id}`, { method: "DELETE" });
+                        await refreshOverview();
+                        showToast(`Deleted ${h.ticker || h.name} from ${acc.name}`, {
+                          tone: "warm",
+                          durationMs: 5000,
+                          onUndo: snapId
+                            ? async () => {
+                                await api(`/api/snapshots/${snapId}/holdings`, { method: "POST", body: backup });
+                                await refreshOverview();
+                                showToast(`Restored ${h.ticker || h.name}.`, { tone: "ok" });
+                              }
+                            : null,
+                        });
+                      } catch (err) {
+                        showToast(err.message, true);
+                      }
+                    },
                   },
-                }),
+                  makeUiIcon("close"),
+                ),
               ),
             ),
           ),
@@ -5465,10 +5675,11 @@ function openHoldingDialog(h, acc) {
   $("hld-daf-priority").checked = h ? Boolean(h.daf_priority) : false;
   state.lastLookupTicker = h && h.ticker ? String(h.ticker).trim().toUpperCase() : "";
   if ($("hld-lookup-status")) $("hld-lookup-status").textContent = "";
-  if ($("hld-quick-status")) {
-    $("hld-quick-status").textContent = "Press Ctrl/⌘+V or drop a brokerage screenshot, or paste a holding line into Ticker.";
-  }
+  clearHoldingAutofillState();
+  setHoldingDialogMode(h ? "manual" : "autofill");
   $("holding-dialog").showModal();
+  const focusEl = h ? $("hld-ticker") : $("hld-autofill-text");
+  requestAnimationFrame(() => focusEl?.focus());
 }
 
 function updateClassifySumPill() {
@@ -5511,15 +5722,19 @@ function addClassifySplitRow(bucketId, weightPct) {
     el("div", { style: { flex: "1" } }, sel),
     pctIn,
     el("span", { textContent: "%" }),
-    el("button", {
-      type: "button",
-      className: "btn btn-ghost btn-sm text-danger",
-      textContent: "✕",
-      onClick: () => {
-        row.remove();
-        updateClassifySumPill();
+    el(
+      "button",
+      {
+        type: "button",
+        className: "btn-icon btn-icon-danger",
+        "aria-label": "Remove split",
+        onClick: () => {
+          row.remove();
+          updateClassifySumPill();
+        },
       },
-    }),
+      makeUiIcon("close"),
+    ),
   );
   $("cls-splits-rows").append(row);
 }
@@ -5839,21 +6054,24 @@ function renderTargetsEditor() {
             },
             makeUiIcon("arrow-down"),
           ),
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm text-danger",
-            textContent: "✕",
-            "aria-label": `Remove ${b.name}`,
-            onClick: () => {
-              const removedId = b.id;
-              state.bucketsDraft.splice(idx, 1);
-              state.bucketsDraft.forEach((other) => {
-                if (other.parent_id === removedId) other.parent_id = null;
-              });
-              setSectionDirty("targets", true);
-              renderTargetsEditor();
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn-icon btn-icon-danger",
+              "aria-label": `Remove ${b.name}`,
+              onClick: () => {
+                const removedId = b.id;
+                state.bucketsDraft.splice(idx, 1);
+                state.bucketsDraft.forEach((other) => {
+                  if (other.parent_id === removedId) other.parent_id = null;
+                });
+                setSectionDirty("targets", true);
+                renderTargetsEditor();
+              },
             },
-          }),
+            makeUiIcon("close"),
+          ),
         ),
       ),
       el(
@@ -5987,17 +6205,20 @@ function renderOutsideAssetsEditor() {
           { className: "outside-asset-top" },
           el("div", { className: "field" }, el("label", { textContent: "Asset" }), nameIn),
           el("div", { className: "field" }, el("label", { textContent: "Category" }), catSel),
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm text-danger outside-asset-del",
-            textContent: "✕",
-            "aria-label": `Remove ${a.name || "asset"}`,
-            onClick: () => {
-              state.outsideAssetsDraft.splice(idx, 1);
-              setSectionDirty("context", true);
-              renderOutsideAssetsEditor();
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn-icon btn-icon-danger outside-asset-del",
+              "aria-label": `Remove ${a.name || "asset"}`,
+              onClick: () => {
+                state.outsideAssetsDraft.splice(idx, 1);
+                setSectionDirty("context", true);
+                renderOutsideAssetsEditor();
+              },
             },
-          }),
+            makeUiIcon("close"),
+          ),
         ),
         el(
           "div",
@@ -6239,7 +6460,7 @@ function renderActiveRebalancePlan() {
       el("p", {
         className: "muted",
         textContent:
-          "No checklists yet. Click 'Plan Trades with AI Advisor' above to collaborate on a tax-aware trade list, or promote an idea from What-If Lab.",
+          "No checklists yet. Click 'Plan Trades' above to collaborate on a tax-aware trade list, or promote an idea from What-If Lab.",
       }),
     );
     return;
@@ -6364,7 +6585,7 @@ function renderActiveRebalancePlan() {
                   "button",
                   {
                     type: "button",
-                    className: "btn btn-ghost btn-sm ask-advisor-link",
+                    className: "btn btn-ai btn-sm ask-advisor-link",
                     title: `Ask AI Advisor about this ${act.ticker} trade`,
                     "aria-label": `Ask AI Advisor about ${actionPillMeta(act.action).label} ${act.ticker}`,
                     onClick: () => {
@@ -6373,8 +6594,8 @@ function renderActiveRebalancePlan() {
                       );
                     },
                   },
+                  makeRobotIcon(14),
                   el("span", { textContent: "Ask" }),
-                  makeUiIcon("arrow-right"),
                 ),
                 el("button", {
                   type: "button",
@@ -6382,48 +6603,51 @@ function renderActiveRebalancePlan() {
                   textContent: "Edit",
                   onClick: () => openTradeDialog(act),
                 }),
-                el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm text-danger",
-                  title: "Remove this item from the checklist",
-                  "aria-label": `Remove ${act.action} ${act.ticker}`,
-                  textContent: "✕",
-                  onClick: async () => {
-                    const backup = {
-                      account_id: act.account_id || null,
-                      account_name: act.account_name || "",
-                      institution: act.institution || "",
-                      tax_bucket: act.tax_bucket || "taxable",
-                      action: act.action || "buy",
-                      ticker: act.ticker,
-                      target_ticker: act.target_ticker || "",
-                      bucket_id: act.bucket_id || "",
-                      bucket_name: act.bucket_name || "",
-                      amount_usd: Number(act.amount_usd || 0),
-                      est_shares: act.est_shares,
-                      est_price_usd: act.est_price_usd,
-                      rationale: act.rationale || "",
-                      tax_note: act.tax_note || "",
-                      est_tax_usd: Number(act.est_tax_usd || 0),
-                      notes: act.notes || "",
-                    };
-                    try {
-                      await api(`/api/rebalance/actions/${act.id}`, { method: "DELETE" });
-                      await refreshRebalancePlans();
-                      showToast(`Removed ${act.ticker} from checklist`, {
-                        tone: "warm",
-                        durationMs: 5000,
-                        onUndo: async () => {
-                          await api(`/api/rebalance/plans/${plan.id}/actions`, { method: "POST", body: backup });
-                          await refreshRebalancePlans();
-                          showToast(`Restored ${act.ticker} trade.`, { tone: "ok" });
-                        },
-                      });
-                    } catch (err) {
-                      showToast(err.message, true);
-                    }
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn-icon btn-icon-danger",
+                    title: "Remove this item from the checklist",
+                    "aria-label": `Remove ${act.action} ${act.ticker}`,
+                    onClick: async () => {
+                      const backup = {
+                        account_id: act.account_id || null,
+                        account_name: act.account_name || "",
+                        institution: act.institution || "",
+                        tax_bucket: act.tax_bucket || "taxable",
+                        action: act.action || "buy",
+                        ticker: act.ticker,
+                        target_ticker: act.target_ticker || "",
+                        bucket_id: act.bucket_id || "",
+                        bucket_name: act.bucket_name || "",
+                        amount_usd: Number(act.amount_usd || 0),
+                        est_shares: act.est_shares,
+                        est_price_usd: act.est_price_usd,
+                        rationale: act.rationale || "",
+                        tax_note: act.tax_note || "",
+                        est_tax_usd: Number(act.est_tax_usd || 0),
+                        notes: act.notes || "",
+                      };
+                      try {
+                        await api(`/api/rebalance/actions/${act.id}`, { method: "DELETE" });
+                        await refreshRebalancePlans();
+                        showToast(`Removed ${act.ticker} from checklist`, {
+                          tone: "warm",
+                          durationMs: 5000,
+                          onUndo: async () => {
+                            await api(`/api/rebalance/plans/${plan.id}/actions`, { method: "POST", body: backup });
+                            await refreshRebalancePlans();
+                            showToast(`Restored ${act.ticker} trade.`, { tone: "ok" });
+                          },
+                        });
+                      } catch (err) {
+                        showToast(err.message, true);
+                      }
+                    },
                   },
-                }),
+                  makeUiIcon("close"),
+                ),
               ),
             ),
             el("div", { style: { fontSize: "0.86rem" }, textContent: act.rationale }),
@@ -6671,9 +6895,11 @@ async function runWhatIfAnalysis(refreshMarket = true) {
   const ticker = $("wif-ticker").value.trim().toUpperCase();
   if (!ticker) return;
   const btn = $("wif-analyze-btn");
+  const btnLabel = btn?.querySelector("span");
   if (refreshMarket) {
     btn.disabled = true;
-    btn.textContent = "Fetching...";
+    if (btnLabel) btnLabel.textContent = "Fetching...";
+    else btn.textContent = "Fetching...";
   }
   try {
     const data = await api("/api/whatif/analyze", {
@@ -6695,7 +6921,8 @@ async function runWhatIfAnalysis(refreshMarket = true) {
     showToast(err.message, true);
   } finally {
     btn.disabled = false;
-    btn.textContent = "Analyze Ticker";
+    if (btnLabel) btnLabel.textContent = "Analyze Ticker";
+    else btn.textContent = "Analyze Ticker";
   }
 }
 
@@ -7085,40 +7312,43 @@ async function refreshWhatIfScenarios() {
                 runWhatIfAnalysis(false);
               },
             }),
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm text-danger",
-              textContent: "✕",
-              "aria-label": `Delete scenario ${sc.name}`,
-              onClick: async () => {
-                const backup = {
-                  name: sc.name,
-                  ticker: sc.ticker,
-                  funding_source: sc.funding_source,
-                  target_account_id: sc.target_account_id || "",
-                  trim_holding_id: sc.trim_holding_id || "",
-                  sizing_mode: sc.sizing_mode || "pct_portfolio",
-                  sizing_value: Number(sc.sizing_value || 1.5),
-                  notes: sc.notes || "",
-                  last_result: sc.last_result || {},
-                };
-                try {
-                  await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
-                  await refreshWhatIfScenarios();
-                  showToast(`Deleted scenario "${sc.name}"`, {
-                    tone: "warm",
-                    durationMs: 5000,
-                    onUndo: async () => {
-                      await api("/api/whatif/scenarios", { method: "POST", body: backup });
-                      await refreshWhatIfScenarios();
-                      showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
-                    },
-                  });
-                } catch (err) {
-                  showToast(err.message, true);
-                }
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn-icon btn-icon-danger",
+                "aria-label": `Delete scenario ${sc.name}`,
+                onClick: async () => {
+                  const backup = {
+                    name: sc.name,
+                    ticker: sc.ticker,
+                    funding_source: sc.funding_source,
+                    target_account_id: sc.target_account_id || "",
+                    trim_holding_id: sc.trim_holding_id || "",
+                    sizing_mode: sc.sizing_mode || "pct_portfolio",
+                    sizing_value: Number(sc.sizing_value || 1.5),
+                    notes: sc.notes || "",
+                    last_result: sc.last_result || {},
+                  };
+                  try {
+                    await api(`/api/whatif/scenarios/${sc.id}`, { method: "DELETE" });
+                    await refreshWhatIfScenarios();
+                    showToast(`Deleted scenario "${sc.name}"`, {
+                      tone: "warm",
+                      durationMs: 5000,
+                      onUndo: async () => {
+                        await api("/api/whatif/scenarios", { method: "POST", body: backup });
+                        await refreshWhatIfScenarios();
+                        showToast(`Restored scenario "${sc.name}".`, { tone: "ok" });
+                      },
+                    });
+                  } catch (err) {
+                    showToast(err.message, true);
+                  }
+                },
               },
-            }),
+              makeUiIcon("close"),
+            ),
           ),
         ),
       ),
@@ -7378,15 +7608,19 @@ function renderAdvisorAttachments() {
         "span",
         { className: "attach-chip" },
         el("span", { textContent: `📎 ${att.filename}` }),
-        el("button", {
-          type: "button",
-          textContent: "×",
-          "aria-label": `Remove ${att.filename}`,
-          onClick: () => {
-            state.chatAttachments.splice(idx, 1);
-            renderAdvisorAttachments();
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn-chip-close btn-icon-danger",
+            "aria-label": `Remove ${att.filename}`,
+            onClick: () => {
+              state.chatAttachments.splice(idx, 1);
+              renderAdvisorAttachments();
+            },
           },
-        }),
+          makeUiIcon("close", "ui-icon-sm"),
+        ),
       ),
     );
   });

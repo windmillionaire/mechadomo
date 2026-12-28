@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import re
 from collections.abc import Iterable
 from html.parser import HTMLParser
@@ -51,6 +52,24 @@ _DOLLAR_ID_HELPER_DEF_RE = re.compile(
 _DOLLAR_CALL_RE = re.compile(r"(?<![\w$])\$\(\s*['\"]([A-Za-z0-9_:-]+)['\"]\s*\)")
 _JS_LINE_COMMENT_RE = re.compile(r"(?<!:)//[^\n]*")
 _JS_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
+_JS_COMMENT_LEXER_RE = re.compile(
+    r'"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|(?P<line>//[^\n]*)"
+    r"|(?P<block>/\*[\s\S]*?\*/)"
+)
+_RAW_CLOSE_GLYPHS: frozenset[str] = frozenset({"\u00d7", "\u2715"})
+_JS_UNICODE_ESCAPE_RE = re.compile(
+    r"\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})"
+)
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+_JS_INLINE_BUTTON_RE = re.compile(r"<button\b[^>]*>([\s\S]*?)</button>", re.IGNORECASE)
+_JS_TEXT_ASSIGN_RE = re.compile(
+    r"\.(?:textContent|innerText|innerHTML)\s*=\s*(['\"`])((?:\\.|(?!\1)[^\n])*?)\1"
+)
+_JS_TEXT_PROP_RE = re.compile(
+    r"(?:^|[{,\s])(?:textContent|innerText|innerHTML)\s*:\s*(['\"`])((?:\\.|(?!\1)[^\n])*?)\1"
+)
 
 
 class _AutofillAuditParser(HTMLParser):
@@ -101,6 +120,65 @@ def _resolve_static_dir(app_dir: Path | str) -> Path:
 def _strip_js_comments(source: str) -> str:
     without_block = _JS_BLOCK_COMMENT_RE.sub("", source)
     return _JS_LINE_COMMENT_RE.sub("", without_block)
+
+
+def _strip_js_comments_preserving_lines(source: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        if match.group("line") is not None:
+            return ""
+        block = match.group("block")
+        if block is not None:
+            return "\n" * block.count("\n")
+        return match.group(0)
+
+    return _JS_COMMENT_LEXER_RE.sub(_replace, source)
+
+
+def _decode_js_unicode_escapes(text: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        hex_code = match.group(1) or match.group(2) or match.group(3)
+        if not hex_code:
+            return match.group(0)
+        codepoint = int(hex_code, 16)
+        return chr(codepoint) if 0 <= codepoint <= 0x10FFFF else match.group(0)
+
+    return _JS_UNICODE_ESCAPE_RE.sub(_replace, text)
+
+
+def _normalize_close_label(raw: str, *, decode_js: bool = False, strip_tags: bool = False) -> str:
+    text = _HTML_TAG_STRIP_RE.sub("", raw) if strip_tags else raw
+    if decode_js:
+        text = _decode_js_unicode_escapes(text)
+    return html.unescape(text).strip()
+
+
+class _CloseButtonGlyphParser(HTMLParser):
+    def __init__(self, filename: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.filename = filename
+        self.violations: list[str] = []
+        self._button_stack: list[tuple[int, str, list[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "button":
+            a = {k.lower(): (v or "") for k, v in attrs}
+            ident = a.get("id") or a.get("aria-label") or a.get("class") or "button"
+            line, _ = self.getpos()
+            self._button_stack.append((line, ident, []))
+
+    def handle_data(self, data: str) -> None:
+        if self._button_stack:
+            self._button_stack[-1][2].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "button" and self._button_stack:
+            line, ident, chunks = self._button_stack.pop()
+            label = "".join(chunks).strip()
+            if label in _RAW_CLOSE_GLYPHS:
+                self.violations.append(
+                    f"{self.filename}:{line} <button {ident}> uses raw close glyph {label!r}; "
+                    "use inline SVG instead"
+                )
 
 
 def audit_static_html_autofill(static_dir: Path) -> tuple[list[str], set[str]]:
@@ -249,14 +327,66 @@ def audit_dom_id_parity(
     return []
 
 
+def audit_close_button_glyphs(static_dir: Path) -> list[str]:
+    """Audit static ``*.html`` and ``*.js`` files for raw close/dismiss button glyphs.
+
+    Flags ``<button>`` elements and JS ``.textContent`` / ``.innerText`` / ``.innerHTML``
+    assignments or DOM-builder object literals whose sole trimmed label is a raw close glyph
+    (``×``, ``✕``, ``&times;``, ``&#215;``, ``&#10005;``, ``\\u00d7``, ``\\u2715``).
+    Non-close multiplication expressions and prose (e.g. ``2 × 3``, ``1.5×``, ``2×``,
+    ``×3``) are ignored.
+    """
+    static_path = Path(static_dir)
+    violations: list[str] = []
+
+    for html_file in sorted(static_path.glob("*.html")):
+        parser = _CloseButtonGlyphParser(html_file.name)
+        parser.feed(html_file.read_text(encoding="utf-8"))
+        violations.extend(parser.violations)
+
+    for js_file in sorted(static_path.glob("*.js")):
+        raw = js_file.read_text(encoding="utf-8", errors="replace")
+        stripped = _strip_js_comments_preserving_lines(raw)
+
+        for match in _JS_INLINE_BUTTON_RE.finditer(stripped):
+            label = _normalize_close_label(match.group(1), decode_js=True, strip_tags=True)
+            if label in _RAW_CLOSE_GLYPHS:
+                line_no = stripped.count("\n", 0, match.start()) + 1
+                violations.append(
+                    f"{js_file.name}:{line_no} inline <button> uses raw close glyph {label!r}; "
+                    "use inline SVG instead"
+                )
+
+        for match in _JS_TEXT_ASSIGN_RE.finditer(stripped):
+            label = _normalize_close_label(match.group(2), decode_js=True)
+            if label in _RAW_CLOSE_GLYPHS:
+                line_no = stripped.count("\n", 0, match.start()) + 1
+                violations.append(
+                    f"{js_file.name}:{line_no} assigns raw close glyph {label!r}; "
+                    "use inline SVG instead"
+                )
+
+        for match in _JS_TEXT_PROP_RE.finditer(stripped):
+            label = _normalize_close_label(match.group(2), decode_js=True)
+            if label in _RAW_CLOSE_GLYPHS:
+                line_no = stripped.count("\n", 0, match.start()) + 1
+                violations.append(
+                    f"{js_file.name}:{line_no} defines raw close glyph {label!r}; "
+                    "use inline SVG instead"
+                )
+
+    return violations
+
+
 def assert_ux_and_autofill_hygiene(
     app_dir: Path | str,
     *,
     ignored_ids: Iterable[str] = (),
     check_dollar_helper: bool = True,
     strict_readonly_copy: bool = False,
+    check_close_buttons: bool = True,
 ) -> None:
-    """Assert Toolbox UX, autofill-suppression, dark-mode GIS, no-popup, and DOM ID contracts."""
+    """Assert Toolbox UX, autofill-suppression, dark-mode GIS, no-popup, DOM ID, and close-button contracts."""
     static_dir = _resolve_static_dir(app_dir)
     if not static_dir.is_dir():
         raise AssertionError(f"Static directory not found for app_dir={app_dir!r}: {static_dir}")
@@ -275,5 +405,7 @@ def assert_ux_and_autofill_hygiene(
             check_dollar_helper=check_dollar_helper,
         )
     )
+    if check_close_buttons:
+        violations.extend(audit_close_button_glyphs(static_dir))
 
     assert not violations, "UX & autofill hygiene violations:\n- " + "\n- ".join(violations)

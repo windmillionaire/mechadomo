@@ -1,10 +1,11 @@
-import { renderMarkdown } from "./markdown.js?v=10";
+import { renderMarkdown } from "./markdown.js?v=12";
 import {
   fmtUsd,
+  makeUiIcon,
   renderBracketStackChart,
   renderBunchingChart,
   renderTaxBreakdownDonut,
-} from "./charts.js?v=10";
+} from "./charts.js?v=12";
 
 const $ = (id) => document.getElementById(id);
 
@@ -168,32 +169,46 @@ function setupDialogBackdropFallback() {
   }
 }
 
+function closeSuiteSwitcherPopover() {
+  const pop = $("suite-switcher-popover");
+  if (!pop) return;
+  try {
+    if (pop.matches(":popover-open")) pop.hidePopover?.();
+  } catch {
+    /* ignore */
+  }
+  pop.classList.remove(":popover-open");
+}
+
 function setupPopoverFallbacks() {
   const hasNative = Object.hasOwn(HTMLElement.prototype, "popover");
-  const positionPop = (btn, pop) => {
-    if (!btn || !pop) return;
+  const btn = $("suite-switcher-btn");
+  const pop = $("suite-switcher-popover");
+  if (!btn || !pop) return;
+
+  const positionPop = () => {
     const r = btn.getBoundingClientRect();
-    pop.style.setProperty("--suite-pop-top", `${Math.round(r.bottom + 6)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.max(8, Math.min(window.innerWidth - 260, Math.round(r.left)))}px`);
+    const top = Math.min(r.bottom + 6, Math.max(8, window.innerHeight - 140));
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
+    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
+    pop.style.setProperty("--suite-pop-right", `${right}px`);
   };
-  for (const [btnId, popId] of [["suite-switcher-btn", "suite-switcher-popover"], ["shortcuts-btn", "shortcuts-popover"]]) {
-    const btn = $(btnId);
-    const pop = $(popId);
-    if (!btn || !pop) continue;
-    if (hasNative) {
-      pop.addEventListener("toggle", () => positionPop(btn, pop));
-    } else {
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        positionPop(btn, pop);
-        pop.classList.toggle(":popover-open");
-      });
-      document.addEventListener("click", (e) => {
-        if (!pop.contains(e.target) && e.target !== btn) pop.classList.remove(":popover-open");
-      });
-    }
-    window.addEventListener("resize", () => positionPop(btn, pop), { passive: true });
+
+  if (hasNative) {
+    pop.addEventListener("toggle", (e) => {
+      if (e.newState === "open") positionPop();
+    });
+  } else {
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      positionPop();
+      pop.classList.toggle(":popover-open");
+    });
+    document.addEventListener("click", (e) => {
+      if (!pop.contains(e.target) && e.target !== btn) pop.classList.remove(":popover-open");
+    });
   }
+  window.addEventListener("resize", positionPop, { passive: true });
 }
 
 function openConfirm(title, message, okLabel = "Confirm") {
@@ -251,8 +266,8 @@ function showToast(message, { danger = false, undoFn = null, durationMs = 5000 }
   }
   const cBtn = document.createElement("button");
   cBtn.type = "button";
-  cBtn.className = "btn-icon";
-  cBtn.textContent = "✕";
+  cBtn.className = "btn-icon btn-icon-ghost";
+  cBtn.append(makeUiIcon("close"));
   cBtn.setAttribute("aria-label", "Dismiss notification");
   cBtn.addEventListener("click", () => dismiss());
   actions.append(cBtn);
@@ -318,6 +333,7 @@ function flushPendingDeletes() {
 // ── Auth & Suite Switcher ────────────────────────────────────────────────────
 
 function showAuthGate(errText = "") {
+  closeSuiteSwitcherPopover();
   state.user = null;
   state.suite = null;
   $("app-shell").hidden = true;
@@ -365,15 +381,12 @@ darkMedia.addEventListener("change", () => {
 });
 
 function renderSuiteSwitcher() {
-  const btn = $("suite-switcher-btn");
   const list = $("suite-app-list");
   const footer = $("suite-popover-footer");
   const appsSec = $("suite-apps-section");
   const suite = state.suite;
   const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
   const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
-  const isMobile = window.matchMedia("(max-width: 960px)").matches;
-  btn.hidden = apps.length === 0 && !wakeOrigin && !isMobile;
   appsSec.hidden = apps.length === 0;
   list.replaceChildren();
   const isDark = darkMedia.matches;
@@ -398,35 +411,20 @@ function renderSuiteSwitcher() {
 
   footer.replaceChildren();
   if (wakeOrigin) {
-    const mkExtIcon = () => {
-      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-      svg.setAttribute("class", "ui-icon");
-      svg.setAttribute("viewBox", "0 0 16 16");
-      svg.setAttribute("fill", "none");
-      svg.setAttribute("stroke", "currentColor");
-      svg.setAttribute("stroke-width", "1.85");
-      svg.setAttribute("stroke-linecap", "round");
-      svg.setAttribute("stroke-linejoin", "round");
-      svg.setAttribute("aria-hidden", "true");
-      const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-      p.setAttribute("d", "M5 11L11 5M6 5h5v5");
-      svg.append(p);
-      return svg;
-    };
     const hub = document.createElement("a");
-    hub.className = "suite-app-link";
+    hub.className = "suite-footer-link";
     hub.href = wakeOrigin;
     const hubLbl = document.createElement("span");
     hubLbl.textContent = "Wake Hub";
-    hub.append(hubLbl, mkExtIcon());
+    hub.append(hubLbl, makeUiIcon("arrow-up-right"));
     footer.append(hub);
     if (suite?.is_admin) {
       const adm = document.createElement("a");
-      adm.className = "suite-app-link";
+      adm.className = "suite-footer-link";
       adm.href = `${wakeOrigin}/admin`;
       const admLbl = document.createElement("span");
       admLbl.textContent = "Manage Allowlists";
-      adm.append(admLbl, mkExtIcon());
+      adm.append(admLbl, makeUiIcon("arrow-up-right"));
       footer.append(adm);
     }
     footer.hidden = false;
@@ -439,6 +437,7 @@ function renderSuiteSwitcher() {
     acctEl.textContent = state.user.email;
     acctEl.hidden = false;
   } else {
+    acctEl.textContent = "";
     acctEl.hidden = true;
   }
 }
@@ -495,8 +494,12 @@ function applyAdvisorLayout() {
   const isMobile = window.matchMedia("(max-width: 960px)").matches;
   layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
   $("advisor-scrim").hidden = !(state.advisorOpen && isMobile);
-  $("toggle-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
-  $("suite-advisor-btn").setAttribute("aria-expanded", String(state.advisorOpen));
+  const toggleBtn = $("toggle-advisor-btn");
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+    toggleBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Tax Advisor" : "Open AI Tax Advisor");
+    toggleBtn.setAttribute("title", state.advisorOpen ? "Close AI Advisor (Ctrl/⌘+. or A)" : "AI Advisor (Ctrl/⌘+. or A)");
+  }
   if (!isMobile && state.advisorOpen) {
     const w = window.innerWidth;
     const clamped = Math.max(340, Math.min(Math.max(460, Math.min(Math.floor(0.72 * w), w - 360)), state.advisorWidthPx));
@@ -609,17 +612,22 @@ function renderAll() {
   const pied = ny.pied_a_terre;
   const ded = comp.deductions;
 
-  // Year selector & topbar pill
+  // Year selector & overview header
   const yrSel = $("tax-year-select");
   yrSel.replaceChildren();
   for (const yr of d.available_years || [2027, 2026, 2025]) {
     const opt = document.createElement("option");
     opt.value = String(yr);
-    opt.textContent = yr === 2027 ? "2027 (CA → NYC)" : `${yr} Tax Year`;
+    opt.textContent = yr === 2027 ? "2027 (CA → NYC)" : String(yr);
     if (yr === state.taxYear) opt.selected = true;
     yrSel.append(opt);
   }
-  $("topbar-summary-pill").textContent = `Est. Tax ${fmtUsd(summ.grand_total_tax_incl_pied_usd)} (${summ.combined_effective_rate_pct.toFixed(1)}%)`;
+  const overviewHeading = $("overview-year-heading");
+  if (overviewHeading) overviewHeading.textContent = `${state.taxYear} Tax Overview`;
+  const overviewSub = $("overview-status-sub");
+  if (overviewSub) {
+    overviewSub.textContent = `Est. Total Tax ${fmtUsd(summ.grand_total_tax_incl_pied_usd)} (${summ.combined_effective_rate_pct.toFixed(1)}% effective)`;
+  }
   $("sample-banner").hidden = !d.is_sample_data;
   $("empty-state-card").hidden = d.has_any_income;
   $("projected-pill").hidden = !comp.rules_projected;
@@ -861,8 +869,8 @@ function renderIncomeTable(items) {
     acts.className = "row-actions";
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${item.label}`);
     delBtn.addEventListener("click", () => {
       const snapshot = [...state.data.income_items];
@@ -977,8 +985,8 @@ function renderDocumentsTable(docs) {
     });
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${doc.form_type}`);
     delBtn.addEventListener("click", async () => {
       await api(`/api/documents/${doc.id}`, { method: "DELETE" });
@@ -1115,8 +1123,8 @@ function renderDeductionsTable(items) {
     acts.className = "row-actions";
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${item.label}`);
     delBtn.addEventListener("click", () => {
       const snap = [...state.data.deduction_items];
@@ -1214,7 +1222,7 @@ function renderSafeHarborAndPayments(comp, payments) {
     const td = document.createElement("td");
     td.colSpan = 5;
     td.className = "muted";
-    td.textContent = "No estimated payments logged yet (W-2 withholding is counted automatically). Sync Spending Tracker or drop an IRS/FTB screenshot.";
+    td.textContent = "No estimated payments logged yet (W-2 withholding is counted automatically). Sync Spending Tracker or click + Log Payment to autofill from an IRS/FTB screenshot or text.";
     tr.append(td);
     tbody.append(tr);
     return;
@@ -1262,8 +1270,8 @@ function renderSafeHarborAndPayments(comp, payments) {
     editBtn.addEventListener("click", () => openPaymentModal(p));
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.setAttribute("aria-label", "Remove payment");
     delBtn.addEventListener("click", async () => {
       await api(`/api/payments/${p.id}`, { method: "DELETE" });
@@ -1332,8 +1340,8 @@ function renderSideEntities(entities, spendingBridge) {
     editBtn.addEventListener("click", () => openEntityModal(ent));
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${ent.name}`);
     delBtn.addEventListener("click", async () => {
       if (await openConfirm("Delete Side Entity", `Remove ${ent.name} from Tax Checkup?`, "Delete")) {
@@ -1421,8 +1429,8 @@ function renderMoveChecklist(steps) {
     editBtn.addEventListener("click", () => openChecklistModal(s));
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${s.title}`);
     delBtn.addEventListener("click", () => {
       const snap = [...(state.data.move_checklist || [])];
@@ -1463,8 +1471,8 @@ function renderSavedScenarios(scenarios) {
     left.append(t, m);
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon";
-    delBtn.textContent = "✕";
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.append(makeUiIcon("close"));
     delBtn.setAttribute("aria-label", `Delete scenario ${sc.name}`);
     delBtn.addEventListener("click", async () => {
       await api(`/api/scenarios/${sc.id}`, { method: "DELETE" });
@@ -1575,6 +1583,237 @@ function openChecklistModal(step = null) {
   $("checklist-dialog").showModal();
 }
 
+function flashAutofilled(node) {
+  if (!node || !(node instanceof HTMLElement)) return;
+  node.classList.remove("autofilled-flash");
+  void node.offsetWidth;
+  node.classList.add("autofilled-flash");
+  const clear = () => node.classList.remove("autofilled-flash");
+  node.addEventListener("animationend", clear, { once: true });
+  window.setTimeout(clear, 1350);
+}
+
+function isTaxAutofillMediaFile(file) {
+  if (!file) return false;
+  const type = String(file.type || "").toLowerCase();
+  if (type === "application/pdf" || type.startsWith("image/")) return true;
+  return /\.(pdf|png|jpe?g|webp|gif|heic|heif)$/i.test(file.name || "");
+}
+
+function extractClipboardTaxFile(clipboardData) {
+  if (!clipboardData) return null;
+  for (const item of Array.from(clipboardData.items || [])) {
+    if (item.kind === "file") {
+      const f = item.getAsFile();
+      if (f && isTaxAutofillMediaFile(f)) {
+        if (!f.name || f.name === "image.png") {
+          const ext = (f.type || "").split("/")[1]?.replace("jpeg", "jpg") || "png";
+          return new File([f], `pasted-screenshot.${ext}`, { type: f.type || "image/png" });
+        }
+        return f;
+      }
+    }
+  }
+  for (const f of Array.from(clipboardData.files || [])) {
+    if (isTaxAutofillMediaFile(f)) return f;
+  }
+  return null;
+}
+
+const entryModalControllers = {};
+
+function createEntryAutofillController({
+  key,
+  entryKind,
+  dialog,
+  modeAutofillBtn,
+  modeManualBtn,
+  autofillPane,
+  manualPane,
+  saveBtn,
+  textArea,
+  dropzone,
+  fileInput,
+  browseBtn,
+  chipSlot,
+  statusEl,
+  submitBtn,
+  bannerEl,
+  bannerTextEl,
+  firstManualField,
+  applyExtraction,
+}) {
+  let attachedFile = null;
+  let previewUrl = "";
+
+  const clearFile = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = "";
+    }
+    attachedFile = null;
+    if (chipSlot) {
+      chipSlot.replaceChildren();
+      chipSlot.hidden = true;
+    }
+  };
+
+  const setFile = (file) => {
+    clearFile();
+    if (!file) return;
+    if (!isTaxAutofillMediaFile(file)) {
+      if (statusEl) statusEl.textContent = "Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.";
+      return;
+    }
+    attachedFile = file;
+    if (!chipSlot) return;
+    const isPdf = String(file.type || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(file.name || "");
+    const chip = document.createElement("span");
+    chip.className = "autofill-file-chip";
+    if (isPdf) {
+      const badge = document.createElement("span");
+      badge.className = "autofill-chip-badge";
+      badge.textContent = "PDF";
+      chip.append(badge);
+    } else {
+      previewUrl = URL.createObjectURL(file);
+      const img = document.createElement("img");
+      img.className = "autofill-chip-thumb";
+      img.src = previewUrl;
+      img.alt = "";
+      chip.append(img);
+    }
+    const fname = file.name || (isPdf ? "document.pdf" : "screenshot.png");
+    const nameSpan = document.createElement("span");
+    nameSpan.className = "autofill-chip-name";
+    nameSpan.textContent = fname;
+    nameSpan.title = fname;
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn-chip-close btn-icon-danger";
+    rmBtn.setAttribute("aria-label", `Remove ${fname}`);
+    rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
+    rmBtn.addEventListener("click", () => clearFile());
+    chip.append(nameSpan, rmBtn);
+    chipSlot.replaceChildren(chip);
+    chipSlot.hidden = false;
+    if (statusEl) statusEl.textContent = `Attached ${fname} — click Autofill Fields to extract.`;
+  };
+
+  const setMode = (mode, { focusTarget = null } = {}) => {
+    const isAuto = mode === "autofill";
+    modeAutofillBtn?.setAttribute("aria-pressed", String(isAuto));
+    modeManualBtn?.setAttribute("aria-pressed", String(!isAuto));
+    if (autofillPane) autofillPane.hidden = !isAuto;
+    if (manualPane) manualPane.hidden = isAuto;
+    if (saveBtn) saveBtn.hidden = isAuto;
+    if (focusTarget && typeof focusTarget.focus === "function") {
+      requestAnimationFrame(() => focusTarget.focus());
+    }
+  };
+
+  const reset = (initialMode = "autofill") => {
+    clearFile();
+    if (textArea) textArea.value = "";
+    if (statusEl) statusEl.textContent = "";
+    if (bannerEl) bannerEl.hidden = true;
+    setMode(initialMode);
+  };
+
+  const runAutofill = async () => {
+    const rawText = (textArea?.value || "").trim();
+    if (!rawText && !attachedFile) {
+      if (statusEl) statusEl.textContent = "Paste text or attach a screenshot/PDF first.";
+      textArea?.focus();
+      return;
+    }
+    if (statusEl) {
+      statusEl.textContent = attachedFile
+        ? `Extracting from ${attachedFile.name || "attachment"}…`
+        : "Extracting fields…";
+    }
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const fd = new FormData();
+      if (attachedFile) fd.append("file", attachedFile);
+      if (rawText) fd.append("text", rawText);
+      fd.append("tax_year", String(state.taxYear));
+      fd.append("preview_only", "true");
+      fd.append("entry_kind", entryKind);
+      const res = await api("/api/documents/extract", { method: "POST", body: fd });
+      const ext = res.extraction || {};
+      const outcome = applyExtraction(ext);
+      if (!outcome || !outcome.ok) {
+        if (statusEl) {
+          statusEl.textContent =
+            outcome?.emptyMessage ||
+            ext.notes ||
+            "No matching entry found — adjust your input or switch to Manual.";
+        }
+        return;
+      }
+      const piiCount = Object.values(ext.pii_redactions || {}).reduce((acc, n) => acc + Number(n || 0), 0);
+      const piiSuffix = piiCount > 0 ? " (PII scrubbed locally)" : "";
+      const bannerText = outcome.bannerMessage
+        ? `${outcome.bannerMessage}${piiSuffix}`
+        : `Autofilled${piiSuffix} — review & save`;
+      if (bannerTextEl) bannerTextEl.textContent = bannerText;
+      if (bannerEl) bannerEl.hidden = false;
+      setMode("manual", { focusTarget: outcome.focusTarget || firstManualField });
+      (outcome.filledFields || []).forEach((f) => flashAutofilled(f));
+    } catch (err) {
+      if (statusEl) statusEl.textContent = err.message || "Extraction failed — enter manually.";
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  };
+
+  modeAutofillBtn?.addEventListener("click", () => setMode("autofill", { focusTarget: textArea }));
+  modeManualBtn?.addEventListener("click", () => setMode("manual", { focusTarget: firstManualField }));
+  browseBtn?.addEventListener("click", () => fileInput?.click());
+  fileInput?.addEventListener("change", () => {
+    const f = fileInput.files?.[0];
+    fileInput.value = "";
+    if (f) setFile(f);
+  });
+  submitBtn?.addEventListener("click", () => {
+    void runAutofill();
+  });
+  textArea?.addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      void runAutofill();
+    }
+  });
+  dropzone?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    dropzone.classList.add("drag-over");
+  });
+  dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("drag-over"));
+  dropzone?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    dropzone.classList.remove("drag-over");
+    const f = Array.from(e.dataTransfer?.files || []).find((cand) => isTaxAutofillMediaFile(cand));
+    if (f) setFile(f);
+    else if (statusEl) statusEl.textContent = "Drop a PNG, JPEG, WebP, GIF, HEIC, or PDF file.";
+  });
+  dialog?.addEventListener("paste", (e) => {
+    if (e.defaultPrevented) return;
+    const f = extractClipboardTaxFile(e.clipboardData);
+    if (!f) return;
+    e.preventDefault();
+    setFile(f);
+    if (autofillPane?.hidden) setMode("autofill");
+    submitBtn?.focus();
+  });
+  dialog?.addEventListener("close", () => clearFile());
+
+  const ctrl = { reset, setMode };
+  entryModalControllers[key] = ctrl;
+  return ctrl;
+}
+
 function openPaymentModal(pay = null) {
   state.editingPaymentId = pay ? pay.id : null;
   $("payment-dialog-title").textContent = pay ? "Edit Tax Payment" : "Log Tax Payment";
@@ -1592,7 +1831,11 @@ function openPaymentModal(pay = null) {
   $("pay-date").value = pay?.pay_date || "";
   $("pay-amount").value = pay ? String(pay.amount_usd) : "";
   $("pay-memo").value = pay?.memo || "";
+  const initialMode = pay ? "manual" : "autofill";
+  entryModalControllers.payment?.reset(initialMode);
   $("payment-dialog").showModal();
+  const focusEl = pay ? $("pay-amount") : $("pay-autofill-text");
+  requestAnimationFrame(() => focusEl?.focus());
 }
 
 function openEntityModal(ent = null) {
@@ -1727,8 +1970,8 @@ function renderPendingChatAttachments() {
     lbl.title = att.filename;
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.className = "file-chip-rm";
-    rm.textContent = "✕";
+    rm.className = "btn-chip-close btn-icon-danger file-chip-rm";
+    rm.append(makeUiIcon("close", "ui-icon-sm"));
     rm.setAttribute("aria-label", `Remove ${att.filename}`);
     rm.addEventListener("click", () => {
       state.pendingChatAttachments = state.pendingChatAttachments.filter((a) => a.filename !== att.filename);
@@ -2251,6 +2494,7 @@ function bindEvents() {
   });
 
   const doLogout = async () => {
+    closeSuiteSwitcherPopover();
     flushPendingDeletes();
     state.pendingChatAttachments = [];
     renderPendingChatAttachments();
@@ -2258,8 +2502,13 @@ function bindEvents() {
     navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_USER_CACHES" });
     showAuthGate();
   };
-  $("logout-btn").addEventListener("click", doLogout);
   $("suite-logout-btn").addEventListener("click", doLogout);
+
+  $("suite-shortcuts-btn").addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    const dlg = $("shortcuts-dialog");
+    if (dlg && !dlg.open) dlg.showModal();
+  });
 
   $("tax-year-select").addEventListener("change", async (e) => {
     state.taxYear = Number(e.target.value) || 2026;
@@ -2272,10 +2521,6 @@ function bindEvents() {
   }
 
   $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("suite-advisor-btn").addEventListener("click", () => {
-    try { $("suite-switcher-popover").hidePopover?.(); } catch { /* ignore */ }
-    setAdvisorOpen(!state.advisorOpen);
-  });
   $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
   $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
 
@@ -2319,10 +2564,221 @@ function bindEvents() {
     btn.addEventListener("click", () => $(btn.dataset.closeDialog)?.close());
   }
 
+  // Tier 1 [ 🤖 Autofill | Manual ] Controllers for Income, Deduction, and Payment Modals
+  createEntryAutofillController({
+    key: "income",
+    entryKind: "income",
+    dialog: $("income-dialog"),
+    modeAutofillBtn: $("inc-mode-autofill"),
+    modeManualBtn: $("inc-mode-manual"),
+    autofillPane: $("inc-autofill-pane"),
+    manualPane: $("inc-manual-pane"),
+    saveBtn: $("inc-save-btn"),
+    textArea: $("inc-autofill-text"),
+    dropzone: $("inc-autofill-dropzone"),
+    fileInput: $("inc-autofill-file"),
+    browseBtn: $("inc-autofill-browse-btn"),
+    chipSlot: $("inc-autofill-chip-slot"),
+    statusEl: $("inc-autofill-status"),
+    submitBtn: $("inc-autofill-submit-btn"),
+    bannerEl: $("inc-autofill-banner"),
+    bannerTextEl: $("inc-autofill-banner-text"),
+    firstManualField: $("inc-label"),
+    applyExtraction: (ext) => {
+      const list = Array.isArray(ext.suggested_income) ? ext.suggested_income : [];
+      if (!list.length) {
+        return { ok: false, emptyMessage: "No income lines detected — try a clearer W-2/1099 snippet or switch to Manual." };
+      }
+      const item = list[0];
+      const filled = [];
+      const catSel = $("inc-cat");
+      if (item.category && Array.from(catSel.options).some((o) => o.value === item.category)) {
+        catSel.value = item.category;
+        filled.push(catSel);
+      }
+      if (item.label) {
+        $("inc-label").value = item.label;
+        filled.push($("inc-label"));
+      }
+      const payer = item.payer || ext.issuer || "";
+      if (payer) {
+        $("inc-payer").value = payer;
+        filled.push($("inc-payer"));
+      }
+      if (item.amount_usd !== undefined && item.amount_usd !== null) {
+        $("inc-amount").value = String(item.amount_usd);
+        filled.push($("inc-amount"));
+      }
+      const srcSel = $("inc-state-src");
+      if (item.state_source && Array.from(srcSel.options).some((o) => o.value === item.state_source)) {
+        srcSel.value = item.state_source;
+        filled.push(srcSel);
+      } else {
+        srcSel.value = "auto";
+      }
+      $("inc-date").value = item.event_date || "";
+      if (item.event_date) filled.push($("inc-date"));
+      $("inc-fed-wh").value = String(item.fed_withheld_usd ?? 0);
+      $("inc-ca-wh").value = String(item.ca_withheld_usd ?? 0);
+      $("inc-ny-wh").value = String(item.ny_withheld_usd ?? 0);
+      $("inc-nyc-wh").value = String(item.nyc_withheld_usd ?? 0);
+      if (Number(item.fed_withheld_usd || 0) > 0) filled.push($("inc-fed-wh"));
+      if (Number(item.ca_withheld_usd || 0) > 0) filled.push($("inc-ca-wh"));
+      if (Number(item.ny_withheld_usd || 0) > 0) filled.push($("inc-ny-wh"));
+      if (Number(item.nyc_withheld_usd || 0) > 0) filled.push($("inc-nyc-wh"));
+      const memo = item.memo || ext.notes || "";
+      $("inc-memo").value = memo;
+      if (memo) filled.push($("inc-memo"));
+      return {
+        ok: true,
+        filledFields: filled,
+        focusTarget: $("inc-label"),
+        bannerMessage: list.length > 1
+          ? `Autofilled 1st of ${list.length} income lines — review & save (use Documents tab for multi-form packets)`
+          : "Autofilled — review & save",
+      };
+    },
+  });
+
+  createEntryAutofillController({
+    key: "deduction",
+    entryKind: "deduction",
+    dialog: $("deduction-dialog"),
+    modeAutofillBtn: $("ded-mode-autofill"),
+    modeManualBtn: $("ded-mode-manual"),
+    autofillPane: $("ded-autofill-pane"),
+    manualPane: $("ded-manual-pane"),
+    saveBtn: $("ded-save-btn"),
+    textArea: $("ded-autofill-text"),
+    dropzone: $("ded-autofill-dropzone"),
+    fileInput: $("ded-autofill-file"),
+    browseBtn: $("ded-autofill-browse-btn"),
+    chipSlot: $("ded-autofill-chip-slot"),
+    statusEl: $("ded-autofill-status"),
+    submitBtn: $("ded-autofill-submit-btn"),
+    bannerEl: $("ded-autofill-banner"),
+    bannerTextEl: $("ded-autofill-banner-text"),
+    firstManualField: $("ded-label"),
+    applyExtraction: (ext) => {
+      const list = Array.isArray(ext.suggested_deductions) ? ext.suggested_deductions : [];
+      if (!list.length) {
+        return { ok: false, emptyMessage: "No deduction details detected — try a clearer receipt/1098 or switch to Manual." };
+      }
+      const item = list[0];
+      const filled = [];
+      const catSel = $("ded-cat");
+      if (item.category && Array.from(catSel.options).some((o) => o.value === item.category)) {
+        catSel.value = item.category;
+        filled.push(catSel);
+      }
+      if (item.label) {
+        $("ded-label").value = item.label;
+        filled.push($("ded-label"));
+      }
+      const recipient = item.recipient || ext.issuer || "";
+      if (recipient) {
+        $("ded-recipient").value = recipient;
+        filled.push($("ded-recipient"));
+      }
+      if (item.amount_usd !== undefined && item.amount_usd !== null) {
+        $("ded-amount").value = String(item.amount_usd);
+        filled.push($("ded-amount"));
+      }
+      if (item.cost_basis_usd !== undefined && item.cost_basis_usd !== null) {
+        $("ded-basis").value = String(item.cost_basis_usd);
+        filled.push($("ded-basis"));
+      } else {
+        $("ded-basis").value = "";
+      }
+      $("ded-date").value = item.event_date || "";
+      if (item.event_date) filled.push($("ded-date"));
+      $("ded-verified").checked = item.receipt_verified !== false;
+      const memo = item.memo || ext.notes || "";
+      $("ded-memo").value = memo;
+      if (memo) filled.push($("ded-memo"));
+      return {
+        ok: true,
+        filledFields: filled,
+        focusTarget: $("ded-label"),
+        bannerMessage: list.length > 1
+          ? `Autofilled 1st of ${list.length} deductions — review & save`
+          : "Autofilled — review & save",
+      };
+    },
+  });
+
+  createEntryAutofillController({
+    key: "payment",
+    entryKind: "payment",
+    dialog: $("payment-dialog"),
+    modeAutofillBtn: $("pay-mode-autofill"),
+    modeManualBtn: $("pay-mode-manual"),
+    autofillPane: $("pay-autofill-pane"),
+    manualPane: $("pay-manual-pane"),
+    saveBtn: $("pay-save-btn"),
+    textArea: $("pay-autofill-text"),
+    dropzone: $("pay-autofill-dropzone"),
+    fileInput: $("pay-autofill-file"),
+    browseBtn: $("pay-autofill-browse-btn"),
+    chipSlot: $("pay-autofill-chip-slot"),
+    statusEl: $("pay-autofill-status"),
+    submitBtn: $("pay-autofill-submit-btn"),
+    bannerEl: $("pay-autofill-banner"),
+    bannerTextEl: $("pay-autofill-banner-text"),
+    firstManualField: $("pay-amount"),
+    applyExtraction: (ext) => {
+      const list = Array.isArray(ext.suggested_payments) ? ext.suggested_payments : [];
+      if (!list.length) {
+        return { ok: false, emptyMessage: "No payment confirmation detected — try clearer text/screenshot or switch to Manual." };
+      }
+      const item = list[0];
+      const filled = [];
+      const yr = String(item.tax_year || ext.tax_year || state.taxYear);
+      const yrSel = $("pay-year");
+      if (!Array.from(yrSel.options).some((o) => o.value === yr)) {
+        const opt = document.createElement("option");
+        opt.value = yr;
+        opt.textContent = `${yr} Tax Year`;
+        yrSel.prepend(opt);
+      }
+      yrSel.value = yr;
+      filled.push(yrSel);
+      const jurSel = $("pay-jur");
+      if (item.jurisdiction && Array.from(jurSel.options).some((o) => o.value === item.jurisdiction)) {
+        jurSel.value = item.jurisdiction;
+        filled.push(jurSel);
+      }
+      const typeSel = $("pay-type");
+      if (item.payment_type && Array.from(typeSel.options).some((o) => o.value === item.payment_type)) {
+        typeSel.value = item.payment_type;
+        filled.push(typeSel);
+      }
+      $("pay-date").value = item.pay_date || "";
+      if (item.pay_date) filled.push($("pay-date"));
+      if (item.amount_usd !== undefined && item.amount_usd !== null) {
+        $("pay-amount").value = String(item.amount_usd);
+        filled.push($("pay-amount"));
+      }
+      const memo = item.memo || ext.notes || "";
+      $("pay-memo").value = memo;
+      if (memo) filled.push($("pay-memo"));
+      return {
+        ok: true,
+        filledFields: filled,
+        focusTarget: $("pay-amount"),
+        bannerMessage: list.length > 1
+          ? `Autofilled 1st of ${list.length} detected payments — review & save (use Documents tab for multi-row history)`
+          : "Autofilled — review & save",
+      };
+    },
+  });
+
   // Income Modal
   const openIncome = () => {
     $("income-form").reset();
+    entryModalControllers.income?.reset("autofill");
     $("income-dialog").showModal();
+    requestAnimationFrame(() => $("inc-autofill-text")?.focus());
   };
   $("add-income-btn").addEventListener("click", openIncome);
   $("empty-add-income-btn").addEventListener("click", openIncome);
@@ -2353,7 +2809,9 @@ function bindEvents() {
   // Deduction Modal
   $("add-deduction-btn").addEventListener("click", () => {
     $("deduction-form").reset();
+    entryModalControllers.deduction?.reset("autofill");
     $("deduction-dialog").showModal();
+    requestAnimationFrame(() => $("ded-autofill-text")?.focus());
   });
   $("deduction-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2379,10 +2837,6 @@ function bindEvents() {
 
   // Payment Modal (Add + Edit / Reassign Year)
   $("add-payment-btn").addEventListener("click", () => openPaymentModal(null));
-  $("upload-payment-doc-btn").addEventListener("click", () => {
-    setActiveTab("documents");
-    $("doc-dropzone")?.scrollIntoView({ behavior: "smooth", block: "center" });
-  });
   $("payment-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const targetYr = Number($("pay-year").value || state.taxYear);
@@ -2800,7 +3254,17 @@ function bindEvents() {
 
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
-    if (document.querySelector("dialog:modal")) return;
+    const shortcutsDialog = $("shortcuts-dialog");
+    const openModal = document.querySelector("dialog:modal");
+    if (openModal) {
+      const tag = (e.target?.tagName || "").toLowerCase();
+      const typing = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
+      if (openModal === shortcutsDialog && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === "?") {
+        e.preventDefault();
+        shortcutsDialog.close();
+      }
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && e.key === ".") {
       e.preventDefault();
       setAdvisorOpen(!state.advisorOpen);
@@ -2816,7 +3280,10 @@ function bindEvents() {
       setAdvisorOpen(!state.advisorOpen);
     } else if (e.key === "?") {
       e.preventDefault();
-      try { $("shortcuts-popover").togglePopover?.(); } catch { /* ignore */ }
+      if (shortcutsDialog) {
+        if (shortcutsDialog.open) shortcutsDialog.close();
+        else shortcutsDialog.showModal();
+      }
     } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
       setActiveTab(VALID_TABS[Number(e.key) - 1]);
     }
@@ -2826,7 +3293,6 @@ function bindEvents() {
 async function enterApp() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  $("user-pill").textContent = state.user?.email || "";
   renderSuiteSwitcher();
   readHash({ resetDefaults: false });
   setActiveTab(state.activeTab, { updateHash: true });

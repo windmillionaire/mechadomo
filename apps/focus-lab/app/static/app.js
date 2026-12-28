@@ -1,4 +1,4 @@
-import { makeUiIcon, renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=16";
+import { makeUiIcon, renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=17";
 import { renderMarkdown } from "/static/markdown.js?v=15";
 import {
   checkServerAwake,
@@ -667,9 +667,9 @@ function showToast(
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "button";
-  closeBtn.className = "toast-close-btn";
+  closeBtn.className = "btn-icon btn-icon-ghost";
   closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.textContent = "✕";
+  closeBtn.append(makeUiIcon("close"));
   closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true, commitPending: true }));
   toast.append(closeBtn);
 
@@ -1000,21 +1000,19 @@ function confirmAction({
   });
 }
 
-// ── Popover Positioning & Non-Popover Fallback (Suite Switcher + Shortcuts) ──
-function initAnchoredPopoverFallbacks(btnId, popId, { alignEnd = false } = {}) {
-  const btn = document.getElementById(btnId);
-  const pop = document.getElementById(popId);
+// ── Popover Positioning & Non-Popover Fallback (Right-Aligned Suite Menu) ────
+function initSuiteSwitcherFallbacks() {
+  const btn = document.getElementById("suite-switcher-btn");
+  const pop = document.getElementById("suite-switcher-popover");
   if (!btn || !pop || pop.dataset.popoverWired === "1") return;
   pop.dataset.popoverWired = "1";
 
   const positionFallback = () => {
     const r = btn.getBoundingClientRect();
-    const popW = Math.min(alignEnd ? 300 : 260, window.innerWidth - 16);
-    const rawLeft = alignEnd ? r.right - popW : r.left;
-    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - popW - 8));
     const top = Math.min(r.bottom + 6, window.innerHeight - 120);
+    const right = Math.max(8, Math.round(window.innerWidth - r.right));
     pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+    pop.style.setProperty("--suite-pop-right", `${right}px`);
   };
 
   // Fallback 1: Firefox / browsers with Popover API but without CSS Anchor Positioning
@@ -1053,26 +1051,31 @@ function initAnchoredPopoverFallbacks(btnId, popId, { alignEnd = false } = {}) {
   });
 }
 
-function initSuiteSwitcherFallbacks() {
-  initAnchoredPopoverFallbacks("suite-switcher-btn", "suite-switcher-popover", { alignEnd: false });
-}
-
 // ── Unified Keyboard Shortcuts (§5.6) ────────────────────────────────────────
 function wireSharedShortcuts({ onTabIndex, focusSearch }) {
-  initAnchoredPopoverFallbacks("shortcuts-btn", "shortcuts-popover", { alignEnd: true });
-  const pop = document.getElementById("shortcuts-popover");
+  const shortcutsDialog = document.getElementById("shortcuts-dialog");
+  document.getElementById("suite-shortcuts-btn")?.addEventListener("click", () => {
+    closeSuiteSwitcherPopover();
+    if (shortcutsDialog && !shortcutsDialog.open) shortcutsDialog.showModal();
+  });
+
   document.addEventListener("keydown", (e) => {
-    if (document.querySelector("dialog:modal")) return;
     if ($("app-shell")?.hidden) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
 
     if (e.key === "?") {
+      if (shortcutsDialog?.open) {
+        e.preventDefault();
+        shortcutsDialog.close("");
+        return;
+      }
+      if (document.querySelector("dialog:modal")) return;
       e.preventDefault();
-      if (pop?.togglePopover) pop.togglePopover();
-      else pop?.classList.toggle(":popover-open");
+      shortcutsDialog?.showModal();
       return;
     }
+    if (document.querySelector("dialog:modal")) return;
     if (e.key === "/" && typeof focusSearch === "function") {
       e.preventDefault();
       focusSearch();
@@ -1137,7 +1140,7 @@ function updateSuiteAccountUser(label = "") {
   el.hidden = !text;
 }
 
-function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user || state.offlineMode) } = {}) {
+function renderSuiteSwitcher(suite) {
   const btn = document.getElementById("suite-switcher-btn");
   const appsSection = document.getElementById("suite-apps-section");
   const list = document.getElementById("suite-app-list");
@@ -1150,18 +1153,11 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user || st
   const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
   const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
   const isAdmin = Boolean(suite?.is_admin);
-  const hasSuiteLinks = Boolean(apps.length || wakeOrigin);
 
   list.replaceChildren();
   footer.replaceChildren();
 
   if (appsSection) appsSection.hidden = apps.length === 0;
-
-  if (!hasSuiteLinks && !allowMobileMenu) {
-    btn.hidden = true;
-    btn.classList.remove("suite-switcher-mobile-only");
-    return;
-  }
 
   for (const app of apps) {
     const li = document.createElement("li");
@@ -1214,9 +1210,6 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user || st
   } else {
     footer.hidden = true;
   }
-
-  btn.classList.toggle("suite-switcher-mobile-only", !hasSuiteLinks);
-  btn.hidden = false;
 }
 
 // ── Group A Wider AI Advisor Split-Pane (CSS Grid + localStorage + Overlay) ─
@@ -1224,7 +1217,6 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
   const layout = document.getElementById("workspace-layout");
   const resizer = document.getElementById("advisor-resizer");
   const toggleBtn = document.getElementById("toggle-advisor-btn");
-  const menuAdvisorBtn = document.getElementById("suite-advisor-btn");
   const scrim = document.getElementById("advisor-scrim");
   if (!layout || !resizer) return { setAdvisorOpen() {} };
 
@@ -1269,8 +1261,11 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
     const next = Boolean(open) && allowed;
     state.advisorOpen = next;
     layout.classList.toggle("advisor-collapsed", !next);
-    if (toggleBtn) toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
-    if (menuAdvisorBtn) menuAdvisorBtn.setAttribute("aria-expanded", next ? "true" : "false");
+    if (toggleBtn) {
+      toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
+      toggleBtn.setAttribute("aria-label", next ? "Close AI Advisor" : "Open AI Advisor");
+      toggleBtn.title = next ? "Close AI Advisor (Ctrl/⌘+. or A)" : "AI Advisor (Ctrl/⌘+. or A)";
+    }
     syncScrim(next);
     if (persist && !isMobile()) {
       try { localStorage.setItem(OPEN_KEY, next ? "1" : "0"); } catch { /* ignore */ }
@@ -1351,10 +1346,6 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
   toggleBtn?.addEventListener("click", () => {
     setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
   });
-  menuAdvisorBtn?.addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
-  });
   scrim?.addEventListener("click", () => setAdvisorOpen(false, { persist: false }));
 
   document.addEventListener("keydown", (e) => {
@@ -1367,8 +1358,7 @@ function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
     }
     if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
       setAdvisorOpen(false, { persist: false });
-      const returnFocusEl = toggleBtn && toggleBtn.offsetParent !== null ? toggleBtn : document.getElementById("suite-switcher-btn");
-      returnFocusEl?.focus();
+      toggleBtn?.focus();
       return;
     }
     if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
@@ -1581,7 +1571,7 @@ async function checkAuthAndBoot() {
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;
     updateSuiteAccountUser("Offline Capture");
-    renderSuiteSwitcher(null, { allowMobileMenu: true });
+    renderSuiteSwitcher(null);
     startDoseRefreshTimer();
     renderPulseTagsRow();
     await updateOfflineBadge();
@@ -1595,13 +1585,10 @@ async function bootstrapAuthenticated() {
   startDoseRefreshTimer();
   const advisorEnabled = state.config.advisor_enabled !== false;
   $("toggle-advisor-btn").hidden = !advisorEnabled;
-  const mobileActions = $("suite-mobile-actions");
-  if (mobileActions) mobileActions.hidden = !advisorEnabled;
   for (const el of document.querySelectorAll(".advisor-only")) {
     el.hidden = !advisorEnabled;
   }
   const userLabel = state.user ? state.user.email : "";
-  $("user-pill").textContent = userLabel;
   updateSuiteAccountUser(userLabel);
   renderSuiteSwitcher(state.suite);
 
@@ -2769,10 +2756,10 @@ function renderQuickPresetsBar() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "preset-del-btn";
+    delBtn.className = "btn-chip-close btn-icon-danger preset-del-btn";
     delBtn.ariaLabel = `Remove preset ${preset.name}`;
     delBtn.title = "Remove preset";
-    delBtn.textContent = "×";
+    delBtn.append(makeUiIcon("close", "ui-icon-sm"));
     delBtn.addEventListener("click", () => {
       const removed = preset;
       const idx = state.quickPresets.findIndex((p) => p.id === preset.id);
@@ -3487,9 +3474,9 @@ function renderTodayMoments() {
 
     const del = document.createElement("button");
     del.type = "button";
-    del.className = "btn btn-icon";
+    del.className = "btn-icon btn-icon-ghost btn-icon-danger";
     del.ariaLabel = item._offlineQueued ? "Remove queued entry" : "Remove entry";
-    del.textContent = "×";
+    del.append(makeUiIcon("close"));
     del.addEventListener("click", async () => {
       if (item._offlineQueued) {
         await removeOfflineActions([item._clientId]);
@@ -4080,6 +4067,304 @@ function renderHabitsTab() {
   }
 }
 
+const entryAutofillControllers = {};
+
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function isSupportedExtractFile(file) {
+  if (!file) return false;
+  const mime = String(file.type || "").toLowerCase();
+  const name = String(file.name || "").toLowerCase();
+  return (
+    mime === "application/pdf" ||
+    mime.startsWith("image/") ||
+    /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i.test(name)
+  );
+}
+
+function createEntryAutofillController({
+  dialogId,
+  prefix,
+  endpoint,
+  defaultFocusManualId,
+  emptyError,
+  extraFields = null,
+  applyExtracted,
+}) {
+  const dialog = $(dialogId);
+  const toggleGroup = $(`${prefix}-mode-toggle`);
+  const autofillPane = $(`${prefix}-autofill-pane`);
+  const manualPane = $(`${prefix}-manual-pane`);
+  const textEl = $(`${prefix}-autofill-text`);
+  const dropzone = $(`${prefix}-dropzone`);
+  const fileInput = $(`${prefix}-file-input`);
+  const pickBtn = $(`${prefix}-pick-file-btn`);
+  const previewWrap = $(`${prefix}-file-preview`);
+  const statusEl = $(`${prefix}-autofill-status`);
+  const bannerEl = $(`${prefix}-autofill-banner`);
+  const runBtn = $(`${prefix}-autofill-run-btn`);
+
+  let mode = "autofill";
+  let attachedFile = null;
+  let previewUrl = "";
+  let busy = false;
+
+  const setStatus = (msg, { isError = false } = {}) => {
+    if (!statusEl) return;
+    statusEl.textContent = msg || "";
+    statusEl.classList.toggle("is-error", Boolean(isError));
+  };
+
+  const setBanner = (msg) => {
+    if (!bannerEl) return;
+    bannerEl.textContent = msg || "";
+    bannerEl.hidden = !msg;
+  };
+
+  const revokePreview = () => {
+    if (previewUrl) {
+      URL.revokeObjectURL(previewUrl);
+      previewUrl = "";
+    }
+  };
+
+  const renderPreview = () => {
+    if (!previewWrap) return;
+    previewWrap.replaceChildren();
+    if (!attachedFile) {
+      previewWrap.hidden = true;
+      return;
+    }
+    previewWrap.hidden = false;
+    const chip = document.createElement("div");
+    chip.className = "autofill-file-chip";
+
+    const isPdf =
+      attachedFile.type === "application/pdf" ||
+      String(attachedFile.name || "").toLowerCase().endsWith(".pdf");
+    if (!isPdf && previewUrl) {
+      const img = document.createElement("img");
+      img.className = "autofill-file-thumb";
+      img.src = previewUrl;
+      img.alt = attachedFile.name || "Attached preview";
+      chip.append(img);
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "autofill-file-badge";
+      badge.textContent = isPdf ? "PDF" : "IMG";
+      chip.append(badge);
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "autofill-file-meta";
+    const nameEl = document.createElement("span");
+    nameEl.className = "autofill-file-name";
+    nameEl.textContent = attachedFile.name || "Pasted image";
+    nameEl.title = attachedFile.name || "Pasted image";
+    const sizeEl = document.createElement("span");
+    sizeEl.className = "autofill-file-size num";
+    sizeEl.textContent = formatFileSize(attachedFile.size);
+    meta.append(nameEl, sizeEl);
+
+    const rm = document.createElement("button");
+    rm.type = "button";
+    rm.className = "btn-chip-close btn-icon-danger";
+    rm.setAttribute("aria-label", `Remove ${attachedFile.name || "attachment"}`);
+    rm.append(makeUiIcon("close", "ui-icon-sm"));
+    rm.addEventListener("click", () => {
+      clearFile();
+      setStatus("");
+    });
+
+    chip.append(meta, rm);
+    previewWrap.append(chip);
+  };
+
+  const clearFile = () => {
+    revokePreview();
+    attachedFile = null;
+    if (fileInput) fileInput.value = "";
+    renderPreview();
+  };
+
+  const attachFile = (file, { focusRun = false } = {}) => {
+    if (!isSupportedExtractFile(file)) {
+      setStatus("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.", { isError: true });
+      return false;
+    }
+    revokePreview();
+    attachedFile = file;
+    const isPdf =
+      file.type === "application/pdf" || String(file.name || "").toLowerCase().endsWith(".pdf");
+    if (!isPdf && typeof URL.createObjectURL === "function") {
+      try {
+        previewUrl = URL.createObjectURL(file);
+      } catch {
+        previewUrl = "";
+      }
+    }
+    if (mode !== "autofill") setMode("autofill", { focus: false });
+    renderPreview();
+    setStatus(`Attached ${file.name || "image"} — click Autofill Fields to extract.`);
+    if (focusRun) runBtn?.focus();
+    return true;
+  };
+
+  const setMode = (nextMode, { focus = true } = {}) => {
+    mode = nextMode === "manual" ? "manual" : "autofill";
+    if (toggleGroup) {
+      for (const btn of toggleGroup.querySelectorAll("button[data-entry-mode]")) {
+        btn.setAttribute("aria-pressed", String(btn.dataset.entryMode === mode));
+      }
+    }
+    if (autofillPane) autofillPane.hidden = mode !== "autofill";
+    if (manualPane) manualPane.hidden = mode !== "manual";
+    if (focus) {
+      window.requestAnimationFrame(() => {
+        if (mode === "autofill") {
+          textEl?.focus();
+        } else {
+          $(defaultFocusManualId)?.focus();
+        }
+      });
+    }
+  };
+
+  const setBusy = (flag) => {
+    busy = flag;
+    if (runBtn) {
+      runBtn.disabled = flag;
+      const lbl = runBtn.querySelector("span");
+      if (lbl) lbl.textContent = flag ? "Extracting…" : "Autofill Fields";
+    }
+    if (pickBtn) pickBtn.disabled = flag;
+  };
+
+  const runExtract = async () => {
+    if (busy) return;
+    const rawText = textEl?.value.trim() || "";
+    if (!rawText && !attachedFile) {
+      setStatus(emptyError || "Paste text or attach an image/PDF first.", { isError: true });
+      textEl?.focus();
+      return;
+    }
+    setBusy(true);
+    setStatus(attachedFile ? `Reading ${attachedFile.name || "attachment"} with AI…` : "Reading with AI…");
+    try {
+      const fd = new FormData();
+      if (rawText) fd.append("text", rawText);
+      if (attachedFile) fd.append("file", attachedFile, attachedFile.name || "attachment.png");
+      if (typeof extraFields === "function") {
+        for (const [k, v] of Object.entries(extraFields() || {})) {
+          if (v !== undefined && v !== null) fd.append(k, String(v));
+        }
+      }
+      const resp = await fetch(endpoint, {
+        method: "POST",
+        body: fd,
+        credentials: "same-origin",
+        headers: tzHeaders(),
+      });
+      if (resp.status === 401) {
+        showAuthGate("Session expired. Sign in again to continue.");
+        initGoogleSignIn();
+        return;
+      }
+      if (!resp.ok) {
+        const errBody = await resp.json().catch(() => ({}));
+        throw new Error(errBody.detail || `Autofill failed (${resp.status})`);
+      }
+      const res = await resp.json();
+      const outcome = applyExtracted(res);
+      const touched = outcome?.touched || [];
+      if (!touched.length) {
+        setStatus("Could not detect fields from that input — switch to Manual or try another snippet.", {
+          isError: true,
+        });
+        return;
+      }
+      setBanner(
+        outcome?.bannerText ||
+          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review & save.`,
+      );
+      setStatus("");
+      setMode("manual", { focus: false });
+      flashAutofilled(touched);
+      window.requestAnimationFrame(() => {
+        (outcome?.focusEl || touched[0] || $(defaultFocusManualId))?.focus();
+      });
+    } catch (err) {
+      setStatus(err.message || "Autofill failed — switch to Manual to enter details.", { isError: true });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  toggleGroup?.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-entry-mode]");
+    if (!btn) return;
+    setMode(btn.dataset.entryMode);
+  });
+  pickBtn?.addEventListener("click", () => fileInput?.click());
+  fileInput?.addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = "";
+    if (f) attachFile(f, { focusRun: true });
+  });
+  runBtn?.addEventListener("click", runExtract);
+  textEl?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      runExtract();
+    }
+  });
+  if (dialog && dropzone) {
+    dialog.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      dropzone.classList.add("is-dragover");
+    });
+    dialog.addEventListener("dragleave", (e) => {
+      if (!dialog.contains(e.relatedTarget)) dropzone.classList.remove("is-dragover");
+    });
+    dialog.addEventListener("drop", (e) => {
+      e.preventDefault();
+      dropzone.classList.remove("is-dragover");
+      const f = e.dataTransfer?.files?.[0];
+      if (f) attachFile(f, { focusRun: true });
+    });
+    dialog.addEventListener("close", () => {
+      clearFile();
+      setStatus("");
+      setBanner("");
+    });
+  }
+
+  return {
+    reset({ mode: startMode = "autofill", bannerText = "" } = {}) {
+      clearFile();
+      if (textEl) textEl.value = "";
+      setStatus("");
+      setBanner(bannerText);
+      setMode(startMode, { focus: false });
+    },
+    focusActive() {
+      if (mode === "autofill") {
+        textEl?.focus();
+      } else {
+        $(defaultFocusManualId)?.focus();
+      }
+    },
+    attachFile,
+    isOpen: () => Boolean(dialog?.open),
+  };
+}
+
 function openCreateExperimentDialog() {
   state.editExpId = "";
   state.createAsHabit = false;
@@ -4089,7 +4374,9 @@ function openCreateExperimentDialog() {
   $("custom-exp-days-row").hidden = false;
   $("save-idea-only-btn").hidden = false;
   $("custom-exp-submit-btn").textContent = "Start 7-day test";
+  entryAutofillControllers.exp?.reset({ mode: "autofill" });
   $("custom-exp-dialog").showModal();
+  entryAutofillControllers.exp?.focusActive();
 }
 
 function openCreateHabitDialog() {
@@ -4101,7 +4388,9 @@ function openCreateHabitDialog() {
   $("custom-exp-days-row").hidden = true;
   $("save-idea-only-btn").hidden = true;
   $("custom-exp-submit-btn").textContent = "Save habit";
+  entryAutofillControllers.exp?.reset({ mode: "autofill" });
   $("custom-exp-dialog").showModal();
+  entryAutofillControllers.exp?.focusActive();
 }
 
 function openEditExperimentDialog(exp) {
@@ -4117,7 +4406,9 @@ function openEditExperimentDialog(exp) {
   $("custom-exp-days-row").hidden = exp.status === "playbook";
   $("save-idea-only-btn").hidden = true;
   $("custom-exp-submit-btn").textContent = "Save changes";
+  entryAutofillControllers.exp?.reset({ mode: "manual" });
   $("custom-exp-dialog").showModal();
+  entryAutofillControllers.exp?.focusActive();
 }
 
 async function dealLabCards(advance = false) {
@@ -4287,9 +4578,9 @@ async function loadFullCatalog() {
         if (state.pendingDeletes.ideas.has(item.id)) continue;
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.className = "btn btn-icon";
+        delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
         delBtn.ariaLabel = `Remove ${item.title}`;
-        delBtn.textContent = "×";
+        delBtn.append(makeUiIcon("close"));
         delBtn.addEventListener("click", () => {
           state.pendingDeletes.ideas.add(item.id);
           row.remove();
@@ -5155,10 +5446,10 @@ function renderSetupTab() {
 
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = "suggestion-dismiss-btn";
+      dismissBtn.className = "btn-chip-close btn-icon-danger suggestion-dismiss-btn";
       dismissBtn.ariaLabel = `Dismiss suggestion ${sug.label}`;
       dismissBtn.title = "Dismiss suggestion";
-      dismissBtn.textContent = "×";
+      dismissBtn.append(makeUiIcon("close", "ui-icon-sm"));
       dismissBtn.addEventListener("click", async () => {
         try {
           await apiJson(`/api/tags/suggestions/${encodeURIComponent(sug.slug)}/dismiss`, {
@@ -5208,9 +5499,9 @@ function renderSetupTab() {
     });
     const x = document.createElement("button");
     x.type = "button";
-    x.className = "chip-x";
+    x.className = "btn-chip-close btn-icon-danger chip-x";
     x.ariaLabel = `Remove ${tag.label}`;
-    x.textContent = "×";
+    x.append(makeUiIcon("close", "ui-icon-sm"));
     x.addEventListener("click", () => {
       state.pendingDeletes.tags.add(tag.slug);
       renderSetupTab();
@@ -5252,7 +5543,7 @@ function renderSetupTab() {
   if (!visibleMeds.length) {
     const p = document.createElement("p");
     p.className = "muted small-note";
-    p.textContent = "No medications added yet. Add any prescription or supplement below to tag entries by name.";
+    p.textContent = "No medications added yet. Click \"+ Add medication\" to scan a bottle or enter one manually.";
     box.append(p);
     return;
   }
@@ -5298,9 +5589,9 @@ function renderSetupTab() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-icon";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.ariaLabel = `Delete ${med.name}`;
-    delBtn.textContent = "×";
+    delBtn.append(makeUiIcon("close"));
     delBtn.addEventListener("click", () => {
       state.pendingDeletes.meds.add(med.id);
       renderSetupTab();
@@ -5337,13 +5628,22 @@ function renderSetupTab() {
   }
 }
 
+function openAddMedDialog() {
+  $("add-med-form").reset();
+  entryAutofillControllers.addMed?.reset({ mode: "autofill" });
+  $("add-med-dialog").showModal();
+  entryAutofillControllers.addMed?.focusActive();
+}
+
 function openEditMedDialog(med) {
   state.editMedId = med.id;
   $("edit-med-name").value = med.name || "";
   $("edit-med-dose").value = med.dose || "";
   $("edit-med-type").value = normalizeMedTypeForSelect(med.med_type);
   $("edit-med-notes").value = med.notes || "";
+  entryAutofillControllers.editMed?.reset({ mode: "manual" });
   $("edit-med-dialog").showModal();
+  entryAutofillControllers.editMed?.focusActive();
 }
 
 async function submitEditMed(e) {
@@ -6553,14 +6853,13 @@ function wireEvents() {
     state.timelineRangeLoadingDays = 0;
     clearTimelineFilters({ closeBar: true });
     for (const s of Object.values(state.pendingDeletes)) s.clear();
-    renderSuiteSwitcher(null, { allowMobileMenu: false });
+    updateSuiteAccountUser("");
+    renderSuiteSwitcher(null);
     advisorPaneCtl?.setAdvisorOpen(false, { persist: false });
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
     showAuthGate();
     initGoogleSignIn();
   };
-  $("logout-btn").addEventListener("click", handleLogout);
-  $("mobile-logout-btn")?.addEventListener("click", handleLogout);
   $("suite-logout-btn")?.addEventListener("click", handleLogout);
 
   // Timeline date navigation, date-jump & multi-day search/filter bar
@@ -6805,6 +7104,121 @@ function wireEvents() {
     await loadDashboard();
   });
 
+  const applyExtractedMedTo = (fields, { nameId, doseId, typeId, notesId }) => {
+    if (!fields || typeof fields !== "object") return { touched: [] };
+    const touched = [];
+    if (fields.name) {
+      $(nameId).value = fields.name;
+      touched.push($(nameId));
+    }
+    if (fields.dose) {
+      $(doseId).value = fields.dose;
+      touched.push($(doseId));
+    }
+    if (fields.med_type) {
+      $(typeId).value = normalizeMedTypeForSelect(fields.med_type);
+      touched.push($(typeId));
+    }
+    if (fields.notes) {
+      $(notesId).value = fields.notes;
+      touched.push($(notesId));
+    }
+    return { touched, focusEl: touched[0] || $(nameId) };
+  };
+
+  entryAutofillControllers.addMed = createEntryAutofillController({
+    dialogId: "add-med-dialog",
+    prefix: "add-med",
+    endpoint: "/api/medications/extract",
+    defaultFocusManualId: "new-med-name",
+    emptyError: "Paste a prescription label or attach a bottle photo first.",
+    applyExtracted: (res) =>
+      applyExtractedMedTo(res?.extracted, {
+        nameId: "new-med-name",
+        doseId: "new-med-dose",
+        typeId: "new-med-type",
+        notesId: "new-med-notes",
+      }),
+  });
+
+  entryAutofillControllers.editMed = createEntryAutofillController({
+    dialogId: "edit-med-dialog",
+    prefix: "edit-med",
+    endpoint: "/api/medications/extract",
+    defaultFocusManualId: "edit-med-name",
+    emptyError: "Paste a prescription label or attach a bottle photo first.",
+    applyExtracted: (res) =>
+      applyExtractedMedTo(res?.extracted, {
+        nameId: "edit-med-name",
+        doseId: "edit-med-dose",
+        typeId: "edit-med-type",
+        notesId: "edit-med-notes",
+      }),
+  });
+
+  entryAutofillControllers.exp = createEntryAutofillController({
+    dialogId: "custom-exp-dialog",
+    prefix: "exp",
+    endpoint: "/api/experiments/extract",
+    defaultFocusManualId: "custom-exp-name",
+    emptyError: "Paste a therapy note, ADHD tip screenshot, or idea first.",
+    extraFields: () => ({ mode: state.createAsHabit ? "habit" : "experiment" }),
+    applyExtracted: (res) => {
+      const ex = res?.extracted;
+      if (!ex || typeof ex !== "object") return { touched: [] };
+      const touched = [];
+      if (ex.name) {
+        $("custom-exp-name").value = ex.name;
+        touched.push($("custom-exp-name"));
+      }
+      if (ex.rule) {
+        $("custom-exp-rule").value = ex.rule;
+        touched.push($("custom-exp-rule"));
+      }
+      if (ex.area && $("custom-exp-goal").querySelector(`option[value="${ex.area}"]`)) {
+        $("custom-exp-goal").value = ex.area;
+        touched.push($("custom-exp-goal"));
+      }
+      if (ex.effort && $("custom-exp-effort").querySelector(`option[value="${ex.effort}"]`)) {
+        $("custom-exp-effort").value = ex.effort;
+        touched.push($("custom-exp-effort"));
+      }
+      if (ex.trial_days && !$("custom-exp-days-row").hidden) {
+        const td = String(ex.trial_days);
+        if ([...$("custom-exp-days").options].some((o) => o.value === td)) {
+          $("custom-exp-days").value = td;
+          touched.push($("custom-exp-days"));
+          if (!state.editExpId && !state.createAsHabit) {
+            $("custom-exp-submit-btn").textContent = `Start ${td}-day test`;
+          }
+        }
+      }
+      return { touched, focusEl: touched[0] || $("custom-exp-name") };
+    },
+  });
+
+  // Global clipboard paste: route pasted images/PDFs to any open Autofill modal
+  document.addEventListener("paste", (e) => {
+    if (e.defaultPrevented || $("app-shell")?.hidden) return;
+    const items = Array.from(e.clipboardData?.items || []);
+    const files = [];
+    for (const item of items) {
+      if (item.kind === "file" && (item.type.startsWith("image/") || item.type === "application/pdf")) {
+        const f = item.getAsFile();
+        if (f) files.push(f);
+      }
+    }
+    if (!files.length) return;
+    for (const ctrl of Object.values(entryAutofillControllers)) {
+      if (ctrl?.isOpen()) {
+        e.preventDefault();
+        ctrl.attachFile(files[0], { focusRun: true });
+        return;
+      }
+    }
+  });
+
+  $("open-add-med-btn")?.addEventListener("click", openAddMedDialog);
   $("add-med-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const name = $("new-med-name").value.trim();
@@ -6820,6 +7234,7 @@ function wireEvents() {
         }),
       });
       $("add-med-form").reset();
+      $("add-med-dialog")?.close("");
       showToast(`Added "${name}"`, { tone: "ok" });
       await loadDashboard();
     } catch (err) {

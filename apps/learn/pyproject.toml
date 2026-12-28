@@ -17,6 +17,7 @@ dependencies = [
     "requests>=2.32.0",
     "itsdangerous>=2.2.0",
     "python-dotenv>=1.0.1",
+    "python-multipart>=0.0.20",
     "sentry-sdk>=3.0.0",
 ]
 
@@ -41,4 +42,4 @@ pythonpath = ["."]
 extend = "../../ruff.toml"
 
 [tool.ruff.lint.flake8-bugbear]
-extend-immutable-calls = ["fastapi.Depends"]
+extend-immutable-calls = ["fastapi.Depends", "fastapi.File", "fastapi.Form", "fastapi.Query"]

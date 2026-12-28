@@ -1,16 +1,16 @@
 /* Service Worker for Focus Lab PWA — resilient to offline mode and sleeping devbox. */
-const SHELL_CACHE = "focus-lab-shell-v18";
+const SHELL_CACHE = "focus-lab-shell-v20";
 const DATA_CACHE = "focus-lab-data-v16";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=17",
+  "/static/styles.css?v=19",
   "/static/markdown.js?v=15",
   "/static/offline_queue.js?v=15",
-  "/static/charts.js?v=16",
-  "/static/app.js?v=17",
+  "/static/charts.js?v=17",
+  "/static/app.js?v=19",
 ];
 
 self.addEventListener("install", (event) => {

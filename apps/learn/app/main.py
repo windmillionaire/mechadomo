@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from app.agent_runner import DockerAgyRunner
 from app.auth import AuthError, TokenSigner, verify_google_credential
@@ -27,6 +27,7 @@ from app.learn_ai import (
     deepen_lesson,
     draft_flashcard,
     expand_section,
+    extract_flashcard_draft,
     generate_lesson,
     generate_lesson_cards,
     generate_quiz,
@@ -39,6 +40,7 @@ from app.recommendations import generate_recommendations
 from app.wikimedia import fetch_and_cache_wikimedia_media
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import ExtractionError
 
 logger = logging.getLogger("learn.main")
 
@@ -1234,10 +1236,73 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/cards/draft")
     async def api_draft_card(
-        body: CardDraftRequest,
+        request: Request,
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
         _check_usage_caps(user)
+        content_type = (request.headers.get("content-type") or "").lower()
+
+        if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+            form = await request.form()
+            raw_text = form.get("text")
+            if not isinstance(raw_text, str) or not raw_text.strip():
+                alt_text = form.get("source_text")
+                raw_text = alt_text if isinstance(alt_text, str) else ""
+            text = raw_text.strip()
+
+            raw_lesson_id = form.get("lesson_id")
+            lesson_id = raw_lesson_id.strip() if isinstance(raw_lesson_id, str) else ""
+            lesson_title = ""
+            domain_name = ""
+            if lesson_id:
+                row = db.get_lesson_row(user["id"], lesson_id)
+                if row:
+                    lesson_title = str(row["title"])
+                    domain_name = str(row["domain_name"])
+
+            upload = form.get("file")
+            media_bytes: bytes | None = None
+            mime_type = ""
+            filename = ""
+            if upload is not None and not isinstance(upload, str):
+                filename = str(getattr(upload, "filename", "") or "").strip()
+                mime_type = str(getattr(upload, "content_type", "") or "").strip()
+                raw_bytes = await upload.read()
+                if raw_bytes:
+                    media_bytes = raw_bytes
+                elif filename:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+
+            if not text and not media_bytes:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Provide text, a URL, or an image/PDF to extract a flashcard.",
+                )
+
+            try:
+                draft, model_used = await asyncio.to_thread(
+                    extract_flashcard_draft,
+                    cfg,
+                    text=text,
+                    media_bytes=media_bytes,
+                    mime_type=mime_type,
+                    filename=filename,
+                    lesson_title=lesson_title,
+                    domain_name=domain_name,
+                )
+            except ExtractionError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            return {"draft": draft, "model_used": model_used}
+
+        try:
+            raw_json = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail="Invalid JSON request body.") from exc
+        try:
+            body = CardDraftRequest.model_validate(raw_json)
+        except ValidationError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors()) from exc
+
         lesson_title = "Topic"
         domain_name = "General"
         if body.lesson_id:

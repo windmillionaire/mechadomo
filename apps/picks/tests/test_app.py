@@ -44,7 +44,7 @@ def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
 
 
 def test_ux_and_autofill_hygiene() -> None:
-    assert_ux_and_autofill_hygiene(APP_DIR)
+    assert_ux_and_autofill_hygiene(APP_DIR, check_close_buttons=True)
     static_dir = APP_DIR / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
@@ -536,3 +536,170 @@ def test_full_exclusions_include_want_and_topup_fills_four_picks(tmp_path: Path)
         )
     assert res2.status_code == 200
     assert "Italian Gothic & Giallo" in seen_prompts[0]
+
+
+def test_quick_add_researches_with_helium_and_syncs_want_and_consumed(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    hook_file = data_dir / "custom_sync_hook.py"
+    hook_file.write_text(
+        """
+CONNECTOR_INFO = {"name": "Mock Sync"}
+PUSHED = []
+
+def check_ready():
+    return {"ready": True, "detail": "ok"}
+
+def push_items(items, *, db_path, user_email):
+    out = []
+    for it in items:
+        PUSHED.append((it["title"], it["status"], it["rating"], it["creator"], it["release_year"]))
+        out.append({
+            "item_id": it["id"],
+            "status": "synced",
+            "external_id": f"hash:{it['id'][-12:]}",
+            "external_url": "https://example.test/pages/item",
+        })
+    return out
+""".strip()
+        + "\n",
+        encoding="utf-8",
+    )
+
+    app = create_app(
+        settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"),
+        sync_debounce_seconds=60.0,
+    )
+    client = TestClient(app)
+
+    researched_movie = {
+        "title": "The Wailing",
+        "creator": "Na Hong-jin",
+        "translator": "",
+        "release_year": 2016,
+        "genres": ["Horror", "Thriller"],
+        "subgenre": "Rural supernatural mystery",
+        "description": "A small Korean mountain village is struck by a wave of mysterious violence.",
+        "runtime_or_pages": "2h 36m",
+    }
+
+    with patch("app.picks_ai.call_agy_json", return_value=(researched_movie, "gemini-helium-medium")) as mock_agy:
+        r_want = client.post(
+            "/api/library/quick-add",
+            json={
+                "medium": "movie",
+                "title": "the wailing",
+                "status": "want",
+                "rating": "",
+                "verify_external": False,
+            },
+        )
+    assert r_want.status_code == 200
+    assert mock_agy.call_count == 1
+    body = r_want.json()
+    assert body["sync_queued"] is True
+    assert body["item"]["title"] == "The Wailing"
+    assert body["item"]["creator"] == "Na Hong-jin"
+    assert body["item"]["release_year"] == 2016
+    assert body["item"]["status"] == "want"
+    assert body["item"]["external_sync_status"] == "pending"
+
+    # Flushing sync pushes the quick-added 'want' item cleanly!
+    fl = client.post("/api/sync/flush")
+    assert fl.status_code == 200
+    assert fl.json()["result"]["synced"] == 1
+
+    lib = client.get("/api/library?medium=movie&status=want")
+    assert lib.json()["items"][0]["external_sync_status"] == "synced"
+
+
+def test_research_preview_text_and_multimodal_without_saving(tmp_path: Path) -> None:
+    import base64
+
+    app = create_app(
+        settings=_make_settings(
+            tmp_path,
+            dev_bypass_email="admin@example.com",
+            gemini_api_key="test-gemini-key",
+            admin_auth_mode="api_key",
+        )
+    )
+    client = TestClient(app)
+
+    # 1. Empty payload rejected with 400
+    empty_res = client.post("/api/library/research-preview", data={"medium": "auto", "query": ""})
+    assert empty_res.status_code == 400
+
+    # 2. Text / URL research preview uses extract_structured_json, detects medium, does NOT save to DB
+    fake_book = {
+        "medium": "book",
+        "title": "Piranesi",
+        "creator": "Susanna Clarke",
+        "translator": "",
+        "release_year": 2020,
+        "genres": ["Fantasy", "Mystery"],
+        "subgenre": "Labyrinthine literary fantasy",
+        "description": "A gentle scholar explores an infinite house of classical halls and tidal oceans.",
+        "runtime_or_pages": "~272 pp.",
+    }
+    with patch("app.picks_ai.extract_structured_json", return_value=fake_book) as mock_ext:
+        res_txt = client.post(
+            "/api/library/research-preview",
+            data={
+                "medium": "auto",
+                "query": "https://www.goodreads.com/book/show/50202953-piranesi",
+                "verify_external": "false",
+            },
+        )
+    assert res_txt.status_code == 200
+    assert mock_ext.call_count == 1
+    body_txt = res_txt.json()
+    assert body_txt["item"]["medium"] == "book"
+    assert body_txt["item"]["title"] == "Piranesi"
+    assert body_txt["item"]["creator"] == "Susanna Clarke"
+    assert body_txt["item"]["release_year"] == 2020
+    assert body_txt["item"]["genres"] == ["Fantasy", "Mystery"]
+    assert body_txt["item"]["runtime_or_pages"] == "~272 pp."
+    # Nothing saved yet!
+    assert client.get("/api/library?medium=book").json()["total"] == 0
+
+    # 3. Multimodal poster/screenshot upload passes media bytes to extract_structured_json & detects movie
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    fake_movie = {
+        "medium": "movie",
+        "title": "Decision to Leave",
+        "creator": "Park Chan-wook",
+        "translator": "",
+        "release_year": 2022,
+        "genres": ["Mystery", "Thriller"],
+        "subgenre": "Obsessive neo-noir",
+        "description": "An insomniac detective grows fixated on the enigmatic widow at the center of a mountain death.",
+        "runtime_or_pages": "2h 18m",
+    }
+    with patch("app.picks_ai.extract_structured_json", return_value=fake_movie) as mock_img:
+        res_img = client.post(
+            "/api/library/research-preview",
+            data={"medium": "auto", "verify_external": "false"},
+            files={"file": ("poster.png", tiny_png, "image/png")},
+        )
+    assert res_img.status_code == 200
+    assert mock_img.call_count == 1
+    assert mock_img.call_args.kwargs["media_bytes"] == tiny_png
+    assert mock_img.call_args.kwargs["mime_type"] == "image/png"
+    body_img = res_img.json()
+    assert body_img["item"]["medium"] == "movie"
+    assert body_img["item"]["title"] == "Decision to Leave"
+    assert body_img["item"]["creator"] == "Park Chan-wook"
+    assert body_img["item"]["release_year"] == 2022
+    # Still nothing saved until user reviews & clicks Save!
+    assert client.get("/api/library?medium=movie").json()["total"] == 0
+
+    # 4. Unsupported file type surfaces ExtractionError status_code (400) cleanly
+    bad_file = client.post(
+        "/api/library/research-preview",
+        data={"medium": "auto", "verify_external": "false"},
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+    )
+    assert bad_file.status_code == 400

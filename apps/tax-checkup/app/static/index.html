@@ -9,7 +9,7 @@
   <title>Tax Checkup</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=12">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -38,16 +38,43 @@
 
   <!-- Authenticated App Shell -->
   <div id="app-shell" class="app-shell" hidden>
-    <header class="topbar">
+    <header class="topbar no-print">
       <div class="topbar-left">
+        <button
+          id="toggle-advisor-btn"
+          type="button"
+          class="btn-icon advisor-toggle-btn"
+          aria-expanded="false"
+          aria-label="Open AI Tax Advisor"
+          title="AI Advisor (Ctrl/⌘+. or A)"
+        >
+          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
+            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
+            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
+            <path d="M2.25 11v3.5M21.75 11v3.5"/>
+            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <path d="M9.5 15.6h5"/>
+          </svg>
+        </button>
+
+        <div class="brand-title">Tax Checkup</div>
+      </div>
+
+      <div class="topbar-right">
+        <select id="tax-year-select" class="select-sm" aria-label="Tax year">
+          <option value="2027">2027 (CA &rarr; NYC)</option>
+          <option value="2026" selected>2026</option>
+          <option value="2025">2025</option>
+        </select>
         <button
           id="suite-switcher-btn"
           type="button"
-          class="icon-btn"
+          class="btn-icon suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="Personal Suite menu"
-          title="Personal Suite apps"
-          hidden
+          aria-label="App menu &amp; Personal Suite"
+          title="Personal Suite &amp; Account"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
@@ -57,61 +84,30 @@
           </svg>
         </button>
 
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
-          <div class="suite-mobile-actions">
-            <button id="suite-advisor-btn" type="button" class="suite-advisor-action" aria-expanded="false">
-              <span>AI Tax Advisor</span>
-              <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
-            </button>
-          </div>
-          <div id="suite-apps-section">
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
+          <div id="suite-apps-section" class="suite-apps-section">
             <div class="suite-popover-header">Personal Suite</div>
             <ul id="suite-app-list" class="suite-app-list"></ul>
           </div>
           <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-mobile-account">
-            <div id="suite-account-user" class="meta-inline" style="padding:0 0.55rem 0.25rem;" hidden></div>
+          <div class="suite-menu-utils">
+            <button id="suite-shortcuts-btn" type="button" class="suite-util-action">
+              <span>Keyboard Shortcuts</span>
+              <kbd>?</kbd>
+            </button>
+          </div>
+          <div id="suite-account-section" class="suite-account-section">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
             <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
+                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
+                <path d="M13.5 8H6"/>
+              </svg>
               <span>Sign Out</span>
             </button>
           </div>
         </nav>
-
-        <div class="brand-title">Tax Checkup</div>
-        <span id="topbar-summary-pill" class="pill pill-accent num">—</span>
-        <button id="toggle-advisor-btn" type="button" class="btn btn-primary btn-sm" aria-expanded="false">
-          AI Advisor
-        </button>
-      </div>
-
-      <div class="topbar-right">
-        <select id="tax-year-select" class="select-sm" aria-label="Tax year">
-          <option value="2027">2027 (CA &rarr; NYC Move)</option>
-          <option value="2026" selected>2026 Tax Year</option>
-          <option value="2025">2025 Tax Year</option>
-        </select>
-        <button id="sync-bridges-btn" type="button" class="btn btn-sm" title="Sync Giving, Spending & Portfolio bridges">
-          Sync Suite
-        </button>
-        <span id="user-pill" class="pill pill-muted"></span>
-        <button
-          id="shortcuts-btn"
-          type="button"
-          class="icon-btn"
-          popovertarget="shortcuts-popover"
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-        >?</button>
-        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
-          <div class="suite-popover-header">Keyboard Shortcuts</div>
-          <dl class="shortcuts-list">
-            <div class="shortcut-row"><dt><kbd>Cmd/Ctrl</kbd>+<kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
-            <div class="shortcut-row"><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Switch sections</dd></div>
-            <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / modal</dd></div>
-            <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
-          </dl>
-        </div>
-        <button id="logout-btn" type="button" class="btn btn-ghost btn-sm">Sign Out</button>
       </div>
     </header>
 
@@ -133,7 +129,7 @@
           </div>
           <div class="advisor-header-actions">
             <button id="chat-new-btn" type="button" class="btn btn-sm">+ New</button>
-            <button id="chat-close-btn" type="button" class="btn-icon" aria-label="Close AI Advisor" title="Close AI Advisor">✕</button>
+            <button id="chat-close-btn" type="button" class="btn-icon" aria-label="Close AI Advisor" title="Close AI Advisor"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
           </div>
         </div>
 
@@ -208,6 +204,18 @@
 
         <!-- TAB 1: OVERVIEW -->
         <section id="panel-overview" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-overview">
+          <div class="overview-toolbar no-print">
+            <div>
+              <h2 id="overview-year-heading" class="card-title">2026 Tax Overview</h2>
+              <p id="overview-status-sub" class="card-sub">Federal + California + NY / NYC estimate</p>
+            </div>
+            <div class="row-inline">
+              <button id="sync-bridges-btn" type="button" class="btn btn-sm" title="Sync Giving, Spending &amp; Portfolio bridges">
+                Sync Suite
+              </button>
+            </div>
+          </div>
+
           <div id="empty-state-card" class="card" hidden>
             <div class="card-head">
               <div>
@@ -229,7 +237,7 @@
                 <h2 class="card-title">Tax Guardrails &amp; Action Items</h2>
                 <p class="card-sub">Deterministic checks on 2026+ SALT cliffs, 0.5% charitable floor, safe harbor, NYC Pied-&agrave;-Terre, and CA LLC compliance.</p>
               </div>
-              <button id="ask-advisor-alerts-btn" type="button" class="btn btn-sm">Review with AI</button>
+              <button id="ask-advisor-alerts-btn" type="button" class="btn btn-ai btn-sm" title="Review active tax guardrails with AI Advisor"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Review Alerts</span></button>
             </div>
             <div id="alerts-list" class="alert-list"></div>
           </div>
@@ -266,7 +274,7 @@
               <div class="row-inline">
                 <span id="yoy-mode-pill" class="pill pill-muted" hidden>Summary</span>
                 <button id="goto-import-prior-btn" type="button" class="btn btn-sm">Import Prior Return PDF</button>
-                <button id="ask-advisor-yoy-btn" type="button" class="btn btn-sm" hidden>Explain Changes with AI</button>
+                <button id="ask-advisor-yoy-btn" type="button" class="btn btn-ai btn-sm" title="Explain year-over-year changes with AI Advisor" hidden><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Explain Changes</span></button>
               </div>
             </div>
             <div id="yoy-overview-empty" class="meta-inline">
@@ -443,7 +451,7 @@
                 <h2 class="card-title">DAF Bunching &amp; CA vs. NYC Timing Simulator</h2>
                 <p class="card-sub">Compare annual cash giving against bunching 2–5 years of low-basis stock into your DAF before leaving CA vs. after arriving in NYC.</p>
               </div>
-              <button id="ask-advisor-bunch-btn" type="button" class="btn btn-sm">Ask AI About Timing</button>
+              <button id="ask-advisor-bunch-btn" type="button" class="btn btn-ai btn-sm" title="Ask AI Advisor about CA vs. NYC DAF bunching timing"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Timing</span></button>
             </div>
             <form id="bunching-form" class="form-grid" autocomplete="off">
               <div class="field">
@@ -618,7 +626,6 @@
                 <p class="card-sub">Fed 90%/110%, CA 30/40/0/30 schedule, and NY/NYC split payments.</p>
               </div>
               <div class="row-inline">
-                <button id="upload-payment-doc-btn" type="button" class="btn btn-sm">Drop Screenshot</button>
                 <button id="add-payment-btn" type="button" class="btn btn-primary btn-sm">+ Log Payment</button>
               </div>
             </div>
@@ -678,7 +685,7 @@
               </div>
               <div class="row-inline">
                 <button id="save-scenario-btn" type="button" class="btn btn-sm">Save Scenario</button>
-                <button id="ask-advisor-whatif-btn" type="button" class="btn btn-sm">Analyze with AI</button>
+                <button id="ask-advisor-whatif-btn" type="button" class="btn btn-ai btn-sm" title="Analyze What-If scenario with AI Advisor"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Scenario</span></button>
               </div>
             </div>
             <form id="whatif-form" class="form-grid" autocomplete="off">
@@ -750,76 +757,126 @@
   <dialog id="income-dialog" class="modal-dialog" closedby="any" aria-labelledby="income-dialog-title">
     <div class="modal-head">
       <h2 id="income-dialog-title" class="card-title">Add Income Item</h2>
-      <button type="button" class="btn-icon" data-close-dialog="income-dialog" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon" data-close-dialog="income-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="modal-mode-bar">
+      <div class="segmented modal-mode-toggle" role="group" aria-label="Income entry mode">
+        <button type="button" id="inc-mode-autofill" aria-pressed="true">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Autofill</span>
+        </button>
+        <button type="button" id="inc-mode-manual" aria-pressed="false">
+          <span>Manual</span>
+        </button>
+      </div>
     </div>
     <form id="income-form" autocomplete="off">
       <div class="modal-body">
-        <div class="form-grid">
+        <div id="inc-autofill-pane" class="autofill-pane">
           <div class="field">
-            <label for="inc-cat">Category</label>
-            <select id="inc-cat">
-              <option value="w2">W-2 Wages / Bonus</option>
-              <option value="div_qualified">1099-DIV Qualified Dividends</option>
-              <option value="div_ordinary">1099-DIV Non-Qualified Dividends</option>
-              <option value="interest_treasury">1099-INT U.S. Treasury (CA/NY Exempt)</option>
-              <option value="interest_bank">1099-INT Bank / HYSA Interest</option>
-              <option value="ltcg">1099-B Net Long-Term Capital Gain/Loss</option>
-              <option value="stcg">1099-B Net Short-Term Capital Gain/Loss</option>
-              <option value="ira_dist">1099-R IRA / Roth Conversion</option>
-              <option value="other">Other Ordinary Income</option>
-            </select>
+            <label for="inc-autofill-text">Paste W-2 / 1099 boxes or summary text</label>
+            <textarea
+              id="inc-autofill-text"
+              rows="3"
+              placeholder="e.g. 'W-2 Acme Corp Box 1 wages $240,000, Box 2 fed withheld $52,000, Box 17 CA $18,500' — SSNs/EINs scrubbed locally..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
           </div>
-          <div class="field">
-            <label for="inc-label">Description</label>
-            <input id="inc-label" type="text" required placeholder="e.g. W-2 Base Salary or Schwab Treasury ETFs" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <div id="inc-autofill-dropzone" class="autofill-dropzone">
+            <input id="inc-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" hidden>
+            <div class="autofill-dropzone-row">
+              <div class="autofill-dropzone-copy">
+                <strong>Attach W-2 / 1099 screenshot, photo, or PDF</strong>
+                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse · Digital PDFs scrub PII locally</span>
+              </div>
+              <button type="button" id="inc-autofill-browse-btn" class="btn btn-sm">Choose File</button>
+            </div>
+            <div id="inc-autofill-chip-slot" class="autofill-chip-slot" hidden></div>
           </div>
-          <div class="field">
-            <label for="inc-payer">Payer / Institution</label>
-            <input id="inc-payer" type="text" placeholder="e.g. Charles Schwab" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="inc-amount">Amount ($) — negative allowed for capital losses</label>
-            <input id="inc-amount" type="number" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="inc-state-src">State Sourcing (CA &rarr; NY)</label>
-            <select id="inc-state-src">
-              <option value="auto">Auto (by event date or day split)</option>
-              <option value="ca">California (Pre-Move)</option>
-              <option value="ny">New York / NYC (Post-Move)</option>
-              <option value="split">Pro-Rata Split by Days</option>
-              <option value="trailing_ca">Trailing CA-Sourced While NY Resident (Credit Applies)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="inc-date">Event Date (optional)</label>
-            <input id="inc-date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="inc-fed-wh">Federal Tax Withheld ($)</label>
-            <input id="inc-fed-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="inc-ca-wh">CA Tax Withheld ($)</label>
-            <input id="inc-ca-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="inc-ny-wh">NY State Tax Withheld ($)</label>
-            <input id="inc-ny-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="inc-nyc-wh">NYC Local Tax Withheld ($)</label>
-            <input id="inc-nyc-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <div class="autofill-actions">
+            <span id="inc-autofill-status" class="muted autofill-status" role="status" aria-live="polite"></span>
+            <button type="button" id="inc-autofill-submit-btn" class="btn btn-primary btn-sm">
+              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+              <span>Autofill Fields</span>
+            </button>
           </div>
         </div>
-        <div class="field">
-          <label for="inc-memo">Notes</label>
-          <input id="inc-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+
+        <div id="inc-manual-pane" class="manual-pane" hidden>
+          <div id="inc-autofill-banner" class="autofill-review-banner" role="status" aria-live="polite" hidden>
+            <span id="inc-autofill-banner-text">Autofilled — review &amp; save</span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="inc-cat">Category</label>
+              <select id="inc-cat">
+                <option value="w2">W-2 Wages / Bonus</option>
+                <option value="div_qualified">1099-DIV Qualified Dividends</option>
+                <option value="div_ordinary">1099-DIV Non-Qualified Dividends</option>
+                <option value="interest_treasury">1099-INT U.S. Treasury (CA/NY Exempt)</option>
+                <option value="interest_bank">1099-INT Bank / HYSA Interest</option>
+                <option value="ltcg">1099-B Net Long-Term Capital Gain/Loss</option>
+                <option value="stcg">1099-B Net Short-Term Capital Gain/Loss</option>
+                <option value="ira_dist">1099-R IRA / Roth Conversion</option>
+                <option value="other">Other Ordinary Income</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="inc-label">Description</label>
+              <input id="inc-label" type="text" required placeholder="e.g. W-2 Base Salary or Schwab Treasury ETFs" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="inc-payer">Payer / Institution</label>
+              <input id="inc-payer" type="text" placeholder="e.g. Charles Schwab" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="inc-amount">Amount ($) — negative allowed for capital losses</label>
+              <input id="inc-amount" type="number" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="inc-state-src">State Sourcing (CA &rarr; NY)</label>
+              <select id="inc-state-src">
+                <option value="auto">Auto (by event date or day split)</option>
+                <option value="ca">California (Pre-Move)</option>
+                <option value="ny">New York / NYC (Post-Move)</option>
+                <option value="split">Pro-Rata Split by Days</option>
+                <option value="trailing_ca">Trailing CA-Sourced While NY Resident (Credit Applies)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="inc-date">Event Date (optional)</label>
+              <input id="inc-date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="inc-fed-wh">Federal Tax Withheld ($)</label>
+              <input id="inc-fed-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="inc-ca-wh">CA Tax Withheld ($)</label>
+              <input id="inc-ca-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="inc-ny-wh">NY State Tax Withheld ($)</label>
+              <input id="inc-ny-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="inc-nyc-wh">NYC Local Tax Withheld ($)</label>
+              <input id="inc-nyc-wh" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+          </div>
+          <div class="field">
+            <label for="inc-memo">Notes</label>
+            <input id="inc-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
         </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-sm" data-close-dialog="income-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Income</button>
+        <button type="submit" id="inc-save-btn" class="btn btn-primary btn-sm" hidden>Save Income</button>
       </div>
     </form>
   </dialog>
@@ -828,57 +885,107 @@
   <dialog id="deduction-dialog" class="modal-dialog" closedby="any" aria-labelledby="deduction-dialog-title">
     <div class="modal-head">
       <h2 id="deduction-dialog-title" class="card-title">Add Deduction</h2>
-      <button type="button" class="btn-icon" data-close-dialog="deduction-dialog" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon" data-close-dialog="deduction-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="modal-mode-bar">
+      <div class="segmented modal-mode-toggle" role="group" aria-label="Deduction entry mode">
+        <button type="button" id="ded-mode-autofill" aria-pressed="true">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Autofill</span>
+        </button>
+        <button type="button" id="ded-mode-manual" aria-pressed="false">
+          <span>Manual</span>
+        </button>
+      </div>
     </div>
     <form id="deduction-form" autocomplete="off">
       <div class="modal-body">
-        <div class="form-grid">
+        <div id="ded-autofill-pane" class="autofill-pane">
           <div class="field">
-            <label for="ded-cat">Category</label>
-            <select id="ded-cat">
-              <option value="charity_stock">Charitable — Appreciated Stock / DAF (30% AGI)</option>
-              <option value="charity_cash">Charitable — Cash / Direct (60% AGI)</option>
-              <option value="property_tax">Real Estate / Property Taxes</option>
-              <option value="mortgage_interest">Mortgage Interest (Form 1098)</option>
-              <option value="state_income_tax">State/Local Income Tax Override (SALT)</option>
-              <option value="hsa">HSA Contribution (Above-the-Line)</option>
-              <option value="other_above_line">Other Above-the-Line Adjustment</option>
-              <option value="other_itemized">Other Itemized Deduction</option>
-            </select>
+            <label for="ded-autofill-text">Paste 1098, property tax bill, or charity / DAF receipt text</label>
+            <textarea
+              id="ded-autofill-text"
+              rows="3"
+              placeholder="e.g. 'Schwab Charitable DAF stock gift: 40 sh VTI FMV $11,400, cost basis $3,200 on 2026-11-18'..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
           </div>
-          <div class="field">
-            <label for="ded-label">Description</label>
-            <input id="ded-label" type="text" required placeholder="e.g. Schwab Charitable DAF Stock Gift" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <div id="ded-autofill-dropzone" class="autofill-dropzone">
+            <input id="ded-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" hidden>
+            <div class="autofill-dropzone-row">
+              <div class="autofill-dropzone-copy">
+                <strong>Attach 1098, property tax, or receipt screenshot / PDF</strong>
+                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse · Digital PDFs scrub PII locally</span>
+              </div>
+              <button type="button" id="ded-autofill-browse-btn" class="btn btn-sm">Choose File</button>
+            </div>
+            <div id="ded-autofill-chip-slot" class="autofill-chip-slot" hidden></div>
           </div>
-          <div class="field">
-            <label for="ded-recipient">Recipient / Payee</label>
-            <input id="ded-recipient" type="text" placeholder="e.g. Schwab Charitable" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="ded-amount">Amount / Fair Market Value ($)</label>
-            <input id="ded-amount" type="number" min="0" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="ded-basis">Cost Basis ($, optional for stock gifts)</label>
-            <input id="ded-basis" type="number" min="0" step="0.01" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="ded-date">Date (optional)</label>
-            <input id="ded-date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <div class="autofill-actions">
+            <span id="ded-autofill-status" class="muted autofill-status" role="status" aria-live="polite"></span>
+            <button type="button" id="ded-autofill-submit-btn" class="btn btn-primary btn-sm">
+              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+              <span>Autofill Fields</span>
+            </button>
           </div>
         </div>
-        <label class="check-field">
-          <input id="ded-verified" type="checkbox">
-          <span>Written acknowledgment / tax receipt verified (required for gifts &ge; $250)</span>
-        </label>
-        <div class="field">
-          <label for="ded-memo">Notes</label>
-          <input id="ded-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+
+        <div id="ded-manual-pane" class="manual-pane" hidden>
+          <div id="ded-autofill-banner" class="autofill-review-banner" role="status" aria-live="polite" hidden>
+            <span id="ded-autofill-banner-text">Autofilled — review &amp; save</span>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="ded-cat">Category</label>
+              <select id="ded-cat">
+                <option value="charity_stock">Charitable — Appreciated Stock / DAF (30% AGI)</option>
+                <option value="charity_cash">Charitable — Cash / Direct (60% AGI)</option>
+                <option value="property_tax">Real Estate / Property Taxes</option>
+                <option value="mortgage_interest">Mortgage Interest (Form 1098)</option>
+                <option value="state_income_tax">State/Local Income Tax Override (SALT)</option>
+                <option value="hsa">HSA Contribution (Above-the-Line)</option>
+                <option value="other_above_line">Other Above-the-Line Adjustment</option>
+                <option value="other_itemized">Other Itemized Deduction</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ded-label">Description</label>
+              <input id="ded-label" type="text" required placeholder="e.g. Schwab Charitable DAF Stock Gift" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ded-recipient">Recipient / Payee</label>
+              <input id="ded-recipient" type="text" placeholder="e.g. Schwab Charitable" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ded-amount">Amount / Fair Market Value ($)</label>
+              <input id="ded-amount" type="number" min="0" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ded-basis">Cost Basis ($, optional for stock gifts)</label>
+              <input id="ded-basis" type="number" min="0" step="0.01" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ded-date">Date (optional)</label>
+              <input id="ded-date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+          </div>
+          <label class="check-field">
+            <input id="ded-verified" type="checkbox">
+            <span>Written acknowledgment / tax receipt verified (required for gifts &ge; $250)</span>
+          </label>
+          <div class="field">
+            <label for="ded-memo">Notes</label>
+            <input id="ded-memo" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
         </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-sm" data-close-dialog="deduction-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Deduction</button>
+        <button type="submit" id="ded-save-btn" class="btn btn-primary btn-sm" hidden>Save Deduction</button>
       </div>
     </form>
   </dialog>
@@ -887,56 +994,106 @@
   <dialog id="payment-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="payment-dialog-title">
     <div class="modal-head">
       <h2 id="payment-dialog-title" class="card-title">Log Tax Payment</h2>
-      <button type="button" class="btn-icon" data-close-dialog="payment-dialog" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon" data-close-dialog="payment-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="modal-mode-bar">
+      <div class="segmented modal-mode-toggle" role="group" aria-label="Payment entry mode">
+        <button type="button" id="pay-mode-autofill" aria-pressed="true">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Autofill</span>
+        </button>
+        <button type="button" id="pay-mode-manual" aria-pressed="false">
+          <span>Manual</span>
+        </button>
+      </div>
     </div>
     <form id="payment-form" autocomplete="off">
       <div class="modal-body">
-        <div class="field">
-          <label for="pay-year">Applies to Tax Year</label>
-          <select id="pay-year">
-            <option value="2027">2027 Tax Year</option>
-            <option value="2026" selected>2026 Tax Year</option>
-            <option value="2025">2025 Tax Year</option>
-            <option value="2024">2024 Tax Year</option>
-          </select>
+        <div id="pay-autofill-pane" class="autofill-pane">
+          <div class="field">
+            <label for="pay-autofill-text">Paste IRS Direct Pay / CA FTB / NY DTF confirmation text</label>
+            <textarea
+              id="pay-autofill-text"
+              rows="3"
+              placeholder="e.g. 'IRS Direct Pay 2026 Q2 1040-ES confirmation: $10,000 paid 2026-06-15'..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+          <div id="pay-autofill-dropzone" class="autofill-dropzone">
+            <input id="pay-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" hidden>
+            <div class="autofill-dropzone-row">
+              <div class="autofill-dropzone-copy">
+                <strong>Attach confirmation screenshot, photo, or PDF</strong>
+                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse</span>
+              </div>
+              <button type="button" id="pay-autofill-browse-btn" class="btn btn-sm">Choose File</button>
+            </div>
+            <div id="pay-autofill-chip-slot" class="autofill-chip-slot" hidden></div>
+          </div>
+          <div class="autofill-actions">
+            <span id="pay-autofill-status" class="muted autofill-status" role="status" aria-live="polite"></span>
+            <button type="button" id="pay-autofill-submit-btn" class="btn btn-primary btn-sm">
+              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+              <span>Autofill Fields</span>
+            </button>
+          </div>
         </div>
-        <div class="field">
-          <label for="pay-jur">Jurisdiction</label>
-          <select id="pay-jur">
-            <option value="federal">Federal (IRS)</option>
-            <option value="ca">California (FTB)</option>
-            <option value="ny">New York State (DTF)</option>
-            <option value="nyc">New York City</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="pay-type">Payment Type</label>
-          <select id="pay-type">
-            <option value="estimated_q1">Estimated Q1 (Apr 15)</option>
-            <option value="estimated_q2">Estimated Q2 (Jun 15)</option>
-            <option value="estimated_q3">Estimated Q3 (Sep 15)</option>
-            <option value="estimated_q4">Estimated Q4 (Jan 15)</option>
-            <option value="extension">Extension Payment</option>
-            <option value="balance_due">Balance Due</option>
-            <option value="refund">Refund Received</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="pay-date">Date</label>
-          <input id="pay-date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </div>
-        <div class="field">
-          <label for="pay-amount">Amount ($)</label>
-          <input id="pay-amount" type="number" min="0" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </div>
-        <div class="field">
-          <label for="pay-memo">Memo</label>
-          <input id="pay-memo" type="text" placeholder="e.g. IRS Direct Pay confirmation" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+
+        <div id="pay-manual-pane" class="manual-pane" hidden>
+          <div id="pay-autofill-banner" class="autofill-review-banner" role="status" aria-live="polite" hidden>
+            <span id="pay-autofill-banner-text">Autofilled — review &amp; save</span>
+          </div>
+          <div class="field">
+            <label for="pay-year">Applies to Tax Year</label>
+            <select id="pay-year">
+              <option value="2027">2027 Tax Year</option>
+              <option value="2026" selected>2026 Tax Year</option>
+              <option value="2025">2025 Tax Year</option>
+              <option value="2024">2024 Tax Year</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pay-jur">Jurisdiction</label>
+            <select id="pay-jur">
+              <option value="federal">Federal (IRS)</option>
+              <option value="ca">California (FTB)</option>
+              <option value="ny">New York State (DTF)</option>
+              <option value="nyc">New York City</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pay-type">Payment Type</label>
+            <select id="pay-type">
+              <option value="estimated_q1">Estimated Q1 (Apr 15)</option>
+              <option value="estimated_q2">Estimated Q2 (Jun 15)</option>
+              <option value="estimated_q3">Estimated Q3 (Sep 15)</option>
+              <option value="estimated_q4">Estimated Q4 (Jan 15)</option>
+              <option value="extension">Extension Payment</option>
+              <option value="balance_due">Balance Due</option>
+              <option value="refund">Refund Received</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="pay-date">Date</label>
+            <input id="pay-date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="pay-amount">Amount ($)</label>
+            <input id="pay-amount" type="number" min="0" step="0.01" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
+          <div class="field">
+            <label for="pay-memo">Memo</label>
+            <input id="pay-memo" type="text" placeholder="e.g. IRS Direct Pay confirmation" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </div>
         </div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn btn-sm" data-close-dialog="payment-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Payment</button>
+        <button type="submit" id="pay-save-btn" class="btn btn-primary btn-sm" hidden>Save Payment</button>
       </div>
     </form>
   </dialog>
@@ -945,7 +1102,7 @@
   <dialog id="doc-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="doc-dialog-title">
     <div class="modal-head">
       <h2 id="doc-dialog-title" class="card-title">Add Expected Form</h2>
-      <button type="button" class="btn-icon" data-close-dialog="doc-dialog" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon" data-close-dialog="doc-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="doc-form" autocomplete="off">
       <div class="modal-body">
@@ -993,7 +1150,7 @@
   <dialog id="entity-dialog" class="modal-dialog" closedby="any" aria-labelledby="entity-dialog-title">
     <div class="modal-head">
       <h2 id="entity-dialog-title" class="card-title">Side Entity / Hobby LLC</h2>
-      <button type="button" class="btn-icon" data-close-dialog="entity-dialog" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon" data-close-dialog="entity-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="entity-form" autocomplete="off">
       <div class="modal-body">
@@ -1065,7 +1222,7 @@
   <dialog id="checklist-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="checklist-dialog-title">
     <div class="modal-head">
       <h2 id="checklist-dialog-title" class="card-title">Add Action Item</h2>
-      <button type="button" class="btn-icon" data-close-dialog="checklist-dialog" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon" data-close-dialog="checklist-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <form id="checklist-form" autocomplete="off">
       <div class="modal-body">
@@ -1105,11 +1262,27 @@
     </form>
   </dialog>
 
+  <!-- Keyboard Shortcuts Dialog -->
+  <dialog id="shortcuts-dialog" class="modal-dialog modal-sm shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
+    <div class="modal-head">
+      <h2 id="shortcuts-dialog-title" class="card-title">Keyboard Shortcuts</h2>
+      <button type="button" class="btn-icon" data-close-dialog="shortcuts-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+    </div>
+    <div class="modal-body">
+      <dl class="shortcuts-list">
+        <div class="shortcut-row"><dt><kbd>Ctrl/⌘</kbd> + <kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
+        <div class="shortcut-row"><dt><kbd>1</kbd> – <kbd>5</kbd></dt><dd>Switch sections</dd></div>
+        <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle keyboard shortcuts</dd></div>
+        <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
+      </dl>
+    </div>
+  </dialog>
+
   <!-- Generic Confirmation Dialog (native dialog element) -->
   <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-title">
     <div class="modal-head">
       <h2 id="confirm-title" class="card-title">Confirm Action</h2>
-      <button type="button" class="btn-icon" data-close-dialog="confirm-dialog" aria-label="Close">✕</button>
+      <button type="button" class="btn-icon" data-close-dialog="confirm-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
     </div>
     <div class="modal-body">
       <p id="confirm-message"></p>
@@ -1122,6 +1295,6 @@
 
   <div id="toast-region" role="region" aria-label="Notifications"></div>
 
-  <script type="module" src="/static/app.js?v=10"></script>
+  <script type="module" src="/static/app.js?v=12"></script>
 </body>
 </html>

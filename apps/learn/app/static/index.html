@@ -9,7 +9,7 @@
   <title>Learn</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=22">
+  <link rel="stylesheet" href="/static/styles.css?v=24">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -38,12 +38,47 @@
     <header class="topbar no-print">
       <div class="topbar-left">
         <button
+          type="button"
+          id="toggle-advisor-btn"
+          class="btn-icon advisor-toggle-btn"
+          aria-expanded="false"
+          aria-label="Open AI Guide"
+          title="AI Guide (Ctrl/⌘+. or A)"
+        >
+          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
+            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
+            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
+            <path d="M2.25 11v3.5M21.75 11v3.5"/>
+            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
+            <path d="M9.5 15.6h5"/>
+          </svg>
+        </button>
+
+        <span class="brand-name">Learn</span>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          type="button"
+          id="topbar-new-btn"
+          class="btn-icon topbar-add-btn"
+          aria-label="New Topic"
+          title="New Topic (n)"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
+            <path d="M8 3.25v9.5M3.25 8h9.5"/>
+          </svg>
+        </button>
+
+        <button
           id="suite-switcher-btn"
           type="button"
           class="btn-icon suite-switcher-btn"
           popovertarget="suite-switcher-popover"
-          aria-label="App menu"
-          title="App menu &amp; Personal Suite"
+          aria-label="App menu &amp; Personal Suite"
+          title="Personal Suite &amp; Account"
         >
           <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
             <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
@@ -53,16 +88,13 @@
           </svg>
         </button>
 
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
-          <div id="suite-mobile-actions" class="suite-mobile-actions">
-            <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
-              <span>AI Guide</span>
-              <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
-            </button>
-            <button id="suite-new-btn" type="button" class="suite-action-row">
-              <span>New Topic</span>
-              <span aria-hidden="true">+</span>
-            </button>
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div class="suite-menu-utils">
             <button id="suite-domains-btn" type="button" class="suite-action-row">
               <span>Manage Domains</span>
               <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
@@ -71,71 +103,18 @@
               <span>Export JSON</span>
               <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg>
             </button>
+            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
+              <span>Keyboard Shortcuts</span>
+              <kbd>?</kbd>
+            </button>
           </div>
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div id="suite-mobile-account" class="suite-mobile-account">
+          <div id="suite-account-section" class="suite-account-section">
             <div id="suite-account-user" class="suite-account-user" hidden></div>
             <button id="suite-logout-btn" type="button" class="suite-logout-action">
               <span>Sign Out</span>
             </button>
           </div>
         </nav>
-
-        <div class="brand-group">
-          <span class="brand-name">Learn</span>
-        </div>
-
-        <button
-          type="button"
-          id="toggle-advisor-btn"
-          class="btn btn-primary btn-sm desktop-only-btn"
-          aria-expanded="false"
-          title="Toggle AI Guide (Ctrl/Cmd+. or a)"
-        >AI Guide</button>
-      </div>
-
-      <div class="topbar-right">
-        <button
-          type="button"
-          id="topbar-share-btn"
-          class="btn btn-ghost btn-sm"
-          hidden
-          title="Share this topic with family"
-        >Share</button>
-        <button
-          type="button"
-          id="mobile-advisor-btn"
-          class="btn btn-ghost btn-sm mobile-only-btn"
-          aria-expanded="false"
-          title="Open AI Guide"
-        >Guide</button>
-        <button type="button" id="topbar-new-btn" class="btn btn-secondary btn-sm" title="Start a new topic (n)">+ New</button>
-        <button
-          type="button"
-          id="shortcuts-btn"
-          class="btn-icon desktop-only-btn"
-          popovertarget="shortcuts-popover"
-          aria-label="Keyboard shortcuts"
-          title="Keyboard shortcuts (?)"
-        >?</button>
-        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
-          <div class="suite-popover-header">Keyboard Shortcuts</div>
-          <dl class="shortcuts-list">
-            <div><dt><kbd>Ctrl</kbd>/<kbd>&#8984;</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Guide</dd></div>
-            <div><dt><kbd>1</kbd>–<kbd>3</kbd></dt><dd>Explore / Review / Atlas</dd></div>
-            <div><dt><kbd>n</kbd></dt><dd>New Topic</dd></div>
-            <div><dt><kbd>Space</kbd></dt><dd>Flip flashcard</dd></div>
-            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Rate card (Review)</dd></div>
-            <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
-            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-          </dl>
-        </div>
-        <span id="user-pill" class="user-pill muted tiny desktop-only-btn"></span>
-        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm desktop-only-btn">Sign Out</button>
       </div>
     </header>
 
@@ -150,7 +129,7 @@
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New</button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Guide" aria-label="Close AI Guide">
-              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+              <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
             </button>
           </div>
         </div>
@@ -262,7 +241,10 @@
                 >
                 <div class="hero-actions">
                   <button type="submit" id="custom-topic-submit" class="btn btn-primary">Explore</button>
-                  <button type="button" id="surprise-btn" class="btn btn-secondary">Surprise Me</button>
+                  <button type="button" id="surprise-btn" class="btn btn-ai">
+                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <span>Surprise Me</span>
+                  </button>
                 </div>
               </form>
             </div>
@@ -275,9 +257,12 @@
                   <h2 id="deal-domain-title"></h2>
                 </div>
                 <div class="deal-header-actions">
-                  <button type="button" id="deal-reroll-btn" class="btn btn-secondary btn-sm">Reroll</button>
+                  <button type="button" id="deal-reroll-btn" class="btn btn-ai btn-sm">
+                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <span>Reroll</span>
+                  </button>
                   <button type="button" id="deal-close-btn" class="btn-icon" aria-label="Close suggested topics">
-                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+                    <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
                   </button>
                 </div>
               </div>
@@ -320,11 +305,23 @@
             </div>
 
             <header class="lesson-header">
-              <div class="lesson-meta-row">
-                <span id="lesson-domain-badge" class="badge"></span>
-                <span id="lesson-depth-badge" class="pill pill-accent" hidden>Deep</span>
-                <span id="lesson-status-badge" class="pill pill-ok" hidden>Finished</span>
-                <span id="lesson-shared-badge" class="pill pill-accent" hidden></span>
+              <div class="lesson-header-top">
+                <div class="lesson-meta-row">
+                  <span id="lesson-domain-badge" class="badge"></span>
+                  <span id="lesson-depth-badge" class="pill pill-accent" hidden>Deep</span>
+                  <span id="lesson-status-badge" class="pill pill-ok" hidden>Finished</span>
+                  <span id="lesson-shared-badge" class="pill pill-accent" hidden></span>
+                </div>
+                <button
+                  type="button"
+                  id="topbar-share-btn"
+                  class="btn btn-secondary btn-sm lesson-share-btn no-print"
+                  hidden
+                  title="Share this topic with family"
+                >
+                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
+                  <span>Share</span>
+                </button>
               </div>
               <h1 id="lesson-title"></h1>
               <p id="lesson-subtitle" class="lesson-subtitle"></p>
@@ -366,24 +363,24 @@
                   <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.6c0 1.2-1.7 1.5-1.7 2.4"/><circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none"/></svg>
                   <span>Quick Quiz</span>
                 </button>
-                <button type="button" id="gen-cards-btn" class="action-tile">
-                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="11" height="8.5" rx="1.6"/><path d="M4.5 2.5h7"/></svg>
+                <button type="button" id="gen-cards-btn" class="action-tile btn-ai">
+                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
                   <span>Generate Cards</span>
                 </button>
-                <button type="button" id="deepen-lesson-btn" class="action-tile">
-                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h10M3 8h7M3 12h5M11.5 9.5v4M9.5 11.5h4"/></svg>
+                <button type="button" id="deepen-lesson-btn" class="action-tile btn-ai">
+                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
                   <span>Go Deeper</span>
                 </button>
                 <button type="button" id="lesson-recs-btn" class="action-tile">
                   <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h4.2a1.8 1.8 0 0 1 1.8 1.8v7.7a1.3 1.3 0 0 0-1.3-1.3H3zM13 3.5H8.8A1.8 1.8 0 0 0 7 5.3v7.7a1.3 1.3 0 0 1 1.3-1.3H13z"/></svg>
                   <span>Books &amp; Videos</span>
                 </button>
-                <button type="button" id="gen-illustration-btn" class="action-tile">
-                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.6"/><circle cx="6" cy="6.5" r="1"/><path d="M3 11.5l3-3 2.3 2.2 1.7-1.6 3 2.4"/></svg>
+                <button type="button" id="gen-illustration-btn" class="action-tile btn-ai">
+                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
                   <span>Illustration</span>
                 </button>
-                <button type="button" id="build-artifact-btn" class="action-tile">
-                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.6"/><path d="M5.5 10.5V7.5M8 10.5V5.5M10.5 10.5V8.5"/></svg>
+                <button type="button" id="build-artifact-btn" class="action-tile btn-ai">
+                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
                   <span>Interactive Visual</span>
                 </button>
               </div>
@@ -610,7 +607,7 @@
       <div class="modal-head">
         <h2 id="confirm-dialog-title">Confirm</h2>
         <button type="button" id="confirm-dialog-close" class="btn-icon" aria-label="Close">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -629,7 +626,7 @@
       <div class="modal-head">
         <h2 id="lightbox-title">Reference visual</h2>
         <button type="button" id="lightbox-close-btn" class="btn-icon" aria-label="Close visual">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body lightbox-body">
@@ -650,7 +647,7 @@
       <div class="modal-head">
         <h2 id="illustration-dialog-title">Create Illustration</h2>
         <button type="button" id="illustration-dialog-close" class="btn-icon" aria-label="Close illustration dialog">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body form-stack">
@@ -691,7 +688,10 @@
       </div>
       <div class="modal-foot">
         <button type="button" id="illustration-cancel-btn" class="btn btn-ghost">Cancel</button>
-        <button type="submit" id="illustration-submit-btn" class="btn btn-primary">Generate</button>
+        <button type="submit" id="illustration-submit-btn" class="btn btn-ai">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Generate</span>
+        </button>
       </div>
     </form>
   </dialog>
@@ -711,7 +711,7 @@
           </a>
           <button type="button" id="artifact-delete-btn" class="btn btn-danger-ghost btn-sm">Delete</button>
           <button type="button" id="artifact-close-btn" class="btn-icon" aria-label="Close interactive visual">
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
           </button>
         </div>
       </div>
@@ -746,7 +746,7 @@
       <div class="modal-head">
         <h2 id="share-dialog-title">Share Topic</h2>
         <button type="button" id="share-dialog-close" class="btn-icon" aria-label="Close share dialog">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body form-stack">
@@ -808,7 +808,7 @@
       <div class="modal-head">
         <h2 id="domains-dialog-title">Customize Domains</h2>
         <button type="button" id="domains-close-btn" class="btn-icon" aria-label="Close">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body">
@@ -841,48 +841,126 @@
       <div class="modal-head">
         <h2 id="card-dialog-title">Flashcard</h2>
         <button type="button" id="card-dialog-close" class="btn-icon" aria-label="Close">
-          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
         </button>
       </div>
       <div class="modal-body form-stack">
-        <label class="field-label" for="card-front-input">Front (memory trigger / question)</label>
-        <textarea
-          id="card-front-input"
-          rows="3"
-          required
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        ></textarea>
-        <label class="field-label" for="card-back-input">Back (concise answer)</label>
-        <textarea
-          id="card-back-input"
-          rows="4"
-          required
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        ></textarea>
-        <label class="field-label" for="card-hint-input">Hint (optional)</label>
-        <input
-          id="card-hint-input"
-          type="text"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
+        <div class="entry-mode-bar">
+          <div id="card-mode-toggle" class="entry-mode-toggle" role="group" aria-label="Flashcard entry mode">
+            <button type="button" id="card-mode-autofill-btn" class="entry-mode-btn active" data-mode="autofill" aria-pressed="true">
+              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+              <span>Autofill</span>
+            </button>
+            <button type="button" id="card-mode-manual-btn" class="entry-mode-btn" data-mode="manual" aria-pressed="false">
+              <span>Manual</span>
+            </button>
+          </div>
+        </div>
+
+        <div id="card-autofill-pane" class="autofill-pane form-stack">
+          <label class="field-label" for="card-autofill-text">Excerpt, URL, or concept</label>
+          <textarea
+            id="card-autofill-text"
+            class="autofill-textarea"
+            rows="4"
+            maxlength="12000"
+            placeholder="Paste an excerpt, URL, or concept — or attach a photo, diagram, or PDF below..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+
+          <div id="card-autofill-dropzone" class="autofill-dropzone">
+            <input
+              id="card-autofill-file"
+              type="file"
+              class="visually-hidden"
+              tabindex="-1"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+            >
+            <div class="autofill-dropzone-copy">
+              <span class="autofill-dropzone-title">Drop or paste an image or PDF</span>
+              <span class="muted tiny">PNG, JPEG, WebP, GIF, HEIC, or PDF — Cmd/Ctrl+V works while this dialog is open</span>
+            </div>
+            <button type="button" id="card-autofill-browse-btn" class="btn btn-secondary btn-sm">Choose file</button>
+          </div>
+
+          <div id="card-autofill-file-chip-wrap" class="autofill-file-chip-wrap" hidden></div>
+
+          <p id="card-autofill-error" class="error-banner" role="alert" hidden></p>
+        </div>
+
+        <div id="card-manual-pane" class="form-stack" hidden>
+          <div id="card-autofill-status" class="autofill-status-banner" role="status" aria-live="polite" hidden></div>
+
+          <label class="field-label" for="card-front-input">Front (memory trigger / question)</label>
+          <textarea
+            id="card-front-input"
+            rows="3"
+            required
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <label class="field-label" for="card-back-input">Back (concise answer)</label>
+          <textarea
+            id="card-back-input"
+            rows="4"
+            required
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <label class="field-label" for="card-hint-input">Hint (optional)</label>
+          <input
+            id="card-hint-input"
+            type="text"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
       </div>
       <div class="modal-foot">
         <button type="button" id="card-dialog-cancel" class="btn btn-secondary">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save Card</button>
+        <button type="button" id="card-autofill-submit" class="btn btn-ai">
+          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <span>Extract &amp; Fill</span>
+        </button>
+        <button type="submit" id="card-save-btn" class="btn btn-primary" hidden>Save Card</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Keyboard Shortcuts Dialog -->
+  <dialog id="shortcuts-dialog" class="app-dialog modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
+    <div class="dialog-shell">
+      <div class="modal-head">
+        <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
+        <button type="button" id="shortcuts-dialog-close" class="btn-icon" aria-label="Close keyboard shortcuts">
+          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <dl class="shortcuts-list">
+          <div><dt><kbd>Ctrl</kbd>/<kbd>&#8984;</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Guide</dd></div>
+          <div><dt><kbd>1</kbd>–<kbd>3</kbd></dt><dd>Explore / Review / Atlas</dd></div>
+          <div><dt><kbd>n</kbd></dt><dd>New Topic</dd></div>
+          <div><dt><kbd>Space</kbd></dt><dd>Flip flashcard</dd></div>
+          <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Rate card (Review)</dd></div>
+          <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
+          <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
+        </dl>
+      </div>
+    </div>
   </dialog>
 
   <!-- 5-Second Undo / Status Toast -->
@@ -891,6 +969,6 @@
     <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=20"></script>
+  <script type="module" src="/static/app.js?v=22"></script>
 </body>
 </html>

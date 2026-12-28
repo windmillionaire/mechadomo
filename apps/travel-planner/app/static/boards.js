@@ -1,5 +1,5 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=14";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=14";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=17";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=17";
 import {
   flashCopyButtonState,
   flashTemporaryLabel,
@@ -7,8 +7,9 @@ import {
   formatBookingStatusLabel,
   formatCategoryLabel,
   formatTimeSlotLabel,
+  makeRobotIcon,
   makeUiIcon,
-} from "/static/travel_utils.js?v=14";
+} from "/static/travel_utils.js?v=17";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -183,13 +184,12 @@ export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }
       presetRow.append(
         el("button", {
           type: "button",
-          className: "tag-chip quick-preset-btn",
-          textContent: `✦ ${p.label}`,
+          className: "tag-chip quick-preset-btn btn-ai",
           onClick: () => {
             onCancel();
             onAsk(p.prompt);
           },
-        }),
+        }, makeRobotIcon(), el("span", { textContent: p.label })),
       );
     }
     box.append(presetRow);
@@ -215,7 +215,7 @@ export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }
     },
   },
     input,
-    el("button", { type: "submit", className: "primary-btn small", textContent: "Ask AI" }),
+    el("button", { type: "submit", className: "primary-btn small btn-ai" }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
     el("button", { type: "button", className: "ghost-btn small", textContent: "Cancel", onClick: onCancel }),
   );
   box.append(form);
@@ -243,12 +243,11 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
           canDel
             ? el("button", {
                 type: "button",
-                className: "comment-del-btn",
+                className: "btn-chip-close btn-icon-danger",
                 title: "Delete comment",
                 "aria-label": "Delete comment",
-                textContent: "✕",
                 onClick: () => onDelete(cm.id),
-              })
+              }, makeUiIcon("close", "ui-icon-sm"))
             : null,
         ),
       );
@@ -284,9 +283,8 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
     onAskAI
       ? el("button", {
           type: "button",
-          className: "ghost-btn small",
+          className: "ghost-btn small btn-ai",
           title: "Send this directly to the AI with board context",
-          textContent: "✦ Ask AI",
           onClick: () => {
             const txt = input.value.trim();
             if (!txt) {
@@ -296,7 +294,7 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
             input.value = "";
             onAskAI(txt);
           },
-        })
+        }, makeRobotIcon(), el("span", { textContent: "Ask AI" }))
       : null,
   );
   box.append(form);
@@ -478,10 +476,9 @@ export function renderStageBoard(container, state, callbacks) {
       el("div", { className: "stage-header-actions" },
         el("button", {
           type: "button",
-          className: "primary-btn small",
-          textContent: "+ Generate Board",
+          className: "primary-btn small btn-ai",
           onClick: () => callbacks.openGenerateArtifact({ stage, templateType: stageMeta.defaultTemplate }),
-        }),
+        }, makeRobotIcon(), el("span", { textContent: "Generate Board" })),
         isAdmin
           ? el("button", {
               type: "button",
@@ -631,10 +628,9 @@ export function renderStageBoard(container, state, callbacks) {
         ),
         el("button", {
           type: "button",
-          className: "primary-btn small",
-          textContent: "+ Generate Board",
+          className: "primary-btn small btn-ai",
           onClick: () => callbacks.openGenerateArtifact({ stage, templateType: stageMeta.defaultTemplate }),
-        }),
+        }, makeRobotIcon(), el("span", { textContent: "Generate Board" })),
       ),
     );
     return;
@@ -677,21 +673,19 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         : null,
       el("button", {
         type: "button",
-        className: "ghost-btn small",
-        textContent: "✦ Refine",
+        className: "ghost-btn small btn-ai",
         title: "Refine board with AI",
         onClick: () => callbacks.openGenerateArtifact({ artifact }),
-      }),
+      }, makeRobotIcon(), el("span", { textContent: "Refine" })),
       el("button", {
         type: "button",
-        className: "ghost-btn small",
+        className: "ghost-btn small btn-ai",
         title: "Have the AI refine this board based on everyone's votes and comments",
-        textContent: "✦ Apply Votes",
         onClick: () => callbacks.sendQuickPrompt(
           `Update the board "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" options with better alternatives, address questions raised in comments, and preserve the existing option IDs for options you keep.`,
           { artifact },
         ),
-      }),
+      }, makeRobotIcon(), el("span", { textContent: "Apply Votes" })),
       tpl !== "day_plan_proposal"
         ? el("button", {
             type: "button",
@@ -835,12 +829,11 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
               }),
               el("button", {
                 type: "button",
-                className: "ghost-btn small danger",
+                className: "btn-icon btn-icon-danger",
                 title: "Delete checklist item",
                 "aria-label": `Delete ${item.text}`,
-                textContent: "✕",
                 onClick: () => callbacks.deleteChecklistItem(artifact, grp.id, item),
-              }),
+              }, makeUiIcon("close")),
             ),
           ),
         );
@@ -1139,11 +1132,10 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         }),
         el("button", {
           type: "button",
-          className: "ghost-btn small",
+          className: "ghost-btn small btn-ai",
           title: `Ask AI about ${titleText}`,
-          textContent: "💬 Ask AI",
           onClick: toggleOptionAsk,
-        }),
+        }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
         el("button", {
           type: "button",
           className: "ghost-btn small",
@@ -1154,12 +1146,11 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         }),
         el("button", {
           type: "button",
-          className: "ghost-btn small danger",
+          className: "btn-icon btn-icon-danger",
           title: `Remove ${titleText}`,
           "aria-label": `Remove ${titleText}`,
-          textContent: "✕",
           onClick: () => callbacks.deleteBoardOption(artifact, opt),
-        }),
+        }, makeUiIcon("close")),
       );
 
       if (isAdmin && ["destination_comparison", "route_options", "flight_transit_matrix", "stay_comparison"].includes(tpl)) {
@@ -1287,13 +1278,13 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       el("div", { className: "option-head" },
         el("div", {},
           el("h3", { textContent: "Board Notes & Discussion" }),
-          el("div", { className: "muted-small", textContent: "Post notes for fellow travelers, or click ✦ Ask AI to ask a question or update the whole board." }),
+          el("div", { className: "muted-small", textContent: "Post notes for fellow travelers, or click Ask AI to ask a question or update the whole board." }),
         ),
       ),
       renderCommentsBlock({
         comments: boardComments,
         currentUser: user,
-        placeholder: "Leave a note for the group, or type a question/edit and click ✦ Ask AI...",
+        placeholder: "Leave a note for the group, or type a question/edit and click Ask AI...",
         onSubmit: (txt) => callbacks.addComment(artifact.id, "", txt),
         onDelete: (cid) => callbacks.deleteComment(artifact.id, cid),
         onAskAI: (q) => callbacks.sendQuickPrompt(

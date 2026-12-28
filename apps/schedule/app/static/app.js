@@ -1,10 +1,10 @@
-import { renderMarkdown } from "/static/markdown.js?v=1";
+import { renderMarkdown } from "/static/markdown.js?v=4";
 import {
   clearOfflineOps,
   enqueueOfflineOp,
   listOfflineOps,
   removeOfflineOp,
-} from "/static/offline_queue.js?v=1";
+} from "/static/offline_queue.js?v=4";
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,12 +16,18 @@ const UI_ICON_PATHS = {
   "arrow-up-right": "M5 11L11 5M6 5h5v5",
   "chevron-left": "M10 3.5L5.5 8 10 12.5",
   "chevron-right": "M6 3.5L10.5 8 6 12.5",
+  close: "M4 4l8 8M12 4l-8 8",
 };
 
-function makeUiIcon(kind) {
+function makeUiIcon(kind, extraClass = "") {
   const ns = "http://www.w3.org/2000/svg";
   const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "ui-icon");
+  const cls = extraClass ? `ui-icon ${extraClass}` : "ui-icon";
+  const isSm = extraClass.split(/\s+/).includes("ui-icon-sm");
+  const size = isSm ? "12" : "14";
+  svg.setAttribute("class", cls);
+  svg.setAttribute("width", size);
+  svg.setAttribute("height", size);
   svg.setAttribute("viewBox", "0 0 16 16");
   svg.setAttribute("fill", "none");
   svg.setAttribute("stroke", "currentColor");
@@ -32,6 +38,64 @@ function makeUiIcon(kind) {
   const path = document.createElementNS(ns, "path");
   path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
   svg.append(path);
+  return svg;
+}
+
+function makeRobotIcon(size = 14) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon robot-icon");
+  svg.setAttribute("width", String(size));
+  svg.setAttribute("height", String(size));
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+
+  const ant = document.createElementNS(ns, "line");
+  ant.setAttribute("x1", "12");
+  ant.setAttribute("y1", "3.4");
+  ant.setAttribute("x2", "12");
+  ant.setAttribute("y2", "6.5");
+
+  const bulb = document.createElementNS(ns, "circle");
+  bulb.setAttribute("cx", "12");
+  bulb.setAttribute("cy", "2.9");
+  bulb.setAttribute("r", "1.25");
+  bulb.setAttribute("fill", "currentColor");
+  bulb.setAttribute("stroke", "none");
+
+  const head = document.createElementNS(ns, "rect");
+  head.setAttribute("x", "4.5");
+  head.setAttribute("y", "6.5");
+  head.setAttribute("width", "15");
+  head.setAttribute("height", "12.5");
+  head.setAttribute("rx", "3.5");
+
+  const ears = document.createElementNS(ns, "path");
+  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
+
+  const eyeL = document.createElementNS(ns, "circle");
+  eyeL.setAttribute("cx", "9.25");
+  eyeL.setAttribute("cy", "12");
+  eyeL.setAttribute("r", "1.25");
+  eyeL.setAttribute("fill", "currentColor");
+  eyeL.setAttribute("stroke", "none");
+
+  const eyeR = document.createElementNS(ns, "circle");
+  eyeR.setAttribute("cx", "14.75");
+  eyeR.setAttribute("cy", "12");
+  eyeR.setAttribute("r", "1.25");
+  eyeR.setAttribute("fill", "currentColor");
+  eyeR.setAttribute("stroke", "none");
+
+  const mouth = document.createElementNS(ns, "path");
+  mouth.setAttribute("d", "M9.5 15.6h5");
+
+  svg.append(ant, bulb, head, ears, eyeL, eyeR, mouth);
   return svg;
 }
 
@@ -76,6 +140,8 @@ const state = {
     horizonDays: 3,
     dayOverrides: {},
     brainDump: "",
+    dumpFile: null,
+    dumpFileUrl: "",
     selectedBacklogIds: new Set(),
     tasks: [],
     dayHints: [],
@@ -84,6 +150,11 @@ const state = {
     draft: null,
     planNote: "",
   },
+  // Task modal autofill
+  taskDialogMode: "autofill",
+  taskAutofillFile: null,
+  taskAutofillFileUrl: "",
+  taskAutofillBusy: false,
   // Advisor
   advisorOpen: false,
   advisorThreads: [],
@@ -591,8 +662,7 @@ function positionSuitePopoverFallback(btn, popover) {
   if (!btn || !popover || CSS.supports("position-area: block-end")) return;
   const rect = btn.getBoundingClientRect();
   popover.style.setProperty("--suite-pop-top", `${Math.round(rect.bottom + 6)}px`);
-  const left = Math.min(rect.left, Math.max(12, window.innerWidth - 260));
-  popover.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+  popover.style.setProperty("--suite-pop-right", `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`);
 }
 
 function renderSuiteSwitcher() {
@@ -655,35 +725,37 @@ function renderSuiteSwitcher() {
   }
 
   if (mobileUser && state.user) {
-    mobileUser.textContent = state.user.name || state.user.email;
-    mobileUser.hidden = false;
+    const label = state.user.email || state.user.name || "";
+    mobileUser.textContent = label;
+    mobileUser.hidden = !label;
   }
 }
 
 function wirePopoverFallbacks() {
-  const pairs = [
-    ["suite-switcher-btn", "suite-switcher-popover"],
-    ["shortcuts-btn", "shortcuts-popover"],
-  ];
+  const btn = $("suite-switcher-btn");
+  const pop = $("suite-switcher-popover");
+  if (!btn || !pop) return;
   const hasNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
-  for (const [btnId, popId] of pairs) {
-    const btn = $(btnId);
-    const pop = $(popId);
-    if (!btn || !pop) continue;
-    pop.addEventListener("toggle", () => {
-      positionSuitePopoverFallback(btn, pop);
+  pop.addEventListener("toggle", (e) => {
+    if (e.newState === "open") positionSuitePopoverFallback(btn, pop);
+  });
+  if (!hasNativePopover) {
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const isOpen = pop.classList.toggle(":popover-open");
+      if (isOpen) positionSuitePopoverFallback(btn, pop);
     });
-    if (!hasNativePopover) {
-      btn.addEventListener("click", (e) => {
-        e.preventDefault();
-        const isOpen = pop.classList.toggle(":popover-open");
-        if (isOpen) positionSuitePopoverFallback(btn, pop);
-      });
-    }
+    document.addEventListener("click", (e) => {
+      if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && !btn.contains(e.target)) {
+        pop.classList.remove(":popover-open");
+      }
+    });
   }
   window.addEventListener("resize", () => {
-    positionSuitePopoverFallback($("suite-switcher-btn"), $("suite-switcher-popover"));
-    positionSuitePopoverFallback($("shortcuts-btn"), $("shortcuts-popover"));
+    if (pop.matches(":popover-open") || pop.classList.contains(":popover-open")) {
+      positionSuitePopoverFallback(btn, pop);
+    }
   });
 }
 
@@ -1034,7 +1106,9 @@ function buildTodayTaskCard(task, idx, siblings, dateIso) {
     const splitBtn = document.createElement("button");
     splitBtn.type = "button";
     splitBtn.className = "stuck-split-btn";
-    splitBtn.textContent = `Moved ${task.rollover_count}× — split?`;
+    const splitLbl = document.createElement("span");
+    splitLbl.textContent = `Moved ${task.rollover_count}× — split?`;
+    splitBtn.append(makeRobotIcon(12), splitLbl);
     splitBtn.addEventListener("click", () => {
       openAdvisorWithPrompt(
         `I've rolled "${task.title}" (${task.est_minutes}m) over ${task.rollover_count} times. Break it into a tiny 10-15 minute starter step plus 1-2 short follow-up chunks.`,
@@ -1575,6 +1649,265 @@ function populateTagSelect() {
   sel.value = cur;
 }
 
+const MAX_UPLOAD_BYTES = 12 * 1024 * 1024;
+const ALLOWED_UPLOAD_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "image/heic",
+  "image/heif",
+  "application/pdf",
+]);
+const ALLOWED_UPLOAD_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".pdf"];
+
+function validateUploadFile(file) {
+  if (!file) return { ok: false, error: "No file selected." };
+  if (file.size > MAX_UPLOAD_BYTES) {
+    return { ok: false, error: "File is too large (12 MB max)." };
+  }
+  const mime = String(file.type || "").toLowerCase().split(";")[0].trim();
+  const name = String(file.name || "").toLowerCase();
+  const mimeOk = ALLOWED_UPLOAD_MIMES.has(mime);
+  const extOk = ALLOWED_UPLOAD_EXTS.some((ext) => name.endsWith(ext));
+  if (!mimeOk && !extOk) {
+    return { ok: false, error: "Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF." };
+  }
+  return { ok: true, error: "" };
+}
+
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function extractPastedMediaFile(clipboardData) {
+  if (!clipboardData) return null;
+  const types = Array.from(clipboardData.types || []);
+  if (types.includes("text/html")) {
+    const html = clipboardData.getData("text/html") || "";
+    if (/<table\b/i.test(html)) return null;
+  }
+  const items = Array.from(clipboardData.items || []);
+  for (const item of items) {
+    if (item.kind === "file") {
+      const f = item.getAsFile();
+      if (f && validateUploadFile(f).ok) return f;
+    }
+  }
+  const files = Array.from(clipboardData.files || []);
+  for (const f of files) {
+    if (validateUploadFile(f).ok) return f;
+  }
+  return null;
+}
+
+function renderAttachmentPreview(container, file, objectUrl, onRemove) {
+  if (!container) return;
+  container.replaceChildren();
+  if (!file) {
+    container.hidden = true;
+    return;
+  }
+  const chip = document.createElement("div");
+  chip.className = "attach-chip";
+
+  const isPdf = String(file.type || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(file.name || "");
+  if (!isPdf && objectUrl && String(file.type || "").toLowerCase().startsWith("image/")) {
+    const img = document.createElement("img");
+    img.className = "attach-chip-thumb";
+    img.src = objectUrl;
+    img.alt = "";
+    chip.append(img);
+  } else {
+    const badge = document.createElement("span");
+    badge.className = "attach-chip-badge";
+    badge.textContent = isPdf ? "PDF" : "IMG";
+    chip.append(badge);
+  }
+
+  const nameSpan = document.createElement("span");
+  nameSpan.className = "attach-chip-name";
+  nameSpan.textContent = file.name || (isPdf ? "document.pdf" : "pasted-image.png");
+  nameSpan.title = nameSpan.textContent;
+
+  const sizeSpan = document.createElement("span");
+  sizeSpan.className = "attach-chip-size num";
+  sizeSpan.textContent = formatFileSize(file.size);
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "btn-chip-close btn-icon-danger";
+  removeBtn.setAttribute("aria-label", `Remove ${nameSpan.textContent}`);
+  removeBtn.append(makeUiIcon("close", "ui-icon-sm"));
+  removeBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    onRemove();
+  });
+
+  chip.append(nameSpan, sizeSpan, removeBtn);
+  container.append(chip);
+  container.hidden = false;
+}
+
+function clearTaskAutofillFile() {
+  if (state.taskAutofillFileUrl) {
+    URL.revokeObjectURL(state.taskAutofillFileUrl);
+    state.taskAutofillFileUrl = "";
+  }
+  state.taskAutofillFile = null;
+  const input = $("td-af-file");
+  if (input) input.value = "";
+  renderAttachmentPreview($("td-af-preview"), null, "", clearTaskAutofillFile);
+}
+
+function setTaskAutofillFile(file) {
+  const errEl = $("td-af-error");
+  if (errEl) errEl.hidden = true;
+  const check = validateUploadFile(file);
+  if (!check.ok) {
+    if (errEl) {
+      errEl.textContent = check.error;
+      errEl.hidden = false;
+    } else {
+      showToast(check.error);
+    }
+    return false;
+  }
+  if (state.taskAutofillFileUrl) {
+    URL.revokeObjectURL(state.taskAutofillFileUrl);
+    state.taskAutofillFileUrl = "";
+  }
+  state.taskAutofillFile = file;
+  if (String(file.type || "").toLowerCase().startsWith("image/")) {
+    state.taskAutofillFileUrl = URL.createObjectURL(file);
+  }
+  renderAttachmentPreview($("td-af-preview"), file, state.taskAutofillFileUrl, clearTaskAutofillFile);
+  return true;
+}
+
+function clearPlanDumpFile() {
+  if (state.plan.dumpFileUrl) {
+    URL.revokeObjectURL(state.plan.dumpFileUrl);
+    state.plan.dumpFileUrl = "";
+  }
+  state.plan.dumpFile = null;
+  const input = $("plan-dump-file");
+  if (input) input.value = "";
+  renderAttachmentPreview($("plan-dump-preview"), null, "", clearPlanDumpFile);
+}
+
+function setPlanDumpFile(file) {
+  const check = validateUploadFile(file);
+  if (!check.ok) {
+    showToast(check.error);
+    return false;
+  }
+  if (state.plan.dumpFileUrl) {
+    URL.revokeObjectURL(state.plan.dumpFileUrl);
+    state.plan.dumpFileUrl = "";
+  }
+  state.plan.dumpFile = file;
+  if (String(file.type || "").toLowerCase().startsWith("image/")) {
+    state.plan.dumpFileUrl = URL.createObjectURL(file);
+  }
+  renderAttachmentPreview($("plan-dump-preview"), file, state.plan.dumpFileUrl, clearPlanDumpFile);
+  return true;
+}
+
+function setTaskDialogMode(mode, { focusField = false } = {}) {
+  const next = mode === "autofill" ? "autofill" : "manual";
+  state.taskDialogMode = next;
+  const isAf = next === "autofill";
+
+  const afBtn = $("td-mode-autofill");
+  const manBtn = $("td-mode-manual");
+  if (afBtn) {
+    afBtn.classList.toggle("active", isAf);
+    afBtn.setAttribute("aria-pressed", String(isAf));
+  }
+  if (manBtn) {
+    manBtn.classList.toggle("active", !isAf);
+    manBtn.setAttribute("aria-pressed", String(!isAf));
+  }
+  $("td-autofill-pane").hidden = !isAf;
+  $("td-manual-pane").hidden = isAf;
+  $("td-save-btn").hidden = isAf;
+  $("td-title").required = !isAf;
+
+  if (focusField) {
+    const target = isAf ? $("td-af-text") : $("td-title");
+    target?.focus();
+  }
+}
+
+async function runTaskAutofillExtract() {
+  if (state.taskAutofillBusy) return;
+  const textVal = ($("td-af-text").value || "").trim();
+  const fileVal = state.taskAutofillFile;
+  const errEl = $("td-af-error");
+  const statusEl = $("td-af-status");
+  const btn = $("td-af-extract-btn");
+
+  if (errEl) errEl.hidden = true;
+  if (!textVal && !fileVal) {
+    if (errEl) {
+      errEl.textContent = "Paste task text or attach a screenshot, photo, or PDF first.";
+      errEl.hidden = false;
+    }
+    $("td-af-text")?.focus();
+    return;
+  }
+
+  const fd = new FormData();
+  if (textVal) fd.append("text", textVal);
+  if (state.today) fd.append("today", state.today);
+  if (fileVal) fd.append("file", fileVal, fileVal.name || "attachment");
+
+  state.taskAutofillBusy = true;
+  btn.disabled = true;
+  statusEl.textContent = "Extracting task details…";
+  try {
+    const res = await apiFetch("/api/tasks/extract", { method: "POST", body: fd });
+    const data = res?.task || res || {};
+
+    if (data.title) $("td-title").value = data.title;
+    if (["must", "should", "want"].includes(data.tier)) $("td-tier").value = data.tier;
+    if (data.est_minutes) $("td-mins").value = String(data.est_minutes);
+    if (data.scheduled_date) $("td-date").value = data.scheduled_date;
+    const slotVal = data.slot || data.time_slot || "";
+    if (["anytime", "morning", "afternoon", "evening"].includes(slotVal)) $("td-slot").value = slotVal;
+    if (["light", "medium", "deep"].includes(data.effort)) $("td-effort").value = data.effort;
+
+    const tagSel = $("td-tag");
+    if (tagSel && data.tag !== undefined) {
+      const hasOpt = Array.from(tagSel.options).some((opt) => opt.value === data.tag);
+      tagSel.value = hasOpt ? data.tag : "";
+    }
+    if (data.due_date !== undefined) $("td-due").value = data.due_date || "";
+    if (data.notes !== undefined) $("td-notes").value = data.notes || "";
+
+    statusEl.textContent = "";
+    $("td-autofilled-banner").hidden = false;
+    setTaskDialogMode("manual", { focusField: true });
+    announceSr("Autofilled task details. Review and save.");
+  } catch (err) {
+    statusEl.textContent = "";
+    if (errEl) {
+      errEl.textContent = err.message || "Could not extract task details.";
+      errEl.hidden = false;
+    } else {
+      showToast(err.message || "Could not extract task details.");
+    }
+  } finally {
+    state.taskAutofillBusy = false;
+    btn.disabled = false;
+  }
+}
+
 function openTaskDialog(task = null, defaultDate = "") {
   populateTagSelect();
   const dialog = $("task-dialog");
@@ -1591,11 +1924,29 @@ function openTaskDialog(task = null, defaultDate = "") {
   $("td-notes").value = task ? (task.notes || "") : "";
   $("td-delete-btn").hidden = !task;
   $("td-split-ai-btn").hidden = !task || task.status !== "todo";
+
+  $("td-af-text").value = "";
+  $("td-af-status").textContent = "";
+  $("td-af-error").hidden = true;
+  $("td-autofilled-banner").hidden = true;
+  clearTaskAutofillFile();
+
+  const initialMode = task ? "manual" : "autofill";
+  setTaskDialogMode(initialMode);
   dialog.showModal();
+  if (initialMode === "autofill") {
+    $("td-af-text")?.focus();
+  } else {
+    $("td-title")?.focus();
+  }
 }
 
 async function saveTaskDialog(e) {
   e.preventDefault();
+  if (state.taskDialogMode === "autofill") {
+    await runTaskAutofillExtract();
+    return;
+  }
   const id = $("td-id").value.trim();
   const payload = {
     title: $("td-title").value.trim(),
@@ -1696,6 +2047,7 @@ async function saveDayDialog(e) {
 // ── Tab 3: Guided 4-Step Planning Flow ───────────────────────────────────────
 
 async function initOrResumePlan({ forceNew = false } = {}) {
+  if (forceNew) clearPlanDumpFile();
   try {
     if (!forceNew) {
       const res = await apiFetch("/api/plan/active");
@@ -1920,8 +2272,8 @@ function renderPlanStep2() {
     });
     const rmBtn = document.createElement("button");
     rmBtn.type = "button";
-    rmBtn.className = "btn-icon";
-    rmBtn.textContent = "✕";
+    rmBtn.className = "btn-icon btn-icon-danger";
+    rmBtn.append(makeUiIcon("close"));
     rmBtn.setAttribute("aria-label", "Remove item");
     rmBtn.addEventListener("click", () => {
       state.plan.tasks.splice(idx, 1);
@@ -2230,19 +2582,32 @@ async function runPlanStep1Next() {
 async function runPlanParseDump() {
   const dump = $("plan-brain-dump").value.trim();
   const blIds = Array.from(state.plan.selectedBacklogIds);
-  if (!dump && !blIds.length) {
-    showToast("Type a few tasks or select from Backlog first.");
+  const attachedFile = state.plan.dumpFile;
+  if (!dump && !blIds.length && !attachedFile) {
+    showToast("Type a few tasks, attach a photo/PDF, or select from Backlog first.");
     return;
   }
   state.plan.brainDump = dump;
   const btn = $("plan-parse-btn");
   const statusEl = $("plan-parse-status");
   btn.disabled = true;
-  statusEl.textContent = "Estimating durations and splitting big items…";
+  statusEl.textContent = attachedFile
+    ? "Reading attachment and estimating durations…"
+    : "Estimating durations and splitting big items…";
   try {
+    let bodyPayload;
+    if (attachedFile) {
+      const fd = new FormData();
+      if (dump) fd.append("brain_dump", dump);
+      if (blIds.length) fd.append("include_backlog_ids", JSON.stringify(blIds));
+      fd.append("file", attachedFile, attachedFile.name || "attachment");
+      bodyPayload = fd;
+    } else {
+      bodyPayload = { brain_dump: dump, include_backlog_ids: blIds };
+    }
     const res = await apiFetch(`/api/plan/sessions/${encodeURIComponent(state.plan.sessionId)}/parse`, {
       method: "POST",
-      body: { brain_dump: dump, include_backlog_ids: blIds },
+      body: bodyPayload,
     });
     state.plan.tasks = res.tasks || [];
     state.plan.dayHints = res.day_hints || [];
@@ -2257,7 +2622,7 @@ async function runPlanParseDump() {
 }
 
 async function runPlanRealityCheck() {
-  if (!state.plan.tasks.length && $("plan-brain-dump").value.trim()) {
+  if (!state.plan.tasks.length && ($("plan-brain-dump").value.trim() || state.plan.dumpFile)) {
     await runPlanParseDump();
   }
   const btn = $("plan-to-step3-btn");
@@ -2312,6 +2677,7 @@ async function runPlanApply() {
     state.plan.tasks = [];
     state.plan.draft = null;
     state.plan.brainDump = "";
+    clearPlanDumpFile();
     state.plan.selectedBacklogIds.clear();
     await loadBoard({ silent: true });
     switchTab("today");
@@ -2488,11 +2854,13 @@ function setAdvisorOpen(open, { persist = true } = {}) {
   const layout = $("workspace-layout");
   const scrim = $("advisor-scrim");
   const btn = $("toggle-advisor-btn");
-  const mobileBtn = $("suite-advisor-btn");
   if (layout) layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
   if (scrim) scrim.hidden = !(state.advisorOpen && isMobileViewport());
-  if (btn) btn.setAttribute("aria-expanded", String(state.advisorOpen));
-  if (mobileBtn) mobileBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  if (btn) {
+    btn.setAttribute("aria-expanded", String(state.advisorOpen));
+    btn.setAttribute("aria-label", state.advisorOpen ? "Close AI Advisor" : "Open AI Advisor");
+    btn.title = state.advisorOpen ? "Close AI Advisor (Ctrl/⌘+. or A)" : "AI Advisor (Ctrl/⌘+. or A)";
+  }
   if (persist && !isMobileViewport()) {
     try {
       localStorage.setItem(`${STORAGE_PREFIX}advisorOpen`, state.advisorOpen ? "1" : "0");
@@ -3079,22 +3447,22 @@ function wireEvents() {
       showAuthGate(err.message || "Dev login failed.");
     }
   });
-  $("logout-btn").addEventListener("click", handleSignOut);
-  $("suite-logout-btn").addEventListener("click", handleSignOut);
+  $("suite-logout-btn").addEventListener("click", () => {
+    closePopoverSafe($("suite-switcher-popover"));
+    handleSignOut();
+  });
 
-  // Topbar & Suite Actions
+  // Keyboard shortcuts dialog
+  $("suite-shortcuts-btn").addEventListener("click", () => {
+    closePopoverSafe($("suite-switcher-popover"));
+    $("shortcuts-dialog").showModal();
+  });
+  $("shortcuts-dialog-close").addEventListener("click", () => $("shortcuts-dialog").close("cancel"));
+
+  // Topbar & Drawer Actions
   $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
   $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
   $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
-  $("suite-advisor-btn").addEventListener("click", () => {
-    closePopoverSafe($("suite-switcher-popover"));
-    setAdvisorOpen(!state.advisorOpen);
-  });
-  $("topbar-plan-btn").addEventListener("click", () => switchTab("plan"));
-  $("suite-plan-btn").addEventListener("click", () => {
-    closePopoverSafe($("suite-switcher-popover"));
-    switchTab("plan");
-  });
 
   // Tabs
   for (const btn of document.querySelectorAll(".tab-btn")) {
@@ -3219,6 +3587,31 @@ function wireEvents() {
   $("plan-brain-dump").addEventListener("input", (e) => {
     state.plan.brainDump = e.target.value;
   });
+  $("plan-dump-pick-btn").addEventListener("click", () => $("plan-dump-file").click());
+  $("plan-dump-file").addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) setPlanDumpFile(f);
+  });
+  const planDropzone = $("plan-dump-dropzone");
+  planDropzone.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+      e.preventDefault();
+      planDropzone.classList.add("is-dragover");
+    }
+  });
+  planDropzone.addEventListener("dragleave", (e) => {
+    if (!planDropzone.contains(e.relatedTarget)) {
+      planDropzone.classList.remove("is-dragover");
+    }
+  });
+  planDropzone.addEventListener("drop", (e) => {
+    planDropzone.classList.remove("is-dragover");
+    const f = e.dataTransfer?.files?.[0];
+    if (f) {
+      e.preventDefault();
+      setPlanDumpFile(f);
+    }
+  });
   $("plan-parse-btn").addEventListener("click", runPlanParseDump);
   $("plan-add-manual-candidate-btn").addEventListener("click", () => {
     state.plan.tasks.push({
@@ -3259,6 +3652,44 @@ function wireEvents() {
   $("task-dialog-form").addEventListener("submit", saveTaskDialog);
   $("task-dialog-close").addEventListener("click", () => $("task-dialog").close());
   $("td-cancel-btn").addEventListener("click", () => $("task-dialog").close());
+  $("task-dialog").addEventListener("close", () => {
+    clearTaskAutofillFile();
+  });
+  $("td-mode-autofill").addEventListener("click", () => setTaskDialogMode("autofill", { focusField: true }));
+  $("td-mode-manual").addEventListener("click", () => setTaskDialogMode("manual", { focusField: true }));
+  $("td-af-extract-btn").addEventListener("click", runTaskAutofillExtract);
+  $("td-af-text").addEventListener("keydown", (e) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      if (e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      runTaskAutofillExtract();
+    }
+  });
+  $("td-af-pick-btn").addEventListener("click", () => $("td-af-file").click());
+  $("td-af-file").addEventListener("change", (e) => {
+    const f = e.target.files?.[0];
+    if (f) setTaskAutofillFile(f);
+  });
+  const tdDropzone = $("td-af-dropzone");
+  tdDropzone.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types && Array.from(e.dataTransfer.types).includes("Files")) {
+      e.preventDefault();
+      tdDropzone.classList.add("is-dragover");
+    }
+  });
+  tdDropzone.addEventListener("dragleave", (e) => {
+    if (!tdDropzone.contains(e.relatedTarget)) {
+      tdDropzone.classList.remove("is-dragover");
+    }
+  });
+  tdDropzone.addEventListener("drop", (e) => {
+    tdDropzone.classList.remove("is-dragover");
+    const f = e.dataTransfer?.files?.[0];
+    if (f) {
+      e.preventDefault();
+      setTaskAutofillFile(f);
+    }
+  });
   $("td-delete-btn").addEventListener("click", () => {
     const id = $("td-id").value;
     const task = allLoadedTasks().get(id);
@@ -3424,9 +3855,38 @@ function wireEvents() {
   });
   $("toast-close-btn").addEventListener("click", () => dismissToast());
 
+  // Clipboard image/PDF paste for Task Autofill & Guided Plan Step 2
+  document.addEventListener("paste", (e) => {
+    if ($("app-shell")?.hidden) return;
+    const taskDialog = $("task-dialog");
+    if (taskDialog?.open && state.taskDialogMode === "autofill") {
+      const file = extractPastedMediaFile(e.clipboardData);
+      if (file) {
+        e.preventDefault();
+        setTaskAutofillFile(file);
+      }
+      return;
+    }
+    if (!document.querySelector("dialog:modal") && state.activeTab === "plan" && state.plan.step === 2) {
+      const file = extractPastedMediaFile(e.clipboardData);
+      if (file) {
+        e.preventDefault();
+        setPlanDumpFile(file);
+      }
+    }
+  });
+
   // Global Keyboard Shortcuts
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
+    const tag = (document.activeElement?.tagName || "").toLowerCase();
+    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable;
+    const shortcutsDialog = $("shortcuts-dialog");
+    if (e.key === "?" && !inEditable && !e.metaKey && !e.ctrlKey && !e.altKey && shortcutsDialog?.open) {
+      e.preventDefault();
+      shortcutsDialog.close("cancel");
+      return;
+    }
     if (document.querySelector("dialog:modal")) return;
 
     if ((e.metaKey || e.ctrlKey) && e.key === ".") {
@@ -3435,8 +3895,6 @@ function wireEvents() {
       return;
     }
 
-    const tag = (document.activeElement?.tagName || "").toLowerCase();
-    const inEditable = tag === "input" || tag === "textarea" || tag === "select" || document.activeElement?.isContentEditable;
     if (e.key === "Escape" && state.advisorOpen && isMobileViewport()) {
       setAdvisorOpen(false);
       return;
@@ -3466,8 +3924,8 @@ function wireEvents() {
       switchTab("plan");
     } else if (e.key === "?") {
       e.preventDefault();
-      openPopoverSafe($("shortcuts-popover"));
-      positionSuitePopoverFallback($("shortcuts-btn"), $("shortcuts-popover"));
+      closePopoverSafe($("suite-switcher-popover"));
+      shortcutsDialog?.showModal();
     }
   });
 }
@@ -3487,7 +3945,6 @@ async function bootstrapSession() {
     state.suite = me.suite || {};
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;
-    $("user-pill").textContent = me.user.name || me.user.email;
     renderSuiteSwitcher();
 
     readHash();
