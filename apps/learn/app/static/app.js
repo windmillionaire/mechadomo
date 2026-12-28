@@ -38,6 +38,10 @@ const state = {
   activeDeal: null,
   activeLesson: null,
   continueLesson: null,
+  sharedInbox: [],
+  shareRecipients: null,
+  shareContext: null,
+  shareSelectedEmails: new Set(),
   dueCount: 0,
   totalCards: 0,
   reviewDomainFilter: "",
@@ -92,6 +96,7 @@ const els = {
   suiteExportBtn: $("suite-export-btn"),
   suiteLogoutBtn: $("suite-logout-btn"),
   toggleAdvisorBtn: $("toggle-advisor-btn"),
+  topbarShareBtn: $("topbar-share-btn"),
   mobileAdvisorBtn: $("mobile-advisor-btn"),
   topbarNewBtn: $("topbar-new-btn"),
   shortcutsBtn: $("shortcuts-btn"),
@@ -124,6 +129,7 @@ const els = {
   panelReview: $("panel-review"),
   panelAtlas: $("panel-atlas"),
   exploreHome: $("explore-home"),
+  sharedInboxList: $("shared-inbox-list"),
   continueBanner: $("continue-banner"),
   continueTitle: $("continue-title"),
   dueBanner: $("due-banner"),
@@ -150,8 +156,10 @@ const els = {
   lessonDomainBadge: $("lesson-domain-badge"),
   lessonDepthBadge: $("lesson-depth-badge"),
   lessonStatusBadge: $("lesson-status-badge"),
+  lessonSharedBadge: $("lesson-shared-badge"),
   lessonTitle: $("lesson-title"),
   lessonSubtitle: $("lesson-subtitle"),
+  lessonSharedNote: $("lesson-shared-note"),
   lessonHook: $("lesson-hook"),
   lessonMediaStrip: $("lesson-media-strip"),
   lessonSections: $("lesson-sections"),
@@ -230,6 +238,7 @@ const els = {
   lightboxCloseBtn: $("lightbox-close-btn"),
   artifactDialog: $("artifact-dialog"),
   artifactDialogTitle: $("artifact-dialog-title"),
+  artifactShareBtn: $("artifact-share-btn"),
   artifactOpenTab: $("artifact-open-tab"),
   artifactDeleteBtn: $("artifact-delete-btn"),
   artifactCloseBtn: $("artifact-close-btn"),
@@ -237,6 +246,23 @@ const els = {
   artifactAskForm: $("artifact-ask-form"),
   artifactAskInput: $("artifact-ask-input"),
   artifactAskSubmit: $("artifact-ask-submit"),
+  shareDialog: $("share-dialog"),
+  shareForm: $("share-form"),
+  shareDialogTitle: $("share-dialog-title"),
+  shareDialogClose: $("share-dialog-close"),
+  shareTargetSummary: $("share-target-summary"),
+  shareRecipientsWrap: $("share-recipients-wrap"),
+  shareRecipientsList: $("share-recipients-list"),
+  shareRecipientsEmpty: $("share-recipients-empty"),
+  shareNoteInput: $("share-note-input"),
+  shareIncludeTrailWrap: $("share-include-trail-wrap"),
+  shareIncludeTrail: $("share-include-trail"),
+  shareTrailLabel: $("share-trail-label"),
+  shareLinkBox: $("share-link-box"),
+  shareLinkInput: $("share-link-input"),
+  shareCopyBtn: $("share-copy-btn"),
+  shareSubmitBtn: $("share-submit-btn"),
+  shareCancelBtn: $("share-cancel-btn"),
   domainsDialog: $("domains-dialog"),
   domainsCloseBtn: $("domains-close-btn"),
   domainsDoneBtn: $("domains-done-btn"),
@@ -735,6 +761,11 @@ async function applyHashState({ resetDefaults = false } = {}) {
   try {
     const raw = window.location.hash.replace(/^#/, "");
     const params = new URLSearchParams(raw);
+    const shareId = params.get("share");
+    if (shareId) {
+      await openSharedTopic(shareId);
+      return;
+    }
     const tab = params.get("tab") || (resetDefaults ? "explore" : state.activeTab);
     const lessonId = params.get("lesson");
     const atlasView = params.get("atlas") || (resetDefaults ? "trails" : state.atlasView);
@@ -778,6 +809,7 @@ async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
   });
 
   if (!skipHash) updateHash({ push: pushHistory && changed });
+  syncTopbarShareVisibility();
   els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
 
   if (tab === "review") {
@@ -786,7 +818,12 @@ async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
     await loadAtlasData();
   } else if (tab === "explore" && !state.activeLesson) {
     renderHomeQuickBanners();
+    loadSharedInbox();
   }
+}
+
+function syncTopbarShareVisibility() {
+  els.topbarShareBtn.hidden = !(state.activeTab === "explore" && Boolean(state.activeLesson));
 }
 
 function updateDueBadges() {
@@ -802,18 +839,147 @@ function updateDueBadges() {
 // ── Explore Landing & Topic Suggestions ─────────────────────────────────────
 
 function renderHomeQuickBanners() {
-  if (state.continueLesson && !state.activeLesson) {
+  const showHome = !state.activeLesson;
+  els.sharedInboxList.replaceChildren();
+  if (showHome && state.sharedInbox.length > 0) {
+    els.sharedInboxList.hidden = false;
+    for (const item of state.sharedInbox) {
+      const row = document.createElement("div");
+      row.className = "shared-inbox-row";
+
+      const openBtn = document.createElement("button");
+      openBtn.type = "button";
+      openBtn.className = "shared-inbox-open";
+
+      const copy = document.createElement("span");
+      copy.className = "shared-inbox-copy";
+
+      const tags = document.createElement("span");
+      tags.className = "shared-inbox-tags";
+      const fromPill = document.createElement("span");
+      fromPill.className = "pill pill-accent";
+      fromPill.textContent = `Shared by ${item.owner_name || "Family"}`;
+      tags.append(fromPill);
+      if (item.target_artifact_slug) {
+        const visTag = document.createElement("span");
+        visTag.className = "badge";
+        visTag.textContent = item.target_artifact_title ? `Visual: ${item.target_artifact_title}` : "Interactive visual";
+        tags.append(visTag);
+      } else if (item.include_trail && item.trail_count > 1) {
+        const trailTag = document.createElement("span");
+        trailTag.className = "badge";
+        trailTag.textContent = `${item.trail_count}-topic trail`;
+        tags.append(trailTag);
+      }
+
+      const title = document.createElement("strong");
+      title.className = "shared-inbox-title";
+      title.textContent = item.lesson_title;
+      copy.append(tags, title);
+
+      if (item.note) {
+        const noteEl = document.createElement("span");
+        noteEl.className = "shared-inbox-note";
+        noteEl.textContent = `“${item.note}”`;
+        copy.append(noteEl);
+      }
+
+      openBtn.append(copy, makeIconSvg("arrow-right", "resume-banner-arrow"));
+      openBtn.addEventListener("click", () => openSharedTopic(item.id));
+
+      const dismissBtn = document.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "btn-icon shared-inbox-dismiss";
+      dismissBtn.setAttribute("aria-label", `Dismiss shared topic ${item.lesson_title}`);
+      dismissBtn.title = "Dismiss";
+      const xSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      xSvg.setAttribute("width", "12");
+      xSvg.setAttribute("height", "12");
+      xSvg.setAttribute("viewBox", "0 0 12 12");
+      xSvg.setAttribute("fill", "none");
+      xSvg.setAttribute("stroke", "currentColor");
+      xSvg.setAttribute("stroke-width", "1.6");
+      xSvg.setAttribute("stroke-linecap", "round");
+      xSvg.setAttribute("aria-hidden", "true");
+      const xPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      xPath.setAttribute("d", "M2.5 2.5l7 7M9.5 2.5l-7 7");
+      xSvg.append(xPath);
+      dismissBtn.append(xSvg);
+      dismissBtn.addEventListener("click", async (ev) => {
+        ev.stopPropagation();
+        state.sharedInbox = state.sharedInbox.filter((s) => s.id !== item.id);
+        renderHomeQuickBanners();
+        try {
+          await apiJson(`/api/shares/${encodeURIComponent(item.id)}/dismiss`, { method: "POST" });
+        } catch {
+          // best-effort dismiss
+        }
+      });
+
+      row.append(openBtn, dismissBtn);
+      els.sharedInboxList.append(row);
+    }
+  } else {
+    els.sharedInboxList.hidden = true;
+  }
+
+  if (state.continueLesson && showHome) {
     els.continueBanner.hidden = false;
     els.continueTitle.textContent = state.continueLesson.title;
   } else {
     els.continueBanner.hidden = true;
   }
 
-  if (state.dueCount > 0 && !state.activeLesson) {
+  if (state.dueCount > 0 && showHome) {
     els.dueBanner.hidden = false;
     els.dueBannerText.textContent = `${state.dueCount} flashcard${state.dueCount === 1 ? "" : "s"} due for review`;
   } else {
     els.dueBanner.hidden = true;
+  }
+}
+
+async function loadSharedInbox() {
+  try {
+    const data = await apiJson("/api/shares/inbox");
+    state.sharedInbox = data.shares || [];
+    renderHomeQuickBanners();
+  } catch {
+    // non-fatal
+  }
+}
+
+async function openSharedTopic(shareId) {
+  await switchTab("explore", { skipHash: true });
+  setLessonLoading("Opening shared topic...", "Copying topic and visuals into your Atlas.");
+  try {
+    const data = await apiJson(`/api/shares/${encodeURIComponent(shareId)}/open`, {
+      method: "POST",
+    });
+    state.activeLesson = data.lesson;
+    if (data.lesson.status === "reading") {
+      state.continueLesson = data.lesson;
+    }
+    state.sharedInbox = state.sharedInbox.filter((s) => s.id !== shareId);
+    renderActiveLesson();
+    updateHash({ push: false });
+
+    if (data.target_artifact_slug) {
+      const matched = (data.lesson.artifacts || []).find((a) => a.slug === data.target_artifact_slug);
+      if (matched) {
+        openArtifactDialog(data.lesson, matched);
+      }
+    } else if (data.target_section_id) {
+      const secEl = els.lessonSections.querySelector(`[data-section-id="${CSS.escape(data.target_section_id)}"]`);
+      if (secEl) secEl.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+    if (!data.is_owner && !data.reused) {
+      const from = data.shared_by_name ? ` from ${data.shared_by_name}` : "";
+      showToast(`Added shared topic${from} to your Atlas.`, { durationMs: 3000 });
+    }
+  } catch (err) {
+    showExploreHome({ pushHistory: false });
+    updateHash({ push: false });
+    showToast(err.message);
   }
 }
 
@@ -823,6 +989,7 @@ function showExploreHome({ skipHash = false, pushHistory = true } = {}) {
   els.lessonLoading.hidden = true;
   els.lessonReader.hidden = true;
   els.exploreHome.hidden = false;
+  syncTopbarShareVisibility();
   renderHomeQuickBanners();
   els.advisorContextSubtitle.textContent = "Ask follow-ups or explore a topic";
   if (!skipHash) updateHash({ push: pushHistory && hadLesson });
@@ -1076,11 +1243,25 @@ function renderActiveLesson() {
   els.lessonDomainBadge.textContent = lsn.domain_name || "General";
   els.lessonDepthBadge.hidden = lsn.depth_mode !== "deep";
   els.lessonStatusBadge.hidden = lsn.status !== "completed";
+  if (lsn.shared_by_name) {
+    els.lessonSharedBadge.textContent = `Shared by ${lsn.shared_by_name}`;
+    els.lessonSharedBadge.hidden = false;
+  } else {
+    els.lessonSharedBadge.hidden = true;
+  }
   els.lessonTitle.textContent = lsn.title;
   els.lessonSubtitle.textContent = lsn.subtitle || "";
   els.lessonSubtitle.hidden = !lsn.subtitle;
+  if (lsn.shared_note) {
+    const who = lsn.shared_by_name ? `${lsn.shared_by_name}: ` : "";
+    els.lessonSharedNote.textContent = `${who}“${lsn.shared_note}”`;
+    els.lessonSharedNote.hidden = false;
+  } else {
+    els.lessonSharedNote.hidden = true;
+  }
   renderMarkdown(els.lessonHook, lsn.hook || "");
 
+  syncTopbarShareVisibility();
   renderFinishButton(lsn.status === "completed");
   els.advisorContextSubtitle.textContent = `Context: ${lsn.title}`;
 
@@ -1549,6 +1730,99 @@ function openArtifactDialog(lsn, art) {
   els.artifactAskInput.value = "";
   state.artifactContext = art.title ? `Viewing interactive visual: ${art.title}` : "";
   els.artifactDialog.showModal();
+}
+
+async function copyShareUrlText(url) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(url);
+      return true;
+    } catch {
+      // fall through
+    }
+  }
+  try {
+    els.shareLinkInput.focus();
+    els.shareLinkInput.select();
+    return document.execCommand("copy");
+  } catch {
+    return false;
+  }
+}
+
+function updateShareSubmitLabel() {
+  const count = state.shareSelectedEmails.size;
+  if (count === 0) {
+    els.shareSubmitBtn.textContent = "Copy Link";
+  } else if (count === 1) {
+    const onlyEmail = Array.from(state.shareSelectedEmails)[0];
+    const match = (state.shareRecipients || []).find((r) => r.email === onlyEmail);
+    els.shareSubmitBtn.textContent = match ? `Send to ${match.name}` : "Send";
+  } else {
+    els.shareSubmitBtn.textContent = `Send (${count})`;
+  }
+}
+
+function renderShareRecipientChips() {
+  const list = state.shareRecipients || [];
+  els.shareRecipientsList.replaceChildren();
+  els.shareRecipientsEmpty.hidden = list.length > 0;
+  for (const r of list) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    const selected = state.shareSelectedEmails.has(r.email);
+    btn.className = `share-recipient-chip${selected ? " selected" : ""}`;
+    btn.setAttribute("aria-pressed", String(selected));
+    btn.title = r.email;
+    btn.textContent = r.name || r.email;
+    btn.addEventListener("click", () => {
+      if (state.shareSelectedEmails.has(r.email)) {
+        state.shareSelectedEmails.delete(r.email);
+      } else {
+        state.shareSelectedEmails.add(r.email);
+      }
+      renderShareRecipientChips();
+      updateShareSubmitLabel();
+    });
+    els.shareRecipientsList.append(btn);
+  }
+}
+
+async function openShareDialog({ lesson, artifact = null } = {}) {
+  const lsn = lesson || state.activeLesson;
+  if (!lsn) return;
+  state.shareContext = { lesson: lsn, artifact };
+  state.shareSelectedEmails = new Set();
+
+  els.shareDialogTitle.textContent = artifact ? "Share Visual" : "Share Topic";
+  els.shareTargetSummary.textContent = artifact
+    ? `${artifact.title} · inside ${lsn.title}`
+    : lsn.title;
+  els.shareNoteInput.value = "";
+  els.shareLinkBox.hidden = true;
+  els.shareLinkInput.value = "";
+
+  const crumbs = lsn.breadcrumbs || [];
+  if (crumbs.length > 0) {
+    els.shareIncludeTrailWrap.hidden = false;
+    els.shareIncludeTrail.checked = true;
+    els.shareTrailLabel.textContent = `Include earlier trail (${crumbs.length} ${crumbs.length === 1 ? "topic" : "topics"})`;
+  } else {
+    els.shareIncludeTrailWrap.hidden = true;
+    els.shareIncludeTrail.checked = false;
+  }
+
+  updateShareSubmitLabel();
+  els.shareDialog.showModal();
+
+  try {
+    const data = await apiJson("/api/share/recipients");
+    state.shareRecipients = data.recipients || [];
+  } catch {
+    state.shareRecipients = state.shareRecipients || [];
+  }
+  renderShareRecipientChips();
+  updateShareSubmitLabel();
 }
 
 // ── End-of-Lesson Quick Quiz & Batch Flashcard Generator ────────────────────
@@ -2496,6 +2770,12 @@ function renderAtlasDomainTrails() {
 
       const meta = document.createElement("div");
       meta.className = "trail-node-meta";
+      if (lesson.shared_by_name) {
+        const sh = document.createElement("span");
+        sh.className = "pill pill-accent";
+        sh.textContent = `Shared by ${lesson.shared_by_name}`;
+        meta.append(sh);
+      }
       if (lesson.status === "completed") {
         const done = document.createElement("span");
         done.className = "pill pill-ok";
@@ -3233,6 +3513,7 @@ function wireEvents() {
   wireDialogLightDismiss(els.confirmDialog);
   wireDialogLightDismiss(els.lightboxDialog);
   wireDialogLightDismiss(els.artifactDialog);
+  wireDialogLightDismiss(els.shareDialog);
   wireDialogLightDismiss(els.domainsDialog);
   wireDialogLightDismiss(els.cardEditDialog);
   wireAdvisorResizer();
@@ -3557,6 +3838,65 @@ function wireEvents() {
     els.artifactFrame.src = "about:blank";
     els.artifactDialog.close("cancel");
   });
+  els.topbarShareBtn.addEventListener("click", () => {
+    if (state.activeLesson) openShareDialog({ lesson: state.activeLesson });
+  });
+  els.artifactShareBtn.addEventListener("click", () => {
+    if (state.activeLesson && state.activeArtifact) {
+      openShareDialog({ lesson: state.activeLesson, artifact: state.activeArtifact });
+    }
+  });
+  els.shareDialogClose.addEventListener("click", () => els.shareDialog.close("cancel"));
+  els.shareCancelBtn.addEventListener("click", () => els.shareDialog.close("cancel"));
+  els.shareCopyBtn.addEventListener("click", async () => {
+    const url = els.shareLinkInput.value.trim();
+    if (!url) return;
+    const ok = await copyShareUrlText(url);
+    showToast(ok ? "Share link copied." : "Select the link to copy.", { durationMs: 2200 });
+  });
+  els.shareForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const ctx = state.shareContext;
+    if (!ctx?.lesson) return;
+    const recipients = Array.from(state.shareSelectedEmails);
+    const note = els.shareNoteInput.value.trim();
+    const includeTrail = !els.shareIncludeTrailWrap.hidden && els.shareIncludeTrail.checked;
+
+    els.shareSubmitBtn.disabled = true;
+    els.shareSubmitBtn.textContent = recipients.length ? "Sending..." : "Creating link...";
+    try {
+      const res = await apiJson(`/api/lessons/${encodeURIComponent(ctx.lesson.id)}/share`, {
+        method: "POST",
+        body: {
+          recipient_emails: recipients,
+          note,
+          include_trail: includeTrail,
+          target_artifact_slug: ctx.artifact?.slug || "",
+        },
+      });
+      const share = res.share;
+      const shareUrl = `${window.location.origin}/#share=${encodeURIComponent(share.id)}`;
+      els.shareLinkInput.value = shareUrl;
+      els.shareLinkBox.hidden = false;
+
+      const copied = await copyShareUrlText(shareUrl);
+      if (recipients.length > 0) {
+        const names = recipients.map((em) => {
+          const hit = (state.shareRecipients || []).find((r) => r.email === em);
+          return hit ? hit.name : em;
+        });
+        const who = names.length <= 2 ? names.join(" & ") : `${names.length} family members`;
+        showToast(copied ? `Shared with ${who} — link also copied.` : `Shared with ${who}.`, { durationMs: 3000 });
+      } else {
+        showToast(copied ? "Share link copied." : "Share link ready.", { durationMs: 2500 });
+      }
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      els.shareSubmitBtn.disabled = false;
+      updateShareSubmitLabel();
+    }
+  });
   els.artifactAskForm.addEventListener("submit", (ev) => {
     ev.preventDefault();
     const q = els.artifactAskInput.value.trim();
@@ -3767,7 +4107,7 @@ async function bootstrapApp() {
   })();
   setAdvisorOpen(isDesktop && savedOpen);
 
-  await loadDomains();
+  await Promise.all([loadDomains(), loadSharedInbox()]);
   await syncPendingOfflineReviews({ quiet: true });
   await applyHashState({ resetDefaults: false });
 }

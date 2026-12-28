@@ -9,7 +9,7 @@
   <title>Learn</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=12">
+  <link rel="stylesheet" href="/static/styles.css?v=13">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -101,12 +101,19 @@
       <div class="topbar-right">
         <button
           type="button"
+          id="topbar-share-btn"
+          class="btn btn-ghost btn-sm"
+          hidden
+          title="Share this topic with family"
+        >Share</button>
+        <button
+          type="button"
           id="mobile-advisor-btn"
           class="btn btn-ghost btn-sm mobile-only-btn"
           aria-expanded="false"
           title="Open AI Guide"
         >Guide</button>
-        <button type="button" id="topbar-new-btn" class="btn btn-secondary btn-sm" title="Start a new topic (n)">+ New Topic</button>
+        <button type="button" id="topbar-new-btn" class="btn btn-secondary btn-sm" title="Start a new topic (n)">+ New</button>
         <button
           type="button"
           id="shortcuts-btn"
@@ -220,6 +227,7 @@
           <!-- Discovery Home -->
           <div id="explore-home" class="explore-home">
             <div id="home-quick-banners" class="home-quick-banners">
+              <div id="shared-inbox-list" class="shared-inbox-list" hidden></div>
               <button type="button" id="continue-banner" class="resume-banner" hidden>
                 <span class="resume-banner-meta">
                   <span class="badge">Continue reading</span>
@@ -316,9 +324,11 @@
                 <span id="lesson-domain-badge" class="badge"></span>
                 <span id="lesson-depth-badge" class="pill pill-accent" hidden>Deep</span>
                 <span id="lesson-status-badge" class="pill pill-ok" hidden>Finished</span>
+                <span id="lesson-shared-badge" class="pill pill-accent" hidden></span>
               </div>
               <h1 id="lesson-title"></h1>
               <p id="lesson-subtitle" class="lesson-subtitle"></p>
+              <div id="lesson-shared-note" class="shared-note-banner" hidden></div>
               <div id="lesson-hook" class="lesson-hook"></div>
             </header>
 
@@ -623,6 +633,9 @@
       <div class="modal-head artifact-head">
         <h2 id="artifact-dialog-title" class="artifact-dialog-title">Interactive visual</h2>
         <div class="artifact-head-actions">
+          <button type="button" id="artifact-share-btn" class="btn-icon" aria-label="Share interactive visual" title="Share interactive visual">
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
+          </button>
           <a id="artifact-open-tab" class="btn btn-ghost btn-sm desktop-only-btn" target="_blank" rel="noopener noreferrer" title="Open visual in a new browser tab">
             <span>New tab</span>
             <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg>
@@ -656,6 +669,68 @@
         <button type="submit" id="artifact-ask-submit" class="btn btn-primary btn-sm">Go</button>
       </form>
     </div>
+  </dialog>
+
+  <!-- Share Topic / Visual Dialog -->
+  <dialog id="share-dialog" class="app-dialog" closedby="any" aria-labelledby="share-dialog-title">
+    <form id="share-form" class="dialog-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="share-dialog-title">Share Topic</h2>
+        <button type="button" id="share-dialog-close" class="btn-icon" aria-label="Close share dialog">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body form-stack">
+        <p id="share-target-summary" class="share-target-summary"></p>
+
+        <div id="share-recipients-wrap" class="share-field-group">
+          <span class="field-label">Send to (optional)</span>
+          <div id="share-recipients-list" class="share-recipients-grid"></div>
+          <p id="share-recipients-empty" class="muted tiny" hidden>Anyone signed into Learn can open the link below.</p>
+        </div>
+
+        <label class="field-label" for="share-note-input">Note (optional)</label>
+        <input
+          id="share-note-input"
+          type="text"
+          maxlength="300"
+          placeholder="Add a quick note (e.g., Try tab 3)..."
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
+
+        <div id="share-include-trail-wrap" hidden>
+          <label class="toggle-chip">
+            <input id="share-include-trail" type="checkbox" checked>
+            <span id="share-trail-label">Include earlier trail</span>
+          </label>
+        </div>
+
+        <div id="share-link-box" class="share-link-box" hidden>
+          <label class="field-label" for="share-link-input">Share link (any signed-in member)</label>
+          <div class="share-link-row">
+            <input
+              id="share-link-input"
+              type="text"
+              readonly
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+            <button type="button" id="share-copy-btn" class="btn btn-secondary btn-sm">Copy</button>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="share-cancel-btn" class="btn btn-ghost">Close</button>
+        <button type="submit" id="share-submit-btn" class="btn btn-primary">Copy Link</button>
+      </div>
+    </form>
   </dialog>
 
   <!-- Manage Domains Dialog -->
@@ -747,6 +822,6 @@
     <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
   </div>
 
-  <script type="module" src="/static/app.js?v=11"></script>
+  <script type="module" src="/static/app.js?v=12"></script>
 </body>
 </html>

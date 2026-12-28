@@ -197,6 +197,14 @@ class ProposalApplyRequest(BaseModel):
     lesson_id: str | None = None
 
 
+class LessonShareCreateRequest(BaseModel):
+    recipient_emails: list[str] = Field(default_factory=list, max_length=20)
+    note: str = Field(default="", max_length=300)
+    include_trail: bool = True
+    target_artifact_slug: str = Field(default="", max_length=120)
+    target_section_id: str = Field(default="", max_length=80)
+
+
 # ── App Factory ─────────────────────────────────────────────────────────────
 
 
@@ -281,6 +289,36 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         bundle["artifact_token"] = signer.sign_artifact_scope(user_id, bundle["id"])
         bundle["artifact_origin"] = cfg.artifact_origin
         return bundle
+
+    def _copy_lesson_assets(
+        owner_uid: str,
+        src_lesson_id: str,
+        dst_uid: str,
+        dst_lesson_id: str,
+    ) -> None:
+        src_dir = (cfg.users_dir / owner_uid / "lessons" / src_lesson_id).resolve()
+        if not src_dir.is_dir():
+            return
+        dst_dir = cfg.lesson_dir(dst_uid, dst_lesson_id)
+        src_media = src_dir / "media"
+        if src_media.is_dir():
+            dst_media = dst_dir / "media"
+            dst_media.mkdir(parents=True, exist_ok=True)
+            for item in src_media.iterdir():
+                if item.is_file() and not item.is_symlink():
+                    shutil.copy2(item, dst_media / item.name)
+        src_artifacts = src_dir / "artifacts"
+        if src_artifacts.is_dir():
+            dst_artifacts = dst_dir / "artifacts"
+            dst_artifacts.mkdir(parents=True, exist_ok=True)
+            for child in src_artifacts.iterdir():
+                if child.is_dir() and not child.is_symlink():
+                    shutil.copytree(
+                        child,
+                        dst_artifacts / child.name,
+                        dirs_exist_ok=True,
+                        symlinks=False,
+                    )
 
     def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
         token = signer.sign({"uid": user["id"], "email": user["email"]})
@@ -672,6 +710,123 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         lesson_path = cfg.users_dir / user["id"] / "lessons" / lesson_id
         if lesson_path.is_dir():
             shutil.rmtree(lesson_path, ignore_errors=True)
+        return {"ok": True}
+
+    # ── Cross-User Sharing (Copy-on-Open + Trail Cloning) ───────────────────
+
+    @app.get("/api/share/recipients")
+    def api_share_recipients(
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        my_email = str(user.get("email") or "").strip().lower()
+        by_email: dict[str, dict[str, Any]] = {}
+        for u in db.list_users():
+            em = str(u.get("email") or "").strip().lower()
+            if not em or em == my_email:
+                continue
+            if not cfg.role_for_email(em):
+                continue
+            by_email[em] = {
+                "email": em,
+                "name": str(u.get("name") or "").strip() or em.split("@")[0],
+                "signed_in": True,
+            }
+        admins, members = cfg.effective_allowlists()
+        for em in sorted(admins | members):
+            norm = em.strip().lower()
+            if not norm or norm == my_email or norm in by_email:
+                continue
+            by_email[norm] = {
+                "email": norm,
+                "name": norm.split("@")[0],
+                "signed_in": False,
+            }
+        recipients = sorted(by_email.values(), key=lambda r: (r["name"].lower(), r["email"]))
+        return {"recipients": recipients}
+
+    @app.post("/api/lessons/{lesson_id}/share")
+    def api_create_lesson_share(
+        lesson_id: str,
+        body: LessonShareCreateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        bundle = db.get_lesson_bundle(user["id"], lesson_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+
+        target_slug = (body.target_artifact_slug or "").strip()
+        target_art_title = ""
+        if target_slug:
+            artifacts = list_lesson_artifacts(cfg.lesson_dir(user["id"], lesson_id))
+            matched = next((a for a in artifacts if a.get("slug") == target_slug), None)
+            if matched:
+                target_art_title = str(matched.get("title") or target_slug)
+            else:
+                target_slug = ""
+
+        target_sec = (body.target_section_id or "").strip()
+        if target_sec and not any(s["id"] == target_sec for s in bundle.get("sections", [])):
+            target_sec = ""
+
+        # Filter recipients to allowlisted family accounts (link itself still works for any allowlisted user)
+        valid_recips = [
+            em.strip().lower()
+            for em in body.recipient_emails
+            if em and em.strip() and cfg.role_for_email(em.strip().lower())
+        ]
+
+        share = db.create_lesson_share(
+            owner_user=user,
+            lesson_id=lesson_id,
+            recipient_emails=valid_recips,
+            note=body.note,
+            include_trail=body.include_trail,
+            target_artifact_slug=target_slug,
+            target_artifact_title=target_art_title,
+            target_section_id=target_sec,
+        )
+        if not share:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        share_hash = f"#share={share['id']}"
+        share["share_url"] = f"{cfg.app_origin.rstrip('/')}/{share_hash}"
+        return {"share": share}
+
+    @app.get("/api/shares/inbox")
+    def api_shares_inbox(
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        items = db.list_shared_inbox(str(user.get("email") or ""))
+        return {"shares": items}
+
+    @app.post("/api/shares/{share_id}/open")
+    def api_open_share(
+        share_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        result, copy_jobs = db.clone_shared_lesson_for_user(share_id, user)
+        if not result:
+            raise HTTPException(status_code=404, detail="Shared topic not found or no longer available.")
+        for owner_uid, src_lid, dst_uid, dst_lid in copy_jobs:
+            _copy_lesson_assets(owner_uid, src_lid, dst_uid, dst_lid)
+        bundle = db.get_lesson_bundle(user["id"], result["lesson_id"])
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Could not load shared topic.")
+        return {
+            "lesson": _enrich_lesson_response(user["id"], bundle),
+            "reused": result["reused"],
+            "is_owner": result["is_owner"],
+            "target_artifact_slug": result["target_artifact_slug"],
+            "target_section_id": result["target_section_id"],
+            "shared_by_name": result["shared_by_name"],
+            "shared_note": result["shared_note"],
+        }
+
+    @app.post("/api/shares/{share_id}/dismiss")
+    def api_dismiss_share(
+        share_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        db.dismiss_shared_inbox_item(share_id, str(user.get("email") or ""))
         return {"ok": True}
 
     @app.post("/api/lessons/{lesson_id}/deepen")
