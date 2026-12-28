@@ -412,3 +412,18 @@ def test_proposals_apply_card_and_shelf(tmp_path: Path) -> None:
     )
     assert res2.status_code == 200
     assert res2.json()["item"]["kind"] == "book"
+
+
+def test_css_hidden_rule_and_cache_bust_parity() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    assert "[hidden]" in css and "display: none !important;" in css
+
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    js = (static_dir / "app.js").read_text(encoding="utf-8")
+    sw = (static_dir / "sw.js").read_text(encoding="utf-8")
+    assert "styles.css?v=2" in html and "styles.css?v=2" in sw
+    assert "app.js?v=2" in html and "app.js?v=2" in sw
+    assert "markdown.js?v=2" in js and "markdown.js?v=2" in sw
+    assert "offline_queue.js?v=2" in js and "offline_queue.js?v=2" in sw
+

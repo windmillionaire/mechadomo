@@ -1,13 +1,13 @@
 /* Learn — Mobile-First Curiosity & Rabbit-Hole Micro-Learning PWA */
 
-import { renderMarkdown } from "./markdown.js?v=1";
+import { renderMarkdown } from "./markdown.js?v=2";
 import {
   checkServerAwake,
   clearPendingReviews,
   enqueuePendingReview,
   listPendingReviews,
   removePendingReview,
-} from "./offline_queue.js?v=1";
+} from "./offline_queue.js?v=2";
 
 const $ = (id) => document.getElementById(id);
 

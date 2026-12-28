@@ -93,6 +93,10 @@
   box-sizing: border-box;
 }
 
+[hidden] {
+  display: none !important;
+}
+
 html {
   font-size: 100%;
   accent-color: var(--accent);
@@ -502,7 +506,7 @@ a {
 }
 
 .mobile-only-btn {
-  display: none;
+  display: none !important;
 }
 
 /* Popover with Firefox-safe anchor positioning fallback */
@@ -1004,6 +1008,10 @@ kbd {
   display: flex;
   flex-direction: column;
   gap: 0.55rem;
+}
+
+.home-quick-banners:not(:has(> :not([hidden]))) {
+  display: none;
 }
 
 .resume-banner,
@@ -2407,10 +2415,10 @@ dialog.artifact-dialog {
     display: none;
   }
   .desktop-only-btn {
-    display: none;
+    display: none !important;
   }
   .mobile-only-btn {
-    display: inline-flex;
+    display: inline-flex !important;
   }
 }
 
