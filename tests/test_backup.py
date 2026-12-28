@@ -561,7 +561,7 @@ def test_restore_overlay_opt_in_restores_answers_allowlists_and_catalog_local(
                         "path": "apps/my-custom",
                         "group": "advisor",
                         "accent": {"name": "Slate", "light": "#334155", "dark": "#94a3b8"},
-                        "ports": {"main": 8190},
+                        "ports": {"main": 8200},
                         "subdomains": {"main": "my-custom"},
                         "env_prefix": "MYCUSTOM",
                         "origin_env": "MYCUSTOM_ORIGIN",

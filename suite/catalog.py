@@ -15,8 +15,17 @@ from suite.envfile import parse_env_file
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _MERGEABLE_SUBDICTS = frozenset(
-    {"ports", "subdomains", "accent", "backup", "extra_origin_envs", "extra_port_envs"}
+    {
+        "ports",
+        "subdomains",
+        "accent",
+        "backup",
+        "extra_origin_envs",
+        "extra_port_envs",
+        "extra_subdomain_paths",
+    }
 )
+_SUBDOMAIN_PATH_RE = re.compile(r"^/[a-zA-Z0-9][a-zA-Z0-9/_-]{0,63}$")
 
 
 @dataclass(frozen=True)
@@ -83,6 +92,7 @@ class AppSpec:
     consumes_bridge: BridgeConsumes | None = None
     consumes_bridges: tuple[BridgeConsumes, ...] = ()
     extra_port_envs: dict[str, str] = field(default_factory=dict)
+    extra_subdomain_paths: dict[str, str] = field(default_factory=dict)
     optional_envs: tuple[str, ...] = ()
 
     @property
@@ -226,7 +236,9 @@ def load_catalog(root_dir: Path | None = None) -> Catalog:
 
     apps: dict[str, AppSpec] = {}
     used_ports: dict[int, str] = {}
-    used_subdomains: dict[str, str] = {}
+    used_main_subdomains: dict[str, str] = {}
+    used_extra_subdomain_routes: dict[tuple[str, str], str] = {}
+    used_extra_subdomains_any: dict[str, str] = {}
     used_service_names: dict[str, str] = {}
     used_runtime_dirs: dict[str, str] = {}
     used_env_prefixes: dict[str, str] = {}
@@ -249,10 +261,41 @@ def load_catalog(root_dir: Path | None = None) -> Catalog:
         subs_raw = entry["subdomains"]
         main_sub = str(subs_raw["main"]).strip().lower()
         extra_subs = {str(k): str(v).strip().lower() for k, v in subs_raw.items() if k != "main"}
-        for sub in [main_sub, *extra_subs.values()]:
-            if sub in used_subdomains:
-                raise ValueError(f"Duplicate subdomain {sub!r} between {used_subdomains[sub]} and {key}")
-            used_subdomains[sub] = key
+        extra_sub_paths: dict[str, str] = {}
+        for pk, pv in (entry.get("extra_subdomain_paths") or {}).items():
+            raw_path = str(pv or "").strip()
+            if not raw_path:
+                continue
+            norm_path = "/" + raw_path.strip("/")
+            if not _SUBDOMAIN_PATH_RE.match(norm_path):
+                raise ValueError(
+                    f"Invalid extra_subdomain_paths entry for {key}.{pk}: {raw_path!r}"
+                )
+            extra_sub_paths[str(pk)] = norm_path
+
+        if main_sub in used_main_subdomains:
+            raise ValueError(
+                f"Duplicate subdomain {main_sub!r} between {used_main_subdomains[main_sub]} and {key}"
+            )
+        if main_sub in used_extra_subdomains_any:
+            raise ValueError(
+                f"Duplicate subdomain {main_sub!r} between {used_extra_subdomains_any[main_sub]} and {key}"
+            )
+        used_main_subdomains[main_sub] = key
+
+        for extra_key, sub in extra_subs.items():
+            if sub in used_main_subdomains:
+                raise ValueError(
+                    f"Duplicate subdomain {sub!r} between {used_main_subdomains[sub]} and {key}"
+                )
+            path_prefix = extra_sub_paths.get(extra_key, "")
+            route_key = (sub, path_prefix)
+            if route_key in used_extra_subdomain_routes:
+                raise ValueError(
+                    f"Duplicate subdomain {sub!r} between {used_extra_subdomain_routes[route_key]} and {key}"
+                )
+            used_extra_subdomain_routes[route_key] = key
+            used_extra_subdomains_any.setdefault(sub, key)
 
         service_name = str(entry["service_name"]).strip()
         if not service_name:
@@ -368,6 +411,7 @@ def load_catalog(root_dir: Path | None = None) -> Catalog:
             extra_port_envs={
                 str(k): str(v) for k, v in (entry.get("extra_port_envs") or {}).items()
             },
+            extra_subdomain_paths=extra_sub_paths,
             optional_envs=tuple(str(x) for x in entry.get("optional_envs", [])),
         )
 
@@ -516,6 +560,8 @@ def build_catalog_report(root_dir: Path, *, check_runtime: bool = False) -> dict
             "has_data": db_exists,
             "customization_hooks": list(spec.customization_hooks),
         }
+        if spec.extra_subdomain_paths:
+            entry["extra_subdomain_paths"] = dict(spec.extra_subdomain_paths)
         consumed = spec.all_consumed_bridges()
         if consumed:
             entry["optional_bridges_from"] = [b.from_app for b in consumed]

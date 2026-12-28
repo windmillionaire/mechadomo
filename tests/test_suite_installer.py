@@ -39,6 +39,9 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "language-lab",
         "giving-planner",
         "tax-checkup",
+        "decisions",
+        "schedule",
+        "learn",
     ):
         (tmp_path / "apps" / app_dir).mkdir(parents=True)
     return tmp_path
@@ -1272,3 +1275,58 @@ def test_host_scripts_and_cloudflared_example() -> None:
     assert "app2" not in cf_example
     for host in ("study.example.com", "artifacts.example.com", "portfolio.example.com", "spending.example.com", "tax.example.com"):
         assert host in cf_example
+
+
+def test_learn_shares_artifacts_subdomain_with_path_precedence_and_youtube_key(tmp_path: Path) -> None:
+    root = _make_mini_toolbox(tmp_path)
+    allowlist_dir = tmp_path / "allowlists"
+    answers_path = tmp_path / "answers.json"
+    answers_path.write_text(
+        json.dumps(
+            {
+                "apps": ["study", "learn"],
+                "hosting_mode": "domain",
+                "base_domain": "example.com",
+                "wake_mode": "none",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "admin_auth_mode": "api_key",
+                "youtube_enabled": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef",
+                "google_oauth_client_id": "1234567890-abc.apps.googleusercontent.com",
+                "youtube_api_key": "AIzaSyFakeYouTubeKey9876543210xyz",
+            }
+        )
+
+    code, _ = run_agent_install(
+        root,
+        answers_path=answers_path,
+        json_output=True,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "Verified mock key"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+
+    learn_env = parse_env_file(root / "apps" / "learn" / ".env")
+    assert learn_env["LEARN_ORIGIN"] == "https://learn.example.com"
+    assert learn_env["LEARN_ARTIFACT_ORIGIN"] == "https://artifacts.example.com"
+    assert learn_env["YOUTUBE_API_KEY"] == "AIzaSyFakeYouTubeKey9876543210xyz"
+
+    cf = (root / "ops" / "generated" / "cloudflared-config.yml").read_text(encoding="utf-8")
+    learn_rule_idx = cf.index("path: ^/learn(/|$)")
+    learn_svc_idx = cf.index("service: http://127.0.0.1:8191")
+    study_art_idx = cf.index("service: http://127.0.0.1:8081")
+    assert learn_rule_idx < learn_svc_idx < study_art_idx

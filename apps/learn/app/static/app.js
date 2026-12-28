@@ -1,0 +1,3694 @@
+/* Learn — Mobile-First Curiosity & Rabbit-Hole Micro-Learning PWA */
+
+import { renderMarkdown } from "./markdown.js?v=1";
+import {
+  checkServerAwake,
+  clearPendingReviews,
+  enqueuePendingReview,
+  listPendingReviews,
+  removePendingReview,
+} from "./offline_queue.js?v=1";
+
+const $ = (id) => document.getElementById(id);
+
+const PROPOSAL_FENCE_TAG = "learn-proposal";
+const STORAGE_KEYS = {
+  advisorWidth: "learn.advisorWidthPx",
+  advisorOpen: "learn.advisorOpen",
+  advisorModel: "learn.advisorModel",
+};
+
+const state = {
+  user: null,
+  suite: null,
+  googleClientId: "",
+  devBypassEnabled: false,
+  artifactOrigin: "",
+  youtubeEnabled: false,
+  models: [],
+  preferences: {
+    fast_mode: false,
+    pinned_domains: [],
+    hidden_domains: [],
+    custom_domains: [],
+  },
+  activeTab: "explore",
+  reviewView: "session",
+  atlasView: "trails",
+  domainsFeatured: [],
+  domainsAll: [],
+  activeDeal: null,
+  activeLesson: null,
+  continueLesson: null,
+  dueCount: 0,
+  totalCards: 0,
+  reviewDomainFilter: "",
+  reviewQueue: [],
+  reviewIndex: 0,
+  reviewFlipped: false,
+  reviewShownAt: 0,
+  reviewReviewedToday: 0,
+  allCards: [],
+  atlas: null,
+  shelfKindFilter: "",
+  shelfStatusFilter: "",
+  // AI Guide drawer
+  advisorOpen: false,
+  advisorThreads: [],
+  activeThreadId: null,
+  advisorStreaming: false,
+  advisorAutoScroll: true,
+  artifactContext: "",
+  activeArtifact: null,
+  editingCardId: null,
+  offlineMode: false,
+  pendingSyncCount: 0,
+};
+
+let _advisorThreadsInFlight = null;
+let _darkSchemeMql = null;
+let _gisInitTimer = null;
+let _pendingDeletes = [];
+let _toastTimer = null;
+let _toastPaused = false;
+let _toastRemainingMs = 5000;
+let _toastStartedAt = 0;
+
+// ── DOM References ──────────────────────────────────────────────────────────
+
+const els = {
+  authView: $("auth-view"),
+  googleSlot: $("google-signin-slot"),
+  devLoginWrap: $("dev-login-wrap"),
+  devLoginBtn: $("dev-login-btn"),
+  authError: $("auth-error"),
+  appShell: $("app-shell"),
+  suiteSwitcherBtn: $("suite-switcher-btn"),
+  suitePopover: $("suite-switcher-popover"),
+  suiteAppList: $("suite-app-list"),
+  suitePopoverFooter: $("suite-popover-footer"),
+  suiteAccountUser: $("suite-account-user"),
+  suiteAdvisorBtn: $("suite-advisor-btn"),
+  suiteNewBtn: $("suite-new-btn"),
+  suiteDomainsBtn: $("suite-domains-btn"),
+  suiteExportBtn: $("suite-export-btn"),
+  suiteLogoutBtn: $("suite-logout-btn"),
+  toggleAdvisorBtn: $("toggle-advisor-btn"),
+  mobileAdvisorBtn: $("mobile-advisor-btn"),
+  topbarNewBtn: $("topbar-new-btn"),
+  fastModeBtn: $("fast-mode-btn"),
+  mobileFastBtn: $("mobile-fast-btn"),
+  shortcutsBtn: $("shortcuts-btn"),
+  shortcutsPopover: $("shortcuts-popover"),
+  userPill: $("user-pill"),
+  logoutBtn: $("logout-btn"),
+  workspaceLayout: $("workspace-layout"),
+  workspaceMain: $("workspace-main"),
+  advisorPane: $("advisor-pane"),
+  advisorResizer: $("advisor-resizer"),
+  advisorScrim: $("advisor-scrim"),
+  advisorContextSubtitle: $("advisor-context-subtitle"),
+  advisorModelSelect: $("advisor-model-select"),
+  chatResetBtn: $("chat-reset-btn"),
+  chatCloseBtn: $("chat-close-btn"),
+  advisorThreadBar: $("advisor-thread-bar"),
+  chatThreadSelect: $("chat-thread-select"),
+  chatDeleteThreadBtn: $("chat-delete-thread-btn"),
+  advisorMessages: $("advisor-messages"),
+  advisorPrompts: $("advisor-prompts"),
+  advisorForm: $("advisor-form"),
+  advisorInput: $("advisor-input"),
+  advisorCancelBtn: $("advisor-cancel-btn"),
+  advisorSendBtn: $("advisor-send-btn"),
+  offlineBanner: $("offline-banner"),
+  offlineBannerText: $("offline-banner-text"),
+  offlineSyncBtn: $("offline-sync-btn"),
+  desktopDueBadge: $("desktop-due-badge"),
+  mobileDueBadge: $("mobile-due-badge"),
+  panelExplore: $("panel-explore"),
+  panelReview: $("panel-review"),
+  panelAtlas: $("panel-atlas"),
+  exploreHome: $("explore-home"),
+  continueBanner: $("continue-banner"),
+  continueTitle: $("continue-title"),
+  dueBanner: $("due-banner"),
+  dueBannerText: $("due-banner-text"),
+  customTopicForm: $("custom-topic-form"),
+  customTopicInput: $("custom-topic-input"),
+  customTopicSubmit: $("custom-topic-submit"),
+  surpriseBtn: $("surprise-btn"),
+  startDeepToggle: $("start-deep-toggle"),
+  topicDealPanel: $("topic-deal-panel"),
+  dealDomainTitle: $("deal-domain-title"),
+  dealRerollBtn: $("deal-reroll-btn"),
+  dealCloseBtn: $("deal-close-btn"),
+  dealCards: $("deal-cards"),
+  shuffleDomainsBtn: $("shuffle-domains-btn"),
+  manageDomainsBtn: $("manage-domains-btn"),
+  domainsGrid: $("domains-grid"),
+  lessonLoading: $("lesson-loading"),
+  lessonLoadingTitle: $("lesson-loading-title"),
+  lessonLoadingSub: $("lesson-loading-sub"),
+  lessonReader: $("lesson-reader"),
+  backToExploreBtn: $("back-to-explore-btn"),
+  lessonBreadcrumbs: $("lesson-breadcrumbs"),
+  lessonDeleteBtn: $("lesson-delete-btn"),
+  lessonDomainBadge: $("lesson-domain-badge"),
+  lessonDepthBadge: $("lesson-depth-badge"),
+  lessonStatusBadge: $("lesson-status-badge"),
+  lessonModelMeta: $("lesson-model-meta"),
+  lessonTitle: $("lesson-title"),
+  lessonSubtitle: $("lesson-subtitle"),
+  lessonHook: $("lesson-hook"),
+  lessonMediaStrip: $("lesson-media-strip"),
+  lessonSections: $("lesson-sections"),
+  deepenLessonBtn: $("deepen-lesson-btn"),
+  genIllustrationBtn: $("gen-illustration-btn"),
+  buildArtifactBtn: $("build-artifact-btn"),
+  lessonArtifactsBox: $("lesson-artifacts-box"),
+  lessonArtifactsList: $("lesson-artifacts-list"),
+  lessonSynthesis: $("lesson-synthesis"),
+  lessonConnectionsWrap: $("lesson-connections-wrap"),
+  lessonConnectionsBody: $("lesson-connections-body"),
+  lessonTakeawaysWrap: $("lesson-takeaways-wrap"),
+  lessonTakeawaysList: $("lesson-takeaways-list"),
+  lessonThreadsSection: $("lesson-threads-section"),
+  lessonThreadsList: $("lesson-threads-list"),
+  finishLessonBtn: $("finish-lesson-btn"),
+  startQuizBtn: $("start-quiz-btn"),
+  lessonRecsBtn: $("lesson-recs-btn"),
+  lessonQuizPanel: $("lesson-quiz-panel"),
+  lessonRecsPanel: $("lesson-recs-panel"),
+  // Review
+  reviewSummarySub: $("review-summary-sub"),
+  addManualCardBtn: $("add-manual-card-btn"),
+  reviewDomainFilters: $("review-domain-filters"),
+  reviewSessionView: $("review-session-view"),
+  reviewBrowseView: $("review-browse-view"),
+  reviewEmpty: $("review-empty"),
+  reviewEmptyTitle: $("review-empty-title"),
+  reviewEmptySub: $("review-empty-sub"),
+  practiceUpcomingBtn: $("practice-upcoming-btn"),
+  reviewGoExploreBtn: $("review-go-explore-btn"),
+  reviewStage: $("review-stage"),
+  reviewProgressLabel: $("review-progress-label"),
+  reviewCardDomain: $("review-card-domain"),
+  flashcardSurface: $("flashcard-surface"),
+  flashcardVisual: $("flashcard-visual"),
+  flashcardFront: $("flashcard-front"),
+  flashcardHintWrap: $("flashcard-hint-wrap"),
+  flashcardHintBtn: $("flashcard-hint-btn"),
+  flashcardHintText: $("flashcard-hint-text"),
+  flashcardBackWrap: $("flashcard-back-wrap"),
+  flashcardBack: $("flashcard-back"),
+  flashcardReopenLessonBtn: $("flashcard-reopen-lesson-btn"),
+  flashcardEditBtn: $("flashcard-edit-btn"),
+  reviewFlipDock: $("review-flip-dock"),
+  revealAnswerBtn: $("reveal-answer-btn"),
+  reviewGradeDock: $("review-grade-dock"),
+  cardSearchInput: $("card-search-input"),
+  deckList: $("deck-list"),
+  // Atlas
+  atlasRecentRecsBtn: $("atlas-recent-recs-btn"),
+  atlasStatsGrid: $("atlas-stats-grid"),
+  shelfCountBadge: $("shelf-count-badge"),
+  atlasRecsPanel: $("atlas-recs-panel"),
+  atlasTrailsView: $("atlas-trails-view"),
+  atlasMapView: $("atlas-map-view"),
+  atlasShelfView: $("atlas-shelf-view"),
+  atlasSearchInput: $("atlas-search-input"),
+  atlasDomainsList: $("atlas-domains-list"),
+  trailMapContainer: $("trail-map-container"),
+  trailMapPopover: $("trail-map-popover"),
+  shelfKindFilters: $("shelf-kind-filters"),
+  shelfStatusFilters: $("shelf-status-filters"),
+  shelfList: $("shelf-list"),
+  mobileBottomNav: $("mobile-bottom-nav"),
+  // Dialogs & Toast
+  confirmDialog: $("confirm-dialog"),
+  confirmDialogTitle: $("confirm-dialog-title"),
+  confirmDialogMessage: $("confirm-dialog-message"),
+  confirmDialogOk: $("confirm-dialog-ok"),
+  confirmDialogClose: $("confirm-dialog-close"),
+  lightboxDialog: $("lightbox-dialog"),
+  lightboxTitle: $("lightbox-title"),
+  lightboxImg: $("lightbox-img"),
+  lightboxCaption: $("lightbox-caption"),
+  lightboxAttribution: $("lightbox-attribution"),
+  lightboxCloseBtn: $("lightbox-close-btn"),
+  artifactDialog: $("artifact-dialog"),
+  artifactDialogTitle: $("artifact-dialog-title"),
+  artifactDialogSummary: $("artifact-dialog-summary"),
+  artifactOpenTab: $("artifact-open-tab"),
+  artifactDeleteBtn: $("artifact-delete-btn"),
+  artifactCloseBtn: $("artifact-close-btn"),
+  artifactFrame: $("artifact-frame"),
+  domainsDialog: $("domains-dialog"),
+  domainsCloseBtn: $("domains-close-btn"),
+  domainsDoneBtn: $("domains-done-btn"),
+  addDomainForm: $("add-domain-form"),
+  newDomainName: $("new-domain-name"),
+  domainsManageList: $("domains-manage-list"),
+  cardEditDialog: $("card-edit-dialog"),
+  cardEditForm: $("card-edit-form"),
+  cardDialogTitle: $("card-dialog-title"),
+  cardDialogClose: $("card-dialog-close"),
+  cardDialogCancel: $("card-dialog-cancel"),
+  cardFrontInput: $("card-front-input"),
+  cardBackInput: $("card-back-input"),
+  cardHintInput: $("card-hint-input"),
+  toastPopover: $("toast-popover"),
+  toastText: $("toast-text"),
+  toastUndoBtn: $("toast-undo-btn"),
+};
+
+// ── Hygiene & Platform Helpers ──────────────────────────────────────────────
+
+function disableAutofill(el) {
+  if (!el) return el;
+  el.setAttribute("autocomplete", "off");
+  el.setAttribute("data-1p-ignore", "true");
+  el.setAttribute("data-lpignore", "true");
+  el.setAttribute("data-bwignore", "true");
+  el.setAttribute("data-form-type", "other");
+  return el;
+}
+
+function safeExternalUrl(raw) {
+  try {
+    const parsed = new URL(String(raw || ""), window.location.origin);
+    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
+      return parsed.href;
+    }
+  } catch {
+    return "";
+  }
+  return "";
+}
+
+function renderSafeSvg(container, svgMarkup) {
+  container.replaceChildren();
+  if (!svgMarkup || !svgMarkup.trim()) return false;
+  try {
+    const doc = new DOMParser().parseFromString(svgMarkup, "image/svg+xml");
+    const svg = doc.documentElement;
+    if (!svg || svg.nodeName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) {
+      return false;
+    }
+    // Strip any unexpected script/event attributes defensively client-side too
+    svg.querySelectorAll("script, foreignObject, iframe, object, embed").forEach((n) => n.remove());
+    svg.querySelectorAll("*").forEach((node) => {
+      for (const attr of Array.from(node.attributes)) {
+        if (attr.name.toLowerCase().startsWith("on")) {
+          node.removeAttribute(attr.name);
+        }
+      }
+    });
+    container.append(document.importNode(svg, true));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function wireDialogLightDismiss(dialog) {
+  if (!dialog) return;
+  dialog.addEventListener("close", () => {
+    dialog.returnValue = "";
+  });
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    dialog.addEventListener("click", (event) => {
+      if (event.target !== dialog) return;
+      const rect = dialog.getBoundingClientRect();
+      const inside =
+        rect.top <= event.clientY &&
+        event.clientY <= rect.top + rect.height &&
+        rect.left <= event.clientX &&
+        event.clientX <= rect.left + rect.width;
+      if (!inside) {
+        dialog.close("cancel");
+      }
+    });
+  }
+}
+
+function openConfirmDialog({ title, message, confirmLabel = "Delete", danger = true }) {
+  return new Promise((resolve) => {
+    els.confirmDialogTitle.textContent = title;
+    els.confirmDialogMessage.textContent = message;
+    els.confirmDialogOk.textContent = confirmLabel;
+    els.confirmDialogOk.className = danger ? "btn btn-danger" : "btn btn-primary";
+    const onClose = () => {
+      const accepted = els.confirmDialog.returnValue === "confirm";
+      els.confirmDialog.returnValue = "";
+      resolve(accepted);
+    };
+    els.confirmDialog.addEventListener("close", onClose, { once: true });
+    els.confirmDialog.showModal();
+  });
+}
+
+function wireAnchoredPopover(triggerBtn, popoverEl, { alignEnd = false } = {}) {
+  if (!triggerBtn || !popoverEl) return;
+  const hasNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
+  const updateFallbackPos = () => {
+    if (CSS.supports("position-area: block-end")) return;
+    const rect = triggerBtn.getBoundingClientRect();
+    const popW = Math.min(280, window.innerWidth - 24);
+    const left = alignEnd
+      ? Math.max(12, Math.min(window.innerWidth - popW - 12, rect.right - popW))
+      : Math.max(12, Math.min(window.innerWidth - popW - 12, rect.left));
+    popoverEl.style.setProperty("--suite-pop-top", `${Math.round(rect.bottom + 6)}px`);
+    popoverEl.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
+  };
+
+  if (hasNativePopover) {
+    popoverEl.addEventListener("toggle", (ev) => {
+      if (ev.newState === "open") updateFallbackPos();
+    });
+  } else {
+    triggerBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const opening = !popoverEl.classList.contains(":popover-open");
+      popoverEl.classList.toggle(":popover-open", opening);
+      if (opening) updateFallbackPos();
+    });
+    document.addEventListener("click", (ev) => {
+      if (!popoverEl.contains(ev.target) && ev.target !== triggerBtn) {
+        popoverEl.classList.remove(":popover-open");
+      }
+    });
+  }
+  window.addEventListener("resize", updateFallbackPos, { passive: true });
+}
+
+function closePopoverSafe(popoverEl) {
+  if (!popoverEl) return;
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    try {
+      popoverEl.hidePopover();
+    } catch {
+      // ignore if already hidden
+    }
+  } else {
+    popoverEl.classList.remove(":popover-open");
+  }
+}
+
+// ── 5-Second Undo & Status Toast ────────────────────────────────────────────
+
+function showToast(text, { undoLabel = "", onUndo = null, durationMs = 5000 } = {}) {
+  if (_toastTimer) {
+    clearTimeout(_toastTimer);
+    _toastTimer = null;
+  }
+  els.toastText.textContent = text;
+  els.toastUndoBtn.hidden = !onUndo;
+  if (undoLabel) els.toastUndoBtn.textContent = undoLabel;
+  els.toastUndoBtn.onclick = onUndo
+    ? () => {
+        dismissToast();
+        onUndo();
+      }
+    : null;
+
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    try {
+      els.toastPopover.showPopover();
+    } catch {
+      // ignore
+    }
+  } else {
+    els.toastPopover.classList.add(":popover-open");
+  }
+
+  _toastPaused = false;
+  _toastRemainingMs = durationMs;
+  scheduleToastDismiss();
+}
+
+function scheduleToastDismiss() {
+  if (_toastTimer) clearTimeout(_toastTimer);
+  _toastStartedAt = Date.now();
+  _toastTimer = setTimeout(() => {
+    if (_toastPaused || document.querySelector("dialog:modal")) {
+      _toastRemainingMs = 1200;
+      scheduleToastDismiss();
+      return;
+    }
+    flushPendingDeletes();
+    dismissToast();
+  }, _toastRemainingMs);
+}
+
+function dismissToast() {
+  if (_toastTimer) {
+    clearTimeout(_toastTimer);
+    _toastTimer = null;
+  }
+  closePopoverSafe(els.toastPopover);
+}
+
+function queueUndoableDelete({ label, commit, undo }) {
+  flushPendingDeletes();
+  const entry = { commit, undo, committed: false };
+  _pendingDeletes.push(entry);
+  showToast(label, {
+    undoLabel: "Undo",
+    durationMs: 5000,
+    onUndo: () => {
+      _pendingDeletes = _pendingDeletes.filter((item) => item !== entry);
+      undo();
+    },
+  });
+}
+
+function flushPendingDeletes() {
+  const snapshot = _pendingDeletes.slice();
+  _pendingDeletes = [];
+  for (const item of snapshot) {
+    if (!item.committed) {
+      item.committed = true;
+      item.commit();
+    }
+  }
+}
+
+// ── API Fetch Wrapper ───────────────────────────────────────────────────────
+
+async function apiJson(path, options = {}) {
+  const headers = { ...(options.headers || {}) };
+  let body = options.body;
+  if (body && typeof body === "object" && !(body instanceof FormData)) {
+    headers["Content-Type"] = "application/json";
+    body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, {
+    ...options,
+    headers,
+    body,
+    credentials: "same-origin",
+  });
+  const isOfflineCached = resp.headers.get("X-Learn-Offline-Cache") === "1";
+  if (isOfflineCached) {
+    setOfflineBanner(true);
+  }
+  if (resp.status === 401) {
+    showAuthGate();
+    throw new Error("Sign in required.");
+  }
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    if (resp.status === 503 && data.offline) {
+      setOfflineBanner(true);
+    }
+    throw new Error(data.detail || data.error || `Request failed (${resp.status})`);
+  }
+  if (!isOfflineCached && state.offlineMode && path.startsWith("/api/")) {
+    setOfflineBanner(false);
+  }
+  return data;
+}
+
+function setOfflineBanner(isOffline) {
+  state.offlineMode = Boolean(isOffline);
+  const show = state.offlineMode || state.pendingSyncCount > 0;
+  els.offlineBanner.hidden = !show;
+  if (state.offlineMode) {
+    els.offlineBannerText.textContent =
+      state.pendingSyncCount > 0
+        ? `Offline/asleep — ${state.pendingSyncCount} flashcard review(s) queued locally.`
+        : "Offline or sleeping host — saved flashcards & cached lessons remain available.";
+    els.offlineSyncBtn.hidden = false;
+  } else if (state.pendingSyncCount > 0) {
+    els.offlineBannerText.textContent = `${state.pendingSyncCount} queued flashcard review(s) ready to sync.`;
+    els.offlineSyncBtn.hidden = false;
+  }
+}
+
+// ── Auth Gate & Dark-Mode Google Sign-In ────────────────────────────────────
+
+function showAuthGate(errorMsg = "") {
+  flushPendingDeletes();
+  state.user = null;
+  state.suite = null;
+  els.appShell.hidden = true;
+  els.authView.hidden = false;
+  els.devLoginWrap.hidden = !state.devBypassEnabled;
+  els.authError.hidden = !errorMsg;
+  els.authError.textContent = errorMsg;
+  initGoogleSignIn();
+}
+
+function renderGoogleButton() {
+  if (!state.googleClientId || !window.google?.accounts?.id || !els.googleSlot) return;
+  els.googleSlot.replaceChildren();
+  const isDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+  window.google.accounts.id.initialize({
+    client_id: state.googleClientId,
+    callback: async (resp) => {
+      try {
+        els.authError.hidden = true;
+        await apiJson("/api/auth/google", {
+          method: "POST",
+          body: { credential: resp.credential },
+        });
+        await bootstrapApp();
+      } catch (err) {
+        els.authError.textContent = err.message || "Google sign-in failed.";
+        els.authError.hidden = false;
+      }
+    },
+  });
+  window.google.accounts.id.renderButton(els.googleSlot, {
+    type: "standard",
+    size: "large",
+    shape: "rectangular",
+    theme: isDark ? "filled_black" : "outline",
+    text: "signin_with",
+    width: 280,
+  });
+}
+
+function initGoogleSignIn() {
+  if (!state.googleClientId) return;
+  if (!_darkSchemeMql) {
+    _darkSchemeMql = window.matchMedia("(prefers-color-scheme: dark)");
+    _darkSchemeMql.addEventListener("change", () => {
+      if (!els.authView.hidden) renderGoogleButton();
+    });
+  }
+  if (window.google?.accounts?.id) {
+    renderGoogleButton();
+    return;
+  }
+  if (_gisInitTimer) clearInterval(_gisInitTimer);
+  let tries = 0;
+  _gisInitTimer = setInterval(() => {
+    tries += 1;
+    if (window.google?.accounts?.id) {
+      clearInterval(_gisInitTimer);
+      _gisInitTimer = null;
+      if (!els.authView.hidden) renderGoogleButton();
+    } else if (tries > 40) {
+      clearInterval(_gisInitTimer);
+      _gisInitTimer = null;
+    }
+  }, 150);
+}
+
+function renderSuiteSwitcher() {
+  els.suiteAppList.replaceChildren();
+  const suite = state.suite || {};
+  const apps = Array.isArray(suite.suite_apps) ? suite.suite_apps : [];
+  for (const app of apps) {
+    const li = document.createElement("li");
+    const a = document.createElement("a");
+    a.className = "suite-app-link";
+    a.href = app.url || "#";
+    if (app.is_current || app.key === "learn") {
+      a.setAttribute("aria-current", "page");
+    }
+    const dot = document.createElement("span");
+    dot.className = "suite-dot";
+    if (app.accent_light) dot.style.setProperty("--dot-light", app.accent_light);
+    if (app.accent_dark) dot.style.setProperty("--dot-dark", app.accent_dark);
+    const label = document.createElement("span");
+    label.textContent = app.name || app.key;
+    a.append(dot, label);
+    li.append(a);
+    els.suiteAppList.append(li);
+  }
+
+  els.suitePopoverFooter.replaceChildren();
+  if (suite.wake_origin) {
+    els.suitePopoverFooter.hidden = false;
+    const hub = document.createElement("a");
+    hub.className = "suite-app-link";
+    hub.href = suite.wake_origin;
+    hub.target = "_blank";
+    hub.rel = "noopener noreferrer";
+    hub.textContent = "Wake Hub ↗";
+    els.suitePopoverFooter.append(hub);
+    if (suite.is_admin) {
+      const admin = document.createElement("a");
+      admin.className = "suite-app-link";
+      admin.href = `${suite.wake_origin.replace(/\/$/, "")}/admin`;
+      admin.target = "_blank";
+      admin.rel = "noopener noreferrer";
+      admin.textContent = "Manage Allowlists ↗";
+      els.suitePopoverFooter.append(admin);
+    }
+  } else {
+    els.suitePopoverFooter.hidden = true;
+  }
+
+  if (state.user) {
+    els.userPill.textContent = state.user.email;
+    els.suiteAccountUser.textContent = state.user.email;
+    els.suiteAccountUser.hidden = false;
+  }
+}
+
+// ── Tabs & URL Hash State Persistence ───────────────────────────────────────
+
+function updateHash() {
+  const params = new URLSearchParams();
+  if (state.activeTab !== "explore") params.set("tab", state.activeTab);
+  if (state.activeTab === "explore" && state.activeLesson?.id) {
+    params.set("lesson", state.activeLesson.id);
+  }
+  if (state.activeTab === "atlas" && state.atlasView !== "trails") {
+    params.set("atlas", state.atlasView);
+  }
+  if (state.activeTab === "review" && state.reviewView !== "session") {
+    params.set("review", state.reviewView);
+  }
+  const next = params.toString() ? `#${params.toString()}` : "";
+  if (window.location.hash !== next) {
+    history.replaceState(null, "", `${window.location.pathname}${next}`);
+  }
+}
+
+async function applyHashState({ resetDefaults = false } = {}) {
+  const raw = window.location.hash.replace(/^#/, "");
+  const params = new URLSearchParams(raw);
+  const tab = params.get("tab") || (resetDefaults ? "explore" : state.activeTab);
+  const lessonId = params.get("lesson");
+  const atlasView = params.get("atlas") || (resetDefaults ? "trails" : state.atlasView);
+  const reviewView = params.get("review") || (resetDefaults ? "session" : state.reviewView);
+
+  if (["trails", "map", "shelf"].includes(atlasView)) {
+    state.atlasView = atlasView;
+  }
+  if (["session", "browse"].includes(reviewView)) {
+    state.reviewView = reviewView;
+  }
+
+  await switchTab(["explore", "review", "atlas"].includes(tab) ? tab : "explore", { skipHash: true });
+  if (lessonId && (!state.activeLesson || state.activeLesson.id !== lessonId)) {
+    await openLesson(lessonId, { skipHash: true });
+  } else if (!lessonId && resetDefaults && state.activeTab === "explore") {
+    showExploreHome({ skipHash: true });
+  }
+}
+
+async function switchTab(tab, { skipHash = false } = {}) {
+  state.activeTab = tab;
+  els.panelExplore.hidden = tab !== "explore";
+  els.panelReview.hidden = tab !== "review";
+  els.panelAtlas.hidden = tab !== "atlas";
+
+  document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
+    const active = btn.dataset.tab === tab;
+    btn.classList.toggle("active", active);
+    if (active) {
+      btn.setAttribute("aria-current", "page");
+    } else {
+      btn.removeAttribute("aria-current");
+    }
+  });
+
+  if (!skipHash) updateHash();
+  els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
+
+  if (tab === "review") {
+    await loadReviewData();
+  } else if (tab === "atlas") {
+    await loadAtlasData();
+  } else if (tab === "explore" && !state.activeLesson) {
+    renderHomeQuickBanners();
+  }
+}
+
+function updateDueBadges() {
+  const n = Math.max(0, Number(state.dueCount || 0));
+  const txt = n > 99 ? "99+" : String(n);
+  els.desktopDueBadge.textContent = txt;
+  els.desktopDueBadge.hidden = n === 0;
+  els.mobileDueBadge.textContent = txt;
+  els.mobileDueBadge.hidden = n === 0;
+  renderHomeQuickBanners();
+}
+
+function updateFastModeUI() {
+  const fast = Boolean(state.preferences.fast_mode);
+  const label = fast ? "Fast · Helium" : "Rich · Neon";
+  els.fastModeBtn.textContent = label;
+  els.fastModeBtn.setAttribute("aria-pressed", String(fast));
+  els.mobileFastBtn.textContent = label;
+  els.mobileFastBtn.setAttribute("aria-pressed", String(fast));
+}
+
+async function toggleFastMode() {
+  const next = !state.preferences.fast_mode;
+  state.preferences.fast_mode = next;
+  updateFastModeUI();
+  try {
+    await apiJson("/api/preferences", { method: "PATCH", body: { fast_mode: next } });
+    showToast(next ? "Lesson mode: Fast (Helium)" : "Lesson mode: Rich (Neon)", { durationMs: 2400 });
+  } catch (err) {
+    state.preferences.fast_mode = !next;
+    updateFastModeUI();
+    showToast(err.message);
+  }
+}
+
+// ── Explore Landing & Helium Topic Deals ────────────────────────────────────
+
+function renderHomeQuickBanners() {
+  if (state.continueLesson && !state.activeLesson) {
+    els.continueBanner.hidden = false;
+    els.continueTitle.textContent = state.continueLesson.title;
+  } else {
+    els.continueBanner.hidden = true;
+  }
+
+  if (state.dueCount > 0 && !state.activeLesson) {
+    els.dueBanner.hidden = false;
+    els.dueBannerText.textContent = `${state.dueCount} flashcard${state.dueCount === 1 ? "" : "s"} due for review`;
+  } else {
+    els.dueBanner.hidden = true;
+  }
+}
+
+function showExploreHome({ skipHash = false } = {}) {
+  state.activeLesson = null;
+  els.lessonLoading.hidden = true;
+  els.lessonReader.hidden = true;
+  els.exploreHome.hidden = false;
+  renderHomeQuickBanners();
+  els.advisorContextSubtitle.textContent = "Ask follow-ups or explore a topic";
+  if (!skipHash) updateHash();
+}
+
+async function loadDomains() {
+  try {
+    const data = await apiJson("/api/domains?count=8");
+    state.domainsFeatured = data.featured || [];
+    state.domainsAll = data.all || [];
+    if (data.preferences) {
+      state.preferences = data.preferences;
+      updateFastModeUI();
+    }
+    renderDomainsGrid();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function renderDomainsGrid() {
+  els.domainsGrid.replaceChildren();
+  for (const dom of state.domainsFeatured) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "domain-tile";
+    const head = document.createElement("div");
+    head.className = "domain-tile-head";
+    const name = document.createElement("span");
+    name.className = "domain-tile-name";
+    name.textContent = dom.name;
+    head.append(name);
+    if (dom.pinned) {
+      const pin = document.createElement("span");
+      pin.className = "badge";
+      pin.textContent = "Pinned";
+      head.append(pin);
+    }
+    const blurb = document.createElement("span");
+    blurb.className = "domain-tile-blurb";
+    blurb.textContent = dom.blurb || "Tap for snack-sized pitches";
+    btn.append(head, blurb);
+    btn.addEventListener("click", () => dealForDomain(dom));
+    els.domainsGrid.append(btn);
+  }
+}
+
+async function dealForDomain(domain) {
+  state.activeDeal = { domain, topics: [], loading: true };
+  els.topicDealPanel.hidden = false;
+  els.dealDomainTitle.textContent = domain.name;
+  els.dealCards.replaceChildren();
+  const loadingMsg = document.createElement("p");
+  loadingMsg.className = "muted";
+  loadingMsg.textContent = "Dealing snack-sized topics...";
+  els.dealCards.append(loadingMsg);
+  els.topicDealPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  try {
+    const data = await apiJson(`/api/domains/${encodeURIComponent(domain.key)}/deal`, {
+      method: "POST",
+      body: { count: 4 },
+    });
+    state.activeDeal = { domain: data.domain || domain, topics: data.topics || [], loading: false };
+    renderTopicDeal();
+  } catch (err) {
+    els.dealCards.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = err.message;
+    els.dealCards.append(errP);
+  }
+}
+
+function renderTopicDeal() {
+  els.dealCards.replaceChildren();
+  const deal = state.activeDeal;
+  if (!deal || !deal.topics.length) return;
+  for (const item of deal.topics) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "deal-card";
+
+    const top = document.createElement("div");
+    top.className = "deal-card-top";
+    const angle = document.createElement("span");
+    angle.className = "badge";
+    angle.textContent = item.angle || "Concept";
+    const title = document.createElement("div");
+    title.className = "deal-card-title";
+    title.textContent = item.title;
+    const hook = document.createElement("p");
+    hook.className = "deal-card-hook";
+    hook.textContent = item.hook;
+    top.append(angle, title, hook);
+
+    const foot = document.createElement("div");
+    foot.className = "deal-card-foot";
+    const cta = document.createElement("span");
+    cta.textContent = "Read lesson →";
+    foot.append(cta);
+
+    card.append(top, foot);
+    card.addEventListener("click", () => {
+      startLesson({
+        topic: item.title,
+        domain_key: item.domain_key || deal.domain.key,
+        domain_name: item.domain_name || deal.domain.name,
+        deep: els.startDeepToggle.checked,
+      });
+    });
+    els.dealCards.append(card);
+  }
+}
+
+// ── Lessons: Generate, Open, Deepen, Two-Gear Rabbit Holes & Media ──────────
+
+function setLessonLoading(titleText, subText = "Assembling sections, mental models, and reference visuals.") {
+  els.exploreHome.hidden = true;
+  els.lessonReader.hidden = true;
+  els.lessonLoading.hidden = false;
+  els.lessonLoadingTitle.textContent = titleText;
+  els.lessonLoadingSub.textContent = subText;
+  els.workspaceMain.scrollTo({ top: 0, behavior: "smooth" });
+}
+
+async function startLesson({
+  topic,
+  domain_key = "general",
+  domain_name = "",
+  parent_lesson_id = null,
+  parent_section_id = "",
+  deep = false,
+}) {
+  if (!topic || !topic.trim()) return;
+  await switchTab("explore", { skipHash: true });
+  setLessonLoading(
+    `Opening “${topic.trim()}”...`,
+    state.preferences.fast_mode
+      ? "Drafting fast lesson with Helium..."
+      : "Crafting a rich structured lesson with Neon...",
+  );
+  try {
+    const data = await apiJson("/api/lessons", {
+      method: "POST",
+      body: {
+        topic: topic.trim(),
+        domain_key,
+        domain_name,
+        parent_lesson_id,
+        parent_section_id,
+        deep,
+        fast_mode: state.preferences.fast_mode,
+      },
+    });
+    state.activeLesson = data.lesson;
+    state.continueLesson = data.lesson;
+    els.topicDealPanel.hidden = true;
+    renderActiveLesson();
+    updateHash();
+  } catch (err) {
+    showExploreHome();
+    showToast(err.message);
+  }
+}
+
+async function startSurpriseLesson() {
+  await switchTab("explore", { skipHash: true });
+  setLessonLoading(
+    "Spinning the curiosity wheel...",
+    "Picking a snack-sized topic you haven't explored yet and writing your lesson.",
+  );
+  try {
+    const data = await apiJson("/api/surprise", {
+      method: "POST",
+      body: {
+        deep: els.startDeepToggle.checked,
+        fast_mode: state.preferences.fast_mode,
+      },
+    });
+    state.activeLesson = data.lesson;
+    state.continueLesson = data.lesson;
+    els.topicDealPanel.hidden = true;
+    renderActiveLesson();
+    updateHash();
+  } catch (err) {
+    showExploreHome();
+    showToast(err.message);
+  }
+}
+
+async function openLesson(lessonId, { skipHash = false } = {}) {
+  await switchTab("explore", { skipHash: true });
+  setLessonLoading("Loading lesson...", "");
+  try {
+    const data = await apiJson(`/api/lessons/${encodeURIComponent(lessonId)}`);
+    state.activeLesson = data.lesson;
+    if (data.lesson.status === "reading") {
+      state.continueLesson = data.lesson;
+    }
+    renderActiveLesson();
+    if (!skipHash) updateHash();
+  } catch (err) {
+    showExploreHome();
+    showToast(err.message);
+  }
+}
+
+function renderActiveLesson() {
+  const lsn = state.activeLesson;
+  if (!lsn) {
+    showExploreHome();
+    return;
+  }
+  els.exploreHome.hidden = true;
+  els.lessonLoading.hidden = true;
+  els.lessonReader.hidden = false;
+
+  // Breadcrumbs for rabbit-hole chains
+  els.lessonBreadcrumbs.replaceChildren();
+  const crumbs = lsn.breadcrumbs || [];
+  if (crumbs.length > 0) {
+    els.lessonBreadcrumbs.hidden = false;
+    for (const c of crumbs) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "crumb-btn";
+      btn.textContent = c.title;
+      btn.addEventListener("click", () => openLesson(c.id));
+      const sep = document.createElement("span");
+      sep.className = "muted tiny";
+      sep.textContent = "›";
+      els.lessonBreadcrumbs.append(btn, sep);
+    }
+    const cur = document.createElement("span");
+    cur.className = "tiny";
+    cur.textContent = lsn.title;
+    els.lessonBreadcrumbs.append(cur);
+  } else {
+    els.lessonBreadcrumbs.hidden = true;
+  }
+
+  // Header
+  els.lessonDomainBadge.textContent = lsn.domain_name || "General";
+  els.lessonDepthBadge.hidden = lsn.depth_mode !== "deep";
+  els.lessonStatusBadge.hidden = lsn.status !== "completed";
+  els.lessonModelMeta.textContent = lsn.model_used ? `via ${lsn.model_used}` : "";
+  els.lessonTitle.textContent = lsn.title;
+  els.lessonSubtitle.textContent = lsn.subtitle || "";
+  els.lessonSubtitle.hidden = !lsn.subtitle;
+  renderMarkdown(els.lessonHook, lsn.hook || "");
+
+  els.finishLessonBtn.textContent = lsn.status === "completed" ? "Finished ✓" : "Finish Lesson";
+  els.advisorContextSubtitle.textContent = `Context: ${lsn.title}`;
+
+  // Media Strip (Wikimedia + Gemini illustrations)
+  renderLessonMediaStrip(lsn);
+
+  // Structured Sections
+  renderLessonSections(lsn);
+
+  // Interactive HTML Artifacts
+  renderLessonArtifacts(lsn);
+
+  // Connections & Key Takeaways
+  const hasConn = Boolean((lsn.connections || "").trim());
+  const takeaways = lsn.key_takeaways || [];
+  els.lessonSynthesis.hidden = !hasConn && takeaways.length === 0;
+  els.lessonConnectionsWrap.hidden = !hasConn;
+  if (hasConn) renderMarkdown(els.lessonConnectionsBody, lsn.connections);
+  els.lessonTakeawaysWrap.hidden = takeaways.length === 0;
+  els.lessonTakeawaysList.replaceChildren();
+  for (const t of takeaways) {
+    const li = document.createElement("li");
+    li.textContent = t;
+    els.lessonTakeawaysList.append(li);
+  }
+
+  // Next Rabbit Holes
+  const threads = lsn.threads || [];
+  els.lessonThreadsSection.hidden = threads.length === 0;
+  els.lessonThreadsList.replaceChildren();
+  for (const th of threads) {
+    const card = document.createElement("button");
+    card.type = "button";
+    card.className = "thread-card";
+    const strong = document.createElement("strong");
+    strong.textContent = `${th.title} →`;
+    const p = document.createElement("span");
+    p.className = "muted tiny";
+    p.textContent = th.teaser || "Branch into a linked rabbit-hole lesson";
+    card.append(strong, p);
+    card.addEventListener("click", () =>
+      startLesson({
+        topic: th.title,
+        domain_key: th.domain_key || lsn.domain_key,
+        parent_lesson_id: lsn.id,
+      }),
+    );
+    els.lessonThreadsList.append(card);
+  }
+
+  // Quiz & Recs panels if already present
+  if (lsn.quiz) {
+    renderQuizPanel(lsn.quiz);
+  } else {
+    els.lessonQuizPanel.hidden = true;
+    els.lessonQuizPanel.replaceChildren();
+  }
+
+  if (lsn.recommendations) {
+    renderRecommendationsInto(els.lessonRecsPanel, lsn.recommendations, {
+      lessonId: lsn.id,
+      lessonTitle: lsn.title,
+    });
+  } else {
+    els.lessonRecsPanel.hidden = true;
+    els.lessonRecsPanel.replaceChildren();
+  }
+
+  els.workspaceMain.scrollTo({ top: 0, behavior: "instant" });
+}
+
+function renderLessonMediaStrip(lsn) {
+  const media = lsn.media || [];
+  els.lessonMediaStrip.replaceChildren();
+  els.lessonMediaStrip.hidden = media.length === 0;
+  for (const m of media) {
+    const fig = document.createElement("figure");
+    fig.className = "media-figure";
+    const imgBtn = document.createElement("button");
+    imgBtn.type = "button";
+    imgBtn.className = "media-img-btn";
+    imgBtn.setAttribute("aria-label", `Inspect image: ${m.title || lsn.title}`);
+    const img = document.createElement("img");
+    img.src = m.url;
+    img.alt = m.caption || m.title || lsn.title;
+    img.loading = "lazy";
+    imgBtn.append(img);
+    imgBtn.addEventListener("click", () => openLightbox(m));
+
+    const cap = document.createElement("figcaption");
+    cap.className = "media-caption";
+    const cTitle = document.createElement("div");
+    cTitle.className = "media-caption-title";
+    cTitle.textContent = m.caption || m.title;
+    const cAttr = document.createElement("div");
+    cAttr.className = "media-caption-attr";
+    cAttr.textContent = m.attribution || (m.source === "wikimedia" ? "Wikimedia Commons" : "Generated illustration");
+    cap.append(cTitle, cAttr);
+    if (m.source_url) {
+      const href = safeExternalUrl(m.source_url);
+      if (href) {
+        const a = document.createElement("a");
+        a.href = href;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        a.className = "tiny";
+        a.textContent = "Source ↗";
+        cap.append(a);
+      }
+    }
+    fig.append(imgBtn, cap);
+    els.lessonMediaStrip.append(fig);
+  }
+}
+
+function openLightbox(media) {
+  els.lightboxTitle.textContent = media.title || "Reference visual";
+  els.lightboxImg.src = media.url;
+  els.lightboxImg.alt = media.caption || media.title || "";
+  els.lightboxCaption.textContent = media.caption || "";
+  els.lightboxAttribution.textContent = media.attribution || "";
+  els.lightboxDialog.showModal();
+}
+
+function renderLessonSections(lsn) {
+  els.lessonSections.replaceChildren();
+  const firstMediaId = (lsn.media && lsn.media[0]?.id) || "";
+
+  for (const sec of lsn.sections || []) {
+    const card = document.createElement("section");
+    card.className = `lesson-section-card${sec.is_deep_addition ? " is-deep" : ""}`;
+    card.dataset.sectionId = sec.id;
+
+    const headRow = document.createElement("div");
+    headRow.className = "section-heading-row";
+    const h2 = document.createElement("h2");
+    h2.textContent = sec.heading;
+    headRow.append(h2);
+    if (sec.is_deep_addition) {
+      const tag = document.createElement("span");
+      tag.className = "pill pill-accent";
+      tag.textContent = "In Depth";
+      headRow.append(tag);
+    }
+    card.append(headRow);
+
+    const prose = document.createElement("div");
+    prose.className = "prose";
+    renderMarkdown(prose, sec.body_md);
+    card.append(prose);
+
+    if (sec.svg_markup) {
+      const svgBox = document.createElement("div");
+      svgBox.className = "svg-diagram-box";
+      const svgHost = document.createElement("div");
+      if (renderSafeSvg(svgHost, sec.svg_markup)) {
+        svgBox.append(svgHost);
+        if (sec.svg_caption) {
+          const cap = document.createElement("div");
+          cap.className = "muted tiny";
+          cap.textContent = sec.svg_caption;
+          svgBox.append(cap);
+        }
+        card.append(svgBox);
+      }
+    }
+
+    // Section-level Gear 2 rabbit-hole branch chips
+    if (sec.threads && sec.threads.length) {
+      const chips = document.createElement("div");
+      chips.className = "thread-chips-row";
+      for (const th of sec.threads) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "thread-chip";
+        chip.title = th.teaser || "";
+        chip.textContent = `${th.title} →`;
+        chip.addEventListener("click", () =>
+          startLesson({
+            topic: th.title,
+            domain_key: th.domain_key || lsn.domain_key,
+            parent_lesson_id: lsn.id,
+            parent_section_id: sec.id,
+          }),
+        );
+        chips.append(chip);
+      }
+      card.append(chips);
+    }
+
+    // Inline Gear 1 "More on this" expansions
+    const expStack = document.createElement("div");
+    expStack.className = "expansions-stack";
+    for (const exp of sec.expansions || []) {
+      expStack.append(buildExpansionNode(lsn, sec, exp));
+    }
+    card.append(expStack);
+
+    // Inline Card Draft mount point
+    const draftMount = document.createElement("div");
+    card.append(draftMount);
+
+    // Action Bar
+    const actions = document.createElement("div");
+    actions.className = "section-actions-bar no-print";
+
+    const moreBtn = document.createElement("button");
+    moreBtn.type = "button";
+    moreBtn.className = "btn btn-secondary btn-sm";
+    moreBtn.textContent = "More on this";
+    moreBtn.addEventListener("click", async () => {
+      moreBtn.disabled = true;
+      moreBtn.textContent = "Zooming in...";
+      try {
+        const res = await apiJson(
+          `/api/lessons/${encodeURIComponent(lsn.id)}/sections/${encodeURIComponent(sec.id)}/expand`,
+          {
+            method: "POST",
+            body: { fast_mode: state.preferences.fast_mode },
+          },
+        );
+        sec.expansions = sec.expansions || [];
+        sec.expansions.push(res.expansion);
+        expStack.append(buildExpansionNode(lsn, sec, res.expansion));
+      } catch (err) {
+        showToast(err.message);
+      } finally {
+        moreBtn.disabled = false;
+        moreBtn.textContent = "More on this";
+      }
+    });
+
+    const saveCardBtn = document.createElement("button");
+    saveCardBtn.type = "button";
+    saveCardBtn.className = "btn btn-ghost btn-sm";
+    saveCardBtn.textContent = "Save as card";
+    saveCardBtn.addEventListener("click", () =>
+      openInlineCardDraft(draftMount, {
+        lessonId: lsn.id,
+        sectionId: sec.id,
+        domainKey: lsn.domain_key,
+        domainName: lsn.domain_name,
+        lessonTitle: lsn.title,
+        sourceHeading: sec.heading,
+        sourceText: sec.body_md,
+        mediaId: firstMediaId,
+        svgMarkup: sec.svg_markup || "",
+      }),
+    );
+
+    actions.append(moreBtn, saveCardBtn);
+    card.append(actions);
+    els.lessonSections.append(card);
+  }
+}
+
+function buildExpansionNode(lsn, sec, exp) {
+  const wrap = document.createElement("div");
+  wrap.className = "expansion-card";
+  const h4 = document.createElement("h4");
+  h4.textContent = exp.title;
+  const body = document.createElement("div");
+  body.className = "prose";
+  renderMarkdown(body, exp.body_md);
+  wrap.append(h4, body);
+
+  if (exp.threads && exp.threads.length) {
+    const row = document.createElement("div");
+    row.className = "thread-chips-row";
+    for (const th of exp.threads) {
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "thread-chip";
+      chip.title = th.teaser || "";
+      chip.textContent = `Branch: ${th.title} →`;
+      chip.addEventListener("click", () =>
+        startLesson({
+          topic: th.title,
+          domain_key: th.domain_key || lsn.domain_key,
+          parent_lesson_id: lsn.id,
+          parent_section_id: sec.id,
+        }),
+      );
+      row.append(chip);
+    }
+    wrap.append(row);
+  }
+
+  const draftMount = document.createElement("div");
+  const foot = document.createElement("div");
+  foot.className = "section-actions-bar no-print";
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn btn-ghost btn-sm";
+  saveBtn.textContent = "Save as card";
+  saveBtn.addEventListener("click", () =>
+    openInlineCardDraft(draftMount, {
+      lessonId: lsn.id,
+      sectionId: sec.id,
+      domainKey: lsn.domain_key,
+      domainName: lsn.domain_name,
+      lessonTitle: lsn.title,
+      sourceHeading: exp.title,
+      sourceText: exp.body_md,
+    }),
+  );
+  foot.append(saveBtn);
+  wrap.append(draftMount, foot);
+  return wrap;
+}
+
+async function openInlineCardDraft(mountEl, ctx) {
+  mountEl.replaceChildren();
+  const box = document.createElement("div");
+  box.className = "inline-card-draft";
+  const loading = document.createElement("div");
+  loading.className = "muted tiny";
+  loading.textContent = "Drafting memory card with Helium...";
+  box.append(loading);
+  mountEl.append(box);
+
+  let draft = { front: "", back: "", hint: "" };
+  try {
+    if (ctx.prefillFront && ctx.prefillBack) {
+      draft = { front: ctx.prefillFront, back: ctx.prefillBack, hint: ctx.prefillHint || "" };
+    } else {
+      const res = await apiJson("/api/cards/draft", {
+        method: "POST",
+        body: {
+          lesson_id: ctx.lessonId || "",
+          section_id: ctx.sectionId || "",
+          source_heading: ctx.sourceHeading || "",
+          source_text: ctx.sourceText || "",
+        },
+      });
+      draft = res.draft || draft;
+    }
+  } catch (err) {
+    box.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = err.message;
+    box.append(errP);
+    return;
+  }
+
+  box.replaceChildren();
+  const title = document.createElement("div");
+  title.className = "tiny muted";
+  title.textContent = "Quick-confirm flashcard (edit or tap Save)";
+
+  const frontTa = disableAutofill(document.createElement("textarea"));
+  frontTa.rows = 2;
+  frontTa.value = draft.front || "";
+  frontTa.setAttribute("aria-label", "Flashcard front");
+
+  const backTa = disableAutofill(document.createElement("textarea"));
+  backTa.rows = 3;
+  backTa.value = draft.back || "";
+  backTa.setAttribute("aria-label", "Flashcard back");
+
+  const hintInput = disableAutofill(document.createElement("input"));
+  hintInput.type = "text";
+  hintInput.placeholder = "Optional hint...";
+  hintInput.value = draft.hint || "";
+  hintInput.setAttribute("aria-label", "Flashcard hint");
+
+  const btnRow = document.createElement("div");
+  btnRow.className = "inline-card-draft-actions";
+  const cancelBtn = document.createElement("button");
+  cancelBtn.type = "button";
+  cancelBtn.className = "btn btn-ghost btn-sm";
+  cancelBtn.textContent = "Cancel";
+  cancelBtn.addEventListener("click", () => mountEl.replaceChildren());
+
+  const saveBtn = document.createElement("button");
+  saveBtn.type = "button";
+  saveBtn.className = "btn btn-primary btn-sm";
+  saveBtn.textContent = "Save Card";
+  saveBtn.addEventListener("click", async () => {
+    const f = frontTa.value.trim();
+    const b = backTa.value.trim();
+    if (!f || !b) return;
+    saveBtn.disabled = true;
+    saveBtn.textContent = "Saving...";
+    try {
+      await apiJson("/api/cards", {
+        method: "POST",
+        body: {
+          front: f,
+          back: b,
+          hint: hintInput.value.trim(),
+          lesson_id: ctx.lessonId || null,
+          section_id: ctx.sectionId || "",
+          domain_key: ctx.domainKey || "general",
+          domain_name: ctx.domainName || "General",
+          lesson_title: ctx.lessonTitle || "",
+          media_id: ctx.mediaId || "",
+          svg_markup: ctx.svgMarkup || "",
+        },
+      });
+      state.dueCount += 1;
+      state.totalCards += 1;
+      updateDueBadges();
+      mountEl.replaceChildren();
+      showToast("Saved to your Review deck.", { durationMs: 2600 });
+    } catch (err) {
+      saveBtn.disabled = false;
+      saveBtn.textContent = "Save Card";
+      showToast(err.message);
+    }
+  });
+
+  btnRow.append(cancelBtn, saveBtn);
+  box.append(title, frontTa, backTa, hintInput, btnRow);
+}
+
+// ── Interactive HTML Artifacts (Shared artifacts.<domain>/learn) ────────────
+
+function artifactUrlFor(lsn, relPath) {
+  const origin = (lsn.artifact_origin || state.artifactOrigin || "").replace(/\/$/, "");
+  const token = lsn.artifact_token || "";
+  if (!origin || !token || !relPath) return "";
+  return `${origin}/learn/p/${encodeURIComponent(token)}/${relPath}`;
+}
+
+function renderLessonArtifacts(lsn) {
+  const arts = lsn.artifacts || [];
+  els.lessonArtifactsList.replaceChildren();
+  els.lessonArtifactsBox.hidden = arts.length === 0;
+  for (const art of arts) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "artifact-launch-btn";
+    btn.textContent = `Interactive: ${art.title}`;
+    btn.addEventListener("click", () => openArtifactDialog(lsn, art));
+    els.lessonArtifactsList.append(btn);
+  }
+}
+
+function openArtifactDialog(lsn, art) {
+  state.activeArtifact = art;
+  const url = artifactUrlFor(lsn, art.path);
+  if (!url) {
+    showToast("Artifact preview origin is unavailable.");
+    return;
+  }
+  els.artifactDialogTitle.textContent = art.title || "Interactive visual";
+  els.artifactDialogSummary.textContent = art.summary || "";
+  els.artifactOpenTab.href = url;
+  els.artifactFrame.src = url;
+  els.artifactDialog.showModal();
+}
+
+// ── End-of-Lesson Quick Quiz ────────────────────────────────────────────────
+
+function renderQuizPanel(quiz) {
+  els.lessonQuizPanel.hidden = false;
+  els.lessonQuizPanel.replaceChildren();
+  const lsn = state.activeLesson;
+
+  const head = document.createElement("div");
+  head.className = "section-bar";
+  const h3 = document.createElement("h3");
+  h3.textContent =
+    quiz.status === "completed"
+      ? `Quick Quiz Result — ${quiz.score} / ${quiz.total}`
+      : "Quick Knowledge Check";
+  head.append(h3);
+  if (quiz.status === "completed") {
+    const retakeBtn = document.createElement("button");
+    retakeBtn.type = "button";
+    retakeBtn.className = "btn btn-ghost btn-sm";
+    retakeBtn.textContent = "New quiz";
+    retakeBtn.addEventListener("click", () => startLessonQuiz());
+    head.append(retakeBtn);
+  }
+  els.lessonQuizPanel.append(head);
+
+  const localAnswers = {};
+  const isCompleted = quiz.status === "completed";
+  const gradedMap = quiz.answers || {};
+
+  for (const q of quiz.questions || []) {
+    const qCard = document.createElement("div");
+    qCard.className = "quiz-question-card";
+    const promptEl = document.createElement("strong");
+    promptEl.textContent = q.prompt;
+    qCard.append(promptEl);
+
+    const g = gradedMap[q.id] || null;
+    const draftMount = document.createElement("div");
+
+    if (q.type === "mc") {
+      const optsWrap = document.createElement("div");
+      optsWrap.className = "quiz-options-list";
+      (q.options || []).forEach((optText, idx) => {
+        const optBtn = document.createElement("button");
+        optBtn.type = "button";
+        optBtn.className = "quiz-opt-btn";
+        optBtn.textContent = optText;
+        if (isCompleted && g) {
+          optBtn.disabled = true;
+          if (idx === g.correct_index) optBtn.classList.add("correct");
+          else if (idx === g.chosen_index && !g.correct) optBtn.classList.add("wrong");
+        } else {
+          optBtn.addEventListener("click", () => {
+            localAnswers[q.id] = idx;
+            optsWrap.querySelectorAll(".quiz-opt-btn").forEach((b, bIdx) => {
+              b.classList.toggle("selected", bIdx === idx);
+            });
+          });
+        }
+        optsWrap.append(optBtn);
+      });
+      qCard.append(optsWrap);
+    } else {
+      const hintLine = document.createElement("span");
+      hintLine.className = "muted tiny";
+      hintLine.textContent = "Optional 1-sentence synthesis (leave blank to skip when scrolling one-handed).";
+      qCard.append(hintLine);
+
+      const ta = disableAutofill(document.createElement("textarea"));
+      ta.rows = 2;
+      ta.placeholder = "In one sentence...";
+      ta.setAttribute("aria-label", q.prompt);
+      if (isCompleted && g) {
+        ta.value = g.answer || "";
+        ta.disabled = true;
+      } else {
+        ta.addEventListener("input", () => {
+          localAnswers[q.id] = ta.value;
+        });
+      }
+      qCard.append(ta);
+    }
+
+    if (isCompleted && g) {
+      const fb = document.createElement("div");
+      fb.className = "quiz-feedback";
+      const badge = document.createElement("span");
+      if (q.type === "mc") {
+        badge.className = g.correct ? "pill pill-ok" : "pill pill-danger";
+        badge.textContent = g.correct ? "Correct" : "Missed";
+      } else {
+        badge.className =
+          g.verdict === "strong"
+            ? "pill pill-ok"
+            : g.verdict === "partial"
+              ? "pill pill-warn"
+              : "badge";
+        badge.textContent =
+          g.verdict === "strong"
+            ? "Strong grasp"
+            : g.verdict === "partial"
+              ? "Partially there"
+              : g.verdict === "skipped"
+                ? "Skipped"
+                : "Needs review";
+      }
+      const expP = document.createElement("p");
+      expP.style.margin = "0";
+      expP.textContent = q.type === "mc" ? g.explanation : `${g.feedback} ${g.ideal_takeaway || ""}`.trim();
+
+      const saveQBtn = document.createElement("button");
+      saveQBtn.type = "button";
+      saveQBtn.className = "btn btn-ghost btn-sm";
+      saveQBtn.textContent = "Save as card";
+      saveQBtn.addEventListener("click", () =>
+        openInlineCardDraft(draftMount, {
+          lessonId: lsn?.id,
+          domainKey: lsn?.domain_key,
+          domainName: lsn?.domain_name,
+          lessonTitle: lsn?.title,
+          prefillFront: q.card_front || q.prompt,
+          prefillBack: q.card_back || q.explanation,
+        }),
+      );
+      fb.append(badge, expP, saveQBtn);
+      qCard.append(fb, draftMount);
+    }
+
+    els.lessonQuizPanel.append(qCard);
+  }
+
+  if (!isCompleted) {
+    const submitBtn = document.createElement("button");
+    submitBtn.type = "button";
+    submitBtn.className = "btn btn-primary";
+    submitBtn.textContent = "Check Answers";
+    submitBtn.addEventListener("click", async () => {
+      submitBtn.disabled = true;
+      submitBtn.textContent = "Grading...";
+      try {
+        const res = await apiJson(`/api/quizzes/${encodeURIComponent(quiz.id)}/submit`, {
+          method: "POST",
+          body: { answers: localAnswers },
+        });
+        if (state.activeLesson) {
+          state.activeLesson.quiz = res.quiz;
+          state.activeLesson.status = "completed";
+          els.lessonStatusBadge.hidden = false;
+          els.finishLessonBtn.textContent = "Finished ✓";
+        }
+        renderQuizPanel(res.quiz);
+      } catch (err) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = "Check Answers";
+        showToast(err.message);
+      }
+    });
+    els.lessonQuizPanel.append(submitBtn);
+  }
+}
+
+async function startLessonQuiz() {
+  const lsn = state.activeLesson;
+  if (!lsn) return;
+  els.lessonQuizPanel.hidden = false;
+  els.lessonQuizPanel.replaceChildren();
+  const p = document.createElement("p");
+  p.className = "muted";
+  p.textContent = "Generating a quick 4-question check with Helium...";
+  els.lessonQuizPanel.append(p);
+  els.lessonQuizPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  try {
+    const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/quiz`, { method: "POST" });
+    lsn.quiz = res.quiz;
+    renderQuizPanel(res.quiz);
+  } catch (err) {
+    els.lessonQuizPanel.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = err.message;
+    els.lessonQuizPanel.append(errP);
+  }
+}
+
+// ── Book & YouTube Recommendations + Reading/Watch Shelf ────────────────────
+
+function renderRecommendationsInto(container, batch, { lessonId = null, lessonTitle = "" } = {}) {
+  container.hidden = false;
+  container.replaceChildren();
+
+  const head = document.createElement("div");
+  head.className = "section-bar";
+  const h3 = document.createElement("h3");
+  h3.textContent = `Books & Videos — ${batch.scope_label || lessonTitle || "Curated picks"}`;
+  head.append(h3);
+  container.append(head);
+
+  const renderGroup = (label, items, kind) => {
+    if (!items || !items.length) return;
+    const sub = document.createElement("h4");
+    sub.textContent = label;
+    sub.style.margin = "0.2rem 0";
+    container.append(sub);
+
+    const grid = document.createElement("div");
+    grid.className = "recs-grid";
+    for (const item of items) {
+      const card = document.createElement("div");
+      card.className = "rec-card";
+
+      const body = document.createElement("div");
+      body.className = "rec-card-body";
+
+      if (item.thumbnail_url) {
+        const safeThumb = safeExternalUrl(item.thumbnail_url);
+        if (safeThumb) {
+          const img = document.createElement("img");
+          img.src = safeThumb;
+          img.alt = "";
+          img.loading = "lazy";
+          img.className = kind === "video" ? "rec-thumb video-thumb" : "rec-thumb";
+          body.append(img);
+        }
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "rec-card-meta";
+      const href = safeExternalUrl(item.url);
+      const titleEl = href ? document.createElement("a") : document.createElement("div");
+      titleEl.className = "rec-card-title";
+      titleEl.textContent = item.title;
+      if (href) {
+        titleEl.href = href;
+        titleEl.target = "_blank";
+        titleEl.rel = "noopener noreferrer";
+      }
+      const byline = document.createElement("div");
+      byline.className = "muted tiny";
+      const bits = [item.creator, item.year, item.duration, item.angle].filter(Boolean);
+      byline.textContent = bits.join(" · ");
+
+      const why = document.createElement("p");
+      why.className = "tiny";
+      why.style.margin = "0.2rem 0 0";
+      why.textContent = item.why || "";
+      meta.append(titleEl, byline, why);
+      body.append(meta);
+
+      const actions = document.createElement("div");
+      actions.className = "rec-card-actions";
+      const ver = document.createElement("span");
+      ver.className = item.verified ? "pill pill-ok" : "badge";
+      ver.textContent = item.verified
+        ? kind === "book"
+          ? "Verified Open Library"
+          : "Verified YouTube"
+        : "Search link";
+
+      const saveBtn = document.createElement("button");
+      saveBtn.type = "button";
+      saveBtn.className = "btn btn-secondary btn-sm";
+      saveBtn.textContent = "Save to Shelf";
+      saveBtn.addEventListener("click", async () => {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Saving...";
+        try {
+          await apiJson("/api/shelf", {
+            method: "POST",
+            body: {
+              kind,
+              title: item.title,
+              creator: item.creator || "",
+              why: item.why || "",
+              url: item.url || "",
+              thumbnail_url: item.thumbnail_url || "",
+              meta: {
+                year: item.year || "",
+                duration: item.duration || "",
+                angle: item.angle || "",
+                verified: Boolean(item.verified),
+              },
+              domain_key: item.domain_key || "general",
+              domain_name: item.domain_name || "General",
+              lesson_id: lessonId,
+              lesson_title: lessonTitle,
+            },
+          });
+          saveBtn.textContent = "Saved ✓";
+          showToast("Saved to your Atlas Reading & Watch Shelf.", { durationMs: 2400 });
+        } catch (err) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save to Shelf";
+          showToast(err.message);
+        }
+      });
+
+      actions.append(ver, saveBtn);
+      card.append(body, actions);
+      grid.append(card);
+    }
+    container.append(grid);
+  };
+
+  renderGroup("Books to read", batch.books, "book");
+  renderGroup("YouTube talks & documentaries", batch.videos, "video");
+}
+
+async function generateRecommendationsFor(targetContainer, { scopeType, scopeKey = "", lessonId = null, lessonTitle = "" }) {
+  targetContainer.hidden = false;
+  targetContainer.replaceChildren();
+  const p = document.createElement("p");
+  p.className = "muted";
+  p.textContent = "Curating verified books (Open Library) & YouTube videos...";
+  targetContainer.append(p);
+  targetContainer.scrollIntoView({ behavior: "smooth", block: "nearest" });
+
+  try {
+    const res = await apiJson("/api/recommendations", {
+      method: "POST",
+      body: { scope_type: scopeType, scope_key: scopeKey },
+    });
+    if (scopeType === "lesson" && state.activeLesson && state.activeLesson.id === scopeKey) {
+      state.activeLesson.recommendations = res.recommendations;
+    }
+    renderRecommendationsInto(targetContainer, res.recommendations, { lessonId, lessonTitle });
+  } catch (err) {
+    targetContainer.replaceChildren();
+    const errP = document.createElement("p");
+    errP.className = "error-banner";
+    errP.textContent = err.message;
+    targetContainer.append(errP);
+  }
+}
+
+// ── Review Tab (Offline-Capable FSRS-4.5) ───────────────────────────────────
+
+async function syncPendingOfflineReviews({ quiet = true } = {}) {
+  const pending = await listPendingReviews();
+  state.pendingSyncCount = pending.length;
+  setOfflineBanner(state.offlineMode);
+  if (!pending.length) return;
+  const awake = await checkServerAwake();
+  if (!awake) {
+    setOfflineBanner(true);
+    return;
+  }
+  let synced = 0;
+  for (const item of pending) {
+    try {
+      await apiJson("/api/review/grade", {
+        method: "POST",
+        body: item,
+      });
+      await removePendingReview(item.client_review_id);
+      synced += 1;
+    } catch {
+      break;
+    }
+  }
+  const remaining = await listPendingReviews();
+  state.pendingSyncCount = remaining.length;
+  setOfflineBanner(false);
+  if (synced > 0 && !quiet) {
+    showToast(`Synced ${synced} offline flashcard review${synced === 1 ? "" : "s"}.`, { durationMs: 2500 });
+  }
+}
+
+async function loadReviewData({ includeUpcoming = false } = {}) {
+  await syncPendingOfflineReviews({ quiet: true });
+  setReviewSubView(state.reviewView);
+  const qParams = new URLSearchParams();
+  if (state.reviewDomainFilter) qParams.set("domain_key", state.reviewDomainFilter);
+  if (includeUpcoming) qParams.set("include_upcoming", "true");
+
+  try {
+    const [queueData, cardsData] = await Promise.all([
+      apiJson(`/api/review/queue?${qParams.toString()}`),
+      apiJson("/api/cards"),
+    ]);
+    state.dueCount = queueData.due_count || 0;
+    state.totalCards = queueData.total_cards || 0;
+    state.reviewReviewedToday = queueData.reviewed_today || 0;
+    state.reviewQueue = queueData.cards || [];
+    state.reviewIndex = 0;
+    state.reviewFlipped = false;
+    state.allCards = cardsData.cards || [];
+    updateDueBadges();
+    renderReviewDomainFilters();
+    renderReviewSession();
+    renderDeckBrowser();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function setReviewSubView(view) {
+  state.reviewView = view;
+  els.reviewSessionView.hidden = view !== "session";
+  els.reviewBrowseView.hidden = view !== "browse";
+  document.querySelectorAll("[data-review-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.reviewView === view);
+  });
+  updateHash();
+}
+
+function renderReviewDomainFilters() {
+  els.reviewDomainFilters.replaceChildren();
+  const domainMap = new Map();
+  for (const c of state.allCards) {
+    if (!c.suspended && c.domain_key) {
+      domainMap.set(c.domain_key, c.domain_name || c.domain_key);
+    }
+  }
+  const allBtn = document.createElement("button");
+  allBtn.type = "button";
+  allBtn.className = `filter-pill${!state.reviewDomainFilter ? " active" : ""}`;
+  allBtn.textContent = "All domains";
+  allBtn.addEventListener("click", () => {
+    state.reviewDomainFilter = "";
+    loadReviewData();
+  });
+  els.reviewDomainFilters.append(allBtn);
+
+  for (const [key, name] of domainMap.entries()) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `filter-pill${state.reviewDomainFilter === key ? " active" : ""}`;
+    btn.textContent = name;
+    btn.addEventListener("click", () => {
+      state.reviewDomainFilter = key;
+      loadReviewData();
+    });
+    els.reviewDomainFilters.append(btn);
+  }
+}
+
+function renderReviewSession() {
+  els.reviewSummarySub.textContent = `${state.dueCount} due · ${state.reviewReviewedToday} reviewed today · ${state.totalCards} active cards`;
+  const card = state.reviewQueue[state.reviewIndex];
+  if (!card) {
+    els.reviewStage.hidden = true;
+    els.reviewEmpty.hidden = false;
+    els.reviewEmptyTitle.textContent = state.totalCards > 0 ? "All caught up for now" : "No flashcards yet";
+    els.reviewEmptySub.textContent =
+      state.totalCards > 0
+        ? "Every due card has been reviewed. Practice upcoming cards or explore something new."
+        : "Tap “Save as card” on any lesson section or quiz question to build your personal spaced-repetition deck.";
+    els.practiceUpcomingBtn.hidden = state.totalCards === 0;
+    return;
+  }
+
+  els.reviewEmpty.hidden = true;
+  els.reviewStage.hidden = false;
+  state.reviewFlipped = false;
+  state.reviewShownAt = Date.now();
+
+  els.reviewProgressLabel.textContent = `Card ${state.reviewIndex + 1} of ${state.reviewQueue.length}`;
+  els.reviewCardDomain.textContent = card.lesson_title
+    ? `${card.domain_name} · ${card.lesson_title}`
+    : card.domain_name || "General";
+
+  els.flashcardVisual.replaceChildren();
+  if (card.media_url) {
+    els.flashcardVisual.hidden = false;
+    const img = document.createElement("img");
+    img.src = card.media_url;
+    img.alt = card.lesson_title || "Card visual";
+    els.flashcardVisual.append(img);
+  } else if (card.svg_markup && renderSafeSvg(els.flashcardVisual, card.svg_markup)) {
+    els.flashcardVisual.hidden = false;
+  } else {
+    els.flashcardVisual.hidden = true;
+  }
+
+  els.flashcardFront.textContent = card.front;
+  els.flashcardHintWrap.hidden = !card.hint;
+  els.flashcardHintText.hidden = true;
+  els.flashcardHintText.textContent = card.hint || "";
+  els.flashcardHintBtn.hidden = !card.hint;
+
+  renderMarkdown(els.flashcardBack, card.back);
+  els.flashcardBackWrap.hidden = true;
+  els.flashcardReopenLessonBtn.hidden = !card.lesson_id;
+  els.reviewFlipDock.hidden = false;
+  els.reviewGradeDock.hidden = true;
+
+  const previews = card.interval_previews || {};
+  els.reviewGradeDock.querySelectorAll("[data-interval-for]").forEach((span) => {
+    const g = span.dataset.intervalFor;
+    span.textContent = previews[g] || "";
+  });
+}
+
+function flipFlashcard() {
+  if (state.reviewFlipped || !state.reviewQueue[state.reviewIndex]) return;
+  state.reviewFlipped = true;
+  els.flashcardBackWrap.hidden = false;
+  els.reviewFlipDock.hidden = true;
+  els.reviewGradeDock.hidden = false;
+}
+
+async function gradeCurrentCard(grade) {
+  const card = state.reviewQueue[state.reviewIndex];
+  if (!card) return;
+  const elapsedMs = Math.max(0, Date.now() - state.reviewShownAt);
+  const payload = {
+    card_id: card.id,
+    grade,
+    elapsed_ms: elapsedMs,
+    client_review_id: `lrev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    reviewed_at: new Date().toISOString(),
+  };
+
+  try {
+    await apiJson("/api/review/grade", { method: "POST", body: payload });
+  } catch {
+    await enqueuePendingReview(payload);
+    state.pendingSyncCount += 1;
+    setOfflineBanner(true);
+  }
+
+  // If "Again", re-show later in the same session for immediate reinforcement
+  if (grade === 1) {
+    state.reviewQueue.push(card);
+  } else {
+    state.dueCount = Math.max(0, state.dueCount - 1);
+  }
+  state.reviewReviewedToday += 1;
+  state.reviewIndex += 1;
+  updateDueBadges();
+  renderReviewSession();
+}
+
+function renderDeckBrowser() {
+  const q = (els.cardSearchInput.value || "").trim().toLowerCase();
+  const filtered = state.allCards.filter((c) => {
+    if (state.reviewDomainFilter && c.domain_key !== state.reviewDomainFilter) return false;
+    if (!q) return true;
+    return (
+      (c.front || "").toLowerCase().includes(q) ||
+      (c.back || "").toLowerCase().includes(q) ||
+      (c.lesson_title || "").toLowerCase().includes(q)
+    );
+  });
+
+  els.deckList.replaceChildren();
+  if (!filtered.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "No matching flashcards.";
+    els.deckList.append(empty);
+    return;
+  }
+
+  for (const card of filtered) {
+    const row = document.createElement("div");
+    row.className = "deck-card-row";
+
+    const head = document.createElement("div");
+    head.className = "deck-card-head";
+    const left = document.createElement("div");
+    const front = document.createElement("strong");
+    front.textContent = card.front;
+    const meta = document.createElement("div");
+    meta.className = "muted tiny";
+    meta.textContent = [
+      card.domain_name,
+      card.lesson_title,
+      card.suspended ? "Suspended" : `${card.state} · ${card.reps} reps`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    left.append(front, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "deck-card-actions";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "btn btn-ghost btn-sm";
+    editBtn.textContent = "Edit";
+    editBtn.addEventListener("click", () => openCardEditDialog(card));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger-ghost btn-sm";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => deleteCardWithUndo(card));
+
+    actions.append(editBtn, delBtn);
+    head.append(left, actions);
+
+    const back = document.createElement("div");
+    back.className = "muted tiny";
+    back.textContent = card.back;
+    row.append(head, back);
+    els.deckList.append(row);
+  }
+}
+
+function openCardEditDialog(card = null) {
+  state.editingCardId = card ? card.id : null;
+  els.cardDialogTitle.textContent = card ? "Edit Flashcard" : "Add Flashcard";
+  els.cardFrontInput.value = card ? card.front : "";
+  els.cardBackInput.value = card ? card.back : "";
+  els.cardHintInput.value = card ? card.hint || "" : "";
+  els.cardEditDialog.showModal();
+}
+
+function deleteCardWithUndo(card) {
+  const prevCards = state.allCards.slice();
+  state.allCards = state.allCards.filter((c) => c.id !== card.id);
+  renderDeckBrowser();
+  queueUndoableDelete({
+    label: "Flashcard deleted.",
+    commit: () => {
+      fetch(`/api/cards/${encodeURIComponent(card.id)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+        keepalive: true,
+      }).catch(() => {});
+    },
+    undo: () => {
+      state.allCards = prevCards;
+      renderDeckBrowser();
+    },
+  });
+}
+
+// ── Atlas Tab (Domain Trails + Visual SVG Trail Map + Shelf) ────────────────
+
+async function loadAtlasData() {
+  setAtlasSubView(state.atlasView);
+  try {
+    state.atlas = await apiJson("/api/atlas");
+    renderAtlas();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+function setAtlasSubView(view) {
+  state.atlasView = view;
+  els.atlasTrailsView.hidden = view !== "trails";
+  els.atlasMapView.hidden = view !== "map";
+  els.atlasShelfView.hidden = view !== "shelf";
+  document.querySelectorAll("[data-atlas-view]").forEach((btn) => {
+    btn.classList.toggle("active", btn.dataset.atlasView === view);
+  });
+  updateHash();
+  if (view === "map" && state.atlas) {
+    renderTrailMapSvg();
+  }
+}
+
+function renderAtlas() {
+  const atlas = state.atlas;
+  if (!atlas) return;
+
+  // Stats grid
+  const st = atlas.stats || {};
+  els.atlasStatsGrid.replaceChildren();
+  const statItems = [
+    ["Topics Explored", st.total_lessons || 0],
+    ["Domains", st.domains_explored || 0],
+    ["Flashcards", st.total_cards || 0],
+    ["Saved to Shelf", st.shelf_saved || 0],
+  ];
+  for (const [label, val] of statItems) {
+    const tile = document.createElement("div");
+    tile.className = "stat-tile";
+    const strong = document.createElement("strong");
+    strong.textContent = String(val);
+    const span = document.createElement("span");
+    span.className = "muted tiny";
+    span.textContent = label;
+    tile.append(strong, span);
+    els.atlasStatsGrid.append(tile);
+  }
+
+  const savedCount = st.shelf_saved || 0;
+  els.shelfCountBadge.textContent = String(savedCount);
+  els.shelfCountBadge.hidden = savedCount === 0;
+
+  renderAtlasDomainTrails();
+  renderTrailMapSvg();
+  renderShelfList();
+}
+
+function renderAtlasDomainTrails() {
+  const atlas = state.atlas;
+  if (!atlas) return;
+  const q = (els.atlasSearchInput.value || "").trim().toLowerCase();
+  els.atlasDomainsList.replaceChildren();
+
+  const domains = atlas.domains || [];
+  if (!domains.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-card";
+    const h = document.createElement("h2");
+    h.textContent = "Your Knowledge Atlas is blank";
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Explore your first topic and every lesson and rabbit-hole detour will appear here.";
+    empty.append(h, p);
+    els.atlasDomainsList.append(empty);
+    return;
+  }
+
+  // Group all lessons globally by parent_lesson_id so multi-hop trails render nested
+  const allLessons = atlas.lessons || [];
+  const childrenByParent = new Map();
+  for (const item of allLessons) {
+    if (item.parent_lesson_id) {
+      const list = childrenByParent.get(item.parent_lesson_id) || [];
+      list.push(item);
+      childrenByParent.set(item.parent_lesson_id, list);
+    }
+  }
+
+  let renderedAny = false;
+  for (const dom of domains) {
+    const matching = (dom.lessons || []).filter((l) => {
+      if (!q) return true;
+      return (
+        l.title.toLowerCase().includes(q) ||
+        (l.subtitle || "").toLowerCase().includes(q) ||
+        dom.domain_name.toLowerCase().includes(q)
+      );
+    });
+    if (!matching.length) continue;
+    renderedAny = true;
+
+    const group = document.createElement("section");
+    group.className = "atlas-domain-group";
+
+    const head = document.createElement("div");
+    head.className = "atlas-domain-head";
+    const left = document.createElement("div");
+    const h2 = document.createElement("h2");
+    h2.textContent = dom.domain_name;
+    const sub = document.createElement("div");
+    sub.className = "muted tiny";
+    sub.textContent = `${dom.lesson_count} topic${dom.lesson_count === 1 ? "" : "s"} · ${dom.card_count} card${dom.card_count === 1 ? "" : "s"}`;
+    left.append(h2, sub);
+
+    const recBtn = document.createElement("button");
+    recBtn.type = "button";
+    recBtn.className = "btn btn-ghost btn-sm";
+    recBtn.textContent = "Books & Videos";
+    recBtn.addEventListener("click", () =>
+      generateRecommendationsFor(els.atlasRecsPanel, {
+        scopeType: "domain",
+        scopeKey: dom.domain_key,
+      }),
+    );
+    head.append(left, recBtn);
+    group.append(head);
+
+    const treeList = document.createElement("div");
+    treeList.className = "trail-tree-list";
+    const matchingIds = new Set(matching.map((l) => l.id));
+    const roots = matching.filter((l) => !l.parent_lesson_id || !matchingIds.has(l.parent_lesson_id));
+    const visited = new Set();
+
+    const appendNode = (lesson, indent) => {
+      if (visited.has(lesson.id)) return;
+      visited.add(lesson.id);
+      const row = document.createElement("div");
+      row.className = `trail-node-row${indent > 0 ? " is-child" : ""}`;
+      if (indent > 0) row.style.marginInlineStart = `${Math.min(indent, 4) * 16}px`;
+
+      const titleBtn = document.createElement("button");
+      titleBtn.type = "button";
+      titleBtn.className = "trail-node-btn";
+      titleBtn.textContent = indent > 0 ? `↳ ${lesson.title}` : lesson.title;
+      titleBtn.addEventListener("click", () => openLesson(lesson.id));
+
+      const meta = document.createElement("div");
+      meta.className = "trail-node-meta";
+      if (lesson.status === "completed") {
+        const done = document.createElement("span");
+        done.className = "pill pill-ok";
+        done.textContent = "Done";
+        meta.append(done);
+      }
+      if (lesson.quiz_total) {
+        const qz = document.createElement("span");
+        qz.className = "badge";
+        qz.textContent = `Quiz ${lesson.quiz_score}/${lesson.quiz_total}`;
+        meta.append(qz);
+      }
+      if (lesson.card_count > 0) {
+        const cd = document.createElement("span");
+        cd.className = "badge";
+        cd.textContent = `${lesson.card_count} card${lesson.card_count === 1 ? "" : "s"}`;
+        meta.append(cd);
+      }
+      const kids = childrenByParent.get(lesson.id) || [];
+      if (indent === 0 && kids.length > 0) {
+        const trailRecBtn = document.createElement("button");
+        trailRecBtn.type = "button";
+        trailRecBtn.className = "btn btn-ghost btn-sm";
+        trailRecBtn.textContent = "Trail recs";
+        trailRecBtn.addEventListener("click", () =>
+          generateRecommendationsFor(els.atlasRecsPanel, {
+            scopeType: "trail",
+            scopeKey: lesson.root_lesson_id || lesson.id,
+          }),
+        );
+        meta.append(trailRecBtn);
+      }
+
+      row.append(titleBtn, meta);
+      treeList.append(row);
+
+      for (const child of kids) {
+        appendNode(child, indent + 1);
+      }
+    };
+
+    for (const root of roots) {
+      appendNode(root, 0);
+    }
+    group.append(treeList);
+    els.atlasDomainsList.append(group);
+  }
+
+  if (!renderedAny) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "No explored topics match that filter.";
+    els.atlasDomainsList.append(empty);
+  }
+}
+
+function renderTrailMapSvg() {
+  const atlas = state.atlas;
+  els.trailMapContainer.replaceChildren();
+  els.trailMapPopover.hidden = true;
+  if (!atlas || !(atlas.lessons || []).length) {
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.style.padding = "1rem";
+    p.textContent = "Explore a few topics and branch down rabbit holes to see your visual Trail Map.";
+    els.trailMapContainer.append(p);
+    return;
+  }
+
+  const lessons = atlas.lessons;
+  const byId = new Map(lessons.map((l) => [l.id, l]));
+  const childrenMap = new Map();
+  for (const l of lessons) {
+    if (l.parent_lesson_id && byId.has(l.parent_lesson_id)) {
+      const arr = childrenMap.get(l.parent_lesson_id) || [];
+      arr.push(l);
+      childrenMap.set(l.parent_lesson_id, arr);
+    }
+  }
+  const roots = lessons.filter((l) => !l.parent_lesson_id || !byId.has(l.parent_lesson_id));
+
+  // Lay out rows top-to-bottom by tree traversal, columns left-to-right by depth
+  const nodes = [];
+  const edges = [];
+  let rowIdx = 0;
+  const visited = new Set();
+
+  const walk = (item, depth) => {
+    if (visited.has(item.id)) return;
+    visited.add(item.id);
+    const x = 110 + Math.min(depth, 4) * 190;
+    const y = 44 + rowIdx * 54;
+    const node = { item, x, y, depth };
+    nodes.push(node);
+    rowIdx += 1;
+    for (const child of childrenMap.get(item.id) || []) {
+      const startRow = rowIdx;
+      walk(child, depth + 1);
+      const childNode = nodes.find((n) => n.item.id === child.id);
+      if (childNode && startRow >= 0) {
+        edges.push({ from: node, to: childNode });
+      }
+    }
+  };
+  for (const r of roots) walk(r, 0);
+
+  const width = Math.max(620, Math.max(...nodes.map((n) => n.x)) + 200);
+  const height = Math.max(160, nodes.length * 54 + 44);
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Visual map of explored lessons and rabbit-hole trails");
+
+  for (const e of edges) {
+    const path = document.createElementNS(svgNS, "path");
+    const midX = (e.from.x + e.to.x) / 2;
+    path.setAttribute(
+      "d",
+      `M ${e.from.x} ${e.from.y} C ${midX} ${e.from.y}, ${midX} ${e.to.y}, ${e.to.x} ${e.to.y}`,
+    );
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "var(--border)");
+    path.setAttribute("stroke-width", "2");
+    svg.append(path);
+  }
+
+  const showNodeInspect = (item) => {
+    els.trailMapPopover.hidden = false;
+    els.trailMapPopover.replaceChildren();
+    const info = document.createElement("div");
+    const title = document.createElement("strong");
+    title.textContent = item.title;
+    const meta = document.createElement("div");
+    meta.className = "muted tiny";
+    meta.textContent = `${item.domain_name} · ${item.status === "completed" ? "Finished" : "Reading"} · ${item.card_count || 0} card(s)`;
+    info.append(title, meta);
+
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "btn btn-primary btn-sm";
+    openBtn.textContent = "Open lesson →";
+    openBtn.addEventListener("click", () => openLesson(item.id));
+
+    els.trailMapPopover.append(info, openBtn);
+  };
+
+  for (const n of nodes) {
+    const g = document.createElementNS(svgNS, "g");
+    g.setAttribute("tabindex", "0");
+    g.setAttribute("role", "button");
+    g.setAttribute("aria-label", `${n.item.title} (${n.item.domain_name})`);
+    g.style.cursor = "pointer";
+
+    const circle = document.createElementNS(svgNS, "circle");
+    circle.setAttribute("cx", String(n.x));
+    circle.setAttribute("cy", String(n.y));
+    circle.setAttribute("r", n.depth === 0 ? "10" : "8");
+    circle.setAttribute("fill", n.item.status === "completed" ? "var(--ok)" : "var(--accent)");
+    circle.setAttribute("stroke", "var(--surface)");
+    circle.setAttribute("stroke-width", "2.5");
+
+    const label = document.createElementNS(svgNS, "text");
+    label.setAttribute("x", String(n.x + 16));
+    label.setAttribute("y", String(n.y + 4));
+    label.setAttribute("fill", "var(--text)");
+    label.setAttribute("font-size", "13");
+    label.setAttribute("font-weight", n.depth === 0 ? "650" : "500");
+    const shortTitle = n.item.title.length > 26 ? `${n.item.title.slice(0, 25)}…` : n.item.title;
+    label.textContent = shortTitle;
+
+    g.append(circle, label);
+    g.addEventListener("click", () => showNodeInspect(n.item));
+    g.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        showNodeInspect(n.item);
+      }
+    });
+    svg.append(g);
+  }
+
+  els.trailMapContainer.append(svg);
+}
+
+function renderShelfList() {
+  const items = (state.atlas?.shelf || []).filter((item) => {
+    if (state.shelfKindFilter && item.kind !== state.shelfKindFilter) return false;
+    if (state.shelfStatusFilter && item.status !== state.shelfStatusFilter) return false;
+    return true;
+  });
+  els.shelfList.replaceChildren();
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-card";
+    const h = document.createElement("h2");
+    h.textContent = "Your Reading & Watch Shelf is empty";
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = "Tap “Books & Videos” at the end of a lesson or in Atlas to save curated books and YouTube talks here.";
+    empty.append(h, p);
+    els.shelfList.append(empty);
+    return;
+  }
+
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = `shelf-row${item.status === "done" ? " is-done" : ""}`;
+
+    const main = document.createElement("div");
+    main.className = "shelf-row-main";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = item.status === "done";
+    cb.setAttribute("aria-label", `Mark ${item.title} done`);
+    cb.addEventListener("change", async () => {
+      const nextStatus = cb.checked ? "done" : "saved";
+      try {
+        const res = await apiJson(`/api/shelf/${encodeURIComponent(item.id)}`, {
+          method: "PATCH",
+          body: { status: nextStatus },
+        });
+        item.status = res.item.status;
+        renderShelfList();
+      } catch (err) {
+        cb.checked = !cb.checked;
+        showToast(err.message);
+      }
+    });
+
+    const textCol = document.createElement("div");
+    const kindBadge = document.createElement("span");
+    kindBadge.className = item.kind === "book" ? "badge" : "pill pill-accent";
+    kindBadge.textContent = item.kind === "book" ? "Book" : "Video";
+
+    const href = safeExternalUrl(item.url);
+    const titleEl = href ? document.createElement("a") : document.createElement("strong");
+    titleEl.className = "rec-card-title";
+    titleEl.style.marginLeft = "0.45rem";
+    titleEl.textContent = item.title;
+    if (href) {
+      titleEl.href = href;
+      titleEl.target = "_blank";
+      titleEl.rel = "noopener noreferrer";
+    }
+
+    const sub = document.createElement("div");
+    sub.className = "muted tiny";
+    sub.textContent = [item.creator, item.domain_name, item.lesson_title].filter(Boolean).join(" · ");
+
+    const why = document.createElement("div");
+    why.className = "tiny";
+    why.textContent = item.why || "";
+
+    textCol.append(kindBadge, titleEl, sub, why);
+    main.append(cb, textCol);
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger-ghost btn-sm";
+    delBtn.textContent = "Remove";
+    delBtn.addEventListener("click", () => {
+      const prevShelf = state.atlas.shelf.slice();
+      state.atlas.shelf = state.atlas.shelf.filter((s) => s.id !== item.id);
+      renderShelfList();
+      queueUndoableDelete({
+        label: "Removed from shelf.",
+        commit: () => {
+          fetch(`/api/shelf/${encodeURIComponent(item.id)}`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            keepalive: true,
+          }).catch(() => {});
+        },
+        undo: () => {
+          state.atlas.shelf = prevShelf;
+          renderShelfList();
+        },
+      });
+    });
+
+    row.append(main, delBtn);
+    els.shelfList.append(row);
+  }
+}
+
+// ── Domains Customize Dialog ────────────────────────────────────────────────
+
+function openDomainsDialog() {
+  renderDomainsManageList();
+  els.domainsDialog.showModal();
+}
+
+function renderDomainsManageList() {
+  els.domainsManageList.replaceChildren();
+  for (const dom of state.domainsAll) {
+    const row = document.createElement("div");
+    row.className = "domain-manage-row";
+    const label = document.createElement("span");
+    label.textContent = dom.name;
+
+    const actions = document.createElement("div");
+    actions.className = "domain-manage-actions";
+
+    const pinBtn = document.createElement("button");
+    pinBtn.type = "button";
+    pinBtn.className = `btn btn-sm ${dom.pinned ? "btn-primary" : "btn-ghost"}`;
+    pinBtn.textContent = dom.pinned ? "Pinned" : "Pin";
+    pinBtn.addEventListener("click", async () => {
+      const pinned = new Set(state.preferences.pinned_domains || []);
+      if (pinned.has(dom.key)) pinned.delete(dom.key);
+      else pinned.add(dom.key);
+      await saveDomainPrefs({ pinned_domains: Array.from(pinned) });
+    });
+
+    const hideBtn = document.createElement("button");
+    hideBtn.type = "button";
+    hideBtn.className = `btn btn-sm ${dom.hidden ? "btn-secondary" : "btn-ghost"}`;
+    hideBtn.textContent = dom.hidden ? "Hidden" : "Hide";
+    hideBtn.addEventListener("click", async () => {
+      const hidden = new Set(state.preferences.hidden_domains || []);
+      if (hidden.has(dom.key)) hidden.delete(dom.key);
+      else hidden.add(dom.key);
+      await saveDomainPrefs({ hidden_domains: Array.from(hidden) });
+    });
+
+    actions.append(pinBtn, hideBtn);
+    row.append(label, actions);
+    els.domainsManageList.append(row);
+  }
+}
+
+async function saveDomainPrefs(patch) {
+  try {
+    const res = await apiJson("/api/preferences", { method: "PATCH", body: patch });
+    state.preferences = res.preferences;
+    await loadDomains();
+    renderDomainsManageList();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+// ── Group A AI Guide Split-Pane, Zero-Leak Proposal Streaming & Resizer ─────
+
+function sanitizeStreamingProposals(rawText, fenceTag = PROPOSAL_FENCE_TAG, { isFinal = false } = {}) {
+  const openFence = "```" + fenceTag;
+  const proposals = [];
+  const malformed = [];
+  let out = "";
+  let buildingProposal = false;
+  let pos = 0;
+
+  while (pos < rawText.length) {
+    const idx = rawText.indexOf("```", pos);
+    if (idx === -1) {
+      out += rawText.slice(pos);
+      break;
+    }
+    const tail = rawText.slice(idx);
+    if (tail.startsWith(openFence)) {
+      out += rawText.slice(pos, idx);
+      const nl = rawText.indexOf("\n", idx + openFence.length);
+      if (nl === -1) {
+        buildingProposal = !isFinal;
+        break;
+      }
+      const closeIdx = rawText.indexOf("```", nl + 1);
+      if (closeIdx === -1) {
+        if (!isFinal) {
+          buildingProposal = true;
+        } else {
+          malformed.push(rawText.slice(nl + 1).trim());
+        }
+        break;
+      }
+      const blockBody = rawText.slice(nl + 1, closeIdx).trim();
+      try {
+        const parsed = JSON.parse(blockBody);
+        if (parsed && typeof parsed === "object" && parsed.action) {
+          proposals.push(parsed);
+        } else {
+          malformed.push(blockBody);
+        }
+      } catch {
+        malformed.push(blockBody);
+      }
+      pos = closeIdx + 3;
+      continue;
+    }
+    // Partial trailing prefix check while streaming
+    if (!isFinal && openFence.startsWith(tail)) {
+      out += rawText.slice(pos, idx);
+      if (tail.length >= 4) buildingProposal = true;
+      break;
+    }
+    out += rawText.slice(pos, idx + 3);
+    pos = idx + 3;
+  }
+
+  return { text: out.trim(), proposals, malformed, buildingProposal };
+}
+
+function setAdvisorOpen(open) {
+  state.advisorOpen = Boolean(open);
+  els.workspaceLayout.classList.toggle("advisor-collapsed", !state.advisorOpen);
+  els.toggleAdvisorBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  els.mobileAdvisorBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  els.suiteAdvisorBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  const isMobileDrawer = window.matchMedia("(max-width: 960px)").matches;
+  els.advisorScrim.hidden = !(state.advisorOpen && isMobileDrawer);
+  try {
+    localStorage.setItem(STORAGE_KEYS.advisorOpen, state.advisorOpen ? "1" : "0");
+  } catch {
+    // ignore
+  }
+  if (state.advisorOpen) {
+    ensureAdvisorThreadsLoaded();
+    renderAdvisorQuickPrompts();
+  }
+}
+
+async function ensureAdvisorThreadsLoaded() {
+  if (_advisorThreadsInFlight) return _advisorThreadsInFlight;
+  _advisorThreadsInFlight = (async () => {
+    try {
+      const lsnParam = state.activeLesson ? `?lesson_id=${encodeURIComponent(state.activeLesson.id)}` : "";
+      const res = await apiJson(`/api/advisor/threads${lsnParam}`);
+      state.advisorThreads = res.threads || [];
+      if (!state.advisorThreads.length) {
+        const created = await apiJson("/api/advisor/threads", {
+          method: "POST",
+          body: {
+            lesson_id: state.activeLesson?.id || null,
+            title: state.activeLesson ? state.activeLesson.title : "Curiosity Guide",
+          },
+        });
+        state.advisorThreads = [created.thread];
+      }
+      if (!state.activeThreadId || !state.advisorThreads.some((t) => t.id === state.activeThreadId)) {
+        state.activeThreadId = state.advisorThreads[0].id;
+      }
+      renderAdvisorThreadSelect();
+      await loadActiveAdvisorThread();
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      _advisorThreadsInFlight = null;
+    }
+  })();
+  return _advisorThreadsInFlight;
+}
+
+function renderAdvisorThreadSelect() {
+  els.chatThreadSelect.replaceChildren();
+  for (const t of state.advisorThreads) {
+    const opt = document.createElement("option");
+    opt.value = t.id;
+    opt.textContent = t.title || "Curiosity Guide";
+    opt.selected = t.id === state.activeThreadId;
+    els.chatThreadSelect.append(opt);
+  }
+  els.advisorThreadBar.hidden = state.advisorThreads.length <= 1;
+  els.chatDeleteThreadBtn.hidden = state.advisorThreads.length <= 1;
+}
+
+async function loadActiveAdvisorThread() {
+  if (!state.activeThreadId) return;
+  const res = await apiJson(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}`);
+  const msgs = res.thread?.messages || [];
+  els.advisorMessages.replaceChildren();
+  if (!msgs.length) {
+    const welcome = document.createElement("div");
+    welcome.className = "muted tiny";
+    welcome.textContent = state.activeLesson
+      ? `Ask anything about “${state.activeLesson.title}”, compare it with another concept, or build an interactive visual.`
+      : "Ask a curiosity question, explore connections across topics, or ask for flashcards & book ideas.";
+    els.advisorMessages.append(welcome);
+    return;
+  }
+  for (const m of msgs) {
+    els.advisorMessages.append(renderAdvisorBubble(m));
+  }
+  els.advisorMessages.scrollTop = els.advisorMessages.scrollHeight;
+}
+
+function renderAdvisorQuickPrompts() {
+  els.advisorPrompts.replaceChildren();
+  const prompts = state.activeLesson
+    ? [
+        `Compare ${state.activeLesson.title} to its closest rival idea`,
+        `Build an interactive visual for ${state.activeLesson.title}`,
+        `Suggest 2 sharp flashcards I shouldn't miss`,
+      ]
+    : [
+        "Connect two of my recent Atlas topics",
+        "Pitch an unusual rabbit hole to fall into next",
+      ];
+  for (const text of prompts) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "btn btn-ghost btn-sm";
+    btn.textContent = text;
+    btn.addEventListener("click", () => sendAdvisorMessage(text));
+    els.advisorPrompts.append(btn);
+  }
+}
+
+function renderAdvisorBubble(msg) {
+  const wrap = document.createElement("div");
+  wrap.className = `chat-bubble ${msg.role}`;
+  if (msg.role === "user") {
+    wrap.textContent = msg.content;
+    return wrap;
+  }
+  const parsed = sanitizeStreamingProposals(msg.content || "", PROPOSAL_FENCE_TAG, { isFinal: true });
+  if (msg.steps && msg.steps.length) {
+    const det = document.createElement("details");
+    det.className = "chat-steps-details";
+    const sum = document.createElement("summary");
+    sum.textContent = `${msg.steps.length} tool step${msg.steps.length === 1 ? "" : "s"}`;
+    det.append(sum);
+    for (const s of msg.steps) {
+      const div = document.createElement("div");
+      div.textContent = s.label || s.tool || "Step";
+      det.append(div);
+    }
+    wrap.append(det);
+  }
+  const prose = document.createElement("div");
+  prose.className = "prose";
+  renderMarkdown(prose, parsed.text);
+  wrap.append(prose);
+
+  for (const prop of parsed.proposals) {
+    wrap.append(buildProposalCard(prop));
+  }
+  for (const bad of parsed.malformed) {
+    const det = document.createElement("details");
+    det.className = "proposal-malformed";
+    const sum = document.createElement("summary");
+    sum.textContent = "Malformed proposal block";
+    const pre = document.createElement("pre");
+    pre.textContent = bad;
+    det.append(sum, pre);
+    wrap.append(det);
+  }
+
+  const meta = document.createElement("div");
+  meta.className = "chat-bubble-meta";
+  const modelSpan = document.createElement("span");
+  modelSpan.className = "muted tiny";
+  modelSpan.textContent = msg.model || "";
+  const copyBtn = document.createElement("button");
+  copyBtn.type = "button";
+  copyBtn.className = "btn btn-ghost btn-sm";
+  copyBtn.textContent = "Copy";
+  copyBtn.addEventListener("click", async () => {
+    await navigator.clipboard?.writeText(parsed.text).catch(() => {});
+    copyBtn.textContent = "Copied";
+    setTimeout(() => {
+      copyBtn.textContent = "Copy";
+    }, 1500);
+  });
+  meta.append(modelSpan, copyBtn);
+  wrap.append(meta);
+  return wrap;
+}
+
+function buildProposalCard(prop) {
+  const card = document.createElement("div");
+  card.className = "proposal-card";
+  const head = document.createElement("strong");
+  head.className = "tiny";
+  head.textContent =
+    prop.summary ||
+    (prop.action === "add_card"
+      ? `Flashcard: ${prop.payload?.front || ""}`
+      : prop.action === "branch_lesson"
+        ? `Branch lesson: ${prop.payload?.title || ""}`
+        : `Save to shelf: ${prop.payload?.title || ""}`);
+  const actions = document.createElement("div");
+  actions.className = "proposal-actions";
+  const applyBtn = document.createElement("button");
+  applyBtn.type = "button";
+  applyBtn.className = "btn btn-primary btn-sm";
+  applyBtn.textContent = "Apply";
+  applyBtn.addEventListener("click", async () => {
+    applyBtn.disabled = true;
+    applyBtn.textContent = "Applying...";
+    try {
+      const res = await apiJson("/api/proposals/apply", {
+        method: "POST",
+        body: {
+          action: prop.action,
+          payload: prop.payload || {},
+          lesson_id: state.activeLesson?.id || null,
+        },
+      });
+      applyBtn.textContent = "Applied ✓";
+      if (res.action === "add_card") {
+        state.dueCount += 1;
+        state.totalCards += 1;
+        updateDueBadges();
+      } else if (res.action === "branch_lesson" && res.lesson) {
+        state.activeLesson = res.lesson;
+        renderActiveLesson();
+        updateHash();
+      }
+      showToast("Applied proposal.", { durationMs: 2200 });
+    } catch (err) {
+      applyBtn.disabled = false;
+      applyBtn.textContent = "Apply";
+      showToast(err.message);
+    }
+  });
+  const dismissBtn = document.createElement("button");
+  dismissBtn.type = "button";
+  dismissBtn.className = "btn btn-ghost btn-sm";
+  dismissBtn.textContent = "Dismiss";
+  dismissBtn.addEventListener("click", () => card.remove());
+  actions.append(applyBtn, dismissBtn);
+  card.append(head, actions);
+  return card;
+}
+
+async function sendAdvisorMessage(rawText, { buildArtifact = false } = {}) {
+  const message = (rawText || "").trim();
+  if (!message || state.advisorStreaming) return;
+  if (!state.advisorOpen) setAdvisorOpen(true);
+  await ensureAdvisorThreadsLoaded();
+  if (!state.activeThreadId) return;
+
+  state.advisorStreaming = true;
+  state.advisorAutoScroll = true;
+  els.advisorSendBtn.disabled = true;
+  els.advisorCancelBtn.hidden = false;
+
+  const userBubble = document.createElement("div");
+  userBubble.className = "chat-bubble user";
+  userBubble.textContent = message;
+  els.advisorMessages.append(userBubble);
+
+  const liveBubble = document.createElement("div");
+  liveBubble.className = "chat-bubble assistant";
+  const activityRow = document.createElement("div");
+  activityRow.className = "chat-live-activity";
+  const activityLabel = document.createElement("span");
+  activityLabel.textContent = buildArtifact ? "Building interactive visual..." : "Thinking...";
+  const elapsedSpan = document.createElement("span");
+  elapsedSpan.className = "num";
+  elapsedSpan.textContent = "0s";
+  activityRow.append(activityLabel, elapsedSpan);
+
+  const stepsDet = document.createElement("details");
+  stepsDet.className = "chat-steps-details";
+  stepsDet.open = true;
+  stepsDet.hidden = true;
+  const stepsSummary = document.createElement("summary");
+  stepsSummary.textContent = "Steps";
+  stepsDet.append(stepsSummary);
+
+  const proseHost = document.createElement("div");
+  proseHost.className = "prose";
+
+  const pendingProposalEl = document.createElement("div");
+  pendingProposalEl.className = "proposal-card proposal-pending";
+  pendingProposalEl.textContent = "Preparing structured proposal...";
+  pendingProposalEl.hidden = true;
+
+  liveBubble.append(activityRow, stepsDet, proseHost, pendingProposalEl);
+  els.advisorMessages.append(liveBubble);
+  els.advisorMessages.scrollTop = els.advisorMessages.scrollHeight;
+
+  const startedAt = Date.now();
+  const clockTimer = setInterval(() => {
+    elapsedSpan.textContent = `${Math.floor((Date.now() - startedAt) / 1000)}s`;
+  }, 500);
+
+  let rawAccum = "";
+  let stepCount = 0;
+  let lastRender = 0;
+  let pendingRenderTimer = null;
+
+  const flushRender = (isFinal = false) => {
+    const parsed = sanitizeStreamingProposals(rawAccum, PROPOSAL_FENCE_TAG, { isFinal });
+    renderMarkdown(proseHost, parsed.text);
+    if (parsed.buildingProposal && !isFinal) {
+      pendingProposalEl.hidden = false;
+    } else {
+      pendingProposalEl.hidden = true;
+    }
+    if (state.advisorAutoScroll) {
+      els.advisorMessages.scrollTop = els.advisorMessages.scrollHeight;
+    }
+    return parsed;
+  };
+
+  try {
+    const resp = await fetch(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}/chat`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      body: JSON.stringify({
+        message,
+        lesson_id: state.activeLesson?.id || null,
+        artifact_context: state.artifactContext || "",
+        build_artifact: buildArtifact,
+        model: els.advisorModelSelect.value || "auto",
+      }),
+    });
+    if (!resp.ok || !resp.body) {
+      const errData = await resp.json().catch(() => ({}));
+      throw new Error(errData.detail || `Guide request failed (${resp.status})`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = "";
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop() || "";
+
+      for (const line of lines) {
+        if (!line.startsWith("data: ")) continue;
+        let ev;
+        try {
+          ev = JSON.parse(line.slice(6));
+        } catch {
+          continue;
+        }
+        if (ev.type === "step") {
+          stepCount += 1;
+          stepsDet.hidden = false;
+          stepsSummary.textContent = `${stepCount} tool step${stepCount === 1 ? "" : "s"}`;
+          const stepDiv = document.createElement("div");
+          stepDiv.textContent = ev.step?.label || "Working...";
+          stepsDet.append(stepDiv);
+          activityLabel.textContent = ev.step?.label || "Working...";
+        } else if (ev.type === "proposal_building") {
+          pendingProposalEl.hidden = !ev.building;
+        } else if (ev.type === "delta") {
+          if (!rawAccum && !stepsDet.hidden) {
+            stepsDet.open = false;
+          }
+          rawAccum += ev.text || "";
+          const now = Date.now();
+          if (now - lastRender >= 65) {
+            lastRender = now;
+            flushRender(false);
+          } else if (!pendingRenderTimer) {
+            pendingRenderTimer = setTimeout(() => {
+              pendingRenderTimer = null;
+              lastRender = Date.now();
+              flushRender(false);
+            }, 65);
+          }
+        } else if (ev.type === "error") {
+          activityLabel.textContent = ev.message || "Error";
+          showToast(ev.message || "Guide error");
+        } else if (ev.type === "done") {
+          if (ev.raw_text) rawAccum = ev.raw_text;
+          if (state.activeLesson && Array.isArray(ev.artifacts)) {
+            state.activeLesson.artifacts = ev.artifacts;
+            if (ev.artifact_token) state.activeLesson.artifact_token = ev.artifact_token;
+            if (ev.artifact_origin) state.activeLesson.artifact_origin = ev.artifact_origin;
+            renderLessonArtifacts(state.activeLesson);
+            if (buildArtifact && ev.artifacts.length > 0) {
+              openArtifactDialog(state.activeLesson, ev.artifacts[0]);
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    showToast(err.message);
+    if (!rawAccum) {
+      proseHost.textContent = err.message;
+    }
+  } finally {
+    clearInterval(clockTimer);
+    if (pendingRenderTimer) clearTimeout(pendingRenderTimer);
+    activityRow.remove();
+    const finalParsed = flushRender(true);
+    pendingProposalEl.hidden = true;
+    for (const prop of finalParsed.proposals) {
+      liveBubble.append(buildProposalCard(prop));
+    }
+    state.advisorStreaming = false;
+    els.advisorSendBtn.disabled = false;
+    els.advisorCancelBtn.hidden = true;
+  }
+}
+
+function wireAdvisorResizer() {
+  const resizer = els.advisorResizer;
+  if (!resizer) return;
+  const applyWidth = (px) => {
+    const w = window.innerWidth;
+    const maxW = Math.max(460, Math.min(Math.floor(0.72 * w), w - 360));
+    const clamped = Math.max(340, Math.min(maxW, Math.round(px)));
+    els.workspaceLayout.style.setProperty("--advisor-width", `${clamped}px`);
+    try {
+      localStorage.setItem(STORAGE_KEYS.advisorWidth, String(clamped));
+    } catch {
+      // ignore
+    }
+  };
+  try {
+    const saved = Number(localStorage.getItem(STORAGE_KEYS.advisorWidth));
+    if (saved >= 340) applyWidth(saved);
+  } catch {
+    // ignore
+  }
+
+  let dragging = false;
+  resizer.addEventListener("pointerdown", (ev) => {
+    dragging = true;
+    resizer.classList.add("dragging");
+    resizer.setPointerCapture(ev.pointerId);
+  });
+  resizer.addEventListener("pointermove", (ev) => {
+    if (!dragging) return;
+    applyWidth(ev.clientX);
+  });
+  const endDrag = () => {
+    dragging = false;
+    resizer.classList.remove("dragging");
+  };
+  resizer.addEventListener("pointerup", endDrag);
+  resizer.addEventListener("pointercancel", endDrag);
+  resizer.addEventListener("dblclick", () => {
+    els.workspaceLayout.style.removeProperty("--advisor-width");
+    try {
+      localStorage.removeItem(STORAGE_KEYS.advisorWidth);
+    } catch {
+      // ignore
+    }
+  });
+  resizer.addEventListener("keydown", (ev) => {
+    const cur = els.advisorPane.getBoundingClientRect().width || 460;
+    if (ev.key === "ArrowLeft") {
+      ev.preventDefault();
+      applyWidth(cur - 24);
+    } else if (ev.key === "ArrowRight") {
+      ev.preventDefault();
+      applyWidth(cur + 24);
+    } else if (ev.key === "Home") {
+      ev.preventDefault();
+      applyWidth(340);
+    } else if (ev.key === "End") {
+      ev.preventDefault();
+      applyWidth(640);
+    }
+  });
+}
+
+// ── Event Wiring & Bootstrap ────────────────────────────────────────────────
+
+function wireEvents() {
+  wireAnchoredPopover(els.suiteSwitcherBtn, els.suitePopover, { alignEnd: false });
+  wireAnchoredPopover(els.shortcutsBtn, els.shortcutsPopover, { alignEnd: true });
+  wireDialogLightDismiss(els.confirmDialog);
+  wireDialogLightDismiss(els.lightboxDialog);
+  wireDialogLightDismiss(els.artifactDialog);
+  wireDialogLightDismiss(els.domainsDialog);
+  wireDialogLightDismiss(els.cardEditDialog);
+  wireAdvisorResizer();
+
+  // Toast hover/focus pause
+  els.toastPopover.addEventListener("mouseenter", () => {
+    _toastPaused = true;
+    _toastRemainingMs = Math.max(800, _toastRemainingMs - (Date.now() - _toastStartedAt));
+  });
+  els.toastPopover.addEventListener("mouseleave", () => {
+    _toastPaused = false;
+    scheduleToastDismiss();
+  });
+
+  // Dev login & logout
+  els.devLoginBtn.addEventListener("click", async () => {
+    try {
+      await apiJson("/api/auth/dev", { method: "POST" });
+      await bootstrapApp();
+    } catch (err) {
+      els.authError.textContent = err.message;
+      els.authError.hidden = false;
+    }
+  });
+
+  const handleLogout = async () => {
+    flushPendingDeletes();
+    closePopoverSafe(els.suitePopover);
+    await clearPendingReviews();
+    navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_USER_CACHES" });
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    showAuthGate();
+  };
+  els.logoutBtn.addEventListener("click", handleLogout);
+  els.suiteLogoutBtn.addEventListener("click", handleLogout);
+
+  // Topbar & Suite menu actions
+  els.toggleAdvisorBtn.addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
+  els.mobileAdvisorBtn.addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
+  els.suiteAdvisorBtn.addEventListener("click", () => {
+    closePopoverSafe(els.suitePopover);
+    setAdvisorOpen(!state.advisorOpen);
+  });
+  els.chatCloseBtn.addEventListener("click", () => setAdvisorOpen(false));
+  els.advisorScrim.addEventListener("click", () => setAdvisorOpen(false));
+
+  const goNewTopic = () => {
+    closePopoverSafe(els.suitePopover);
+    switchTab("explore");
+    showExploreHome();
+    els.customTopicInput.focus();
+  };
+  els.topbarNewBtn.addEventListener("click", goNewTopic);
+  els.suiteNewBtn.addEventListener("click", goNewTopic);
+  els.suiteDomainsBtn.addEventListener("click", () => {
+    closePopoverSafe(els.suitePopover);
+    openDomainsDialog();
+  });
+  els.suiteExportBtn.addEventListener("click", () => {
+    closePopoverSafe(els.suitePopover);
+    window.location.href = "/api/export";
+  });
+
+  els.fastModeBtn.addEventListener("click", toggleFastMode);
+  els.mobileFastBtn.addEventListener("click", toggleFastMode);
+
+  // Tabs (Desktop + Mobile Bottom Nav)
+  document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (btn.dataset.tab) switchTab(btn.dataset.tab);
+    });
+  });
+
+  // Explore Home events
+  els.continueBanner.addEventListener("click", () => {
+    if (state.continueLesson?.id) openLesson(state.continueLesson.id);
+  });
+  els.dueBanner.addEventListener("click", () => switchTab("review"));
+
+  els.customTopicForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const val = els.customTopicInput.value.trim();
+    if (!val) return;
+    els.customTopicInput.value = "";
+    startLesson({ topic: val, deep: els.startDeepToggle.checked });
+  });
+  els.surpriseBtn.addEventListener("click", startSurpriseLesson);
+  els.shuffleDomainsBtn.addEventListener("click", loadDomains);
+  els.manageDomainsBtn.addEventListener("click", openDomainsDialog);
+  els.dealRerollBtn.addEventListener("click", () => {
+    if (state.activeDeal?.domain) dealForDomain(state.activeDeal.domain);
+  });
+  els.dealCloseBtn.addEventListener("click", () => {
+    els.topicDealPanel.hidden = true;
+    state.activeDeal = null;
+  });
+
+  // Lesson Reader events
+  els.backToExploreBtn.addEventListener("click", () => showExploreHome());
+  els.lessonDeleteBtn.addEventListener("click", async () => {
+    const lsn = state.activeLesson;
+    if (!lsn) return;
+    const ok = await openConfirmDialog({
+      title: "Delete lesson?",
+      message: `Remove “${lsn.title}” and its cached media? Flashcards you saved will remain in your Review deck.`,
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    try {
+      await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}`, { method: "DELETE" });
+      if (state.continueLesson?.id === lsn.id) state.continueLesson = null;
+      showExploreHome();
+      showToast("Lesson deleted.", { durationMs: 2500 });
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  els.deepenLessonBtn.addEventListener("click", async () => {
+    const lsn = state.activeLesson;
+    if (!lsn) return;
+    els.deepenLessonBtn.disabled = true;
+    els.deepenLessonBtn.textContent = "Adding depth...";
+    try {
+      const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/deepen`, {
+        method: "POST",
+        body: { fast_mode: state.preferences.fast_mode },
+      });
+      state.activeLesson = res.lesson;
+      renderActiveLesson();
+      showToast("Added deeper sections.", { durationMs: 2500 });
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      els.deepenLessonBtn.disabled = false;
+      els.deepenLessonBtn.textContent = "+ More in depth";
+    }
+  });
+
+  els.genIllustrationBtn.addEventListener("click", async () => {
+    const lsn = state.activeLesson;
+    if (!lsn) return;
+    els.genIllustrationBtn.disabled = true;
+    els.genIllustrationBtn.textContent = "Illustrating...";
+    try {
+      const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}/media/generate`, {
+        method: "POST",
+        body: {},
+      });
+      lsn.media = lsn.media || [];
+      lsn.media.push(res.media);
+      renderLessonMediaStrip(lsn);
+      showToast("Generated editorial illustration.", { durationMs: 2500 });
+    } catch (err) {
+      showToast(err.message);
+    } finally {
+      els.genIllustrationBtn.disabled = false;
+      els.genIllustrationBtn.textContent = "Generate illustration";
+    }
+  });
+
+  els.buildArtifactBtn.addEventListener("click", () => {
+    const lsn = state.activeLesson;
+    if (!lsn) return;
+    sendAdvisorMessage(
+      `Build a clean, interactive HTML visual/explorer for “${lsn.title}” that makes its key mechanism intuitive on both phone and desktop.`,
+      { buildArtifact: true },
+    );
+  });
+
+  els.finishLessonBtn.addEventListener("click", async () => {
+    const lsn = state.activeLesson;
+    if (!lsn) return;
+    const nextStatus = lsn.status === "completed" ? "reading" : "completed";
+    try {
+      const res = await apiJson(`/api/lessons/${encodeURIComponent(lsn.id)}`, {
+        method: "PATCH",
+        body: { status: nextStatus },
+      });
+      state.activeLesson = res.lesson;
+      if (nextStatus === "completed" && state.continueLesson?.id === lsn.id) {
+        state.continueLesson = null;
+      }
+      renderActiveLesson();
+      showToast(nextStatus === "completed" ? "Marked finished in Atlas." : "Reopened as in-progress.", {
+        durationMs: 2200,
+      });
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  els.startQuizBtn.addEventListener("click", startLessonQuiz);
+  els.lessonRecsBtn.addEventListener("click", () => {
+    const lsn = state.activeLesson;
+    if (!lsn) return;
+    generateRecommendationsFor(els.lessonRecsPanel, {
+      scopeType: "lesson",
+      scopeKey: lsn.id,
+      lessonId: lsn.id,
+      lessonTitle: lsn.title,
+    });
+  });
+
+  // Review Tab events
+  document.querySelectorAll("[data-review-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setReviewSubView(btn.dataset.reviewView));
+  });
+  els.flashcardSurface.addEventListener("click", (ev) => {
+    if (ev.target.closest("button, a")) return;
+    flipFlashcard();
+  });
+  els.flashcardSurface.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" || ev.key === " ") {
+      ev.preventDefault();
+      flipFlashcard();
+    }
+  });
+  els.revealAnswerBtn.addEventListener("click", flipFlashcard);
+  els.flashcardHintBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    els.flashcardHintBtn.hidden = true;
+    els.flashcardHintText.hidden = false;
+  });
+  els.flashcardReopenLessonBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const card = state.reviewQueue[state.reviewIndex];
+    if (card?.lesson_id) openLesson(card.lesson_id);
+  });
+  els.flashcardEditBtn.addEventListener("click", (ev) => {
+    ev.stopPropagation();
+    const card = state.reviewQueue[state.reviewIndex];
+    if (card) openCardEditDialog(card);
+  });
+  els.reviewGradeDock.querySelectorAll("[data-grade]").forEach((btn) => {
+    btn.addEventListener("click", () => gradeCurrentCard(Number(btn.dataset.grade)));
+  });
+  els.practiceUpcomingBtn.addEventListener("click", () => loadReviewData({ includeUpcoming: true }));
+  els.reviewGoExploreBtn.addEventListener("click", () => switchTab("explore"));
+  els.addManualCardBtn.addEventListener("click", () => openCardEditDialog(null));
+  els.cardSearchInput.addEventListener("input", renderDeckBrowser);
+  els.offlineSyncBtn.addEventListener("click", () => syncPendingOfflineReviews({ quiet: false }));
+
+  // Card Edit Dialog
+  els.cardDialogClose.addEventListener("click", () => els.cardEditDialog.close("cancel"));
+  els.cardDialogCancel.addEventListener("click", () => els.cardEditDialog.close("cancel"));
+  els.cardEditForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const front = els.cardFrontInput.value.trim();
+    const back = els.cardBackInput.value.trim();
+    const hint = els.cardHintInput.value.trim();
+    if (!front || !back) return;
+    try {
+      if (state.editingCardId) {
+        await apiJson(`/api/cards/${encodeURIComponent(state.editingCardId)}`, {
+          method: "PATCH",
+          body: { front, back, hint },
+        });
+      } else {
+        await apiJson("/api/cards", {
+          method: "POST",
+          body: { front, back, hint },
+        });
+      }
+      els.cardEditDialog.close("ok");
+      await loadReviewData();
+      showToast("Flashcard saved.", { durationMs: 2200 });
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // Atlas Tab events
+  document.querySelectorAll("[data-atlas-view]").forEach((btn) => {
+    btn.addEventListener("click", () => setAtlasSubView(btn.dataset.atlasView));
+  });
+  els.atlasSearchInput.addEventListener("input", renderAtlasDomainTrails);
+  els.atlasRecentRecsBtn.addEventListener("click", () =>
+    generateRecommendationsFor(els.atlasRecsPanel, { scopeType: "recent", scopeKey: "recent" }),
+  );
+  els.shelfKindFilters.querySelectorAll("[data-shelf-kind]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.shelfKindFilter = btn.dataset.shelfKind || "";
+      els.shelfKindFilters.querySelectorAll(".filter-pill").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      renderShelfList();
+    });
+  });
+  els.shelfStatusFilters.querySelectorAll("[data-shelf-status]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.shelfStatusFilter = btn.dataset.shelfStatus || "";
+      els.shelfStatusFilters.querySelectorAll(".filter-pill").forEach((b) => {
+        b.classList.toggle("active", b === btn);
+      });
+      renderShelfList();
+    });
+  });
+
+  // Domains Dialog
+  els.domainsCloseBtn.addEventListener("click", () => els.domainsDialog.close("cancel"));
+  els.domainsDoneBtn.addEventListener("click", () => els.domainsDialog.close("ok"));
+  els.addDomainForm.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const name = els.newDomainName.value.trim();
+    if (!name) return;
+    const key = name.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_|_$/g, "");
+    if (!key) return;
+    const existing = Array.isArray(state.preferences.custom_domains)
+      ? state.preferences.custom_domains.slice()
+      : [];
+    if (!existing.some((d) => d.key === key)) {
+      existing.push({ key, name, blurb: "Custom curiosity domain" });
+    }
+    const pinned = Array.from(new Set([...(state.preferences.pinned_domains || []), key]));
+    els.newDomainName.value = "";
+    await saveDomainPrefs({ custom_domains: existing, pinned_domains: pinned });
+  });
+
+  // Lightbox & Artifact Dialogs
+  els.confirmDialogClose.addEventListener("click", () => els.confirmDialog.close("cancel"));
+  els.lightboxCloseBtn.addEventListener("click", () => els.lightboxDialog.close("cancel"));
+  els.artifactCloseBtn.addEventListener("click", () => {
+    els.artifactFrame.src = "about:blank";
+    els.artifactDialog.close("cancel");
+  });
+  els.artifactDeleteBtn.addEventListener("click", async () => {
+    const lsn = state.activeLesson;
+    const art = state.activeArtifact;
+    if (!lsn || !art) return;
+    els.artifactDialog.close("cancel");
+    const ok = await openConfirmDialog({
+      title: "Delete interactive visual?",
+      message: `Remove “${art.title}” from this lesson?`,
+      confirmLabel: "Delete",
+    });
+    if (!ok) return;
+    try {
+      const res = await apiJson(
+        `/api/lessons/${encodeURIComponent(lsn.id)}/artifacts/${encodeURIComponent(art.slug)}`,
+        { method: "DELETE" },
+      );
+      lsn.artifacts = res.artifacts || [];
+      renderLessonArtifacts(lsn);
+      showToast("Interactive visual deleted.", { durationMs: 2400 });
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+
+  // AI Guide Drawer Composer & Streaming Ergonomics
+  els.advisorMessages.addEventListener("wheel", () => {
+    state.advisorAutoScroll = false;
+  }, { passive: true });
+  els.advisorMessages.addEventListener("touchmove", () => {
+    state.advisorAutoScroll = false;
+  }, { passive: true });
+
+  if (!CSS.supports("field-sizing", "content")) {
+    els.advisorInput.addEventListener("input", () => {
+      els.advisorInput.style.height = "auto";
+      els.advisorInput.style.height = `${Math.min(200, els.advisorInput.scrollHeight)}px`;
+    });
+  }
+
+  els.advisorInput.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter" && !ev.shiftKey) {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      ev.preventDefault();
+      els.advisorForm.requestSubmit();
+    }
+  });
+  els.advisorForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    const txt = els.advisorInput.value.trim();
+    if (!txt) return;
+    els.advisorInput.value = "";
+    sendAdvisorMessage(txt);
+  });
+  els.advisorCancelBtn.addEventListener("click", async () => {
+    if (!state.activeThreadId) return;
+    await apiJson(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}/cancel`, {
+      method: "POST",
+    }).catch(() => {});
+  });
+  els.chatResetBtn.addEventListener("click", async () => {
+    try {
+      const created = await apiJson("/api/advisor/threads", {
+        method: "POST",
+        body: {
+          lesson_id: state.activeLesson?.id || null,
+          title: state.activeLesson ? state.activeLesson.title : "Curiosity Guide",
+        },
+      });
+      state.advisorThreads.unshift(created.thread);
+      state.activeThreadId = created.thread.id;
+      renderAdvisorThreadSelect();
+      await loadActiveAdvisorThread();
+    } catch (err) {
+      showToast(err.message);
+    }
+  });
+  els.chatThreadSelect.addEventListener("change", () => {
+    state.activeThreadId = els.chatThreadSelect.value;
+    loadActiveAdvisorThread();
+  });
+  els.chatDeleteThreadBtn.addEventListener("click", async () => {
+    if (!state.activeThreadId) return;
+    await apiJson(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}`, {
+      method: "DELETE",
+    }).catch(() => {});
+    state.advisorThreads = state.advisorThreads.filter((t) => t.id !== state.activeThreadId);
+    state.activeThreadId = state.advisorThreads[0]?.id || null;
+    await ensureAdvisorThreadsLoaded();
+  });
+  els.advisorModelSelect.addEventListener("change", () => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.advisorModel, els.advisorModelSelect.value);
+    } catch {
+      // ignore
+    }
+  });
+
+  // postMessage bridge from isolated interactive HTML artifacts
+  window.addEventListener("message", (ev) => {
+    const data = ev.data;
+    if (!data || typeof data !== "object") return;
+    if (data.type === "learn:context" && typeof data.summary === "string") {
+      state.artifactContext = data.summary.slice(0, 400);
+    } else if (data.type === "learn:prompt" && typeof data.prompt === "string") {
+      if (els.artifactDialog.open) els.artifactDialog.close("cancel");
+      sendAdvisorMessage(data.prompt);
+    }
+  });
+
+  // Global keyboard shortcuts (guarded when auth-gated or modal open)
+  document.addEventListener("keydown", (ev) => {
+    if (els.appShell.hidden) return;
+    if (document.querySelector("dialog:modal")) return;
+
+    if ((ev.metaKey || ev.ctrlKey) && ev.key === ".") {
+      ev.preventDefault();
+      setAdvisorOpen(!state.advisorOpen);
+      return;
+    }
+    if (ev.key === "Escape" && state.advisorOpen && window.matchMedia("(max-width: 960px)").matches) {
+      setAdvisorOpen(false);
+      return;
+    }
+
+    const active = document.activeElement;
+    const inEditable =
+      active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable);
+    if (inEditable) return;
+
+    if (ev.key === "a") {
+      ev.preventDefault();
+      setAdvisorOpen(!state.advisorOpen);
+    } else if (ev.key === "n") {
+      ev.preventDefault();
+      goNewTopic();
+    } else if (state.activeTab === "review" && state.reviewView === "session" && state.reviewQueue[state.reviewIndex]) {
+      if (ev.key === " ") {
+        ev.preventDefault();
+        flipFlashcard();
+      } else if (state.reviewFlipped && ["1", "2", "3", "4"].includes(ev.key)) {
+        ev.preventDefault();
+        gradeCurrentCard(Number(ev.key));
+      }
+    } else if (ev.key === "1") {
+      switchTab("explore");
+    } else if (ev.key === "2") {
+      switchTab("review");
+    } else if (ev.key === "3") {
+      switchTab("atlas");
+    }
+  });
+
+  window.addEventListener("hashchange", () => {
+    if (!els.appShell.hidden) applyHashState({ resetDefaults: true });
+  });
+  window.addEventListener("online", () => syncPendingOfflineReviews({ quiet: false }));
+  window.addEventListener("beforeunload", flushPendingDeletes);
+}
+
+async function bootstrapApp() {
+  let me;
+  try {
+    me = await apiJson("/api/auth/me");
+  } catch {
+    showAuthGate("Could not reach server.");
+    return;
+  }
+
+  state.googleClientId = me.google_oauth_client_id || "";
+  state.devBypassEnabled = Boolean(me.dev_bypass_enabled);
+  state.artifactOrigin = me.artifact_origin || "";
+  state.youtubeEnabled = Boolean(me.youtube_enabled);
+
+  if (!me.authenticated) {
+    showAuthGate();
+    return;
+  }
+
+  state.user = me.user;
+  state.suite = me.suite || null;
+  state.preferences = me.preferences || state.preferences;
+  state.continueLesson = me.continue_lesson || null;
+  state.dueCount = me.due_count || 0;
+  state.totalCards = me.total_cards || 0;
+  state.models = me.models || [];
+
+  els.authView.hidden = true;
+  els.appShell.hidden = false;
+
+  // Populate AI Guide model picker
+  els.advisorModelSelect.replaceChildren();
+  const savedModel = (() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.advisorModel) || "auto";
+    } catch {
+      return "auto";
+    }
+  })();
+  for (const m of state.models) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.label;
+    opt.selected = m.id === savedModel;
+    els.advisorModelSelect.append(opt);
+  }
+
+  renderSuiteSwitcher();
+  updateFastModeUI();
+  updateDueBadges();
+
+  // Desktop remembers advisor open state; mobile defaults closed
+  const isDesktop = window.matchMedia("(min-width: 961px)").matches;
+  const savedOpen = (() => {
+    try {
+      return localStorage.getItem(STORAGE_KEYS.advisorOpen) === "1";
+    } catch {
+      return false;
+    }
+  })();
+  setAdvisorOpen(isDesktop && savedOpen);
+
+  await loadDomains();
+  await syncPendingOfflineReviews({ quiet: true });
+  await applyHashState({ resetDefaults: false });
+}
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
+wireEvents();
+bootstrapApp();

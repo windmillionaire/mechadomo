@@ -1,0 +1,1095 @@
+"""Direct Gemini JSON pipelines for Learn: topic deals, structured lessons, deep-dives, cards, quizzes & illustrations."""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import re
+from typing import Any
+from xml.etree import ElementTree as ET
+
+import requests
+
+from app.config import Settings
+from app.domains import fallback_topic_picks
+
+logger = logging.getLogger("learn.ai")
+
+GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
+
+ADULT_VOICE = """Voice and audience rules (MANDATORY):
+- Target audience is ALWAYS a sharp, college-educated adult reading for genuine curiosity.
+- Never alter or downgrade the target audience, even when choosing a shorter length or tighter scope.
+- Write peer-to-peer: crisp, concrete, intellectually substantive, and vivid — like a top-tier museum wall essay or longform explainer.
+- Zero textbook clichés, zero condescension, zero filler ("Let's dive in!", "Fascinating question!", "In summary", exclamation marks, or pep talk).
+- Anchor abstractions in concrete examples, historical actors, specific mechanisms, or visual mental models.
+- Never invent fabricated citations, fake dates, or bogus statistics. Distinguish consensus fact from scholarly debate.
+- Adapt the number of sections and length naturally to fit the subject — never pad a tight concept or rush a rich one."""
+
+# ── Response Schemas ────────────────────────────────────────────────────────
+
+TOPIC_DEAL_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "topics": {
+            "type": "ARRAY",
+            "description": "4 concrete, snack-sized topics within the requested domain — specific enough to wrap your head around as one coherent 'thing' (e.g. 'Mannerism', 'Noether's Theorem', 'The Bretton Woods System'), not vague mega-surveys.",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "title": {"type": "STRING", "description": "Crisp specific topic title (2-6 words)."},
+                    "hook": {"type": "STRING", "description": "One sharp, intriguing sentence explaining why this is worth knowing right now."},
+                    "angle": {"type": "STRING", "description": "Short 2-3 word label for the lens (e.g., 'Art movement', 'Mental model', 'Turning point', 'Hidden mechanism')."},
+                },
+                "required": ["title", "hook", "angle"],
+            },
+        }
+    },
+    "required": ["topics"],
+}
+
+THREAD_ITEM_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING", "description": "Specific rabbit-hole topic worth its own lesson (2-6 words)."},
+        "teaser": {"type": "STRING", "description": "Short 6-14 word teaser explaining the connection."},
+        "domain_key": {"type": "STRING", "description": "Best-fitting domain key (e.g. history, art, science, biology, architecture, philosophy, music, economics, math, psychology, literature, tech, politics, film, earth, food, medicine, geography)."},
+    },
+    "required": ["title", "teaser", "domain_key"],
+}
+
+LESSON_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING", "description": "Canonical crisp topic title."},
+        "subtitle": {"type": "STRING", "description": "Sharp 1-line framing subtitle (<= 18 words)."},
+        "domain_key": {"type": "STRING", "description": "Best-fitting broad domain key."},
+        "domain_name": {"type": "STRING", "description": "Human-readable broad domain name."},
+        "hook": {"type": "STRING", "description": "2-3 gripping sentences that establish why this concept/event matters and what tension or puzzle sits at its core."},
+        "sections": {
+            "type": "ARRAY",
+            "description": "3 to 5 scannable, intellectually substantive sections adapted naturally to the topic.",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "heading": {"type": "STRING", "description": "Distinctive, concrete section heading."},
+                    "body_md": {"type": "STRING", "description": "1-3 tight paragraphs (or crisp bullets where helpful) in clean Markdown. Concrete, vivid, college-educated adult level."},
+                    "svg_markup": {"type": "STRING", "description": "Optional clean, minimalist inline <svg viewBox='0 0 640 300' ...> conceptual diagram ONLY when a spatial/structural diagram genuinely clarifies this section (e.g. composition grid, timeline, mechanism, tradeoff). Use currentColor and CSS variables var(--accent), var(--border), var(--muted), var(--surface-2). Otherwise empty string."},
+                    "svg_caption": {"type": "STRING", "description": "Short caption if svg_markup is present, else empty string."},
+                    "threads": {
+                        "type": "ARRAY",
+                        "description": "1-2 clickable rabbit-hole sub-topics naturally spinning out of this section.",
+                        "items": THREAD_ITEM_SCHEMA,
+                    },
+                },
+                "required": ["heading", "body_md", "svg_markup", "svg_caption", "threads"],
+            },
+        },
+        "connections": {"type": "STRING", "description": "One tight paragraph explaining how this topic echoes in other fields or still shows up today."},
+        "key_takeaways": {
+            "type": "ARRAY",
+            "description": "3-4 crisp mental-model takeaways worth retaining.",
+            "items": {"type": "STRING"},
+        },
+        "threads": {
+            "type": "ARRAY",
+            "description": "3-4 juicy next rabbit holes spanning adjacent or surprising angles.",
+            "items": THREAD_ITEM_SCHEMA,
+        },
+        "wikimedia_queries": {
+            "type": "ARRAY",
+            "description": "0 to 2 very specific Wikimedia Commons search queries ONLY if real public-domain paintings, historical photographs, architecture, organisms, or maps would enrich this topic (e.g. 'Parmigianino Madonna with the Long Neck', 'Notre Dame flying buttresses'). Empty array for abstract concepts.",
+            "items": {"type": "STRING"},
+        },
+    },
+    "required": [
+        "title",
+        "subtitle",
+        "domain_key",
+        "domain_name",
+        "hook",
+        "sections",
+        "connections",
+        "key_takeaways",
+        "threads",
+        "wikimedia_queries",
+    ],
+}
+
+DEEPEN_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "sections": {
+            "type": "ARRAY",
+            "description": "2 to 3 deeper, more rigorous sections exploring underlying mechanisms, scholarly debates, primary-source nuance, or edge cases without repeating the existing lesson.",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "heading": {"type": "STRING"},
+                    "body_md": {"type": "STRING"},
+                    "svg_markup": {"type": "STRING"},
+                    "svg_caption": {"type": "STRING"},
+                    "threads": {"type": "ARRAY", "items": THREAD_ITEM_SCHEMA},
+                },
+                "required": ["heading", "body_md", "svg_markup", "svg_caption", "threads"],
+            },
+        },
+        "extra_takeaways": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "extra_threads": {"type": "ARRAY", "items": THREAD_ITEM_SCHEMA},
+    },
+    "required": ["sections", "extra_takeaways", "extra_threads"],
+}
+
+EXPANSION_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING", "description": "Crisp 3-7 word heading for this inline zoom-in."},
+        "body_md": {"type": "STRING", "description": "1-2 tight, rich paragraphs (plus optional crisp bullet points) zooming deeper into the mechanics, story, or nuance of this specific section."},
+        "threads": {
+            "type": "ARRAY",
+            "description": "2-3 clickable rabbit-hole threads spinning off from this zoom-in.",
+            "items": THREAD_ITEM_SCHEMA,
+        },
+    },
+    "required": ["title", "body_md", "threads"],
+}
+
+CARD_DRAFT_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "front": {"type": "STRING", "description": "A sharp, unambiguous active-recall prompt or conceptual question (<= 24 words) that tests genuine understanding rather than trivial trivia."},
+        "back": {"type": "STRING", "description": "Crisp, memorable answer (1-3 sentences max) that nails the core mechanism or distinguishing feature."},
+        "hint": {"type": "STRING", "description": "Optional short memory cue/trigger (<= 10 words) or empty string."},
+    },
+    "required": ["front", "back", "hint"],
+}
+
+QUIZ_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "questions": {
+            "type": "ARRAY",
+            "description": "4 questions total: 3 conceptual/scenario multiple-choice questions ('mc') + 1 concise active-recall synthesis question ('short').",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "id": {"type": "STRING", "description": "q1, q2, q3, q4"},
+                    "type": {"type": "STRING", "enum": ["mc", "short"]},
+                    "prompt": {"type": "STRING", "description": "Sharp, non-trivial question testing genuine grasp of the lesson."},
+                    "options": {
+                        "type": "ARRAY",
+                        "description": "4 plausible options for 'mc' questions; empty array for 'short'.",
+                        "items": {"type": "STRING"},
+                    },
+                    "correct_index": {"type": "INTEGER", "description": "0-based index of the correct option for 'mc'; -1 for 'short'."},
+                    "explanation": {"type": "STRING", "description": "1-2 sentence explanation of why the answer holds (also used as reference takeaway for 'short')."},
+                    "card_front": {"type": "STRING", "description": "Ready-to-save flashcard front distilled from this question."},
+                    "card_back": {"type": "STRING", "description": "Ready-to-save flashcard back distilled from this question."},
+                },
+                "required": ["id", "type", "prompt", "options", "correct_index", "explanation", "card_front", "card_back"],
+            },
+        }
+    },
+    "required": ["questions"],
+}
+
+SHORT_GRADE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "verdict": {"type": "STRING", "enum": ["strong", "partial", "missed"]},
+        "feedback": {"type": "STRING", "description": "1-2 crisp sentences reacting directly to what the reader got right and any key nuance missed."},
+        "ideal_takeaway": {"type": "STRING", "description": "One tight synthesis sentence."},
+    },
+    "required": ["verdict", "feedback", "ideal_takeaway"],
+}
+
+
+# ── SVG Sanitizer (Defense in Depth) ────────────────────────────────────────
+
+_ALLOWED_SVG_TAGS = frozenset(
+    {
+        "svg",
+        "g",
+        "path",
+        "rect",
+        "circle",
+        "ellipse",
+        "line",
+        "polyline",
+        "polygon",
+        "text",
+        "tspan",
+        "defs",
+        "marker",
+        "title",
+        "desc",
+        "lineargradient",
+        "radialgradient",
+        "stop",
+        "clippath",
+    }
+)
+_ALLOWED_SVG_ATTRS = frozenset(
+    {
+        "viewbox",
+        "width",
+        "height",
+        "xmlns",
+        "role",
+        "aria-label",
+        "x",
+        "y",
+        "x1",
+        "y1",
+        "x2",
+        "y2",
+        "cx",
+        "cy",
+        "r",
+        "rx",
+        "ry",
+        "d",
+        "points",
+        "fill",
+        "fill-opacity",
+        "stroke",
+        "stroke-width",
+        "stroke-dasharray",
+        "stroke-linecap",
+        "stroke-linejoin",
+        "stroke-opacity",
+        "opacity",
+        "transform",
+        "font-size",
+        "font-weight",
+        "font-family",
+        "text-anchor",
+        "dominant-baseline",
+        "dx",
+        "dy",
+        "id",
+        "offset",
+        "stop-color",
+        "stop-opacity",
+        "markerwidth",
+        "markerheight",
+        "refx",
+        "refy",
+        "orient",
+        "marker-end",
+        "marker-start",
+        "clip-path",
+        "preserveaspectratio",
+    }
+)
+_DANGEROUS_VAL_RE = re.compile(r"(javascript:|data:|vbscript:|expression\(|url\(\s*['\"]?https?:)", re.IGNORECASE)
+_SVG_FENCE_RE = re.compile(r"^```(?:svg|xml|html)?\s*|\s*```$", re.IGNORECASE)
+
+
+def sanitize_svg(raw: str | None) -> str:
+    """Strictly allowlist-sanitize an inline SVG diagram so untrusted markup cannot run scripts or fetch external URLs."""
+    text = _SVG_FENCE_RE.sub("", (raw or "").strip()).strip()
+    if not text or "<svg" not in text.lower():
+        return ""
+    start = text.lower().find("<svg")
+    end = text.lower().rfind("</svg>")
+    if start < 0 or end < 0:
+        return ""
+    candidate = text[start : end + 6]
+    if len(candidate) > 35_000:
+        return ""
+    try:
+        root = ET.fromstring(candidate)
+    except ET.ParseError:
+        return ""
+
+    def _local_name(tag: str) -> str:
+        if "}" in tag:
+            return tag.rsplit("}", 1)[1].lower()
+        return tag.lower()
+
+    if _local_name(root.tag) != "svg":
+        return ""
+
+    def _clean(elem: ET.Element) -> ET.Element | None:
+        tag_name = _local_name(elem.tag)
+        if tag_name not in _ALLOWED_SVG_TAGS:
+            return None
+        new_el = ET.Element(tag_name)
+        new_el.text = elem.text
+        new_el.tail = elem.tail
+        for k, v in elem.attrib.items():
+            attr_name = _local_name(k)
+            if attr_name.startswith("on") or attr_name not in _ALLOWED_SVG_ATTRS:
+                continue
+            val = str(v or "").strip()
+            if _DANGEROUS_VAL_RE.search(val):
+                continue
+            # Restore canonical camelCase for key SVG attrs
+            canonical = {
+                "viewbox": "viewBox",
+                "markerwidth": "markerWidth",
+                "markerheight": "markerHeight",
+                "refx": "refX",
+                "refy": "refY",
+                "preserveaspectratio": "preserveAspectRatio",
+            }.get(attr_name, attr_name)
+            new_el.set(canonical, val)
+        for child in list(elem):
+            cleaned = _clean(child)
+            if cleaned is not None:
+                new_el.append(cleaned)
+        return new_el
+
+    cleaned_root = _clean(root)
+    if cleaned_root is None:
+        return ""
+    if "viewBox" not in cleaned_root.attrib:
+        cleaned_root.set("viewBox", "0 0 640 300")
+    cleaned_root.set("xmlns", "http://www.w3.org/2000/svg")
+    # Remove fixed pixel width/height so CSS scales responsively
+    cleaned_root.attrib.pop("width", None)
+    cleaned_root.attrib.pop("height", None)
+    return ET.tostring(cleaned_root, encoding="unicode")
+
+
+# ── Low-Level Gemini Helpers ────────────────────────────────────────────────
+
+
+def _extract_usage(data: dict[str, Any]) -> dict[str, int]:
+    meta = data.get("usageMetadata") or {}
+    in_tok = int(meta.get("promptTokenCount") or 0)
+    out_tok = int(meta.get("candidatesTokenCount") or 0)
+    cached_tok = int(meta.get("cachedContentTokenCount") or 0)
+    tot_tok = int(meta.get("totalTokenCount") or (in_tok + out_tok))
+    return {
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cached_tokens": cached_tok,
+        "total_tokens": tot_tok,
+    }
+
+
+def _strip_json_fences(raw: str) -> str:
+    txt = (raw or "").strip()
+    if txt.startswith("```"):
+        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s*```$", "", txt)
+    return txt.strip()
+
+
+def call_gemini_json(
+    settings: Settings,
+    *,
+    model: str,
+    system_instruction: str,
+    user_prompt: str,
+    response_schema: dict[str, Any],
+    thinking_level: str = "",
+    temperature: float = 0.7,
+    timeout: int = 75,
+) -> tuple[dict[str, Any] | None, dict[str, int], str]:
+    """Call Gemini REST API requesting strict JSON; returns (parsed_dict_or_None, usage, model_used)."""
+    api_key = (settings.gemini_api_key or "").strip()
+    if not api_key:
+        return None, {}, ""
+
+    gen_cfg: dict[str, Any] = {
+        "temperature": temperature,
+        "responseMimeType": "application/json",
+        "responseSchema": response_schema,
+    }
+    if thinking_level and "neon" in model.lower():
+        gen_cfg["thinkingConfig"] = {"thinkingLevel": thinking_level.upper()}
+
+    payload = {
+        "systemInstruction": {"parts": [{"text": system_instruction}]},
+        "contents": [{"role": "user", "parts": [{"text": user_prompt}]}],
+        "generationConfig": gen_cfg,
+    }
+    url = f"{GEMINI_API_BASE}/{model}:generateContent"
+    try:
+        resp = requests.post(
+            url,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            json=payload,
+            timeout=timeout,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Gemini JSON call failed (%s) on %s: %s", resp.status_code, model, resp.text[:300])
+            return None, {}, model
+        data = resp.json()
+        usage = _extract_usage(data)
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return None, usage, model
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought"))
+        parsed = json.loads(_strip_json_fences(text))
+        if isinstance(parsed, dict):
+            return parsed, usage, model
+        return None, usage, model
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        logger.warning("Gemini JSON call error on %s: %s", model, exc)
+        return None, {}, model
+
+
+# ── High-Level Learn AI Pipelines ───────────────────────────────────────────
+
+
+def _clean_threads(raw_threads: Any, default_domain: str = "general") -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    seen: set[str] = set()
+    if not isinstance(raw_threads, list):
+        return out
+    for item in raw_threads:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()[:120]
+        if not title or title.lower() in seen:
+            continue
+        seen.add(title.lower())
+        out.append(
+            {
+                "title": title,
+                "teaser": str(item.get("teaser") or "").strip()[:180],
+                "domain_key": str(item.get("domain_key") or default_domain).strip().lower() or default_domain,
+            }
+        )
+    return out[:6]
+
+
+def deal_topics(
+    settings: Settings,
+    *,
+    domain: dict[str, Any],
+    explored_titles: list[str] | None = None,
+    count: int = 4,
+) -> tuple[list[dict[str, str]], dict[str, int], str]:
+    """Ask Helium to pitch 3-4 concrete, snack-sized topics in a broad domain."""
+    domain_key = str(domain.get("key") or "general")
+    domain_name = str(domain.get("name") or "General Knowledge")
+    explored = [t.strip() for t in (explored_titles or []) if t.strip()][:50]
+
+    avoid_block = (
+        "\nAlready explored by this reader (DO NOT repeat or closely duplicate these):\n- "
+        + "\n- ".join(explored)
+        if explored
+        else ""
+    )
+    prompt = (
+        f"Broad domain: {domain_name} ({domain.get('blurb') or ''})\n"
+        f"Pick {count} distinct, concrete, snack-sized topics inside this domain that a curious "
+        "college-educated adult can wrap their mind around as one memorable 'thing' — e.g., a distinct "
+        "movement, theorem, turning point, mechanism, technique, or intellectual puzzle.\n"
+        "Mix well-known cornerstones with at least 1-2 surprising, lesser-known gems. "
+        "Avoid overly broad textbook chapters like 'Ancient Rome' or 'Quantum Mechanics'."
+        f"{avoid_block}"
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=settings.fast_model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=TOPIC_DEAL_SCHEMA,
+        temperature=0.95,
+        timeout=30,
+    )
+    if parsed and isinstance(parsed.get("topics"), list) and parsed["topics"]:
+        seen = {t.lower() for t in explored}
+        picks: list[dict[str, str]] = []
+        for item in parsed["topics"]:
+            if not isinstance(item, dict):
+                continue
+            title = str(item.get("title") or "").strip()[:120]
+            hook = str(item.get("hook") or "").strip()[:240]
+            angle = str(item.get("angle") or "Concept").strip()[:40]
+            if not title or title.lower() in seen:
+                continue
+            seen.add(title.lower())
+            picks.append(
+                {
+                    "title": title,
+                    "hook": hook,
+                    "angle": angle,
+                    "domain_key": domain_key,
+                    "domain_name": domain_name,
+                }
+            )
+        if picks:
+            return picks[:count], usage, model_used
+
+    return (
+        fallback_topic_picks(domain, explored_titles=set(explored), count=count),
+        usage,
+        "fallback",
+    )
+
+
+def generate_lesson(
+    settings: Settings,
+    *,
+    topic: str,
+    domain_key: str = "general",
+    domain_name: str = "General",
+    parent_context: str = "",
+    deep: bool = False,
+    fast_mode: bool = False,
+) -> tuple[dict[str, Any], dict[str, int], str]:
+    """Generate a structured, topic-adaptive adult lesson (with optional inline SVG & Wikimedia cues)."""
+    model = settings.fast_model if fast_mode else settings.lesson_model
+    thinking = "MEDIUM" if deep else "LOW"
+    depth_instruction = (
+        "Go noticeably deeper than an overview: include key mechanisms, historiography or competing schools of thought, concrete primary examples, and subtle edge cases."
+        if deep
+        else "Keep it crisp, vivid, and snackable (~3-5 minute read) while still intellectually substantive."
+    )
+    parent_block = (
+        f"\nRabbit-hole context: the reader branched here from '{parent_context}'. "
+        "Acknowledge the thread smoothly without over-explaining the parent topic."
+        if parent_context
+        else ""
+    )
+    prompt = (
+        f"Topic to explain: {topic.strip()}\n"
+        f"Suggested broad domain: {domain_name} (key: {domain_key})\n"
+        f"{depth_instruction}{parent_block}\n\n"
+        "Guidelines:\n"
+        "- Choose the natural section structure and length for this specific topic (typically 3-5 sections).\n"
+        "- Keep each section tight and scannable for comfortable reading on a phone as well as desktop.\n"
+        "- Include an inline SVG diagram (`svg_markup`) in at most ONE section ONLY if a crisp schematic/layout/timeline genuinely makes the concept click (use clean geometric shapes, legible 12-14px sans labels, viewBox='0 0 640 300', colors using currentColor / var(--accent) / var(--muted) / var(--border)). Otherwise leave `svg_markup` empty.\n"
+        "- Populate `wikimedia_queries` with 1-2 exact, specific Wikimedia Commons search queries ONLY when real-world paintings, historical photos, architecture, artifacts, or species meaningfully illustrate the topic."
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=LESSON_SCHEMA,
+        thinking_level=thinking,
+        temperature=0.65,
+        timeout=90,
+    )
+    if parsed and isinstance(parsed.get("sections"), list) and parsed["sections"]:
+        clean_sections: list[dict[str, Any]] = []
+        for idx, sec in enumerate(parsed["sections"][:7]):
+            if not isinstance(sec, dict):
+                continue
+            body = str(sec.get("body_md") or "").strip()
+            if not body:
+                continue
+            svg = sanitize_svg(str(sec.get("svg_markup") or ""))
+            clean_sections.append(
+                {
+                    "heading": str(sec.get("heading") or f"Part {idx + 1}").strip()[:160],
+                    "body_md": body,
+                    "svg_markup": svg,
+                    "svg_caption": str(sec.get("svg_caption") or "").strip()[:240] if svg else "",
+                    "threads": _clean_threads(sec.get("threads"), domain_key)[:3],
+                }
+            )
+        if clean_sections:
+            d_key = str(parsed.get("domain_key") or domain_key).strip().lower() or domain_key
+            d_name = str(parsed.get("domain_name") or domain_name).strip() or domain_name
+            wiki_q = [
+                str(q).strip()[:120]
+                for q in (parsed.get("wikimedia_queries") or [])
+                if str(q).strip()
+            ][:2]
+            return (
+                {
+                    "title": str(parsed.get("title") or topic).strip()[:180],
+                    "subtitle": str(parsed.get("subtitle") or "").strip()[:240],
+                    "domain_key": d_key,
+                    "domain_name": d_name,
+                    "hook": str(parsed.get("hook") or "").strip(),
+                    "sections": clean_sections,
+                    "connections": str(parsed.get("connections") or "").strip(),
+                    "key_takeaways": [
+                        str(t).strip()[:240]
+                        for t in (parsed.get("key_takeaways") or [])
+                        if str(t).strip()
+                    ][:5],
+                    "threads": _clean_threads(parsed.get("threads"), d_key)[:5],
+                    "wikimedia_queries": wiki_q,
+                },
+                usage,
+                model_used,
+            )
+
+    # Clean deterministic fallback when offline / no API key configured
+    clean_topic = topic.strip() or "Curiosity Topic"
+    fallback = {
+        "title": clean_topic,
+        "subtitle": f"A focused mental model inside {domain_name}",
+        "domain_key": domain_key,
+        "domain_name": domain_name,
+        "hook": (
+            f"{clean_topic} sits at an interesting crossroads in {domain_name.lower()}. "
+            "Configure GEMINI_API_KEY to generate full live lessons, deep-dives, and quizzes."
+        ),
+        "sections": [
+            {
+                "heading": "Core Idea",
+                "body_md": (
+                    f"**{clean_topic}** can be understood by isolating the central tension or mechanism "
+                    "that separates it from neighboring ideas."
+                ),
+                "svg_markup": "",
+                "svg_caption": "",
+                "threads": [
+                    {
+                        "title": f"Origins of {clean_topic}",
+                        "teaser": "Trace the earliest historical roots behind the idea.",
+                        "domain_key": domain_key,
+                    }
+                ],
+            },
+            {
+                "heading": "Why It Matters",
+                "body_md": (
+                    "Once you recognize the underlying pattern, you start spotting its fingerprints "
+                    "across adjacent fields and contemporary debates."
+                ),
+                "svg_markup": "",
+                "svg_caption": "",
+                "threads": [],
+            },
+        ],
+        "connections": f"Connects broader patterns in {domain_name} to adjacent disciplines.",
+        "key_takeaways": [
+            f"Identify the defining mechanism behind {clean_topic}.",
+            "Connect concrete examples back to the broader structural shift.",
+        ],
+        "threads": [
+            {
+                "title": f"Counterarguments to {clean_topic}",
+                "teaser": "Where critics pushed back and what came next.",
+                "domain_key": domain_key,
+            }
+        ],
+        "wikimedia_queries": [],
+    }
+    return fallback, usage, "fallback"
+
+
+def deepen_lesson(
+    settings: Settings,
+    *,
+    lesson_bundle: dict[str, Any],
+    fast_mode: bool = False,
+) -> tuple[dict[str, Any], dict[str, int], str]:
+    """Generate 2-3 additional rigorous sections for '+ More in depth'."""
+    model = settings.fast_model if fast_mode else settings.lesson_model
+    existing_headings = [s["heading"] for s in lesson_bundle.get("sections", [])]
+    summary_text = "\n".join(
+        f"- {s['heading']}: {s['body_md'][:260]}" for s in lesson_bundle.get("sections", [])[:8]
+    )
+    prompt = (
+        f"Lesson title: {lesson_bundle['title']} ({lesson_bundle['domain_name']})\n"
+        f"Existing sections already read:\n{summary_text}\n\n"
+        "The reader clicked '+ More in depth'. Add 2-3 genuinely deeper sections that go beyond the "
+        "overview: e.g., primary mechanisms, historiographical or theoretical debates, edge cases, "
+        "counterintuitive consequences, or technical/structural detail. Do NOT repeat points already "
+        f"covered in {', '.join(existing_headings)}."
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=DEEPEN_SCHEMA,
+        thinking_level="MEDIUM",
+        temperature=0.6,
+        timeout=90,
+    )
+    if parsed and isinstance(parsed.get("sections"), list) and parsed["sections"]:
+        clean_sections: list[dict[str, Any]] = []
+        for idx, sec in enumerate(parsed["sections"][:4]):
+            if not isinstance(sec, dict):
+                continue
+            body = str(sec.get("body_md") or "").strip()
+            if not body:
+                continue
+            svg = sanitize_svg(str(sec.get("svg_markup") or ""))
+            clean_sections.append(
+                {
+                    "heading": str(sec.get("heading") or f"Deeper Angle {idx + 1}").strip()[:160],
+                    "body_md": body,
+                    "svg_markup": svg,
+                    "svg_caption": str(sec.get("svg_caption") or "").strip()[:240] if svg else "",
+                    "threads": _clean_threads(sec.get("threads"), lesson_bundle["domain_key"])[:3],
+                }
+            )
+        if clean_sections:
+            return (
+                {
+                    "sections": clean_sections,
+                    "extra_takeaways": [
+                        str(t).strip()[:240]
+                        for t in (parsed.get("extra_takeaways") or [])
+                        if str(t).strip()
+                    ][:4],
+                    "extra_threads": _clean_threads(
+                        parsed.get("extra_threads"), lesson_bundle["domain_key"]
+                    )[:4],
+                },
+                usage,
+                model_used,
+            )
+
+    return (
+        {
+            "sections": [
+                {
+                    "heading": f"Nuances & Debates in {lesson_bundle['title']}",
+                    "body_md": (
+                        "A deeper layer examines the primary tensions, boundary conditions, and competing "
+                        "interpretations that experts still argue over."
+                    ),
+                    "svg_markup": "",
+                    "svg_caption": "",
+                    "threads": [],
+                }
+            ],
+            "extra_takeaways": [],
+            "extra_threads": [],
+        },
+        usage,
+        "fallback",
+    )
+
+
+def expand_section(
+    settings: Settings,
+    *,
+    lesson_bundle: dict[str, Any],
+    section: dict[str, Any],
+    focus: str = "",
+    fast_mode: bool = False,
+) -> tuple[dict[str, Any], dict[str, int], str]:
+    """Gear 1 inline 'More on this' zoom-in on a specific lesson section."""
+    model = settings.fast_model if fast_mode else settings.lesson_model
+    existing_exp = [e.get("title", "") for e in section.get("expansions", [])]
+    avoid = f"\nAlready expanded on this section (go further, don't repeat): {', '.join(existing_exp)}" if existing_exp else ""
+    focus_line = f"\nSpecific reader question/focus: {focus.strip()}" if focus.strip() else ""
+    prompt = (
+        f"Lesson: {lesson_bundle['title']} ({lesson_bundle['domain_name']})\n"
+        f"Section heading: {section['heading']}\n"
+        f"Section text:\n{section['body_md']}\n"
+        f"{focus_line}{avoid}\n\n"
+        "The reader clicked 'More on this'. Give a tight, illuminating 1-2 paragraph zoom-in that unpacks "
+        "a concrete example, underlying mechanism, or surprising consequence of this section, plus 2-3 "
+        "clickable rabbit-hole thread chips that could each become their own standalone lesson."
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=EXPANSION_SCHEMA,
+        thinking_level="LOW",
+        temperature=0.7,
+        timeout=60,
+    )
+    if parsed and str(parsed.get("body_md") or "").strip():
+        return (
+            {
+                "title": str(parsed.get("title") or f"Closer look: {section['heading']}").strip()[:160],
+                "body_md": str(parsed.get("body_md") or "").strip(),
+                "threads": _clean_threads(parsed.get("threads"), lesson_bundle["domain_key"])[:3],
+            },
+            usage,
+            model_used,
+        )
+
+    return (
+        {
+            "title": f"Closer look: {section['heading']}",
+            "body_md": (
+                f"Zooming into **{section['heading']}** highlights the specific historical and conceptual "
+                f"mechanics driving {lesson_bundle['title']}."
+            ),
+            "threads": [
+                {
+                    "title": f"{section['heading']} in detail",
+                    "teaser": "Spin this thread off into its own dedicated lesson.",
+                    "domain_key": lesson_bundle["domain_key"],
+                }
+            ],
+        },
+        usage,
+        "fallback",
+    )
+
+
+def draft_flashcard(
+    settings: Settings,
+    *,
+    lesson_title: str,
+    domain_name: str,
+    source_heading: str,
+    source_text: str,
+) -> tuple[dict[str, str], dict[str, int], str]:
+    """Use Helium to draft a crisp memory-trigger flashcard for inline confirmation."""
+    prompt = (
+        f"Lesson: {lesson_title} ({domain_name})\n"
+        f"Section: {source_heading}\n"
+        f"Excerpt:\n{source_text[:1800]}\n\n"
+        "Draft ONE high-retention spaced-repetition flashcard (Anki style) for a college-educated adult. "
+        "Front: a crisp, self-contained question or memory trigger that makes sense weeks from now without "
+        "seeing the lesson (explicitly name the concept/movement/person). "
+        "Back: concise, punchy answer capturing the exact mechanism or takeaway."
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=settings.fast_model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=CARD_DRAFT_SCHEMA,
+        temperature=0.45,
+        timeout=30,
+    )
+    if parsed and str(parsed.get("front") or "").strip() and str(parsed.get("back") or "").strip():
+        return (
+            {
+                "front": str(parsed["front"]).strip()[:400],
+                "back": str(parsed["back"]).strip()[:900],
+                "hint": str(parsed.get("hint") or "").strip()[:200],
+            },
+            usage,
+            model_used,
+        )
+
+    clean_excerpt = " ".join(source_text.split())[:260]
+    return (
+        {
+            "front": f"In {lesson_title}, what is the core idea behind {source_heading or 'this concept'}?",
+            "back": clean_excerpt or f"Key mechanism from {lesson_title}.",
+            "hint": domain_name,
+        },
+        usage,
+        "fallback",
+    )
+
+
+def generate_quiz(
+    settings: Settings,
+    *,
+    lesson_bundle: dict[str, Any],
+) -> tuple[list[dict[str, Any]], dict[str, int], str]:
+    """Use Helium to generate a 4-question end-of-lesson quiz (3 MC + 1 optional short recall)."""
+    parts = [f"Lesson: {lesson_bundle['title']} ({lesson_bundle['domain_name']})", f"Hook: {lesson_bundle['hook']}"]
+    for sec in lesson_bundle.get("sections", []):
+        parts.append(f"\n## {sec['heading']}\n{sec['body_md'][:900]}")
+        for exp in sec.get("expansions", []):
+            parts.append(f"### Expanded note ({exp['title']}):\n{exp['body_md'][:600]}")
+    if lesson_bundle.get("connections"):
+        parts.append(f"\nConnections: {lesson_bundle['connections'][:500]}")
+
+    prompt = (
+        "\n".join(parts)
+        + "\n\nCreate a crisp 4-question end-of-lesson quiz covering the core lesson AND any expanded notes above:\n"
+        "- Questions 1-3 (`type: 'mc'`): conceptual or scenario-based multiple choice with 4 plausible options "
+        "(no jokey distractors, no 'all of the above').\n"
+        "- Question 4 (`type: 'short'`): 1 concise active-recall synthesis prompt the reader can answer in 1 sentence.\n"
+        "- For every question, include a clean `card_front` and `card_back` so the reader can save missed or favorite items straight to flashcards."
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=settings.fast_model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=QUIZ_SCHEMA,
+        temperature=0.55,
+        timeout=45,
+    )
+    if parsed and isinstance(parsed.get("questions"), list) and parsed["questions"]:
+        clean_qs: list[dict[str, Any]] = []
+        for idx, q in enumerate(parsed["questions"][:5]):
+            if not isinstance(q, dict):
+                continue
+            qtype = "short" if q.get("type") == "short" else "mc"
+            prompt_txt = str(q.get("prompt") or "").strip()
+            if not prompt_txt:
+                continue
+            opts = [str(o).strip() for o in (q.get("options") or []) if str(o).strip()][:4]
+            cidx = int(q.get("correct_index") if q.get("correct_index") is not None else 0)
+            if qtype == "mc":
+                if len(opts) < 2:
+                    continue
+                cidx = max(0, min(len(opts) - 1, cidx))
+            else:
+                opts = []
+                cidx = -1
+            clean_qs.append(
+                {
+                    "id": str(q.get("id") or f"q{idx + 1}"),
+                    "type": qtype,
+                    "prompt": prompt_txt,
+                    "options": opts,
+                    "correct_index": cidx,
+                    "explanation": str(q.get("explanation") or "").strip(),
+                    "card_front": str(q.get("card_front") or prompt_txt).strip()[:400],
+                    "card_back": str(q.get("card_back") or q.get("explanation") or "").strip()[:900],
+                }
+            )
+        if clean_qs:
+            return clean_qs, usage, model_used
+
+    title = lesson_bundle["title"]
+    first_sec = (lesson_bundle.get("sections") or [{}])[0]
+    fallback_qs = [
+        {
+            "id": "q1",
+            "type": "mc",
+            "prompt": f"Which framing best captures the core idea of {title}?",
+            "options": [
+                f"It explains the defining shift or mechanism highlighted in {first_sec.get('heading', 'the lesson')}.",
+                "It is purely a modern branding term with no historical or structural basis.",
+                "It applies only to isolated exceptions with no broader connections.",
+                "It rejects any relationship with neighboring domains.",
+            ],
+            "correct_index": 0,
+            "explanation": f"{title} centers on the core pattern outlined in {first_sec.get('heading', 'the overview')}.",
+            "card_front": f"What is the defining mechanism behind {title}?",
+            "card_back": lesson_bundle.get("hook") or f"Core idea of {title}.",
+        },
+        {
+            "id": "q2",
+            "type": "short",
+            "prompt": f"In one sentence, how would you explain {title} to a curious friend?",
+            "options": [],
+            "correct_index": -1,
+            "explanation": lesson_bundle.get("hook") or f"{title} captures a distinct concept in {lesson_bundle['domain_name']}.",
+            "card_front": f"Summarize {title} in one clear sentence.",
+            "card_back": lesson_bundle.get("hook") or f"Summary of {title}.",
+        },
+    ]
+    return fallback_qs, usage, "fallback"
+
+
+def grade_short_answer(
+    settings: Settings,
+    *,
+    lesson_title: str,
+    question: str,
+    reference_answer: str,
+    user_answer: str,
+) -> tuple[dict[str, str], dict[str, int], str]:
+    """Grade a 1-sentence short-answer quiz response quickly with Helium."""
+    if not user_answer.strip():
+        return (
+            {
+                "verdict": "missed",
+                "feedback": "Skipped — review the synthesis takeaway below.",
+                "ideal_takeaway": reference_answer,
+            },
+            {},
+            "fallback",
+        )
+    prompt = (
+        f"Lesson: {lesson_title}\n"
+        f"Question: {question}\n"
+        f"Reference explanation: {reference_answer}\n"
+        f"Reader's 1-sentence answer: {user_answer.strip()}\n\n"
+        "Grade fairly and concisely (strong / partial / missed) for a college-educated adult. "
+        "Focus on conceptual accuracy, not exact wording."
+    )
+    parsed, usage, model_used = call_gemini_json(
+        settings,
+        model=settings.fast_model,
+        system_instruction=ADULT_VOICE,
+        user_prompt=prompt,
+        response_schema=SHORT_GRADE_SCHEMA,
+        temperature=0.25,
+        timeout=30,
+    )
+    if parsed and parsed.get("verdict") in {"strong", "partial", "missed"}:
+        return (
+            {
+                "verdict": str(parsed["verdict"]),
+                "feedback": str(parsed.get("feedback") or "").strip(),
+                "ideal_takeaway": str(parsed.get("ideal_takeaway") or reference_answer).strip(),
+            },
+            usage,
+            model_used,
+        )
+    return (
+        {
+            "verdict": "partial",
+            "feedback": "Compare your phrasing with the reference synthesis below.",
+            "ideal_takeaway": reference_answer,
+        },
+        usage,
+        "fallback",
+    )
+
+
+def generate_static_illustration(
+    settings: Settings,
+    *,
+    lesson_bundle: dict[str, Any],
+    section: dict[str, Any] | None = None,
+    prompt_hint: str = "",
+) -> tuple[bytes | None, str, str, dict[str, int], str]:
+    """On-demand static conceptual illustration via Gemini native image generation API.
+
+    Returns (image_bytes_or_None, mime_type, caption, usage, model_used).
+    """
+    api_key = (settings.gemini_api_key or "").strip()
+    if not api_key:
+        return None, "", "", {}, ""
+
+    focus_title = section["heading"] if section else lesson_bundle["title"]
+    focus_context = (section["body_md"] if section else lesson_bundle["hook"])[:500]
+    hint_line = f" Extra visual request: {prompt_hint.strip()}" if prompt_hint.strip() else ""
+    img_prompt = (
+        f"Create a clean, crisp editorial museum-guide illustration or visual diagram explaining "
+        f"'{focus_title}' in the context of '{lesson_bundle['title']}' ({lesson_bundle['domain_name']}). "
+        f"Context: {focus_context}.{hint_line} "
+        "Style: refined, legible editorial illustration on a warm off-white paper background, minimal clutter, "
+        "clear visual storytelling, avoid garbled tiny text."
+    )
+
+    model = settings.image_model
+    url = f"{GEMINI_API_BASE}/{model}:generateContent"
+    payload = {
+        "contents": [{"role": "user", "parts": [{"text": img_prompt}]}],
+        "generationConfig": {"responseModalities": ["IMAGE", "TEXT"]},
+    }
+    try:
+        resp = requests.post(
+            url,
+            headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+            json=payload,
+            timeout=90,
+        )
+        if resp.status_code >= 400:
+            logger.warning("Gemini image gen failed (%s) on %s: %s", resp.status_code, model, resp.text[:300])
+            return None, "", "", {}, model
+        data = resp.json()
+        usage = _extract_usage(data)
+        candidates = data.get("candidates") or []
+        if not candidates:
+            return None, "", "", usage, model
+        parts = (candidates[0].get("content") or {}).get("parts") or []
+        caption = ""
+        img_bytes: bytes | None = None
+        mime_type = "image/png"
+        for p in parts:
+            if p.get("text") and not p.get("thought"):
+                caption = (caption + " " + str(p["text"])).strip()
+            inline = p.get("inlineData") or p.get("inline_data")
+            if isinstance(inline, dict) and inline.get("data"):
+                raw_b64 = str(inline["data"])
+                mime_type = str(inline.get("mimeType") or inline.get("mime_type") or "image/png")
+                img_bytes = base64.b64decode(raw_b64)
+        if img_bytes:
+            clean_caption = caption[:240] or f"Editorial illustration: {focus_title}"
+            return img_bytes, mime_type, clean_caption, usage, model
+        return None, "", "", usage, model
+    except (requests.RequestException, ValueError, KeyError) as exc:
+        logger.warning("Gemini image gen error on %s: %s", model, exc)
+        return None, "", "", {}, model

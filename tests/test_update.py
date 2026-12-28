@@ -84,7 +84,7 @@ def test_update_ignores_untracked_files_records_shas_reloads_catalog_and_install
                 **cat_doc["apps"]["focus"],
                 "name": "Notes Lab",
                 "path": "apps/notes-lab",
-                "ports": {"main": 8190},
+                "ports": {"main": 8200},
                 "subdomains": {"main": "notes"},
                 "env_prefix": "NOTES",
                 "origin_env": "NOTES_ORIGIN",

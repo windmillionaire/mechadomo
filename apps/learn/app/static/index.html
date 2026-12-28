@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <title>Learn</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/styles.css?v=1">
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <main id="auth-view" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="brand-mark-lg" aria-hidden="true">
+        <img src="/static/icon.svg" alt="" width="48" height="48">
+      </div>
+      <h1>Learn</h1>
+      <p class="auth-sub">
+        Curiosity-first micro-lessons, rabbit-hole trails, spaced-repetition cards, and curated book &amp; video follow-ups.
+      </p>
+      <div id="google-signin-slot" class="google-signin-slot"></div>
+      <div id="dev-login-wrap" class="dev-login-wrap" hidden>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+      </div>
+      <p id="auth-error" class="error-banner" role="alert" hidden></p>
+    </div>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar no-print">
+      <div class="topbar-left">
+        <button
+          id="suite-switcher-btn"
+          type="button"
+          class="btn-icon suite-switcher-btn"
+          popovertarget="suite-switcher-popover"
+          aria-label="App menu"
+          title="App menu &amp; Personal Suite"
+        >
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
+          </svg>
+        </button>
+
+        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="Personal Suite apps">
+          <div id="suite-mobile-actions" class="suite-mobile-actions">
+            <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
+              <span>AI Guide</span>
+              <span aria-hidden="true">&rsaquo;</span>
+            </button>
+            <button id="suite-new-btn" type="button" class="suite-action-row">
+              <span>New Topic</span>
+              <span aria-hidden="true">+</span>
+            </button>
+            <button id="suite-domains-btn" type="button" class="suite-action-row">
+              <span>Manage Domains</span>
+              <span aria-hidden="true">&rsaquo;</span>
+            </button>
+            <button id="suite-export-btn" type="button" class="suite-action-row">
+              <span>Export JSON</span>
+              <span aria-hidden="true">&darr;</span>
+            </button>
+          </div>
+          <div id="suite-apps-section" class="suite-apps-section">
+            <div class="suite-popover-header">Personal Suite</div>
+            <ul id="suite-app-list" class="suite-app-list"></ul>
+          </div>
+          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
+          <div id="suite-mobile-account" class="suite-mobile-account">
+            <div id="suite-account-user" class="suite-account-user" hidden></div>
+            <button id="suite-logout-btn" type="button" class="suite-logout-action">
+              <span>Sign Out</span>
+            </button>
+          </div>
+        </nav>
+
+        <div class="brand-group">
+          <span class="brand-name">Learn</span>
+        </div>
+
+        <button
+          type="button"
+          id="toggle-advisor-btn"
+          class="btn btn-primary btn-sm desktop-only-btn"
+          aria-expanded="false"
+          title="Toggle AI Guide (Ctrl/Cmd+. or a)"
+        >AI Guide</button>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          type="button"
+          id="mobile-advisor-btn"
+          class="btn btn-ghost btn-sm mobile-only-btn"
+          aria-expanded="false"
+          title="Open AI Guide"
+        >Guide</button>
+        <button type="button" id="topbar-new-btn" class="btn btn-secondary btn-sm" title="Start a new topic (n)">+ New Topic</button>
+        <button
+          type="button"
+          id="fast-mode-btn"
+          class="btn btn-ghost btn-sm desktop-only-btn"
+          aria-pressed="false"
+          title="Switch between Rich (Neon) and Fast (Helium) lesson generation"
+        >Rich · Neon</button>
+        <button
+          type="button"
+          id="shortcuts-btn"
+          class="btn-icon desktop-only-btn"
+          popovertarget="shortcuts-popover"
+          aria-label="Keyboard shortcuts"
+          title="Keyboard shortcuts (?)"
+        >?</button>
+        <div id="shortcuts-popover" class="suite-popover shortcuts-popover" popover="auto" aria-label="Keyboard shortcuts">
+          <div class="suite-popover-header">Keyboard Shortcuts</div>
+          <dl class="shortcuts-list">
+            <div><dt><kbd>Ctrl</kbd>/<kbd>&#8984;</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Guide</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>3</kbd></dt><dd>Explore / Review / Atlas</dd></div>
+            <div><dt><kbd>n</kbd></dt><dd>New Topic</dd></div>
+            <div><dt><kbd>Space</kbd></dt><dd>Flip flashcard</dd></div>
+            <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Rate card (Review)</dd></div>
+            <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
+            <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
+          </dl>
+        </div>
+        <span id="user-pill" class="user-pill muted tiny desktop-only-btn"></span>
+        <button type="button" id="logout-btn" class="btn btn-ghost btn-sm desktop-only-btn">Sign Out</button>
+      </div>
+    </header>
+
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
+      <!-- Resizable Left AI Guide Split-Pane -->
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Guide">
+        <div class="advisor-header">
+          <div class="advisor-header-title">
+            <strong>AI Guide</strong>
+            <div id="advisor-context-subtitle" class="muted tiny">Ask follow-ups or build interactive visuals</div>
+          </div>
+          <div class="advisor-header-actions">
+            <label for="advisor-model-select" class="visually-hidden">Model</label>
+            <select id="advisor-model-select" class="advisor-model-select" aria-label="AI Guide model"></select>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New</button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Guide" aria-label="Close AI Guide">
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+            </button>
+          </div>
+        </div>
+
+        <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
+          <label for="chat-thread-select" class="visually-hidden">Saved threads</label>
+          <select id="chat-thread-select" aria-label="Switch saved thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+        </div>
+
+        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+
+        <div id="advisor-prompts" class="advisor-prompts"></div>
+
+        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Message AI Guide">
+          <label for="advisor-input" class="visually-hidden">Message AI Guide</label>
+          <textarea
+            id="advisor-input"
+            class="chat-input"
+            name="message"
+            rows="1"
+            placeholder="Ask a rabbit-hole question, request a comparison, or build an interactive visual..."
+            enterkeyhint="send"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <div class="advisor-composer-actions">
+            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>Stop</button>
+            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm">Send</button>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer no-print"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Guide panel"
+        tabindex="0"
+      ></div>
+
+      <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
+
+      <!-- Main Workspace -->
+      <main id="workspace-main" class="workspace-main">
+        <!-- Offline / Asleep Sync Banner -->
+        <div id="offline-banner" class="offline-banner" role="status" hidden>
+          <span id="offline-banner-text">Offline mode — saved flashcards &amp; cached lessons remain available.</span>
+          <button type="button" id="offline-sync-btn" class="btn btn-sm btn-secondary" hidden>Sync now</button>
+        </div>
+
+        <!-- Desktop Top Tabs -->
+        <div class="tabs-bar-wrap desktop-tabs-wrap no-print">
+          <nav class="tabs-bar" aria-label="Primary sections">
+            <button type="button" class="tab-btn active" data-tab="explore" aria-current="page">
+              <span>Explore</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="review">
+              <span>Review</span>
+              <span id="desktop-due-badge" class="tab-badge" hidden>0</span>
+            </button>
+            <button type="button" class="tab-btn" data-tab="atlas">
+              <span>Atlas</span>
+            </button>
+          </nav>
+        </div>
+
+        <!-- TAB 1: EXPLORE (Landing + Active Lesson Reader) -->
+        <section id="panel-explore" class="tab-panel" aria-label="Explore topics">
+          <!-- Discovery Home -->
+          <div id="explore-home" class="explore-home">
+            <div id="home-quick-banners" class="home-quick-banners">
+              <button type="button" id="continue-banner" class="resume-banner" hidden>
+                <span class="resume-banner-meta">
+                  <span class="badge">Continue reading</span>
+                  <strong id="continue-title"></strong>
+                </span>
+                <span class="resume-banner-arrow" aria-hidden="true">&rarr;</span>
+              </button>
+              <button type="button" id="due-banner" class="due-banner" hidden>
+                <span id="due-banner-text"></span>
+                <span class="resume-banner-arrow" aria-hidden="true">&rarr;</span>
+              </button>
+            </div>
+
+            <div class="hero-card">
+              <div class="hero-head">
+                <h1>What do you feel like falling into?</h1>
+                <p class="muted">Pick a domain for snack-sized pitches, type anything you are curious about, or hit Surprise Me.</p>
+              </div>
+
+              <form id="custom-topic-form" class="topic-search-form" autocomplete="off">
+                <label for="custom-topic-input" class="visually-hidden">Enter any topic to explore</label>
+                <input
+                  id="custom-topic-input"
+                  type="search"
+                  placeholder="Type anything — Mannerism, Noether's theorem, Bretton Woods..."
+                  enterkeyhint="go"
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <button type="submit" id="custom-topic-submit" class="btn btn-primary">Explore</button>
+              </form>
+
+              <div class="hero-actions">
+                <button type="button" id="surprise-btn" class="btn btn-primary">Surprise Me</button>
+                <label class="toggle-chip" for="start-deep-toggle">
+                  <input
+                    id="start-deep-toggle"
+                    type="checkbox"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+                  <span>Start more in depth</span>
+                </label>
+                <button type="button" id="mobile-fast-btn" class="btn btn-ghost btn-sm mobile-only-btn" aria-pressed="false">Rich · Neon</button>
+              </div>
+            </div>
+
+            <!-- Helium Topic Deal Panel -->
+            <section id="topic-deal-panel" class="topic-deal-panel" hidden aria-live="polite">
+              <div class="deal-header">
+                <div>
+                  <div class="muted tiny">Snack-sized pitches in</div>
+                  <h2 id="deal-domain-title"></h2>
+                </div>
+                <div class="deal-header-actions">
+                  <button type="button" id="deal-reroll-btn" class="btn btn-secondary btn-sm">Reroll</button>
+                  <button type="button" id="deal-close-btn" class="btn-icon" aria-label="Close topic pitches">
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+                  </button>
+                </div>
+              </div>
+              <div id="deal-cards" class="deal-cards"></div>
+            </section>
+
+            <!-- Broad Domains Grid -->
+            <section class="domains-section" aria-label="Broad curiosity domains">
+              <div class="section-bar">
+                <h2>Jump into a domain</h2>
+                <div class="section-bar-actions">
+                  <button type="button" id="shuffle-domains-btn" class="btn btn-ghost btn-sm">Shuffle</button>
+                  <button type="button" id="manage-domains-btn" class="btn btn-ghost btn-sm">Customize</button>
+                </div>
+              </div>
+              <div id="domains-grid" class="domains-grid"></div>
+            </section>
+          </div>
+
+          <!-- Active Lesson Loading State -->
+          <div id="lesson-loading" class="lesson-loading" hidden aria-live="polite">
+            <div class="loading-spinner" aria-hidden="true"></div>
+            <h2 id="lesson-loading-title">Crafting your lesson...</h2>
+            <p id="lesson-loading-sub" class="muted">Assembling sections, mental models, and reference visuals.</p>
+          </div>
+
+          <!-- Active Structured Lesson Reader -->
+          <article id="lesson-reader" class="lesson-reader" hidden>
+            <div class="reader-nav-bar no-print">
+              <button type="button" id="back-to-explore-btn" class="btn btn-ghost btn-sm">&larr; Explore</button>
+              <nav id="lesson-breadcrumbs" class="breadcrumbs" aria-label="Rabbit-hole trail" hidden></nav>
+              <div class="reader-nav-right">
+                <button type="button" id="lesson-delete-btn" class="btn btn-danger-ghost btn-sm" title="Delete lesson">Delete</button>
+              </div>
+            </div>
+
+            <header class="lesson-header">
+              <div class="lesson-meta-row">
+                <span id="lesson-domain-badge" class="badge"></span>
+                <span id="lesson-depth-badge" class="pill pill-accent" hidden>Deep</span>
+                <span id="lesson-status-badge" class="pill pill-ok" hidden>Finished</span>
+                <span id="lesson-model-meta" class="muted tiny"></span>
+              </div>
+              <h1 id="lesson-title"></h1>
+              <p id="lesson-subtitle" class="lesson-subtitle"></p>
+              <div id="lesson-hook" class="lesson-hook"></div>
+            </header>
+
+            <!-- Wikimedia & Generated Static Media Strip -->
+            <section id="lesson-media-strip" class="lesson-media-strip" hidden aria-label="Reference visuals"></section>
+
+            <!-- Structured Sections -->
+            <div id="lesson-sections" class="lesson-sections"></div>
+
+            <!-- On-Demand Depth & Visual Creation Bar -->
+            <section class="lesson-tools-bar no-print" aria-label="Deepen or visualize">
+              <button type="button" id="deepen-lesson-btn" class="btn btn-secondary btn-sm">+ More in depth</button>
+              <button type="button" id="gen-illustration-btn" class="btn btn-secondary btn-sm">Generate illustration</button>
+              <button type="button" id="build-artifact-btn" class="btn btn-secondary btn-sm">Build interactive visual</button>
+            </section>
+
+            <!-- Interactive HTML Artifacts List -->
+            <section id="lesson-artifacts-box" class="lesson-artifacts-box" hidden aria-label="Interactive visuals">
+              <div class="section-bar">
+                <h3>Interactive visuals</h3>
+              </div>
+              <div id="lesson-artifacts-list" class="artifacts-chip-list"></div>
+            </section>
+
+            <!-- Connections & Key Takeaways -->
+            <section id="lesson-synthesis" class="lesson-synthesis" hidden>
+              <div id="lesson-connections-wrap" class="synthesis-block" hidden>
+                <h3>Why it connects</h3>
+                <div id="lesson-connections-body" class="prose"></div>
+              </div>
+              <div id="lesson-takeaways-wrap" class="synthesis-block" hidden>
+                <h3>Mental models to keep</h3>
+                <ul id="lesson-takeaways-list" class="takeaways-list"></ul>
+              </div>
+            </section>
+
+            <!-- Next Rabbit Holes -->
+            <section id="lesson-threads-section" class="lesson-threads-section" hidden>
+              <h3>Follow a rabbit hole</h3>
+              <div id="lesson-threads-list" class="thread-cards-grid"></div>
+            </section>
+
+            <!-- End-of-Lesson Actions (Finish / Quick Quiz / Books & Videos) -->
+            <footer class="lesson-footer-actions no-print">
+              <button type="button" id="finish-lesson-btn" class="btn btn-primary">Finish Lesson</button>
+              <button type="button" id="start-quiz-btn" class="btn btn-secondary">Take Quick Quiz</button>
+              <button type="button" id="lesson-recs-btn" class="btn btn-secondary">Books &amp; Videos</button>
+            </footer>
+
+            <!-- Inline Quick Quiz Panel -->
+            <section id="lesson-quiz-panel" class="lesson-quiz-panel" hidden aria-live="polite"></section>
+
+            <!-- Inline Lesson Books & Videos Panel -->
+            <section id="lesson-recs-panel" class="lesson-recs-panel" hidden aria-live="polite"></section>
+          </article>
+        </section>
+
+        <!-- TAB 2: REVIEW (FSRS Flashcards + Deck Browser) -->
+        <section id="panel-review" class="tab-panel" hidden aria-label="Review flashcards">
+          <div class="review-header-card">
+            <div class="review-stats-row">
+              <div>
+                <h1 class="panel-heading">Review Knowledge</h1>
+                <p id="review-summary-sub" class="muted tiny"></p>
+              </div>
+              <div class="review-header-actions">
+                <button type="button" id="add-manual-card-btn" class="btn btn-secondary btn-sm">+ Add Card</button>
+              </div>
+            </div>
+            <div id="review-domain-filters" class="filter-pills"></div>
+          </div>
+
+          <div class="subtab-row no-print">
+            <button type="button" class="subtab-btn active" data-review-view="session">Due Session</button>
+            <button type="button" class="subtab-btn" data-review-view="browse">Browse Deck</button>
+          </div>
+
+          <!-- Active FSRS Session -->
+          <div id="review-session-view" class="review-session-view">
+            <div id="review-empty" class="empty-card" hidden>
+              <h2 id="review-empty-title">All caught up</h2>
+              <p id="review-empty-sub" class="muted">Save cards as you read lessons or finish quizzes to build your memory deck.</p>
+              <div class="empty-actions">
+                <button type="button" id="practice-upcoming-btn" class="btn btn-secondary" hidden>Practice upcoming cards</button>
+                <button type="button" id="review-go-explore-btn" class="btn btn-primary">Explore a new topic</button>
+              </div>
+            </div>
+
+            <div id="review-stage" class="review-stage" hidden>
+              <div class="review-progress-row">
+                <span id="review-progress-label" class="muted tiny num"></span>
+                <span id="review-card-domain" class="badge"></span>
+              </div>
+
+              <div id="flashcard-surface" class="flashcard-surface" role="button" tabindex="0" aria-label="Flip flashcard">
+                <div class="flashcard-label muted tiny">Prompt</div>
+                <div id="flashcard-visual" class="flashcard-visual" hidden></div>
+                <div id="flashcard-front" class="flashcard-front"></div>
+                <div id="flashcard-hint-wrap" class="flashcard-hint-wrap" hidden>
+                  <button type="button" id="flashcard-hint-btn" class="btn btn-ghost btn-sm">Show hint</button>
+                  <p id="flashcard-hint-text" class="muted tiny" hidden></p>
+                </div>
+
+                <div id="flashcard-back-wrap" class="flashcard-back-wrap" hidden>
+                  <hr class="card-divider">
+                  <div class="flashcard-label muted tiny">Answer</div>
+                  <div id="flashcard-back" class="flashcard-back prose"></div>
+                  <div class="flashcard-source-row">
+                    <button type="button" id="flashcard-reopen-lesson-btn" class="btn btn-ghost btn-sm" hidden>Reopen lesson &rarr;</button>
+                    <button type="button" id="flashcard-edit-btn" class="btn btn-ghost btn-sm">Edit card</button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="review-flip-dock" class="review-dock">
+                <button type="button" id="reveal-answer-btn" class="btn btn-primary btn-block">Show Answer</button>
+              </div>
+
+              <div id="review-grade-dock" class="review-dock fsrs-grade-grid" hidden>
+                <button type="button" class="fsrs-btn fsrs-again" data-grade="1">
+                  <strong>Again</strong>
+                  <span class="num tiny" data-interval-for="1">10m</span>
+                </button>
+                <button type="button" class="fsrs-btn fsrs-hard" data-grade="2">
+                  <strong>Hard</strong>
+                  <span class="num tiny" data-interval-for="2">12h</span>
+                </button>
+                <button type="button" class="fsrs-btn fsrs-good" data-grade="3">
+                  <strong>Good</strong>
+                  <span class="num tiny" data-interval-for="3">1d</span>
+                </button>
+                <button type="button" class="fsrs-btn fsrs-easy" data-grade="4">
+                  <strong>Easy</strong>
+                  <span class="num tiny" data-interval-for="4">4d</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Deck Browser -->
+          <div id="review-browse-view" class="review-browse-view" hidden>
+            <div class="search-bar-row">
+              <label for="card-search-input" class="visually-hidden">Search flashcards</label>
+              <input
+                id="card-search-input"
+                type="search"
+                placeholder="Search prompts, answers, or topics..."
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+            <div id="deck-list" class="deck-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB 3: ATLAS (Domain Trails + Visual SVG Map + Reading/Watch Shelf) -->
+        <section id="panel-atlas" class="tab-panel" hidden aria-label="Knowledge Atlas">
+          <div class="atlas-header-card">
+            <div class="atlas-head-top">
+              <div>
+                <h1 class="panel-heading">Knowledge Atlas</h1>
+                <p class="muted tiny">Everything you have wandered into, your rabbit-hole trails, and your reading &amp; watch shelf.</p>
+              </div>
+              <button type="button" id="atlas-recent-recs-btn" class="btn btn-secondary btn-sm">Books &amp; Videos for Recent</button>
+            </div>
+            <div id="atlas-stats-grid" class="atlas-stats-grid"></div>
+          </div>
+
+          <div class="subtab-row no-print">
+            <button type="button" class="subtab-btn active" data-atlas-view="trails">Domain Trails</button>
+            <button type="button" class="subtab-btn" data-atlas-view="map">Trail Map</button>
+            <button type="button" class="subtab-btn" data-atlas-view="shelf">
+              <span>Shelf</span>
+              <span id="shelf-count-badge" class="tab-badge" hidden>0</span>
+            </button>
+          </div>
+
+          <!-- Atlas On-Demand Recs Output -->
+          <section id="atlas-recs-panel" class="lesson-recs-panel" hidden aria-live="polite"></section>
+
+          <!-- Sub-view 1: Domain Trails -->
+          <div id="atlas-trails-view" class="atlas-trails-view">
+            <div class="search-bar-row">
+              <label for="atlas-search-input" class="visually-hidden">Filter explored lessons</label>
+              <input
+                id="atlas-search-input"
+                type="search"
+                placeholder="Filter explored topics or domains..."
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+            <div id="atlas-domains-list" class="atlas-domains-list"></div>
+          </div>
+
+          <!-- Sub-view 2: Visual SVG Trail Map -->
+          <div id="atlas-map-view" class="atlas-map-view" hidden>
+            <div class="map-card">
+              <div class="map-card-head">
+                <span class="muted tiny">Tap or focus any node to inspect its rabbit-hole trail and reopen the lesson.</span>
+              </div>
+              <div id="trail-map-container" class="trail-map-container" role="region" aria-label="Rabbit-hole trail map" tabindex="0"></div>
+              <div id="trail-map-popover" class="trail-map-popover" hidden></div>
+            </div>
+          </div>
+
+          <!-- Sub-view 3: Reading & Watch Shelf -->
+          <div id="atlas-shelf-view" class="atlas-shelf-view" hidden>
+            <div class="shelf-filters-row">
+              <div class="filter-pills" id="shelf-kind-filters">
+                <button type="button" class="filter-pill active" data-shelf-kind="">All</button>
+                <button type="button" class="filter-pill" data-shelf-kind="book">Books</button>
+                <button type="button" class="filter-pill" data-shelf-kind="video">Videos</button>
+              </div>
+              <div class="filter-pills" id="shelf-status-filters">
+                <button type="button" class="filter-pill active" data-shelf-status="">All</button>
+                <button type="button" class="filter-pill" data-shelf-status="saved">To Read / Watch</button>
+                <button type="button" class="filter-pill" data-shelf-status="done">Done</button>
+              </div>
+            </div>
+            <div id="shelf-list" class="shelf-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Thumb-Zone Bottom Navigation (<= 768px) -->
+    <nav id="mobile-bottom-nav" class="mobile-bottom-nav no-print" aria-label="Mobile navigation">
+      <button type="button" class="bottom-nav-btn active" data-tab="explore" aria-current="page">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
+        <span>Explore</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="review">
+        <span class="bottom-nav-icon-wrap">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg>
+          <span id="mobile-due-badge" class="tab-badge bottom-nav-badge" hidden>0</span>
+        </span>
+        <span>Review</span>
+      </button>
+      <button type="button" class="bottom-nav-btn" data-tab="atlas">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="M8.3 6.6l7.2.4M7.3 8.1l3.6 7.7M16.7 9.1l-3.5 6.8"/></svg>
+        <span>Atlas</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Confirmation Dialog -->
+  <dialog id="confirm-dialog" class="app-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
+    <form method="dialog" class="dialog-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="confirm-dialog-title">Confirm</h2>
+        <button type="button" id="confirm-dialog-close" class="btn-icon" aria-label="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-dialog-message"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
+        <button type="submit" id="confirm-dialog-ok" value="confirm" class="btn btn-danger">Confirm</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Image Lightbox Dialog -->
+  <dialog id="lightbox-dialog" class="app-dialog lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="dialog-shell">
+      <div class="modal-head">
+        <h2 id="lightbox-title">Reference visual</h2>
+        <button type="button" id="lightbox-close-btn" class="btn-icon" aria-label="Close visual">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body lightbox-body">
+        <img id="lightbox-img" alt="">
+        <p id="lightbox-caption" class="muted"></p>
+        <p id="lightbox-attribution" class="muted tiny"></p>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Full-Viewport Interactive Artifact Dialog -->
+  <dialog id="artifact-dialog" class="app-dialog artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
+    <div class="dialog-shell artifact-shell">
+      <div class="modal-head">
+        <div class="artifact-head-meta">
+          <h2 id="artifact-dialog-title">Interactive visual</h2>
+          <span id="artifact-dialog-summary" class="muted tiny"></span>
+        </div>
+        <div class="artifact-head-actions">
+          <a id="artifact-open-tab" class="btn btn-ghost btn-sm" target="_blank" rel="noopener noreferrer">Open &nearr;</a>
+          <button type="button" id="artifact-delete-btn" class="btn btn-danger-ghost btn-sm">Delete</button>
+          <button type="button" id="artifact-close-btn" class="btn-icon" aria-label="Close interactive visual">
+            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+          </button>
+        </div>
+      </div>
+      <iframe
+        id="artifact-frame"
+        class="artifact-frame"
+        title="Interactive learning artifact"
+        sandbox="allow-scripts allow-forms allow-modals"
+        referrerpolicy="no-referrer"
+      ></iframe>
+    </div>
+  </dialog>
+
+  <!-- Manage Domains Dialog -->
+  <dialog id="domains-dialog" class="app-dialog" closedby="any" aria-labelledby="domains-dialog-title">
+    <div class="dialog-shell">
+      <div class="modal-head">
+        <h2 id="domains-dialog-title">Customize Domains</h2>
+        <button type="button" id="domains-close-btn" class="btn-icon" aria-label="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="muted tiny">Pin favorites so they always appear on Explore, hide ones you rarely visit, or add your own.</p>
+        <form id="add-domain-form" class="inline-add-form" autocomplete="off">
+          <label for="new-domain-name" class="visually-hidden">New custom domain name</label>
+          <input
+            id="new-domain-name"
+            type="text"
+            placeholder="Add a custom domain (e.g., Typography, Chess History)..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+          <button type="submit" class="btn btn-secondary btn-sm">Add</button>
+        </form>
+        <div id="domains-manage-list" class="domains-manage-list"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="domains-done-btn" class="btn btn-primary">Done</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Add / Edit Flashcard Dialog -->
+  <dialog id="card-edit-dialog" class="app-dialog" closedby="any" aria-labelledby="card-dialog-title">
+    <form id="card-edit-form" class="dialog-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="card-dialog-title">Flashcard</h2>
+        <button type="button" id="card-dialog-close" class="btn-icon" aria-label="Close">
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+        </button>
+      </div>
+      <div class="modal-body form-stack">
+        <label class="field-label" for="card-front-input">Front (memory trigger / question)</label>
+        <textarea
+          id="card-front-input"
+          rows="3"
+          required
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        ></textarea>
+        <label class="field-label" for="card-back-input">Back (concise answer)</label>
+        <textarea
+          id="card-back-input"
+          rows="4"
+          required
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        ></textarea>
+        <label class="field-label" for="card-hint-input">Hint (optional)</label>
+        <input
+          id="card-hint-input"
+          type="text"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
+      </div>
+      <div class="modal-foot">
+        <button type="button" id="card-dialog-cancel" class="btn btn-secondary">Cancel</button>
+        <button type="submit" class="btn btn-primary">Save Card</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 5-Second Undo / Status Toast -->
+  <div id="toast-popover" class="toast-popover" popover="manual" role="status" aria-live="polite">
+    <span id="toast-text"></span>
+    <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
+  </div>
+
+  <script type="module" src="/static/app.js?v=1"></script>
+</body>
+</html>

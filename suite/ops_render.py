@@ -682,6 +682,8 @@ def render_ops_files(
         worker_routes: dict[str, str] = {}
         wake_apps_seed: dict[str, Any] = {"apps": {}}
 
+        host_rules: dict[str, list[tuple[str, int]]] = {}
+
         for key in all_apps:
             spec = catalog.get(key)
             env_map = app_envs[key]
@@ -689,15 +691,16 @@ def render_ops_files(
             extra_ports = resolve_effective_extra_ports(spec, env_map)
 
             main_host = f"{spec.main_subdomain}.{base_domain}"
-            ingress_lines.append(f"  - hostname: {main_host}")
-            ingress_lines.append(f"    service: http://127.0.0.1:{main_port}")
+            host_rules.setdefault(main_host, []).append(("", main_port))
             worker_routes[main_host] = key
 
+            extra_paths = getattr(spec, "extra_subdomain_paths", {}) or {}
             for extra_key, extra_port in extra_ports.items():
                 sub = spec.extra_subdomains.get(extra_key)
                 if sub:
-                    ingress_lines.append(f"  - hostname: {sub}.{base_domain}")
-                    ingress_lines.append(f"    service: http://127.0.0.1:{extra_port}")
+                    extra_host = f"{sub}.{base_domain}"
+                    path_prefix = str(extra_paths.get(extra_key, "") or "").strip()
+                    host_rules.setdefault(extra_host, []).append((path_prefix, extra_port))
 
             access = (app_access or {}).get(key) or _read_existing_app_access(spec, env_map)
             wake_apps_seed["apps"][key] = {
@@ -708,6 +711,19 @@ def render_ops_files(
                 "admins": list(access.get("admins", [])),
                 "members": list(access.get("members", [])),
             }
+
+        for hostname, rules in host_rules.items():
+            # Emit path-scoped rules (longest prefix first) before catch-all rules for shared hostnames.
+            ordered_rules = sorted(
+                rules,
+                key=lambda item: (0 if item[0] else 1, -len(item[0])),
+            )
+            for path_prefix, port in ordered_rules:
+                ingress_lines.append(f"  - hostname: {hostname}")
+                if path_prefix:
+                    clean_prefix = "/" + path_prefix.strip("/")
+                    ingress_lines.append(f"    path: ^{re.escape(clean_prefix)}(/|$)")
+                ingress_lines.append(f"    service: http://127.0.0.1:{port}")
 
         ingress_lines.append("  - service: http_status:404")
         cf_path = out_dir / "cloudflared-config.yml"

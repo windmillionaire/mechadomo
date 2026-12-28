@@ -1,0 +1,1413 @@
+"""FastAPI application for Learn (curiosity & rabbit-hole micro-learning PWA)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import random
+import re
+import shutil
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from app.agent_runner import DockerAgyRunner
+from app.auth import AuthError, TokenSigner, verify_google_credential
+from app.config import Settings, get_suite_apps_for_user, load_settings
+from app.db import Database
+from app.domains import load_domains_catalog, merge_user_domains, pick_featured_domains
+from app.learn_ai import (
+    deal_topics,
+    deepen_lesson,
+    draft_flashcard,
+    expand_section,
+    generate_lesson,
+    generate_quiz,
+    generate_static_illustration,
+    grade_short_answer,
+    sanitize_svg,
+)
+from app.prompts import list_lesson_artifacts, write_workspace_context
+from app.recommendations import generate_recommendations
+from app.wikimedia import fetch_and_cache_wikimedia_media
+from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
+from toolbox_core.config import touch_activity
+
+logger = logging.getLogger("learn.main")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+ADMIN_MODELS: tuple[tuple[str, str], ...] = (
+    ("auto", "Auto (Role Default)"),
+    ("gemini-4-neon-low", "Gemini Neon (Low)"),
+    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
+    ("gemini-4-neon-high", "Gemini Neon (High)"),
+    ("gemini-helium-medium", "Gemini Helium (Medium)"),
+    ("gemini-helium-high", "Gemini Helium (High)"),
+)
+MEMBER_MODELS: tuple[tuple[str, str], ...] = (
+    ("auto", "Auto (Role Default)"),
+    ("gemini-helium-medium", "Gemini Helium (Medium)"),
+    ("gemini-helium-high", "Gemini Helium (High)"),
+    ("gemini-4-neon-low", "Gemini Neon (Low)"),
+)
+
+
+# ── Request Models ──────────────────────────────────────────────────────────
+
+
+class GoogleAuthRequest(BaseModel):
+    credential: str = Field(min_length=10)
+
+
+class PreferencesPatchRequest(BaseModel):
+    fast_mode: bool | None = None
+    pinned_domains: list[str] | None = None
+    hidden_domains: list[str] | None = None
+    custom_domains: list[dict[str, Any]] | None = None
+
+
+class DealTopicsRequest(BaseModel):
+    count: int = Field(default=4, ge=2, le=6)
+
+
+class SurpriseRequest(BaseModel):
+    domain_key: str = ""
+    deep: bool = False
+    fast_mode: bool | None = None
+
+
+class LessonCreateRequest(BaseModel):
+    topic: str = Field(min_length=1, max_length=240)
+    domain_key: str = "general"
+    domain_name: str = ""
+    parent_lesson_id: str | None = None
+    parent_section_id: str = ""
+    deep: bool = False
+    fast_mode: bool | None = None
+
+
+class LessonPatchRequest(BaseModel):
+    status: str = Field(pattern="^(reading|completed)$")
+
+
+class LessonDeepenRequest(BaseModel):
+    fast_mode: bool | None = None
+
+
+class SectionExpandRequest(BaseModel):
+    focus: str = Field(default="", max_length=240)
+    fast_mode: bool | None = None
+
+
+class MediaGenerateRequest(BaseModel):
+    section_id: str = ""
+    prompt_hint: str = Field(default="", max_length=240)
+
+
+class QuizSubmitRequest(BaseModel):
+    answers: dict[str, Any] = Field(default_factory=dict)
+
+
+class CardDraftRequest(BaseModel):
+    lesson_id: str = ""
+    section_id: str = ""
+    source_heading: str = ""
+    source_text: str = Field(min_length=1, max_length=3000)
+
+
+class CardCreateRequest(BaseModel):
+    front: str = Field(min_length=1, max_length=800)
+    back: str = Field(min_length=1, max_length=1600)
+    hint: str = Field(default="", max_length=300)
+    lesson_id: str | None = None
+    section_id: str = ""
+    domain_key: str = "general"
+    domain_name: str = "General"
+    lesson_title: str = ""
+    media_id: str = ""
+    svg_markup: str = ""
+
+
+class CardPatchRequest(BaseModel):
+    front: str | None = None
+    back: str | None = None
+    hint: str | None = None
+    suspended: bool | None = None
+
+
+class ReviewGradeRequest(BaseModel):
+    card_id: str = Field(min_length=1)
+    grade: int = Field(ge=1, le=4)
+    elapsed_ms: int = Field(default=0, ge=0)
+    client_review_id: str = Field(default="", max_length=120)
+    reviewed_at: str = Field(default="", max_length=64)
+
+
+class RecommendationsRequest(BaseModel):
+    scope_type: str = Field(pattern="^(lesson|domain|trail|recent)$")
+    scope_key: str = Field(default="", max_length=120)
+
+
+class ShelfCreateRequest(BaseModel):
+    kind: str = Field(default="book", pattern="^(book|video)$")
+    title: str = Field(min_length=1, max_length=220)
+    creator: str = Field(default="", max_length=160)
+    why: str = Field(default="", max_length=500)
+    url: str = Field(default="", max_length=500)
+    thumbnail_url: str = Field(default="", max_length=500)
+    meta: dict[str, Any] = Field(default_factory=dict)
+    domain_key: str = "general"
+    domain_name: str = "General"
+    lesson_id: str | None = None
+    lesson_title: str = ""
+    note: str = Field(default="", max_length=500)
+
+
+class ShelfPatchRequest(BaseModel):
+    status: str | None = Field(default=None, pattern="^(saved|done)$")
+    note: str | None = Field(default=None, max_length=500)
+
+
+class AdvisorThreadCreateRequest(BaseModel):
+    lesson_id: str | None = None
+    title: str = "Curiosity Guide"
+
+
+class AdvisorChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    lesson_id: str | None = None
+    artifact_context: str = Field(default="", max_length=600)
+    build_artifact: bool = False
+    model: str = "auto"
+
+
+class ProposalApplyRequest(BaseModel):
+    action: str = Field(pattern="^(add_card|branch_lesson|save_shelf_item)$")
+    payload: dict[str, Any] = Field(default_factory=dict)
+    lesson_id: str | None = None
+
+
+# ── App Factory ─────────────────────────────────────────────────────────────
+
+
+def create_learn_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or load_settings()
+    db = Database(cfg.db_path)
+    signer = TokenSigner(cfg.app_secret_key)
+    runner = DockerAgyRunner(cfg)
+
+    app = FastAPI(title="Learn", docs_url=None, redoc_url=None)
+    install_origin_csrf_middleware(
+        app,
+        get_allowed_origins=lambda: (cfg.app_origin, "http://127.0.0.1:8190", "http://localhost:8190"),
+    )
+
+    if STATIC_DIR.is_dir():
+        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+    # ── Helpers ─────────────────────────────────────────────────────────────
+
+    def _current_user_optional(request: Request) -> dict[str, Any] | None:
+        raw_cookie = request.cookies.get(signer.cookie_name)
+        if not raw_cookie:
+            return None
+        payload = signer.verify(raw_cookie)
+        if not isinstance(payload, dict):
+            return None
+        uid = str(payload.get("uid") or "")
+        email = str(payload.get("email") or "").strip().lower()
+        if not uid or not email:
+            return None
+        role = cfg.role_for_email(email)
+        if not role:
+            return None
+        user = db.get_user(uid)
+        if not user:
+            return None
+        user["role"] = role
+        touch_activity(cfg.activity_touch_path)
+        return user
+
+    def require_user(request: Request) -> dict[str, Any]:
+        user = _current_user_optional(request)
+        if not user:
+            raise HTTPException(status_code=401, detail="Sign in required.")
+        return user
+
+    def _check_usage_caps(user: dict[str, Any]) -> None:
+        limits = cfg.effective_limits()
+        app_tok_lim = int(limits.get("app_monthly_token_limit") or 0)
+        app_usd_lim = float(limits.get("app_monthly_usd_limit") or 0.0)
+        if app_tok_lim > 0 or app_usd_lim > 0:
+            app_u = db.get_monthly_usage(None)
+            if app_tok_lim > 0 and app_u["total_tokens"] >= app_tok_lim:
+                raise HTTPException(status_code=429, detail="Monthly app AI token limit reached.")
+            if app_usd_lim > 0 and app_u["est_usd"] >= app_usd_lim:
+                raise HTTPException(status_code=429, detail="Monthly app AI budget reached.")
+        if user.get("role") != "admin":
+            mem_tok_lim = int(limits.get("member_monthly_token_limit") or 0)
+            mem_usd_lim = float(limits.get("member_monthly_usd_limit") or 0.0)
+            if mem_tok_lim > 0 or mem_usd_lim > 0:
+                mu = db.get_monthly_usage(user["id"])
+                if mem_tok_lim > 0 and mu["total_tokens"] >= mem_tok_lim:
+                    raise HTTPException(status_code=429, detail="Monthly member AI token limit reached.")
+                if mem_usd_lim > 0 and mu["est_usd"] >= mem_usd_lim:
+                    raise HTTPException(status_code=429, detail="Monthly member AI budget reached.")
+
+    def _user_domains(user_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        prefs = db.get_preferences(user_id)
+        base = load_domains_catalog(cfg.data_dir)
+        merged = merge_user_domains(
+            base,
+            pinned=prefs["pinned_domains"],
+            hidden=prefs["hidden_domains"],
+            custom_domains=prefs["custom_domains"],
+        )
+        return merged, prefs
+
+    def _enrich_lesson_response(user_id: str, bundle: dict[str, Any]) -> dict[str, Any]:
+        lesson_dir = cfg.lesson_dir(user_id, bundle["id"])
+        bundle["artifacts"] = list_lesson_artifacts(lesson_dir)
+        bundle["artifact_token"] = signer.sign_artifact_scope(user_id, bundle["id"])
+        bundle["artifact_origin"] = cfg.artifact_origin
+        return bundle
+
+    def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
+        token = signer.sign({"uid": user["id"], "email": user["email"]})
+        response.set_cookie(
+            key=signer.cookie_name,
+            value=token,
+            max_age=signer.max_age_seconds,
+            httponly=True,
+            secure=cfg.secure_cookies,
+            samesite="lax",
+            path="/",
+        )
+
+    def _maybe_fetch_wikimedia(user_id: str, lesson_id: str, queries: list[str]) -> None:
+        if not queries:
+            return
+        lesson_dir = cfg.lesson_dir(user_id, lesson_id)
+        media_dir = lesson_dir / "media"
+        added = 0
+        for q in queries[:2]:
+            hit = fetch_and_cache_wikimedia_media(q, media_dir, timeout=8)
+            if hit:
+                db.add_lesson_media(
+                    user_id,
+                    lesson_id,
+                    source="wikimedia",
+                    title=hit["title"],
+                    caption=hit["caption"],
+                    attribution=hit["attribution"],
+                    source_url=hit["source_url"],
+                    filename=hit["filename"],
+                    mime_type=hit["mime_type"],
+                )
+                added += 1
+                if added >= 2:
+                    break
+
+    # ── Static & Health Routes ──────────────────────────────────────────────
+
+    @app.get("/healthz")
+    def healthz() -> dict[str, Any]:
+        return healthz_response()
+
+    @app.get("/")
+    def index() -> Response:
+        resp = FileResponse(STATIC_DIR / "index.html", media_type="text/html")
+        resp.headers["Cache-Control"] = "no-store"
+        return resp
+
+    @app.get("/manifest.json")
+    def manifest() -> Response:
+        resp = FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
+        resp.headers["Cache-Control"] = "no-cache"
+        return resp
+
+    @app.get("/sw.js")
+    def service_worker() -> Response:
+        resp = FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript")
+        resp.headers["Cache-Control"] = "no-cache"
+        resp.headers["Service-Worker-Allowed"] = "/"
+        return resp
+
+    # ── Auth & Suite ────────────────────────────────────────────────────────
+
+    @app.get("/api/auth/me")
+    def auth_me(request: Request) -> dict[str, Any]:
+        user = _current_user_optional(request)
+        base_payload: dict[str, Any] = {
+            "authenticated": bool(user),
+            "google_oauth_client_id": cfg.google_oauth_client_id,
+            "dev_bypass_enabled": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
+            "artifact_origin": cfg.artifact_origin,
+            "youtube_enabled": bool(cfg.youtube_api_key),
+            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
+            "sentry_environment": cfg.sentry_environment,
+            "sentry_release": cfg.sentry_release,
+        }
+        if not user:
+            return base_payload
+
+        suite = get_suite_apps_for_user(
+            user["email"],
+            cfg.allowlist_file,
+            cfg.wake_origin,
+            "learn",
+            base_domain=cfg.base_domain,
+            user_role=user["role"],
+        )
+        prefs = db.get_preferences(user["id"])
+        due = db.get_due_queue(user["id"], limit=1)
+        models = ADMIN_MODELS if user["role"] == "admin" else MEMBER_MODELS
+        base_payload.update(
+            {
+                "user": {
+                    "id": user["id"],
+                    "email": user["email"],
+                    "name": user["name"],
+                    "picture": user["picture"],
+                    "role": user["role"],
+                },
+                "suite": suite,
+                "preferences": prefs,
+                "continue_lesson": db.get_continue_lesson(user["id"]),
+                "due_count": due["due_count"],
+                "total_cards": due["total_cards"],
+                "models": [{"id": m[0], "label": m[1]} for m in models],
+            }
+        )
+        return base_payload
+
+    @app.post("/api/auth/google")
+    def auth_google(body: GoogleAuthRequest, response: Response) -> dict[str, Any]:
+        try:
+            info = verify_google_credential(body.credential, cfg)
+        except AuthError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
+        user = db.upsert_user(
+            email=info["email"],
+            name=info["name"],
+            picture=info["picture"],
+            role=info["role"],
+        )
+        _set_session_cookie(response, user)
+        return {"ok": True, "user": user}
+
+    @app.post("/api/auth/dev")
+    def auth_dev(response: Response) -> dict[str, Any]:
+        if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies):
+            raise HTTPException(status_code=403, detail="Local dev sign-in is disabled.")
+        role = cfg.role_for_email(cfg.dev_bypass_email) or "admin"
+        user = db.upsert_user(
+            email=cfg.dev_bypass_email,
+            name=cfg.dev_bypass_email.split("@")[0].title(),
+            role=role,
+        )
+        _set_session_cookie(response, user)
+        return {"ok": True, "user": user}
+
+    @app.post("/api/auth/logout")
+    def auth_logout(response: Response) -> dict[str, bool]:
+        response.delete_cookie(key=signer.cookie_name, path="/")
+        return {"ok": True}
+
+    # ── Domains, Preferences & Discovery ────────────────────────────────────
+
+    @app.get("/api/domains")
+    def get_domains(
+        count: int = Query(default=8, ge=4, le=20),
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        all_domains, prefs = _user_domains(user["id"])
+        featured = pick_featured_domains(all_domains, count=count)
+        return {
+            "featured": [
+                {k: v for k, v in d.items() if k != "seeds"}
+                for d in featured
+            ],
+            "all": [
+                {k: v for k, v in d.items() if k != "seeds"}
+                for d in all_domains
+            ],
+            "preferences": prefs,
+        }
+
+    @app.patch("/api/preferences")
+    def patch_preferences(
+        body: PreferencesPatchRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        prefs = db.update_preferences(
+            user["id"],
+            fast_mode=body.fast_mode,
+            pinned_domains=body.pinned_domains,
+            hidden_domains=body.hidden_domains,
+            custom_domains=body.custom_domains,
+        )
+        return {"preferences": prefs}
+
+    @app.post("/api/domains/{domain_key}/deal")
+    async def api_deal_topics(
+        domain_key: str,
+        body: DealTopicsRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        all_domains, _ = _user_domains(user["id"])
+        norm_key = domain_key.strip().lower()
+        domain = next((d for d in all_domains if d["key"] == norm_key), None)
+        if not domain:
+            domain = {
+                "key": norm_key or "general",
+                "name": norm_key.replace("_", " ").title() or "General",
+                "blurb": "",
+                "seeds": [],
+            }
+        explored = db.list_explored_titles(user["id"], domain_key=domain["key"], limit=50)
+        picks, usage, model_used = await asyncio.to_thread(
+            deal_topics,
+            cfg,
+            domain=domain,
+            explored_titles=explored,
+            count=body.count,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="deal_topics", model=model_used, usage=usage)
+        return {
+            "domain": {k: v for k, v in domain.items() if k != "seeds"},
+            "topics": picks,
+            "model_used": model_used,
+        }
+
+    @app.post("/api/surprise")
+    async def api_surprise_lesson(
+        body: SurpriseRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        all_domains, prefs = _user_domains(user["id"])
+        visible = [d for d in all_domains if not d.get("hidden")] or all_domains
+        if body.domain_key:
+            domain = next(
+                (d for d in visible if d["key"] == body.domain_key.strip().lower()),
+                random.SystemRandom().choice(visible),
+            )
+        else:
+            domain = random.SystemRandom().choice(visible)
+
+        explored = db.list_explored_titles(user["id"], domain_key=domain["key"], limit=50)
+        picks, deal_usage, deal_model = await asyncio.to_thread(
+            deal_topics,
+            cfg,
+            domain=domain,
+            explored_titles=explored,
+            count=3,
+        )
+        if deal_usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="surprise_deal", model=deal_model, usage=deal_usage)
+
+        chosen = random.SystemRandom().choice(picks)
+        use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
+        generated, usage, model_used = await asyncio.to_thread(
+            generate_lesson,
+            cfg,
+            topic=chosen["title"],
+            domain_key=domain["key"],
+            domain_name=domain["name"],
+            deep=body.deep,
+            fast_mode=use_fast,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="lesson_generate", model=model_used, usage=usage)
+
+        bundle = db.create_lesson(
+            user["id"],
+            domain_key=generated["domain_key"],
+            domain_name=generated["domain_name"],
+            title=generated["title"],
+            subtitle=generated["subtitle"],
+            hook=generated["hook"],
+            connections=generated["connections"],
+            key_takeaways=generated["key_takeaways"],
+            threads=generated["threads"],
+            sections=generated["sections"],
+            depth_mode="deep" if body.deep else "standard",
+            model_used=model_used,
+        )
+        if generated.get("wikimedia_queries"):
+            await asyncio.to_thread(
+                _maybe_fetch_wikimedia,
+                user["id"],
+                bundle["id"],
+                generated["wikimedia_queries"],
+            )
+            bundle = db.get_lesson_bundle(user["id"], bundle["id"]) or bundle
+        return {"lesson": _enrich_lesson_response(user["id"], bundle)}
+
+    # ── Lessons, Deep-Dives, Visuals & Artifacts ────────────────────────────
+
+    @app.get("/api/lessons")
+    def api_list_lessons(
+        domain_key: str = "",
+        q: str = "",
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        return {"lessons": db.list_lessons(user["id"], domain_key=domain_key, query=q)}
+
+    @app.post("/api/lessons")
+    async def api_create_lesson(
+        body: LessonCreateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        all_domains, prefs = _user_domains(user["id"])
+        d_key = (body.domain_key or "general").strip().lower()
+        d_match = next((d for d in all_domains if d["key"] == d_key), None)
+        d_name = body.domain_name.strip() or (d_match["name"] if d_match else d_key.replace("_", " ").title())
+
+        parent_ctx = ""
+        if body.parent_lesson_id:
+            parent_row = db.get_lesson_row(user["id"], body.parent_lesson_id)
+            if parent_row:
+                parent_ctx = str(parent_row["title"])
+
+        use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
+        generated, usage, model_used = await asyncio.to_thread(
+            generate_lesson,
+            cfg,
+            topic=body.topic.strip(),
+            domain_key=d_key,
+            domain_name=d_name,
+            parent_context=parent_ctx,
+            deep=body.deep,
+            fast_mode=use_fast,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="lesson_generate", model=model_used, usage=usage)
+
+        bundle = db.create_lesson(
+            user["id"],
+            domain_key=generated["domain_key"],
+            domain_name=generated["domain_name"],
+            title=generated["title"],
+            subtitle=generated["subtitle"],
+            hook=generated["hook"],
+            connections=generated["connections"],
+            key_takeaways=generated["key_takeaways"],
+            threads=generated["threads"],
+            sections=generated["sections"],
+            parent_lesson_id=body.parent_lesson_id,
+            parent_section_id=body.parent_section_id,
+            depth_mode="deep" if body.deep else "standard",
+            model_used=model_used,
+        )
+        if generated.get("wikimedia_queries"):
+            await asyncio.to_thread(
+                _maybe_fetch_wikimedia,
+                user["id"],
+                bundle["id"],
+                generated["wikimedia_queries"],
+            )
+            bundle = db.get_lesson_bundle(user["id"], bundle["id"]) or bundle
+        return {"lesson": _enrich_lesson_response(user["id"], bundle)}
+
+    @app.get("/api/lessons/{lesson_id}")
+    def api_get_lesson(
+        lesson_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        bundle = db.get_lesson_bundle(user["id"], lesson_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        db.touch_lesson_opened(user["id"], lesson_id)
+        return {"lesson": _enrich_lesson_response(user["id"], bundle)}
+
+    @app.patch("/api/lessons/{lesson_id}")
+    def api_patch_lesson(
+        lesson_id: str,
+        body: LessonPatchRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        bundle = db.mark_lesson_status(user["id"], lesson_id, body.status)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        return {"lesson": _enrich_lesson_response(user["id"], bundle)}
+
+    @app.delete("/api/lessons/{lesson_id}")
+    def api_delete_lesson(
+        lesson_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        ok = db.delete_lesson(user["id"], lesson_id)
+        if not ok:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        lesson_path = cfg.users_dir / user["id"] / "lessons" / lesson_id
+        if lesson_path.is_dir():
+            shutil.rmtree(lesson_path, ignore_errors=True)
+        return {"ok": True}
+
+    @app.post("/api/lessons/{lesson_id}/deepen")
+    async def api_deepen_lesson(
+        lesson_id: str,
+        body: LessonDeepenRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        bundle = db.get_lesson_bundle(user["id"], lesson_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        prefs = db.get_preferences(user["id"])
+        use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
+        extra, usage, model_used = await asyncio.to_thread(
+            deepen_lesson,
+            cfg,
+            lesson_bundle=bundle,
+            fast_mode=use_fast,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="lesson_deepen", model=model_used, usage=usage)
+        updated = db.append_deep_sections(
+            user["id"],
+            lesson_id,
+            new_sections=extra["sections"],
+            extra_takeaways=extra.get("extra_takeaways"),
+            extra_threads=extra.get("extra_threads"),
+            model_used=model_used,
+        )
+        assert updated is not None
+        return {"lesson": _enrich_lesson_response(user["id"], updated)}
+
+    @app.post("/api/lessons/{lesson_id}/sections/{section_id}/expand")
+    async def api_expand_section(
+        lesson_id: str,
+        section_id: str,
+        body: SectionExpandRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        bundle = db.get_lesson_bundle(user["id"], lesson_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        section = next((s for s in bundle["sections"] if s["id"] == section_id), None)
+        if not section:
+            raise HTTPException(status_code=404, detail="Section not found.")
+        prefs = db.get_preferences(user["id"])
+        use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
+        expanded, usage, model_used = await asyncio.to_thread(
+            expand_section,
+            cfg,
+            lesson_bundle=bundle,
+            section=section,
+            focus=body.focus,
+            fast_mode=use_fast,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="section_expand", model=model_used, usage=usage)
+        record = db.add_section_expansion(
+            user["id"],
+            lesson_id,
+            section_id,
+            prompt_focus=body.focus,
+            title=expanded["title"],
+            body_md=expanded["body_md"],
+            threads=expanded["threads"],
+            model_used=model_used,
+        )
+        return {"expansion": record}
+
+    @app.post("/api/lessons/{lesson_id}/media/generate")
+    async def api_generate_media(
+        lesson_id: str,
+        body: MediaGenerateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        bundle = db.get_lesson_bundle(user["id"], lesson_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        section = (
+            next((s for s in bundle["sections"] if s["id"] == body.section_id), None)
+            if body.section_id
+            else None
+        )
+        img_bytes, mime_type, caption, usage, model_used = await asyncio.to_thread(
+            generate_static_illustration,
+            cfg,
+            lesson_bundle=bundle,
+            section=section,
+            prompt_hint=body.prompt_hint,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="image_generate", model=model_used, usage=usage)
+        if not img_bytes:
+            raise HTTPException(
+                status_code=503,
+                detail="Image generation is currently unavailable (check GEMINI_API_KEY / LEARN_IMAGE_MODEL).",
+            )
+        ext = ".jpg" if "jpeg" in mime_type else (".webp" if "webp" in mime_type else ".png")
+        filename = f"gen_{uuid.uuid4().hex[:10]}{ext}"
+        media_dir = cfg.lesson_dir(user["id"], lesson_id) / "media"
+        (media_dir / filename).write_bytes(img_bytes)
+        media = db.add_lesson_media(
+            user["id"],
+            lesson_id,
+            section_id=body.section_id,
+            source="gemini_image",
+            title=(section["heading"] if section else bundle["title"]),
+            caption=caption,
+            attribution=f"Generated with {model_used}",
+            source_url="",
+            filename=filename,
+            mime_type=mime_type,
+        )
+        return {"media": media}
+
+    @app.get("/api/lessons/{lesson_id}/media/{media_id}")
+    def api_serve_media(
+        lesson_id: str,
+        media_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> Response:
+        item = db.get_lesson_media_item(user["id"], lesson_id, media_id)
+        if not item:
+            raise HTTPException(status_code=404, detail="Media not found.")
+        media_dir = (cfg.users_dir / user["id"] / "lessons" / lesson_id / "media").resolve()
+        target = (media_dir / item["filename"]).resolve()
+        try:
+            target.relative_to(media_dir)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Invalid media path.") from exc
+        if not target.is_file():
+            raise HTTPException(status_code=404, detail="Media file missing.")
+        resp = FileResponse(target, media_type=item["mime_type"])
+        resp.headers["Cache-Control"] = "private, max-age=86400"
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+    @app.get("/api/lessons/{lesson_id}/artifacts")
+    def api_list_artifacts(
+        lesson_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        if not db.get_lesson_row(user["id"], lesson_id):
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        lesson_dir = cfg.lesson_dir(user["id"], lesson_id)
+        return {
+            "artifacts": list_lesson_artifacts(lesson_dir),
+            "artifact_token": signer.sign_artifact_scope(user["id"], lesson_id),
+            "artifact_origin": cfg.artifact_origin,
+        }
+
+    @app.delete("/api/lessons/{lesson_id}/artifacts/{slug}")
+    def api_delete_artifact(
+        lesson_id: str,
+        slug: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        if not SLUG_RE.match(slug):
+            raise HTTPException(status_code=400, detail="Invalid artifact slug.")
+        if not db.get_lesson_row(user["id"], lesson_id):
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        lesson_dir = cfg.lesson_dir(user["id"], lesson_id)
+        target = (lesson_dir / "artifacts" / slug).resolve()
+        root = (lesson_dir / "artifacts").resolve()
+        try:
+            target.relative_to(root)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Invalid artifact path.") from exc
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        return {"ok": True, "artifacts": list_lesson_artifacts(lesson_dir)}
+
+    # ── End-of-Lesson Quick Quiz ────────────────────────────────────────────
+
+    @app.post("/api/lessons/{lesson_id}/quiz")
+    async def api_create_quiz(
+        lesson_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        bundle = db.get_lesson_bundle(user["id"], lesson_id)
+        if not bundle:
+            raise HTTPException(status_code=404, detail="Lesson not found.")
+        questions, usage, model_used = await asyncio.to_thread(
+            generate_quiz,
+            cfg,
+            lesson_bundle=bundle,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="quiz_generate", model=model_used, usage=usage)
+        quiz = db.create_quiz(user["id"], lesson_id, questions=questions, model_used=model_used)
+        return {"quiz": quiz}
+
+    @app.post("/api/quizzes/{quiz_id}/submit")
+    async def api_submit_quiz(
+        quiz_id: str,
+        body: QuizSubmitRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        quiz = db.get_quiz(user["id"], quiz_id)
+        if not quiz:
+            raise HTTPException(status_code=404, detail="Quiz not found.")
+        lesson = db.get_lesson_row(user["id"], quiz["lesson_id"])
+        lesson_title = str(lesson["title"]) if lesson else "Lesson"
+
+        graded: dict[str, Any] = {}
+        score = 0
+        total = 0
+
+        for q in quiz["questions"]:
+            qid = str(q["id"])
+            raw_ans = body.answers.get(qid)
+            if q["type"] == "mc":
+                total += 1
+                chosen = int(raw_ans) if isinstance(raw_ans, (int, float)) or (isinstance(raw_ans, str) and raw_ans.isdigit()) else -1
+                is_right = chosen == int(q["correct_index"])
+                if is_right:
+                    score += 1
+                graded[qid] = {
+                    "type": "mc",
+                    "chosen_index": chosen,
+                    "correct_index": int(q["correct_index"]),
+                    "correct": is_right,
+                    "explanation": q["explanation"],
+                }
+            else:
+                text_ans = str(raw_ans or "").strip()
+                if not text_ans:
+                    graded[qid] = {
+                        "type": "short",
+                        "answer": "",
+                        "skipped": True,
+                        "verdict": "skipped",
+                        "feedback": "Skipped — here is the key takeaway if you want to save it as a card.",
+                        "ideal_takeaway": q["explanation"],
+                    }
+                else:
+                    total += 1
+                    res, usage, model_used = await asyncio.to_thread(
+                        grade_short_answer,
+                        cfg,
+                        lesson_title=lesson_title,
+                        question=q["prompt"],
+                        reference_answer=q["explanation"],
+                        user_answer=text_ans,
+                    )
+                    if usage.get("total_tokens"):
+                        db.record_usage(user["id"], workflow="quiz_grade", model=model_used, usage=usage)
+                    if res["verdict"] == "strong":
+                        score += 1
+                    graded[qid] = {
+                        "type": "short",
+                        "answer": text_ans,
+                        "skipped": False,
+                        "verdict": res["verdict"],
+                        "feedback": res["feedback"],
+                        "ideal_takeaway": res["ideal_takeaway"],
+                    }
+
+        updated = db.save_quiz_result(
+            user["id"],
+            quiz_id,
+            answers=graded,
+            score=score,
+            total=max(1, total),
+            complete=True,
+        )
+        return {"quiz": updated}
+
+    # ── Flashcards & FSRS Review ────────────────────────────────────────────
+
+    @app.post("/api/cards/draft")
+    async def api_draft_card(
+        body: CardDraftRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        lesson_title = "Topic"
+        domain_name = "General"
+        if body.lesson_id:
+            row = db.get_lesson_row(user["id"], body.lesson_id)
+            if row:
+                lesson_title = str(row["title"])
+                domain_name = str(row["domain_name"])
+        draft, usage, model_used = await asyncio.to_thread(
+            draft_flashcard,
+            cfg,
+            lesson_title=lesson_title,
+            domain_name=domain_name,
+            source_heading=body.source_heading,
+            source_text=body.source_text,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="card_draft", model=model_used, usage=usage)
+        return {"draft": draft, "model_used": model_used}
+
+    @app.get("/api/cards")
+    def api_list_cards(
+        domain_key: str = "",
+        lesson_id: str = "",
+        q: str = "",
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        return {
+            "cards": db.list_cards(
+                user["id"],
+                domain_key=domain_key,
+                lesson_id=lesson_id,
+                query=q,
+                include_suspended=True,
+            )
+        }
+
+    @app.post("/api/cards")
+    def api_create_card(
+        body: CardCreateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        clean_svg = sanitize_svg(body.svg_markup) if body.svg_markup else ""
+        card = db.create_card(
+            user["id"],
+            front=body.front,
+            back=body.back,
+            hint=body.hint,
+            lesson_id=body.lesson_id,
+            section_id=body.section_id,
+            domain_key=body.domain_key,
+            domain_name=body.domain_name,
+            lesson_title=body.lesson_title,
+            media_id=body.media_id,
+            svg_markup=clean_svg,
+        )
+        return {"card": card}
+
+    @app.patch("/api/cards/{card_id}")
+    def api_patch_card(
+        card_id: str,
+        body: CardPatchRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        card = db.update_card(
+            user["id"],
+            card_id,
+            front=body.front,
+            back=body.back,
+            hint=body.hint,
+            suspended=body.suspended,
+        )
+        if not card:
+            raise HTTPException(status_code=404, detail="Card not found.")
+        return {"card": card}
+
+    @app.delete("/api/cards/{card_id}")
+    def api_delete_card(
+        card_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        if not db.delete_card(user["id"], card_id):
+            raise HTTPException(status_code=404, detail="Card not found.")
+        return {"ok": True}
+
+    @app.get("/api/review/queue")
+    def api_review_queue(
+        domain_key: str = "",
+        limit: int = Query(default=30, ge=1, le=100),
+        include_upcoming: bool = False,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        return db.get_due_queue(
+            user["id"],
+            domain_key=domain_key,
+            limit=limit,
+            include_upcoming=include_upcoming,
+        )
+
+    @app.post("/api/review/grade")
+    def api_review_grade(
+        body: ReviewGradeRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        res = db.record_card_review(
+            user["id"],
+            body.card_id,
+            grade=body.grade,
+            elapsed_ms=body.elapsed_ms,
+            client_review_id=body.client_review_id,
+            reviewed_at=body.reviewed_at,
+        )
+        if not res:
+            raise HTTPException(status_code=404, detail="Card not found.")
+        return res
+
+    # ── Atlas, Book & YouTube Recommendations, and Shelf ────────────────────
+
+    @app.get("/api/atlas")
+    def api_atlas(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        return db.get_atlas_payload(user["id"])
+
+    @app.post("/api/recommendations")
+    async def api_generate_recommendations(
+        body: RecommendationsRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        _check_usage_caps(user)
+        scope_type = body.scope_type
+        scope_key = body.scope_key.strip()
+        scope_label = "Recent Explorations"
+        domain_key = "general"
+        domain_name = "General"
+        ctx_lines: list[str] = []
+
+        if scope_type == "lesson":
+            bundle = db.get_lesson_bundle(user["id"], scope_key)
+            if not bundle:
+                raise HTTPException(status_code=404, detail="Lesson not found.")
+            scope_label = bundle["title"]
+            domain_key = bundle["domain_key"]
+            domain_name = bundle["domain_name"]
+            ctx_lines.append(f"Lesson: {bundle['title']} — {bundle['subtitle']}")
+            ctx_lines.append(f"Hook: {bundle['hook']}")
+            for sec in bundle["sections"]:
+                ctx_lines.append(f"- {sec['heading']}: {sec['body_md'][:240]}")
+                for exp in sec["expansions"]:
+                    ctx_lines.append(f"  * Deep-dive ({exp['title']}): {exp['body_md'][:180]}")
+        elif scope_type == "domain":
+            lessons = db.list_lessons(user["id"], domain_key=scope_key, limit=20)
+            domain_key = scope_key or "general"
+            domain_name = lessons[0]["domain_name"] if lessons else domain_key.replace("_", " ").title()
+            scope_label = domain_name
+            ctx_lines.append(f"Topics explored in {domain_name}:")
+            for lsn in lessons:
+                ctx_lines.append(f"- {lsn['title']}: {lsn['subtitle'] or lsn['hook'][:140]}")
+        elif scope_type == "trail":
+            all_lsns = db.list_lessons(user["id"], limit=300)
+            trail = [item for item in all_lsns if item["root_lesson_id"] == scope_key or item["id"] == scope_key]
+            if not trail:
+                raise HTTPException(status_code=404, detail="Trail not found.")
+            trail.sort(key=lambda item: (item["depth_level"], item["created_at"]))
+            root_item = trail[0]
+            scope_label = f"{root_item['title']} trail ({len(trail)} topics)"
+            domain_key = root_item["domain_key"]
+            domain_name = root_item["domain_name"]
+            ctx_lines.append("Rabbit-hole trail explored:")
+            for item in trail:
+                ctx_lines.append(f"- {'  ' * item['depth_level']}{item['title']} ({item['domain_name']}): {item['subtitle']}")
+        else:
+            scope_key = "recent"
+            recent = db.list_lessons(user["id"], limit=12)
+            scope_label = "Recent Explorations"
+            domain_key = "multi"
+            domain_name = "Cross-Domain"
+            ctx_lines.append("Most recent curiosity explorations across domains:")
+            for item in recent:
+                ctx_lines.append(f"- {item['title']} ({item['domain_name']}): {item['subtitle'] or item['hook'][:120]}")
+
+        recs, usage, model_used = await asyncio.to_thread(
+            generate_recommendations,
+            cfg,
+            scope_label=scope_label,
+            context_summary="\n".join(ctx_lines) or scope_label,
+            domain_key=domain_key,
+            domain_name=domain_name,
+        )
+        if usage.get("total_tokens"):
+            db.record_usage(user["id"], workflow="recommendations", model=model_used, usage=usage)
+
+        batch = db.save_recommendation_batch(
+            user["id"],
+            scope_type=scope_type,
+            scope_key=scope_key,
+            scope_label=scope_label,
+            books=recs["books"],
+            videos=recs["videos"],
+            model_used=model_used,
+        )
+        return {"recommendations": batch}
+
+    @app.get("/api/shelf")
+    def api_list_shelf(
+        kind: str = "",
+        status: str = "",
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        return {"items": db.list_shelf_items(user["id"], kind=kind, status=status)}
+
+    @app.post("/api/shelf")
+    def api_add_shelf(
+        body: ShelfCreateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        item = db.add_shelf_item(
+            user["id"],
+            kind=body.kind,
+            title=body.title,
+            creator=body.creator,
+            why=body.why,
+            url=body.url,
+            thumbnail_url=body.thumbnail_url,
+            meta=body.meta,
+            domain_key=body.domain_key,
+            domain_name=body.domain_name,
+            lesson_id=body.lesson_id,
+            lesson_title=body.lesson_title,
+            note=body.note,
+        )
+        return {"item": item}
+
+    @app.patch("/api/shelf/{item_id}")
+    def api_patch_shelf(
+        item_id: str,
+        body: ShelfPatchRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        item = db.update_shelf_item(user["id"], item_id, status=body.status, note=body.note)
+        if not item:
+            raise HTTPException(status_code=404, detail="Shelf item not found.")
+        return {"item": item}
+
+    @app.delete("/api/shelf/{item_id}")
+    def api_delete_shelf(
+        item_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        if not db.delete_shelf_item(user["id"], item_id):
+            raise HTTPException(status_code=404, detail="Shelf item not found.")
+        return {"ok": True}
+
+    # ── AI Guide Drawer & Proposals ─────────────────────────────────────────
+
+    @app.get("/api/advisor/threads")
+    def api_list_threads(
+        lesson_id: str | None = None,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        return {"threads": db.list_advisor_threads(user["id"], lesson_id=lesson_id)}
+
+    @app.post("/api/advisor/threads")
+    def api_create_thread(
+        body: AdvisorThreadCreateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        thread = db.create_advisor_thread(
+            user["id"],
+            lesson_id=body.lesson_id,
+            title=body.title,
+        )
+        return {"thread": thread}
+
+    @app.get("/api/advisor/threads/{thread_id}")
+    def api_get_thread(
+        thread_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        thread = db.get_advisor_thread(user["id"], thread_id)
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found.")
+        return {"thread": thread}
+
+    @app.delete("/api/advisor/threads/{thread_id}")
+    def api_delete_thread(
+        thread_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        if not db.delete_advisor_thread(user["id"], thread_id):
+            raise HTTPException(status_code=404, detail="Thread not found.")
+        return {"ok": True}
+
+    @app.post("/api/advisor/threads/{thread_id}/cancel")
+    async def api_cancel_thread(
+        thread_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        if not db.get_advisor_thread(user["id"], thread_id):
+            raise HTTPException(status_code=404, detail="Thread not found.")
+        cancelled = await runner.cancel(thread_id)
+        return {"cancelled": cancelled}
+
+    @app.post("/api/advisor/threads/{thread_id}/chat")
+    async def api_advisor_chat(
+        thread_id: str,
+        body: AdvisorChatRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> StreamingResponse:
+        _check_usage_caps(user)
+        thread = db.get_advisor_thread(user["id"], thread_id)
+        if not thread:
+            raise HTTPException(status_code=404, detail="Thread not found.")
+        if runner.is_running(thread_id):
+            raise HTTPException(status_code=409, detail="A guide turn is already running on this thread.")
+
+        active_lesson_id = body.lesson_id or thread.get("lesson_id")
+        lesson_bundle = (
+            db.get_lesson_bundle(user["id"], active_lesson_id)
+            if active_lesson_id
+            else None
+        )
+        workspace_dir = (
+            cfg.lesson_dir(user["id"], active_lesson_id)
+            if active_lesson_id and lesson_bundle
+            else cfg.user_workspace_dir(user["id"])
+        )
+        atlas_snap = None if lesson_bundle else db.get_atlas_payload(user["id"])["stats"]
+        write_workspace_context(
+            workspace_dir,
+            data_dir=cfg.data_dir,
+            lesson_bundle=lesson_bundle,
+            atlas_summary=atlas_snap,
+        )
+
+        db.add_advisor_message(user["id"], thread_id, role="user", content=body.message.strip())
+
+        role = user["role"]
+        req_model = (body.model or "auto").strip()
+        if req_model == "auto":
+            default_m = cfg.admin_default_model if role == "admin" else cfg.member_default_model
+            wf = "heavy" if body.build_artifact else "chat"
+            resolved_model = cfg.resolve_auto_model(role, wf) if default_m == "auto" else default_m
+        else:
+            resolved_model = req_model
+        effort = cfg.admin_default_effort if role == "admin" else cfg.member_default_effort
+
+        prompt_parts = [body.message.strip()]
+        if body.artifact_context:
+            prompt_parts.append(f"\n[Current interactive artifact state: {body.artifact_context.strip()}]")
+        if body.build_artifact and lesson_bundle:
+            prompt_parts.append(
+                "\nPlease create a clean, phone-and-desktop-responsive interactive HTML artifact at "
+                "`artifacts/<slug>/index.html` and `artifacts/<slug>/meta.json` that makes this topic click visually."
+            )
+        full_prompt = "\n".join(prompt_parts)
+
+        async def _sse():
+            try:
+                async for ev in runner.stream_turn(
+                    user_id=user["id"],
+                    user_role=role,
+                    scope_id=thread_id,
+                    workspace_dir=workspace_dir,
+                    prompt=full_prompt,
+                    conversation_id=str(thread.get("conversation_id") or ""),
+                    model=resolved_model,
+                    effort=effort,
+                ):
+                    if ev["type"] == "done":
+                        raw_text = str(ev.get("raw_text") or "")
+                        final_model = str(ev.get("model") or resolved_model)
+                        db.add_advisor_message(
+                            user["id"],
+                            thread_id,
+                            role="assistant",
+                            content=raw_text,
+                            steps=ev.get("steps") or [],
+                            model=final_model,
+                        )
+                        db.update_advisor_thread(
+                            user["id"],
+                            thread_id,
+                            conversation_id=str(ev.get("conversation_id") or ""),
+                            model=final_model,
+                        )
+                        if ev.get("usage"):
+                            db.record_usage(
+                                user["id"],
+                                workflow="advisor_artifact" if body.build_artifact else "advisor_chat",
+                                model=final_model,
+                                usage=ev["usage"],
+                                auth_mode="oauth"
+                                if (role == "admin" and cfg.admin_auth_mode != "api_key")
+                                else "api_key",
+                            )
+                        if active_lesson_id and lesson_bundle:
+                            arts = list_lesson_artifacts(workspace_dir)
+                            ev["artifacts"] = arts
+                            ev["artifact_token"] = signer.sign_artifact_scope(user["id"], active_lesson_id)
+                            ev["artifact_origin"] = cfg.artifact_origin
+                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+            except Exception as exc:
+                logger.exception("Advisor stream failed")
+                yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+
+        return StreamingResponse(
+            _sse(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/proposals/apply")
+    async def api_apply_proposal(
+        body: ProposalApplyRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        payload = body.payload or {}
+        if body.action == "add_card":
+            front = str(payload.get("front") or "").strip()
+            back = str(payload.get("back") or "").strip()
+            if not front or not back:
+                raise HTTPException(status_code=400, detail="Proposal missing card front/back.")
+            card = db.create_card(
+                user["id"],
+                front=front,
+                back=back,
+                hint=str(payload.get("hint") or ""),
+                lesson_id=body.lesson_id,
+            )
+            return {"ok": True, "action": "add_card", "card": card}
+
+        if body.action == "save_shelf_item":
+            title = str(payload.get("title") or "").strip()
+            if not title:
+                raise HTTPException(status_code=400, detail="Proposal missing title.")
+            item = db.add_shelf_item(
+                user["id"],
+                kind="video" if payload.get("kind") == "video" else "book",
+                title=title,
+                creator=str(payload.get("creator") or ""),
+                why=str(payload.get("why") or ""),
+                url=str(payload.get("url") or ""),
+                lesson_id=body.lesson_id,
+            )
+            return {"ok": True, "action": "save_shelf_item", "item": item}
+
+        # branch_lesson
+        topic = str(payload.get("title") or "").strip()
+        if not topic:
+            raise HTTPException(status_code=400, detail="Proposal missing topic title.")
+        created = await api_create_lesson(
+            LessonCreateRequest(
+                topic=topic,
+                domain_key=str(payload.get("domain_key") or "general"),
+                parent_lesson_id=body.lesson_id,
+            ),
+            user=user,
+        )
+        return {"ok": True, "action": "branch_lesson", "lesson": created["lesson"]}
+
+    # ── Usage & Export ──────────────────────────────────────────────────────
+
+    @app.get("/api/usage")
+    def api_usage(user: dict[str, Any] = Depends(require_user)) -> dict[str, Any]:
+        out: dict[str, Any] = {"me": db.get_monthly_usage(user["id"])}
+        if user["role"] == "admin":
+            out["app"] = db.get_monthly_usage(None)
+        return out
+
+    @app.get("/api/export")
+    def api_export(user: dict[str, Any] = Depends(require_user)) -> JSONResponse:
+        data = db.export_user_data(user["id"])
+        return JSONResponse(
+            content=data,
+            headers={"Content-Disposition": 'attachment; filename="learn-export.json"'},
+        )
+
+    return app

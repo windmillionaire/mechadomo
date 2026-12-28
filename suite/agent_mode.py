@@ -880,7 +880,7 @@ def _collect_shared_vault_credentials(
             ykey = values.get("youtube_api_key", "").strip()
             if ykey:
                 language_only["YOUTUBE_API_KEY"] = ykey
-                summary.append("YouTube Data API v3 key saved to Language Lab.")
+                summary.append("YouTube Data API v3 key saved to enabled YouTube-capable app(s).")
 
         if need_sentry_backend:
             dsn = values.get("sentry_backend_dsn", "").strip()
@@ -910,7 +910,7 @@ def _collect_shared_vault_credentials(
             per_app = dict(shared_updates)
             if app_key == "portfolio" and portfolio_only:
                 per_app.update(portfolio_only)
-            if app_key == "language" and language_only:
+            if app_key in {"language", "learn"} and language_only:
                 per_app.update(language_only)
             generated, _ = upsert_env_file(path, per_app, ensure_app_secret=True)
             if generated:
@@ -1556,10 +1556,19 @@ def run_agent_install(
             and "portfolio" in refreshed_envs
             and (rotate_secrets or not is_configured_value(refreshed_envs["portfolio"].get("TIINGO_API_KEY")))
         )
+        youtube_apps = [
+            k for k in refreshed_envs if "YOUTUBE_API_KEY" in cat.get(k).optional_secrets
+        ]
         need_youtube = (
             youtube_enabled
-            and "language" in refreshed_envs
-            and (rotate_secrets or not is_configured_value(refreshed_envs["language"].get("YOUTUBE_API_KEY")))
+            and bool(youtube_apps)
+            and (
+                rotate_secrets
+                or any(
+                    not is_configured_value(refreshed_envs[k].get("YOUTUBE_API_KEY"))
+                    for k in youtube_apps
+                )
+            )
         )
         need_sentry_be = sentry_enabled and (
             rotate_secrets or any(not is_configured_value(e.get("SENTRY_BACKEND_DSN")) for e in refreshed_envs.values())
@@ -1598,6 +1607,7 @@ def run_agent_install(
                     dns_hosts.append(f"{sp.main_subdomain}.{base_domain}")
                     for extra_sub in sp.extra_subdomains.values():
                         dns_hosts.append(f"{extra_sub}.{base_domain}")
+                dns_hosts = list(dict.fromkeys(dns_hosts))
                 dns_cmds = " && ".join(f"cloudflared tunnel route dns <tunnel-name> {h}" for h in dns_hosts)
                 next_steps.append(f"Route DNS for the newly added hostname(s): {dns_cmds}")
 

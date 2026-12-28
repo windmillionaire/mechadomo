@@ -473,6 +473,53 @@
         "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
       },
       "customization_hooks": ["routine_presets"]
+    },
+    "learn": {
+      "name": "Learn",
+      "tagline": "Mobile-first curiosity & rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, Atlas trail maps, and verified book & YouTube picks",
+      "category": "learning",
+      "path": "apps/learn",
+      "group": "advisor",
+      "accent": {
+        "name": "Deep Orchid",
+        "light": "#7c2d8f",
+        "dark": "#df9bf0"
+      },
+      "ports": {
+        "main": 8190,
+        "artifacts": 8191
+      },
+      "subdomains": {
+        "main": "learn",
+        "artifacts": "artifacts"
+      },
+      "extra_subdomain_paths": {
+        "artifacts": "/learn"
+      },
+      "env_prefix": "LEARN",
+      "origin_env": "LEARN_ORIGIN",
+      "extra_origin_envs": {
+        "artifacts": "LEARN_ARTIFACT_ORIGIN"
+      },
+      "port_env": "LEARN_PORT",
+      "extra_port_envs": {
+        "artifacts": "LEARN_ARTIFACT_PORT"
+      },
+      "run_module": "app.run_servers",
+      "service_name": "learn",
+      "runtime_dir": "learn",
+      "activity_env": "LEARN_ACTIVITY_FILE",
+      "dev_bypass_env": "LEARN_DEV_BYPASS_EMAIL",
+      "agent_image_env": "LEARN_AGENT_IMAGE",
+      "sandbox_network_env": "LEARN_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": ["YOUTUBE_API_KEY"],
+      "backup": {
+        "sqlite_db": "data/learn.db",
+        "include_globs": ["data/users/*/lessons/**", "data/custom_*"],
+        "exclude_globs": ["data/users/*/gemini-state/**"]
+      },
+      "customization_hooks": ["domains_catalog"]
     }
   }
 }

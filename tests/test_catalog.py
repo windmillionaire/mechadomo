@@ -59,7 +59,7 @@ _PLACEHOLDER_EMAIL_LOCALS = frozenset(
 
 def _sample_custom_app(
     *,
-    port: int = 8190,
+    port: int = 8200,
     subdomain: str = "notes",
     service_name: str = "notes-lab",
     runtime_dir: str = "notes-lab",
@@ -95,7 +95,7 @@ def _sample_custom_app(
     return entry
 
 
-def test_catalog_loads_all_eleven_apps_and_paths_exist() -> None:
+def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     raw = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))
     for key, entry in raw["apps"].items():
         assert "consumes_bridge" not in entry, f"{key} should use unified consumes_bridges list"
@@ -113,6 +113,7 @@ def test_catalog_loads_all_eleven_apps_and_paths_exist() -> None:
         "tax",
         "decisions",
         "schedule",
+        "learn",
     }
     for key, spec in cat.apps.items():
         assert spec.app_dir(ROOT).is_dir(), f"Missing app dir for {key}: {spec.path}"
@@ -123,6 +124,12 @@ def test_catalog_loads_all_eleven_apps_and_paths_exist() -> None:
     study = cat.get("study")
     assert study.extra_port_envs == {"artifacts": "ARTIFACT_PORT"}
     assert study.ports == {"main": 8080, "artifacts": 8081}
+
+    learn = cat.get("learn")
+    assert learn.ports == {"main": 8190, "artifacts": 8191}
+    assert learn.extra_subdomains == {"artifacts": "artifacts"}
+    assert learn.extra_subdomain_paths == {"artifacts": "/learn"}
+    assert "YOUTUBE_API_KEY" in learn.optional_secrets
 
     health = cat.get("health")
     assert "PUSH_API_TOKEN" in health.optional_secrets
@@ -169,7 +176,7 @@ def test_catalog_report_lists_modules_and_bridges() -> None:
     report = build_catalog_report(ROOT, check_runtime=False)
     assert catalog_summary is build_catalog_report
     assert report["status"] == "ok"
-    assert len(report["apps"]) == 11
+    assert len(report["apps"]) == 12
     spending = next(a for a in report["apps"] if a["key"] == "spending")
     assert spending["optional_bridges_from"] == ["portfolio"]
     assert "optional_bridge_from" not in spending

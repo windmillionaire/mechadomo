@@ -45,7 +45,7 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
 
     res1 = scaffold_app(root, "meals", "Meal Planner", tagline="Family meal prep & recipes")
     assert res1["ok"] is True
-    assert res1["port"] == 8190
+    assert res1["port"] == 8200
     assert res1["path"] == "apps/meals"
     assert (root / "catalog.local.json").is_file()
     # Root catalog.json is never mutated so git pull never conflicts
@@ -54,12 +54,12 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     # Catalog loader picks up the newly scaffolded app automatically
     cat = load_catalog(root)
     assert "meals" in cat.apps
-    assert cat.get("meals").main_port == 8190
+    assert cat.get("meals").main_port == 8200
 
-    # A second scaffolded app gets the next unused port (8200) and distinct jewel accent
+    # A second scaffolded app gets the next unused port (8210) and distinct jewel accent
     res2 = scaffold_app(root, "books", "Book Club", tagline="Reading list")
     assert res2["ok"] is True
-    assert res2["port"] == 8200
+    assert res2["port"] == 8210
     assert res2["accent"]["light"] != res1["accent"]["light"]
 
     # Actually run the generated test_app.py (including assert_ux_and_autofill_hygiene!)
@@ -93,7 +93,7 @@ def test_run_dev_server_isolates_ephemeral_data_and_never_leaks_secret(tmp_path:
     scaffold_app(root, "meals", "Meal Planner")
     meals_dir = root / "apps" / "meals"
     prod_env = meals_dir / ".env"
-    prod_env.write_text("MEALS_PORT=8190\nAPP_SECRET_KEY=prod-secret-untouched\n", encoding="utf-8")
+    prod_env.write_text("MEALS_PORT=8200\nAPP_SECRET_KEY=prod-secret-untouched\n", encoding="utf-8")
 
     captured: dict[str, Any] = {}
 
@@ -121,7 +121,7 @@ def test_run_dev_server_isolates_ephemeral_data_and_never_leaks_secret(tmp_path:
     assert captured["env"]["MEALS_ORIGIN"] == f"http://127.0.0.1:{res['port']}"
     # Ephemeral data dir cleaned up after exit, prod .env untouched, APP_SECRET_KEY never printed
     assert not Path(res["data_dir"]).exists()
-    assert prod_env.read_text(encoding="utf-8") == "MEALS_PORT=8190\nAPP_SECRET_KEY=prod-secret-untouched\n"
+    assert prod_env.read_text(encoding="utf-8") == "MEALS_PORT=8200\nAPP_SECRET_KEY=prod-secret-untouched\n"
     assert captured["env"]["APP_SECRET_KEY"] not in json.dumps(res)
 
 
