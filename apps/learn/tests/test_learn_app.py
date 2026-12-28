@@ -452,7 +452,7 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     sw = (static_dir / "sw.js").read_text(encoding="utf-8")
-    assert "styles.css?v=21" in html and "styles.css?v=21" in sw
+    assert "styles.css?v=22" in html and "styles.css?v=22" in sw
     assert "app.js?v=20" in html and "app.js?v=20" in sw
     assert "markdown.js?v=10" in js and "markdown.js?v=10" in sw
     assert "offline_queue.js?v=10" in js and "offline_queue.js?v=10" in sw
