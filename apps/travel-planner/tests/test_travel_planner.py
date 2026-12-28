@@ -1856,19 +1856,19 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v13
+    # Verify static cache-busters & sw.js v14
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v13" in sw_text
-    assert "/static/travel_utils.js?v=13" in sw_text
-    assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", sw_text)
+    assert "travel-plan-shell-v14" in sw_text
+    assert "/static/travel_utils.js?v=14" in sw_text
+    assert not re.search(r"\?v=(?:[1-9]|1[0-3])\b", sw_text)
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=14" in index_html
-    assert "/static/app.js?v=13" in index_html
-    assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", index_html)
+    assert "/static/styles.css?v=15" in index_html
+    assert "/static/app.js?v=14" in index_html
+    assert not re.search(r"\?v=(?:[1-9]|1[0-3])\b", index_html)
     plan_html = alice.get("/plan").text
-    assert "/static/plan.css?v=13" in plan_html
-    assert "/static/plan.js?v=13" in plan_html
-    assert not re.search(r"\?v=(?:[1-9]|1[0-2])\b", plan_html)
+    assert "/static/plan.css?v=14" in plan_html
+    assert "/static/plan.js?v=14" in plan_html
+    assert not re.search(r"\?v=(?:[1-9]|1[0-3])\b", plan_html)
 
 
 def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
@@ -1985,14 +1985,14 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     assert 'zone.closest("[hidden]")' in app_js
     assert 'zone?.closest("details")' in app_js
 
-    # 4. Zero stale cache-busters (?v=1..11) across all static HTML/JS files
+    # 4. Zero stale cache-busters (?v=1..13) across all static HTML/JS files
     for static_file in sorted(static_dir.iterdir()):
         if static_file.suffix not in {".html", ".js"}:
             continue
         text = static_file.read_text(encoding="utf-8")
-        stale = re.findall(r"\?v=(?:[1-9]|1[0-2])\b", text)
+        stale = re.findall(r"\?v=(?:[1-9]|1[0-3])\b", text)
         assert not stale, f"Stale cache-buster(s) {stale} in {static_file.name}"
-    assert "travel-plan-shell-v13" in (static_dir / "sw.js").read_text(encoding="utf-8")
+    assert "travel-plan-shell-v14" in (static_dir / "sw.js").read_text(encoding="utf-8")
 
 
 def test_helium_decision_prefill_endpoint_and_normalization(tmp_path: Path) -> None:
@@ -2148,19 +2148,19 @@ def test_badge_optical_centering_and_google_maps_default_links() -> None:
     assert "padding-block: 0.3125rem;" in plan_css
 
     # 2. Planning boards, schedule cards, and map popups default to Google Maps place view (no Directions from home / Apple Maps)
-    assert '"Google Maps ↗"' in boards_js
-    assert '"Directions ↗"' not in boards_js
-    assert '"Apple Maps ↗"' not in boards_js
-    assert '"Google Maps ↗"' in schedule_js
-    assert '"Directions ↗"' not in schedule_js
-    assert '"Apple Maps ↗"' not in schedule_js
-    assert '"Google Maps ↗"' in map_view_js
-    assert '"Directions ↗"' not in map_view_js
-    assert '"Apple Maps ↗"' not in map_view_js
+    assert '"Google Maps"' in boards_js
+    assert '"Directions"' not in boards_js
+    assert '"Apple Maps"' not in boards_js
+    assert '"Google Maps"' in schedule_js
+    assert '"Directions"' not in schedule_js
+    assert '"Apple Maps"' not in schedule_js
+    assert '"Google Maps"' in map_view_js
+    assert '"Directions"' not in map_view_js
+    assert '"Apple Maps"' not in map_view_js
 
     # 3. Pocket /plan defaults to Google Maps place view and restricts Directions to active today items
-    assert '"Google Maps ↗"' in plan_js
-    assert '"Apple Maps ↗"' not in plan_js
+    assert '"Google Maps"' in plan_js
+    assert '"Apple Maps"' not in plan_js
     assert "includeDirections: isToday" in plan_js
     assert "if (cleanAddr)" in travel_utils_js
 

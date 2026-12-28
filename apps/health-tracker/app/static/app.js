@@ -1,4 +1,24 @@
 import { renderBarChart, renderLineChart, renderMiniSparkline } from "./charts.js?v=4";
+
+function makeUiIcon(kind) {
+  const paths = {
+    "arrow-right": "M3 8h10M9 4l4 4-4 4",
+    "arrow-up-right": "M5 11L11 5M6 5h5v5",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", paths[kind] || paths["arrow-right"]);
+  svg.append(p);
+  return svg;
+}
 import { renderMarkdown } from "./markdown.js?v=3";
 import {
   checkServerAwake,
@@ -1675,14 +1695,18 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     const hubLink = document.createElement("a");
     hubLink.className = "suite-footer-link";
     hubLink.href = wakeOrigin;
-    hubLink.textContent = "Wake Hub ↗";
+    const hubLbl = document.createElement("span");
+    hubLbl.textContent = "Wake Hub";
+    hubLink.append(hubLbl, makeUiIcon("arrow-up-right"));
     footer.append(hubLink);
 
     if (isAdmin) {
       const adminLink = document.createElement("a");
       adminLink.className = "suite-footer-link";
       adminLink.href = `${wakeOrigin}/admin`;
-      adminLink.textContent = "Manage Allowlists ↗";
+      const admLbl = document.createElement("span");
+      admLbl.textContent = "Manage Allowlists";
+      adminLink.append(admLbl, makeUiIcon("arrow-up-right"));
       footer.append(adminLink);
     }
     footer.hidden = false;
@@ -3491,7 +3515,9 @@ function renderTimeline() {
           const analyzeBtn = document.createElement("button");
           analyzeBtn.type = "button";
           analyzeBtn.className = "btn btn-ghost btn-sm";
-          analyzeBtn.textContent = "Analyze triggers →";
+          const aLbl = document.createElement("span");
+          aLbl.textContent = "Analyze triggers";
+          analyzeBtn.append(aLbl, makeUiIcon("arrow-right"));
           analyzeBtn.addEventListener("click", () => {
             openAdvisorWithPrompt(
               `Analyze potential triggers for my symptom "${e.title}" on ${grp.date}${m.severity_1_5 ? ` (severity ${m.severity_1_5}/5)` : ""}${triggers.length ? ` (24h context: ${triggers.join(", ")})` : ""}. Check my meals, caffeine, sodium, alcohol, sleep, meds, and stress over the 24–48 hours before every occurrence of this symptom in Python.`,
@@ -4348,7 +4374,9 @@ function renderTrendsTab(dash) {
       const askBtn = document.createElement("button");
       askBtn.type = "button";
       askBtn.className = "btn btn-ghost btn-sm";
-      askBtn.textContent = "Ask Advisor →";
+      const askLbl = document.createElement("span");
+      askLbl.textContent = "Ask Advisor";
+      askBtn.append(askLbl, makeUiIcon("arrow-right"));
       askBtn.addEventListener("click", () => {
         openAdvisorWithPrompt(
           `Dig deeper into this pattern in my data: "${c.factor} → ${c.outcome_label} (${c.summary})". Is it confounded by anything else, and should I run an intervention?`,

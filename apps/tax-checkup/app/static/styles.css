@@ -1583,3 +1583,10 @@ dialog.modal-dialog::backdrop {
   .workspace-layout,
   .workspace-main { display: block; height: auto; overflow: visible; }
 }
+
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}

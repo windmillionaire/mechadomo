@@ -9,7 +9,7 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=16">
+  <link rel="stylesheet" href="/static/styles.css?v=17">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -59,7 +59,7 @@
                 <path d="M8 1.75 9.65 6.35 14.25 8 9.65 9.65 8 14.25 6.35 9.65 1.75 8 6.35 6.35 8 1.75Z"/>
               </svg>
               <span class="suite-action-label">AI Advisor</span>
-              <span class="suite-action-chevron" aria-hidden="true">›</span>
+              <svg class="ui-icon suite-action-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
             </button>
           </div>
           <div id="suite-apps-section" class="suite-apps-section">
@@ -352,7 +352,7 @@
 
               <div id="timeline-card" class="timeline-disclosure-body" aria-labelledby="timeline-heading">
                 <div class="date-bar timeline-head">
-                  <button type="button" id="prev-day-btn" class="btn btn-icon" aria-label="Previous day">‹</button>
+                  <button type="button" id="prev-day-btn" class="btn btn-icon" aria-label="Previous day"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
                   <div class="date-bar-center">
                     <div class="timeline-title-row">
                       <h2 id="timeline-heading">Today's entries</h2>
@@ -374,7 +374,7 @@
                     </div>
                     <span id="coverage-sub" class="muted tiny"></span>
                   </div>
-                  <button type="button" id="next-day-btn" class="btn btn-icon" aria-label="Next day">›</button>
+                  <button type="button" id="next-day-btn" class="btn btn-icon" aria-label="Next day"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
                 </div>
 
                 <div id="timeline-filter-bar" class="timeline-filter-bar" hidden>
@@ -522,7 +522,7 @@
                 <p id="mood-watch-text"></p>
               </div>
               <div class="summary-btns">
-                <button type="button" id="mood-watch-ask-btn" class="btn btn-secondary btn-compact advisor-only">Ask Advisor →</button>
+                <button type="button" id="mood-watch-ask-btn" class="btn btn-secondary btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
                 <button type="button" id="mood-watch-summary-btn" class="btn btn-secondary btn-compact">Doctor Summary</button>
               </div>
             </div>
@@ -533,7 +533,7 @@
                   <h2 id="med-compare-heading">Meds vs. No-Med Days</h2>
                   <p id="med-window-sub" class="muted tiny">Comparing days with vs. without medication.</p>
                 </div>
-                <button type="button" id="med-compare-ask-btn" class="btn btn-ghost btn-compact advisor-only">Ask Advisor →</button>
+                <button type="button" id="med-compare-ask-btn" class="btn btn-ghost btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
               <div id="med-compare-body"></div>
             </section>
@@ -544,7 +544,7 @@
                   <h2 id="post-dose-heading">Post-Dose Curve &amp; Crash Window</h2>
                   <p class="muted tiny">Ratings and wear-off timing across 2-hour post-dose buckets.</p>
                 </div>
-                <button type="button" id="post-dose-ask-btn" class="btn btn-ghost btn-compact advisor-only">Ask Advisor →</button>
+                <button type="button" id="post-dose-ask-btn" class="btn btn-ghost btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
               <div id="crash-fingerprint-box" class="crash-fingerprint" hidden></div>
               <div id="post-dose-chart-wrap" class="chart-wrap"></div>
@@ -586,7 +586,7 @@
                   <h2 id="signals-heading">Tag Correlations</h2>
                   <p class="muted tiny">Shown once a tag appears on 2+ days with and 2+ days without.</p>
                 </div>
-                <button type="button" id="signals-ask-btn" class="btn btn-ghost btn-compact advisor-only">Ask Advisor →</button>
+                <button type="button" id="signals-ask-btn" class="btn btn-ghost btn-compact advisor-only"><span>Ask Advisor</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
               <div id="signals-body" class="stack-xs"></div>
             </section>
@@ -814,7 +814,7 @@
                   <h2 id="setup-doctor-heading">Doctor / Prescriber Summary</h2>
                   <p class="muted tiny">Printable overview of logs, meds, and habits to bring to an appointment.</p>
                 </div>
-                <button type="button" id="open-doctor-summary-btn" class="btn btn-secondary btn-compact">Open Summary →</button>
+                <button type="button" id="open-doctor-summary-btn" class="btn btn-secondary btn-compact"><span>Open Summary</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
             </section>
 
@@ -839,7 +839,7 @@
         <section id="panel-doctor" role="tabpanel" aria-label="Doctor Summary" class="panel-body" hidden>
           <div class="panel-inner">
             <div class="subview-back-bar no-print">
-              <button type="button" id="doctor-back-btn" class="btn btn-ghost btn-compact">← Back to Settings</button>
+              <button type="button" id="doctor-back-btn" class="btn btn-ghost btn-compact"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Back to Settings</span></button>
               <select id="doctor-days-select" class="select-sm window-days-mirror" aria-label="Doctor summary timeframe">
                 <option value="14">14 Days</option>
                 <option value="30" selected>30 Days</option>
@@ -1274,6 +1274,6 @@
   <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=16"></script>
+  <script type="module" src="/static/app.js?v=17"></script>
 </body>
 </html>

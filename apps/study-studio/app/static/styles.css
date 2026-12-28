@@ -3365,3 +3365,16 @@ dialog h1 {
     box-shadow: none !important;
   }
 }
+
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.inline-icon-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}

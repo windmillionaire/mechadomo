@@ -1801,3 +1801,10 @@ dialog::backdrop {
   .app-shell { height: auto; overflow: visible; }
   .workspace-main { overflow: visible; }
 }
+
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}

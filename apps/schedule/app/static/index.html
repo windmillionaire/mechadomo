@@ -9,7 +9,7 @@
   <title>Schedule</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=1">
+  <link rel="stylesheet" href="/static/styles.css?v=2">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -55,7 +55,7 @@
           <div id="suite-mobile-actions" class="suite-mobile-actions">
             <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
               <span>AI Advisor</span>
-              <span aria-hidden="true">›</span>
+              <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
             </button>
             <button id="suite-plan-btn" type="button" class="suite-action-row">
               <span>Guided Plan</span>
@@ -317,9 +317,9 @@
                 <button type="button" class="seg-btn" data-board-span="7">7 Days</button>
               </div>
               <div class="days-nav">
-                <button type="button" id="board-prev-btn" class="btn-icon" aria-label="Earlier days" title="Shift earlier">‹</button>
+                <button type="button" id="board-prev-btn" class="btn-icon" aria-label="Earlier days" title="Shift earlier"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
                 <button type="button" id="board-today-btn" class="btn btn-ghost btn-sm">Today</button>
-                <button type="button" id="board-next-btn" class="btn-icon" aria-label="Later days" title="Shift later">›</button>
+                <button type="button" id="board-next-btn" class="btn-icon" aria-label="Later days" title="Shift later"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
               </div>
             </div>
             <div class="days-toolbar-right">
@@ -404,7 +404,7 @@
 
               <div class="plan-step-foot">
                 <span id="plan-step1-total" class="muted tiny num"></span>
-                <button type="button" id="plan-to-step2-btn" class="btn btn-primary">Next: What's on your plate →</button>
+                <button type="button" id="plan-to-step2-btn" class="btn btn-primary"><span>Next: What's on your plate</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
             </div>
 
@@ -450,8 +450,8 @@
               <div id="plan-candidates-list" class="plan-candidates-list"></div>
 
               <div class="plan-step-foot">
-                <button type="button" id="plan-back-step1-btn" class="btn btn-ghost">← Time</button>
-                <button type="button" id="plan-to-step3-btn" class="btn btn-primary">Next: Reality Check →</button>
+                <button type="button" id="plan-back-step1-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Time</span></button>
+                <button type="button" id="plan-to-step3-btn" class="btn btn-primary"><span>Next: Reality Check</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
             </div>
 
@@ -487,8 +487,8 @@
               <div id="plan-reality-list" class="plan-reality-list"></div>
 
               <div class="plan-step-foot">
-                <button type="button" id="plan-back-step2-btn" class="btn btn-ghost">← Edit List</button>
-                <button type="button" id="plan-to-step4-btn" class="btn btn-primary">Build Draft Days →</button>
+                <button type="button" id="plan-back-step2-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Edit List</span></button>
+                <button type="button" id="plan-to-step4-btn" class="btn btn-primary"><span>Build Draft Days</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
             </div>
 
@@ -511,7 +511,7 @@
               </div>
 
               <div class="plan-step-foot">
-                <button type="button" id="plan-back-step3-btn" class="btn btn-ghost">← Reality Check</button>
+                <button type="button" id="plan-back-step3-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Reality Check</span></button>
                 <button type="button" id="plan-apply-btn" class="btn btn-primary">Apply Plan to Schedule</button>
               </div>
             </div>
@@ -974,6 +974,6 @@
   <!-- Screen Reader Live Region -->
   <div id="sr-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=1"></script>
+  <script type="module" src="/static/app.js?v=2"></script>
 </body>
 </html>

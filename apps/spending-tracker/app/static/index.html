@@ -9,7 +9,7 @@
   <title>Spending Tracker</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=30">
+  <link rel="stylesheet" href="/static/styles.css?v=31">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -62,7 +62,7 @@
                 <path d="M8 1.75 9.65 6.35 14.25 8 9.65 9.65 8 14.25 6.35 9.65 1.75 8 6.35 6.35 8 1.75Z"/>
               </svg>
               <span class="suite-action-label">AI Advisor</span>
-              <span class="suite-action-chevron" aria-hidden="true">›</span>
+              <svg class="ui-icon suite-action-chevron" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
             </button>
           </div>
           <div id="suite-apps-section" class="suite-apps-section">
@@ -242,7 +242,7 @@
           <div id="overview-actions-bar" class="row-between overview-actions-bar">
             <span id="overview-window-caption" class="muted num" style="font-size:0.84rem;"></span>
             <div class="row-inline">
-              <button type="button" id="overview-ask-advisor-btn" class="btn btn-sm">Ask Advisor about this view →</button>
+              <button type="button" id="overview-ask-advisor-btn" class="btn btn-sm"><span>Ask Advisor about this view</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               <button type="button" id="overview-export-tax-btn" class="btn btn-sm">Tax Summary CSV</button>
               <button type="button" id="overview-print-btn" class="btn btn-sm">Print Summary</button>
             </div>
@@ -270,7 +270,7 @@
                 <span id="portfolio-runway-sample-pill" class="pill pill-warm" hidden>Sample Portfolio</span>
               </div>
               <div class="row-inline">
-                <button type="button" id="portfolio-runway-ask-btn" class="btn btn-sm">Ask Advisor: Runway &amp; LLC →</button>
+                <button type="button" id="portfolio-runway-ask-btn" class="btn btn-sm"><span>Ask Advisor: Runway &amp; LLC</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
             </div>
             <div id="portfolio-runway-grid" class="runway-grid"></div>
@@ -363,7 +363,7 @@
               </div>
               <div class="row-inline">
                 <button type="button" id="open-add-tx-btn" class="btn btn-primary btn-sm">+ Add Transaction</button>
-                <button type="button" id="tx-ask-advisor-btn" class="btn btn-sm">Ask Advisor about this view →</button>
+                <button type="button" id="tx-ask-advisor-btn" class="btn btn-sm"><span>Ask Advisor about this view</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
                 <button type="button" id="tx-export-csv-btn" class="btn btn-sm" title="Download filtered transactions as CSV">Export CSV</button>
                 <button type="button" id="match-transfers-btn" class="btn btn-sm" title="Match cross-account transfers (e.g. Schwab Electronic Withdrawals <-> Chase)">Match Transfers</button>
                 <button type="button" id="tx-ai-categorize-btn" class="btn btn-sm" hidden>AI Categorize Unknowns</button>
@@ -1076,6 +1076,6 @@
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=29"></script>
+  <script type="module" src="/static/app.js?v=30"></script>
 </body>
 </html>

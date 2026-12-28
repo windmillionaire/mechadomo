@@ -3511,3 +3511,15 @@ dialog::backdrop {
     padding: 0;
   }
 }
+
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.tax-legend-cue {
+  display: inline-flex;
+  align-items: center;
+}

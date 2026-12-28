@@ -13,7 +13,7 @@ import {
   resolveActiveTripTimezone,
   syncTimezoneCookie,
   tzHeaders,
-} from "/static/dates.js?v=13";
+} from "/static/dates.js?v=14";
 import {
   buildItineraryDigest,
   copyText,
@@ -26,7 +26,8 @@ import {
   googleMapsMultiStopRouteUrl,
   googleMapsSearchUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=13";
+  makeUiIcon,
+} from "/static/travel_utils.js?v=14";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
@@ -217,12 +218,12 @@ function buildPlaceLinks({ name = "", address = "", lat = null, lng = null, incl
   const gurl = googleMapsSearchUrl({ name, address, lat, lng });
   const links = [];
   if (gurl) {
-    links.push(el("a", { className: "quiet-link", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
+    links.push(el("a", { className: "quiet-link", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")));
   }
   if (includeDirections) {
     const dirUrl = googleMapsDirectionsUrl({ name, address, lat, lng });
     if (dirUrl) {
-      links.push(el("a", { className: "quiet-link", href: dirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" }));
+      links.push(el("a", { className: "quiet-link", href: dirUrl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Directions" }), makeUiIcon("arrow-up-right")));
     }
   }
   return links;
@@ -717,14 +718,13 @@ function renderTripDossier(plan) {
       ),
       el("div", { className: "today-spotlight-actions no-print" },
         nextDirUrl
-          ? el("a", { className: "ghost-btn small", href: nextDirUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Directions ↗" })
+          ? el("a", { className: "ghost-btn small", href: nextDirUrl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Directions" }), makeUiIcon("arrow-up-right"))
           : null,
         el("button", {
           type: "button",
           className: "primary-btn small",
-          textContent: `Day ${todayDay.day_index} ↓`,
           onClick: () => scrollToSection(`plan-day-${todayDay.day_index}`),
-        }),
+        }, el("span", { textContent: `Day ${todayDay.day_index}` }), makeUiIcon("arrow-down")),
       ),
     );
   }
@@ -835,7 +835,7 @@ function renderTripDossier(plan) {
         det.stops,
       ].filter(Boolean).join(" · ");
       const flLinks = el("div", { className: "item-links-row" },
-        fl.booking_url ? el("a", { className: "quiet-link", href: fl.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
+        fl.booking_url ? el("a", { className: "quiet-link", href: fl.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
         fl.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(fl.attachment_filename)}`, target: "_blank", textContent: `📎 ${fl.attachment_filename}` }) : null,
       );
       grid.append(
@@ -882,7 +882,7 @@ function renderTripDossier(plan) {
       const placeLinks = buildPlaceLinks({ name: st.title, address: det.address || leg?.name || "", lat: det.lat, lng: det.lng });
       const stayLinks = el("div", { className: "item-links-row" },
         ...placeLinks,
-        st.booking_url ? el("a", { className: "quiet-link", href: st.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
+        st.booking_url ? el("a", { className: "quiet-link", href: st.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
         st.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(st.attachment_filename)}`, target: "_blank", textContent: `📎 ${st.attachment_filename}` }) : null,
       );
       grid.append(
@@ -997,7 +997,7 @@ function renderTripDossier(plan) {
           const displayAddrText = [it.location_name, it.address].filter(Boolean).join(" · ");
           const linksEl = el("div", { className: "item-links-row" },
             ...placeLinks,
-            it.booking_url ? el("a", { className: "quiet-link", href: it.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Link ↗" }) : null,
+            it.booking_url ? el("a", { className: "quiet-link", href: it.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Link" }), makeUiIcon("arrow-up-right")) : null,
             it.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(it.attachment_filename)}`, target: "_blank", textContent: `📎 ${it.attachment_filename}` }) : null,
           );
 
@@ -1049,8 +1049,7 @@ function renderTripDossier(plan) {
                   target: "_blank",
                   rel: "noopener noreferrer",
                   title: `Open ${dayRoute.stopCount}-stop route in Google Maps`,
-                  textContent: dayRoute.distLabel ? `Route · ${dayRoute.distLabel} ↗` : "Route ↗",
-                })
+                }, el("span", { textContent: dayRoute.distLabel ? `Route · ${dayRoute.distLabel}` : "Route" }), makeUiIcon("arrow-up-right"))
               : null,
           ),
         ),

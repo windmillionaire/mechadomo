@@ -1,5 +1,5 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=13";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=13";
+import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=14";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=14";
 import {
   flashCopyButtonState,
   flashTemporaryLabel,
@@ -7,7 +7,8 @@ import {
   formatBookingStatusLabel,
   formatCategoryLabel,
   formatTimeSlotLabel,
-} from "/static/travel_utils.js?v=13";
+  makeUiIcon,
+} from "/static/travel_utils.js?v=14";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -518,9 +519,8 @@ export function renderStageBoard(container, state, callbacks) {
                 title: "Move stop earlier",
                 "aria-label": `Move ${leg.name} earlier`,
                 disabled: idx === 0,
-                textContent: "←",
                 onClick: () => swapLegs(-1),
-              })
+              }, makeUiIcon("arrow-left"))
             : null,
           isAdmin && legs.length > 1
             ? el("button", {
@@ -529,9 +529,8 @@ export function renderStageBoard(container, state, callbacks) {
                 title: "Move stop later",
                 "aria-label": `Move ${leg.name} later`,
                 disabled: idx === legs.length - 1,
-                textContent: "→",
                 onClick: () => swapLegs(1),
-              })
+              }, makeUiIcon("arrow-right"))
             : null,
           isAdmin
             ? el("button", {
@@ -583,8 +582,8 @@ export function renderStageBoard(container, state, callbacks) {
             })
           : null,
         dec.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(dec.estimated_cost, dec.currency) }) : null,
-        mapUrl ? el("a", { className: "tag-chip", href: mapUrl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }) : null,
-        dec.booking_url ? el("a", { className: "tag-chip", href: dec.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }) : null,
+        mapUrl ? el("a", { className: "tag-chip", href: mapUrl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")) : null,
+        dec.booking_url ? el("a", { className: "tag-chip", href: dec.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
         dec.attachment_filename ? el("a", { className: "tag-chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(dec.attachment_filename)}`, target: "_blank", textContent: `📎 ${dec.attachment_filename}` }) : null,
       );
       strip.append(
@@ -822,7 +821,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
                   : null,
               ),
               item.link
-                ? el("a", { className: "tag-chip", href: item.link, target: "_blank", rel: "noopener noreferrer", textContent: "Link ↗" })
+                ? el("a", { className: "tag-chip", href: item.link, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Link" }), makeUiIcon("arrow-up-right"))
                 : null,
             ),
             el("div", { className: "checklist-item-actions" },
@@ -933,7 +932,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
                   compact: true,
                   onVote: (v) => callbacks.toggleApproval(artifact.id, blk.id, v),
                 }),
-                gurl ? el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }) : null,
+                gurl ? el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")) : null,
               ),
             ),
             blk.address ? makeCopyAddressButton({ value: blk.address, display: [blk.location_name, blk.address].filter(Boolean).join(" · "), label: "address", callbacks }) : null,
@@ -981,9 +980,8 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
             el("button", {
               type: "button",
               className: "primary-btn small",
-              textContent: "Open Timeline →",
               onClick: () => callbacks.setScheduleSubTab("timeline"),
-            }),
+            }, el("span", { textContent: "Open Timeline" }), makeUiIcon("arrow-right")),
           ),
         ),
       );
@@ -1094,13 +1092,13 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         : "";
       const linksRow = el("div", { className: "meta-row" });
       if (tpl !== "flight_transit_matrix" && tpl !== "route_options" && gurl) {
-        linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
+        linksRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")));
       }
       if (opt.booking_url) {
-        linksRow.append(el("a", { className: "tag-chip", href: opt.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Check / Book ↗" }));
+        linksRow.append(el("a", { className: "tag-chip", href: opt.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Check / Book" }), makeUiIcon("arrow-up-right")));
       }
       for (const lk of opt.links || []) {
-        linksRow.append(el("a", { className: "tag-chip", href: lk.url, target: "_blank", rel: "noopener noreferrer", textContent: `${lk.label} ↗` }));
+        linksRow.append(el("a", { className: "tag-chip", href: lk.url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: lk.label }), makeUiIcon("arrow-up-right")));
       }
       if (linksRow.childElementCount) card.append(linksRow);
 

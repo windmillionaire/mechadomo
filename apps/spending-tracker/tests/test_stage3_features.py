@@ -91,17 +91,17 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert r_sw.headers["cache-control"] == "no-cache"
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
-    assert "spending-tracker-shell-v30" in sw_text
+    assert "spending-tracker-shell-v31" in sw_text
     assert "spending-tracker-data-v29" in sw_text
     assert "CLEAR_USER_CACHES" in sw_text
     assert "opaqueredirect" in sw_text
     assert "530" in sw_text
     for asset in (
-        "/static/styles.css?v=30",
+        "/static/styles.css?v=31",
         "/static/markdown.js?v=29",
-        "/static/charts.js?v=29",
+        "/static/charts.js?v=30",
         "/static/offline_queue.js?v=29",
-        "/static/app.js?v=29",
+        "/static/app.js?v=30",
     ):
         assert asset in sw_text
 
@@ -251,8 +251,8 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
         assert stale not in html
         assert stale not in js
         assert stale not in sw
-    assert "/static/styles.css?v=30" in html
-    assert "/static/app.js?v=29" in html
+    assert "/static/styles.css?v=31" in html
+    assert "/static/app.js?v=30" in html
     assert 'rel="manifest" href="/manifest.json"' in html
     assert 'id="tx-nl-input"' in html
     assert 'id="tx-receipt-dropzone"' in html

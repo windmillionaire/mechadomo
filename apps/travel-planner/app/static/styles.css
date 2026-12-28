@@ -3602,3 +3602,22 @@ dialog h1 { margin: 0 0 0.75rem; font-size: 1.2rem; }
     inset: -7px -4px;
   }
 }
+
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.tag-chip:not([hidden]):has(.ui-icon) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.inline-icon-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}

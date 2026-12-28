@@ -1,4 +1,25 @@
-import { renderMarkdown } from "/static/markdown.js?v=10";
+import { renderMarkdown } from "/static/markdown.js?v=11";
+
+function makeUiIcon(kind) {
+  const paths = {
+    "arrow-up-right": "M5 11L11 5M6 5h5v5",
+    "arrow-right": "M3 8h10M9 4l4 4-4 4",
+    "arrow-left": "M13 8H3M7 4L3 8l4 4",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  p.setAttribute("d", paths[kind] || paths["arrow-up-right"]);
+  svg.append(p);
+  return svg;
+}
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -370,14 +391,18 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     const hubLink = document.createElement("a");
     hubLink.className = "suite-footer-link";
     hubLink.href = wakeOrigin;
-    hubLink.textContent = "Wake Hub ↗";
+    const hubLbl = document.createElement("span");
+    hubLbl.textContent = "Wake Hub";
+    hubLink.append(hubLbl, makeUiIcon("arrow-up-right"));
     footer.append(hubLink);
 
     if (isAdmin) {
       const adminLink = document.createElement("a");
       adminLink.className = "suite-footer-link";
       adminLink.href = `${wakeOrigin}/admin`;
-      adminLink.textContent = "Manage Allowlists ↗";
+      const admLbl = document.createElement("span");
+      admLbl.textContent = "Manage Allowlists";
+      adminLink.append(admLbl, makeUiIcon("arrow-up-right"));
       footer.append(adminLink);
     }
     footer.hidden = false;
@@ -4586,10 +4611,13 @@ async function openUsageDialog(selectedMonth = "") {
     limLine.append(document.createTextNode(prefixText));
     if (state.wakeOrigin) {
       const adminLink = document.createElement("a");
+      adminLink.className = "inline-icon-link";
       adminLink.href = `${state.wakeOrigin}/admin`;
       adminLink.target = "_blank";
       adminLink.rel = "noopener noreferrer";
-      adminLink.textContent = "Manage limits in Wake Hub Admin ↗";
+      const admLbl = document.createElement("span");
+      admLbl.textContent = "Manage limits in Wake Hub Admin";
+      adminLink.append(admLbl, makeUiIcon("arrow-up-right"));
       limLine.append(adminLink);
     } else {
       limLine.append(document.createTextNode("configure limits in .env or allowlist JSON"));

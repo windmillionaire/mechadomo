@@ -2408,3 +2408,10 @@ kbd {
     break-inside: avoid;
   }
 }
+
+.ui-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}

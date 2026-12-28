@@ -6,8 +6,8 @@ import {
   getTripTimingStatus,
   parseNextDayOffset,
   parseTimeMinutes,
-} from "/static/dates.js?v=13";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=13";
+} from "/static/dates.js?v=14";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=14";
 import {
   dayColor,
   formatBookingStatusLabel,
@@ -16,7 +16,8 @@ import {
   formatTimeSlotLabel,
   googleMapsMultiStopRouteUrl,
   haversineKm,
-} from "/static/travel_utils.js?v=13";
+  makeUiIcon,
+} from "/static/travel_utils.js?v=14";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
@@ -26,7 +27,7 @@ import {
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=13";
+} from "/static/boards.js?v=14";
 
 const NO_AUTOFILL_ATTRS = Object.freeze({
   autocomplete: "off",
@@ -692,9 +693,8 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
               title: "Move item up",
               "aria-label": `Move ${item.title} up`,
               disabled: reorderContext.index === 0,
-              textContent: "↑",
               onClick: () => swapOrder(-1),
-            })
+            }, makeUiIcon("arrow-up"))
           : null,
         reorderContext
           ? el("button", {
@@ -703,9 +703,8 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
               title: "Move item down",
               "aria-label": `Move ${item.title} down`,
               disabled: reorderContext.index === reorderContext.itemIds.length - 1,
-              textContent: "↓",
               onClick: () => swapOrder(1),
-            })
+            }, makeUiIcon("arrow-down"))
           : null,
         !isBooked
           ? renderVoteControls({
@@ -763,8 +762,8 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
   }
 
   const linkRow = el("div", { className: "meta-row" });
-  if (gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer", textContent: "Google Maps ↗" }));
-  if (item.booking_url) linkRow.append(el("a", { className: "tag-chip", href: item.booking_url, target: "_blank", rel: "noopener noreferrer", textContent: "Booking ↗" }));
+  if (gurl) linkRow.append(el("a", { className: "tag-chip", href: gurl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")));
+  if (item.booking_url) linkRow.append(el("a", { className: "tag-chip", href: item.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")));
   if (item.attachment_filename) {
     linkRow.append(
       el("a", {
@@ -1070,8 +1069,7 @@ export function renderScheduleStage(container, state, callbacks) {
         el("a", {
           className: "ghost-btn small pocket-plan-cta",
           href: `/plan/${encodeURIComponent(trip.id)}`,
-          textContent: "Pocket /plan ↗",
-        }),
+        }, el("span", { textContent: "Pocket /plan" }), makeUiIcon("arrow-up-right")),
         schedMoreBtn,
         schedMorePopover,
       ),
@@ -1263,9 +1261,8 @@ export function renderScheduleStage(container, state, callbacks) {
               title: "Move stop earlier",
               "aria-label": `Move ${leg.name} earlier`,
               disabled: idx === 0,
-              textContent: "←",
               onClick: () => swapLegs(-1),
-            })
+            }, makeUiIcon("arrow-left"))
           : null,
         isAdmin && legs.length > 1
           ? el("button", {
@@ -1274,9 +1271,8 @@ export function renderScheduleStage(container, state, callbacks) {
               title: "Move stop later",
               "aria-label": `Move ${leg.name} later`,
               disabled: idx === legs.length - 1,
-              textContent: "→",
               onClick: () => swapLegs(1),
-            })
+            }, makeUiIcon("arrow-right"))
           : null,
         isAdmin
           ? el("button", { type: "button", className: "text-btn", title: "Edit stop", "aria-label": `Edit ${leg.name}`, textContent: "✎", onClick: () => callbacks.openLegDialog(leg) })
@@ -1484,8 +1480,7 @@ export function renderScheduleStage(container, state, callbacks) {
                   href: activeSum.routeUrl,
                   target: "_blank",
                   rel: "noopener noreferrer",
-                  textContent: "Open Day Route in Google Maps ↗",
-                })
+                }, el("span", { textContent: "Open Day Route in Google Maps" }), makeUiIcon("arrow-up-right"))
               : null,
           ),
         );
@@ -1542,8 +1537,7 @@ export function renderScheduleStage(container, state, callbacks) {
                   href: sum.routeUrl,
                   target: "_blank",
                   rel: "noopener noreferrer",
-                  textContent: "Day Route ↗",
-                })
+                }, el("span", { textContent: "Day Route" }), makeUiIcon("arrow-up-right"))
               : null,
           ),
         );

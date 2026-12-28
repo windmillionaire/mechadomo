@@ -1,4 +1,4 @@
-import { renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=15";
+import { makeUiIcon, renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=16";
 import { renderMarkdown } from "/static/markdown.js?v=15";
 import {
   checkServerAwake,
@@ -1196,14 +1196,18 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user || st
     const hubLink = document.createElement("a");
     hubLink.className = "suite-footer-link";
     hubLink.href = wakeOrigin;
-    hubLink.textContent = "Wake Hub ↗";
+    const hubLabel = document.createElement("span");
+    hubLabel.textContent = "Wake Hub";
+    hubLink.append(hubLabel, makeUiIcon("arrow-up-right"));
     footer.append(hubLink);
 
     if (isAdmin) {
       const adminLink = document.createElement("a");
       adminLink.className = "suite-footer-link";
       adminLink.href = `${wakeOrigin}/admin`;
-      adminLink.textContent = "Manage Allowlists ↗";
+      const adminLabel = document.createElement("span");
+      adminLabel.textContent = "Manage Allowlists";
+      adminLink.append(adminLabel, makeUiIcon("arrow-up-right"));
       footer.append(adminLink);
     }
     footer.hidden = false;
@@ -3945,7 +3949,9 @@ function renderHabitsTab() {
     btn.type = "button";
     btn.className = "btn btn-secondary btn-compact";
     btn.style.alignSelf = "flex-start";
-    btn.textContent = "Browse experiments →";
+    const btnLabel = document.createElement("span");
+    btnLabel.textContent = "Browse experiments";
+    btn.append(btnLabel, makeUiIcon("arrow-right"));
     btn.addEventListener("click", () => switchTab("lab"));
     empty.append(p, btn);
     listBox.append(empty);
@@ -4450,7 +4456,9 @@ function renderCrashFingerprint(cfp) {
   const viewDropsBtn = document.createElement("button");
   viewDropsBtn.type = "button";
   viewDropsBtn.className = "inline-link-btn crash-fp-link";
-  viewDropsBtn.textContent = `View ${cfp.drop_pulses} ${cfp.drop_pulses === 1 ? "entry" : "entries"} →`;
+  const dropsLabel = document.createElement("span");
+  dropsLabel.textContent = `View ${cfp.drop_pulses} ${cfp.drop_pulses === 1 ? "entry" : "entries"}`;
+  viewDropsBtn.append(dropsLabel, makeUiIcon("arrow-right"));
   viewDropsBtn.addEventListener("click", () => drillDownTimelineFromPatterns({ crash: true }));
   head.append(topRow, viewDropsBtn);
   box.append(head);
@@ -4612,7 +4620,7 @@ function renderPatternsTab() {
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
-      arrow.textContent = "→";
+      arrow.append(makeUiIcon("arrow-right"));
       rightWrap.append(right, arrow);
       row.append(left, rightWrap);
       todBox.append(row);
@@ -4647,7 +4655,7 @@ function renderPatternsTab() {
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
-      arrow.textContent = "→";
+      arrow.append(makeUiIcon("arrow-right"));
       rightWrap.append(right, arrow);
       row.append(left, rightWrap);
       actBox.append(row);
@@ -4706,7 +4714,7 @@ function renderPatternsTab() {
       const arrow = document.createElement("span");
       arrow.className = "signal-row-arrow";
       arrow.setAttribute("aria-hidden", "true");
-      arrow.textContent = "→";
+      arrow.append(makeUiIcon("arrow-right"));
       rightWrap.append(right, arrow);
       row.append(left, rightWrap);
       sigBox.append(row);

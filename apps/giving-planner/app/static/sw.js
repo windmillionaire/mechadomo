@@ -1,15 +1,15 @@
 /* Service Worker for Giving Planner PWA — resilient to offline mode and sleeping host (Wake Hub). */
-const SHELL_CACHE = "giving-planner-shell-v10";
+const SHELL_CACHE = "giving-planner-shell-v11";
 const DATA_CACHE = "giving-planner-data-v10";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=10",
-  "/static/markdown.js?v=10",
-  "/static/charts.js?v=10",
-  "/static/app.js?v=10",
+  "/static/styles.css?v=11",
+  "/static/markdown.js?v=11",
+  "/static/charts.js?v=11",
+  "/static/app.js?v=11",
 ];
 
 const CACHEABLE_API_PATHS = new Set([

@@ -1,10 +1,10 @@
-import { renderMarkdown } from "./markdown.js?v=9";
+import { renderMarkdown } from "./markdown.js?v=10";
 import {
   fmtUsd,
   renderBracketStackChart,
   renderBunchingChart,
   renderTaxBreakdownDonut,
-} from "./charts.js?v=9";
+} from "./charts.js?v=10";
 
 const $ = (id) => document.getElementById(id);
 
@@ -398,16 +398,35 @@ function renderSuiteSwitcher() {
 
   footer.replaceChildren();
   if (wakeOrigin) {
+    const mkExtIcon = () => {
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "ui-icon");
+      svg.setAttribute("viewBox", "0 0 16 16");
+      svg.setAttribute("fill", "none");
+      svg.setAttribute("stroke", "currentColor");
+      svg.setAttribute("stroke-width", "1.85");
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+      svg.setAttribute("aria-hidden", "true");
+      const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      p.setAttribute("d", "M5 11L11 5M6 5h5v5");
+      svg.append(p);
+      return svg;
+    };
     const hub = document.createElement("a");
     hub.className = "suite-app-link";
     hub.href = wakeOrigin;
-    hub.textContent = "Wake Hub ↗";
+    const hubLbl = document.createElement("span");
+    hubLbl.textContent = "Wake Hub";
+    hub.append(hubLbl, mkExtIcon());
     footer.append(hub);
     if (suite?.is_admin) {
       const adm = document.createElement("a");
       adm.className = "suite-app-link";
       adm.href = `${wakeOrigin}/admin`;
-      adm.textContent = "Manage Allowlists ↗";
+      const admLbl = document.createElement("span");
+      admLbl.textContent = "Manage Allowlists";
+      adm.append(admLbl, mkExtIcon());
       footer.append(adm);
     }
     footer.hidden = false;

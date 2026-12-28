@@ -10,7 +10,7 @@
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=14">
+  <link rel="stylesheet" href="/static/styles.css?v=15">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -126,7 +126,7 @@
         </button>
       </nav>
 
-      <a id="mobile-topbar-plan-link" href="/plan" class="ghost-btn small mobile-only mobile-plan-btn" title="Open offline Pocket Itinerary">Pocket ↗</a>
+      <a id="mobile-topbar-plan-link" href="/plan" class="ghost-btn small mobile-only mobile-plan-btn" title="Open offline Pocket Itinerary"><span>Pocket</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg></a>
 
       <div class="topbar-right desktop-only">
         <a id="offline-plan-link" href="/plan" class="ghost-btn small" title="Open offline-ready Pocket Itinerary">Pocket Plan</a>
@@ -826,6 +826,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
   <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
 
-  <script type="module" src="/static/app.js?v=13"></script>
+  <script type="module" src="/static/app.js?v=14"></script>
 </body>
 </html>

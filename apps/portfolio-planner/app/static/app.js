@@ -1,13 +1,14 @@
 import {
   fmtPct,
   fmtUsd,
+  makeUiIcon,
   renderAllocationBars,
   renderDonutChart,
   renderStressTornado,
   renderTaxBucketsBar,
   renderTimelineChart,
   renderTreasuryCurveChart,
-} from "./charts.js?v=11";
+} from "./charts.js?v=12";
 import { renderMarkdown } from "./markdown.js?v=11";
 
 const HOLDINGS_VIEW_STORAGE_KEY = "portfolio.holdingsView";
@@ -769,14 +770,18 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     const hubLink = document.createElement("a");
     hubLink.className = "suite-footer-link";
     hubLink.href = wakeOrigin;
-    hubLink.textContent = "Wake Hub ↗";
+    const hubLabel = document.createElement("span");
+    hubLabel.textContent = "Wake Hub";
+    hubLink.append(hubLabel, makeUiIcon("arrow-up-right"));
     footer.append(hubLink);
 
     if (isAdmin) {
       const adminLink = document.createElement("a");
       adminLink.className = "suite-footer-link";
       adminLink.href = `${wakeOrigin}/admin`;
-      adminLink.textContent = "Manage Allowlists ↗";
+      const adminLabel = document.createElement("span");
+      adminLabel.textContent = "Manage Allowlists";
+      adminLink.append(adminLabel, makeUiIcon("arrow-up-right"));
       footer.append(adminLink);
     }
     footer.hidden = false;
@@ -1868,12 +1873,16 @@ function renderFinancialRunwayCard(ov) {
           textContent: "Edit Life Context",
           onClick: () => setActiveTab("targets"),
         }),
-        el("button", {
-          type: "button",
-          className: "btn btn-ghost btn-sm ask-advisor-link",
-          textContent: "Stress-Test in Advisor →",
-          onClick: () => openAdvisorWithPrompt(promptSummary),
-        }),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-ghost btn-sm ask-advisor-link",
+            onClick: () => openAdvisorWithPrompt(promptSummary),
+          },
+          el("span", { textContent: "Stress-Test in Advisor" }),
+          makeUiIcon("arrow-right"),
+        ),
       ),
     ),
     el(
@@ -1987,19 +1996,23 @@ function renderTaxBucketSection(ov) {
                 })
               : null,
           ),
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm ask-advisor-link",
-            textContent: "Deploy Cash →",
-            onClick: () => {
-              const breakdown = cashByAccount
-                .map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}]: ${fmtUsd(a.cash_usd)}`)
-                .join("; ");
-              openAdvisorWithPrompt(
-                `I have ${fmtUsd(totalCashUsd)} in cash across my accounts (${breakdown})${cashTargetBucket ? ` vs my ${fmtUsd(cashTargetUsd)} Cash target` : ""}. Which underweight sleeves should I buy first to eliminate cash drag—especially any uninvested tax-advantaged cash?`,
-              );
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-ghost btn-sm ask-advisor-link",
+              onClick: () => {
+                const breakdown = cashByAccount
+                  .map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}]: ${fmtUsd(a.cash_usd)}`)
+                  .join("; ");
+                openAdvisorWithPrompt(
+                  `I have ${fmtUsd(totalCashUsd)} in cash across my accounts (${breakdown})${cashTargetBucket ? ` vs my ${fmtUsd(cashTargetUsd)} Cash target` : ""}. Which underweight sleeves should I buy first to eliminate cash drag—especially any uninvested tax-advantaged cash?`,
+                );
+              },
             },
-          }),
+            el("span", { textContent: "Deploy Cash" }),
+            makeUiIcon("arrow-right"),
+          ),
         ),
         el(
           "div",
@@ -2146,15 +2159,19 @@ function renderTaxBucketSection(ov) {
           "div",
           { className: "row-between", style: { marginTop: "0.5rem" } },
           el("span", { className: "muted", style: { fontSize: "0.8rem" }, textContent: "Highlighted cells hold funds outside their preferred tax bucket." }),
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm ask-advisor-link",
-            textContent: "Optimize Placement in Advisor →",
-            onClick: () =>
-              openAdvisorWithPrompt(
-                `Review my Asset-Location Matrix. These sleeves sit partially outside their preferred tax buckets: ${desc}. Suggest tax-free exchanges inside IRA/Roth or future cash flows to improve asset location without triggering unnecessary capital gains.`,
-              ),
-          }),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-ghost btn-sm ask-advisor-link",
+              onClick: () =>
+                openAdvisorWithPrompt(
+                  `Review my Asset-Location Matrix. These sleeves sit partially outside their preferred tax buckets: ${desc}. Suggest tax-free exchanges inside IRA/Roth or future cash flows to improve asset location without triggering unnecessary capital gains.`,
+                ),
+            },
+            el("span", { textContent: "Optimize Placement in Advisor" }),
+            makeUiIcon("arrow-right"),
+          ),
         ),
       );
     }
@@ -2316,15 +2333,19 @@ function renderTaxOpportunitiesCard(ov) {
               el("div", { className: "num strong text-danger", textContent: `${fmtUsd(lot.unrealized_gain_usd, true)}${lot.unrealized_gain_pct != null ? ` (${fmtPct(lot.unrealized_gain_pct, true)})` : ""}` }),
               el("div", { className: "muted num", style: { fontSize: "0.76rem" }, textContent: `~${fmtUsd(lot.estOffsetUsd)} tax offset` }),
             ),
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm ask-advisor-link",
-              textContent: "Plan →",
-              onClick: () =>
-                openAdvisorWithPrompt(
-                  `Plan a tax-loss harvest for ${lot.ticker || lot.name} in ${lot.account_name} (value ${fmtUsd(lot.effective_value_usd)}, unrealized loss ${fmtUsd(lot.unrealized_gain_usd, true)}, est. ${fmtUsd(lot.estOffsetUsd)} offset @ ${lot.taxRate}%).${lot.washAccounts.length ? ` Note: I also hold ${lot.ticker} in ${lot.washAccounts.join(", ")}, so check 30-day IRA/Roth wash-sale rules and dividend reinvestment.` : ""} Recommend a clean non-substantially-identical replacement ETF.`,
-                ),
-            }),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-sm ask-advisor-link",
+                onClick: () =>
+                  openAdvisorWithPrompt(
+                    `Plan a tax-loss harvest for ${lot.ticker || lot.name} in ${lot.account_name} (value ${fmtUsd(lot.effective_value_usd)}, unrealized loss ${fmtUsd(lot.unrealized_gain_usd, true)}, est. ${fmtUsd(lot.estOffsetUsd)} offset @ ${lot.taxRate}%).${lot.washAccounts.length ? ` Note: I also hold ${lot.ticker} in ${lot.washAccounts.join(", ")}, so check 30-day IRA/Roth wash-sale rules and dividend reinvestment.` : ""} Recommend a clean non-substantially-identical replacement ETF.`,
+                  ),
+              },
+              el("span", { textContent: "Plan" }),
+              makeUiIcon("arrow-right"),
+            ),
           ),
         ),
       );
@@ -2375,15 +2396,19 @@ function renderTaxOpportunitiesCard(ov) {
               el("div", { className: "num strong text-ok", textContent: fmtUsd(cand.gain, true) }),
               el("div", { className: "muted num", style: { fontSize: "0.76rem" }, textContent: `~${fmtUsd(cand.estLtcgAvoidedUsd)} LTCG avoided` }),
             ),
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm ask-advisor-link",
-              textContent: "Plan →",
-              onClick: () =>
-                openAdvisorWithPrompt(
-                  `Evaluate gifting appreciated shares of ${cand.ticker || cand.name} from ${cand.account_name} to my Donor-Advised Fund (value ${fmtUsd(cand.effective_value_usd)}, unrealized gain ${fmtUsd(cand.gain, true)}, ${cand.embeddedSharePct.toFixed(0)}% embedded gain, ~${fmtUsd(cand.estLtcgAvoidedUsd)} LTCG avoided on full lot @ ${ltcgRate}%). How much should I donate and pair with cash re-entry?`,
-                ),
-            }),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-sm ask-advisor-link",
+                onClick: () =>
+                  openAdvisorWithPrompt(
+                    `Evaluate gifting appreciated shares of ${cand.ticker || cand.name} from ${cand.account_name} to my Donor-Advised Fund (value ${fmtUsd(cand.effective_value_usd)}, unrealized gain ${fmtUsd(cand.gain, true)}, ${cand.embeddedSharePct.toFixed(0)}% embedded gain, ~${fmtUsd(cand.estLtcgAvoidedUsd)} LTCG avoided on full lot @ ${ltcgRate}%). How much should I donate and pair with cash re-entry?`,
+                  ),
+              },
+              el("span", { textContent: "Plan" }),
+              makeUiIcon("arrow-right"),
+            ),
           ),
         ),
       );
@@ -2417,15 +2442,19 @@ function renderTaxOpportunitiesCard(ov) {
               onClick: () => jumpToHoldingsFiltered({ taxBucket: "taxable", flag: "loss" }),
             })
           : null,
-        el("button", {
-          type: "button",
-          className: "btn btn-primary btn-sm",
-          textContent: "Plan in Advisor →",
-          onClick: () =>
-            openAdvisorWithPrompt(
-              `Review my Taxable Opportunities and help me build a concrete tax-saving checklist.\n${summaryPromptParts.join("\n")}\nFlag wash-sale traps, pick replacement ETFs for any harvested losses, and recommend optimal DAF gift sizing.`,
-            ),
-        }),
+        el(
+          "button",
+          {
+            type: "button",
+            className: "btn btn-primary btn-sm",
+            onClick: () =>
+              openAdvisorWithPrompt(
+                `Review my Taxable Opportunities and help me build a concrete tax-saving checklist.\n${summaryPromptParts.join("\n")}\nFlag wash-sale traps, pick replacement ETFs for any harvested losses, and recommend optimal DAF gift sizing.`,
+              ),
+          },
+          el("span", { textContent: "Plan in Advisor" }),
+          makeUiIcon("arrow-right"),
+        ),
       ),
     ),
     el("div", { className: "grid-2" }, lossPanel, dafPanel),
@@ -2681,12 +2710,16 @@ function renderFixedIncomeCard(ov) {
         "div",
         { className: "row-inline" },
         maturingSoonBonds.length > 0
-          ? el("button", {
-              type: "button",
-              className: "btn btn-primary btn-sm",
-              textContent: "Plan Rollover in Advisor →",
-              onClick: () => openAdvisorWithPrompt(rolloverPrompt(maturingSoonBonds)),
-            })
+          ? el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-primary btn-sm",
+                onClick: () => openAdvisorWithPrompt(rolloverPrompt(maturingSoonBonds)),
+              },
+              el("span", { textContent: "Plan Rollover in Advisor" }),
+              makeUiIcon("arrow-right"),
+            )
           : null,
         el("button", {
           type: "button",
@@ -2743,12 +2776,16 @@ function renderFixedIncomeCard(ov) {
           el(
             "td",
             { className: "actions-cell", "data-label": "Action" },
-            el("button", {
-              type: "button",
-              className: "btn btn-ghost btn-sm ask-advisor-link",
-              textContent: b.maturingSoon ? "Rollover →" : "Ask →",
-              onClick: () => openAdvisorWithPrompt(rolloverPrompt([b])),
-            }),
+            el(
+              "button",
+              {
+                type: "button",
+                className: "btn btn-ghost btn-sm ask-advisor-link",
+                onClick: () => openAdvisorWithPrompt(rolloverPrompt([b])),
+              },
+              el("span", { textContent: b.maturingSoon ? "Rollover" : "Ask" }),
+              makeUiIcon("arrow-right"),
+            ),
           ),
         ),
       );
@@ -4553,17 +4590,21 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
         el(
           "td",
           { className: "actions-cell", "data-label": "Actions" },
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm ask-advisor-link",
-            textContent: "Ask →",
-            onClick: () => {
-              const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
-              openAdvisorWithPrompt(
-                `Analyze my consolidated ${r.ticker} position across accounts: total ${fmtUsd(r.effective_value_usd)} (${fmtPct(r.portfolio_pct)} of portfolio), combined unrealized G/L ${r.unrealized_gain_usd != null ? fmtUsd(r.unrealized_gain_usd, true) : "not tracked"}, held in ${acctStr}. Review cross-account tax placement, concentration, and any wash-sale overlap.`,
-              );
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-ghost btn-sm ask-advisor-link",
+              onClick: () => {
+                const acctStr = r.accounts.map((a) => `${a.name} [${taxBucketLabel(a.tax_bucket)}] ${fmtUsd(a.value_usd)}`).join(", ");
+                openAdvisorWithPrompt(
+                  `Analyze my consolidated ${r.ticker} position across accounts: total ${fmtUsd(r.effective_value_usd)} (${fmtPct(r.portfolio_pct)} of portfolio), combined unrealized G/L ${r.unrealized_gain_usd != null ? fmtUsd(r.unrealized_gain_usd, true) : "not tracked"}, held in ${acctStr}. Review cross-account tax placement, concentration, and any wash-sale overlap.`,
+                );
+              },
             },
-          }),
+            el("span", { textContent: "Ask" }),
+            makeUiIcon("arrow-right"),
+          ),
         ),
       ),
     );
@@ -4898,19 +4939,23 @@ function renderAccountsList() {
               el(
                 "div",
                 { className: "row-inline", style: { flexWrap: "nowrap", justifyContent: "flex-end" } },
-                el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm ask-advisor-link",
-                  textContent: "Ask →",
-                  title: `Ask AI Advisor about ${h.ticker || h.name}`,
-                  "aria-label": `Ask AI Advisor about ${h.ticker || h.name}`,
-                  onClick: () => {
-                    const gainStr = h.unrealized_gain_usd != null ? `unrealized G/L ${fmtUsd(h.unrealized_gain_usd, true)}` : "no cost basis recorded";
-                    openAdvisorWithPrompt(
-                      `Analyze my ${h.ticker || h.name} position (${fmtUsd(h.effective_value_usd)} in ${acc.name} [${taxBucketLabel(acc.tax_bucket)}], ${gainStr}). Review tax placement, concentration/overlap, and whether I should hold, trim, or gift it.`,
-                    );
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-ghost btn-sm ask-advisor-link",
+                    title: `Ask AI Advisor about ${h.ticker || h.name}`,
+                    "aria-label": `Ask AI Advisor about ${h.ticker || h.name}`,
+                    onClick: () => {
+                      const gainStr = h.unrealized_gain_usd != null ? `unrealized G/L ${fmtUsd(h.unrealized_gain_usd, true)}` : "no cost basis recorded";
+                      openAdvisorWithPrompt(
+                        `Analyze my ${h.ticker || h.name} position (${fmtUsd(h.effective_value_usd)} in ${acc.name} [${taxBucketLabel(acc.tax_bucket)}], ${gainStr}). Review tax placement, concentration/overlap, and whether I should hold, trim, or gift it.`,
+                      );
+                    },
                   },
-                }),
+                  el("span", { textContent: "Ask" }),
+                  makeUiIcon("arrow-right"),
+                ),
                 el("button", {
                   type: "button",
                   className: "btn btn-ghost btn-sm",
@@ -5772,22 +5817,28 @@ function renderTargetsEditor() {
         el(
           "div",
           { className: "bucket-row-actions" },
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm",
-            textContent: "↑",
-            disabled: idx === 0,
-            "aria-label": `Move ${b.name} up`,
-            onClick: () => moveRow(-1),
-          }),
-          el("button", {
-            type: "button",
-            className: "btn btn-ghost btn-sm",
-            textContent: "↓",
-            disabled: idx === state.bucketsDraft.length - 1,
-            "aria-label": `Move ${b.name} down`,
-            onClick: () => moveRow(1),
-          }),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              disabled: idx === 0,
+              "aria-label": `Move ${b.name} up`,
+              onClick: () => moveRow(-1),
+            },
+            makeUiIcon("arrow-up"),
+          ),
+          el(
+            "button",
+            {
+              type: "button",
+              className: "btn btn-ghost btn-sm",
+              disabled: idx === state.bucketsDraft.length - 1,
+              "aria-label": `Move ${b.name} down`,
+              onClick: () => moveRow(1),
+            },
+            makeUiIcon("arrow-down"),
+          ),
           el("button", {
             type: "button",
             className: "btn btn-ghost btn-sm text-danger",
@@ -6309,18 +6360,22 @@ function renderActiveRebalancePlan() {
                 "div",
                 { className: "row-inline", style: { flexWrap: "nowrap" } },
                 act.bucket_name ? el("span", { className: "muted", style: { fontSize: "0.8rem" }, textContent: act.bucket_name }) : null,
-                el("button", {
-                  type: "button",
-                  className: "btn btn-ghost btn-sm ask-advisor-link",
-                  textContent: "Ask →",
-                  title: `Ask AI Advisor about this ${act.ticker} trade`,
-                  "aria-label": `Ask AI Advisor about ${actionPillMeta(act.action).label} ${act.ticker}`,
-                  onClick: () => {
-                    openAdvisorWithPrompt(
-                      `Review this planned rebalance trade: ${actionPillMeta(act.action).label} ${act.ticker} (${fmtUsd(act.amount_usd)}) in ${act.account_name || "Brokerage Account"} (${taxBucketLabel(act.tax_bucket)})${act.bucket_name ? ` for ${act.bucket_name}` : ""}. Check tax impact, wash-sale risks, and whether a better lot or account exists.`,
-                    );
+                el(
+                  "button",
+                  {
+                    type: "button",
+                    className: "btn btn-ghost btn-sm ask-advisor-link",
+                    title: `Ask AI Advisor about this ${act.ticker} trade`,
+                    "aria-label": `Ask AI Advisor about ${actionPillMeta(act.action).label} ${act.ticker}`,
+                    onClick: () => {
+                      openAdvisorWithPrompt(
+                        `Review this planned rebalance trade: ${actionPillMeta(act.action).label} ${act.ticker} (${fmtUsd(act.amount_usd)}) in ${act.account_name || "Brokerage Account"} (${taxBucketLabel(act.tax_bucket)})${act.bucket_name ? ` for ${act.bucket_name}` : ""}. Check tax impact, wash-sale risks, and whether a better lot or account exists.`,
+                      );
+                    },
                   },
-                }),
+                  el("span", { textContent: "Ask" }),
+                  makeUiIcon("arrow-right"),
+                ),
                 el("button", {
                   type: "button",
                   className: "btn btn-ghost btn-sm",

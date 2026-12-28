@@ -1,5 +1,31 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 
+const UI_ICON_PATHS = {
+  "arrow-left": "M13 8H3M7 4L3 8l4 4",
+  "arrow-right": "M3 8h10M9 4l4 4-4 4",
+  "arrow-up": "M8 13V3M4 7l4-4 4 4",
+  "arrow-down": "M8 3v10M4 9l4 4 4-4",
+  "arrow-up-right": "M5 11L11 5M6 5h5v5",
+  "chevron-left": "M10 3.5L5.5 8 10 12.5",
+  "chevron-right": "M6 3.5L10.5 8 6 12.5",
+};
+
+export function makeUiIcon(kind) {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(SVG_NS, "path");
+  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
+  svg.append(path);
+  return svg;
+}
+
 let _chartTipSeq = 1;
 
 function svgEl(tag, attrs = {}, text = "") {
@@ -309,7 +335,9 @@ export function renderAllocationBars(container, allocations, opts = {}) {
       const askBtn = document.createElement("button");
       askBtn.type = "button";
       askBtn.className = "btn btn-ghost btn-sm ask-advisor-link";
-      askBtn.textContent = "Ask Advisor →";
+      const askLabel = document.createElement("span");
+      askLabel.textContent = "Ask Advisor";
+      askBtn.append(askLabel, makeUiIcon("arrow-right"));
       askBtn.setAttribute("aria-label", `Ask AI Advisor about ${b.name} allocation`);
       askBtn.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -555,7 +583,7 @@ export function renderTaxBucketsBar(container, taxBuckets, opts = {}) {
       const cue = document.createElement("span");
       cue.className = "tax-legend-cue muted";
       cue.setAttribute("aria-hidden", "true");
-      cue.textContent = "→";
+      cue.append(makeUiIcon("arrow-right"));
       head.append(cue);
     }
     const num = document.createElement("div");

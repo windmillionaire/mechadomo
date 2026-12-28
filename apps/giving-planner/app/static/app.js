@@ -6,13 +6,40 @@ import {
   renderCauseDonut,
   renderMonthlyFlowChart,
   renderOrg990MiniChart,
-} from "./charts.js?v=10";
-import { formatAuditMarkdown, renderMarkdown } from "./markdown.js?v=10";
+} from "./charts.js?v=11";
+import { formatAuditMarkdown, renderMarkdown } from "./markdown.js?v=11";
 
 const LS_PREFIX = "giving.";
 const PROPS_FENCE = "giving-proposal";
 const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 const mobileMedia = window.matchMedia("(max-width: 960px)");
+
+const UI_ICON_PATHS = {
+  "arrow-left": "M13 8H3M7 4L3 8l4 4",
+  "arrow-right": "M3 8h10M9 4l4 4-4 4",
+  "arrow-up": "M8 13V3M4 7l4-4 4 4",
+  "arrow-down": "M8 3v10M4 9l4 4 4-4",
+  "arrow-up-right": "M5 11L11 5M6 5h5v5",
+  "chevron-left": "M10 3.5L5.5 8 10 12.5",
+  "chevron-right": "M6 3.5L10.5 8 6 12.5",
+};
+
+function makeUiIcon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
+  svg.append(path);
+  return svg;
+}
 
 const QUICK_PROMPTS = [
   "Look at the organizations I've donated to, tailor my cause buckets & target weights (pruning unused defaults if appropriate), and assign every unassigned organization to the right cause bucket.",
@@ -427,13 +454,17 @@ function renderSuiteSwitcher() {
     const hub = document.createElement("a");
     hub.className = "suite-app-link";
     hub.href = wakeOrigin;
-    hub.textContent = "Wake Hub ↗";
+    const hubLabel = document.createElement("span");
+    hubLabel.textContent = "Wake Hub";
+    hub.append(hubLabel, makeUiIcon("arrow-up-right"));
     footer.append(hub);
     if (state.suite?.is_admin) {
       const adm = document.createElement("a");
       adm.className = "suite-app-link";
       adm.href = `${wakeOrigin}/admin`;
-      adm.textContent = "Manage Allowlists ↗";
+      const admLabel = document.createElement("span");
+      admLabel.textContent = "Manage Allowlists";
+      adm.append(admLabel, makeUiIcon("arrow-up-right"));
       footer.append(adm);
     }
     footer.hidden = false;
@@ -2018,7 +2049,9 @@ function renderOrg990Table(container, filings) {
       a.href = pdfHref;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      a.textContent = "PDF ↗";
+      const pdfLabel = document.createElement("span");
+      pdfLabel.textContent = "PDF";
+      a.append(pdfLabel, makeUiIcon("arrow-up-right"));
       a.setAttribute("aria-label", `Open FY${f.tax_year} Form 990 PDF`);
       tdPdf.append(a);
     } else {
@@ -2222,19 +2255,25 @@ function renderOrgDossier(org) {
 
   if (merged.ein) {
     const ppLink = document.createElement("a");
+    ppLink.className = "inline-icon-link";
     ppLink.href = `https://projects.propublica.org/nonprofits/organizations/${encodeURIComponent(merged.ein)}`;
     ppLink.target = "_blank";
     ppLink.rel = "noopener noreferrer";
-    ppLink.textContent = "ProPublica 990 ↗";
+    const ppLabel = document.createElement("span");
+    ppLabel.textContent = "ProPublica 990";
+    ppLink.append(ppLabel, makeUiIcon("arrow-up-right"));
     metaLine.append(ppLink);
   }
   const webHref = safeExternalUrl(merged.website);
   if (webHref) {
     const wLink = document.createElement("a");
+    wLink.className = "inline-icon-link";
     wLink.href = webHref;
     wLink.target = "_blank";
     wLink.rel = "noopener noreferrer";
-    wLink.textContent = "Website ↗";
+    const wLabel = document.createElement("span");
+    wLabel.textContent = "Website";
+    wLink.append(wLabel, makeUiIcon("arrow-up-right"));
     metaLine.append(wLink);
   }
 

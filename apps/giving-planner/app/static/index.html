@@ -9,7 +9,7 @@
   <title>Giving Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <link rel="stylesheet" href="/static/styles.css?v=11">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -61,7 +61,7 @@
           <div class="suite-mobile-actions">
             <button id="suite-advisor-btn" type="button" class="suite-advisor-action" aria-expanded="false">
               <span>AI Giving Advisor</span>
-              <span aria-hidden="true">›</span>
+              <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
             </button>
           </div>
           <div id="suite-apps-section">
@@ -335,11 +335,11 @@
         <section id="panel-org-detail" class="tab-panel" aria-labelledby="dossier-org-name" hidden>
           <div class="dossier-nav">
             <div class="dossier-nav-left">
-              <a id="dossier-back-btn" href="/#tab=orgs" class="btn btn-sm">← Organizations</a>
+              <a id="dossier-back-btn" href="/#tab=orgs" class="btn btn-sm"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Organizations</span></a>
               <div class="dossier-stepper" role="group" aria-label="Step through organizations">
-                <button id="dossier-prev-btn" type="button" class="btn btn-sm" title="Previous organization ([)">‹ Prev</button>
+                <button id="dossier-prev-btn" type="button" class="btn btn-sm" title="Previous organization ([)"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg><span>Prev</span></button>
                 <select id="dossier-org-jump" class="select-sm dossier-jump-select" aria-label="Jump to organization"></select>
-                <button id="dossier-next-btn" type="button" class="btn btn-sm" title="Next organization (])">Next ›</button>
+                <button id="dossier-next-btn" type="button" class="btn btn-sm" title="Next organization (])"><span>Next</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
               </div>
               <span id="dossier-position-label" class="meta-inline num"></span>
             </div>
@@ -403,7 +403,7 @@
                   </div>
                   <div class="row-inline">
                     <button id="dossier-enrich-990-btn" type="button" class="btn btn-sm">Fetch 990</button>
-                    <a id="dossier-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden>Latest 990 PDF ↗</a>
+                    <a id="dossier-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden><span>Latest 990 PDF</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg></a>
                   </div>
                 </div>
                 <div id="dossier-990-chart-host"></div>
@@ -632,7 +632,7 @@
         <div id="org-modal-sub" class="meta-inline"></div>
       </div>
       <div class="row-inline" style="flex-shrink:0;">
-        <a id="org-modal-open-page-link" class="btn btn-sm" href="#">Full Page ↗</a>
+        <a id="org-modal-open-page-link" class="btn btn-sm" href="#"><span>Full Page</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg></a>
         <button id="org-modal-ai-audit-btn" type="button" class="btn btn-primary btn-sm">Audit with AI</button>
         <button id="org-modal-close-btn" type="button" class="btn-icon" aria-label="Close">✕</button>
       </div>
@@ -742,7 +742,7 @@
               <strong style="font-size:0.9rem;">IRS Form 990 Financial History (ProPublica)</strong>
               <div id="org-990-summary" class="meta-inline"></div>
             </div>
-            <a id="org-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden>Latest 990 PDF ↗</a>
+            <a id="org-990-pdf-link" class="btn btn-sm" target="_blank" rel="noopener noreferrer" hidden><span>Latest 990 PDF</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg></a>
           </div>
           <div id="org-990-chart-host"></div>
         </div>
@@ -958,6 +958,6 @@
   <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=10"></script>
+  <script type="module" src="/static/app.js?v=11"></script>
 </body>
 </html>

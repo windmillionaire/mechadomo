@@ -10,7 +10,7 @@
   <title>Pocket Itinerary — Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/plan.css?v=13">
+  <link rel="stylesheet" href="/static/plan.css?v=14">
 </head>
 <body>
   <script id="plan-boot" type="application/json">__PLAN_BOOT_JSON__</script>
@@ -19,7 +19,7 @@
     <div class="plan-header-inner">
       <div class="plan-brand-row">
         <a href="/" class="back-link" aria-label="Back to Travel Planner workspace" title="Back to Travel Planner workspace">
-          <span aria-hidden="true">←</span><span class="back-link-text">Workspace</span>
+          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span class="back-link-text">Workspace</span>
         </a>
         <a id="plan-brand-link" href="/plan" class="brand-pill">Pocket Itinerary</a>
         <select id="plan-trip-switcher" class="trip-switcher-select" aria-label="Switch trip" hidden></select>
@@ -55,7 +55,7 @@
           </button>
           <a id="wake-sync-link" class="plan-popover-item" href="#" hidden>
             <span>Wake &amp; Sync Server</span>
-            <span aria-hidden="true">↗</span>
+            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg>
           </a>
           <div class="plan-popover-divider"></div>
           <a href="/plan" class="plan-popover-item muted-item">
@@ -75,6 +75,6 @@
 
   <div id="plan-toast" class="plan-toast" role="status" aria-live="polite" hidden></div>
 
-  <script type="module" src="/static/plan.js?v=13"></script>
+  <script type="module" src="/static/plan.js?v=14"></script>
 </body>
 </html>

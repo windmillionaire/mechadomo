@@ -8,6 +8,33 @@ import {
 
 const $ = (id) => document.getElementById(id);
 
+const UI_ICON_PATHS = {
+  "arrow-left": "M13 8H3M7 4L3 8l4 4",
+  "arrow-right": "M3 8h10M9 4l4 4-4 4",
+  "arrow-up": "M8 13V3M4 7l4-4 4 4",
+  "arrow-down": "M8 3v10M4 9l4 4 4-4",
+  "arrow-up-right": "M5 11L11 5M6 5h5v5",
+  "chevron-left": "M10 3.5L5.5 8 10 12.5",
+  "chevron-right": "M6 3.5L10.5 8 6 12.5",
+};
+
+function makeUiIcon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
+  svg.append(path);
+  return svg;
+}
+
 const SLOT_ORDER = ["morning", "afternoon", "evening", "anytime"];
 const SLOT_LABELS = {
   morning: "Morning",
@@ -607,7 +634,9 @@ function renderSuiteSwitcher() {
     wakeLink.href = suite.wake_origin;
     wakeLink.target = "_blank";
     wakeLink.rel = "noopener noreferrer";
-    wakeLink.textContent = "Wake Hub ↗";
+    const wakeLabel = document.createElement("span");
+    wakeLabel.textContent = "Wake Hub";
+    wakeLink.append(wakeLabel, makeUiIcon("arrow-up-right"));
     footer.append(wakeLink);
     if (suite.is_admin) {
       const adminLink = document.createElement("a");
@@ -615,7 +644,9 @@ function renderSuiteSwitcher() {
       adminLink.href = `${suite.wake_origin.replace(/\/$/, "")}/admin`;
       adminLink.target = "_blank";
       adminLink.rel = "noopener noreferrer";
-      adminLink.textContent = "Manage Allowlists ↗";
+      const adminLabel = document.createElement("span");
+      adminLabel.textContent = "Manage Allowlists";
+      adminLink.append(adminLabel, makeUiIcon("arrow-up-right"));
       footer.append(adminLink);
     }
     footer.hidden = false;
@@ -1019,7 +1050,9 @@ function buildTodayTaskCard(task, idx, siblings, dateIso) {
     const tmrwBtn = document.createElement("button");
     tmrwBtn.type = "button";
     tmrwBtn.className = "task-mini-btn";
-    tmrwBtn.textContent = "→ Tmrw";
+    const tmrwLabel = document.createElement("span");
+    tmrwLabel.textContent = "Tmrw";
+    tmrwBtn.append(makeUiIcon("arrow-right"), tmrwLabel);
     tmrwBtn.title = "Move to tomorrow";
     tmrwBtn.addEventListener("click", () => moveTaskToDate(task, addDaysIso(state.today, 1)));
 
@@ -1032,7 +1065,7 @@ function buildTodayTaskCard(task, idx, siblings, dateIso) {
     const upBtn = document.createElement("button");
     upBtn.type = "button";
     upBtn.className = "btn-icon";
-    upBtn.textContent = "↑";
+    upBtn.append(makeUiIcon("arrow-up"));
     upBtn.setAttribute("aria-label", `Move "${task.title}" up`);
     upBtn.disabled = idx === 0;
     upBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, -1));
@@ -1040,7 +1073,7 @@ function buildTodayTaskCard(task, idx, siblings, dateIso) {
     const downBtn = document.createElement("button");
     downBtn.type = "button";
     downBtn.className = "btn-icon";
-    downBtn.textContent = "↓";
+    downBtn.append(makeUiIcon("arrow-down"));
     downBtn.setAttribute("aria-label", `Move "${task.title}" down`);
     downBtn.disabled = idx >= siblings.length - 1;
     downBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, 1));
@@ -1313,7 +1346,7 @@ function buildBoardTaskCard(task, idx, siblings, dateIso) {
       const upBtn = document.createElement("button");
       upBtn.type = "button";
       upBtn.className = "task-mini-btn";
-      upBtn.textContent = "↑";
+      upBtn.append(makeUiIcon("arrow-up"));
       upBtn.setAttribute("aria-label", `Move "${task.title}" up`);
       upBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, -1));
       row.append(upBtn);
@@ -1322,7 +1355,7 @@ function buildBoardTaskCard(task, idx, siblings, dateIso) {
       const dnBtn = document.createElement("button");
       dnBtn.type = "button";
       dnBtn.className = "task-mini-btn";
-      dnBtn.textContent = "↓";
+      dnBtn.append(makeUiIcon("arrow-down"));
       dnBtn.setAttribute("aria-label", `Move "${task.title}" down`);
       dnBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, 1));
       row.append(dnBtn);

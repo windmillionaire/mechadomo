@@ -1,6 +1,6 @@
 /* Interactive Leaflet + OpenStreetMap pin/route viewer + Google Maps deep links. */
 
-import { googleMapsSearchUrl } from "/static/travel_utils.js?v=13";
+import { googleMapsSearchUrl, makeUiIcon } from "/static/travel_utils.js?v=14";
 
 let activeMap = null;
 
@@ -168,10 +168,13 @@ export function renderLeafletMap(container, points, { polylines = [] } = {}) {
     const searchUrl = googleMapsSearchUrl({ name: pt.label, address: pt.address, lat: pt.lat, lng: pt.lng });
     if (searchUrl) {
       const a = document.createElement("a");
+      a.className = "inline-icon-link";
       a.href = searchUrl;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
-      a.textContent = "Google Maps ↗";
+      const lbl = document.createElement("span");
+      lbl.textContent = "Google Maps";
+      a.append(lbl, makeUiIcon("arrow-up-right"));
       linksWrap.append(a);
     }
     if (linksWrap.childElementCount) pop.append(linksWrap);

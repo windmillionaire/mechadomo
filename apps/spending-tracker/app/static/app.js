@@ -1,4 +1,4 @@
-import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=29";
+import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "/static/charts.js?v=30";
 import { renderMarkdown } from "/static/markdown.js?v=29";
 import {
   checkServerAwake,
@@ -170,7 +170,12 @@ function syncEntityLabels() {
   const catSub = $("categories-subtitle");
   if (catSub) catSub.textContent = `Editable broad buckets for Personal & ${lbl}`;
   const runwayAskBtn = $("portfolio-runway-ask-btn");
-  if (runwayAskBtn) runwayAskBtn.textContent = `Ask Advisor: Runway & ${lbl} →`;
+  if (runwayAskBtn) {
+    runwayAskBtn.replaceChildren();
+    const lblSpan = document.createElement("span");
+    lblSpan.textContent = `Ask Advisor: Runway & ${lbl}`;
+    runwayAskBtn.append(lblSpan, makeSvgIcon("arrow-right"));
+  }
 }
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -187,6 +192,8 @@ function makeSvgIcon(kind) {
   const path = document.createElementNS(SVG_NS, "path");
   if (kind === "arrow-right") {
     path.setAttribute("d", "M3 8h10M9.5 4.5 13 8l-3.5 3.5");
+  } else if (kind === "arrow-up-right") {
+    path.setAttribute("d", "M5 11L11 5M6 5h5v5");
   } else if (kind === "chevron-down") {
     path.setAttribute("d", "M4 6l4 4 4-4");
   } else if (kind === "chevron-up") {
@@ -1324,14 +1331,18 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.user) } = 
     const hubLink = document.createElement("a");
     hubLink.className = "suite-footer-link";
     hubLink.href = wakeOrigin;
-    hubLink.textContent = "Wake Hub ↗";
+    const hubLbl = document.createElement("span");
+    hubLbl.textContent = "Wake Hub";
+    hubLink.append(hubLbl, makeSvgIcon("arrow-up-right"));
     footer.append(hubLink);
 
     if (isAdmin) {
       const adminLink = document.createElement("a");
       adminLink.className = "suite-footer-link";
       adminLink.href = `${wakeOrigin}/admin`;
-      adminLink.textContent = "Manage Allowlists ↗";
+      const admLbl = document.createElement("span");
+      admLbl.textContent = "Manage Allowlists";
+      adminLink.append(admLbl, makeSvgIcon("arrow-up-right"));
       footer.append(adminLink);
     }
     footer.hidden = false;

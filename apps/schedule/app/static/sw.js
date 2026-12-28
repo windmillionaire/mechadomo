@@ -1,15 +1,15 @@
 /* Service Worker for Schedule PWA — resilient to offline mode and sleeping host VM. */
-const SHELL_CACHE = "schedule-shell-v1";
+const SHELL_CACHE = "schedule-shell-v2";
 const DATA_CACHE = "schedule-data-v1";
 
 const SHELL_ASSETS = [
   "/",
   "/manifest.json",
   "/static/icon.svg",
-  "/static/styles.css?v=1",
+  "/static/styles.css?v=2",
   "/static/markdown.js?v=1",
   "/static/offline_queue.js?v=1",
-  "/static/app.js?v=1",
+  "/static/app.js?v=2",
 ];
 
 self.addEventListener("install", (event) => {

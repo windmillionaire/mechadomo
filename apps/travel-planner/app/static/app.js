@@ -7,18 +7,19 @@ import {
   getTripTimingStatus,
   parsePlainDate,
   syncTimezoneCookie,
-} from "/static/dates.js?v=13";
-import { renderMarkdown } from "/static/markdown.js?v=13";
-import { invalidateMapSize } from "/static/map_view.js?v=13";
-import { renderStageBoard } from "/static/boards.js?v=13";
-import { renderScheduleStage } from "/static/schedule.js?v=13";
+} from "/static/dates.js?v=14";
+import { renderMarkdown } from "/static/markdown.js?v=14";
+import { invalidateMapSize } from "/static/map_view.js?v=14";
+import { renderStageBoard } from "/static/boards.js?v=14";
+import { renderScheduleStage } from "/static/schedule.js?v=14";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
   copyText,
   flashCopyButtonState,
   flashTemporaryLabel,
-} from "/static/travel_utils.js?v=13";
+  makeUiIcon,
+} from "/static/travel_utils.js?v=14";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -560,14 +561,18 @@ function renderSuiteSwitcher(suite, { allowMobileMenu = Boolean(state.me?.user) 
     const hubLink = document.createElement("a");
     hubLink.className = "suite-footer-link";
     hubLink.href = wakeOrigin;
-    hubLink.textContent = "Wake Hub ↗";
+    const hubLabel = document.createElement("span");
+    hubLabel.textContent = "Wake Hub";
+    hubLink.append(hubLabel, makeUiIcon("arrow-up-right"));
     footer.append(hubLink);
 
     if (isAdmin) {
       const adminLink = document.createElement("a");
       adminLink.className = "suite-footer-link";
       adminLink.href = `${wakeOrigin}/admin`;
-      adminLink.textContent = "Manage Allowlists ↗";
+      const adminLabel = document.createElement("span");
+      adminLabel.textContent = "Manage Allowlists";
+      adminLink.append(adminLabel, makeUiIcon("arrow-up-right"));
       footer.append(adminLink);
     }
     footer.hidden = false;
@@ -2987,10 +2992,13 @@ async function openTripDialog(existingTrip = null) {
       if (wakeOrigin) {
         p.append(document.createTextNode("No non-admin members in the app allowlist yet (manage members at "));
         const link = document.createElement("a");
+        link.className = "inline-icon-link";
         link.href = `${wakeOrigin}/admin`;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
-        link.textContent = "Wake Hub Admin ↗";
+        const linkLbl = document.createElement("span");
+        linkLbl.textContent = "Wake Hub Admin";
+        link.append(linkLbl, makeUiIcon("arrow-up-right"));
         p.append(link, document.createTextNode(")."));
       } else {
         p.textContent = "No non-admin members in the app allowlist yet (add members via ./setup.sh users or .env).";
@@ -4631,10 +4639,13 @@ async function openUsageDialog() {
     if (wakeOrigin) {
       note.append(document.createTextNode(prefixText));
       const link = document.createElement("a");
+      link.className = "inline-icon-link";
       link.href = `${wakeOrigin}/admin`;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = "Manage limits at Wake Hub Admin ↗";
+      const linkLbl = document.createElement("span");
+      linkLbl.textContent = "Manage limits at Wake Hub Admin";
+      link.append(linkLbl, makeUiIcon("arrow-up-right"));
       note.append(link);
     } else {
       note.textContent = `${prefixText}Configure limits in .env or allowlist JSON.`;

@@ -751,6 +751,13 @@ body {{
   font-size: 0.82rem;
 }}
 
+.ui-icon {{
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  display: block;
+}}
+
 .btn-icon {{
   min-inline-size: max(30px, var(--target-size));
   min-block-size: max(30px, var(--target-size));

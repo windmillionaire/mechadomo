@@ -2,6 +2,40 @@ import { renderMarkdown } from "/static/markdown.js?v=20";
 
 const $ = (id) => document.getElementById(id);
 
+const UI_ICON_PATHS = {
+  "arrow-left": "M13 8H3M7 4L3 8l4 4",
+  "arrow-right": "M3 8h10M9 4l4 4-4 4",
+  "arrow-up": "M8 13V3M4 7l4-4 4 4",
+  "arrow-down": "M8 3v10M4 9l4 4 4-4",
+  "arrow-up-right": "M5 11L11 5M6 5h5v5",
+  "chevron-left": "M10 3.5L5.5 8 10 12.5",
+  "chevron-right": "M6 3.5L10.5 8 6 12.5",
+};
+
+function makeUiIcon(kind) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("viewBox", "0 0 16 16");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "1.85");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(ns, "path");
+  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
+  svg.append(path);
+  return svg;
+}
+
+function setLabelWithIcon(node, label, kind, position = "end") {
+  const span = document.createElement("span");
+  span.textContent = label;
+  const icon = makeUiIcon(kind);
+  node.replaceChildren(...(position === "start" ? [icon, span] : [span, icon]));
+}
+
 const STORAGE_PREFIX = "decisions.";
 const PROPOSAL_FENCE = "decisions-proposal";
 
@@ -601,13 +635,13 @@ function renderSuiteSwitcher() {
     const wakeA = document.createElement("a");
     wakeA.className = "suite-app-link";
     wakeA.href = suite.wake_origin;
-    wakeA.textContent = "Wake Hub ↗";
+    setLabelWithIcon(wakeA, "Wake Hub", "arrow-up-right");
     footerEl.append(wakeA);
     if (suite.is_admin) {
       const adminA = document.createElement("a");
       adminA.className = "suite-app-link";
       adminA.href = `${suite.wake_origin.replace(/\/$/, "")}/admin`;
-      adminA.textContent = "Manage Allowlists ↗";
+      setLabelWithIcon(adminA, "Manage Allowlists", "arrow-up-right");
       footerEl.append(adminA);
     }
     footerEl.hidden = false;
@@ -1002,12 +1036,13 @@ function renderWorkbench() {
   $("step-prev-btn").hidden = curStep <= 1;
   const nextBtn = $("step-next-btn");
   nextBtn.hidden = curStep >= steps.length;
-  nextBtn.textContent =
+  const nextLabel =
     dec.mode === "guided" && curStep < steps.length
-      ? `Next: ${steps[curStep].title} →`
+      ? `Next: ${steps[curStep].title}`
       : dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
-        ? "Rank Priorities (2 at a Time) →"
-        : "Next Step →";
+        ? "Rank Priorities (2 at a Time)"
+        : "Next Step";
+  setLabelWithIcon(nextBtn, nextLabel, "arrow-right");
   $("step-progress-label").textContent = `Step ${curStep} of ${steps.length} · ${steps[curStep - 1].title}`;
 }
 
@@ -2509,7 +2544,7 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
   const prevBtn = document.createElement("button");
   prevBtn.type = "button";
   prevBtn.className = "btn btn-secondary btn-sm";
-  prevBtn.textContent = "← Prev";
+  setLabelWithIcon(prevBtn, "Prev", "arrow-left", "start");
   prevBtn.disabled = idx === 0;
   prevBtn.addEventListener("click", () => {
     state.scoreFocusIndex = Math.max(0, idx - 1);
@@ -2518,7 +2553,7 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
   const nextBtn = document.createElement("button");
   nextBtn.type = "button";
   nextBtn.className = "btn btn-secondary btn-sm";
-  nextBtn.textContent = "Next →";
+  setLabelWithIcon(nextBtn, "Next", "arrow-right");
   nextBtn.disabled = idx >= criteria.length - 1;
   nextBtn.addEventListener("click", () => {
     state.scoreFocusIndex = Math.min(criteria.length - 1, idx + 1);
@@ -3581,7 +3616,11 @@ function renderDeepCriteriaStep(container, dec, { guided = false } = {}) {
     const pairBtn = document.createElement("button");
     pairBtn.type = "button";
     pairBtn.className = `btn btn-sm ${dec.pairwise_completed_at ? "btn-secondary" : "btn-primary"}`;
-    pairBtn.textContent = dec.pairwise_completed_at ? "Re-rank (Pairwise)" : "Rank Two at a Time →";
+    if (dec.pairwise_completed_at) {
+      pairBtn.textContent = "Re-rank (Pairwise)";
+    } else {
+      setLabelWithIcon(pairBtn, "Rank Two at a Time", "arrow-right");
+    }
     pairBtn.disabled = criteria.length < 2 || isGenerating;
     pairBtn.addEventListener("click", () => openPairwiseDialog(dec));
     headActs.append(genBtn, pairBtn);
@@ -3805,7 +3844,7 @@ function renderDeepCriteriaStep(container, dec, { guided = false } = {}) {
     const goBtn = document.createElement("button");
     goBtn.type = "button";
     goBtn.className = "btn btn-primary btn-sm";
-    goBtn.textContent = "Start Pairwise Check →";
+    setLabelWithIcon(goBtn, "Start Pairwise Check", "arrow-right");
     goBtn.addEventListener("click", () => openPairwiseDialog(dec, { advanceToStep: 4 }));
     nudge.append(msg, goBtn);
     card.append(nudge);

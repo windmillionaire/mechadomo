@@ -9,7 +9,7 @@
   <title>Decisions</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=21">
+  <link rel="stylesheet" href="/static/styles.css?v=22">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -55,7 +55,7 @@
           <div id="suite-mobile-actions" class="suite-mobile-actions">
             <button id="suite-advisor-btn" type="button" class="suite-action-row" aria-expanded="false">
               <span>AI Adviser</span>
-              <span aria-hidden="true">›</span>
+              <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
             </button>
             <button id="suite-new-btn" type="button" class="suite-action-row">
               <span>New Decision</span>
@@ -196,7 +196,7 @@
             <div id="resume-strip" class="resume-strip" hidden>
               <div class="resume-strip-head">
                 <span class="eyebrow">Continue Where You Left Off</span>
-                <button type="button" id="resume-see-all-btn" class="btn btn-ghost btn-sm">All decisions →</button>
+                <button type="button" id="resume-see-all-btn" class="btn btn-ghost btn-sm"><span>All decisions</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
               </div>
               <div id="resume-list" class="resume-list"></div>
             </div>
@@ -271,7 +271,7 @@
                   <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden>Upgrade to Deep</button>
                   <button type="button" id="dec-ask-ai-btn" class="btn btn-secondary btn-sm">Ask Adviser</button>
                   <button type="button" id="dec-export-md-btn" class="btn btn-ghost btn-sm" title="Download Markdown summary">Export .md</button>
-                  <button type="button" id="dec-close-btn" class="btn btn-ghost btn-sm">← All Decisions</button>
+                  <button type="button" id="dec-close-btn" class="btn btn-ghost btn-sm"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>All Decisions</span></button>
                 </div>
               </div>
 
@@ -284,9 +284,9 @@
 
             <!-- Step Footer Navigation -->
             <div id="step-nav-footer" class="step-nav-footer no-print">
-              <button type="button" id="step-prev-btn" class="btn btn-secondary">← Back</button>
+              <button type="button" id="step-prev-btn" class="btn btn-secondary"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Back</span></button>
               <span id="step-progress-label" class="muted tiny"></span>
-              <button type="button" id="step-next-btn" class="btn btn-primary">Next Step →</button>
+              <button type="button" id="step-next-btn" class="btn btn-primary"><span>Next Step</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
             </div>
           </div>
         </section>
@@ -438,7 +438,7 @@
       </div>
       <div id="pairwise-body" class="modal-body"></div>
       <div class="modal-foot">
-        <button type="button" id="pairwise-back-btn" class="btn btn-ghost">← Back</button>
+        <button type="button" id="pairwise-back-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Back</span></button>
         <div class="modal-foot-right">
           <button type="button" id="pairwise-cancel-btn" class="btn btn-secondary" autofocus>Cancel</button>
           <button type="button" id="pairwise-apply-btn" class="btn btn-primary" hidden>Apply Weights</button>
@@ -534,6 +534,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=20"></script>
+  <script type="module" src="/static/app.js?v=21"></script>
 </body>
 </html>
