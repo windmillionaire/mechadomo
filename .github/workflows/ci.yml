@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install suite, toolbox-core, and bundled app dependencies
+        run: |
+          uv venv .venv --python 3.12
+          .venv/bin/python -c '
+          import tomllib
+          from pathlib import Path
+          deps = {
+              dep
+              for p in Path("apps").glob("*/pyproject.toml")
+              for dep in tomllib.loads(p.read_text()).get("project", {}).get("dependencies", [])
+              if not dep.startswith("personal-toolbox-core")
+          }
+          Path("/tmp/app-deps.txt").write_text("\n".join(sorted(deps)) + "\n")
+          '
+          uv pip install --python .venv/bin/python -e ".[dev]" -e packages/toolbox-core -r /tmp/app-deps.txt
+
+      - name: Run ruff, node --check, and pytest across suite, core, and all bundled apps
+        run: |
+          APPS=$(.venv/bin/python -c 'import json; print(" ".join(f"--app {k}" for k in json.load(open("catalog.json"))["apps"]))')
+          ./setup.sh test $APPS
