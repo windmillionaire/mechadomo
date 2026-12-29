@@ -1127,6 +1127,7 @@
   .push-time-wrap input[type="time"] {
     inline-size: auto;
     min-inline-size: 7.4rem;
+    min-block-size: max(32px, var(--target-size));
     padding: 0.34rem 0.55rem;
     font-variant-numeric: tabular-nums;
   }
@@ -1358,7 +1359,7 @@
   .field {
     display: flex;
     flex-direction: column;
-    gap: 0.28rem;
+    gap: 0.3rem;
     min-inline-size: 0;
   }
 
@@ -1368,14 +1369,12 @@
     color: var(--muted);
   }
 
-  .field input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+  .field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
   .field select,
   .field textarea,
   .timeline-controls input,
   .labs-controls input,
   .select-sm {
-    padding: 0.48rem 0.7rem;
-    min-block-size: max(36px, var(--target-size));
     inline-size: 100%;
     background: var(--bg);
   }

@@ -517,9 +517,50 @@ def test_locked_design_contracts_in_css_and_icons_svg() -> None:
     assert ".chat-live-activity:has(~ :not([hidden]):not(:empty))" in advisor_css
     assert "> :empty" in advisor_css
 
-    # D10 iOS anti-zoom guard in base.css
+    # D10 iOS anti-zoom guard & universal form control padding in base.css
     assert "@media (pointer: fine)" in base_css
     assert "font-size: max(1rem, 1em);" in base_css
+    assert "padding: 0.5rem 0.72rem;" in base_css
+    assert "min-block-size: max(36px, var(--target-size));" in base_css
+    assert ":where(textarea)" in base_css
+    assert "padding: 0.6rem 0.75rem;" in base_css
+    assert ':not([type="hidden"])' in base_css
+    assert ".select-sm" in base_css
+    assert ':where(input[type="color"])' in base_css
+    assert "::-webkit-color-swatch-wrapper" in base_css
+    assert "::-webkit-color-swatch" in base_css
+    assert "::-moz-color-swatch" in base_css
+    assert "calc(var(--radius-sm) - 3px)" in base_css
+
+    # D2 <progress class="tb-spinner"> must clear each vendor pseudo-element in its OWN
+    # standalone rule (grouping ::-webkit-* with ::-moz-* invalidates the entire rule in Chromium/Firefox)
+    components_no_comments = re.sub(r"/\*[\s\S]*?\*/", "", components_css)
+    for pseudo in ("::-webkit-progress-bar", "::-webkit-progress-value", "::-moz-progress-bar"):
+        rule_match = re.search(
+            rf"([^{{}}]*progress\.tb-spinner[^{{}}]*{re.escape(pseudo)}[^{{}}]*)\{{([^}}]+)\}}",
+            components_no_comments,
+        )
+        assert rule_match is not None, f"Missing standalone progress.tb-spinner{pseudo} rule in components.css"
+        selector_text = rule_match.group(1)
+        body_text = rule_match.group(2)
+        assert "," not in selector_text, (
+            f"Vendor pseudo-element {pseudo} must not be grouped in a comma-separated selector list: {selector_text!r}"
+        )
+        assert "background: transparent;" in body_text, (
+            f"progress.tb-spinner{pseudo} must explicitly set background: transparent;"
+        )
+
+    spin_kf_match = re.search(r"@keyframes\s+tb-spin\s*\{([\s\S]*?)\n  \}", components_css)
+    assert spin_kf_match is not None, "Missing @keyframes tb-spin in components.css"
+    assert "transform: rotate(360deg);" in spin_kf_match.group(1)
+
+    loading_disabled_match = re.search(
+        r'\.btn\[data-loading="true"\]:is\(:disabled,\s*\[aria-disabled="true"\]\)\s*\{([^}]+)\}',
+        components_css,
+    )
+    assert loading_disabled_match is not None, "Missing opacity override for disabled/aria-disabled loading buttons"
+    assert "opacity: 0.88;" in loading_disabled_match.group(1)
+    assert "cursor: progress;" in loading_disabled_match.group(1)
 
     # D3-A SVG sprite: exact 28 icons, ZERO sparkles/star
     svg_text = (UI_STATIC_DIR / "icons.svg").read_text(encoding="utf-8")

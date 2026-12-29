@@ -424,6 +424,11 @@
     gap: 0.75rem;
   }
 
+  #category-dialog .two-col-grid {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+  }
+
   .two-col-cards {
     grid-template-columns: repeat(auto-fit, minmax(min(400px, 100%), 1fr));
   }
@@ -1345,12 +1350,14 @@
 
   .tx-memo-input {
     padding: 0.2rem 0.42rem;
+    min-block-size: max(30px, var(--target-size));
     width: 100%;
     min-width: 130px;
   }
 
   .inline-select {
     padding: 0.24rem 0.4rem;
+    min-block-size: max(30px, var(--target-size));
     max-width: 175px;
   }
 
@@ -1441,6 +1448,7 @@
   .tx-table-compact .tx-memo-input {
     margin-top: 0.14rem;
     padding: 0.16rem 0.38rem;
+    min-block-size: max(28px, var(--target-size));
     line-height: 1.25;
   }
 
@@ -1457,10 +1465,12 @@
 
   .tx-table-compact .cat-picker-input {
     padding: 0.24rem 1.45rem 0.24rem 1.25rem;
+    min-block-size: max(28px, var(--target-size));
   }
 
   .tx-table-compact .inline-select {
     padding: 0.18rem 0.32rem;
+    min-block-size: max(28px, var(--target-size));
     max-width: 96px;
   }
 
@@ -1524,6 +1534,9 @@
     }
     .cat-picker-input {
       font-size: 0.82rem;
+    }
+    .field .cat-picker-input {
+      font-size: 0.9375rem;
     }
   }
 
@@ -1809,7 +1822,7 @@
     min-inline-size: 0;
   }
 
-  .field input,
+  .field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
   .field select,
   .field textarea {
     inline-size: 100%;
@@ -2009,6 +2022,15 @@
     padding: 0.34rem 1.65rem 0.34rem 1.35rem;
     line-height: 1.3;
     text-overflow: ellipsis;
+  }
+
+  .field .cat-picker-dot {
+    left: 0.65rem;
+  }
+
+  .field .cat-picker-input {
+    padding: 0.5rem 1.75rem 0.5rem 1.45rem;
+    line-height: 1.4;
   }
 
   .cat-picker-caret {

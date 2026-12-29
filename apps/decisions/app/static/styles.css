@@ -142,6 +142,14 @@
     min-inline-size: 0;
   }
 
+  .field > :where(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
+    select,
+    textarea
+  ) {
+    inline-size: 100%;
+  }
+
   .field label,
   .field-label {
     font-size: 0.84rem;
@@ -889,6 +897,11 @@
     gap: 0.45rem;
     flex: 1 1 220px;
     max-inline-size: 340px;
+  }
+
+  .list-search-wrap input {
+    flex: 1 1 auto;
+    inline-size: 100%;
   }
 
   .decisions-grid {

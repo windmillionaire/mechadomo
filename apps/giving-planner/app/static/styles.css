@@ -71,8 +71,7 @@
     flex-shrink: 0;
   }
 
-  /* ── Compact Inputs & Selects (iOS Anti-Zoom Safe: <1rem strictly on fine pointers) ── */
-  .field :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select, textarea),
+  /* ── Compact Toolbar & Inline Inputs (Form .field controls inherit base.css spacious defaults) ── */
   .toolbar :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select),
   .scope-bar :where(input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), select),
   .cause-edit-row :where(input:not([type="color"])),
@@ -555,7 +554,7 @@
   .field {
     display: flex;
     flex-direction: column;
-    gap: 0.25rem;
+    gap: 0.3rem;
     min-inline-size: 0;
   }
 

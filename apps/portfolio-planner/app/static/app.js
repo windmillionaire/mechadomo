@@ -5326,7 +5326,9 @@ function renderTargetsEditor() {
   });
 
   state.bucketsDraft.forEach((b, idx) => {
+    const colorId = `bucket-color-${idx}`;
     const colorIn = el("input", {
+      id: colorId,
       type: "color",
       value: b.color || "#1e663b",
       className: "bucket-color-input",
@@ -5340,6 +5342,7 @@ function renderTargetsEditor() {
     const nameIn = el("input", { type: "text", value: b.name || "", placeholder: "Bucket name" });
     nameIn.addEventListener("input", () => {
       b.name = nameIn.value;
+      colorIn.setAttribute("aria-label", `${b.name || "Bucket"} swatch color`);
       setSectionDirty("targets", true);
       // Sync option label in other rows' parent selectors without losing focus
       wrap.querySelectorAll(`select[data-parent-sel] option[value="${CSS.escape(b.id)}"]`).forEach((opt) => {
@@ -5413,7 +5416,7 @@ function renderTargetsEditor() {
       el(
         "div",
         { className: "bucket-editor-top" },
-        colorIn,
+        el("div", { className: "field bucket-field-color" }, el("label", { for: colorId, textContent: "Color" }), colorIn),
         el("div", { className: "field bucket-field-name" }, el("label", { textContent: "Bucket Name" }), nameIn),
         el("div", { className: "field bucket-field-pct" }, el("label", { textContent: "Target %" }), pctIn),
         el(

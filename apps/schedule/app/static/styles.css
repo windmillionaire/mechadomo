@@ -332,6 +332,7 @@
   .compact-select {
     width: auto;
     min-inline-size: 6.5rem;
+    min-block-size: max(30px, var(--target-size));
     padding: 0.34rem 0.6rem;
   }
 
@@ -816,6 +817,7 @@
   .plan-day-note-input {
     flex: 1;
     min-width: 170px;
+    min-block-size: max(30px, var(--target-size));
     padding: 0.36rem 0.6rem;
   }
 
@@ -988,6 +990,8 @@
 
   .candidate-row-2 input[type="number"] {
     width: 78px;
+    padding: 0.3rem 0.5rem;
+    min-block-size: max(30px, var(--target-size));
   }
 
   .candidate-split-box {
@@ -1137,6 +1141,15 @@
     display: flex;
     flex-direction: column;
     gap: 0.35rem;
+    min-inline-size: 0;
+  }
+
+  .field > :where(
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
+    select,
+    textarea
+  ) {
+    inline-size: 100%;
   }
 
   .profile-form {

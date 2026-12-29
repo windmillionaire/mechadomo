@@ -252,6 +252,7 @@
 
   .topic-search-input {
     inline-size: 100%;
+    min-block-size: max(32px, var(--target-size));
     padding: 0.34rem 0.58rem;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
@@ -944,6 +945,7 @@
     background: var(--surface-2);
     border: 1px solid var(--border);
     border-radius: var(--radius-xs);
+    min-block-size: max(28px, var(--target-size));
     padding: 0.22rem 0.42rem;
     max-inline-size: 12.25rem;
     overflow: hidden;
@@ -1672,16 +1674,11 @@
     color: var(--text);
   }
 
-  .field input,
+  .field input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="hidden"]),
   .field select,
   .field textarea {
-    font-family: inherit;
-    line-height: inherit;
-    padding: 0.5rem 0.65rem;
-    border-radius: var(--radius-sm);
-    border: 1px solid var(--border);
+    inline-size: 100%;
     background: var(--bg);
-    color: var(--text);
   }
 
   @media (pointer: fine) {
