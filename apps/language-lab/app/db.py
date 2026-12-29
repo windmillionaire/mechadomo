@@ -623,15 +623,18 @@ class Database:
 
     def get_card(self, user_id: str, card_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
-            row = conn.execute(
-                """SELECT c.*, r.state, r.stability, r.difficulty, r.reps, r.lapses,
-                          r.interval_days, r.due_at, r.last_reviewed_at
-                   FROM cards c
-                   JOIN card_reviews r ON r.card_id = c.id
-                   WHERE c.user_id = ? AND c.id = ?""",
-                (user_id, card_id),
-            ).fetchone()
-            return self._hydrate_card(row, include_previews=True) if row else None
+            return self._get_card(conn, user_id, card_id)
+
+    def _get_card(self, conn: sqlite3.Connection, user_id: str, card_id: str) -> dict[str, Any] | None:
+        row = conn.execute(
+            """SELECT c.*, r.state, r.stability, r.difficulty, r.reps, r.lapses,
+                      r.interval_days, r.due_at, r.last_reviewed_at
+               FROM cards c
+               JOIN card_reviews r ON r.card_id = c.id
+               WHERE c.user_id = ? AND c.id = ?""",
+            (user_id, card_id),
+        ).fetchone()
+        return self._hydrate_card(row, include_previews=True) if row else None
 
     def list_cards(
         self,
@@ -816,22 +819,23 @@ class Database:
         client_review_id: str = "",
         reviewed_at: datetime | None = None,
     ) -> dict[str, Any] | None:
-        card = self.get_card(user_id, card_id)
-        if not card:
-            return None
-
-        if client_review_id:
-            with self.connect() as conn:
+        # Serialize retries across tabs before reading the current review state.
+        with self.connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            card = self._get_card(conn, user_id, card_id)
+            if not card:
+                return None
+            client_review_id = (client_review_id or "").strip()
+            if client_review_id:
                 dup = conn.execute(
-                    "SELECT id FROM review_logs WHERE user_id = ? AND client_review_id = ?",
+                    "SELECT card_id FROM review_logs WHERE user_id = ? AND client_review_id = ?",
                     (user_id, client_review_id),
                 ).fetchone()
                 if dup:
-                    return {"card": card, "deduped": True}
+                    return {"card": card, "deduped": True} if dup["card_id"] == card_id else None
 
-        scheduled = schedule_review(card, grade, now=reviewed_at)
-        log_id = _new_id("rev")
-        with self.connect() as conn:
+            scheduled = schedule_review(card, grade, now=reviewed_at)
+            log_id = _new_id("rev")
             conn.execute(
                 """UPDATE card_reviews
                    SET state = ?, stability = ?, difficulty = ?, reps = ?, lapses = ?,
@@ -867,7 +871,7 @@ class Database:
                     scheduled["last_reviewed_at"],
                 ),
             )
-        updated = self.get_card(user_id, card_id)
+            updated = self._get_card(conn, user_id, card_id)
         return {"card": updated, "scheduled": scheduled, "deduped": False}
 
     def compute_streak_days(self, user_id: str, profile_id: str, *, tz_name: str = "UTC") -> int:

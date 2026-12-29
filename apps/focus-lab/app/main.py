@@ -42,7 +42,7 @@ from toolbox_core.agent_runner import (
     format_recovery_transcript,
     format_sse_event,
 )
-from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.auth import check_queue_owner, healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.csv_safe import sanitize_csv_row
@@ -500,6 +500,7 @@ def create_focus_app(
         if not user:
             raise HTTPException(status_code=401, detail="Sign in required.")
         _touch_activity(cfg)
+        check_queue_owner(request, user["id"])
         return user
 
     # ── Health & App Shell ───────────────────────────────────────────────────

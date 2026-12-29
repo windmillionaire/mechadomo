@@ -57,7 +57,7 @@ from toolbox_core.agent_runner import (
     format_recovery_transcript,
     format_sse_event,
 )
-from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.auth import check_queue_owner, healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError
@@ -219,7 +219,7 @@ class ReviewGradePayload(BaseModel):
 
 
 class ReviewSyncPayload(BaseModel):
-    reviews: list[ReviewGradePayload]
+    reviews: list[ReviewGradePayload] = Field(max_length=200)
 
 
 class TTSPhrasePayload(BaseModel):
@@ -369,6 +369,7 @@ def create_language_app(
                 email=user["email"], name=user["name"], picture=user["picture"], role=live_role
             )
         _touch_activity(cfg)
+        check_queue_owner(request, user["id"])
         return user
 
     def _capabilities_for_user(_user: dict[str, Any]) -> dict[str, Any]:
@@ -690,10 +691,13 @@ self.__TOOLBOX_SW__.extraFetchHandler = function handleLanguageTtsCache(event) {
         body: ReviewSyncPayload,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        synced = 0
-        deduped = 0
-        for item in body.reviews[:200]:
-            if item.grade not in {1, 2, 3, 4}:
+        accepted_ids: list[str] = []
+        duplicate_ids: list[str] = []
+        rejected_ids: list[str] = []
+        for item in body.reviews:
+            rid = item.client_review_id
+            if not rid.strip() or item.grade not in {1, 2, 3, 4}:
+                rejected_ids.append(rid)
                 continue
             res = db.record_review(
                 user["id"],
@@ -704,12 +708,20 @@ self.__TOOLBOX_SW__.extraFetchHandler = function handleLanguageTtsCache(event) {
                 client_review_id=item.client_review_id,
                 reviewed_at=parse_iso_utc(item.reviewed_at),
             )
-            if res:
-                if res.get("deduped"):
-                    deduped += 1
-                else:
-                    synced += 1
-        return {"ok": True, "synced": synced, "deduped": deduped}
+            if not res:
+                rejected_ids.append(rid)
+            elif res.get("deduped"):
+                duplicate_ids.append(rid)
+            else:
+                accepted_ids.append(rid)
+        return {
+            "ok": not rejected_ids,
+            "synced": len(accepted_ids),
+            "deduped": len(duplicate_ids),
+            "accepted_ids": accepted_ids,
+            "duplicate_ids": duplicate_ids,
+            "rejected_ids": rejected_ids,
+        }
 
     @app.get("/api/cards")
     def list_cards(

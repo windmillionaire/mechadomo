@@ -1088,7 +1088,7 @@ def compute_overview(
     available_years = sorted({int(d[:4]) for d in all_dates if len(d) >= 4}, reverse=True)
     available_months = sorted({d[:7] for d in all_dates if len(d) >= 7}, reverse=True)
 
-    is_sample = bool(accounts) and all(a.get("notes") == "[sample]" for a in accounts)
+    is_sample = any(a.get("is_sample") for a in accounts)
 
     return {
         "scope": scope,

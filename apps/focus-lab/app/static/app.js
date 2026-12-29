@@ -35,10 +35,10 @@ import {
 const $ = (id) => document.getElementById(id);
 
 const offlineQueue = createOfflineQueue("focus-lab-offline-v1", "pending_actions");
-const enqueueOfflineAction = (kind, payload, clientId = "") =>
-  offlineQueue.enqueue(kind, payload, clientId);
+const enqueueOfflineAction = (kind, payload, clientId, owner) =>
+  offlineQueue.enqueue(kind, payload, clientId, owner);
 const listOfflineActions = () => offlineQueue.list();
-const removeOfflineActions = (ids) => offlineQueue.remove(ids);
+const removeOfflineActions = (ids, owner) => offlineQueue.remove(ids, owner);
 
 function setCountPill(el, count) {
   if (!el) return;
@@ -951,6 +951,7 @@ async function flushOfflineQueue() {
   }
   try {
     const res = await apiJson("/api/offline/sync", {
+      headers: { "X-Toolbox-Queue-Owner": pending[0].user_scope },
       method: "POST",
       body: JSON.stringify({
         items: pending.map((p) => ({
@@ -961,7 +962,7 @@ async function flushOfflineQueue() {
       }),
     });
     if (Array.isArray(res.synced) && res.synced.length) {
-      await removeOfflineActions(res.synced);
+      await removeOfflineActions(res.synced, pending[0].user_scope);
       state.offlineMode = false;
       showToast(`Synced ${res.synced.length} queued ${res.synced.length === 1 ? "entry" : "entries"}`);
       await updateOfflineBadge();
@@ -978,6 +979,7 @@ async function flushOfflineQueue() {
 function showAuthGate(errMsg = "") {
   stopDoseRefreshTimer();
   state.user = null;
+  offlineQueue.setUserScope(state.user?.id);
   state.suite = null;
   syncSuiteMenu(null, null);
   $("auth-view").hidden = false;
@@ -1009,6 +1011,7 @@ function mountGoogleSignIn() {
             body: JSON.stringify({ credential }),
           });
           state.user = authRes.user || null;
+          offlineQueue.setUserScope(state.user?.id);
           state.suite = authRes.suite || null;
           await bootstrapAuthenticated();
         } catch (err) {
@@ -1048,6 +1051,7 @@ async function checkAuthAndBoot() {
   if (boot.authenticated && boot.user) {
     state.config = boot.raw?.config || state.config || {};
     state.user = boot.user;
+    offlineQueue.setUserScope(state.user?.id);
     state.suite = boot.suite || null;
     await bootstrapAuthenticated();
     return;
@@ -1087,6 +1091,7 @@ async function bootstrapAuthenticated() {
     loadAdvisorThreads();
   }
 
+  await offlineQueue.claimUnowned(state.user?.email);
   await flushOfflineQueue();
   await updateOfflineBadge();
   await loadDashboard();
@@ -1977,6 +1982,7 @@ function renderLabActiveExperiments() {
 }
 
 async function toggleExperimentCheckin(expId, nextStatus, targetDate = state.selectedDate) {
+  const owner = state.user?.id || "";
   const day = targetDate || state.selectedDate || localDateIso();
   const payload = {
     experiment_id: expId,
@@ -1986,17 +1992,19 @@ async function toggleExperimentCheckin(expId, nextStatus, targetDate = state.sel
   try {
     if (nextStatus === "clear") {
       await apiJson(`/api/experiments/${expId}/checkin/${encodeURIComponent(day)}`, {
+        headers: { "X-Toolbox-Queue-Owner": owner },
         method: "DELETE",
       });
     } else {
       await apiJson(`/api/experiments/${expId}/checkin`, {
+        headers: { "X-Toolbox-Queue-Owner": owner },
         method: "PUT",
         body: JSON.stringify({ local_date: day, status: nextStatus }),
       });
     }
     await loadDashboard();
   } catch {
-    await enqueueOfflineAction("experiment_checkin", payload, `chk_${expId}_${day}`);
+    await enqueueOfflineAction("experiment_checkin", payload, `chk_${expId}_${day}`, owner);
     state.offlineMode = true;
     await updateOfflineBadge();
     renderActiveExperiments();
@@ -2107,8 +2115,13 @@ function summarizePulsePreset(p) {
 }
 
 async function quickSubmitPulseWithUndo(payload, toastLabel) {
+  const owner = state.user?.id || "";
   try {
-    const res = await apiJson("/api/pulses", { method: "POST", body: JSON.stringify(payload) });
+    const res = await apiJson("/api/pulses", {
+      method: "POST",
+      headers: { "X-Toolbox-Queue-Owner": owner },
+      body: JSON.stringify(payload),
+    });
     const createdId = res.pulse?.id || "";
     state.selectedDate = payload.local_date;
     state.timelineRangePulses = null;
@@ -2147,7 +2160,7 @@ async function quickSubmitPulseWithUndo(payload, toastLabel) {
       ...payload,
       occurred_at: payload.occurred_at || new Date().toISOString(),
     };
-    await enqueueOfflineAction("pulse", offlinePayload, payload.client_id);
+    await enqueueOfflineAction("pulse", offlinePayload, payload.client_id, owner);
     state.offlineMode = true;
     state.selectedDate = payload.local_date;
     $("capture-status").textContent = "Queued offline";
@@ -2157,7 +2170,7 @@ async function quickSubmitPulseWithUndo(payload, toastLabel) {
       tone: "warm",
       durationMs: 5000,
       onUndo: async () => {
-        await removeOfflineActions([payload.client_id]);
+        await removeOfflineActions([payload.client_id], owner);
         await updateOfflineBadge();
         renderLogTab();
         showToast("Removed queued entry");
@@ -2314,6 +2327,7 @@ function buildOccurredAtIso(localDateStr, hhmmStr) {
 }
 
 async function submitPulse(e) {
+  const owner = state.user?.id || "";
   e.preventDefault();
   const note = ($("pulse-note")?.value || "").trim();
   const medPayload = buildMedPayloadFromDraft(state.pulseDraft, activeMedications());
@@ -2358,7 +2372,11 @@ async function submitPulse(e) {
   const submitBtn = $("pulse-submit-btn");
   submitBtn.disabled = true;
   try {
-    const res = await apiJson("/api/pulses", { method: "POST", body: JSON.stringify(payload) });
+    const res = await apiJson("/api/pulses", {
+      method: "POST",
+      headers: { "X-Toolbox-Queue-Owner": owner },
+      body: JSON.stringify(payload),
+    });
     const createdId = res.pulse?.id || "";
     resetPulseForm();
     state.selectedDate = chosenDate;
@@ -2400,7 +2418,7 @@ async function submitPulse(e) {
       ...payload,
       occurred_at: payload.occurred_at || new Date().toISOString(),
     };
-    await enqueueOfflineAction("pulse", offlinePayload, payload.client_id);
+    await enqueueOfflineAction("pulse", offlinePayload, payload.client_id, owner);
     state.offlineMode = true;
     state.selectedDate = chosenDate;
     resetPulseForm();
@@ -2411,7 +2429,7 @@ async function submitPulse(e) {
       tone: "warm",
       durationMs: 5000,
       onUndo: async () => {
-        await removeOfflineActions([payload.client_id]);
+        await removeOfflineActions([payload.client_id], owner);
         await updateOfflineBadge();
         renderLogTab();
         showToast("Removed queued entry");
@@ -5851,6 +5869,7 @@ function wireEvents() {
     try {
       const res = await apiJson("/api/auth/dev-login", { method: "POST" });
       state.user = res.user;
+      offlineQueue.setUserScope(state.user?.id);
       state.suite = res.suite || null;
       await bootstrapAuthenticated();
     } catch (err) {
@@ -5862,6 +5881,7 @@ function wireEvents() {
     await apiJson("/api/auth/logout", { method: "POST" }).catch(() => {});
     await purgeOnSignOut({ queue: offlineQueue, dataCachePrefix: "focus-data-" });
     state.user = null;
+    offlineQueue.setUserScope(state.user?.id);
     state.suite = null;
     state.dashboard = null;
     state.facetConfig = defaultFacetConfig();

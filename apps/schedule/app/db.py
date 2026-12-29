@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from toolbox_core.proposals import ProposalError, normalize_proposal
+from toolbox_core.sqlite import SQLiteDatabase
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -162,18 +163,10 @@ def _clean_day_anchors(raw: Any) -> list[str]:
     return out
 
 
-class ScheduleDB:
+class ScheduleDB(SQLiteDatabase):
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(db_path)
         self._init_schema()
-
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        return conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -825,7 +818,7 @@ class ScheduleDB:
         now = utc_now_iso()
         completed_at = now if clean_status == "done" else ""
 
-        with self._connect() as conn:
+        with self.transaction() as conn:
             if clean_client_id:
                 existing = conn.execute(
                     "SELECT * FROM tasks WHERE user_id = ? AND client_id = ?",
@@ -895,6 +888,15 @@ class ScheduleDB:
         today_iso: str = "",
         count_rollover: bool = True,
     ) -> dict[str, Any] | None:
+        # Edits queued before a quick-add synced still refer to its temporary ID.
+        if task_id.startswith("qa_"):
+            with self._connect() as conn:
+                matched = conn.execute(
+                    "SELECT id FROM tasks WHERE user_id = ? AND client_id = ?", (user_id, task_id)
+                ).fetchone()
+            if not matched:
+                return None
+            task_id = matched["id"]
         cur = self.get_task(user_id, task_id)
         if not cur:
             return None
@@ -1228,7 +1230,7 @@ class ScheduleDB:
                 UPDATE planning_sessions
                 SET horizon_start = ?, horizon_days = ?, current_step = ?, status = ?,
                     brain_dump = ?, state_json = ?, updated_at = ?
-                WHERE id = ? AND user_id = ?
+                WHERE id = ? AND user_id = ? AND status = 'draft'
                 """,
                 (h_start, h_days, step, status, dump, json.dumps(merged_state), now, session_id, user_id),
             )

@@ -41,22 +41,23 @@ const STORAGE_KEYS = {
 
 const offlineReviewQueue = createOfflineQueue("learn-offline-v1", "pending_reviews");
 
-async function enqueuePendingReview(payload) {
+async function enqueuePendingReview(payload, owner) {
   const id = payload?.client_review_id || `lrev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-  return offlineReviewQueue.enqueue("review_grade", { ...payload, client_review_id: id }, id);
+  return offlineReviewQueue.enqueue("review_grade", { ...payload, client_review_id: id }, id, owner);
 }
 
 async function listPendingReviews() {
   const records = await offlineReviewQueue.list();
   return records.map((rec) => ({
     ...(rec.payload || {}),
+    user_scope: rec.user_scope,
     client_review_id: rec.payload?.client_review_id || rec.client_id,
   }));
 }
 
-async function removePendingReview(clientReviewId) {
+async function removePendingReview(clientReviewId, owner) {
   if (!clientReviewId) return;
-  await offlineReviewQueue.remove([clientReviewId]);
+  await offlineReviewQueue.remove([clientReviewId], owner);
 }
 
 // ── KaTeX Math Rendering Post-Hook on Shared Markdown ───────────────────────
@@ -183,6 +184,7 @@ const state = {
   reviewQueue: [],
   reviewIndex: 0,
   reviewFlipped: false,
+  grading: false,
   reviewShownAt: 0,
   reviewReviewedToday: 0,
   allCards: [],
@@ -548,6 +550,7 @@ function setOfflineBanner(isOffline) {
 function showAuthGate(errorMsg = "") {
   flushPendingUndoCommits();
   state.user = null;
+  offlineReviewQueue.setUserScope(state.user?.id);
   state.suite = null;
   els.appShell.hidden = true;
   els.authView.hidden = false;
@@ -2755,11 +2758,13 @@ async function syncPendingOfflineReviews({ quiet = true } = {}) {
   let synced = 0;
   for (const item of pending) {
     try {
+      const { user_scope, ...payload } = item;
       await apiJson("/api/review/grade", {
         method: "POST",
-        body: item,
+        headers: { "X-Toolbox-Queue-Owner": user_scope },
+        body: payload,
       });
-      await removePendingReview(item.client_review_id);
+      await removePendingReview(item.client_review_id, user_scope);
       synced += 1;
     } catch {
       break;
@@ -2936,24 +2941,41 @@ function flipFlashcard() {
 
 async function gradeCurrentCard(grade) {
   const card = state.reviewQueue[state.reviewIndex];
-  if (!card) return;
+  if (!card || !state.reviewFlipped || state.grading) return;
+  state.grading = true;
+  const owner = state.user?.id || "";
   const elapsedMs = Math.max(0, Date.now() - state.reviewShownAt);
+  // Reuse the request ID if both network and local persistence fail.
+  card.pendingReviewId ||= `lrev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const payload = {
     card_id: card.id,
     grade,
     elapsed_ms: elapsedMs,
-    client_review_id: `lrev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+    client_review_id: card.pendingReviewId,
     reviewed_at: new Date().toISOString(),
   };
 
   try {
-    await apiJson("/api/review/grade", { method: "POST", body: payload });
+    await apiJson("/api/review/grade", {
+      method: "POST",
+      headers: { "X-Toolbox-Queue-Owner": owner },
+      body: payload,
+    });
   } catch {
-    await enqueuePendingReview(payload);
+    try {
+      await enqueuePendingReview(payload, owner);
+    } catch {
+      showToast("Could not save this review. Please retry.");
+      return;
+    }
     state.pendingSyncCount += 1;
     setOfflineBanner(true);
+  } finally {
+    state.grading = false;
   }
 
+  delete card.pendingReviewId;
+  if (state.reviewQueue[state.reviewIndex] !== card) return;
   // If "Again", re-show later in the same session for immediate reinforcement
   if (grade === 1) {
     state.reviewQueue.push(card);
@@ -5326,6 +5348,8 @@ async function bootstrapApp() {
   state.artifactOrigin = raw.artifact_origin || state.artifactOrigin;
   state.youtubeEnabled = Boolean(raw.youtube_enabled ?? state.youtubeEnabled);
   state.user = boot.user;
+  offlineReviewQueue.setUserScope(state.user?.id);
+  await offlineReviewQueue.claimUnowned(state.user.email);
   state.suite = boot.suite || null;
   state.preferences = raw.preferences || state.preferences;
   state.continueLesson = raw.continue_lesson || null;

@@ -4,10 +4,11 @@ import json
 import re
 import sqlite3
 import uuid
-from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from toolbox_core.sqlite import SQLiteDatabase
 
 
 def utc_now() -> str:
@@ -44,6 +45,18 @@ CREATE TABLE IF NOT EXISTS users (
     role TEXT NOT NULL DEFAULT 'member',
     created_at TEXT NOT NULL,
     last_login_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS omni_receipts (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    client_id TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    PRIMARY KEY (user_id, client_id)
+);
+
+CREATE TABLE IF NOT EXISTS sample_profile_changes (
+    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    changes_json TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS user_profile (
@@ -452,26 +465,48 @@ def _clean_tags(raw_tags: Any) -> list[str]:
     return out
 
 
-class Database:
+class Database(SQLiteDatabase):
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(db_path)
         self._init_schema()
 
-    @contextmanager
-    def connect(self):
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    connect = SQLiteDatabase._connect
+
+    def save_omni_receipt(self, uid: str, client_id: str, result: dict[str, Any]) -> None:
+        # Keep identifiers only. Deleting a log must also remove its medical contents.
+        receipt = {key: result[key] for key in ("batch_id", "used_ai", "screenshot_purged")}
+        receipt["ids"] = {kind: [r["id"] for r in rows] for kind, rows in result["created"].items()}
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO omni_receipts (user_id, client_id, result_json) VALUES (?, ?, ?)",
+                (uid, client_id, _json_dumps(receipt)),
+            )
+
+    def get_omni_receipt(self, uid: str, client_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT result_json FROM omni_receipts WHERE user_id = ? AND client_id = ?", (uid, client_id)
+            ).fetchone()
+            if not row:
+                return None
+            receipt = json.loads(row["result_json"])
+            ids = receipt.pop("ids")
+            created = {}
+            for kind, table, convert in (
+                ("entries", "health_entries", _row_to_entry),
+                ("vitals", "vitals", _row_to_vital),
+                ("med_events", "med_events", dict),
+                ("labs", "lab_results", dict),
+            ):
+                created[kind] = []
+                for record_id in ids[kind]:
+                    record = conn.execute(
+                        f"SELECT * FROM {table} WHERE user_id = ? AND id = ?", (uid, record_id)
+                    ).fetchone()
+                    if record:
+                        created[kind].append(convert(record))
+            return {**receipt, "ok": True, "replayed": True, "created": created,
+                    "summary": "", "ai_fallback_reason": ""}
 
     def _init_schema(self) -> None:
         with self.connect() as conn:
@@ -2084,23 +2119,34 @@ class Database:
                 removed[tbl] = cur.rowcount
 
             prof = conn.execute("SELECT * FROM user_profile WHERE user_id = ?", (user_id,)).fetchone()
-            if prof:
-                existing_qs = _json_loads(prof["doctor_questions_json"], [])
-                sample_q_set = set(_SAMPLE_DOCTOR_QUESTIONS)
-                kept_qs = [q for q in existing_qs if q not in sample_q_set]
-                new_goals = "" if (prof["goals_text"] or "").strip() == _SAMPLE_GOALS_TEXT else prof["goals_text"]
-                new_notes = (
-                    "" if (prof["health_notes"] or "").strip() == _SAMPLE_HEALTH_NOTES else prof["health_notes"]
-                )
+            if prof and prof["sample_seeded"]:
+                saved = conn.execute(
+                    "SELECT changes_json FROM sample_profile_changes WHERE user_id = ?", (user_id,)
+                ).fetchone()
+                # Older installations have no provenance for numeric values.
+                changes = json.loads(saved[0]) if saved else {
+                    "goals_text": ["", _SAMPLE_GOALS_TEXT],
+                    "health_notes": ["", _SAMPLE_HEALTH_NOTES],
+                    "questions_added": _SAMPLE_DOCTOR_QUESTIONS,
+                }
+                for field in ("age", "sex", "height_in", "target_weight_lb", "goals_text", "health_notes"):
+                    if field in changes and prof[field] == changes[field][1]:
+                        conn.execute(
+                            f"UPDATE user_profile SET {field} = ? WHERE user_id = ?", (changes[field][0], user_id)
+                        )
+                questions = _json_loads(prof["doctor_questions_json"], [])
+                kept = [q for q in questions if q not in changes["questions_added"]]
                 conn.execute(
-                    "UPDATE user_profile SET sample_seeded = 0, goals_text = ?, health_notes = ?, "
-                    "doctor_questions_json = ?, updated_at = ? WHERE user_id = ?",
-                    (new_goals, new_notes, _json_dumps(kept_qs), utc_now(), user_id),
+                    "UPDATE user_profile SET sample_seeded = 0, doctor_questions_json = ?, updated_at = ? "
+                    "WHERE user_id = ?", (_json_dumps(kept), utc_now(), user_id),
                 )
+                conn.execute("DELETE FROM sample_profile_changes WHERE user_id = ?", (user_id,))
         return removed
 
     def clear_user_health_data(self, user_id: str) -> None:
-        with self.connect() as conn:
+        with self.transaction() as conn:
+            self.clear_sample_data(user_id)
+            conn.execute("DELETE FROM omni_receipts WHERE user_id = ?", (user_id,))
             for tbl in _SAMPLE_TABLES:
                 conn.execute(f"DELETE FROM {tbl} WHERE user_id = ?", (user_id,))
             conn.execute(
@@ -2110,6 +2156,10 @@ class Database:
             )
 
     def seed_sample_data(self, user_id: str, today: date | None = None) -> dict[str, int]:
+        with self.transaction():
+            return self._seed_sample_data(user_id, today)
+
+    def _seed_sample_data(self, user_id: str, today: date | None) -> dict[str, int]:
         """Populate 35 days of realistic personal health data showcasing correlations & playbook drift."""
         self.clear_sample_data(user_id)
         ref = today or date.today()
@@ -2134,7 +2184,17 @@ class Database:
             prof_updates["goals_text"] = _SAMPLE_GOALS_TEXT
         if not (existing_prof.get("health_notes") or "").strip():
             prof_updates["health_notes"] = _SAMPLE_HEALTH_NOTES
-        self.update_profile(user_id, prof_updates)
+        seeded = self.update_profile(user_id, prof_updates)
+        changes = {
+            field: [existing_prof.get(field), seeded[field]]
+            for field in prof_updates if field not in {"sample_seeded", "doctor_questions"}
+        }
+        changes["questions_added"] = [q for q in merged_qs if q not in existing_prof["doctor_questions"]]
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO sample_profile_changes (user_id, changes_json) VALUES (?, ?)",
+                (user_id, _json_dumps(changes)),
+            )
 
         # Medications & Supplements (with a realistic change date 20 days ago)
         m1 = self.create_med(

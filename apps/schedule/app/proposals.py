@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import wraps
 from typing import Any
 
 from pydantic import BaseModel, Field
@@ -103,27 +105,41 @@ def _snapshot_task(task: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _atomic(fn: Callable) -> Callable:
+    @wraps(fn)
+    def apply(payload: Any, ctx: ScheduleProposalContext) -> ProposalApplyResult:
+        with ctx.db.transaction():
+            return fn(payload, ctx)
+
+    return apply
+
+
+def planned_task_fields(item: dict[str, Any]) -> dict[str, Any]:
+    """Validate an entire planned task before any proposal or session writes."""
+    title = str(item.get("title") or "").strip()
+    if not title:
+        raise ProposalError("Each task requires a title.", status_code=400)
+    try:
+        minutes = int(item.get("est_minutes") or 30)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ProposalError("Invalid task duration.", status_code=400) from exc
+    return {
+        "title": title,
+        "notes": str(item.get("notes") or ""),
+        "tier": str(item.get("tier") or "should"),
+        "tag": str(item.get("tag") or ""),
+        "effort": str(item.get("effort") or "medium"),
+        "est_minutes": minutes,
+        "due_date": _validate_iso_date(item.get("due_date")),
+        "scheduled_date": _validate_iso_date(item.get("scheduled_date")),
+        "time_slot": str(item.get("time_slot") or "anytime"),
+    }
+
+
+@_atomic
 def _apply_add_tasks(payload: AddTasksPayload, ctx: ScheduleProposalContext) -> ProposalApplyResult:
-    created: list[dict[str, Any]] = []
-    for item in payload.tasks:
-        if not isinstance(item, dict) or not str(item.get("title") or "").strip():
-            continue
-        sdate = _validate_iso_date(item.get("scheduled_date")) if item.get("scheduled_date") else ""
-        ddate = _validate_iso_date(item.get("due_date")) if item.get("due_date") else ""
-        created.append(
-            ctx.db.create_task(
-                ctx.user_id,
-                title=str(item["title"]),
-                notes=str(item.get("notes") or ""),
-                tier=str(item.get("tier") or "should"),
-                tag=str(item.get("tag") or ""),
-                effort=str(item.get("effort") or "medium"),
-                est_minutes=int(item.get("est_minutes") or 30),
-                due_date=ddate,
-                scheduled_date=sdate,
-                time_slot=str(item.get("time_slot") or "anytime"),
-            )
-        )
+    tasks = [planned_task_fields(item) for item in payload.tasks]
+    created = [ctx.db.create_task(ctx.user_id, **fields) for fields in tasks]
     if not created:
         raise ProposalError("No valid tasks found in proposal.", status_code=400)
     return ProposalApplyResult(
@@ -134,6 +150,7 @@ def _apply_add_tasks(payload: AddTasksPayload, ctx: ScheduleProposalContext) -> 
     )
 
 
+@_atomic
 def _undo_add_tasks(undo_payload: dict[str, Any], ctx: ScheduleProposalContext) -> ProposalApplyResult:
     created_ids = [str(tid) for tid in (undo_payload.get("created_ids") or []) if str(tid).strip()]
     removed = 0
@@ -147,10 +164,12 @@ def _undo_add_tasks(undo_payload: dict[str, Any], ctx: ScheduleProposalContext) 
     )
 
 
+@_atomic
 def _apply_break_down_task(payload: BreakDownTaskPayload, ctx: ScheduleProposalContext) -> ProposalApplyResult:
     if not payload.chunks:
         raise ProposalError("Proposal missing chunks.", status_code=400)
 
+    chunks = [planned_task_fields(chunk) for chunk in payload.chunks]
     all_todo = ctx.db.list_tasks(ctx.user_id, statuses=("todo",))
     tid = resolve_task_id(all_todo, payload.model_dump())
     orig_snapshot: dict[str, Any] | None = None
@@ -165,23 +184,7 @@ def _apply_break_down_task(payload: BreakDownTaskPayload, ctx: ScheduleProposalC
             replace_original=bool(payload.replace_original),
         )
     else:
-        created = []
-        for ch in payload.chunks:
-            if isinstance(ch, dict) and str(ch.get("title") or "").strip():
-                sdate = _validate_iso_date(ch.get("scheduled_date")) if ch.get("scheduled_date") else ""
-                created.append(
-                    ctx.db.create_task(
-                        ctx.user_id,
-                        title=str(ch["title"]),
-                        notes=str(ch.get("notes") or ""),
-                        tier=str(ch.get("tier") or "should"),
-                        tag=str(ch.get("tag") or ""),
-                        effort=str(ch.get("effort") or "medium"),
-                        est_minutes=int(ch.get("est_minutes") or 30),
-                        scheduled_date=sdate,
-                        time_slot=str(ch.get("time_slot") or "anytime"),
-                    )
-                )
+        created = [ctx.db.create_task(ctx.user_id, **fields) for fields in chunks]
     if not created:
         raise ProposalError("Could not create breakdown chunks.", status_code=400)
 
@@ -196,6 +199,7 @@ def _apply_break_down_task(payload: BreakDownTaskPayload, ctx: ScheduleProposalC
     )
 
 
+@_atomic
 def _undo_break_down_task(undo_payload: dict[str, Any], ctx: ScheduleProposalContext) -> ProposalApplyResult:
     created_ids = [str(tid) for tid in (undo_payload.get("created_ids") or []) if str(tid).strip()]
     removed = 0
@@ -213,6 +217,7 @@ def _undo_break_down_task(undo_payload: dict[str, Any], ctx: ScheduleProposalCon
     )
 
 
+@_atomic
 def _apply_rebalance_days(payload: RebalanceDaysPayload, ctx: ScheduleProposalContext) -> ProposalApplyResult:
     all_todo = ctx.db.list_tasks(ctx.user_id, statuses=("todo",))
     by_id = {t["id"]: t for t in all_todo}
@@ -260,6 +265,7 @@ def _apply_rebalance_days(payload: RebalanceDaysPayload, ctx: ScheduleProposalCo
     )
 
 
+@_atomic
 def _undo_restore_tasks(undo_payload: dict[str, Any], ctx: ScheduleProposalContext) -> ProposalApplyResult:
     prev_list = undo_payload.get("previous_tasks") or []
     restored: list[dict[str, Any]] = []
@@ -276,6 +282,7 @@ def _undo_restore_tasks(undo_payload: dict[str, Any], ctx: ScheduleProposalConte
     )
 
 
+@_atomic
 def _apply_update_day_capacity(
     payload: UpdateDayCapacityPayload,
     ctx: ScheduleProposalContext,
@@ -314,6 +321,7 @@ def _apply_update_day_capacity(
     )
 
 
+@_atomic
 def _undo_update_day_capacity(
     undo_payload: dict[str, Any],
     ctx: ScheduleProposalContext,
@@ -344,6 +352,7 @@ def _undo_update_day_capacity(
     )
 
 
+@_atomic
 def _apply_park_to_backlog(payload: ParkToBacklogPayload, ctx: ScheduleProposalContext) -> ProposalApplyResult:
     all_todo = ctx.db.list_tasks(ctx.user_id, statuses=("todo",))
     by_id = {t["id"]: t for t in all_todo}

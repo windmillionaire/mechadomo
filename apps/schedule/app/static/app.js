@@ -191,12 +191,20 @@ async function apiFetch(path, options = {}) {
     headers.set("Content-Type", "application/json");
     options = { ...options, body: JSON.stringify(options.body) };
   }
-  const resp = await fetch(path, {
-    credentials: "same-origin",
-    redirect: "manual",
-    ...options,
-    headers,
-  });
+  let resp;
+  try {
+    resp = await fetch(path, {
+      credentials: "same-origin",
+      redirect: "manual",
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    if (err.name === "AbortError") throw err;
+    const offline = new Error("Server unavailable.", { cause: err });
+    offline.offline = true;
+    throw offline;
+  }
   if (resp.type === "opaqueredirect" || resp.status === 530) {
     const e = new Error("Server is waking up or offline.");
     e.offline = true;
@@ -254,8 +262,8 @@ async function refreshOfflineQueueCount() {
   updateOfflineBanner();
 }
 
-async function queueHttpOp(method, url, body) {
-  await offlineQueue.enqueue("http", { method, url, body });
+async function queueHttpOp(method, url, body, owner) {
+  await offlineQueue.enqueue("http", { method, url, body }, "", owner);
   await refreshOfflineQueueCount();
   setOfflineStatus(true);
 }
@@ -276,26 +284,33 @@ async function flushOfflineQueue() {
   for (const op of ops) {
     const req = op.payload || {};
     try {
-      await apiFetch(req.url, { method: req.method || "POST", body: req.body });
-      await offlineQueue.remove([op.client_id]);
+      const result = await apiFetch(req.url, {
+        method: req.method || "POST",
+        headers: { "X-Toolbox-Queue-Owner": op.user_scope },
+        body: req.body,
+      });
+      if (!result?.task?.id) break;
+      await offlineQueue.remove([op.client_id], op.user_scope);
       flushedAny = true;
     } catch (err) {
       if (err && err.offline) {
         setOfflineStatus(true);
         break;
       }
-      if (err && err.status && err.status >= 400 && err.status < 500) {
-        await offlineQueue.remove([op.client_id]);
-      } else {
+      if (err.status === 401 || err.status === 403) {
+        showToast("Sign in again to sync your queued changes.", { tone: "warn" });
         break;
       }
+      // Preserve rejected edits, but don't let stale task references block other tasks.
+      if (![400, 404, 422].includes(err.status)) break;
+      showToast("A queued edit was rejected and is still saved locally.", { tone: "warn" });
     }
   }
   await refreshOfflineQueueCount();
   if (flushedAny) {
-    setOfflineStatus(false);
+    if (!state.pendingOfflineCount) setOfflineStatus(false);
     await loadBoard({ silent: true });
-    showToast("Synced offline changes.", { tone: "ok" });
+    if (!state.pendingOfflineCount) showToast("Synced offline changes.", { tone: "ok" });
   }
   return flushedAny;
 }
@@ -365,6 +380,7 @@ function mountGoogleSignIn() {
 
 function showAuthGate(errorMsg = "") {
   state.user = null;
+  offlineQueue.setUserScope(state.user?.id);
   state.suite = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
@@ -1145,6 +1161,8 @@ async function moveTaskInOrder(dateIso, siblings, idx, delta) {
 // ── Task CRUD & Offline Optimism ─────────────────────────────────────────────
 
 async function createQuickTask(e) {
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
   e.preventDefault();
   const input = $("quick-add-title");
   const title = (input.value || "").trim();
@@ -1162,12 +1180,12 @@ async function createQuickTask(e) {
   input.value = "";
 
   try {
-    await apiFetch("/api/tasks", { method: "POST", body: payload });
+    await apiFetch("/api/tasks", { method: "POST", headers, body: payload });
     await loadBoard({ silent: true });
     ariaNotify(`Added ${title} to Today.`);
   } catch (err) {
     if (err.offline) {
-      await queueHttpOp("POST", "/api/tasks", payload);
+      await queueHttpOp("POST", "/api/tasks", payload, owner);
       const todayObj = state.todayDay || state.days.find((d) => d.date === state.today);
       if (todayObj) {
         const optimistic = {
@@ -1194,6 +1212,8 @@ async function createQuickTask(e) {
 }
 
 async function toggleTaskDone(task) {
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
   const nextStatus = task.status === "done" ? "todo" : "done";
   const prevStatus = task.status;
   task.status = nextStatus;
@@ -1202,13 +1222,14 @@ async function toggleTaskDone(task) {
   try {
     await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, {
       method: "PATCH",
+      headers,
       body: { status: nextStatus },
     });
     await loadBoard({ silent: true });
     ariaNotify(nextStatus === "done" ? `Completed ${task.title}` : `Reopened ${task.title}`);
   } catch (err) {
-    if (err.offline && !String(task.id).startsWith("qa_")) {
-      await queueHttpOp("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, { status: nextStatus });
+    if (err.offline) {
+      await queueHttpOp("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, { status: nextStatus }, owner);
       showToast("Queued offline — will sync automatically.", { tone: "warn" });
     } else {
       task.status = prevStatus;
@@ -1219,15 +1240,17 @@ async function toggleTaskDone(task) {
 }
 
 async function moveTaskToDate(task, targetDate, slot = null) {
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
   const body = { scheduled_date: targetDate };
   if (slot) body.time_slot = slot;
   try {
-    await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, { method: "PATCH", body });
+    await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, { method: "PATCH", headers, body });
     await loadBoard({ silent: true });
     showToast(`Moved "${task.title}" to ${formatDayLabel(targetDate, state.today)}.`, { tone: "ok" });
   } catch (err) {
     if (err.offline) {
-      await queueHttpOp("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, body);
+      await queueHttpOp("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, body, owner);
       showToast("Move queued offline — will sync automatically.", { tone: "warn" });
     } else {
       showToast(err.message || "Could not move task.", { tone: "danger" });
@@ -2258,7 +2281,7 @@ async function runPlanApply() {
     state.plan.selectedBacklogIds.clear();
     await loadBoard({ silent: true });
     switchTab("today");
-    showToast(`Added ${res.created_count + res.updated_count} tasks to your schedule.`, { tone: "ok" });
+    showToast(res.replayed ? "This plan was already applied." : `Added ${res.created_count + res.updated_count} tasks to your schedule.`, { tone: "ok" });
   } catch (err) {
     showToast(err.message || "Could not apply plan.", { tone: "danger" });
   } finally {
@@ -3374,6 +3397,8 @@ async function bootstrapSession() {
     }
 
     state.user = boot.user;
+    offlineQueue.setUserScope(state.user?.id);
+    await offlineQueue.claimUnowned(state.user.email);
     state.suite = boot.suite || {};
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;

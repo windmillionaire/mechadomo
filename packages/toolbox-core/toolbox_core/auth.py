@@ -6,7 +6,7 @@ from collections.abc import Callable, Iterable
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, Request, Response
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, PlainTextResponse
 from google.auth.transport import requests as google_requests
 from google.oauth2 import id_token
@@ -14,6 +14,13 @@ from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 DEFAULT_SESSION_MAX_AGE = 14 * 86400
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+
+
+def check_queue_owner(request: Request, user_id: str) -> None:
+    """Reject a stale tab replaying its queue with another tab's session cookie."""
+    owner = request.headers.get("X-Toolbox-Queue-Owner")
+    if owner is not None and owner != str(user_id):
+        raise HTTPException(status_code=401, detail="Sign in as the owner of these offline items.")
 
 
 class AuthError(Exception):

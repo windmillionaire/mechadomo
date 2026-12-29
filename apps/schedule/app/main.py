@@ -29,14 +29,19 @@ from app.planner import (
     summarize_day,
 )
 from app.prompts import build_advisor_prompt
-from app.proposals import ScheduleProposalContext, build_proposal_registry
+from app.proposals import ScheduleProposalContext, build_proposal_registry, planned_task_fields
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
 from toolbox_core.agent_runner import (
     ToolboxAgentRunner,
     format_recovery_transcript,
     format_sse_event,
 )
-from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
+from toolbox_core.auth import (
+    check_queue_owner,
+    healthz_response,
+    install_origin_csrf_middleware,
+    is_dev_bypass_allowed,
+)
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError
@@ -144,7 +149,7 @@ class PlanSessionPatchRequest(BaseModel):
     horizon_start: str | None = None
     horizon_days: int | None = None
     current_step: int | None = None
-    status: str | None = None
+    status: str | None = Field(default=None, pattern="^(draft|discarded)$")
     brain_dump: str | None = None
     state: dict[str, Any] | None = None
 
@@ -311,6 +316,7 @@ def create_schedule_app(
         if role != user["role"]:
             user = db.upsert_user(user["email"], user["name"], user["picture"], role)
         touch_activity(cfg.activity_touch_path)
+        check_queue_owner(request, user["id"])
         return user
 
     def _user_today(request: Request, user_id: str) -> str:
@@ -1129,6 +1135,7 @@ def create_schedule_app(
         return {"session": updated, "draft": packed, "plan_note": plan_note}
 
     @app.post("/api/plan/sessions/{session_id}/apply")
+    @db.transaction()
     def plan_apply(
         session_id: str,
         req: PlanApplyRequest,
@@ -1139,12 +1146,40 @@ def create_schedule_app(
         session = db.get_planning_session(uid, session_id)
         if not session:
             raise HTTPException(status_code=404, detail="Planning session not found.")
+        if session["status"] == "applied":
+            return {"ok": True, "replayed": True, "created_count": 0, "updated_count": 0, "tasks": []}
+        if session["status"] != "draft":
+            raise HTTPException(status_code=409, detail="This plan is no longer active.")
         today_iso = _user_today(request, uid)
         state = session.get("state") or {}
         day_overrides = req.day_overrides or state.get("day_overrides") or {}
+        if not isinstance(day_overrides, dict):
+            raise HTTPException(status_code=400, detail="Invalid day settings.")
         for d_iso, ov in day_overrides.items():
-            if not DATE_RE.match(str(d_iso)) or not isinstance(ov, dict):
+            if not _validate_date(str(d_iso)) or not isinstance(ov, dict):
+                raise HTTPException(status_code=400, detail="Invalid day settings.")
+
+        items = req.tasks
+        if not items:
+            draft = state.get("draft") or {}
+            items = list(draft.get("placed") or []) + list(draft.get("overflow") or [])
+
+        prepared = []
+        for index, item in enumerate(items):
+            if not isinstance(item, dict):
+                raise HTTPException(status_code=400, detail="Invalid task in draft.")
+            if not item.get("included", True):
                 continue
+            try:
+                fields = planned_task_fields(item)
+            except ProposalError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+            existing_id = str(item.get("existing_task_id") or "").strip()
+            if existing_id and not db.get_task(uid, existing_id):
+                raise HTTPException(status_code=409, detail="A task in the plan no longer exists.")
+            prepared.append((index, existing_id, fields))
+
+        for d_iso, ov in day_overrides.items():
             db.upsert_day_setting(
                 uid,
                 d_iso,
@@ -1154,56 +1189,18 @@ def create_schedule_app(
                 note=ov.get("note"),
             )
 
-        items = req.tasks
-        if not items:
-            draft = state.get("draft") or {}
-            items = list(draft.get("placed") or []) + list(draft.get("overflow") or [])
-
         created_tasks: list[dict[str, Any]] = []
         updated_tasks: list[dict[str, Any]] = []
-        for item in items:
-            if not isinstance(item, dict) or not item.get("included", True):
-                continue
-            title = str(item.get("title") or "").strip()
-            if not title:
-                continue
-            sdate = _validate_date(str(item.get("scheduled_date") or "")) if item.get("scheduled_date") else ""
-            ddate = _validate_date(str(item.get("due_date") or "")) if item.get("due_date") else ""
-            existing_id = str(item.get("existing_task_id") or "").strip()
-            if existing_id and db.get_task(uid, existing_id):
-                upd = db.update_task(
-                    uid,
-                    existing_id,
-                    {
-                        "title": title,
-                        "tier": item.get("tier") or "should",
-                        "tag": item.get("tag") or "",
-                        "effort": item.get("effort") or "medium",
-                        "est_minutes": item.get("est_minutes") or 30,
-                        "due_date": ddate,
-                        "scheduled_date": sdate,
-                        "time_slot": item.get("time_slot") or "anytime",
-                    },
-                    today_iso=today_iso,
-                    count_rollover=False,
-                )
-                if upd:
-                    updated_tasks.append(upd)
+        for index, existing_id, fields in prepared:
+            if existing_id:
+                # Preserve the existing task's original notes.
+                fields.pop("notes")
+                updated = db.update_task(uid, existing_id, fields, today_iso=today_iso, count_rollover=False)
+                if not updated:
+                    raise HTTPException(status_code=409, detail="A task in the plan no longer exists.")
+                updated_tasks.append(updated)
             else:
-                created_tasks.append(
-                    db.create_task(
-                        uid,
-                        title=title,
-                        notes=str(item.get("notes") or ""),
-                        tier=str(item.get("tier") or "should"),
-                        tag=str(item.get("tag") or ""),
-                        effort=str(item.get("effort") or "medium"),
-                        est_minutes=int(item.get("est_minutes") or 30),
-                        due_date=ddate,
-                        scheduled_date=sdate,
-                        time_slot=str(item.get("time_slot") or "anytime"),
-                    )
-                )
+                created_tasks.append(db.create_task(uid, client_id=f"plan:{session_id}:{index}", **fields))
 
         db.update_planning_session(uid, session_id, {"status": "applied"})
         return {
@@ -1440,6 +1437,7 @@ def create_schedule_app(
         return out
 
     @app.post("/api/advisor/proposals/batch-apply")
+    @db.transaction()
     def batch_apply_proposals(
         req: BatchApplyProposalsRequest,
         request: Request,
@@ -1507,6 +1505,7 @@ def create_schedule_app(
         return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
+    @db.transaction()
     def apply_proposal(
         proposal_id: str,
         request: Request,
@@ -1559,6 +1558,7 @@ def create_schedule_app(
         return {"ok": True, "proposal": saved}
 
     @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    @db.transaction()
     def undo_proposal(
         proposal_id: str,
         request: Request,

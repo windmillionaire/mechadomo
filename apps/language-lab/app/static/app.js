@@ -226,6 +226,7 @@ function ensureGoogleSignIn() {
 function showAuthGate() {
   flushPendingUndoCommits({ keepalive: true });
   state.user = null;
+  reviewQueue.setUserScope(state.user?.id);
   state.suite = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
@@ -926,6 +927,7 @@ async function submitReviewGrade(card, grade) {
   cancelRecording();
   state.cardEvalSeq += 1;
   const elapsedMs = Math.max(0, Date.now() - state.cardShownAt);
+  const owner = state.user?.id || "";
   const clientReviewId = `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
   const payload = {
     card_id: card.id,
@@ -947,9 +949,13 @@ async function submitReviewGrade(card, grade) {
   renderReviewTab();
 
   try {
-    await apiJson("/api/review/grade", { method: "POST", body: JSON.stringify(payload) });
+    await apiJson("/api/review/grade", {
+      method: "POST",
+      headers: { "X-Toolbox-Queue-Owner": owner },
+      body: JSON.stringify(payload),
+    });
   } catch {
-    await reviewQueue.enqueue("review_grade", payload, clientReviewId);
+    await reviewQueue.enqueue("review_grade", payload, clientReviewId, owner);
     await refreshOfflineBadge();
     showToast("Saved review offline — will sync automatically.", { tone: "warm" });
   }
@@ -971,16 +977,28 @@ async function syncPendingReviews() {
   if (!pending.length) return;
   const awake = await checkServerAwake();
   if (!awake) return;
-  try {
-    await apiJson("/api/review/sync", {
-      method: "POST",
-      body: JSON.stringify({ reviews: pending.map((item) => item.payload) }),
-    });
-    await reviewQueue.remove(pending.map((item) => item.client_id));
-    await refreshOfflineBadge();
-    showToast(`Synced ${pending.length} offline review(s).`, { tone: "ok" });
-  } catch {
-    // keep queued
+  let acknowledged = 0;
+  for (let start = 0; start < pending.length; start += 200) {
+    const batch = pending.slice(start, start + 200);
+    try {
+      const result = await apiJson("/api/review/sync", {
+        method: "POST",
+        headers: { "X-Toolbox-Queue-Owner": batch[0].user_scope },
+        body: JSON.stringify({ reviews: batch.map((item) => item.payload) }),
+      });
+      const saved = new Set([...(result.accepted_ids || []), ...(result.duplicate_ids || [])]);
+      const ids = batch.filter((item) => saved.has(item.payload.client_review_id)).map((item) => item.client_id);
+      await reviewQueue.remove(ids, batch[0].user_scope);
+      acknowledged += ids.length;
+    } catch {
+      break;
+    }
+  }
+  await refreshOfflineBadge();
+  if (acknowledged < pending.length) {
+    showToast(`${pending.length - acknowledged} offline review(s) are still queued.`, { tone: "warm" });
+  } else {
+    showToast(`Synced ${acknowledged} offline review(s).`, { tone: "ok" });
   }
 }
 
@@ -3141,6 +3159,8 @@ async function bootAuthenticated() {
 
   const raw = boot.raw || {};
   state.user = boot.user;
+  reviewQueue.setUserScope(state.user?.id);
+  await reviewQueue.claimUnowned(state.user.email);
   state.profile = raw.profile || null;
   state.profiles = raw.profiles || [];
   state.presets = raw.presets || [];

@@ -1067,3 +1067,41 @@ def test_phase6_custom_prompt_guided_quotas_and_admin_usage(tmp_path: Path) -> N
     assert q_client.post(f"/api/plan/sessions/{sid}/parse", json={"brain_dump": "Math homework"}).status_code == 429
     assert q_client.post(f"/api/plan/sessions/{sid}/reality-check", json={}).status_code == 429
     assert q_client.post(f"/api/plan/sessions/{sid}/draft", json={}).status_code == 429
+
+
+def test_plan_and_proposal_are_atomic_and_replay_safe(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = _authed_client(tmp_path)
+    today = client.get("/api/board").json()["today"]
+    sid = client.post("/api/plan/sessions", json={"horizon_start": today}).json()["session"]["id"]
+    url = f"/api/plan/sessions/{sid}/apply"
+    tasks = [{"title": "First"}, {"title": "Last", "scheduled_date": "2026-02-30"}]
+    plan = {"tasks": tasks, "day_overrides": {today: {"available_mins": 50}}}
+    before = client.get("/api/export").json()
+    for index, invalid in enumerate((tasks[1], {"title": " "}, {"title": "Last", "est_minutes": "never"})):
+        tasks[1] = invalid
+        proposal = {"id": f"bad{index}", "title": "Add tasks", "action": "add_tasks", "payload": {"tasks": tasks}}
+        assert client.post(url, json=plan).status_code == 400
+        assert client.get("/api/plan/active").json()["session"]["id"] == sid
+        result = client.post("/api/advisor/proposals/batch-apply", json={"proposals": [proposal]}).json()
+        assert len(result["failed"]) == 1
+    after = client.get("/api/export").json()
+    assert after["tasks"] == before["tasks"] == []
+    assert after["day_settings"] == before["day_settings"]
+
+    tasks[1] = {"title": "Last", "scheduled_date": today}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        responses = list(pool.map(lambda _: client.post(url, json=plan), range(2)))
+    assert all(r.status_code == 200 for r in responses)
+    assert sorted(r.json()["created_count"] for r in responses) == [0, 2]
+    assert client.post(url, json=plan).json()["replayed"] is True
+    saved = client.get("/api/export").json()
+    assert len(saved["tasks"]) == 2
+    assert {t["client_id"] for t in saved["tasks"]} == {f"plan:{sid}:0", f"plan:{sid}:1"}
+    assert saved["day_settings"][0]["available_mins"] == 50
+
+    # An offline check-off can reference an unsynced quick-add by client ID.
+    task = client.post("/api/tasks", json={"title": "Offline", "client_id": "qa_retry"}).json()["task"]
+    updated = client.patch("/api/tasks/qa_retry", json={"status": "done"}).json()["task"]
+    assert updated["id"] == task["id"] and updated["status"] == "done"

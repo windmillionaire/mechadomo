@@ -1017,3 +1017,115 @@ def test_spending_usd_quota_enforced_across_all_ai_endpoints(tmp_path: Path) -> 
 
 
 
+
+
+def test_manual_transaction_replay_is_idempotent_per_user(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    app = create_spending_app(_make_settings(tmp_path))
+    for email in ("alice@example.com", "bob@example.com"):
+        client = TestClient(app)
+        uid = _login(client, email)["id"]
+        account_id = client.post("/api/accounts", json={"name": "Checking"}).json()["account"]["id"]
+        body = {"client_id": "retry-123", "account_id": account_id,
+                "tx_date": "2026-01-04", "amount_usd": -7.5, "merchant_name": "Cafe"}
+
+        def send(_, client=client, body=body):
+            return client.post("/api/transactions", json=body).json()["transaction"]["id"]
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            ids = set(pool.map(send, range(2)))
+        assert ids == {send(2)}
+        assert len(app.state.db.list_transactions(uid)) == 1
+        body["client_id"] = "different-id"
+        assert send(3) not in ids
+
+
+def test_clear_sample_keeps_personal_notes_and_non_sample_suggestions(tmp_path: Path) -> None:
+    app = create_spending_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    uid = _login(client, "alice@example.com")["id"]
+    db = app.state.db
+    assert client.post("/api/demo/seed").status_code == 200
+    notes = db.get_settings(uid)["life_notes"]
+    db.update_settings(uid, {"life_notes": notes + "\nMy added note"})
+    tx = db.list_transactions(uid, scope="personal")[0]
+    manual = db.create_manual_transaction(
+        uid, account_id=tx["account_id"], tx_date="2026-01-01", amount_usd=-42,
+        merchant_name="User Merchant", merchant_key="USER MERCHANT",
+    )
+    db.upsert_ai_suggestions(uid, [
+        {"merchant_key": tx["merchant_key"], "entity_scope": "personal"},
+        {"merchant_key": "USER MERCHANT", "entity_scope": "personal"},
+    ])
+    assert client.post("/api/data/clear", json={"scope": "sample"}).status_code == 200
+    assert db.get_settings(uid)["life_notes"] == "My added note"
+    assert [t["id"] for t in db.list_transactions(uid)] == [manual["id"]]
+    assert [r["merchant_key"] for r in db.list_ai_suggestions(uid)] == ["USER MERCHANT"]
+
+
+def test_manual_transaction_failed_refresh_does_not_requeue(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    import pytest
+
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node required to exercise the manual transaction handler")
+    js = (Path(__file__).parents[1] / "app/static/app.js").read_text()
+    start = js.index('  $("transaction-form").addEventListener("submit"')
+    end = js.index('  $("tx-month-chip").addEventListener', start)
+    script = tmp_path / "manual-save.cjs"
+    script.write_text("""
+const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
+const navigator = {onLine: true};
+let submit, loseResponse = false;
+const sent = [], queued = [];
+function $(id) { return {value: "15", addEventListener: (_, f) => {submit = f;}}; }
+const txAddCategoryPicker = null, state = {accounts: [], categories: [], user: {id: "user"}};
+function closeDialog() {}
+function showToast() {}
+function renderTransactionsTable() {}
+async function refreshPendingOfflineActions() {}
+async function enqueueOfflineAction(kind, payload, clientId) { queued.push({payload, clientId}); }
+async function api(path, options) {
+    sent.push(options.body);
+    if (loseResponse) throw {isOffline: true};
+}
+async function refreshAll() { throw {isOffline: true}; }
+""" + js[start:end] + """
+(async () => {
+    await submit({preventDefault() {}});
+    assert.equal(sent.length, 1);
+    assert.equal(queued.length, 0);
+    loseResponse = true;
+    await submit({preventDefault() {}});
+    assert.equal(queued.length, 1);
+    assert.ok(sent[1].client_id);
+    assert.equal(queued[0].clientId, sent[1].client_id);
+    assert.equal(queued[0].payload.client_id, sent[1].client_id);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+""")
+    subprocess.run([node, str(script)], check=True)
+
+
+def test_old_spending_demo_account_keeps_manual_entries(tmp_path: Path) -> None:
+    client = TestClient(create_spending_app(_make_settings(tmp_path)))
+    uid = _login(client, "alice@example.com")["id"]
+    db = client.app.state.db
+    assert client.post("/api/demo/seed").status_code == 200
+    acct = db.list_accounts(uid)[0]["id"]
+    manual = db.create_manual_transaction(
+        uid, account_id=acct, tx_date="2026-01-01", amount_usd=-42,
+        merchant_name="User Merchant", merchant_key="USER MERCHANT",
+    )
+    with db._conn() as conn:
+        conn.execute("UPDATE accounts SET notes = '[sample]'")
+        conn.execute("ALTER TABLE accounts DROP COLUMN is_sample")
+        conn.execute("ALTER TABLE imports DROP COLUMN is_sample")
+    db._init_db()
+    assert client.post("/api/data/clear", json={"scope": "sample"}).status_code == 200
+    assert [r["id"] for r in db.list_transactions(uid)] == [manual["id"]]
+    assert [a["id"] for a in db.list_accounts(uid)] == [acct]

@@ -4,6 +4,7 @@ import json
 import struct
 import wave
 from collections.abc import AsyncIterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
@@ -1130,23 +1131,40 @@ def test_recording_path_traversal_and_audio_coach_thread_safety(tmp_path: Path) 
     settings = _make_settings(tmp_path)
     coach = GeminiAudioCoach(settings)
     tts = GeminiTTSClient(settings)
-    coach_ids: list[int] = []
-    tts_ids: list[int] = []
+    barrier = threading.Barrier(2, timeout=5)
 
-    def _worker() -> None:
-        coach_ids.append(id(coach._get_session()))
-        tts_ids.append(id(tts._get_session()))
+    def _worker():
+        coach_session, tts_session = coach._get_session(), tts._get_session()
+        barrier.wait()
+        assert coach_session is coach._get_session()
+        assert tts_session is tts._get_session()
+        return coach_session, tts_session
 
-    t1 = threading.Thread(target=_worker)
-    t2 = threading.Thread(target=_worker)
-    t1.start()
-    t2.start()
-    t1.join()
-    t2.join()
-    assert len(set(coach_ids)) == 2
-    assert len(set(tts_ids)) == 2
-
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        workers = [pool.submit(_worker) for _ in range(2)]
+        first, second = (worker.result() for worker in workers)
+    assert first[0] is not second[0]
+    assert first[1] is not second[1]
 
 
+def test_review_sync_acknowledges_only_persisted_ids(tmp_path: Path) -> None:
+    client, _, _ = _signed_in_client(tmp_path)
+    card_id = client.get("/api/review/queue").json()["cards"][0]["id"]
+    reviews = [{"card_id": card_id, "grade": 1, "client_review_id": f"rev{i}"} for i in range(201)]
+    url = "/api/review/sync"
+    assert client.post(url, json={"reviews": reviews}).status_code == 422
+    result = client.post(url, json={"reviews": reviews[:200]}).json()
+    assert result["accepted_ids"] == [r["client_review_id"] for r in reviews[:200]]
+    batch = [reviews[0], reviews[200], {**reviews[0], "card_id": "gone", "client_review_id": "missing"},
+             {**reviews[0], "grade": 5, "client_review_id": "invalid"}]
+    result = client.post(url, json={"reviews": batch}).json()
+    assert result["accepted_ids"] == ["rev200"]
+    assert result["duplicate_ids"] == ["rev0"]
+    assert result["rejected_ids"] == ["missing", "invalid"]
+    assert result["ok"] is False
 
-
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        retry = {**reviews[0], "client_review_id": "concurrent"}
+        replay = list(pool.map(lambda _: client.post(url, json={"reviews": [retry]}).json(), range(2)))
+    assert sorted(r["synced"] for r in replay) == [0, 1]
+    assert sorted(r["deduped"] for r in replay) == [0, 1]

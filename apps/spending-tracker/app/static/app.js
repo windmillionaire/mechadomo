@@ -30,9 +30,9 @@ import {
 } from "toolbox-ui";
 
 const offlineQueue = createOfflineQueue("spending-tracker-offline-v1", "pending_actions");
-const enqueueOfflineAction = (kind, payload, clientId) => offlineQueue.enqueue(kind, payload, clientId);
+const enqueueOfflineAction = (kind, payload, clientId, owner) => offlineQueue.enqueue(kind, payload, clientId, owner);
 const listOfflineActions = () => offlineQueue.list();
-const removeOfflineActions = (ids) => offlineQueue.remove(ids);
+const removeOfflineActions = (ids, owner) => offlineQueue.remove(ids, owner);
 
 const BOOT = JSON.parse(document.getElementById("boot-config")?.textContent || "{}");
 
@@ -777,14 +777,18 @@ async function syncOfflineQueue({ silent = false } = {}) {
         if (!k.startsWith("_")) cleanBody[k] = v;
       }
       try {
-        await api("/api/transactions", { method: "POST", body: cleanBody });
+        await api("/api/transactions", {
+          method: "POST",
+          headers: { "X-Toolbox-Queue-Owner": item.user_scope },
+          body: { ...cleanBody, client_id: item.client_id },
+        });
         syncedIds.push(item.client_id);
       } catch (err) {
         if (err?.isOffline) {
           state.offlineMode = true;
           break;
         }
-        if (err?.status === 401) {
+        if ([401, 403, 409, 429].includes(err?.status)) {
           break;
         }
         if (err?.status && err.status >= 400 && err.status < 500) {
@@ -797,7 +801,7 @@ async function syncOfflineQueue({ silent = false } = {}) {
       }
     }
     if (syncedIds.length) {
-      await removeOfflineActions(syncedIds);
+      await removeOfflineActions(syncedIds, pending[0].user_scope);
     }
   } finally {
     _offlineSyncInFlight = false;
@@ -922,6 +926,8 @@ function showAuthGate(errorText = "") {
   $("suite-menu")?.close?.();
   clearDupScanPoll({ resetCount: true });
   state.user = null;
+  state.pendingOfflineActions = [];
+  offlineQueue.setUserScope(state.user?.id);
   state.suite = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
@@ -995,6 +1001,8 @@ async function bootAuthenticated() {
     return;
   }
   state.user = boot.user;
+  offlineQueue.setUserScope(state.user?.id);
+  await offlineQueue.claimUnowned(state.user.email);
   state.suite = boot.suite || null;
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
@@ -6019,7 +6027,9 @@ function wireEvents() {
     const signedAmt = (fkind === "income" || fkind === "refund") ? rawAmt : -rawAmt;
     const accountId = $("tx-add-account").value;
     const categoryId = txAddCategoryPicker?.getValue?.() || null;
+    const owner = state.user?.id || "";
     const txPayload = {
+      client_id: crypto.randomUUID(),
       account_id: accountId,
       tx_date: $("tx-add-date").value,
       merchant_name: $("tx-add-merchant").value,
@@ -6038,7 +6048,7 @@ function wireEvents() {
         ...txPayload,
         _account_name: acc?.name || "Account",
         _category_name: cat?.name || "",
-      });
+      }, txPayload.client_id, owner);
       state.offlineMode = true;
       await refreshPendingOfflineActions();
       closeDialog($("transaction-dialog"));
@@ -6054,18 +6064,22 @@ function wireEvents() {
     try {
       await api("/api/transactions", {
         method: "POST",
+        headers: { "X-Toolbox-Queue-Owner": owner },
         body: txPayload,
       });
-      closeDialog($("transaction-dialog"));
-      showToast("Manual transaction added.", { tone: "ok" });
-      await refreshAll({ preserveTxScroll: true });
     } catch (err) {
       if (err?.isOffline || !navigator.onLine) {
         await enqueueLocally();
         return;
       }
       showToast(err.message, { tone: "danger" });
+      return;
     }
+    closeDialog($("transaction-dialog"));
+    showToast("Manual transaction added.", { tone: "ok" });
+    await refreshAll({ preserveTxScroll: true }).catch(() => {
+      showToast("Transaction saved. Refresh the ledger to see the latest totals.", { tone: "warm" });
+    });
   });
   $("tx-month-chip").addEventListener("click", () => {
     state.txFilters.month = "";

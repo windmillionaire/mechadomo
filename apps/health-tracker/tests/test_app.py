@@ -3557,3 +3557,73 @@ def test_phase6_sleep_lag1_and_welch_t_significance_guard(tmp_path: Path) -> Non
 
 
 
+
+
+def test_retry_and_cross_account_omni_sync(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+    uid = client.get("/api/bootstrap").json()["user"]["id"]
+    item = {"client_id": "original", "text": "BP 121/79", "occurred_at": "2026-01-05T12:02"}
+    first = client.post("/api/omni-log", data=item).json()
+    batch = "/api/omni-log/batch-sync"
+    stale = client.post(batch, json={"items": [item]}, headers={"X-Toolbox-Queue-Owner": "other"})
+    assert stale.status_code == 401
+
+    def retry(client_id: str):
+        with TestClient(app, cookies=client.cookies) as tab:
+            response = tab.post(
+                batch, json={"items": [{**item, "client_id": client_id}]},
+                headers={"X-Toolbox-Queue-Owner": uid},
+            )
+            assert response.status_code == 200
+            return response.json()["results"][0]
+
+    saved = retry("original")
+    assert saved["batch_id"] == first["batch_id"]
+    assert saved["created"] == first["created"]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a, b = pool.map(retry, ["concurrent", "concurrent"])
+    assert a["ok"] and b["ok"] and a["created"] == b["created"]
+    assert a["batch_id"] == b["batch_id"] != first["batch_id"]
+    with app.state.db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone()[0] == 2
+        assert conn.execute("SELECT COUNT(*) FROM omni_receipts").fetchone()[0] == 2
+    assert app.state.db.get_omni_receipt("other", "original") is None
+
+
+def test_health_retry_rolls_back_before_receipt(tmp_path: Path, monkeypatch) -> None:
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+    body = {"items": [{"client_id": "failed", "text": "BP 121/79, 182 lbs"}]}
+
+    def fail(*args):
+        raise RuntimeError("simulated failure before commit")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(app.state.db, "save_omni_receipt", fail)
+        assert not client.post("/api/omni-log/batch-sync", json=body).json()["results"][0]["ok"]
+    with app.state.db.connect() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM vitals").fetchone()[0] == 0
+    assert client.post("/api/omni-log/batch-sync", json=body).json()["results"][0]["ok"]
+
+
+def test_health_sample_profile_restores_only_seeded_values(tmp_path: Path) -> None:
+    client = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner()))
+    _login(client)
+    initial = client.get("/api/profile").json()
+    for edits in ({}, {"age": 44, "target_weight_lb": 152}):
+        if edits:
+            client.put("/api/profile", json={"height_in": 70})
+        assert client.post("/api/sample/seed").status_code == 200
+        assert client.get("/api/profile").json()["age"] == 41
+        if edits:
+            assert client.put("/api/profile", json=edits).status_code == 200
+        assert client.post("/api/sample/clear").status_code == 200
+        profile = client.get("/api/profile").json()
+        expected = initial if not edits else {**initial, **edits, "height_in": 70}
+        for key in ("sample_seeded", "age", "sex", "height_in", "target_weight_lb", "doctor_questions"):
+            assert profile[key] == expected[key]

@@ -55,7 +55,7 @@ from app.proposals import (
 from app.push_client import PushClientError, WorkerPushClient, subscription_id_for_endpoint
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
-from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.auth import check_queue_owner, healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.csv_safe import sanitize_csv_dict
@@ -303,7 +303,7 @@ class InterventionGraduateRequest(BaseModel):
 
 
 class OfflineQueueItem(BaseModel):
-    client_id: str = ""
+    client_id: str = Field(default="", max_length=200)
     text: str = ""
     local_date: str = ""
     occurred_at: str = ""
@@ -1091,6 +1091,7 @@ def create_health_app(
                 role=effective_role,
             )
         _touch_activity(cfg)
+        check_queue_owner(request, user["id"])
         return user
 
     # ── Shared Bootstrap & Auth Boundaries (/api/bootstrap, /api/me, /api/auth/me) ──
@@ -1469,6 +1470,7 @@ def create_health_app(
     async def _process_omni_submission(
         *,
         user: dict[str, Any],
+        client_id: str = "",
         text: str,
         local_date: str = "",
         occurred_at: str = "",
@@ -1480,6 +1482,10 @@ def create_health_app(
         request: Request | None = None,
     ) -> dict[str, Any]:
         uid = user["id"]
+        if len(client_id) > 200:
+            raise HTTPException(status_code=400, detail="Invalid client ID.")
+        if client_id and (prior := db.get_omni_receipt(uid, client_id)):
+            return prior
         profile = db.get_profile(uid)
         tz = resolve_request_tz(request, pinned_tz=profile.get("timezone"))
         client_ref_dt: datetime | None = None
@@ -1600,16 +1606,52 @@ def create_health_app(
                 )
             final_parsed = local_parsed
 
-        # Keep attachment ONLY if user opted in AND it produced lab results (otherwise auto-purged!)
+        # Never hold a write transaction across AI/network awaits. Recheck
+        # under the write lock for a racing request from another tab.
         saved_lab_file = ""
-        if keep_lab_file and file_bytes and (final_parsed.get("labs") or is_pdf):
-            safe_ext = ext if ext in (ALLOWED_IMAGE_EXTS | {".pdf"}) else ".bin"
-            saved_lab_file = f"{batch_id}{safe_ext}"
-            (cfg.user_labs_dir(uid) / saved_lab_file).write_bytes(file_bytes)
+        try:
+            with db.transaction():
+                if client_id and (prior := db.get_omni_receipt(uid, client_id)):
+                    return prior
+                # Keep attachment ONLY if user opted in AND it produced lab results (otherwise auto-purged!)
+                if keep_lab_file and file_bytes and (final_parsed.get("labs") or is_pdf):
+                    safe_ext = ext if ext in (ALLOWED_IMAGE_EXTS | {".pdf"}) else ".bin"
+                    saved_lab_file = f"{batch_id}{safe_ext}"
+                    (cfg.user_labs_dir(uid) / saved_lab_file).write_bytes(file_bytes)
 
-        committed = _commit_parsed_items(
-            db, uid, final_parsed, batch_id=batch_id, attachment_name=saved_lab_file
-        )
+                committed = _commit_parsed_items(
+                    db, uid, final_parsed, batch_id=batch_id, attachment_name=saved_lab_file
+                )
+                total_saved = (
+                    len(committed["entries"])
+                    + len(committed["vitals"])
+                    + len(committed["med_events"])
+                    + len(committed["labs"])
+                )
+                summary_txt = final_parsed.get("summary") or ""
+                if has_file and total_saved == 0:
+                    logger.warning(
+                        "Omni-Log upload %s (%s) produced 0 saved items (used_ai=%s)",
+                        batch_id,
+                        file_name,
+                        used_ai,
+                    )
+                    summary_txt = "No structured items could be extracted from that file."
+                result = {
+                    "ok": True,
+                    "batch_id": batch_id,
+                    "used_ai": used_ai,
+                    "ai_fallback_reason": ai_error if not used_ai and should_call_ai else "",
+                    "screenshot_purged": bool(has_file and not saved_lab_file),
+                    "summary": summary_txt,
+                    "created": committed,
+                }
+                if client_id:
+                    db.save_omni_receipt(uid, client_id, result)
+        except Exception:
+            if saved_lab_file:
+                (cfg.user_labs_dir(uid) / saved_lab_file).unlink(missing_ok=True)
+            raise
         for v in committed.get("vitals") or []:
             vt = v.get("vital_type")
             vdate = str(v.get("local_date") or eff_date)[:10]
@@ -1619,32 +1661,9 @@ def create_health_app(
                 v.get("time_of_day") == "am" or str(v.get("recorded_at") or "")[11:13] < "12"
             ):
                 _fire_push_mark_done(uid, "morning", vdate)
-        total_saved = (
-            len(committed["entries"])
-            + len(committed["vitals"])
-            + len(committed["med_events"])
-            + len(committed["labs"])
-        )
         if total_saved > 0:
             _fire_push_daily_summary(uid, tz)
-        summary_txt = final_parsed.get("summary") or ""
-        if has_file and total_saved == 0:
-            logger.warning(
-                "Omni-Log upload %s (%s) produced 0 saved items (used_ai=%s)",
-                batch_id,
-                file_name,
-                used_ai,
-            )
-            summary_txt = "No structured items could be extracted from that file."
-        return {
-            "ok": True,
-            "batch_id": batch_id,
-            "used_ai": used_ai,
-            "ai_fallback_reason": ai_error if not used_ai and should_call_ai else "",
-            "screenshot_purged": bool(has_file and not saved_lab_file),
-            "summary": summary_txt,
-            "created": committed,
-        }
+        return result
 
     @app.post("/api/omni-log")
     async def omni_log(
@@ -1667,6 +1686,7 @@ def create_health_app(
             raise HTTPException(status_code=400, detail="Enter some text or attach/paste a screenshot.")
         return await _process_omni_submission(
             user=user,
+            client_id=str(fields.get("client_id") or ""),
             text=text,
             local_date=local_date,
             occurred_at=occurred_at,
@@ -1700,6 +1720,7 @@ def create_health_app(
             try:
                 res = await _process_omni_submission(
                     user=user,
+                    client_id=item.client_id,
                     text=item.text,
                     local_date=item.local_date,
                     occurred_at=item.occurred_at,

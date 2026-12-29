@@ -47,7 +47,12 @@ from toolbox_core.agent_runner import (
     format_recovery_transcript,
     format_sse_event,
 )
-from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
+from toolbox_core.auth import (
+    check_queue_owner,
+    healthz_response,
+    install_origin_csrf_middleware,
+    is_dev_bypass_allowed,
+)
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError
@@ -425,6 +430,7 @@ def create_learn_app(
             return None
         user["role"] = role
         touch_activity(cfg.activity_touch_path)
+        check_queue_owner(request, user["id"])
         return user
 
     def require_user(request: Request) -> dict[str, Any]:

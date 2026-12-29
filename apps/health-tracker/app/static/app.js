@@ -40,7 +40,8 @@ import {
   listPendingLogs,
   listPendingShares,
   loadPendingShare,
-  removePendingLog,
+  logQueue,
+  syncPendingLogs,
 } from "./offline_queue.js";
 
 const LB_PER_KG = 2.20462;
@@ -1297,7 +1298,10 @@ async function refreshOfflineQueueBanner() {
   pill.textContent = `${pending.length} Queued`;
   banner.hidden = false;
   setText("offline-queue-title", `${pending.length} offline log${pending.length > 1 ? "s" : ""} waiting to sync`);
-  setText("offline-queue-detail", "Saved safely on this device — will sync automatically when the server is awake.");
+  const waiting = pending.some((item) => item.image_data_url && !item.allow_raw_image);
+  setText("offline-queue-detail", waiting
+    ? "Select Sync to confirm image uploads. Other logs sync automatically."
+    : "Saved on this device. Logs will sync when the server is awake.");
   const wakeLink = $("wake-server-link");
   if (state.config.wake_origin) {
     wakeLink.href = `${state.config.wake_origin}/?next=health`;
@@ -1307,9 +1311,12 @@ async function refreshOfflineQueueBanner() {
   }
 }
 
+let syncingOffline = false;
 async function flushOfflineQueue(silent = false) {
+  if (syncingOffline || !state.user) return;
   const pending = await listPendingLogs();
-  if (!pending.length) return;
+  if (!pending.length || syncingOffline) return;
+  syncingOffline = true;
   const btn = $("sync-queue-btn");
   const busyTok = beginAppBusy("Syncing queued logs", { immediate: !silent });
   if (btn && !silent) setButtonBusy(btn, true, "Syncing…");
@@ -1320,26 +1327,15 @@ async function flushOfflineQueue(silent = false) {
       if (!silent) showToast("Server is still asleep — queued items are safe locally.", { tone: "warm" });
       return;
     }
-    const needsRawConsent = pending.some((it) => it.image_data_url && !it.allow_raw_image);
-    let itemsToSync = pending;
-    if (needsRawConsent) {
-      if (silent) return;
-      const ok = await confirmRawImageUpload("queued medical screenshot");
-      if (!ok) return;
-      itemsToSync = pending.map((it) => (it.image_data_url ? { ...it, allow_raw_image: true } : it));
-    }
-    const res = await apiJson("/api/omni-log/batch-sync", {
-      method: "POST",
-      body: JSON.stringify({ items: itemsToSync }),
-    });
-    let synced = 0;
-    for (const r of res.results || []) {
-      if (r.ok) {
-        await removePendingLog(r.client_id);
-        synced += 1;
-      }
-    }
-    await refreshOfflineQueueBanner();
+    const synced = await syncPendingLogs(
+      pending,
+      silent ? null : () => confirmRawImageUpload("queued medical screenshot"),
+      (items, owner) => apiJson("/api/omni-log/batch-sync", {
+        method: "POST",
+        headers: { "X-Toolbox-Queue-Owner": owner },
+        body: JSON.stringify({ items }),
+      }),
+    );
     if (synced > 0) {
       await loadAllData();
       showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 });
@@ -1347,6 +1343,8 @@ async function flushOfflineQueue(silent = false) {
   } catch (err) {
     if (!silent) showToast(`Sync failed: ${err.message}`, { tone: "danger" });
   } finally {
+    syncingOffline = false;
+    await refreshOfflineQueueBanner();
     if (btn && !silent) setButtonBusy(btn, false);
     else if (btn) btn.disabled = false;
     endAppBusy(busyTok);
@@ -1360,6 +1358,7 @@ let googleSignInCtrl = null;
 function showAuthGate(errMsg = "") {
   closeSuiteSwitcherPopover();
   state.user = null;
+  logQueue.setUserScope(state.user?.id);
   state.suite = null;
   syncSuiteMenu(null, null);
   $("auth-view").hidden = false;
@@ -1389,6 +1388,7 @@ function initGoogleSignIn() {
             body: JSON.stringify({ credential }),
           });
           state.user = authRes.user || null;
+          logQueue.setUserScope(state.user?.id);
           await bootstrapAuthenticated();
         } catch (err) {
           showAuthGate(err.message);
@@ -1429,12 +1429,14 @@ async function checkAuthAndBoot() {
   }
   if (boot.authenticated && boot.user) {
     state.user = boot.user;
+    logQueue.setUserScope(state.user?.id);
     state.suite = boot.suite || null;
     await bootstrapAuthenticated();
     return;
   }
   if (boot.status === 401 || boot.status === 403 || (boot.status >= 200 && boot.status < 500)) {
     state.user = null;
+    logQueue.setUserScope(state.user?.id);
     state.suite = null;
     syncSuiteMenu(null, null);
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
@@ -1464,12 +1466,14 @@ async function bootstrapAuthenticated() {
     });
     if (boot.authenticated && boot.user) {
       state.user = boot.user;
+      logQueue.setUserScope(state.user?.id);
       if (boot.raw?.config) state.config = { ...state.config, ...boot.raw.config };
       state.suite = boot.suite || null;
     }
   }
   syncSuiteMenu(state.suite, state.user);
   await refreshOfflineQueueBanner();
+  await logQueue.claimUnowned(state.user?.email);
   await flushOfflineQueue(true);
   await loadAllData();
   if (state.activeTab === "doctor") await loadDoctorSummary();
@@ -4913,9 +4917,10 @@ async function updateAuthShareNote() {
   el.hidden = false;
 }
 
-async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab, allowRawImage = false }) {
+async function enqueueItemsOffline({ clientIds, owner, text, queued, localDate, occurredAt, keepLab, allowRawImage = false }) {
   if (!queued.length) {
     await enqueuePendingLog({
+      client_id: clientIds[0],
       text,
       local_date: localDate,
       occurred_at: occurredAt,
@@ -4923,13 +4928,14 @@ async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLa
       image_name: "",
       keep_lab_file: keepLab,
       allow_raw_image: false,
-    });
+    }, owner);
     return;
   }
   for (let i = 0; i < queued.length; i += 1) {
     const item = queued[i];
     const dataUrl = item.dataUrl || (await compressImageToDataUrl(item.file));
     await enqueuePendingLog({
+      client_id: clientIds[i],
       text: i === 0 ? text : "",
       local_date: localDate,
       occurred_at: occurredAt,
@@ -4937,7 +4943,7 @@ async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLa
       image_name: item.file.name || `screenshot_${i + 1}.jpg`,
       keep_lab_file: keepLab,
       allow_raw_image: Boolean(allowRawImage),
-    });
+    }, owner);
   }
 }
 
@@ -4992,8 +4998,12 @@ async function submitOmniPayload({
 
   let rawImageConsent = Boolean(allowRawImage);
 
-  const submitOne = async (partText, fileObj, forceRawConsent = rawImageConsent) => {
+  const owner = state.user?.id || "";
+  const clientIds = Array.from({ length: queued.length || 1 }, () =>
+    globalThis.crypto?.randomUUID?.() || `q_${Date.now()}_${Math.random().toString(36).slice(2)}`);
+  const submitOne = async (partText, fileObj, index = 0, forceRawConsent = rawImageConsent) => {
     const fd = new FormData();
+    fd.append("client_id", clientIds[index]);
     fd.append("text", partText);
     fd.append("local_date", localDate);
     fd.append("occurred_at", occurredAt);
@@ -5008,7 +5018,7 @@ async function submitOmniPayload({
         method: "POST",
         body: fd,
         credentials: "same-origin",
-        headers: tzHeaders(),
+        headers: tzHeaders(owner ? { "X-Toolbox-Queue-Owner": owner } : {}),
       });
     } catch (netErr) {
       const offlineErr = new Error(netErr?.message || "Network unreachable");
@@ -5037,7 +5047,7 @@ async function submitOmniPayload({
         );
         if (approved) {
           rawImageConsent = true;
-          return submitOne(partText, fileObj, true);
+          return submitOne(partText, fileObj, index, true);
         }
         throw new Error("Cancelled — raw image/PDF was not sent to Gemini.");
       }
@@ -5057,7 +5067,7 @@ async function submitOmniPayload({
         };
         return { ok: false, queuedOffline: false };
       }
-      await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
+      await enqueueItemsOffline({ owner, clientIds, text, queued, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
       if (!fromShare) {
         $("omni-input").value = "";
         clearAttachedFiles();
@@ -5125,7 +5135,7 @@ async function submitOmniPayload({
           return { ok: false, authRequired: true };
         }
         if (err?.isOfflineError && !hasPdf) {
-          await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
+          await enqueueItemsOffline({ owner, clientIds, text, queued, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
           if (!fromShare) {
             $("omni-input").value = "";
             clearAttachedFiles();
@@ -5163,7 +5173,7 @@ async function submitOmniPayload({
         slowPhaseText: "",
       });
       try {
-        const res = await submitOne(i === 0 ? text : "", item.file);
+        const res = await submitOne(i === 0 ? text : "", item.file, i);
         const c = res.created || {};
         totalSaved +=
           (c.entries?.length || 0) + (c.vitals?.length || 0) + (c.med_events?.length || 0) + (c.labs?.length || 0);
@@ -5181,7 +5191,7 @@ async function submitOmniPayload({
         }
         if (err?.isOfflineError && !item.isPdf) {
           const rest = queued.slice(i);
-          await enqueueItemsOffline({ text: i === 0 ? text : "", queued: rest, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
+          await enqueueItemsOffline({ owner, clientIds: clientIds.slice(i), text: i === 0 ? text : "", queued: rest, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
           queuedOfflineCount += rest.length;
           await refreshOfflineQueueBanner();
           break;
@@ -7021,9 +7031,18 @@ async function sendTestPushNotification() {
       method: "POST",
       body: JSON.stringify({}),
     });
-    setText("push-save-status", `Sent to ${res.sent || 1} device${res.sent === 1 ? "" : "s"}!`);
-    showToast("Test notification sent", { tone: "ok" });
-    await loadPushConfig();
+    const sent = Number(res.sent || 0);
+    const total = Number(res.total ?? res.results?.length ?? sent);
+    const expired = res.results?.some((target) => target.expired);
+    const failed = res.ok === false || sent === 0;
+    const partial = !failed && sent < total;
+    const count = total ? `${sent} of ${total}` : String(sent);
+    const status = failed ? "Test failed." : partial ? "Some deliveries failed." : "Test notification sent.";
+    const message = `${status} Delivered to ${count} device${total === 1 ? "" : "s"}.` +
+      (expired ? " A subscription expired. Re-enable reminders on the affected device." : "");
+    if (!failed || expired) await loadPushConfig().catch(() => {});
+    setText("push-save-status", message);
+    showToast(message, { tone: failed ? "danger" : partial ? "warm" : "ok" });
   } catch (err) {
     setText("push-save-status", `Test failed: ${err.message}`);
     showToast(`Test notification failed: ${err.message}`, { tone: "danger" });
@@ -7392,6 +7411,7 @@ function wireEvents() {
     });
     clearPendingShares().catch(() => {});
     state.user = null;
+    logQueue.setUserScope(state.user?.id);
     state.suite = null;
     syncSuiteMenu(null, null);
     showAuthGate();

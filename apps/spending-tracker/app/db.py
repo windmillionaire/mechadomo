@@ -11,6 +11,12 @@ from typing import Any
 
 from app.parsers import validate_safe_regex
 
+SAMPLE_LIFE_NOTES = (
+    "- Hobby LLC project runs ~$50k/yr via Chase Business Checking (mostly cloud/API + contractors).\n"
+    "- Quarterly federal estimated taxes are tracked separately from baseline living spend.\n"
+    "- Sample demo workspace: clear sample data whenever ready to upload real Chase/Schwab CSVs."
+)
+
 DEFAULT_CATEGORIES: list[dict[str, Any]] = [
     # Personal (~12 broad buckets)
     {"slug": "housing", "name": "Housing & Utilities", "entity_scope": "personal", "color": "#2563eb"},
@@ -291,6 +297,24 @@ class Database:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_settings)").fetchall()}
             if "llc_label" not in cols:
                 conn.execute("ALTER TABLE user_settings ADD COLUMN llc_label TEXT NOT NULL DEFAULT 'LLC'")
+            for table in ("accounts", "imports"):
+                if not any(r["name"] == "is_sample" for r in conn.execute(f"PRAGMA table_info({table})")):
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0")
+                    if table == "imports":
+                        # Recognize old demo imports by both their original file and marked account.
+                        conn.executemany(
+                            """UPDATE imports SET is_sample = 1 WHERE filename = ? AND account_id IN (
+                                SELECT id FROM accounts WHERE notes = '[sample]' AND name = ? AND account_mask = ?
+                            )""",
+                            [
+                                ("sample_chase_personal_checking.csv", "Chase Personal Checking", "****4120"),
+                                ("sample_chase_credit_card.csv", "Chase Sapphire Reserve", "****8891"),
+                                ("sample_chase_llc_checking.csv", "Hobby LLC Business Checking", "****7734"),
+                                ("sample_schwab_checking.csv", "Schwab Investor Checking", "****3055"),
+                            ],
+                        )
+                        conn.execute("UPDATE accounts SET is_sample = 1 WHERE id IN "
+                                     "(SELECT account_id FROM imports WHERE is_sample = 1)")
             pcols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_proposals)").fetchall()}
             if "undo_payload_json" not in pcols:
                 conn.execute("ALTER TABLE chat_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
@@ -453,6 +477,7 @@ class Database:
         account_type: str = "checking",
         entity_scope: str = "personal",
         notes: str = "",
+        is_sample: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
         acc_id = new_id("acc")
@@ -463,10 +488,10 @@ class Database:
                 """
                 INSERT INTO accounts (
                     id, user_id, name, institution, account_mask, account_type,
-                    entity_scope, notes, archived, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    entity_scope, notes, is_sample, archived, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
-                (acc_id, user_id, name.strip(), institution.strip(), account_mask.strip(), atype, scope, notes.strip(), now, now),
+                (acc_id, user_id, name.strip(), institution.strip(), account_mask.strip(), atype, scope, notes.strip(), int(is_sample), now, now),
             )
             row = conn.execute("SELECT * FROM accounts WHERE id = ?", (acc_id,)).fetchone()
             return self._hydrate_account(dict(row))
@@ -904,6 +929,7 @@ class Database:
         rows_total: int,
         rows_skipped: int,
         parsed_rows: list[dict[str, Any]],
+        is_sample: bool = False,
     ) -> dict[str, Any]:
         now = utc_now()
         imp_id = new_id("imp")
@@ -918,10 +944,10 @@ class Database:
                 INSERT INTO imports (
                     id, user_id, account_id, filename, detected_format,
                     rows_total, rows_inserted, rows_duplicate, rows_skipped,
-                    date_min, date_max, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?)
+                    date_min, date_max, is_sample, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?, ?, ?, ?, ?)
                 """,
-                (imp_id, user_id, account_id, filename[:160], detected_format, rows_total, rows_skipped, date_min, date_max, now),
+                (imp_id, user_id, account_id, filename[:160], detected_format, rows_total, rows_skipped, date_min, date_max, int(is_sample), now),
             )
             for row in parsed_rows:
                 cur = conn.execute(
@@ -1255,6 +1281,7 @@ class Database:
         user_id: str,
         *,
         account_id: str,
+        client_id: str = "",
         tx_date: str,
         merchant_name: str,
         merchant_key: str,
@@ -1268,6 +1295,7 @@ class Database:
     ) -> dict[str, Any]:
         now = utc_now()
         tx_id = new_id("tx")
+        fingerprint = f"manual:client:{client_id}" if client_id else f"manual:{tx_id}"
         fkind = flow_kind if flow_kind in {"expense", "tax", "transfer", "income", "refund"} else "expense"
         escope = entity_scope if entity_scope in {"personal", "llc"} else "personal"
         cat_id = None if (fkind in {"transfer", "tax", "income"} or not category_id) else str(category_id)
@@ -1284,7 +1312,7 @@ class Database:
                     cat_id = None
                 elif cat_row["entity_scope"] in {"personal", "llc"}:
                     escope = cat_row["entity_scope"]
-            conn.execute(
+            inserted = conn.execute(
                 """
                 INSERT INTO transactions (
                     id, user_id, account_id, import_id, tx_fingerprint, tx_date, posted_date,
@@ -1293,12 +1321,13 @@ class Database:
                     check_number, is_one_off, is_opaque, triage_reviewed, manual_lock,
                     categorized_by, memo, created_at, updated_at
                 ) VALUES (?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, '', 'MANUAL', '', ?, 0, 1, 1, 'manual', ?, ?, ?)
+                ON CONFLICT(user_id, tx_fingerprint) DO NOTHING
                 """,
                 (
                     tx_id,
                     user_id,
                     account_id,
-                    f"manual:{tx_id}",
+                    fingerprint,
                     tx_date,
                     tx_date,
                     raw_desc,
@@ -1314,6 +1343,11 @@ class Database:
                     now,
                 ),
             )
+            if not inserted.rowcount:
+                tx_id = conn.execute(
+                    "SELECT id FROM transactions WHERE user_id = ? AND tx_fingerprint = ?",
+                    (user_id, fingerprint),
+                ).fetchone()["id"]
         created = self.get_transaction(user_id, tx_id)
         assert created is not None
         return created
@@ -1652,38 +1686,58 @@ class Database:
     def clear_user_spending_data(self, user_id: str, *, only_sample: bool = False) -> dict[str, int]:
         with self._conn() as conn:
             if only_sample:
-                sample_accs = [
-                    r["id"]
-                    for r in conn.execute(
-                        "SELECT id FROM accounts WHERE user_id = ? AND notes = '[sample]'",
-                        (user_id,),
-                    ).fetchall()
-                ]
-                if not sample_accs:
+                conn.execute("BEGIN IMMEDIATE")
+                if not conn.execute("SELECT 1 FROM accounts WHERE user_id = ? AND is_sample = 1", (user_id,)).fetchone():
                     return {"accounts": 0, "transactions": 0}
-                placeholders = ",".join("?" for _ in sample_accs)
+                # A manual entry or real import may have been added to a demo account.
                 sample_tx_ids = [
-                    r["id"]
-                    for r in conn.execute(
-                        f"SELECT id FROM transactions WHERE user_id = ? AND account_id IN ({placeholders})",
-                        [user_id, *sample_accs],
-                    ).fetchall()
+                    r["id"] for r in conn.execute(
+                        """SELECT t.id FROM transactions t JOIN imports i ON t.import_id = i.id
+                           WHERE t.user_id = ? AND i.is_sample = 1""",
+                        (user_id,),
+                    )
                 ]
-                tx_cur = conn.execute(
-                    f"DELETE FROM transactions WHERE user_id = ? AND account_id IN ({placeholders})",
-                    [user_id, *sample_accs],
+                # Suggestions belong to merchant/scope pairs. Keep pairs shared with real entries.
+                conn.execute(
+                    """
+                    DELETE FROM ai_suggestions AS s WHERE s.user_id = ?
+                    AND EXISTS (
+                        SELECT 1 FROM transactions t JOIN imports i ON t.import_id = i.id
+                        WHERE t.user_id = s.user_id AND t.merchant_key = s.merchant_key
+                        AND t.entity_scope = s.entity_scope AND i.is_sample = 1
+                    )
+                    AND NOT EXISTS (
+                        SELECT 1 FROM transactions t LEFT JOIN imports i ON t.import_id = i.id
+                        WHERE t.user_id = s.user_id AND t.merchant_key = s.merchant_key
+                        AND t.entity_scope = s.entity_scope AND COALESCE(i.is_sample, 0) = 0
+                    )
+                    """,
+                    (user_id,),
                 )
+                tx_cur = conn.execute(
+                    """DELETE FROM transactions WHERE user_id = ? AND import_id IN
+                       (SELECT id FROM imports WHERE user_id = ? AND is_sample = 1)""",
+                    (user_id, user_id),
+                )
+                conn.execute("DELETE FROM imports WHERE user_id = ? AND is_sample = 1", (user_id,))
                 acc_cur = conn.execute(
-                    f"DELETE FROM accounts WHERE user_id = ? AND id IN ({placeholders})",
-                    [user_id, *sample_accs],
+                    """DELETE FROM accounts WHERE user_id = ? AND is_sample = 1
+                       AND NOT EXISTS (SELECT 1 FROM transactions WHERE account_id = accounts.id)
+                       AND NOT EXISTS (SELECT 1 FROM imports WHERE account_id = accounts.id)""",
+                    (user_id,),
+                )
+                conn.execute(
+                    """UPDATE accounts SET is_sample = 0, notes = CASE WHEN notes = '[sample]' THEN '' ELSE notes END
+                       WHERE user_id = ? AND is_sample = 1""",
+                    (user_id,),
                 )
                 conn.execute("DELETE FROM merchant_rules WHERE user_id = ? AND source = 'seed'", (user_id,))
-                conn.execute("DELETE FROM ai_suggestions WHERE user_id = ?", (user_id,))
                 if sample_tx_ids:
                     self._prune_duplicate_reviews_in_tx(conn, user_id, sample_tx_ids)
                 conn.execute(
-                    "UPDATE user_settings SET life_notes = '' WHERE user_id = ? AND life_notes LIKE '%Sample demo workspace:%'",
-                    (user_id,),
+                    "UPDATE user_settings SET life_notes = LTRIM(REPLACE(life_notes, ?, ''), CHAR(10) || CHAR(13)) "
+                    "WHERE user_id = ? AND INSTR(life_notes, ?) = 1",
+                    (SAMPLE_LIFE_NOTES, user_id, SAMPLE_LIFE_NOTES),
                 )
                 return {"accounts": acc_cur.rowcount, "transactions": tx_cur.rowcount}
             tx_cur = conn.execute("DELETE FROM transactions WHERE user_id = ?", (user_id,))

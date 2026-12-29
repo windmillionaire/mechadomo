@@ -23,7 +23,7 @@ from app.agent_runner import SpendingAgentRunner
 from app.analytics import _detect_duplicate_candidates, compute_overview, find_cross_account_transfer_matches
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import Database, new_id
+from app.db import SAMPLE_LIFE_NOTES, Database, new_id
 from app.duplicate_reviewer import DuplicateReviewError, GeminiDuplicateReviewer
 from app.extractor import HELIUM_MODEL, MAX_EXTRACT_BYTES, ExtractionError, GeminiReceiptExtractor
 from app.parsers import (
@@ -43,7 +43,7 @@ from app.prompts import (
 from app.proposals import SpendingProposalContext, build_proposal_registry
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
-from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.auth import check_queue_owner, healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.bridges import BridgeHub, verify_internal_bridge_request
 from toolbox_core.config import touch_activity
@@ -121,6 +121,7 @@ class RuleUpsertRequest(BaseModel):
 
 
 class TransactionCreateRequest(BaseModel):
+    client_id: str = Field(default="", max_length=128)
     account_id: str = Field(..., min_length=1)
     tx_date: str = Field(..., pattern=r"^\d{4}-\d{2}-\d{2}$")
     merchant_name: str = Field(..., min_length=1, max_length=140)
@@ -193,7 +194,7 @@ class ChatStreamRequest(BaseModel):
 
 
 class ClearDataRequest(BaseModel):
-    scope: str = "sample"  # "sample" | "all"
+    scope: str = Field(default="sample", pattern="^(sample|all)$")
 
 
 class ProposalApplyRequest(BaseModel):
@@ -797,6 +798,7 @@ def create_spending_app(
             db.update_user_role(user["id"], role)
             user["role"] = role
         _touch_activity(cfg)
+        check_queue_owner(request, user["id"])
         return user
 
     def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
@@ -1584,6 +1586,7 @@ def create_spending_app(
         mkey = norm_key or body.merchant_name.strip().upper()
         tx = db.create_manual_transaction(
             user["id"],
+            client_id=body.client_id,
             account_id=account["id"],
             tx_date=body.tx_date,
             merchant_name=body.merchant_name,
@@ -2562,10 +2565,10 @@ def create_spending_app(
         if db.list_accounts(uid):
             raise HTTPException(status_code=400, detail="Accounts already exist. Clear data first before loading demo.")
 
-        acc_p_chk = db.create_account(uid, name="Chase Personal Checking", institution="Chase", account_mask="****4120", account_type="checking", entity_scope="personal", notes="[sample]")
-        acc_p_cc = db.create_account(uid, name="Chase Sapphire Reserve", institution="Chase", account_mask="****8891", account_type="credit_card", entity_scope="personal", notes="[sample]")
-        acc_llc = db.create_account(uid, name="Hobby LLC Business Checking", institution="Chase", account_mask="****7734", account_type="checking", entity_scope="llc", notes="[sample]")
-        acc_schwab = db.create_account(uid, name="Schwab Investor Checking", institution="Schwab", account_mask="****3055", account_type="checking", entity_scope="personal", notes="[sample]")
+        acc_p_chk = db.create_account(uid, name="Chase Personal Checking", institution="Chase", account_mask="****4120", account_type="checking", entity_scope="personal", is_sample=True)
+        acc_p_cc = db.create_account(uid, name="Chase Sapphire Reserve", institution="Chase", account_mask="****8891", account_type="credit_card", entity_scope="personal", is_sample=True)
+        acc_llc = db.create_account(uid, name="Hobby LLC Business Checking", institution="Chase", account_mask="****7734", account_type="checking", entity_scope="llc", is_sample=True)
+        acc_schwab = db.create_account(uid, name="Schwab Investor Checking", institution="Schwab", account_mask="****3055", account_type="checking", entity_scope="personal", is_sample=True)
 
         categories = db.list_categories(uid)
         rules = db.list_rules(uid)
@@ -2636,6 +2639,7 @@ def create_spending_app(
                 rows_total=parsed["rows_total"],
                 rows_skipped=parsed["rows_skipped"],
                 parsed_rows=parsed["parsed_rows"],
+                is_sample=True,
             )
         _reconcile_user_transfers(db, uid)
 
@@ -2643,16 +2647,8 @@ def create_spending_app(
         for t in db.list_transactions(uid, search="APEX ROOFING", limit=5):
             db.update_transaction(uid, t["id"], {"is_one_off": True, "memo": "One-time roof repair"}, mark_manual=True)
 
-        db.update_settings(
-            uid,
-            {
-                "life_notes": (
-                    "- Hobby LLC project runs ~$50k/yr via Chase Business Checking (mostly cloud/API + contractors).\n"
-                    "- Quarterly federal estimated taxes are tracked separately from baseline living spend.\n"
-                    "- Sample demo workspace: clear sample data whenever ready to upload real Chase/Schwab CSVs."
-                ),
-            },
-        )
+        if not db.get_settings(uid).get("life_notes"):
+            db.update_settings(uid, {"life_notes": SAMPLE_LIFE_NOTES})
         return {"ok": True}
 
     @app.post("/api/data/clear")

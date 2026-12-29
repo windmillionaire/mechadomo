@@ -1,4 +1,5 @@
 /* IndexedDB offline/asleep capture queue, shared-image cache pickup, and client-side image compression for Health Tracker PWA. */
+import { createOfflineQueue } from "toolbox-ui";
 export { checkServerAwake } from "toolbox-ui";
 
 const DB_NAME = "health-tracker-offline-v1";
@@ -6,81 +7,48 @@ const STORE_NAME = "pending_logs";
 export const SHARE_CACHE_NAME = "health-tracker-share-v1";
 const SHARE_META_PATH_RE = /^\/_share-cache\/([^/]+)\/meta$/;
 
-function openDb() {
-  return new Promise((resolve, reject) => {
-    if (!("indexedDB" in window)) {
-      reject(new Error("IndexedDB unavailable"));
-      return;
-    }
-    const req = indexedDB.open(DB_NAME, 1);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(STORE_NAME)) {
-        db.createObjectStore(STORE_NAME, { keyPath: "client_id" });
-      }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
-  });
-}
+export const logQueue = createOfflineQueue(DB_NAME, STORE_NAME);
 
-export async function enqueuePendingLog(item) {
-  const db = await openDb();
-  const record = {
-    client_id: item.client_id || `q_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-    text: String(item.text || ""),
-    local_date: String(item.local_date || ""),
-    occurred_at: String(item.occurred_at || ""),
-    image_data_url: String(item.image_data_url || ""),
-    image_name: String(item.image_name || ""),
-    keep_lab_file: Boolean(item.keep_lab_file),
-    created_at: new Date().toISOString(),
-  };
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).put(record);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-  return record;
+export function enqueuePendingLog(item, owner) {
+  const { client_id, ...payload } = item;
+  return logQueue.enqueue("omni", payload, client_id, owner);
 }
 
 export async function listPendingLogs() {
-  try {
-    const db = await openDb();
-    return await new Promise((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, "readonly");
-      const req = tx.objectStore(STORE_NAME).getAll();
-      req.onsuccess = () => {
-        const items = req.result || [];
-        items.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-        resolve(items);
-      };
-      req.onerror = () => reject(req.error);
-    });
-  } catch {
-    return [];
+  const records = await logQueue.list();
+  // Health v1 captures predate the shared queue and stored fields at the top level.
+  return records.map((row) => ({
+    ...(row.payload || row),
+    client_id: row.client_id,
+    user_scope: row.user_scope,
+  }));
+}
+
+export const clearPendingLogs = () => logQueue.clear();
+
+export async function syncPendingLogs(pending, confirmImages, sendBatch) {
+  const needsConsent = (item) => item.image_data_url && !item.allow_raw_image;
+  const approved = pending.some(needsConsent) && confirmImages && await confirmImages();
+  const eligible = [];
+  for (const item of pending) {
+    if (needsConsent(item)) {
+      if (!approved) continue;
+      item.allow_raw_image = true;
+      await enqueuePendingLog(item, item.user_scope);
+    }
+    eligible.push(item);
   }
-}
-
-export async function removePendingLog(clientId) {
-  const db = await openDb();
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).delete(clientId);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
-}
-
-export async function clearPendingLogs() {
-  const db = await openDb();
-  await new Promise((resolve, reject) => {
-    const tx = db.transaction(STORE_NAME, "readwrite");
-    tx.objectStore(STORE_NAME).clear();
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  let synced = 0;
+  for (let offset = 0; offset < eligible.length; offset += 25) {
+    const items = eligible.slice(offset, offset + 25);
+    const owner = items[0].user_scope;
+    const res = await sendBatch(items, owner);
+    const accepted = new Set((res.results || []).filter((r) => r.ok).map((r) => r.client_id));
+    const ids = items.filter((item) => accepted.has(item.client_id)).map((item) => item.client_id);
+    await logQueue.remove(ids, owner);
+    synced += ids.length;
+  }
+  return synced;
 }
 
 // ── Pending Web Share Target Cache Helpers (written by /sw.js) ───────────────
