@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
@@ -148,8 +148,8 @@
         </div>
 
         <!-- Tab 1: Workbench (Start / Active Guided Flow) -->
-        <section id="tab-work" class="tab-panel" aria-label="Decision Workbench">
-          <div id="work-start-view" class="work-container">
+        <section id="tab-work" class="tab-panel tb-panel-swap" aria-label="Decision Workbench">
+          <div id="work-start-view" class="work-container tb-panel-swap">
             <div id="resume-strip" class="resume-strip" hidden>
               <div class="resume-strip-head">
                 <span class="eyebrow">Continue Where You Left Off</span>
@@ -267,7 +267,7 @@
         </section>
 
         <!-- Tab 2: Decisions List -->
-        <section id="tab-list" class="tab-panel" aria-label="All Decisions" hidden>
+        <section id="tab-list" class="tab-panel tb-panel-swap" aria-label="All Decisions" hidden>
           <div class="work-container">
             <div class="list-toolbar">
               <div class="tb-chip-bar" role="group" aria-label="Filter decisions">
@@ -300,7 +300,7 @@
         </section>
 
         <!-- Tab 3: Calibration Journal -->
-        <section id="tab-journal" class="tab-panel" aria-label="Outcome Calibration" hidden>
+        <section id="tab-journal" class="tab-panel tb-panel-swap" aria-label="Outcome Calibration" hidden>
           <div class="work-container">
             <div id="calibration-banner" class="card calibration-banner">
               <h2>Outcome Calibration</h2>
@@ -341,7 +341,7 @@
         </section>
 
         <!-- Tab 4: Settings & Export -->
-        <section id="tab-settings" class="tab-panel" aria-label="Settings" hidden>
+        <section id="tab-settings" class="tab-panel tb-panel-swap" aria-label="Settings" hidden>
           <div class="work-container">
             <div class="card">
               <h2>Preferences</h2>
@@ -647,7 +647,7 @@
           <span>Back</span>
         </button>
         <div class="modal-foot-right">
-          <button type="button" id="pairwise-cancel-btn" class="btn btn-secondary" commandfor="pairwise-dialog" command="close" autofocus><span>Cancel</span></button>
+          <button type="button" id="pairwise-cancel-btn" class="btn btn-secondary" commandfor="pairwise-dialog" command="close"><span>Cancel</span></button>
           <button type="button" id="pairwise-apply-btn" class="btn btn-primary" hidden><span>Apply Weights</span></button>
         </div>
       </div>
@@ -700,7 +700,7 @@
         </div>
       </div>
       <div class="tb-dialog-foot">
-        <button type="button" id="outcome-cancel-btn" class="btn btn-secondary" commandfor="outcome-dialog" command="close" autofocus><span>Cancel</span></button>
+        <button type="button" id="outcome-cancel-btn" class="btn btn-secondary" commandfor="outcome-dialog" command="close"><span>Cancel</span></button>
         <button type="submit" class="btn btn-primary"><span>Save Check-In</span></button>
       </div>
     </form>

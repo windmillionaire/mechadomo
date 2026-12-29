@@ -4,6 +4,7 @@ import {
   disableAutofill,
   fetchBootstrap,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -11,6 +12,7 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -20,6 +22,7 @@ import {
   sanitizeStreamingProposals,
   showToast,
   showUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -281,9 +284,16 @@ function setActiveTab(tab, { updateHash = true } = {}) {
     if (active) btn.setAttribute("aria-current", "page");
     else btn.removeAttribute("aria-current");
   });
-  $("panel-explore").hidden = tab !== "explore";
-  $("panel-shelf").hidden = tab !== "shelf";
-  $("panel-taste").hidden = tab !== "taste";
+  const panelsRoot = $("panel-explore")?.parentElement || document.body;
+  swapPanel(
+    panelsRoot,
+    () => {
+      $("panel-explore").hidden = tab !== "explore";
+      $("panel-shelf").hidden = tab !== "shelf";
+      $("panel-taste").hidden = tab !== "taste";
+    },
+    { revealSelector: ".tab-panel" },
+  );
   if (updateHash) syncHash();
   if (tab === "shelf") loadShelf();
   if (tab === "taste") renderTasteTab();
@@ -631,68 +641,84 @@ function renderTrailView() {
   const step = getActiveStep();
   if (!trail || !step) return;
 
-  $("trail-title").textContent = trail.title;
-  $("trail-meta").textContent = `${trail.medium === "book" ? "Books" : "Movies"} · ${step.label}`;
+  const scroller = document.querySelector(".workspace-main");
+  const panel = $("panel-explore");
+  preserveViewportState(
+    scroller,
+    () => {
+      $("trail-title").textContent = trail.title;
+      $("trail-meta").textContent = `${trail.medium === "book" ? "Books" : "Movies"} · ${step.label}`;
 
-  const crumbs = $("trail-breadcrumbs");
-  crumbs.replaceChildren();
-  const lineage = buildLineage(trail.steps || [], step);
-  lineage.forEach((s, idx) => {
-    if (idx > 0) {
-      const sep = document.createElement("span");
-      sep.className = "crumb-sep";
-      sep.setAttribute("aria-hidden", "true");
-      sep.append(tbIcon("chevron-right", "sm"));
-      crumbs.append(sep);
-    }
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `crumb-btn${s.id === step.id ? " active" : ""}`;
-    btn.textContent = s.label;
-    btn.addEventListener("click", () => {
-      state.activeStepId = s.id;
-      renderTrailView();
-      syncHash();
-    });
-    crumbs.append(btn);
-  });
+      const crumbs = $("trail-breadcrumbs");
+      crumbs.replaceChildren();
+      const lineage = buildLineage(trail.steps || [], step);
+      lineage.forEach((s, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement("span");
+          sep.className = "crumb-sep";
+          sep.setAttribute("aria-hidden", "true");
+          sep.append(tbIcon("chevron-right", "sm"));
+          crumbs.append(sep);
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `crumb-btn${s.id === step.id ? " active" : ""}`;
+        btn.dataset.focusKey = `crumb:${s.id}`;
+        btn.textContent = s.label;
+        btn.addEventListener("click", () => {
+          state.activeStepId = s.id;
+          renderTrailView();
+          syncHash();
+        });
+        crumbs.append(btn);
+      });
 
-  const pivotWrap = $("pivot-chips");
-  pivotWrap.replaceChildren();
-  for (const chip of step.pivot_chips || []) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "tb-chip";
-    const span = document.createElement("span");
-    span.textContent = chip;
-    btn.append(span);
-    btn.addEventListener("click", () => refineExploration({ steerPrompt: chip, label: chip }));
-    pivotWrap.append(btn);
-  }
+      const pivotWrap = $("pivot-chips");
+      pivotWrap.replaceChildren();
+      for (const chip of step.pivot_chips || []) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tb-chip";
+        const span = document.createElement("span");
+        span.textContent = chip;
+        btn.append(span);
+        btn.addEventListener("click", () => refineExploration({ steerPrompt: chip, label: chip }));
+        pivotWrap.append(btn);
+      }
 
-  const grid = $("picks-grid");
-  grid.replaceChildren();
-  const visiblePicks = (step.picks || []).filter((p) => {
-    const st = p._loggedStatus || p.library_status || "";
-    return st !== "consumed" && st !== "passed";
-  });
-  if (!visiblePicks.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    const msg = document.createElement("p");
-    msg.textContent = "All suggestions in this round are handled — deal 4 fresh picks or refine above.";
-    const rerollNow = document.createElement("button");
-    rerollNow.type = "button";
-    rerollNow.className = "btn btn-ai btn-sm";
-    setLabelWithRobotIcon(rerollNow, "Reroll 4");
-    rerollNow.addEventListener("click", () => refineExploration({ reroll: true }));
-    empty.append(msg, rerollNow);
-    grid.append(empty);
-    return;
-  }
-  for (const pick of visiblePicks) {
-    grid.append(buildPickCard(pick));
-  }
+      const grid = $("picks-grid");
+      grid.replaceChildren();
+      const visiblePicks = (step.picks || []).filter((p) => {
+        const st = p._loggedStatus || p.library_status || "";
+        return st !== "consumed" && st !== "passed";
+      });
+      if (!visiblePicks.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        const msg = document.createElement("p");
+        msg.textContent = "All suggestions in this round are handled — deal 4 fresh picks or refine above.";
+        const rerollNow = document.createElement("button");
+        rerollNow.type = "button";
+        rerollNow.className = "btn btn-ai btn-sm";
+        setLabelWithRobotIcon(rerollNow, "Reroll 4");
+        rerollNow.addEventListener("click", () => refineExploration({ reroll: true }));
+        empty.append(msg, rerollNow);
+        grid.append(empty);
+        return;
+      }
+      for (const pick of visiblePicks) {
+        grid.append(buildPickCard(pick));
+      }
+    },
+    { focusContainer: panel },
+  );
+}
+
+function makePickCoverPlaceholder(isBook) {
+  const ph = document.createElement("div");
+  ph.className = "pick-cover-placeholder";
+  ph.textContent = isBook ? "Book" : "Film";
+  return ph;
 }
 
 function buildPickCard(pick) {
@@ -713,13 +739,10 @@ function buildPickCard(pick) {
     img.src = pick.cover_url;
     img.alt = `${pick.title} cover`;
     img.loading = "lazy";
-    img.onerror = () => img.remove();
+    img.onerror = () => img.replaceWith(makePickCoverPlaceholder(isBook));
     top.append(img);
   } else {
-    const ph = document.createElement("div");
-    ph.className = "pick-cover-placeholder";
-    ph.textContent = isBook ? "Book" : "Film";
-    top.append(ph);
+    top.append(makePickCoverPlaceholder(isBook));
   }
 
   const head = document.createElement("header");
@@ -1079,156 +1102,168 @@ async function loadShelf() {
 }
 
 function renderShelfList() {
-  const list = $("shelf-list");
-  list.replaceChildren();
-  if (!state.shelfItems.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    const msg = document.createElement("p");
-    msg.textContent =
-      state.shelfStatus === "want"
-        ? "Your Next list is empty. Explore suggestions or import your library to fill it."
-        : "No matching items in this view.";
-    empty.append(msg);
-    list.append(empty);
-    return;
-  }
+  const scroller = document.querySelector(".workspace-main");
+  const panel = $("panel-shelf");
+  preserveViewportState(
+    scroller,
+    () => {
+      const list = $("shelf-list");
+      list.replaceChildren();
+      if (!state.shelfItems.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        const msg = document.createElement("p");
+        msg.textContent =
+          state.shelfStatus === "want"
+            ? "Your Next list is empty. Explore suggestions or import your library to fill it."
+            : "No matching items in this view.";
+        empty.append(msg);
+        list.append(empty);
+        return;
+      }
 
-  for (const item of state.shelfItems) {
-    const card = document.createElement("article");
-    card.className = "shelf-item-card";
+      for (const item of state.shelfItems) {
+        const card = document.createElement("article");
+        card.className = "shelf-item-card";
 
-    const body = document.createElement("div");
-    body.className = "shelf-item-body";
+        const body = document.createElement("div");
+        body.className = "shelf-item-body";
 
-    const head = document.createElement("div");
-    head.className = "shelf-item-head";
+        const head = document.createElement("div");
+        head.className = "shelf-item-head";
 
-    const title = document.createElement("span");
-    title.className = "shelf-item-title";
-    title.textContent = item.title;
-    head.append(title);
+        const title = document.createElement("span");
+        title.className = "shelf-item-title";
+        title.textContent = item.title;
+        head.append(title);
 
-    if (item.rating) {
-      const rb = document.createElement("span");
-      rb.className = item.rating === "Great" ? "badge pill-ok" : item.rating === "Bad" ? "badge pill-danger" : "badge";
-      rb.textContent = item.rating;
-      head.append(rb);
-    }
+        if (item.rating) {
+          const rb = document.createElement("span");
+          rb.className = item.rating === "Great" ? "badge pill-ok" : item.rating === "Bad" ? "badge pill-danger" : "badge";
+          rb.textContent = item.rating;
+          head.append(rb);
+        }
 
-    if (item.external_sync_status === "synced" && item.external_url) {
-      const a = document.createElement("a");
-      a.className = "badge pill-ok";
-      a.href = item.external_url;
-      a.target = "_blank";
-      a.rel = "noopener noreferrer";
-      const lbl = document.createElement("span");
-      lbl.textContent = "Synced";
-      a.append(lbl, tbIcon("external", "sm"));
-      head.append(a);
-    } else if (item.external_sync_status === "pending") {
-      const pb = document.createElement("span");
-      pb.className = "badge pill-warn";
-      pb.textContent = "Sync pending";
-      head.append(pb);
-    } else if (item.external_sync_status === "error") {
-      const eb = document.createElement("span");
-      eb.className = "badge pill-danger";
-      eb.title = item.external_sync_error || "Sync failed";
-      eb.textContent = "Sync error";
-      head.append(eb);
-    }
+        if (item.external_sync_status === "synced" && item.external_url) {
+          const a = document.createElement("a");
+          a.className = "badge pill-ok";
+          a.href = item.external_url;
+          a.target = "_blank";
+          a.rel = "noopener noreferrer";
+          const lbl = document.createElement("span");
+          lbl.textContent = "Synced";
+          a.append(lbl, tbIcon("external", "sm"));
+          head.append(a);
+        } else if (item.external_sync_status === "pending") {
+          const pb = document.createElement("span");
+          pb.className = "badge pill-warn";
+          pb.textContent = "Sync pending";
+          head.append(pb);
+        } else if (item.external_sync_status === "error") {
+          const eb = document.createElement("span");
+          eb.className = "badge pill-danger";
+          eb.title = item.external_sync_error || "Sync failed";
+          eb.textContent = "Sync error";
+          head.append(eb);
+        }
 
-    const metaParts = [
-      item.creator,
-      item.release_year ? String(item.release_year) : "",
-      ...(item.genres || []),
-      item.subgenre || "",
-    ].filter(Boolean);
-    const meta = document.createElement("div");
-    meta.className = "muted tiny";
-    meta.textContent = metaParts.join(" · ");
-    body.append(meta);
+        const metaParts = [
+          item.creator,
+          item.release_year ? String(item.release_year) : "",
+          ...(item.genres || []),
+          item.subgenre || "",
+        ].filter(Boolean);
+        const meta = document.createElement("div");
+        meta.className = "muted tiny";
+        meta.textContent = metaParts.join(" · ");
+        body.append(meta);
 
-    if (item.notes || item.description) {
-      const desc = document.createElement("p");
-      desc.className = "tiny";
-      desc.textContent = item.notes || item.description;
-      body.append(desc);
-    }
+        if (item.notes || item.description) {
+          const desc = document.createElement("p");
+          desc.className = "tiny";
+          desc.textContent = item.notes || item.description;
+          body.append(desc);
+        }
 
-    const actions = document.createElement("div");
-    actions.className = "shelf-item-actions";
+        const actions = document.createElement("div");
+        actions.className = "shelf-item-actions";
 
-    if (item.status !== "consumed") {
-      const markBtn = document.createElement("button");
-      markBtn.type = "button";
-      markBtn.className = "btn btn-primary btn-sm";
-      const ms = document.createElement("span");
-      ms.textContent = item.medium === "book" ? "Mark Read" : "Mark Watched";
-      markBtn.append(ms);
-      markBtn.addEventListener("click", () => openItemDialog(item, { defaultStatus: "consumed" }));
-      actions.append(markBtn);
-    }
+        if (item.status !== "consumed") {
+          const markBtn = document.createElement("button");
+          markBtn.type = "button";
+          markBtn.className = "btn btn-primary btn-sm";
+          markBtn.dataset.focusKey = `shelf-mark:${item.id}`;
+          const ms = document.createElement("span");
+          ms.textContent = item.medium === "book" ? "Mark Read" : "Mark Watched";
+          markBtn.append(ms);
+          markBtn.addEventListener("click", () => openItemDialog(item, { defaultStatus: "consumed" }));
+          actions.append(markBtn);
+        }
 
-    const moreBtn = document.createElement("button");
-    moreBtn.type = "button";
-    moreBtn.className = "btn btn-ghost btn-sm";
-    const simSpan = document.createElement("span");
-    simSpan.textContent = "Similar";
-    moreBtn.append(simSpan);
-    moreBtn.addEventListener("click", () => {
-      setActiveTab("explore");
-      startExploration({
-        query: `Recommendations inspired by ${item.title} (${item.creator || ""})`,
-        genre: (item.genres && item.genres[0]) || "",
-      });
-    });
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "btn btn-ghost btn-sm";
+        moreBtn.dataset.focusKey = `shelf-sim:${item.id}`;
+        const simSpan = document.createElement("span");
+        simSpan.textContent = "Similar";
+        moreBtn.append(simSpan);
+        moreBtn.addEventListener("click", () => {
+          setActiveTab("explore");
+          startExploration({
+            query: `Recommendations inspired by ${item.title} (${item.creator || ""})`,
+            genre: (item.genres && item.genres[0]) || "",
+          });
+        });
 
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    const edSpan = document.createElement("span");
-    edSpan.textContent = "Edit";
-    editBtn.append(edSpan);
-    editBtn.addEventListener("click", () => openItemDialog(item));
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn btn-ghost btn-sm";
+        editBtn.dataset.focusKey = `shelf-edit:${item.id}`;
+        const edSpan = document.createElement("span");
+        edSpan.textContent = "Edit";
+        editBtn.append(edSpan);
+        editBtn.addEventListener("click", () => openItemDialog(item));
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.title = "Delete";
-    delBtn.setAttribute("aria-label", `Delete ${item.title}`);
-    delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", () => {
-      const removed = item;
-      state.shelfItems = state.shelfItems.filter((x) => x.id !== item.id);
-      renderShelfList();
-      showUndoToast(`Deleted "${item.title}"`, {
-        durationMs: 5000,
-        tone: "danger",
-        keepaliveUrl: `/api/library/${encodeURIComponent(item.id)}`,
-        keepaliveMethod: "DELETE",
-        onUndo: () => {
-          state.shelfItems.unshift(removed);
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn-icon btn-icon-danger";
+        delBtn.dataset.focusKey = `shelf-del:${item.id}`;
+        delBtn.title = "Delete";
+        delBtn.setAttribute("aria-label", `Delete ${item.title}`);
+        delBtn.append(tbIcon("close"));
+        delBtn.addEventListener("click", () => {
+          const removed = item;
+          state.shelfItems = state.shelfItems.filter((x) => x.id !== item.id);
           renderShelfList();
-        },
-        onCommit: ({ keepalive } = {}) => {
-          if (!keepalive) {
-            apiJson(`/api/taste?medium=${encodeURIComponent(state.medium)}`)
-              .then((t) => {
-                state.taste = t.taste;
-                updateCountsUi();
-              })
-              .catch(() => undefined);
-          }
-        },
-      });
-    });
+          showUndoToast(`Deleted "${item.title}"`, {
+            durationMs: 5000,
+            tone: "danger",
+            keepaliveUrl: `/api/library/${encodeURIComponent(item.id)}`,
+            keepaliveMethod: "DELETE",
+            onUndo: () => {
+              state.shelfItems.unshift(removed);
+              renderShelfList();
+            },
+            onCommit: ({ keepalive } = {}) => {
+              if (!keepalive) {
+                apiJson(`/api/taste?medium=${encodeURIComponent(state.medium)}`)
+                  .then((t) => {
+                    state.taste = t.taste;
+                    updateCountsUi();
+                  })
+                  .catch(() => undefined);
+              }
+            },
+          });
+        });
 
-    actions.append(moreBtn, editBtn, delBtn);
-    card.append(head, actions, body);
-    list.append(card);
-  }
+        actions.append(moreBtn, editBtn, delBtn);
+        card.append(head, actions, body);
+        list.append(card);
+      }
+    },
+    { focusContainer: panel },
+  );
 }
 
 // ── Taste & Sync Tab ─────────────────────────────────────────────────────────
@@ -1440,8 +1475,7 @@ function openAddItemDialog() {
   $("add-status-input").value = "want";
   $("add-rating-input").value = "";
   syncAddItemDialogUi();
-  openDialog($("add-item-dialog"));
-  $("add-item-text").focus();
+  openDialog($("add-item-dialog"), { initialFocus: $("add-item-text") });
 }
 
 function initAddItemDialog() {
@@ -1505,7 +1539,7 @@ function initAddItemDialog() {
       $("add-medium-input").value = btn.dataset.addMedium;
       syncAddItemDialogUi();
       if (e.detail > 0 && document.activeElement !== textInput) {
-        textInput.focus({ preventScroll: true });
+        focusIfFinePointer(textInput);
       }
     });
   });
@@ -1619,8 +1653,7 @@ function openItemDialog(item, { defaultStatus = "" } = {}) {
   setBtnLoading($("item-dialog-submit"), false);
 
   syncItemDialogUi();
-  openDialog($("item-dialog"));
-  $("item-title-input").focus();
+  openDialog($("item-dialog"), { initialFocus: $("item-title-input") });
 }
 
 function syncItemDialogUi() {
@@ -2426,7 +2459,13 @@ function wireEvents() {
   $("shelf-filters-toggle-btn").addEventListener("click", () => {
     const drawer = $("shelf-filters-drawer");
     const open = drawer.hidden;
-    drawer.hidden = !open;
+    swapPanel(
+      $("panel-shelf"),
+      () => {
+        drawer.hidden = !open;
+      },
+      { revealSelector: "#shelf-filters-drawer" },
+    );
     $("shelf-filters-toggle-btn").setAttribute("aria-expanded", String(open));
   });
   $("shelf-filters-clear-btn").addEventListener("click", () => {

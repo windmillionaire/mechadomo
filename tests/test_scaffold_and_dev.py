@@ -92,12 +92,14 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     )
     assert proc.returncode == 0, f"Generated app tests failed:\n{proc.stdout}\n{proc.stderr}"
 
-    # Verify suite.dev_tools.run_suite_tests runs ruff + node --check + pytest cleanly on it
+    # Verify suite.dev_tools.run_suite_tests runs ruff + node --check + oxlint + pytest cleanly on it
     suite_res = run_suite_tests(root, app_keys=["meals"], include_root=False, include_core=False)
     assert suite_res["ok"] is True, json.dumps(suite_res, indent=2)
-    check_names = {c["name"] for c in suite_res["targets"]["apps"]["meals"]["checks"]}
-    assert "pytest" in check_names
-    assert "node --check" in check_names
+    checks = {c["name"]: c for c in suite_res["targets"]["apps"]["meals"]["checks"]}
+    assert checks["pytest"]["ok"] is True
+    assert checks["node --check"]["ok"] is True
+    assert checks["node --check"]["files_checked"] >= 4
+    assert checks["oxlint"]["ok"] is True
 
 
 def test_run_dev_server_isolates_ephemeral_data_and_never_leaks_secret(tmp_path: Path) -> None:
@@ -385,10 +387,20 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
 
     app_dir = root / "apps-local" / key
     assert (app_dir / "app" / "static" / "manifest.json").is_file()
+    assert (app_dir / "app" / "static" / "js" / "dom.js").is_file()
+    assert (app_dir / "app" / "routes" / "deps.py").is_file()
     if template == "advisor":
         assert (app_dir / "app" / "prompts.py").is_file()
+        assert (app_dir / "app" / "static" / "js" / "advisor.js").is_file()
+        assert (app_dir / "app" / "routes" / "items.py").is_file()
+    elif template == "studio":
+        assert not (app_dir / "app" / "prompts.py").exists()
+        assert (app_dir / "app" / "static" / "js" / "workspaces.js").is_file()
+        assert (app_dir / "app" / "routes" / "workspaces.py").is_file()
     else:
         assert not (app_dir / "app" / "prompts.py").exists()
+        assert (app_dir / "app" / "static" / "js" / "items.js").is_file()
+        assert (app_dir / "app" / "routes" / "items.py").is_file()
 
     suite_res = run_suite_tests(root, app_keys=[key], include_root=False, include_core=False)
     assert suite_res["ok"] is True, json.dumps(suite_res, indent=2)
@@ -396,6 +408,7 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
     assert checks["pytest"]["ok"] is True
     assert checks["ruff"]["ok"] is True
     assert checks["node --check"]["ok"] is True
+    assert checks["oxlint"]["ok"] is True
 
 
 def test_ui_lab_runner_and_cli_dispatch(
@@ -476,18 +489,23 @@ def test_scaffold_special_characters_escape_cleanly_and_stream_tests_pass(
     assert "Quoted &amp; &lt;Safe&gt;" in html_text
     assert "<Safe>" not in html_text
 
-    # config.py includes sandbox & auth_mode fields
+    # config.py delegates to BaseToolboxSettings which carries all sandbox & auth_mode fields
     config_text = (app_dir / "app" / "config.py").read_text(encoding="utf-8")
-    for field_name in ("admin_auth_mode", "admin_gemini_dir", "agent_image", "sandbox_network", "users_dir"):
-        assert field_name in config_text
+    assert "BaseToolboxSettings" in config_text
+    from toolbox_core.config import load_base_settings
 
-    # Generated ruff + node --check + pytest (including mocked streaming, cancel, and Studio ownership 404!) pass
+    loaded_cfg = load_base_settings(key, special_name, special_tagline, "TEST", 8299, app_dir=app_dir)
+    for field_name in ("admin_auth_mode", "admin_gemini_dir", "agent_image", "sandbox_network", "users_dir"):
+        assert hasattr(loaded_cfg, field_name)
+
+    # Generated ruff + node --check + oxlint + pytest (including mocked streaming, cancel, and Studio ownership 404!) pass
     suite_res = run_suite_tests(root, app_keys=[key], include_root=False, include_core=False)
     assert suite_res["ok"] is True, json.dumps(suite_res, indent=2)
     checks = {c["name"]: c for c in suite_res["targets"]["apps"][key]["checks"]}
     assert checks["pytest"]["ok"] is True
     assert checks["ruff"]["ok"] is True
     assert checks["node --check"]["ok"] is True
+    assert checks["oxlint"]["ok"] is True
 
 
 def test_dev_server_overrides_extra_ports_and_wake_setup_grants_group_read(tmp_path: Path) -> None:

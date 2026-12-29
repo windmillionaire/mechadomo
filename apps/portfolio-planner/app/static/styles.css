@@ -400,9 +400,17 @@
   }
 
   .alloc-bar-fill {
+    inline-size: 100%;
     height: 100%;
     border-radius: 999px;
-    transition: width 0.25s ease;
+    transform-origin: left center;
+    transform: scaleX(var(--alloc-scale, 0));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .alloc-bar-fill {
+      transition: transform var(--dur-med) var(--ease-standard);
+    }
   }
 
   .alloc-target-marker {
@@ -839,7 +847,7 @@
 
   /* Compact Table Extensions over Shared .table-wrapper.stackable */
   .table-wrapper {
-    max-block-size: min(520px, 72vh);
+    max-block-size: min(520px, 72dvh);
   }
 
   .table-wrapper tbody th {
@@ -1536,6 +1544,16 @@
   /* Interactive Chart Tooltips positioned relative to .chart-host */
   .chart-host {
     position: relative;
+    contain: layout style;
+  }
+
+  #overview-alloc-bars {
+    min-block-size: 120px;
+  }
+
+  #overview-donut,
+  #overview-timeline {
+    min-block-size: 180px;
   }
 
   .chart-host .chart-tooltip {
@@ -1569,13 +1587,20 @@
   }
 
   .donut-slice {
-    transition: opacity 120ms ease, stroke-width 120ms ease;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .donut-slice {
+      transition: transform var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) ease;
+    }
   }
 
   .donut-slice:hover,
   .donut-slice.is-active,
   .donut-slice:focus-visible {
-    stroke-width: 30;
+    transform: scale(1.035);
     outline: none;
   }
 

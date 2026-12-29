@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "toolbox"
 version = "1.0.0"
-description = "Self-hosted personal software platform & 12 AI-powered web apps — shared FastAPI/SQLite/PWA chassis, agent-guided setup & app scaffolding, WAL-safe backups, and optional Wake Portal"
+description = "Self-hosted personal software platform & 13 AI-powered web apps — shared FastAPI/SQLite/PWA chassis, agent-guided setup & app scaffolding, WAL-safe backups, and optional Wake Portal"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.12"

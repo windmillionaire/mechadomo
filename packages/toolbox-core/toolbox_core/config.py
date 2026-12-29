@@ -7,11 +7,13 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from dotenv import load_dotenv
 
 logger = logging.getLogger("toolbox_core.config")
 
@@ -1054,3 +1056,298 @@ def touch_activity(
             touched = True
 
     return touched
+
+
+def parse_csv_emails(raw: str | None) -> frozenset[str]:
+    """Parse a comma-separated email env string into a normalized lowercase frozenset."""
+    if not raw:
+        return frozenset()
+    return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+
+
+def _safe_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
+def _safe_float_env(name: str, default: float) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        return default
+
+
+@dataclass(frozen=True)
+class BaseToolboxSettings:
+    """Canonical base settings dataclass shared by Personal Toolbox web apps.
+
+    Apps can use ``BaseToolboxSettings`` directly or subclass it to add app-specific
+    fields (e.g., ``google_places_api_key``, ``tiingo_api_key``) while inheriting
+    standard allowlist caching, HTTPS safety checks, model routing, and Suite Switcher
+    payload construction.
+    """
+
+    app_key: str
+    app_name: str
+    tagline: str
+    origin: str
+    port: int
+    app_secret_key: str
+    google_oauth_client_id: str
+    admin_emails: frozenset[str]
+    member_emails: frozenset[str]
+    allowlist_file: Path | None
+    wake_origin: str
+    base_domain: str
+    dev_bypass_email: str
+    data_dir: Path
+    db_path: Path
+    activity_file: Path
+    env_prefix: str = ""
+    gemini_api_key: str = ""
+    internal_context_token: str = ""
+    admin_gemini_dir: Path | None = None
+    agent_image: str = "study-agent:latest"
+    sandbox_network: str = "study_sandbox_net"
+    admin_auth_mode: str = "antigravity"
+    admin_default_model: str = "auto"
+    admin_default_effort: str = "high"
+    member_default_model: str = "auto"
+    member_default_effort: str = "high"
+    member_monthly_token_limit: int = 0
+    member_monthly_usd_limit: float = 0.0
+    app_monthly_token_limit: int = 0
+    app_monthly_usd_limit: float = 0.0
+    sentry_backend_dsn: str = ""
+    sentry_environment: str = "development"
+    sentry_release: str = ""
+    _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        cache = AllowlistPolicyCache(
+            self.allowlist_file,
+            fallback_admins=self.admin_emails,
+            fallback_members=self.member_emails,
+            fallback_limits={
+                "member_monthly_token_limit": self.member_monthly_token_limit,
+                "member_monthly_usd_limit": self.member_monthly_usd_limit,
+                "app_monthly_token_limit": self.app_monthly_token_limit,
+                "app_monthly_usd_limit": self.app_monthly_usd_limit,
+            },
+            admin_auth_mode=self.admin_auth_mode,
+        )
+        object.__setattr__(self, "_policy_cache", cache)
+
+    @property
+    def users_dir(self) -> Path:
+        return self.data_dir / "users"
+
+    @property
+    def secure_cookies(self) -> bool:
+        return self.origin.startswith("https://")
+
+    def user_workspace_dir(self, user_id: str) -> Path:
+        safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(user_id))[:80] or "user"
+        path = self.users_dir / safe / "workspace"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def validate_runtime(self) -> None:
+        prefix = (self.env_prefix or self.app_key.upper().replace("-", "_")).strip()
+        validate_https_runtime(
+            self.app_secret_key,
+            self.secure_cookies,
+            self.dev_bypass_email,
+            dev_bypass_env_name=f"{prefix}_DEV_BYPASS_EMAIL" if prefix else "DEV_BYPASS_EMAIL",
+        )
+
+    def build_policy_cache(self) -> AllowlistPolicyCache:
+        return self._policy_cache
+
+    def role_for_email(self, email: str) -> str | None:
+        return self._policy_cache.role_for_email(email)
+
+    def effective_limits(self) -> dict[str, int | float]:
+        return self._policy_cache.effective_limits()
+
+    def resolve_auto_model(self, role: str, workflow: str = "chat", requested: str = "") -> str:
+        return self._policy_cache.resolve_auto_model(role, requested=requested, heavy=(workflow != "chat"))
+
+    def suite_payload(self, email: str, user_role: str) -> dict[str, Any]:
+        return build_suite_switcher_payload(
+            email,
+            self.app_key,
+            allowlist_file=self.allowlist_file,
+            wake_origin=self.wake_origin,
+            base_domain=self.base_domain,
+            user_role=user_role,
+        )
+
+
+def load_base_settings_kwargs(
+    app_key: str,
+    app_name: str,
+    tagline: str,
+    env_prefix: str,
+    default_port: int,
+    *,
+    app_dir: Path | str | None = None,
+    default_admin_auth_mode: str = "antigravity",
+    default_db_filename: str | None = None,
+    ensure_data_dir: bool = False,
+) -> dict[str, Any]:
+    """Load standard Personal Toolbox env vars into kwargs for ``BaseToolboxSettings`` (or a subclass)."""
+    base_dir = Path(app_dir).expanduser().resolve() if app_dir is not None else Path.cwd().resolve()
+    env_file = base_dir / ".env"
+    if env_file.is_file():
+        load_dotenv(env_file, override=False)
+
+    prefix = env_prefix.strip().upper()
+    port = _safe_int_env(f"{prefix}_PORT", int(default_port))
+    origin = os.environ.get(f"{prefix}_ORIGIN", f"http://127.0.0.1:{port}").strip().rstrip("/")
+
+    data_dir = Path(
+        os.environ.get(f"{prefix}_DATA_DIR")
+        or os.environ.get("DATA_DIR")
+        or str(base_dir / "data")
+    ).expanduser()
+    if ensure_data_dir:
+        data_dir.mkdir(parents=True, exist_ok=True)
+
+    db_name = default_db_filename or f"{app_key}.db"
+    db_path = Path(
+        os.environ.get(f"{prefix}_DB_PATH")
+        or os.environ.get("DB_PATH")
+        or str(data_dir / db_name)
+    ).expanduser()
+
+    al_raw = os.environ.get("ALLOWLIST_FILE", "").strip()
+    allowlist_file = Path(al_raw).expanduser() if al_raw else None
+
+    act_raw = os.environ.get(f"{prefix}_ACTIVITY_FILE", "").strip()
+    activity_file = Path(act_raw).expanduser() if act_raw else default_activity_file(app_key)
+
+    dev_bypass = (
+        os.environ.get(f"{prefix}_DEV_BYPASS_EMAIL")
+        or os.environ.get("DEV_BYPASS_EMAIL")
+        or ""
+    ).strip().lower()
+
+    raw_admin_auth = os.environ.get("ADMIN_AUTH_MODE", default_admin_auth_mode).strip().lower()
+    admin_auth_mode = "api_key" if raw_admin_auth in {"api_key", "api-key", "gemini"} else "antigravity"
+
+    admin_gemini_raw = os.environ.get("ADMIN_GEMINI_DIR", "").strip()
+    if admin_gemini_raw:
+        admin_gemini_dir: Path | None = Path(admin_gemini_raw).expanduser()
+    elif admin_auth_mode == "antigravity":
+        admin_gemini_dir = Path.home() / ".gemini"
+    else:
+        admin_gemini_dir = None
+
+    return {
+        "app_key": app_key,
+        "app_name": app_name,
+        "tagline": tagline,
+        "env_prefix": prefix,
+        "origin": origin,
+        "port": port,
+        "app_secret_key": os.environ.get("APP_SECRET_KEY", "dev-insecure-change-me").strip(),
+        "google_oauth_client_id": os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
+        "admin_emails": parse_csv_emails(os.environ.get("ADMIN_EMAILS")),
+        "member_emails": parse_csv_emails(os.environ.get("MEMBER_EMAILS")),
+        "allowlist_file": allowlist_file,
+        "wake_origin": os.environ.get("WAKE_ORIGIN", "").strip().rstrip("/"),
+        "base_domain": os.environ.get("BASE_DOMAIN", "").strip().lower(),
+        "dev_bypass_email": dev_bypass,
+        "data_dir": data_dir,
+        "db_path": db_path,
+        "activity_file": activity_file,
+        "gemini_api_key": os.environ.get("GEMINI_API_KEY", "").strip(),
+        "internal_context_token": os.environ.get("INTERNAL_CONTEXT_TOKEN", "").strip(),
+        "admin_gemini_dir": admin_gemini_dir,
+        "agent_image": os.environ.get(f"{prefix}_AGENT_IMAGE", "study-agent:latest").strip()
+        or "study-agent:latest",
+        "sandbox_network": os.environ.get(f"{prefix}_SANDBOX_NETWORK", "study_sandbox_net").strip()
+        or "study_sandbox_net",
+        "admin_auth_mode": admin_auth_mode,
+        "admin_default_model": os.environ.get("ADMIN_DEFAULT_MODEL", "auto").strip() or "auto",
+        "admin_default_effort": os.environ.get("ADMIN_DEFAULT_EFFORT", "high").strip() or "high",
+        "member_default_model": os.environ.get("MEMBER_DEFAULT_MODEL", "auto").strip() or "auto",
+        "member_default_effort": os.environ.get("MEMBER_DEFAULT_EFFORT", "high").strip() or "high",
+        "member_monthly_token_limit": _safe_int_env("MEMBER_MONTHLY_TOKEN_LIMIT", 0),
+        "member_monthly_usd_limit": _safe_float_env("MEMBER_MONTHLY_USD_LIMIT", 0.0),
+        "app_monthly_token_limit": _safe_int_env("APP_MONTHLY_TOKEN_LIMIT", 0),
+        "app_monthly_usd_limit": _safe_float_env("APP_MONTHLY_USD_LIMIT", 0.0),
+        "sentry_backend_dsn": os.environ.get("SENTRY_BACKEND_DSN", "").strip(),
+        "sentry_environment": os.environ.get("SENTRY_ENVIRONMENT", "development").strip(),
+    }
+
+
+def load_base_settings(
+    app_key: str,
+    app_name: str,
+    tagline: str,
+    env_prefix: str,
+    default_port: int,
+    *,
+    app_dir: Path | str | None = None,
+    default_admin_auth_mode: str = "antigravity",
+    default_db_filename: str | None = None,
+    ensure_data_dir: bool = False,
+) -> BaseToolboxSettings:
+    """Convenience wrapper returning a ``BaseToolboxSettings`` instance directly."""
+    return BaseToolboxSettings(
+        **load_base_settings_kwargs(
+            app_key,
+            app_name,
+            tagline,
+            env_prefix,
+            default_port,
+            app_dir=app_dir,
+            default_admin_auth_mode=default_admin_auth_mode,
+            default_db_filename=default_db_filename,
+            ensure_data_dir=ensure_data_dir,
+        )
+    )
+
+
+def check_usage_budget(
+    settings: Any,
+    user: Mapping[str, Any],
+    get_monthly_usage: Callable[[str | None], Mapping[str, Any]],
+) -> None:
+    """Raise HTTP 429 when monthly app or non-admin member token/USD limits are reached."""
+    from fastapi import HTTPException
+
+    limits = (
+        settings.effective_limits()
+        if hasattr(settings, "effective_limits")
+        else settings.build_policy_cache().effective_limits()
+    )
+    app_tok_lim = int(limits.get("app_monthly_token_limit") or 0)
+    app_usd_lim = float(limits.get("app_monthly_usd_limit") or 0.0)
+    if app_tok_lim > 0 or app_usd_lim > 0.0:
+        app_u = get_monthly_usage(None)
+        if app_tok_lim > 0 and int(app_u.get("total_tokens") or 0) >= app_tok_lim:
+            raise HTTPException(status_code=429, detail="Monthly app AI token limit reached.")
+        if app_usd_lim > 0.0 and float(app_u.get("cost_usd") or 0.0) >= app_usd_lim:
+            raise HTTPException(status_code=429, detail="Monthly app AI spend limit reached.")
+
+    if str(user.get("role") or "") != "admin":
+        mem_tok_lim = int(limits.get("member_monthly_token_limit") or 0)
+        mem_usd_lim = float(limits.get("member_monthly_usd_limit") or 0.0)
+        if mem_tok_lim > 0 or mem_usd_lim > 0.0:
+            email = str(user.get("email") or "").strip().lower()
+            mem_u = get_monthly_usage(email)
+            if mem_tok_lim > 0 and int(mem_u.get("total_tokens") or 0) >= mem_tok_lim:
+                raise HTTPException(status_code=429, detail="Monthly member AI token limit reached.")
+            if mem_usd_lim > 0.0 and float(mem_u.get("cost_usd") or 0.0) >= mem_usd_lim:
+                raise HTTPException(status_code=429, detail="Monthly member AI spend limit reached.")

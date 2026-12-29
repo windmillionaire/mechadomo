@@ -1,4 +1,10 @@
-import { disableAutofill as sharedDisableAutofill, tbIcon } from "toolbox-ui";
+import {
+  disableAutofill as sharedDisableAutofill,
+  focusIfFinePointer,
+  rafThrottle,
+  scrollIntoViewSafe,
+  tbIcon,
+} from "toolbox-ui";
 import {
   formatDateRange,
   formatMoney,
@@ -922,7 +928,13 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
   return card;
 }
 
+let _cleanupSchedPopoverListeners = null;
+
 export function renderScheduleStage(container, state, callbacks) {
+  if (_cleanupSchedPopoverListeners) {
+    _cleanupSchedPopoverListeners();
+    _cleanupSchedPopoverListeners = null;
+  }
   destroyMap();
   container.replaceChildren();
 
@@ -1016,15 +1028,58 @@ export function renderScheduleStage(container, state, callbacks) {
 
   const positionSchedPopoverFallback = () => {
     const r = schedMoreBtn.getBoundingClientRect();
-    const right = Math.max(8, Math.round(window.innerWidth - r.right));
-    const top = Math.min(r.bottom + 6, window.innerHeight - 160);
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const vTop = vv ? vv.offsetTop : 0;
+    const estH = Math.min(schedMorePopover.offsetHeight || 190, vh - 16);
+    const right = Math.max(8, Math.round(vLeft + vw - r.right));
+    const belowTop = r.bottom + 6;
+    const top = belowTop + estH <= vTop + vh - 8
+      ? belowTop
+      : Math.max(vTop + 8, r.top - estH - 6);
     schedMorePopover.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
     schedMorePopover.style.setProperty("--suite-pop-right", `${right}px`);
+  };
+  const throttledSchedPos = rafThrottle(() => {
+    if (!schedMorePopover.isConnected) {
+      detachSchedPopoverListeners();
+      return;
+    }
+    if (schedMorePopover.matches(":popover-open") || schedMorePopover.classList.contains(":popover-open")) {
+      positionSchedPopoverFallback();
+    }
+  });
+  let schedListenersBound = false;
+  const detachSchedPopoverListeners = () => {
+    if (!schedListenersBound) return;
+    schedListenersBound = false;
+    throttledSchedPos.cancel();
+    window.removeEventListener("resize", throttledSchedPos);
+    window.visualViewport?.removeEventListener("resize", throttledSchedPos);
+    window.visualViewport?.removeEventListener("scroll", throttledSchedPos);
+    if (_cleanupSchedPopoverListeners === detachSchedPopoverListeners) {
+      _cleanupSchedPopoverListeners = null;
+    }
+  };
+  const attachSchedPopoverListeners = () => {
+    if (schedListenersBound) return;
+    schedListenersBound = true;
+    window.addEventListener("resize", throttledSchedPos, { passive: true });
+    window.visualViewport?.addEventListener("resize", throttledSchedPos, { passive: true });
+    window.visualViewport?.addEventListener("scroll", throttledSchedPos, { passive: true });
+    _cleanupSchedPopoverListeners = detachSchedPopoverListeners;
   };
   if (Object.hasOwn(HTMLElement.prototype, "popover")) {
     if (!CSS.supports("position-area: block-end")) {
       schedMorePopover.addEventListener("toggle", (e) => {
-        if (e.newState === "open") positionSchedPopoverFallback();
+        if (e.newState === "open") {
+          positionSchedPopoverFallback();
+          attachSchedPopoverListeners();
+        } else {
+          detachSchedPopoverListeners();
+        }
       });
     }
   } else {
@@ -1032,7 +1087,12 @@ export function renderScheduleStage(container, state, callbacks) {
       ev.stopPropagation();
       const open = !schedMorePopover.classList.contains(":popover-open");
       schedMorePopover.classList.toggle(":popover-open", open);
-      if (open) positionSchedPopoverFallback();
+      if (open) {
+        positionSchedPopoverFallback();
+        attachSchedPopoverListeners();
+      } else {
+        detachSchedPopoverListeners();
+      }
     });
   }
 
@@ -1109,8 +1169,7 @@ export function renderScheduleStage(container, state, callbacks) {
           if (timing.todayDay) {
             window.setTimeout(() => {
               const target = document.getElementById(`schedule-day-${timing.todayDay.day_index}`);
-              const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-              target?.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "start" });
+              scrollIntoViewSafe(target, { behavior: "smooth", block: "start" });
             }, 30);
           }
         },
@@ -1125,7 +1184,7 @@ export function renderScheduleStage(container, state, callbacks) {
           const disc = container.querySelector(".shift-dates-disclosure");
           if (disc) disc.open = true;
           const inp = container.querySelector('input[aria-label="Set trip start date"]');
-          if (inp) inp.focus();
+          if (inp) focusIfFinePointer(inp);
           else if (isAdmin) callbacks.openLegDialog(legs[0]);
         },
       }, tbIcon("plus", "sm"), el("span", { textContent: "Set Trip Dates" })),
@@ -1696,7 +1755,6 @@ export function renderScheduleStage(container, state, callbacks) {
 
   if (days.length >= 2) {
     const jumpBar = el("nav", { className: "day-jump-bar", "aria-label": "Jump to day" });
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     for (const d of days) {
       const shortLabel = d.day_date
         ? `Day ${d.day_index} · ${formatPlainDate(d.day_date).replace(/^[A-Za-z]+,\s*/, "")}`
@@ -1708,7 +1766,7 @@ export function renderScheduleStage(container, state, callbacks) {
           textContent: shortLabel,
           onClick: () => {
             const target = document.getElementById(`schedule-day-${d.day_index}`);
-            target?.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+            scrollIntoViewSafe(target, { behavior: "smooth", block: "start" });
           },
         }),
       );

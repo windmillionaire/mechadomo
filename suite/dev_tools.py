@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import concurrent.futures
 import contextlib
 import json
 import os
@@ -81,6 +82,65 @@ def _run_check(
     }
 
 
+def _find_oxlint_cmd(root: Path) -> list[str] | None:
+    repo_fallback = Path(__file__).resolve().parents[1]
+    for cand in (
+        root / "worker" / "node_modules" / ".bin" / "oxlint",
+        repo_fallback / "worker" / "node_modules" / ".bin" / "oxlint",
+    ):
+        if cand.is_file():
+            return [str(cand)]
+    which = shutil.which("oxlint")
+    if which:
+        return [which]
+    return None
+
+
+def _find_oxlint_config(root: Path) -> Path | None:
+    repo_fallback = Path(__file__).resolve().parents[1]
+    for cand in (root / ".oxlintrc.json", repo_fallback / ".oxlintrc.json"):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _iter_js_files(directory: Path) -> list[Path]:
+    if not directory.is_dir():
+        return []
+    skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv"}
+    files: list[Path] = []
+    for path in sorted(directory.rglob("*.js")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(directory).parts
+        if any(part in skip_dirs or part.startswith(".") for part in rel_parts[:-1]):
+            continue
+        files.append(path)
+    return files
+
+
+def _lint_js_files(js_files: Sequence[Path], *, root: Path, cwd: Path) -> dict[str, Any] | None:
+    if not js_files:
+        return None
+    oxlint_cmd = _find_oxlint_cmd(root)
+    if not oxlint_cmd:
+        return {"name": "oxlint", "ok": True, "skipped": True, "reason": "oxlint not installed"}
+    cmd = [*oxlint_cmd]
+    cfg = _find_oxlint_config(root)
+    if cfg is not None:
+        cmd.extend(["-c", str(cfg)])
+    cmd.extend(str(p) for p in js_files)
+    proc = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, check=False)
+    combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
+    tail = "\n".join(combined.strip().splitlines()[-30:])
+    return {
+        "name": "oxlint",
+        "ok": proc.returncode == 0,
+        "files_checked": len(js_files),
+        "output": tail[:1600] if proc.returncode != 0 else "",
+    }
+
+
 def _check_js_files(js_files: Sequence[Path], *, cwd: Path) -> dict[str, Any] | None:
     if not js_files:
         return None
@@ -91,7 +151,11 @@ def _check_js_files(js_files: Sequence[Path], *, cwd: Path) -> dict[str, Any] | 
     for js_file in js_files:
         proc = subprocess.run([node, "--check", str(js_file)], cwd=str(cwd), capture_output=True, text=True, check=False)
         if proc.returncode != 0:
-            failures.append(f"{js_file.name}: {(proc.stderr or proc.stdout).strip()[:200]}")
+            try:
+                label = js_file.relative_to(cwd).as_posix()
+            except ValueError:
+                label = js_file.name
+            failures.append(f"{label}: {(proc.stderr or proc.stdout).strip()[:200]}")
     return {
         "name": "node --check",
         "ok": not failures,
@@ -116,43 +180,44 @@ def run_suite_tests(
     app_keys: Sequence[str] | None = None,
     include_root: bool = True,
     include_core: bool = True,
+    max_workers: int | None = None,
 ) -> dict[str, Any]:
-    """Run ruff check, node --check, and pytest across root, toolbox-core, and selected/all apps."""
+    """Run ruff check, node --check, oxlint, and pytest in parallel across root, toolbox-core, and selected/all apps."""
     root = root_dir.resolve()
     cat = load_catalog(root)
 
     root_python = str(root / ".venv" / "bin" / "python") if (root / ".venv" / "bin" / "python").is_file() else sys.executable
     core_dir = root / "packages" / "toolbox-core"
+    ruff_config = root / "ruff.toml"
 
-    targets: dict[str, Any] = {"apps": {}}
-    passed = 0
-    failed = 0
-    skipped = 0
-
-    def _tally(checks: list[dict[str, Any]]) -> bool:
-        nonlocal passed, failed, skipped
+    def _summarize_checks(checks: list[dict[str, Any]]) -> tuple[bool, int, int, int]:
+        t_passed = 0
+        t_failed = 0
+        t_skipped = 0
         target_ok = True
         for c in checks:
             if c.get("skipped"):
-                skipped += 1
+                t_skipped += 1
             elif c.get("ok"):
-                passed += 1
+                t_passed += 1
             else:
-                failed += 1
+                t_failed += 1
                 target_ok = False
-        return target_ok
+        return target_ok, t_passed, t_failed, t_skipped
 
-    # 1. Root checks
-    if include_root:
+    def _run_root_target() -> tuple[dict[str, Any], int, int, int]:
         root_checks: list[dict[str, Any]] = []
         ruff_cmd = _find_ruff_cmd(root, root_python)
         lint_dirs = [d for d in ("suite", "portal", "host", "tests") if (root / d).is_dir()]
         if ruff_cmd and lint_dirs:
             root_checks.append(_run_check("ruff", [*ruff_cmd, "check", *lint_dirs], cwd=root))
-        portal_js = sorted((root / "portal" / "static").glob("*.js")) if (root / "portal" / "static").is_dir() else []
+        portal_js = _iter_js_files(root / "portal" / "static")
         js_res = _check_js_files(portal_js, cwd=root)
         if js_res:
             root_checks.append(js_res)
+        lint_res = _lint_js_files(portal_js, root=root, cwd=root)
+        if lint_res:
+            root_checks.append(lint_res)
         if (root / "tests").is_dir():
             root_checks.append(
                 _run_check(
@@ -162,19 +227,26 @@ def run_suite_tests(
                     env=_env_with_pythonpath([root, core_dir]),
                 )
             )
-        targets["root"] = {"ok": _tally(root_checks), "checks": root_checks}
+        ok, p, f, s = _summarize_checks(root_checks)
+        return {"ok": ok, "checks": root_checks}, p, f, s
 
-    # 2. Shared toolbox-core checks
-    if include_core and core_dir.is_dir():
+    def _run_core_target() -> tuple[dict[str, Any], int, int, int]:
         core_checks: list[dict[str, Any]] = []
         ruff_cmd = _find_ruff_cmd(root, root_python)
         if ruff_cmd:
-            core_checks.append(_run_check("ruff", [*ruff_cmd, "check", str(core_dir)], cwd=root))
+            ruff_args = [*ruff_cmd, "check"]
+            if ruff_config.is_file():
+                ruff_args.extend(["--config", str(ruff_config)])
+            ruff_args.append(str(core_dir))
+            core_checks.append(_run_check("ruff", ruff_args, cwd=core_dir))
         core_ui_static = core_dir / "toolbox_core" / "ui" / "static"
-        core_js = sorted(core_ui_static.rglob("*.js")) if core_ui_static.is_dir() else []
+        core_js = _iter_js_files(core_ui_static)
         core_js_res = _check_js_files(core_js, cwd=core_dir)
         if core_js_res:
             core_checks.append(core_js_res)
+        core_lint_res = _lint_js_files(core_js, root=root, cwd=core_dir)
+        if core_lint_res:
+            core_checks.append(core_lint_res)
         if (core_dir / "tests").is_dir():
             core_checks.append(
                 _run_check(
@@ -184,27 +256,28 @@ def run_suite_tests(
                     env=_env_with_pythonpath([core_dir]),
                 )
             )
-        targets["toolbox-core"] = {"ok": _tally(core_checks), "checks": core_checks}
+        ok, p, f, s = _summarize_checks(core_checks)
+        return {"ok": ok, "checks": core_checks}, p, f, s
 
-    # 3. Selected or all catalog apps
     selected_keys = [cat.get(k).key for k in app_keys] if app_keys else list(cat.apps.keys())
     explicit_apps = bool(app_keys)
 
-    for key in selected_keys:
+    def _run_app_target(key: str) -> tuple[dict[str, Any], int, int, int]:
         spec = cat.get(key)
         app_dir = spec.app_dir(root)
         if not app_dir.is_dir():
             if explicit_apps:
-                targets["apps"][key] = {
-                    "ok": False,
-                    "status": "error",
-                    "checks": [{"name": "app_dir", "ok": False, "output": f"App directory missing: {app_dir}"}],
-                }
-                failed += 1
-            else:
-                targets["apps"][key] = {"ok": True, "status": "skipped", "reason": "app directory absent", "checks": []}
-                skipped += 1
-            continue
+                return (
+                    {
+                        "ok": False,
+                        "status": "error",
+                        "checks": [{"name": "app_dir", "ok": False, "output": f"App directory missing: {app_dir}"}],
+                    },
+                    0,
+                    1,
+                    0,
+                )
+            return {"ok": True, "status": "skipped", "reason": "app directory absent", "checks": []}, 0, 0, 1
 
         app_checks: list[dict[str, Any]] = []
         venv_py = app_dir / ".venv" / "bin" / "python"
@@ -215,10 +288,13 @@ def run_suite_tests(
         if ruff_cmd and app_lint_dirs:
             app_checks.append(_run_check("ruff", [*ruff_cmd, "check", *app_lint_dirs], cwd=app_dir))
 
-        static_js = sorted((app_dir / "app" / "static").glob("*.js")) if (app_dir / "app" / "static").is_dir() else []
+        static_js = _iter_js_files(app_dir / "app" / "static")
         js_res = _check_js_files(static_js, cwd=app_dir)
         if js_res:
             app_checks.append(js_res)
+        lint_res = _lint_js_files(static_js, root=root, cwd=app_dir)
+        if lint_res:
+            app_checks.append(lint_res)
 
         if (app_dir / "tests").is_dir():
             if venv_py.is_file() or explicit_apps:
@@ -235,12 +311,53 @@ def run_suite_tests(
                     {"name": "pytest", "ok": True, "skipped": True, "reason": "app .venv not installed"}
                 )
 
-        app_ok = _tally(app_checks)
-        targets["apps"][key] = {
-            "ok": app_ok,
-            "status": "ok" if app_ok else "error",
-            "checks": app_checks,
-        }
+        ok, p, f, s = _summarize_checks(app_checks)
+        return {"ok": ok, "status": "ok" if ok else "error", "checks": app_checks}, p, f, s
+
+    jobs: list[tuple[str, Callable[[], tuple[dict[str, Any], int, int, int]]]] = []
+    if include_root:
+        jobs.append(("__root__", _run_root_target))
+    if include_core and core_dir.is_dir():
+        jobs.append(("__core__", _run_core_target))
+    for key in selected_keys:
+        jobs.append((f"app:{key}", lambda k=key: _run_app_target(k)))
+
+    workers = max_workers if max_workers is not None else min(8, max(2, os.cpu_count() or 4))
+    workers = max(1, min(workers, len(jobs) or 1))
+
+    results: dict[str, tuple[dict[str, Any], int, int, int]] = {}
+    if workers <= 1 or len(jobs) <= 1:
+        for job_id, fn in jobs:
+            results[job_id] = fn()
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            future_map = {pool.submit(fn): job_id for job_id, fn in jobs}
+            for fut in concurrent.futures.as_completed(future_map):
+                results[future_map[fut]] = fut.result()
+
+    targets: dict[str, Any] = {"apps": {}}
+    passed = 0
+    failed = 0
+    skipped = 0
+
+    if "__root__" in results:
+        res, p, f, s = results["__root__"]
+        targets["root"] = res
+        passed += p
+        failed += f
+        skipped += s
+    if "__core__" in results:
+        res, p, f, s = results["__core__"]
+        targets["toolbox-core"] = res
+        passed += p
+        failed += f
+        skipped += s
+    for key in selected_keys:
+        res, p, f, s = results[f"app:{key}"]
+        targets["apps"][key] = res
+        passed += p
+        failed += f
+        skipped += s
 
     overall_ok = failed == 0
     return {

@@ -1,6 +1,7 @@
 /* Personal Toolbox Shared UI Chassis — D8-A Fingernail-Free Clean Contrast Toasts & 5s Undo */
 
 import { tbIcon } from "./icons.js";
+import { animateExit } from "./motion.js";
 
 const HAS_NATIVE_POPOVER =
   typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
@@ -192,9 +193,20 @@ export function showToast(
     }
   };
 
-  const removeEl = () => {
-    toast.remove();
-    cleanupHostIfEmpty();
+  const removeEl = ({ immediate = false } = {}) => {
+    if (immediate) {
+      toast.remove();
+      cleanupHostIfEmpty();
+      return;
+    }
+    animateExit(
+      toast,
+      () => {
+        toast.remove();
+        cleanupHostIfEmpty();
+      },
+      { attr: "data-closing", timeoutMs: 220 },
+    );
   };
 
   const commitAndDismiss = (fromManualClose = false) => {
@@ -257,25 +269,40 @@ export function showToast(
       keepaliveMethod,
       onCommit,
       cancelTimer,
-      dismissEl: removeEl,
+      dismissEl: () => removeEl({ immediate: true }),
     });
   }
 
   const pause = () => {
     if (finished || timerId === null) return;
     cancelTimer();
-    const elapsed = performance.now() - startedAt;
-    remainingMs = Math.max(250, remainingMs - elapsed);
+    if (startedAt > 0) {
+      const elapsed = performance.now() - startedAt;
+      remainingMs = Math.max(250, remainingMs - elapsed);
+      startedAt = 0;
+    }
+    toast.dataset.paused = "true";
   };
 
   const schedule = () => {
     if (finished || hovered || focused) return;
     cancelTimer();
+    if (document.querySelector("dialog:modal")) {
+      startedAt = 0;
+      toast.dataset.paused = "true";
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        schedule();
+      }, 500);
+      return;
+    }
+    delete toast.dataset.paused;
     startedAt = performance.now();
     timerId = window.setTimeout(() => {
       timerId = null;
       if (document.querySelector("dialog:modal")) {
-        remainingMs = 800;
+        startedAt = 0;
+        toast.dataset.paused = "true";
         schedule();
         return;
       }
@@ -283,14 +310,21 @@ export function showToast(
     }, remainingMs);
   };
 
-  toast.addEventListener("mouseenter", () => {
-    hovered = true;
-    pause();
-  });
-  toast.addEventListener("mouseleave", () => {
-    hovered = false;
-    schedule();
-  });
+  const canHover =
+    typeof window === "undefined" ||
+    typeof window.matchMedia !== "function" ||
+    window.matchMedia("(hover: hover)").matches;
+
+  if (canHover) {
+    toast.addEventListener("mouseenter", () => {
+      hovered = true;
+      pause();
+    });
+    toast.addEventListener("mouseleave", () => {
+      hovered = false;
+      schedule();
+    });
+  }
   toast.addEventListener("focusin", () => {
     focused = true;
     pause();

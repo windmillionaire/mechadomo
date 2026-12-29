@@ -13,8 +13,10 @@ from toolbox_core.testing import (
     assert_ux_and_autofill_hygiene,
     audit_cache_bust_versions,
     audit_chrome_glyphs,
+    audit_dom_id_parity,
     audit_feedback_and_proposals,
     audit_ios_antizoom_css,
+    audit_js_api_routes,
     audit_js_syntax,
     audit_no_manual_theme_toggles,
     audit_public_repo_hygiene,
@@ -362,3 +364,72 @@ def test_contract_point_13_js_syntax(tmp_path: Path) -> None:
     assert len(v) == 1 and "broken.js" in v[0]
     with pytest.raises(AssertionError, match="broken.js"):
         assert_toolbox_app_contract(app_root, app_key="demo", check_js_syntax=True)
+
+
+def test_recursive_static_audits_and_cross_module_dom_ids(tmp_path: Path) -> None:
+    app_root = _write_full_contract_app(tmp_path / "split-app", with_chassis=True)
+    js_sub = app_root / "app" / "static" / "js"
+    js_sub.mkdir()
+    (js_sub / "dom.js").write_text(
+        "export const $ = (id) => document.getElementById(id);\n",
+        encoding="utf-8",
+    )
+    (js_sub / "view.js").write_text(
+        'import { $ } from "./dom.js";\n'
+        'export function broken() {\n'
+        '  alert("nope");\n'
+        '  return $("nonexistent-dom-id");\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    dom_v = audit_dom_id_parity(app_root / "app" / "static")
+    assert dom_v and "nonexistent-dom-id" in dom_v[0]
+    with pytest.raises(AssertionError, match="js/view.js"):
+        assert_toolbox_app_contract(app_root, app_key="demo", strict_ui_chassis=True)
+
+
+def test_contract_point_14_js_api_route_cross_check_with_routers(tmp_path: Path) -> None:
+    app_root = _write_full_contract_app(tmp_path / "api-routes", with_chassis=True)
+    routes_dir = app_root / "app" / "routes"
+    routes_dir.mkdir()
+    (routes_dir / "__init__.py").write_text("", encoding="utf-8")
+    (routes_dir / "items.py").write_text(
+        "from fastapi import APIRouter\n"
+        'router = APIRouter(prefix="/api/items")\n'
+        '@router.get("")\n'
+        "def list_items(): return []\n"
+        '@router.delete("/{item_id}")\n'
+        "def delete_item(item_id: int): return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    (app_root / "app" / "main.py").write_text(
+        (app_root / "app" / "main.py").read_text(encoding="utf-8")
+        + "\nfrom toolbox_core.app_routes import register_auth_routes\n"
+        + "register_auth_routes(app)\n",
+        encoding="utf-8",
+    )
+    js_sub = app_root / "app" / "static" / "js"
+    js_sub.mkdir()
+    (js_sub / "api.js").write_text(
+        'export async function okCalls(id, qs) {\n'
+        '  await fetch("/api/items");\n'
+        '  await fetch(`/api/items/${encodeURIComponent(id)}`);\n'
+        '  await fetch(`/api/items${qs}`);\n'
+        '  await fetch("/api/auth/logout", { method: "POST" });\n'
+        '  const isAuth = "/api/auth/";\n'
+        '  return isAuth;\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    assert audit_js_api_routes(app_root) == []
+
+    # Add a typo route in a nested module — caught immediately!
+    (js_sub / "api.js").write_text(
+        (js_sub / "api.js").read_text(encoding="utf-8")
+        + '\nexport const bad = () => fetch("/api/iteems/typo");\n',
+        encoding="utf-8",
+    )
+    v = audit_js_api_routes(app_root)
+    assert len(v) == 1 and "js/api.js" in v[0] and "/api/iteems/typo" in v[0]
+    with pytest.raises(AssertionError, match="/api/iteems/typo"):
+        assert_toolbox_app_contract(app_root, app_key="demo", strict_ui_chassis=True)

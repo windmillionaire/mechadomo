@@ -940,30 +940,11 @@
   }
 
   .exp-progress {
-    appearance: none;
-    border: 0;
-    overflow: clip;
-    display: block;
-    inline-size: 100%;
     block-size: 7px;
-    border-radius: var(--radius-pill);
-    background: var(--surface-2);
   }
 
-  .exp-progress::-webkit-progress-bar {
-    background: transparent;
-  }
-
-  .exp-progress::-webkit-progress-value {
+  .exp-progress-fill {
     background: var(--accent);
-    border-radius: var(--radius-pill);
-    transition: inline-size 300ms ease;
-  }
-
-  .exp-progress::-moz-progress-bar {
-    background: var(--accent);
-    border-radius: var(--radius-pill);
-    transition: inline-size 300ms ease;
   }
 
   .exp-impact-preview {
@@ -1007,6 +988,10 @@
   }
 
   .timeline-disclosure-summary::-webkit-details-marker {
+    display: none;
+  }
+
+  .timeline-disclosure > .timeline-disclosure-summary::before {
     display: none;
   }
 
@@ -1303,14 +1288,15 @@
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    padding: 0.8rem 1rem;
+    padding: 0.45rem 0.7rem;
   }
 
-  .catalog-disclosure summary {
+  .catalog-disclosure > summary {
     cursor: pointer;
     font-weight: 600;
     font-size: 0.92rem;
     color: var(--muted);
+    padding: 0.35rem 0.3rem;
   }
 
   .full-catalog-list {
@@ -1990,8 +1976,12 @@
     }
 
     #advisor-pane {
-      top: var(--vv-offset-top, 0px);
-      height: var(--app-height, 100dvh);
+      top: var(--tb-vv-offset-top, 0px);
+      height: var(--tb-vv-height, 100dvh);
+    }
+
+    :root[data-kb-open="true"] .log-sticky-bar {
+      position: static;
     }
   }
 

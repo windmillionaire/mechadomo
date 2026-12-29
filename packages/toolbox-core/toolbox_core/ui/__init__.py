@@ -49,6 +49,7 @@ _CORE_SW_UI_ASSETS: tuple[str, ...] = (
     "advisor.css",
     "icons.svg",
     "ui.js",
+    "motion.js",
     "icons.js",
     "suite.js",
     "dialog.js",
@@ -685,6 +686,33 @@ def _app_static_digest(app_static_dir: Path | None) -> str:
     return hasher.hexdigest()[:12]
 
 
+def app_static_asset_urls(
+    static_dir: Path | str,
+    static_url: Callable[[str], str],
+    *,
+    extensions: tuple[str, ...] = (".js", ".css"),
+    exclude_names: tuple[str, ...] = ("sw.js",),
+) -> list[str]:
+    """Return sorted content-hashed ``static_url(...)`` paths for all matching static assets (recursive)."""
+    root = Path(static_dir).expanduser()
+    if not root.is_dir():
+        return []
+    ext_set = {e.lower() if e.startswith(".") else f".{e.lower()}" for e in extensions}
+    excluded = set(exclude_names)
+    urls: list[str] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        rel = path.relative_to(root)
+        if any(part.startswith(".") or part == "__pycache__" for part in rel.parts):
+            continue
+        if path.name in excluded:
+            continue
+        if path.suffix.lower() in ext_set:
+            urls.append(static_url(rel.as_posix()))
+    return urls
+
+
 def sw_response(
     app_key: str,
     *,
@@ -692,19 +720,29 @@ def sw_response(
     extra_precache: list[str] | None = None,
     extra_routes_js: str = "",
     prefix: str = "/_toolbox/ui",
+    static_url: Callable[[str], str] | None = None,
+    auto_precache_static: bool = False,
 ) -> Response:
     """Generate a Wake-Portal-aware ``/sw.js`` Response with automatic cache invalidation.
 
     Computes ``SHELL_CACHE`` from ``get_ui_version_hash()`` + optional ``app_static_dir``
     mtime/size digest, precaches all core ``/_toolbox/ui/v/<hash>/*`` assets plus
-    ``extra_precache``, serves versioned UI assets Cache-First, and delegates 2.8s
-    Network-First Wake-Portal fallbacks and ``pushsubscriptionchange`` to ``sw-runtime.js``.
+    ``extra_precache`` (and recursively all split app JS/CSS modules when
+    ``auto_precache_static=True`` with ``static_url``), serves versioned UI assets
+    Cache-First, and delegates 2.8s Network-First Wake-Portal fallbacks and
+    ``pushsubscriptionchange`` to ``sw-runtime.js``.
     """
     clean_key = re.sub(r"[^a-z0-9-]+", "-", str(app_key or "toolbox").strip().lower()).strip("-") or "toolbox"
     clean_prefix = _normalize_prefix(prefix)
     ui_hash = get_ui_version_hash()
     app_digest = _app_static_digest(app_static_dir)
     extra_list = [str(u) for u in (extra_precache or []) if str(u).strip()]
+    if auto_precache_static and app_static_dir is not None and static_url is not None:
+        seen = set(extra_list)
+        for url in app_static_asset_urls(app_static_dir, static_url):
+            if url not in seen:
+                extra_list.append(url)
+                seen.add(url)
     extra_js = str(extra_routes_js or "").strip()
 
     digest_input = json.dumps(
@@ -784,6 +822,7 @@ def create_lab_app() -> FastAPI:
 __all__ = [
     "UI_DIR",
     "UI_STATIC_DIR",
+    "app_static_asset_urls",
     "create_lab_app",
     "get_app_accent",
     "get_ui_version_hash",

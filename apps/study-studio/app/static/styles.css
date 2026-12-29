@@ -307,10 +307,17 @@
 
   .quota-bar-fill {
     block-size: 100%;
-    inline-size: 0%;
+    inline-size: 100%;
     border-radius: 3px;
     background: var(--ok);
-    transition: width 180ms ease;
+    transform-origin: left center;
+    transform: scaleX(var(--progress, 0));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .quota-bar-fill {
+      transition: transform var(--dur-med) var(--ease-standard);
+    }
   }
 
   .quota-bar-fill.warm {
@@ -525,13 +532,21 @@
   .pinned-popover {
     min-inline-size: 270px;
     max-inline-size: min(360px, calc(100vw - 16px));
-    max-block-size: min(380px, 65dvh);
+    max-block-size: min(380px, calc(var(--tb-vv-height, 100dvh) - 96px));
     overflow-y: auto;
   }
 
   .new-artifact-popover {
     min-inline-size: 245px;
     max-inline-size: min(300px, calc(100vw - 16px));
+    max-block-size: calc(var(--tb-vv-height, 100dvh) - 96px);
+    overflow-y: auto;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .study-popover {
+      transition-duration: var(--dur-reduced);
+    }
   }
 
   @supports (position-area: block-end) {
@@ -869,6 +884,17 @@
     color: var(--text);
     box-shadow: var(--shadow-overlay);
     max-inline-size: calc(100vw - 16px);
+    opacity: 1;
+    transition: opacity var(--dur-fast) var(--ease-standard);
+    @starting-style {
+      opacity: 0;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .selection-ask-popover {
+      transition-duration: var(--dur-reduced);
+    }
   }
 
   .selection-ask-btn {
@@ -1386,6 +1412,10 @@
     border-top: 1px solid var(--border);
   }
 
+  :root[data-kb-open="true"] .composer {
+    padding-bottom: 0.55rem;
+  }
+
   .composer-inner {
     inline-size: 100%;
     display: flex;
@@ -1652,6 +1682,18 @@
     inline-size: 100%;
     border: 0;
     background: var(--bg);
+    color-scheme: light dark;
+    opacity: 1;
+  }
+
+  .artifact-frame.is-loading {
+    opacity: 0;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .artifact-frame {
+      transition: opacity var(--dur-med) var(--ease-standard);
+    }
   }
 
   .app-shell.artifact-expanded .topbar {
@@ -1740,16 +1782,29 @@
 
     .sidebar {
       position: fixed;
-      inset-block: 0;
+      inset-block-start: var(--tb-vv-offset-top, 0px);
       inset-inline-start: 0;
       inline-size: min(300px, 86vw);
+      block-size: var(--tb-vv-height, 100dvh);
+      max-block-size: var(--tb-vv-height, 100dvh);
       z-index: var(--z-drawer);
       box-shadow: var(--shadow-overlay);
+      overscroll-behavior: contain;
       transform: translateX(-100%);
       visibility: hidden;
-      transition: transform 0.18s ease, visibility 0.18s ease;
+      transition: transform var(--dur-med) var(--ease-standard), visibility var(--dur-med) ease;
       padding-top: max(0.85rem, env(safe-area-inset-top, 0px));
       padding-bottom: calc(0.85rem + env(safe-area-inset-bottom, 0px));
+    }
+
+    :root[data-kb-open="true"] .sidebar {
+      padding-bottom: 0.85rem;
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .sidebar {
+        transition-duration: var(--dur-reduced);
+      }
     }
 
     .workspace.drawer-open > #sidebar {

@@ -4,13 +4,16 @@ import {
   disableAutofill,
   fetchBootstrap,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
   initGoogleSignIn,
   initPaneResizer,
   initShortcutsDialog,
+  observeResize,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -19,6 +22,7 @@ import {
   renderTurnFooter,
   sanitizeStreamingProposals,
   showToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -202,6 +206,9 @@ let _advisorDrawer = null;
 let _chatAutoScroll = null;
 let _shortcutsCtrl = null;
 let _activeLeafletMap = null;
+let _activeLeafletLayers = null;
+let _activeLeafletCanvas = null;
+let _activeLeafletResizeObs = null;
 let _advisorThreadsInFlight = null;
 let _addFile = null;
 let _addAbort = null;
@@ -536,8 +543,10 @@ function setActiveTab(nextTab) {
     else btn.removeAttribute("aria-current");
   });
 
-  ["now", "saved", "discover"].forEach((t) => {
-    $(`panel-${t}`).hidden = t !== valid;
+  swapPanel($("workspace-main"), () => {
+    ["now", "saved", "discover"].forEach((t) => {
+      $(`panel-${t}`).hidden = t !== valid;
+    });
   });
 
   if (valid === "saved" && state.mode === "place" && state.placesView === "map") {
@@ -1111,20 +1120,38 @@ function buildPlaceCard(place) {
 
 function renderPlacesList() {
   const container = $("places-list");
-  container.replaceChildren();
-  if (!state.places.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "No matching places yet. Use + to add a spot or try Discover.";
-    container.append(empty);
-    return;
-  }
-  for (const p of state.places) {
-    container.append(buildPlaceCard(p));
-  }
+  preserveViewportState($("workspace-main"), () => {
+    container.replaceChildren();
+    if (!state.places.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No matching places yet. Use + to add a spot or try Discover.";
+      container.append(empty);
+      return;
+    }
+    for (const p of state.places) {
+      container.append(buildPlaceCard(p));
+    }
+  }, { focusContainer: container });
 }
 
 function destroyLeafletMap() {
+  if (_activeLeafletResizeObs) {
+    try {
+      _activeLeafletResizeObs.disconnect();
+    } catch {
+      // ignore
+    }
+    _activeLeafletResizeObs = null;
+  }
+  if (_activeLeafletLayers) {
+    try {
+      _activeLeafletLayers.clearLayers();
+    } catch {
+      // ignore
+    }
+    _activeLeafletLayers = null;
+  }
   if (_activeLeafletMap) {
     try {
       _activeLeafletMap.remove();
@@ -1133,17 +1160,18 @@ function destroyLeafletMap() {
     }
     _activeLeafletMap = null;
   }
+  _activeLeafletCanvas = null;
 }
 
 function renderPlacesMap() {
-  destroyLeafletMap();
   const container = $("places-map-container");
-  container.replaceChildren();
 
   const valid = state.places.filter(
     (p) => typeof p.lat === "number" && typeof p.lng === "number" && !Number.isNaN(p.lat) && !Number.isNaN(p.lng),
   );
   if (!valid.length) {
+    destroyLeafletMap();
+    container.replaceChildren();
     const empty = document.createElement("div");
     empty.className = "map-empty";
     empty.textContent = "No places in this filter have coordinates yet. Add a place with + or click Refresh Places Info.";
@@ -1151,6 +1179,8 @@ function renderPlacesMap() {
     return;
   }
   if (typeof window.L === "undefined") {
+    destroyLeafletMap();
+    container.replaceChildren();
     const fallback = document.createElement("div");
     fallback.className = "map-empty";
     fallback.textContent = "Leaflet map tiles unavailable right now. Use the Maps links on each place card.";
@@ -1158,18 +1188,40 @@ function renderPlacesMap() {
     return;
   }
 
-  const canvas = document.createElement("div");
-  canvas.className = "leaflet-canvas";
-  container.append(canvas);
-
   const L = window.L;
-  const map = L.map(canvas, { scrollWheelZoom: false });
-  _activeLeafletMap = map;
+  let map = _activeLeafletMap;
+  let layerGroup = _activeLeafletLayers;
+  const canReuse = Boolean(map && layerGroup && _activeLeafletCanvas && container.contains(_activeLeafletCanvas));
 
-  L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-    maxZoom: 18,
-    attribution: "&copy; OpenStreetMap contributors",
-  }).addTo(map);
+  if (!canReuse) {
+    destroyLeafletMap();
+    container.replaceChildren();
+    const canvas = document.createElement("div");
+    canvas.className = "leaflet-canvas";
+    container.append(canvas);
+
+    map = L.map(canvas, { scrollWheelZoom: false });
+    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18,
+      attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(map);
+    layerGroup = L.layerGroup().addTo(map);
+
+    _activeLeafletMap = map;
+    _activeLeafletLayers = layerGroup;
+    _activeLeafletCanvas = canvas;
+    _activeLeafletResizeObs = observeResize(container, () => {
+      if (_activeLeafletMap) {
+        try {
+          _activeLeafletMap.invalidateSize();
+        } catch {
+          // ignore
+        }
+      }
+    });
+  } else {
+    layerGroup.clearLayers();
+  }
 
   const bounds = [];
   for (const p of valid) {
@@ -1181,7 +1233,7 @@ function renderPlacesMap() {
       weight: 2,
       opacity: 1,
       fillOpacity: 0.92,
-    }).addTo(map);
+    }).addTo(layerGroup);
 
     const pop = document.createElement("div");
     pop.className = "map-popup";
@@ -1210,13 +1262,13 @@ function renderPlacesMap() {
   } else {
     map.fitBounds(bounds, { padding: [36, 36], maxZoom: 14 });
   }
-  window.setTimeout(() => {
+  requestAnimationFrame(() => {
     try {
-      map.invalidateSize();
+      if (_activeLeafletMap === map) map.invalidateSize();
     } catch {
       // ignore
     }
-  }, 80);
+  });
 }
 
 // ── Tab 2 (Saved): EVENTS Timeline ───────────────────────────────────────────
@@ -1376,70 +1428,72 @@ function buildEventCard(ev) {
 
 function renderEventsTimeline() {
   const wrap = $("events-timeline");
-  wrap.replaceChildren();
-  if (!state.events.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-state";
-    empty.textContent = "No matching events in this window. Tap + to add a flyer or link, or try Discover.";
-    wrap.append(empty);
-    return;
-  }
-
-  if (state.eventFilters.window === "archive" || state.eventFilters.month) {
-    const list = document.createElement("div");
-    list.className = "shelf-list";
-    for (const ev of state.events) list.append(buildEventCard(ev));
-    wrap.append(list);
-    return;
-  }
-
-  const today = parsePlainDate(localTodayIso());
-  const groups = {
-    "This Week": [],
-    "This Month": [],
-    "Next Month": [],
-    "Later & Ongoing": [],
-  };
-
-  for (const ev of state.events) {
-    const sd = parsePlainDate(ev.start_date);
-    if (!sd || !today) {
-      groups["Later & Ongoing"].push(ev);
-      continue;
+  preserveViewportState($("workspace-main"), () => {
+    wrap.replaceChildren();
+    if (!state.events.length) {
+      const empty = document.createElement("div");
+      empty.className = "empty-state";
+      empty.textContent = "No matching events in this window. Tap + to add a flyer or link, or try Discover.";
+      wrap.append(empty);
+      return;
     }
-    const dStart = typeof ev.days_until_start === "number" ? ev.days_until_start : 999;
-    if (dStart <= 7 || ev.closing_soon) {
-      groups["This Week"].push(ev);
-    } else if (sd.year === today.year && sd.month === today.month) {
-      groups["This Month"].push(ev);
-    } else if (
-      (today.month === 12 && sd.year === today.year + 1 && sd.month === 1) ||
-      (sd.year === today.year && sd.month === today.month + 1)
-    ) {
-      groups["Next Month"].push(ev);
-    } else {
-      groups["Later & Ongoing"].push(ev);
-    }
-  }
 
-  for (const [label, items] of Object.entries(groups)) {
-    if (!items.length) continue;
-    const sec = document.createElement("div");
-    sec.className = "timeline-group";
-    const bar = document.createElement("div");
-    bar.className = "section-bar";
-    const h = document.createElement("h2");
-    h.textContent = label;
-    const cnt = document.createElement("span");
-    cnt.className = "muted tiny num";
-    cnt.textContent = String(items.length);
-    bar.append(h, cnt);
-    const list = document.createElement("div");
-    list.className = "shelf-list";
-    for (const ev of items) list.append(buildEventCard(ev));
-    sec.append(bar, list);
-    wrap.append(sec);
-  }
+    if (state.eventFilters.window === "archive" || state.eventFilters.month) {
+      const list = document.createElement("div");
+      list.className = "shelf-list";
+      for (const ev of state.events) list.append(buildEventCard(ev));
+      wrap.append(list);
+      return;
+    }
+
+    const today = parsePlainDate(localTodayIso());
+    const groups = {
+      "This Week": [],
+      "This Month": [],
+      "Next Month": [],
+      "Later & Ongoing": [],
+    };
+
+    for (const ev of state.events) {
+      const sd = parsePlainDate(ev.start_date);
+      if (!sd || !today) {
+        groups["Later & Ongoing"].push(ev);
+        continue;
+      }
+      const dStart = typeof ev.days_until_start === "number" ? ev.days_until_start : 999;
+      if (dStart <= 7 || ev.closing_soon) {
+        groups["This Week"].push(ev);
+      } else if (sd.year === today.year && sd.month === today.month) {
+        groups["This Month"].push(ev);
+      } else if (
+        (today.month === 12 && sd.year === today.year + 1 && sd.month === 1) ||
+        (sd.year === today.year && sd.month === today.month + 1)
+      ) {
+        groups["Next Month"].push(ev);
+      } else {
+        groups["Later & Ongoing"].push(ev);
+      }
+    }
+
+    for (const [label, items] of Object.entries(groups)) {
+      if (!items.length) continue;
+      const sec = document.createElement("div");
+      sec.className = "timeline-group";
+      const bar = document.createElement("div");
+      bar.className = "section-bar";
+      const h = document.createElement("h2");
+      h.textContent = label;
+      const cnt = document.createElement("span");
+      cnt.className = "muted tiny num";
+      cnt.textContent = String(items.length);
+      bar.append(h, cnt);
+      const list = document.createElement("div");
+      list.className = "shelf-list";
+      for (const ev of items) list.append(buildEventCard(ev));
+      sec.append(bar, list);
+      wrap.append(sec);
+    }
+  }, { focusContainer: wrap });
 }
 
 // ── Tab 3: DISCOVER (Mode-Aware via Topbar Switch + Area Chips & Location Modal) ─
@@ -2505,12 +2559,10 @@ function openAddDialog({ source = "autofill", prefillText = "", prefillFile = nu
   }
 
   syncAddDialogUi();
-  openDialog($("add-dialog"));
+  openDialog($("add-dialog"), { initialFocus: source === "location" ? null : $("add-text") });
 
   if (source === "location") {
     loadMyLocationSpots(state.nearbyChooser.radiusM || 75);
-  } else {
-    $("add-text").focus();
   }
 }
 
@@ -2826,7 +2878,7 @@ function initAddDialog() {
           renderNearbyChooserList();
         }
       } else {
-        textInput.focus({ preventScroll: true });
+        focusIfFinePointer(textInput);
       }
     });
   });
@@ -2839,7 +2891,7 @@ function initAddDialog() {
       $("add-kind-input").value = btn.dataset.addKind || "auto";
       syncAddDialogUi();
       if (e.detail > 0 && document.activeElement !== textInput) {
-        textInput.focus({ preventScroll: true });
+        focusIfFinePointer(textInput);
       }
     });
   });
@@ -3083,8 +3135,7 @@ function openEditDialog({ editPlace = null, editEvent = null } = {}) {
 
   syncEditEntityUi();
   setBtnLoading($("edit-save-btn"), false);
-  openDialog($("edit-dialog"));
-  $("edit-name-input").focus();
+  openDialog($("edit-dialog"), { initialFocus: $("edit-name-input") });
 }
 
 // ── Place Detail & Visit Log Modal ───────────────────────────────────────────
@@ -4151,7 +4202,9 @@ function wireEvents() {
   $("places-filters-toggle-btn").addEventListener("click", () => {
     const drawer = $("places-filters-drawer");
     const open = drawer.hidden;
-    drawer.hidden = !open;
+    swapPanel(drawer.parentElement, () => {
+      drawer.hidden = !open;
+    }, { revealSelector: "#places-filters-drawer" });
     $("places-filters-toggle-btn").setAttribute("aria-expanded", String(open));
   });
 
@@ -4221,7 +4274,9 @@ function wireEvents() {
   $("events-filters-toggle-btn").addEventListener("click", () => {
     const drawer = $("events-filters-drawer");
     const open = drawer.hidden;
-    drawer.hidden = !open;
+    swapPanel(drawer.parentElement, () => {
+      drawer.hidden = !open;
+    }, { revealSelector: "#events-filters-drawer" });
     $("events-filters-toggle-btn").setAttribute("aria-expanded", String(open));
   });
   document.querySelectorAll("#events-window-chips button").forEach((btn) => {
@@ -4437,7 +4492,7 @@ function wireEvents() {
     const form = $("place-notes-form");
     const open = form.hidden;
     form.hidden = !open;
-    if (open) $("place-notes-input").focus();
+    if (open) focusIfFinePointer($("place-notes-input"));
   });
   $("place-notes-cancel-btn").addEventListener("click", () => {
     $("place-notes-form").hidden = true;
@@ -4472,7 +4527,7 @@ function wireEvents() {
     const form = $("event-notes-form");
     const open = form.hidden;
     form.hidden = !open;
-    if (open) $("event-notes-input").focus();
+    if (open) focusIfFinePointer($("event-notes-input"));
   });
   $("event-notes-cancel-btn").addEventListener("click", () => {
     $("event-notes-form").hidden = true;
@@ -4495,7 +4550,7 @@ function wireEvents() {
     if (open) {
       $("visit-date-input").value = localTodayIso();
       $("visit-notes-input").value = "";
-      $("visit-date-input").focus();
+      focusIfFinePointer($("visit-date-input"));
     }
   });
   $("visit-cancel-btn").addEventListener("click", () => {
@@ -4535,7 +4590,7 @@ function wireEvents() {
     const form = $("event-notes-form");
     const open = form.hidden;
     form.hidden = !open;
-    if (open) $("event-notes-input").focus();
+    if (open) focusIfFinePointer($("event-notes-input"));
   });
   $("event-notes-cancel-btn").addEventListener("click", () => {
     $("event-notes-form").hidden = true;
@@ -4562,7 +4617,7 @@ function wireEvents() {
     state.advisorMessages = [];
     renderThreadSelect();
     renderAdvisorMessages();
-    $("advisor-input").focus();
+    focusIfFinePointer($("advisor-input"));
   });
   $("chat-thread-select").addEventListener("change", async (e) => {
     state.advisorThreadId = e.target.value;
@@ -4628,7 +4683,13 @@ async function init() {
     closeBtn: $("chat-close-btn"),
     appShell: $("app-shell"),
     storageKeyOpen: LS.advisorOpen,
-    onOpen: () => ensureAdvisorLoaded(),
+    onOpen: () => {
+      ensureAdvisorLoaded();
+      requestAnimationFrame(() => _activeLeafletMap?.invalidateSize());
+    },
+    onClose: () => {
+      requestAnimationFrame(() => _activeLeafletMap?.invalidateSize());
+    },
   });
 
   _chatAutoScroll = initChatAutoScroll($("advisor-messages"));

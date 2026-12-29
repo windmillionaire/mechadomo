@@ -23,8 +23,8 @@
     "elevation": ["--shadow-none", "--shadow-card", "--shadow-overlay"],
     "radii": ["--radius-xs", "--radius-sm", "--radius", "--radius-lg", "--radius-pill"],
     "spacing": ["--space-1", "--space-2", "--space-3", "--space-4", "--space-5", "--space-6", "--space-8"],
-    "motion": ["--dur-fast", "--dur-med", "--ease-out", "--ease-spring"],
-    "layout": ["--target-size", "--topbar-min-h", "--advisor-width", "--sidebar-width", "--chat-pane-pct"],
+    "motion": ["--dur-fast", "--dur-exit", "--dur-med", "--dur-reduced", "--ease-out", "--ease-standard", "--ease-exit", "--ease-spring"],
+    "layout": ["--target-size", "--topbar-min-h", "--bottom-nav-height", "--advisor-width", "--sidebar-width", "--chat-pane-pct", "--tb-vv-height", "--tb-vv-bottom-inset", "--tb-vv-offset-top", "--tb-dialog-max-h"],
     "z_index": ["--z-tabs", "--z-resizer", "--z-topbar", "--z-scrim", "--z-drawer", "--z-toast"]
   },
   "atom_classes": {
@@ -34,7 +34,8 @@
     "toggles": ["input[type=\"checkbox\"][role=\"switch\"]", ".tb-switch", ".tb-switch-row", ".tb-segmented"],
     "navigation_and_badges": [".tabs-bar-wrap", ".tabs-bar", ".tab-btn", ".tb-chip-bar", ".tb-chip", ".badge", ".tb-badge", ".pill", ".pill-ok", ".pill-warn", ".pill-danger", ".pill-accent", ".badge-quiet", ".badge-dot", ".tb-dot-diamond", ".tb-dot-square", ".tb-count", ".tab-badge", ".count-pill", ".tb-count-accent"],
     "topbar_and_suite": [".topbar", ".topbar-left", ".topbar-right", ".brand-name", ".advisor-toggle-btn", ".suite-popover", ".suite-grid", ".suite-tile", ".suite-dot", ".suite-row", ".suite-email", ".suite-logout"],
-    "dialogs_and_autofill": ["dialog.tb-dialog", ".modal-shell", ".modal-head", ".modal-body", ".modal-foot", ".autofill-dropzone", ".autofill-preview-chip", ".autofill-status", ".tb-autofilled"],
+    "dialogs_and_autofill": ["dialog.tb-dialog", "dialog.tb-dialog-sm", "dialog.tb-dialog-lg", "dialog.tb-dialog-xl", "dialog.tb-dialog-full", ".modal-shell", ".modal-head", ".modal-body", ".modal-foot", ".autofill-dropzone", ".autofill-preview-chip", ".autofill-status", ".tb-autofilled"],
+    "transitions_and_mobile": [".tb-disclosure", ".tb-panel-swap", ".tb-mobile-bottom-nav", ".tb-progress", ".tb-progress-fill", ".tb-contain-layout", ".tb-contain-paint", ".tb-cv-auto"],
     "toasts": [".tb-toast-host", ".tb-toast", ".tb-toast-msg", ".tb-toast-ico", ".tb-toast-actions", ".tb-toast-undo", ".tb-toast-timer"],
     "advisor": [".app-shell", ".workspace-layout", ".workspace-layout.advisor-collapsed", ".workspace", ".pane-resizer", ".drawer-scrim", ".advisor-pane", ".chat-messages", ".chat-msg", ".chat-live-activity", ".chat-msg-actions", ".chat-model-pill", "details.tb-tool-trace", ".tb-proposal", ".tb-proposal-batch", "details.proposal-malformed", ".chat-composer", ".chat-input"],
     "tables_and_states": [".table-wrapper.stackable", ".tb-table-wrapper.stackable", ".tb-skeleton[aria-busy=\"true\"]", ".empty-state", ".swatch-label", ".swatch", ".banner", ".chart-tooltip"]
@@ -102,6 +103,7 @@
   },
   "js_modules": {
     "ui.js": ["initToolboxUI", "...re-exports all modules"],
+    "motion.js": ["initViewportSync", "commitTransition", "createQueryEpoch", "focusIfFinePointer", "isFinePointer", "prefersReducedMotion", "scrollIntoViewSafe", "animateExit", "canTransitionDisplay", "canTransitionTopLayerExit", "swapPanel", "preserveViewportState", "rafThrottle", "observeResize"],
     "icons.js": ["ICON_NAMES", "getUiBase", "tbIcon", "makeUiIcon", "TbIconElement", "registerIconElement"],
     "suite.js": ["initSuiteSwitcher", "TbSuiteMenuElement", "registerSuiteMenuElement"],
     "dialog.js": ["openDialog", "closeDialog", "confirmDialog", "attachBackdropDismiss", "initShortcutsDialog", "installCommandPolyfill"],

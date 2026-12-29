@@ -1,11 +1,14 @@
 import {
+  ariaNotify,
   attachAutofillPane,
   closeDialog,
+  commitTransition,
   confirmDialog,
   disableAutofill,
   fetchBootstrap,
   flashAutofilled,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -13,6 +16,8 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  prefersReducedMotion,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -20,8 +25,10 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast,
   showUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -411,11 +418,14 @@ function setActiveTab(tabKey, { skipHash = false } = {}) {
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-selected", String(isActive));
     if (isActive) {
-      btn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+      scrollIntoViewSafe(btn, { inline: "center", block: "nearest", behavior: "smooth" });
     }
   });
-  ["work", "list", "journal", "settings"].forEach((k) => {
-    $(`tab-${k}`).hidden = k !== tabKey;
+  const mainPane = document.querySelector(".workspace-main");
+  swapPanel(mainPane, () => {
+    ["work", "list", "journal", "settings"].forEach((k) => {
+      $(`tab-${k}`).hidden = k !== tabKey;
+    });
   });
   if (tabKey === "list") renderDecisionsList();
   if (tabKey === "journal") renderCalibrationTab();
@@ -634,122 +644,165 @@ function renderTemplatesGrid() {
 
 // ── Active Decision Workbench Renderer ───────────────────────────────────────
 
+let _lastWorkbenchStepKey = "";
+
+function scrollStepRailToPill(rail, pill, { animate = true } = {}) {
+  if (!rail || !pill) return;
+  const targetLeft = Math.max(0, pill.offsetLeft - (rail.clientWidth - pill.offsetWidth) / 2);
+  const behavior = animate && !prefersReducedMotion() ? "smooth" : "instant";
+  if (typeof rail.scrollTo === "function") {
+    rail.scrollTo({ left: targetLeft, behavior });
+  } else {
+    rail.scrollLeft = targetLeft;
+  }
+}
+
 function renderWorkbench() {
   const startView = $("work-start-view");
   const activeView = $("work-active-view");
+  const tabWork = $("tab-work");
+  const mainPane = document.querySelector(".workspace-main");
   const dec = state.currentDecision;
 
   if (!dec) {
-    startView.hidden = false;
-    activeView.hidden = true;
+    _lastWorkbenchStepKey = "";
+    swapPanel(tabWork, () => {
+      startView.hidden = false;
+      activeView.hidden = true;
+    });
     renderStartResumeStrip();
     return;
   }
 
-  startView.hidden = true;
-  activeView.hidden = false;
-
-  const revMeta = REVERSIBILITY_META[dec.reversibility] || REVERSIBILITY_META.two_way;
-  const modeBadge = $("dec-mode-badge");
-  modeBadge.textContent = modeLabel(dec.mode);
-  modeBadge.className = `badge ${dec.mode === "quick" ? "" : "badge-accent"}`;
-
-  const revBadge = $("dec-rev-badge");
-  revBadge.textContent = revMeta.label;
-  revBadge.className = `badge ${revMeta.badgeClass}`;
-
-  const statusBadge = $("dec-status-badge");
-  statusBadge.textContent = dec.status === "decided" ? "Decided" : dec.status === "archived" ? "Archived" : "Active";
-  statusBadge.className = `badge ${dec.status === "decided" ? "badge-ok" : ""}`;
-
-  const deadlineEl = $("dec-deadline-meta");
-  if (dec.deadline) {
-    deadlineEl.textContent = `Deadline: ${dec.deadline}`;
-    deadlineEl.hidden = false;
-  } else {
-    deadlineEl.hidden = true;
-  }
-
-  $("dec-title-heading").textContent = dec.title;
-  const pinnedEl = $("dec-pinned-question");
-  pinnedEl.textContent = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
-  pinnedEl.hidden = !pinnedEl.textContent;
-
-  $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
-
-  // Step rail
+  const wasStartVisible = !startView.hidden;
   const steps = stepsForMode(dec.mode);
   const curStep = Math.max(1, Math.min(steps.length, Number(dec.current_step) || 1));
-  const rail = $("step-rail");
-  rail.replaceChildren();
-  let currentStepBtn = null;
-  for (const s of steps) {
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `step-pill${s.num === curStep ? " current" : s.num < curStep ? " done" : ""}`;
-    if (s.num === curStep) {
-      btn.setAttribute("aria-current", "step");
-      currentStepBtn = btn;
-    }
-    const numSpan = document.createElement("span");
-    numSpan.className = "step-num";
-    if (s.num < curStep) {
-      numSpan.replaceChildren(tbIcon("check", "sm"));
-    } else {
-      numSpan.textContent = String(s.num);
-    }
-    const lblSpan = document.createElement("span");
-    lblSpan.textContent = s.title;
-    btn.append(numSpan, lblSpan);
-    btn.addEventListener("click", () => goToStep(s.num));
-    rail.append(btn);
-  }
-  if (currentStepBtn) {
-    window.requestAnimationFrame(() => {
-      currentStepBtn.scrollIntoView({ inline: "center", block: "nearest" });
-    });
-  }
+  const nextStepKey = `${dec.id}:${dec.mode}:${curStep}`;
+  const stepChanged = nextStepKey !== _lastWorkbenchStepKey;
+  _lastWorkbenchStepKey = nextStepKey;
 
-  // Render active step content (ONE step at a time!)
-  const surface = $("step-surface");
-  surface.replaceChildren();
-  _guideSlotRefresh = null;
-  if (dec.mode === "guided") {
-    const key = steps[curStep - 1].key;
-    if (key === "frame") renderGuidedFrameStep(surface, dec);
-    else if (key === "options") renderGuidedOptionsStep(surface, dec);
-    else if (key === "priorities") renderGuidedPrioritiesStep(surface, dec);
-    else if (key === "rank") renderGuidedRankStep(surface, dec);
-    else if (key === "check") renderGuidedCheckStep(surface, dec, state.currentAnalysis);
-    else renderGuidedDecideStep(surface, dec, state.currentAnalysis);
-  } else if (curStep === 1) {
-    renderStepFrame(surface, dec);
-  } else if (dec.mode === "quick" && curStep === 2) {
-    renderQuickCompareStep(surface, dec, state.currentAnalysis);
-  } else if (dec.mode === "quick" && curStep === 3) {
-    renderCommitStep(surface, dec, state.currentAnalysis);
-  } else if (dec.mode === "deep" && curStep === 2) {
-    renderDeepOptionsStep(surface, dec);
-  } else if (dec.mode === "deep" && curStep === 3) {
-    renderDeepCriteriaStep(surface, dec);
-  } else if (dec.mode === "deep" && curStep === 4) {
-    renderDeepScoreStep(surface, dec, state.currentAnalysis);
-  } else {
-    renderCommitStep(surface, dec, state.currentAnalysis);
-  }
+  const commitWorkbenchDom = () => {
+    preserveViewportState(
+      mainPane,
+      () => {
+        if (wasStartVisible) {
+          swapPanel(tabWork, () => {
+            startView.hidden = true;
+            activeView.hidden = false;
+          });
+        } else {
+          startView.hidden = true;
+          activeView.hidden = false;
+        }
 
-  // Step footer navigation
-  $("step-prev-btn").hidden = curStep <= 1;
-  const nextBtn = $("step-next-btn");
-  nextBtn.hidden = curStep >= steps.length;
-  const nextLabel =
-    dec.mode === "guided" && curStep < steps.length
-      ? `Next: ${steps[curStep].title}`
-      : dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
-        ? "Rank Priorities (2 at a Time)"
-        : "Next Step";
-  setLabelWithIcon(nextBtn, nextLabel, "arrow-right");
-  $("step-progress-label").textContent = `Step ${curStep} of ${steps.length} · ${steps[curStep - 1].title}`;
+        const revMeta = REVERSIBILITY_META[dec.reversibility] || REVERSIBILITY_META.two_way;
+        const modeBadge = $("dec-mode-badge");
+        modeBadge.textContent = modeLabel(dec.mode);
+        modeBadge.className = `badge ${dec.mode === "quick" ? "" : "badge-accent"}`;
+
+        const revBadge = $("dec-rev-badge");
+        revBadge.textContent = revMeta.label;
+        revBadge.className = `badge ${revMeta.badgeClass}`;
+
+        const statusBadge = $("dec-status-badge");
+        statusBadge.textContent = dec.status === "decided" ? "Decided" : dec.status === "archived" ? "Archived" : "Active";
+        statusBadge.className = `badge ${dec.status === "decided" ? "badge-ok" : ""}`;
+
+        const deadlineEl = $("dec-deadline-meta");
+        if (dec.deadline) {
+          deadlineEl.textContent = `Deadline: ${dec.deadline}`;
+          deadlineEl.hidden = false;
+        } else {
+          deadlineEl.hidden = true;
+        }
+
+        $("dec-title-heading").textContent = dec.title;
+        const pinnedEl = $("dec-pinned-question");
+        pinnedEl.textContent = dec.core_question && dec.core_question !== dec.title ? dec.core_question : "";
+        pinnedEl.hidden = !pinnedEl.textContent;
+
+        $("dec-promote-btn").hidden = dec.mode !== "quick" || dec.status !== "active";
+
+        // Step rail (preserve horizontal scroll; only scroll horizontally when the active step changed)
+        const rail = $("step-rail");
+        const prevRailScrollLeft = rail.scrollLeft;
+        rail.replaceChildren();
+        let currentStepBtn = null;
+        for (const s of steps) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = `step-pill${s.num === curStep ? " current" : s.num < curStep ? " done" : ""}`;
+          if (s.num === curStep) {
+            btn.setAttribute("aria-current", "step");
+            currentStepBtn = btn;
+          }
+          const numSpan = document.createElement("span");
+          numSpan.className = "step-num";
+          if (s.num < curStep) {
+            numSpan.replaceChildren(tbIcon("check", "sm"));
+          } else {
+            numSpan.textContent = String(s.num);
+          }
+          const lblSpan = document.createElement("span");
+          lblSpan.textContent = s.title;
+          btn.append(numSpan, lblSpan);
+          btn.addEventListener("click", () => goToStep(s.num));
+          rail.append(btn);
+        }
+        if (stepChanged && currentStepBtn) {
+          window.requestAnimationFrame(() => {
+            scrollStepRailToPill(rail, currentStepBtn, { animate: !wasStartVisible });
+          });
+        } else {
+          rail.scrollLeft = prevRailScrollLeft;
+        }
+
+        // Render active step content (ONE step at a time!)
+        const surface = $("step-surface");
+        surface.replaceChildren();
+        _guideSlotRefresh = null;
+        if (dec.mode === "guided") {
+          const key = steps[curStep - 1].key;
+          if (key === "frame") renderGuidedFrameStep(surface, dec);
+          else if (key === "options") renderGuidedOptionsStep(surface, dec);
+          else if (key === "priorities") renderGuidedPrioritiesStep(surface, dec);
+          else if (key === "rank") renderGuidedRankStep(surface, dec);
+          else if (key === "check") renderGuidedCheckStep(surface, dec, state.currentAnalysis);
+          else renderGuidedDecideStep(surface, dec, state.currentAnalysis);
+        } else if (curStep === 1) {
+          renderStepFrame(surface, dec);
+        } else if (dec.mode === "quick" && curStep === 2) {
+          renderQuickCompareStep(surface, dec, state.currentAnalysis);
+        } else if (dec.mode === "quick" && curStep === 3) {
+          renderCommitStep(surface, dec, state.currentAnalysis);
+        } else if (dec.mode === "deep" && curStep === 2) {
+          renderDeepOptionsStep(surface, dec);
+        } else if (dec.mode === "deep" && curStep === 3) {
+          renderDeepCriteriaStep(surface, dec);
+        } else if (dec.mode === "deep" && curStep === 4) {
+          renderDeepScoreStep(surface, dec, state.currentAnalysis);
+        } else {
+          renderCommitStep(surface, dec, state.currentAnalysis);
+        }
+
+        // Step footer navigation
+        $("step-prev-btn").hidden = curStep <= 1;
+        const nextBtn = $("step-next-btn");
+        nextBtn.hidden = curStep >= steps.length;
+        const nextLabel =
+          dec.mode === "guided" && curStep < steps.length
+            ? `Next: ${steps[curStep].title}`
+            : dec.mode === "deep" && curStep === 3 && needsPairwiseCheck(dec)
+              ? "Rank Priorities (2 at a Time)"
+              : "Next Step";
+        setLabelWithIcon(nextBtn, nextLabel, "arrow-right");
+        $("step-progress-label").textContent = `Step ${curStep} of ${steps.length} · ${steps[curStep - 1].title}`;
+      },
+      { focusContainer: tabWork },
+    );
+  };
+
+  commitTransition(commitWorkbenchDom, { label: "decisions:workbench" });
 }
 
 // ── Step 1: Unload & Frame (Calm, Minimal, Anti-Paralysis) ───────────────────
@@ -1587,7 +1640,7 @@ async function applyGuidedRank(dec, questions) {
         setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
         if (currentGuidedStepKey(state.currentDecision) === "rank") renderWorkbench();
       }
-      announceSR("Priority order updated from your choices.");
+      ariaNotify("Priority order updated from your choices.");
     } catch (err) {
       showToast(err.message || "Could not apply your choices.");
     } finally {
@@ -1821,7 +1874,13 @@ function renderGuidedCheckStep(container, dec, analysis) {
             const prev = local.get(key);
             state.checkInFlight.add(key);
             local.set(key, chosenVal);
-            renderWorkbench();
+            // Update buttons in-place immediately to avoid double-rendering the whole workbench
+            for (const b of block.querySelectorAll("button")) {
+              b.disabled = true;
+            }
+            same.classList.toggle("selected", chosenVal === "same");
+            same.setAttribute("aria-pressed", String(chosenVal === "same"));
+            let changed = false;
             try {
               const resp = await api(`/api/decisions/${encodeURIComponent(cur.id)}/guided/check`, {
                 method: "POST",
@@ -1830,14 +1889,16 @@ function renderGuidedCheckStep(container, dec, analysis) {
               if (state.currentDecision?.id === cur.id) {
                 const keepStep = state.currentDecision.current_step;
                 setCurrentBundle({ ...resp.decision, current_step: keepStep }, resp.analysis);
+                changed = true;
               }
             } catch (err) {
               if (prev === undefined) local.delete(key);
               else local.set(key, prev);
+              changed = true;
               showToast(err.message || "Could not save that call.");
             } finally {
               state.checkInFlight.delete(key);
-              if (state.currentDecision?.id === cur.id) renderWorkbench();
+              if (changed && state.currentDecision?.id === cur.id) renderWorkbench();
             }
           }
         });
@@ -1987,7 +2048,8 @@ function renderStandingsCard(container, dec, analysis) {
     track.className = "standing-bar-track";
     const fill = document.createElement("div");
     fill.className = `standing-bar-fill${r.dealbreaker_failed ? " failed" : ""}`;
-    fill.style.width = `${r.weighted_score !== null ? Math.max(4, Math.min(100, r.weighted_score)) : 0}%`;
+    const barPct = r.weighted_score !== null ? Math.max(4, Math.min(100, r.weighted_score)) : 0;
+    fill.style.setProperty("--bar-scale", String(barPct / 100));
     track.append(fill);
 
     row.append(rHead, track);
@@ -3045,8 +3107,10 @@ function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
           showToast(err.message || "Could not save note.");
         }
       });
+      noteForm.classList.add("tb-panel-swap");
+      noteForm.setAttribute("data-tb-reveal", "");
       item.append(noteForm);
-      window.requestAnimationFrame(() => noteIn.focus());
+      window.requestAnimationFrame(() => focusIfFinePointer(noteIn, { force: true, preventScroll: true }));
     }
     return item;
   };
@@ -3599,7 +3663,7 @@ function openPairwiseDialog(dec, { advanceToStep = null } = {}) {
   }
   state.pairwise = { decisionId: dec.id, pairs, index: 0, advanceToStep };
   renderPairwiseStep();
-  openDialog($("pairwise-dialog"));
+  openDialog($("pairwise-dialog"), { initialFocus: "#pairwise-cancel-btn" });
 }
 
 function renderPairwiseStep() {
@@ -4443,7 +4507,7 @@ function openOutcomeDialog(dec) {
   document.querySelectorAll("[data-worry-happened]").forEach((b) => {
     b.setAttribute("aria-pressed", String(b.dataset.worryHappened === "no"));
   });
-  openDialog($("outcome-dialog"));
+  openDialog($("outcome-dialog"), { initialFocus: "#outcome-cancel-btn" });
 }
 
 // ── Tab 4: Settings ──────────────────────────────────────────────────────────
@@ -5592,7 +5656,7 @@ function bindEvents() {
   // Advisor thread controls & cancel
   $("chat-reset-btn").addEventListener("click", async () => {
     if (state.advisorMessages.length === 0) {
-      $("advisor-input").focus();
+      focusIfFinePointer($("advisor-input"));
       showToast("Already in a fresh chat.");
       return;
     }
@@ -5604,7 +5668,7 @@ function bindEvents() {
     state.activeThreadId = created.thread.id;
     renderAdvisorThreadSelect();
     await loadAdvisorThread(created.thread.id);
-    $("advisor-input").focus();
+    focusIfFinePointer($("advisor-input"));
   });
   $("chat-thread-select").addEventListener("change", (e) => loadAdvisorThread(e.target.value));
   $("chat-delete-thread-btn").addEventListener("click", async () => {

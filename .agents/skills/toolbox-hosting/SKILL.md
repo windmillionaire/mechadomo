@@ -16,8 +16,8 @@ Conventions and procedures for hosting multi-user Personal Toolbox web apps on a
 ## Host Architecture Overview
 
 - **Shared backend library (`packages/toolbox-core/`) & tooling:**
-  - All bundled and scaffolded apps build on `packages/toolbox-core` (Google ID-token auth, host-only cookies, CSRF origin guard, catalog-driven `⊞` Suite Switcher, mtime-cached allowlists & overrides, internal bridges, hardened Docker sandbox args, Sentry/uvicorn runtime, and `assert_ux_and_autofill_hygiene`).
-  - Shared linting rules live in root [`ruff.toml`](../../../ruff.toml) and Python is pinned to `3.12` in [`.python-version`](../../../.python-version).
+  - All bundled and scaffolded apps build on `packages/toolbox-core` (`BaseToolboxSettings`/`load_base_settings_kwargs`/`check_usage_budget`, `make_current_user_dependency`, `register_shell_routes`, `register_auth_routes`, `register_advisor_routes`, Google ID-token auth, host-only cookies, CSRF origin guard, catalog-driven `⊞` Suite Switcher, mtime-cached allowlists & overrides, internal bridges, hardened Docker sandbox args, Sentry/uvicorn runtime, and `assert_toolbox_app_contract`).
+  - Shared linting rules live in root [`ruff.toml`](../../../ruff.toml) and [`.oxlintrc.json`](../../../.oxlintrc.json), and Python is pinned to `3.12` in [`.python-version`](../../../.python-version). Prefer FastAPI `APIRouter` modules under `app/routes/` and split native ES modules under `app/static/js/` (auto-hashed by `mount_app_static` and auto-precached via `sw_response(..., auto_precache_static=True)`).
 - **App processes & `service_scope` (`auto | user | system | local`):**
   - Each enabled app runs as its own unprivileged FastAPI process bound strictly to `127.0.0.1:<port>`, with its own isolated `.venv`, `.env` (`chmod 600`), and SQLite WAL `data/` directory.
   - **`service_scope: "auto"` (default):**
@@ -90,7 +90,7 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
    ```bash
    ./setup.sh scaffold <app_key> --name "Display Name" --tagline "..." --json
    ```
-   *(Assigns the next unused `:8210+` port and unused Editorial Jewel accent automatically, creates `apps-local/<app_key>/` with `pyproject.toml`, `.env.example`, `tests/test_app.py`, seeds a secret-safe `apps-local/.gitignore` for an optional nested private Git repo, and writes the overlay entry into gitignored `catalog.local.json`. Pass `--tracked` only when creating a bundled app under `apps/<app_key>/`.)*
+   *(Assigns the next unused `:8220+` port and unused Editorial Jewel accent automatically, creates `apps-local/<app_key>/` with `BaseToolboxSettings`, `app/routes/` `APIRouter`s, split `app/static/js/` ES modules, `pyproject.toml`, `.env.example`, `tests/test_app.py`, seeds a secret-safe `apps-local/.gitignore` for an optional nested private Git repo, and writes the overlay entry into gitignored `catalog.local.json`. Pass `--tracked` only when creating a bundled app under `apps/<app_key>/`.)*
 2. **Verify automatically:**
    ```bash
    ./setup.sh test --app <app_key> --json

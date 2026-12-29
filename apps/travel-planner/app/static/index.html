@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
@@ -120,7 +120,7 @@
 
     <div class="workspace" data-mobile-view="board">
       <!-- Left Sidebar -->
-      <aside id="sidebar" class="sidebar" aria-label="Trips and resources">
+      <aside id="sidebar" class="sidebar tb-panel-swap" aria-label="Trips and resources">
         <div class="sidebar-header">
           <button id="new-trip-btn" type="button" class="btn btn-primary full-width" hidden>
             <tb-icon name="plus" size="sm"></tb-icon>
@@ -188,7 +188,7 @@
       <!-- Studio Split: Shared Group Chat + Hairline Resizer + Stage Board -->
       <div id="studio-split" class="studio-split">
         <!-- Center Shared Group Chat Pane -->
-        <section class="chat-pane" aria-label="Shared trip chat">
+        <section class="chat-pane tb-panel-swap" aria-label="Shared trip chat">
           <div id="chat-bar" class="chat-bar" hidden>
             <div class="chat-controls">
               <label class="inline-control" for="model-select">
@@ -287,7 +287,7 @@
         ></div>
 
         <!-- Right Stage Board & Schedule Workspace -->
-        <main class="board-pane" aria-label="Stage board and schedule workspace">
+        <main class="board-pane tb-panel-swap" aria-label="Stage board and schedule workspace">
           <div id="board-pane-bar" class="board-pane-bar" hidden>
             <span id="board-pane-label" class="muted-small">Stage Workspace</span>
             <div class="board-pane-bar-actions">
@@ -320,7 +320,7 @@
       <div class="tb-dialog-body">
         <label class="field" for="trip-title-input">
           <span>Trip name</span>
-          <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+          <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <div class="field-row">
           <label class="field" for="trip-origin-input">
@@ -371,7 +371,7 @@
         <p id="artifact-dialog-subtitle" class="dialog-subtitle"></p>
         <label class="field" for="art-template-select" id="art-template-wrap">
           <span>Template</span>
-          <select id="art-template-select" name="template_type" autofocus></select>
+          <select id="art-template-select" name="template_type"></select>
         </label>
         <p id="art-template-desc" class="muted-small"></p>
         <div id="art-starter-checklist-box" class="starter-checklist-box" hidden>
@@ -500,7 +500,7 @@
           </label>
           <label class="field" for="opt-name-input">
             <span>Name / title</span>
-            <input id="opt-name-input" name="name" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+            <input id="opt-name-input" name="name" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <div class="field-row">
             <label class="field" for="opt-sub-input">
@@ -631,7 +631,7 @@
           <div id="dec-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
           <label class="field" for="dec-title-input">
             <span>Decision title</span>
-            <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+            <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="field" for="dec-summary-input">
             <span>Summary / notes</span>
@@ -726,7 +726,7 @@
         <div class="field-row">
           <label class="field" for="leg-name-input">
             <span>City / stop name</span>
-            <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+            <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="field" for="leg-country-input">
             <span>Country</span>
@@ -835,7 +835,7 @@
           <div id="sched-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
           <label class="field" for="sched-title-input">
             <span>Activity / restaurant / stop</span>
-            <input id="sched-title-input" name="title" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+            <input id="sched-title-input" name="title" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <div class="field-row">
             <label class="field" for="sched-day-select">
@@ -960,7 +960,7 @@
         <div id="usage-table-wrap" class="usage-table-wrap"></div>
       </div>
       <div class="tb-dialog-foot">
-        <button type="submit" value="close" class="btn btn-primary" autofocus>Close</button>
+        <button type="submit" value="close" class="btn btn-primary">Close</button>
       </div>
     </form>
   </dialog>

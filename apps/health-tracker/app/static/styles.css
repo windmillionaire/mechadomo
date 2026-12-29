@@ -998,13 +998,11 @@
 
   .busy-progress-bar::-webkit-progress-value {
     background: var(--progress-bar-fill);
-    transition: inline-size 220ms ease;
     animation: var(--progress-bar-animation, revert-rule);
   }
 
   .busy-progress-bar::-moz-progress-bar {
     background: var(--progress-bar-fill);
-    transition: inline-size 220ms ease;
     animation: var(--progress-bar-animation, revert-rule);
   }
 
@@ -1291,30 +1289,12 @@
   }
 
   .guardrail-progress {
-    appearance: none;
-    display: block;
-    inline-size: 100%;
     block-size: 7px;
     border: 1px solid var(--border);
-    border-radius: 999px;
-    overflow: clip;
-    background: var(--surface-2);
   }
 
-  .guardrail-progress::-webkit-progress-bar {
-    background: transparent;
-  }
-
-  .guardrail-progress::-webkit-progress-value {
+  .guardrail-progress-fill {
     background: var(--guardrail-fill);
-    border-radius: 999px;
-    transition: inline-size 220ms ease;
-  }
-
-  .guardrail-progress::-moz-progress-bar {
-    background: var(--guardrail-fill);
-    border-radius: 999px;
-    transition: inline-size 220ms ease;
   }
 
   .guardrail-note {
@@ -2256,6 +2236,14 @@
     min-block-size: max(26px, var(--target-size));
   }
 
+  #chart-weight,
+  #chart-bp,
+  #chart-sleep,
+  #chart-activity,
+  #chart-checkin {
+    min-block-size: 210px;
+  }
+
   .chart-stage {
     position: relative;
   }
@@ -3101,11 +3089,7 @@
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .guardrail-progress::-webkit-progress-value {
-      transition: none;
-    }
-
-    .guardrail-progress::-moz-progress-bar {
+    .guardrail-progress-fill {
       transition: none;
     }
 

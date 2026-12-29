@@ -1751,9 +1751,12 @@ def test_h1_to_h7_static_contract_and_ui_wiring() -> None:
     assert "font-family: inherit;" in input_rule
 
     # Modern Web Guidance <progress> separate vendor pseudo-elements (never grouped)
-    assert ".guardrail-progress::-webkit-progress-value" in css
-    assert ".guardrail-progress::-moz-progress-bar" in css
-    assert "::-webkit-progress-value,\n.guardrail-progress::-moz-progress-bar" not in css
+    assert ".busy-progress-bar::-webkit-progress-value" in css
+    assert ".busy-progress-bar::-moz-progress-bar" in css
+    assert "::-webkit-progress-value,\n.busy-progress-bar::-moz-progress-bar" not in css
+    # Guardrail bars use shared compositor-only scaleX .tb-progress-fill
+    assert ".guardrail-progress-fill" in css
+    assert "tb-progress-fill" in app_js
 
 
 def test_meds_and_checkin_editorial_polish() -> None:

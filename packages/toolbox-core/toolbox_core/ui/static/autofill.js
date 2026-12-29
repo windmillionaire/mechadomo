@@ -2,6 +2,7 @@
 
 import { closeDialog, openDialog } from "./dialog.js";
 import { tbIcon } from "./icons.js";
+import { focusIfFinePointer, swapPanel } from "./motion.js";
 
 export const AUTOFILL_ACCEPT =
   "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf";
@@ -31,14 +32,25 @@ export const applyAutofillGuards = disableAutofill;
 
 /** Briefly flash newly autofilled form controls so the user sees what AI populated. */
 export function flashAutofilled(elements) {
-  const list = Array.isArray(elements) ? elements : [elements];
+  const list = (Array.isArray(elements) ? elements : [elements]).filter((el) => el && el.classList);
+  if (list.length === 0) return;
   for (const el of list) {
-    if (!el || !el.classList) continue;
     el.classList.remove("tb-autofilled");
-    // Force reflow so repeat extractions replay the highlight
-    void el.offsetWidth;
-    el.classList.add("tb-autofilled");
-    window.setTimeout(() => el.classList.remove("tb-autofilled"), 1200);
+  }
+  const applyFlash = () => {
+    for (const el of list) {
+      el.classList.add("tb-autofilled");
+    }
+    window.setTimeout(() => {
+      for (const el of list) {
+        el.classList.remove("tb-autofilled");
+      }
+    }, 1200);
+  };
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(applyFlash);
+  } else {
+    applyFlash();
   }
 }
 
@@ -163,15 +175,12 @@ export function attachAutofillPane(
         act.hidden = act.dataset.paneAction !== currentMode;
       }
     };
-    if (animate && typeof dialog.startViewTransition === "function") {
-      try {
-        dialog.startViewTransition(apply).ready.catch(() => undefined);
-        return;
-      } catch {
-        // fall through
-      }
+    if (!animate) {
+      apply();
+      return;
     }
-    apply();
+    const body = dialog.querySelector(".tb-dialog-body, .modal-body") || dialog;
+    swapPanel(body, apply, { lockHeight: true });
   }
 
   async function runExtract() {
@@ -244,7 +253,12 @@ export function attachAutofillPane(
       }
       if (filledControls.length > 0) {
         flashAutofilled(filledControls);
-        filledControls[0]?.focus?.();
+        const firstFilled = filledControls[0];
+        if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+          window.requestAnimationFrame(() => focusIfFinePointer(firstFilled));
+        } else {
+          focusIfFinePointer(firstFilled);
+        }
       }
       if (statusEl()?.hidden !== false) {
         const count = filledControls.length;

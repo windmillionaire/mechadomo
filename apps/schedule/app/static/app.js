@@ -8,6 +8,7 @@ import {
   disableAutofill,
   fetchBootstrap,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -15,6 +16,7 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -22,8 +24,10 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast,
   showUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -458,13 +462,15 @@ function switchTab(tabName, { updateHash = true } = {}) {
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-selected", String(isActive));
     if (isActive) {
-      btn.scrollIntoView({ inline: "center", block: "nearest" });
+      scrollIntoViewSafe(btn, { inline: "center", block: "nearest" });
     }
   }
-  for (const panelId of ["tab-today", "tab-days", "tab-plan", "tab-routine"]) {
-    const panel = $(panelId);
-    if (panel) panel.hidden = panelId !== `tab-${tabName}`;
-  }
+  swapPanel($("workspace-main"), () => {
+    for (const panelId of ["tab-today", "tab-days", "tab-plan", "tab-routine"]) {
+      const panel = $(panelId);
+      if (panel) panel.hidden = panelId !== `tab-${tabName}`;
+    }
+  });
   if (tabName === "plan" && !state.plan.sessionId) {
     initOrResumePlan();
   }
@@ -489,7 +495,10 @@ async function loadBoard({ silent = false } = {}) {
     state.todayDay = data.today_day || null;
     state.days = data.days || [];
     state.backlog = data.backlog || [];
-    if (!state.mobileSelectedDate || !state.days.some((d) => d.date === state.mobileSelectedDate)) {
+    if (
+      !state.mobileSelectedDate ||
+      (state.mobileSelectedDate !== "__backlog__" && !state.days.some((d) => d.date === state.mobileSelectedDate))
+    ) {
       state.mobileSelectedDate = state.days[0]?.date || state.today;
     }
     renderAllViews();
@@ -542,9 +551,12 @@ function applyCapacityBar(prefix, summary) {
   const sPct = Math.min(100 - mPct, Math.round(((summary.should_mins || 0) / denom) * 100));
   const wPct = Math.min(100 - mPct - sPct, Math.round(((summary.want_mins || 0) / denom) * 100));
 
-  fMust.style.width = `${mPct}%`;
-  fShould.style.width = `${sPct}%`;
-  fWant.style.width = `${wPct}%`;
+  fMust.style.setProperty("--seg-start", "0%");
+  fMust.style.setProperty("--seg-scale", String(mPct / 100));
+  fShould.style.setProperty("--seg-start", `${mPct}%`);
+  fShould.style.setProperty("--seg-scale", String(sPct / 100));
+  fWant.style.setProperty("--seg-start", `${mPct + sPct}%`);
+  fWant.style.setProperty("--seg-scale", String(wPct / 100));
   bar.classList.toggle("over", summary.status === "over");
   bar.setAttribute("aria-valuenow", String(Math.min(100, summary.load_pct || 0)));
 }
@@ -815,6 +827,35 @@ function buildTodayTaskCard(task, idx, siblings, dateIso) {
 
 // ── Tab 2: Rolling Multi-Day Board & Drag-and-Drop ───────────────────────────
 
+function syncMobileSelectedDayUi() {
+  const strip = $("mobile-day-strip");
+  if (strip) {
+    for (const pill of strip.querySelectorAll(".mobile-day-pill")) {
+      const isActive = pill.dataset.mobileDate === state.mobileSelectedDate;
+      pill.classList.toggle("active", isActive);
+      pill.setAttribute("aria-selected", String(isActive));
+      if (isActive) {
+        scrollIntoViewSafe(pill, { inline: "center", block: "nearest" });
+      }
+    }
+  }
+  const colsWrap = $("days-columns");
+  if (colsWrap) {
+    for (const col of colsWrap.querySelectorAll(".day-column")) {
+      col.dataset.mobileHidden = String(state.mobileSelectedDate !== col.dataset.dropDate);
+    }
+  }
+  const blCol = $("backlog-column");
+  if (blCol) {
+    blCol.dataset.mobileHidden = String(state.mobileSelectedDate !== "__backlog__");
+  }
+  const wrap = $("days-board-wrap");
+  if (wrap) {
+    wrap.classList.toggle("backlog-hidden", !state.backlogOpen);
+  }
+  $("board-toggle-backlog-btn")?.setAttribute("aria-pressed", String(state.backlogOpen));
+}
+
 function renderDaysView() {
   for (const btn of document.querySelectorAll("[data-board-span]")) {
     const active = Number(btn.dataset.boardSpan) === state.boardSpan;
@@ -829,161 +870,182 @@ function renderDaysView() {
     state.mobileSelectedDate = visibleDays[0]?.date || state.today;
   }
 
-  // Mobile Day Strip
   const strip = $("mobile-day-strip");
-  strip.replaceChildren();
-  for (const day of visibleDays) {
-    const pill = document.createElement("button");
-    pill.type = "button";
-    pill.role = "tab";
-    pill.className = `mobile-day-pill${state.mobileSelectedDate === day.date ? " active" : ""}`;
-    pill.setAttribute("aria-selected", String(state.mobileSelectedDate === day.date));
-    const lbl = document.createElement("span");
-    lbl.textContent = formatShortDay(day.date, state.today);
-    const cnt = document.createElement("span");
-    cnt.className = "tiny muted num";
-    cnt.textContent = formatMins(day.summary.planned_mins);
-    const bar = document.createElement("span");
-    bar.className = "mobile-day-pill-bar";
-    const fill = document.createElement("span");
-    fill.className = `mobile-day-pill-fill${day.summary.status === "over" ? " over" : ""}`;
-    fill.style.width = `${Math.min(100, day.summary.load_pct)}%`;
-    bar.append(fill);
-    pill.append(lbl, cnt, bar);
-    pill.addEventListener("click", () => {
-      state.mobileSelectedDate = day.date;
-      renderDaysView();
-    });
-    strip.append(pill);
-  }
+  const mainScroller = $("workspace-main");
 
-  const blPill = document.createElement("button");
-  blPill.type = "button";
-  blPill.role = "tab";
-  blPill.className = `mobile-day-pill${state.mobileSelectedDate === "__backlog__" ? " active" : ""}`;
-  blPill.setAttribute("aria-selected", String(state.mobileSelectedDate === "__backlog__"));
-  const blLbl = document.createElement("span");
-  blLbl.textContent = "Backlog";
-  const blCnt = document.createElement("span");
-  blCnt.className = "tiny muted num";
-  blCnt.textContent = `${state.backlog.length}`;
-  blPill.append(blLbl, blCnt);
-  blPill.addEventListener("click", () => {
-    state.mobileSelectedDate = "__backlog__";
-    state.backlogOpen = true;
-    renderDaysView();
-  });
-  strip.append(blPill);
+  preserveViewportState(
+    mainScroller,
+    () => {
+      preserveViewportState(strip, () => {
+        // Mobile Day Strip
+        strip.replaceChildren();
+        for (const day of visibleDays) {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.role = "tab";
+          pill.dataset.mobileDate = day.date;
+          pill.dataset.focusKey = `day-pill:${day.date}`;
+          pill.className = `mobile-day-pill${state.mobileSelectedDate === day.date ? " active" : ""}`;
+          pill.setAttribute("aria-selected", String(state.mobileSelectedDate === day.date));
+          const lbl = document.createElement("span");
+          lbl.textContent = formatShortDay(day.date, state.today);
+          const cnt = document.createElement("span");
+          cnt.className = "tiny muted num";
+          cnt.textContent = formatMins(day.summary.planned_mins);
+          const bar = document.createElement("span");
+          bar.className = "mobile-day-pill-bar";
+          const fill = document.createElement("span");
+          fill.className = `mobile-day-pill-fill${day.summary.status === "over" ? " over" : ""}`;
+          fill.style.setProperty("--load-scale", String(Math.min(1, Math.max(0, (day.summary.load_pct || 0) / 100))));
+          bar.append(fill);
+          pill.append(lbl, cnt, bar);
+          pill.addEventListener("click", () => {
+            if (state.mobileSelectedDate === day.date) return;
+            state.mobileSelectedDate = day.date;
+            syncMobileSelectedDayUi();
+          });
+          strip.append(pill);
+        }
 
-  // Day Columns
-  const colsWrap = $("days-columns");
-  colsWrap.replaceChildren();
-  for (const day of visibleDays) {
-    const col = document.createElement("section");
-    col.className = `day-column${day.is_today ? " is-today" : ""}`;
-    col.dataset.dropDate = day.date;
-    col.dataset.mobileHidden = String(state.mobileSelectedDate !== day.date);
-    wireColumnDropEvents(col, day.date);
-
-    const head = document.createElement("div");
-    head.className = "day-col-head";
-    const headLeft = document.createElement("div");
-    const titleRow = document.createElement("div");
-    titleRow.className = "day-col-title-row";
-    const h3 = document.createElement("h3");
-    h3.textContent = formatShortDay(day.date, state.today);
-    const meta = statusBadgeMeta(day.summary.status, day.summary.over_by_mins);
-    const badge = document.createElement("span");
-    badge.className = meta.cls;
-    badge.textContent = day.summary.status === "empty" ? formatMins(day.capacity.usable_mins) : meta.text;
-    titleRow.append(h3, badge);
-
-    const sub = document.createElement("div");
-    sub.className = "muted tiny num";
-    sub.textContent = day.capacity.is_off
-      ? "Day off"
-      : `${formatMins(day.summary.planned_mins)} / ${formatMins(day.capacity.usable_mins)}`;
-    headLeft.append(titleRow, sub);
-    if (day.capacity.anchors?.length || day.capacity.note) {
-      const noteEl = document.createElement("div");
-      noteEl.className = "muted tiny";
-      noteEl.textContent = [day.capacity.anchors?.join(", "), day.capacity.note].filter(Boolean).join(" · ");
-      headLeft.append(noteEl);
-    }
-
-    const headRight = document.createElement("div");
-    headRight.className = "inline-row";
-    const adjBtn = document.createElement("button");
-    adjBtn.type = "button";
-    adjBtn.className = "btn-icon";
-    adjBtn.append(tbIcon("settings"));
-    adjBtn.title = `Adjust time for ${day.date}`;
-    adjBtn.setAttribute("aria-label", `Adjust time for ${day.date}`);
-    adjBtn.addEventListener("click", () => openDayDialog(day));
-
-    const addBtn = document.createElement("button");
-    addBtn.type = "button";
-    addBtn.className = "btn-icon";
-    addBtn.append(tbIcon("plus"));
-    addBtn.title = `Add task on ${day.date}`;
-    addBtn.setAttribute("aria-label", `Add task on ${day.date}`);
-    addBtn.addEventListener("click", () => openTaskDialog(null, day.date));
-    headRight.append(adjBtn, addBtn);
-    head.append(headLeft, headRight);
-
-    const bar = document.createElement("div");
-    bar.className = `capacity-bar${day.summary.status === "over" ? " over" : ""}`;
-    const denom = Math.max(1, day.capacity.usable_mins || 1, day.summary.planned_mins || 0);
-    const segM = document.createElement("div");
-    segM.className = "capacity-seg seg-must";
-    segM.style.width = `${Math.min(100, Math.round((day.summary.must_mins / denom) * 100))}%`;
-    const segS = document.createElement("div");
-    segS.className = "capacity-seg seg-should";
-    segS.style.width = `${Math.min(100, Math.round((day.summary.should_mins / denom) * 100))}%`;
-    const segW = document.createElement("div");
-    segW.className = "capacity-seg seg-want";
-    segW.style.width = `${Math.min(100, Math.round((day.summary.want_mins / denom) * 100))}%`;
-    bar.append(segM, segS, segW);
-
-    const list = document.createElement("div");
-    list.className = "day-col-list";
-    list.dataset.dropDate = day.date;
-
-    const openTasks = (day.tasks || []).filter((t) => t.status === "todo");
-    const doneTasks = (day.tasks || []).filter((t) => t.status === "done");
-    if (!openTasks.length && !doneTasks.length) {
-      const empty = document.createElement("div");
-      empty.className = "day-col-empty";
-      empty.textContent = "Drop a task here or add one";
-      list.append(empty);
-    } else {
-      openTasks.forEach((task, idx) => {
-        list.append(buildBoardTaskCard(task, idx, openTasks, day.date));
+        const blPill = document.createElement("button");
+        blPill.type = "button";
+        blPill.role = "tab";
+        blPill.dataset.mobileDate = "__backlog__";
+        blPill.dataset.focusKey = "day-pill:__backlog__";
+        blPill.className = `mobile-day-pill${state.mobileSelectedDate === "__backlog__" ? " active" : ""}`;
+        blPill.setAttribute("aria-selected", String(state.mobileSelectedDate === "__backlog__"));
+        const blLbl = document.createElement("span");
+        blLbl.textContent = "Backlog";
+        const blCnt = document.createElement("span");
+        blCnt.className = "tiny muted num";
+        blCnt.textContent = `${state.backlog.length}`;
+        blPill.append(blLbl, blCnt);
+        blPill.addEventListener("click", () => {
+          state.mobileSelectedDate = "__backlog__";
+          state.backlogOpen = true;
+          syncMobileSelectedDayUi();
+        });
+        strip.append(blPill);
       });
-      for (const task of doneTasks) {
-        list.append(buildBoardTaskCard(task, 0, doneTasks, day.date));
-      }
-    }
-    col.append(head, bar, list);
-    colsWrap.append(col);
-  }
 
-  // Backlog Column
-  const blCol = $("backlog-column");
-  blCol.dataset.mobileHidden = String(state.mobileSelectedDate !== "__backlog__");
-  wireColumnDropEvents(blCol, "");
-  const blList = $("backlog-list");
-  blList.replaceChildren();
-  if (!state.backlog.length) {
-    const empty = document.createElement("div");
-    empty.className = "day-col-empty";
-    empty.textContent = "Unscheduled ideas & tasks live here";
-    blList.append(empty);
-  } else {
-    state.backlog.forEach((task, idx) => {
-      blList.append(buildBoardTaskCard(task, idx, state.backlog, ""));
-    });
-  }
+      // Day Columns
+      const colsWrap = $("days-columns");
+      colsWrap.replaceChildren();
+      for (const day of visibleDays) {
+        const col = document.createElement("section");
+        col.className = `day-column${day.is_today ? " is-today" : ""}`;
+        col.dataset.dropDate = day.date;
+        col.dataset.mobileHidden = String(state.mobileSelectedDate !== day.date);
+        wireColumnDropEvents(col, day.date);
+
+        const head = document.createElement("div");
+        head.className = "day-col-head";
+        const headLeft = document.createElement("div");
+        const titleRow = document.createElement("div");
+        titleRow.className = "day-col-title-row";
+        const h3 = document.createElement("h3");
+        h3.textContent = formatShortDay(day.date, state.today);
+        const meta = statusBadgeMeta(day.summary.status, day.summary.over_by_mins);
+        const badge = document.createElement("span");
+        badge.className = meta.cls;
+        badge.textContent = day.summary.status === "empty" ? formatMins(day.capacity.usable_mins) : meta.text;
+        titleRow.append(h3, badge);
+
+        const sub = document.createElement("div");
+        sub.className = "muted tiny num";
+        sub.textContent = day.capacity.is_off
+          ? "Day off"
+          : `${formatMins(day.summary.planned_mins)} / ${formatMins(day.capacity.usable_mins)}`;
+        headLeft.append(titleRow, sub);
+        if (day.capacity.anchors?.length || day.capacity.note) {
+          const noteEl = document.createElement("div");
+          noteEl.className = "muted tiny";
+          noteEl.textContent = [day.capacity.anchors?.join(", "), day.capacity.note].filter(Boolean).join(" · ");
+          headLeft.append(noteEl);
+        }
+
+        const headRight = document.createElement("div");
+        headRight.className = "inline-row";
+        const adjBtn = document.createElement("button");
+        adjBtn.type = "button";
+        adjBtn.className = "btn-icon";
+        adjBtn.append(tbIcon("settings"));
+        adjBtn.title = `Adjust time for ${day.date}`;
+        adjBtn.setAttribute("aria-label", `Adjust time for ${day.date}`);
+        adjBtn.addEventListener("click", () => openDayDialog(day));
+
+        const addBtn = document.createElement("button");
+        addBtn.type = "button";
+        addBtn.className = "btn-icon";
+        addBtn.append(tbIcon("plus"));
+        addBtn.title = `Add task on ${day.date}`;
+        addBtn.setAttribute("aria-label", `Add task on ${day.date}`);
+        addBtn.addEventListener("click", () => openTaskDialog(null, day.date));
+        headRight.append(adjBtn, addBtn);
+        head.append(headLeft, headRight);
+
+        const bar = document.createElement("div");
+        bar.className = `capacity-bar${day.summary.status === "over" ? " over" : ""}`;
+        const denom = Math.max(1, day.capacity.usable_mins || 1, day.summary.planned_mins || 0);
+        const mPct = Math.min(100, Math.round(((day.summary.must_mins || 0) / denom) * 100));
+        const sPct = Math.min(100 - mPct, Math.round(((day.summary.should_mins || 0) / denom) * 100));
+        const wPct = Math.min(100 - mPct - sPct, Math.round(((day.summary.want_mins || 0) / denom) * 100));
+        const segM = document.createElement("div");
+        segM.className = "capacity-seg seg-must";
+        segM.style.setProperty("--seg-start", "0%");
+        segM.style.setProperty("--seg-scale", String(mPct / 100));
+        const segS = document.createElement("div");
+        segS.className = "capacity-seg seg-should";
+        segS.style.setProperty("--seg-start", `${mPct}%`);
+        segS.style.setProperty("--seg-scale", String(sPct / 100));
+        const segW = document.createElement("div");
+        segW.className = "capacity-seg seg-want";
+        segW.style.setProperty("--seg-start", `${mPct + sPct}%`);
+        segW.style.setProperty("--seg-scale", String(wPct / 100));
+        bar.append(segM, segS, segW);
+
+        const list = document.createElement("div");
+        list.className = "day-col-list";
+        list.dataset.dropDate = day.date;
+
+        const openTasks = (day.tasks || []).filter((t) => t.status === "todo");
+        const doneTasks = (day.tasks || []).filter((t) => t.status === "done");
+        if (!openTasks.length && !doneTasks.length) {
+          const empty = document.createElement("div");
+          empty.className = "day-col-empty";
+          empty.textContent = "Drop a task here or add one";
+          list.append(empty);
+        } else {
+          openTasks.forEach((task, idx) => {
+            list.append(buildBoardTaskCard(task, idx, openTasks, day.date));
+          });
+          for (const task of doneTasks) {
+            list.append(buildBoardTaskCard(task, 0, doneTasks, day.date));
+          }
+        }
+        col.append(head, bar, list);
+        colsWrap.append(col);
+      }
+
+      // Backlog Column
+      const blCol = $("backlog-column");
+      blCol.dataset.mobileHidden = String(state.mobileSelectedDate !== "__backlog__");
+      wireColumnDropEvents(blCol, "");
+      const blList = $("backlog-list");
+      blList.replaceChildren();
+      if (!state.backlog.length) {
+        const empty = document.createElement("div");
+        empty.className = "day-col-empty";
+        empty.textContent = "Unscheduled ideas & tasks live here";
+        blList.append(empty);
+      } else {
+        state.backlog.forEach((task, idx) => {
+          blList.append(buildBoardTaskCard(task, idx, state.backlog, ""));
+        });
+      }
+    },
+    { focusContainer: wrap },
+  );
 }
 
 function buildBoardTaskCard(task, idx, siblings, dateIso) {
@@ -1039,6 +1101,7 @@ function buildBoardTaskCard(task, idx, siblings, dateIso) {
   const cb = document.createElement("input");
   cb.type = "checkbox";
   cb.checked = task.status === "done";
+  cb.dataset.focusKey = `board-check:${task.id}`;
   cb.setAttribute("aria-label", `Mark "${task.title}" ${task.status === "done" ? "not done" : "done"}`);
   cb.addEventListener("change", () => toggleTaskDone(task));
   checkLabel.append(cb);
@@ -1049,6 +1112,7 @@ function buildBoardTaskCard(task, idx, siblings, dateIso) {
   const titleBtn = document.createElement("button");
   titleBtn.type = "button";
   titleBtn.className = "task-title-btn task-title";
+  titleBtn.dataset.focusKey = `board-title:${task.id}`;
   titleBtn.textContent = task.title;
   titleBtn.addEventListener("click", () => openTaskDialog(task));
   main.append(titleBtn);
@@ -1067,6 +1131,7 @@ function buildBoardTaskCard(task, idx, siblings, dateIso) {
     const moveBtn = document.createElement("button");
     moveBtn.type = "button";
     moveBtn.className = "task-mini-btn";
+    moveBtn.dataset.focusKey = `board-move:${task.id}`;
     moveBtn.textContent = dateIso ? "Move..." : "Schedule...";
     moveBtn.addEventListener("click", () => openMoveDialog(task));
     row.append(moveBtn);
@@ -1075,6 +1140,7 @@ function buildBoardTaskCard(task, idx, siblings, dateIso) {
       const upBtn = document.createElement("button");
       upBtn.type = "button";
       upBtn.className = "task-mini-btn";
+      upBtn.dataset.focusKey = `board-up:${task.id}`;
       upBtn.append(tbIcon("chevron-down", { size: "sm", className: "ui-icon-up" }));
       upBtn.setAttribute("aria-label", `Move "${task.title}" up`);
       upBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, -1));
@@ -1084,6 +1150,7 @@ function buildBoardTaskCard(task, idx, siblings, dateIso) {
       const dnBtn = document.createElement("button");
       dnBtn.type = "button";
       dnBtn.className = "task-mini-btn";
+      dnBtn.dataset.focusKey = `board-dn:${task.id}`;
       dnBtn.append(tbIcon("chevron-down", "sm"));
       dnBtn.setAttribute("aria-label", `Move "${task.title}" down`);
       dnBtn.addEventListener("click", () => moveTaskInOrder(dateIso, siblings, idx, 1));
@@ -1525,12 +1592,7 @@ function openTaskDialog(task = null, defaultDate = "") {
     _taskAutofill.reset();
     _taskAutofill.setMode(task ? "manual" : "autofill", { animate: false });
   }
-  openDialog(dialog);
-  if (task) {
-    $("td-title")?.focus();
-  } else {
-    $("td-af-text")?.focus();
-  }
+  openDialog(dialog, { initialFocus: task ? $("td-title") : $("td-af-text") });
 }
 
 async function saveTaskDialog(e) {
@@ -3146,7 +3208,7 @@ function wireEvents() {
       const prefix = ta.value.trim() ? `${ta.value.trim()}\n` : "";
       ta.value = prefix + chip.dataset.dumpPrompt;
       state.plan.brainDump = ta.value;
-      ta.focus();
+      focusIfFinePointer(ta);
     });
   }
   $("plan-brain-dump").addEventListener("input", (e) => {

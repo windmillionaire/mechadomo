@@ -7,6 +7,7 @@ import {
   disableAutofill,
   fetchBootstrap,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -14,6 +15,7 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -21,8 +23,10 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast,
   showUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -824,8 +828,11 @@ function renderReviewTab() {
             return;
           }
           state.cardSpeakResult = res;
-          state.cardRevealed = true;
-          renderReviewTab();
+          renderFeedbackCard(inlineFb, res, {
+            targetText: card.back,
+            voiceDialect: card.voice_dialect,
+          });
+          revealCurrentCardAnswer({ suggestedGrade: res?.suggested_fsrs_grade || 0 });
         } catch (err) {
           if (mySeq === state.cardEvalSeq) showToast(err.message, { tone: "danger" });
         } finally {
@@ -858,69 +865,108 @@ function renderReviewTab() {
   }
   wrap.append(inlineFb);
 
-  if (!state.cardRevealed) {
-    const revBtn = document.createElement("button");
-    revBtn.type = "button";
-    revBtn.id = "reveal-card-btn";
-    revBtn.className = "btn btn-primary full-width";
-    const rSpan = document.createElement("span");
-    rSpan.textContent = "Show Answer (Space)";
-    revBtn.append(rSpan);
-    revBtn.addEventListener("click", () => {
-      state.cardRevealed = true;
-      renderReviewTab();
-    });
-    wrap.append(revBtn);
-  } else {
-    const ans = document.createElement("div");
-    ans.className = "flashcard-answer";
+  const revBtn = document.createElement("button");
+  revBtn.type = "button";
+  revBtn.id = "reveal-card-btn";
+  revBtn.className = "btn btn-primary full-width";
+  revBtn.hidden = state.cardRevealed;
+  const rSpan = document.createElement("span");
+  rSpan.textContent = "Show Answer (Space)";
+  revBtn.append(rSpan);
+  revBtn.addEventListener("click", () => {
+    revealCurrentCardAnswer();
+  });
+  wrap.append(revBtn);
 
-    const back = document.createElement("div");
-    back.className = "flashcard-back-text";
-    back.textContent = card.back;
-    ans.append(back);
+  const ans = document.createElement("div");
+  ans.className = "flashcard-answer tb-panel-swap";
+  ans.hidden = !state.cardRevealed;
 
-    if (card.example) {
-      const ex = document.createElement("div");
-      ex.className = "flashcard-example";
-      ex.textContent = card.example;
-      ans.append(ex);
-    }
-    if (card.notes) {
-      const nt = document.createElement("div");
-      nt.className = "flashcard-notes";
-      nt.textContent = card.notes;
-      ans.append(nt);
-    }
+  const back = document.createElement("div");
+  back.className = "flashcard-back-text";
+  back.textContent = card.back;
+  ans.append(back);
 
-    const previews = card.interval_previews || { 1: "10m", 2: "12h", 3: "1d", 4: "4d" };
-    const suggested = state.cardSpeakResult?.suggested_fsrs_grade || 0;
-    const grid = document.createElement("div");
-    grid.className = "fsrs-grade-grid";
-    const labels = [
-      [1, "Again"],
-      [2, "Hard"],
-      [3, "Good"],
-      [4, "Easy"],
-    ];
-    for (const [g, text] of labels) {
-      const gb = document.createElement("button");
-      gb.type = "button";
-      gb.className = `grade-btn${suggested === g ? " suggested" : ""}`;
-      gb.dataset.grade = String(g);
-      const st = document.createElement("strong");
-      st.textContent = text;
-      const iv = document.createElement("span");
-      iv.textContent = previews[String(g)] || "";
-      gb.append(st, iv);
-      gb.addEventListener("click", () => submitReviewGrade(card, g));
-      grid.append(gb);
-    }
-    ans.append(grid);
-    wrap.append(ans);
+  if (card.example) {
+    const ex = document.createElement("div");
+    ex.className = "flashcard-example";
+    ex.textContent = card.example;
+    ans.append(ex);
+  }
+  if (card.notes) {
+    const nt = document.createElement("div");
+    nt.className = "flashcard-notes";
+    nt.textContent = card.notes;
+    ans.append(nt);
   }
 
+  const previews = card.interval_previews || { 1: "10m", 2: "12h", 3: "1d", 4: "4d" };
+  const suggested = state.cardSpeakResult?.suggested_fsrs_grade || 0;
+  const grid = document.createElement("div");
+  grid.className = "fsrs-grade-grid";
+  const labels = [
+    [1, "Again"],
+    [2, "Hard"],
+    [3, "Good"],
+    [4, "Easy"],
+  ];
+  for (const [g, text] of labels) {
+    const gb = document.createElement("button");
+    gb.type = "button";
+    gb.className = `grade-btn${suggested === g ? " suggested" : ""}`;
+    gb.dataset.grade = String(g);
+    const st = document.createElement("strong");
+    st.textContent = text;
+    const iv = document.createElement("span");
+    iv.textContent = previews[String(g)] || "";
+    gb.append(st, iv);
+    gb.addEventListener("click", () => submitReviewGrade(card, g));
+    grid.append(gb);
+  }
+  ans.append(grid);
+  wrap.append(ans);
+
   host.append(wrap);
+}
+
+function revealCurrentCardAnswer({ suggestedGrade = null } = {}) {
+  const host = $("review-card-host");
+  const wrap = host?.querySelector(".flashcard-card");
+  const revBtn = wrap?.querySelector("#reveal-card-btn");
+  const ans = wrap?.querySelector(".flashcard-answer");
+  if (!wrap || !ans) {
+    state.cardRevealed = true;
+    renderReviewTab();
+    return;
+  }
+
+  const hadFocusOnReveal = revBtn && document.activeElement === revBtn;
+  state.cardRevealed = true;
+
+  if (suggestedGrade !== null) {
+    const gradeVal = Number(suggestedGrade) || 0;
+    for (const btn of ans.querySelectorAll(".grade-btn")) {
+      btn.classList.toggle("suggested", Number(btn.dataset.grade) === gradeVal);
+    }
+  }
+
+  if (ans.hidden) {
+    swapPanel(
+      wrap,
+      () => {
+        if (revBtn) revBtn.hidden = true;
+        ans.hidden = false;
+      },
+      { revealSelector: ".flashcard-answer" },
+    );
+  } else if (revBtn) {
+    revBtn.hidden = true;
+  }
+
+  if (hadFocusOnReveal) {
+    const nextBtn = ans.querySelector(".grade-btn.suggested") || ans.querySelector('.grade-btn[data-grade="3"]');
+    nextBtn?.focus?.({ preventScroll: true });
+  }
 }
 
 async function submitReviewGrade(card, grade) {
@@ -1223,12 +1269,19 @@ function openVideoTheater(video) {
   cancelRecording();
   state.shadowEvalSeq += 1;
   state.activeVideo = video;
-  $("video-theater").hidden = false;
+  const theater = $("video-theater");
+  swapPanel(
+    $("panel-watch"),
+    () => {
+      theater.hidden = false;
+    },
+    { revealSelector: "#video-theater" },
+  );
   $("shadow-feedback-host").hidden = true;
   $("shadow-feedback-host").replaceChildren();
   renderTheaterHeaderAndSheet();
   mountVideoPlayer(video.youtube_id);
-  $("video-theater").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  scrollIntoViewSafe(theater, { block: "nearest" });
 }
 
 function renderTheaterHeaderAndSheet() {
@@ -1516,158 +1569,168 @@ async function loadSpeakData() {
 }
 
 function renderSpeakTab() {
-  const promptBox = $("speak-prompt-box");
-  promptBox.replaceChildren();
+  const scroller = document.querySelector(".workspace-main");
+  const panel = $("panel-speak");
+  preserveViewportState(
+    scroller,
+    () => {
+      const promptBox = $("speak-prompt-box");
+      promptBox.replaceChildren();
 
-  const freeWrap = $("speak-free-inputs");
-  const modelNormal = $("speak-model-normal-btn");
-  const modelSlow = $("speak-model-slow-btn");
+      const freeWrap = $("speak-free-inputs");
+      const modelNormal = $("speak-model-normal-btn");
+      const modelSlow = $("speak-model-slow-btn");
 
-  if (state.freeSpeakMode || !state.activeDrill) {
-    $("speak-stage-title").textContent = "Free Speak Check";
-    freeWrap.hidden = false;
-    const p = document.createElement("p");
-    p.className = "small-copy";
-    p.style.margin = "0";
-    p.textContent =
-      "Say anything naturally in your target language (e.g., describe your day or practice a café order). Neon will tell you what a local heard and how to sharpen clarity.";
-    promptBox.append(p);
-    modelNormal.hidden = true;
-    modelSlow.hidden = true;
-  } else {
-    const d = state.activeDrill;
-    $("speak-stage-title").textContent = d.title;
-    freeWrap.hidden = true;
-    const p = document.createElement("div");
-    p.textContent = d.prompt;
-    promptBox.append(p);
-    if (d.target_phrase) {
-      const ref = document.createElement("div");
-      ref.className = "muted small-copy";
-      ref.textContent = `Reference: “${d.target_phrase}”`;
-      promptBox.append(ref);
-      modelNormal.hidden = false;
-      modelSlow.hidden = false;
-    } else {
-      modelNormal.hidden = true;
-      modelSlow.hidden = true;
-    }
-  }
-
-  const dList = $("drills-list");
-  dList.replaceChildren();
-  for (const d of state.drills) {
-    const item = document.createElement("div");
-    item.className = `list-item-card interactive${!state.freeSpeakMode && state.activeDrill?.id === d.id ? " active" : ""}`;
-    const top = document.createElement("div");
-    top.className = "row-between";
-    const t = document.createElement("strong");
-    t.textContent = d.title;
-    const b = document.createElement("span");
-    b.className = "badge";
-    b.textContent = d.difficulty || "A2";
-    top.append(t, b);
-    const sub = document.createElement("div");
-    sub.className = "muted small-copy";
-    sub.textContent = d.prompt.slice(0, 120) + (d.prompt.length > 120 ? "..." : "");
-    item.append(top, sub);
-    if (d.last_intelligibility) {
-      const m = INTELLIGIBILITY_META[d.last_intelligibility];
-      if (m) {
-        const pill = document.createElement("span");
-        pill.className = `pill ${m.cls}`;
-        pill.style.alignSelf = "flex-start";
-        pill.textContent = `Last: ${m.label} (${d.completed_count}×)`;
-        item.append(pill);
+      if (state.freeSpeakMode || !state.activeDrill) {
+        $("speak-stage-title").textContent = "Free Speak Check";
+        freeWrap.hidden = false;
+        const p = document.createElement("p");
+        p.className = "small-copy";
+        p.style.margin = "0";
+        p.textContent =
+          "Say anything naturally in your target language (e.g., describe your day or practice a café order). Neon will tell you what a local heard and how to sharpen clarity.";
+        promptBox.append(p);
+        modelNormal.hidden = true;
+        modelSlow.hidden = true;
+      } else {
+        const d = state.activeDrill;
+        $("speak-stage-title").textContent = d.title;
+        freeWrap.hidden = true;
+        const p = document.createElement("div");
+        p.textContent = d.prompt;
+        promptBox.append(p);
+        if (d.target_phrase) {
+          const ref = document.createElement("div");
+          ref.className = "muted small-copy";
+          ref.textContent = `Reference: “${d.target_phrase}”`;
+          promptBox.append(ref);
+          modelNormal.hidden = false;
+          modelSlow.hidden = false;
+        } else {
+          modelNormal.hidden = true;
+          modelSlow.hidden = true;
+        }
       }
-    }
-    item.addEventListener("click", () => {
-      cancelRecording();
-      state.speakEvalSeq += 1;
-      state.freeSpeakMode = false;
-      state.activeDrill = d;
-      $("speak-result-host").hidden = true;
-      renderSpeakTab();
-    });
-    dList.append(item);
-  }
 
-  const tList = $("trouble-spots-list");
-  tList.replaceChildren();
-  if (!state.troubleSpots.length) {
-    const p = document.createElement("p");
-    p.className = "muted small-copy";
-    p.textContent =
-      "No recurring trouble spots logged yet — record a few speaking checks and Neon will track your exact sound patterns here.";
-    tList.append(p);
-  } else {
-    for (const ts of state.troubleSpots) {
-      const item = document.createElement("div");
-      item.className = "list-item-card";
-      if (ts.resolved) item.style.opacity = "0.6";
-      const top = document.createElement("div");
-      top.className = "row-between";
-      const lbl = document.createElement("strong");
-      lbl.textContent = ts.label;
-      const right = document.createElement("div");
-      right.className = "row-inline";
-      const cnt = document.createElement("span");
-      cnt.className = "pill pill-warn";
-      cnt.textContent = `${ts.hit_count}×`;
-      const tog = document.createElement("button");
-      tog.type = "button";
-      tog.className = "btn btn-sm btn-ghost";
-      const tSpan = document.createElement("span");
-      tSpan.textContent = ts.resolved ? "Reopen" : "Resolved";
-      tog.append(tSpan);
-      tog.addEventListener("click", async () => {
-        await apiJson(`/api/trouble-spots/${encodeURIComponent(ts.id)}`, {
-          method: "PATCH",
-          body: JSON.stringify({ resolved: !ts.resolved }),
+      const dList = $("drills-list");
+      dList.replaceChildren();
+      for (const d of state.drills) {
+        const item = document.createElement("div");
+        item.className = `list-item-card interactive${!state.freeSpeakMode && state.activeDrill?.id === d.id ? " active" : ""}`;
+        item.dataset.focusKey = `drill:${d.id}`;
+        const top = document.createElement("div");
+        top.className = "row-between";
+        const t = document.createElement("strong");
+        t.textContent = d.title;
+        const b = document.createElement("span");
+        b.className = "badge";
+        b.textContent = d.difficulty || "A2";
+        top.append(t, b);
+        const sub = document.createElement("div");
+        sub.className = "muted small-copy";
+        sub.textContent = d.prompt.slice(0, 120) + (d.prompt.length > 120 ? "..." : "");
+        item.append(top, sub);
+        if (d.last_intelligibility) {
+          const m = INTELLIGIBILITY_META[d.last_intelligibility];
+          if (m) {
+            const pill = document.createElement("span");
+            pill.className = `pill ${m.cls}`;
+            pill.style.alignSelf = "flex-start";
+            pill.textContent = `Last: ${m.label} (${d.completed_count}×)`;
+            item.append(pill);
+          }
+        }
+        item.addEventListener("click", () => {
+          cancelRecording();
+          state.speakEvalSeq += 1;
+          state.freeSpeakMode = false;
+          state.activeDrill = d;
+          $("speak-result-host").hidden = true;
+          renderSpeakTab();
         });
-        await loadSpeakData();
-      });
-      right.append(cnt, tog);
-      top.append(lbl, right);
-      item.append(top);
-      if (ts.last_tip) {
-        const tip = document.createElement("div");
-        tip.className = "muted small-copy";
-        tip.textContent = ts.last_tip;
-        item.append(tip);
+        dList.append(item);
       }
-      tList.append(item);
-    }
-  }
 
-  const aList = $("recent-attempts-list");
-  aList.replaceChildren();
-  if (!state.attempts.length) {
-    const p = document.createElement("p");
-    p.className = "muted small-copy";
-    p.textContent = "Your recent voice evaluations will appear here.";
-    aList.append(p);
-  } else {
-    for (const att of state.attempts.slice(0, 6)) {
-      const item = document.createElement("div");
-      item.className = "list-item-card";
-      const meta = INTELLIGIBILITY_META[att.intelligibility] || INTELLIGIBILITY_META.understood_with_accent;
-      const top = document.createElement("div");
-      top.className = "row-between";
-      const pill = document.createElement("span");
-      pill.className = `pill ${meta.cls}`;
-      pill.textContent = meta.label;
-      const dt = document.createElement("span");
-      dt.className = "muted tiny";
-      dt.textContent = String(att.created_at || "").slice(0, 10);
-      top.append(pill, dt);
-      const heard = document.createElement("div");
-      heard.className = "small-copy";
-      heard.textContent = att.blind_heard ? `Heard: “${att.blind_heard}”` : att.headline;
-      item.append(top, heard);
-      aList.append(item);
-    }
-  }
+      const tList = $("trouble-spots-list");
+      tList.replaceChildren();
+      if (!state.troubleSpots.length) {
+        const p = document.createElement("p");
+        p.className = "muted small-copy";
+        p.textContent =
+          "No recurring trouble spots logged yet — record a few speaking checks and Neon will track your exact sound patterns here.";
+        tList.append(p);
+      } else {
+        for (const ts of state.troubleSpots) {
+          const item = document.createElement("div");
+          item.className = "list-item-card";
+          if (ts.resolved) item.style.opacity = "0.6";
+          const top = document.createElement("div");
+          top.className = "row-between";
+          const lbl = document.createElement("strong");
+          lbl.textContent = ts.label;
+          const right = document.createElement("div");
+          right.className = "row-inline";
+          const cnt = document.createElement("span");
+          cnt.className = "pill pill-warn";
+          cnt.textContent = `${ts.hit_count}×`;
+          const tog = document.createElement("button");
+          tog.type = "button";
+          tog.className = "btn btn-sm btn-ghost";
+          tog.dataset.focusKey = `trouble:${ts.id}`;
+          const tSpan = document.createElement("span");
+          tSpan.textContent = ts.resolved ? "Reopen" : "Resolved";
+          tog.append(tSpan);
+          tog.addEventListener("click", async () => {
+            await apiJson(`/api/trouble-spots/${encodeURIComponent(ts.id)}`, {
+              method: "PATCH",
+              body: JSON.stringify({ resolved: !ts.resolved }),
+            });
+            await loadSpeakData();
+          });
+          right.append(cnt, tog);
+          top.append(lbl, right);
+          item.append(top);
+          if (ts.last_tip) {
+            const tip = document.createElement("div");
+            tip.className = "muted small-copy";
+            tip.textContent = ts.last_tip;
+            item.append(tip);
+          }
+          tList.append(item);
+        }
+      }
+
+      const aList = $("recent-attempts-list");
+      aList.replaceChildren();
+      if (!state.attempts.length) {
+        const p = document.createElement("p");
+        p.className = "muted small-copy";
+        p.textContent = "Your recent voice evaluations will appear here.";
+        aList.append(p);
+      } else {
+        for (const att of state.attempts.slice(0, 6)) {
+          const item = document.createElement("div");
+          item.className = "list-item-card";
+          const meta = INTELLIGIBILITY_META[att.intelligibility] || INTELLIGIBILITY_META.understood_with_accent;
+          const top = document.createElement("div");
+          top.className = "row-between";
+          const pill = document.createElement("span");
+          pill.className = `pill ${meta.cls}`;
+          pill.textContent = meta.label;
+          const dt = document.createElement("span");
+          dt.className = "muted tiny";
+          dt.textContent = String(att.created_at || "").slice(0, 10);
+          top.append(pill, dt);
+          const heard = document.createElement("div");
+          heard.className = "small-copy";
+          heard.textContent = att.blind_heard ? `Heard: “${att.blind_heard}”` : att.headline;
+          item.append(top, heard);
+          aList.append(item);
+        }
+      }
+    },
+    { focusContainer: panel },
+  );
 }
 
 // ── TAB 4: DECKS & PROFILE ───────────────────────────────────────────────────
@@ -1690,106 +1753,126 @@ async function loadAllCards() {
 }
 
 function renderCardsTable() {
-  $("cards-total-count").textContent = String(state.allCards.length);
+  const scroller = document.querySelector(".workspace-main");
+  const panel = $("panel-decks");
+  const tableWrap = panel?.querySelector(".table-wrapper");
+  const renderBody = () => {
+    $("cards-total-count").textContent = String(state.allCards.length);
 
-  const deckSel = $("cards-deck-filter");
-  const curDeck = deckSel.value;
-  const knownDecks = new Set((state.reviewQueue?.decks || []).map((x) => x.deck));
-  for (const c of state.allCards) knownDecks.add(c.deck);
-  deckSel.replaceChildren();
-  const allOpt = document.createElement("option");
-  allOpt.value = "";
-  allOpt.textContent = "All decks";
-  deckSel.append(allOpt);
-  for (const name of [...knownDecks].sort()) {
-    const opt = document.createElement("option");
-    opt.value = name;
-    opt.textContent = name;
-    opt.selected = name === curDeck;
-    deckSel.append(opt);
-  }
+    const deckSel = $("cards-deck-filter");
+    const curDeck = deckSel.value;
+    const knownDecks = new Set((state.reviewQueue?.decks || []).map((x) => x.deck));
+    for (const c of state.allCards) knownDecks.add(c.deck);
+    deckSel.replaceChildren();
+    const allOpt = document.createElement("option");
+    allOpt.value = "";
+    allOpt.textContent = "All decks";
+    deckSel.append(allOpt);
+    for (const name of [...knownDecks].sort()) {
+      const opt = document.createElement("option");
+      opt.value = name;
+      opt.textContent = name;
+      opt.selected = name === curDeck;
+      deckSel.append(opt);
+    }
 
-  const tbody = $("cards-table-body");
-  tbody.replaceChildren();
-  if (!state.allCards.length) {
-    const tr = document.createElement("tr");
-    const td = document.createElement("td");
-    td.colSpan = 6;
-    td.className = "muted";
-    td.textContent = "No flashcards match the current filter.";
-    tr.append(td);
-    tbody.append(tr);
-    return;
-  }
+    const tbody = $("cards-table-body");
+    tbody.replaceChildren();
+    if (!state.allCards.length) {
+      const tr = document.createElement("tr");
+      const td = document.createElement("td");
+      td.colSpan = 6;
+      td.className = "muted";
+      td.textContent = "No flashcards match the current filter.";
+      tr.append(td);
+      tbody.append(tr);
+      return;
+    }
 
-  for (const c of state.allCards) {
-    const tr = document.createElement("tr");
-    if (c.suspended) tr.style.opacity = "0.55";
+    for (const c of state.allCards) {
+      const tr = document.createElement("tr");
+      if (c.suspended) tr.style.opacity = "0.55";
 
-    const th = document.createElement("th");
-    th.scope = "row";
-    th.textContent = c.front;
+      const th = document.createElement("th");
+      th.scope = "row";
+      th.textContent = c.front;
 
-    const tdBack = document.createElement("td");
-    tdBack.dataset.label = "Target";
-    tdBack.textContent = c.back;
+      const tdBack = document.createElement("td");
+      tdBack.dataset.label = "Target";
+      tdBack.textContent = c.back;
 
-    const tdDeck = document.createElement("td");
-    tdDeck.dataset.label = "Deck";
-    const dbadge = document.createElement("span");
-    dbadge.className = "badge";
-    dbadge.textContent = c.deck;
-    tdDeck.append(dbadge);
+      const tdDeck = document.createElement("td");
+      tdDeck.dataset.label = "Deck";
+      const dbadge = document.createElement("span");
+      dbadge.className = "badge";
+      dbadge.textContent = c.deck;
+      tdDeck.append(dbadge);
 
-    const tdType = document.createElement("td");
-    tdType.dataset.label = "Type";
-    tdType.textContent = c.card_type;
+      const tdType = document.createElement("td");
+      tdType.dataset.label = "Type";
+      tdType.textContent = c.card_type;
 
-    const tdFsrs = document.createElement("td");
-    tdFsrs.dataset.label = "FSRS";
-    tdFsrs.className = "num muted";
-    tdFsrs.textContent = c.suspended ? "Suspended" : `${c.state} · ${c.reps} reps`;
+      const tdFsrs = document.createElement("td");
+      tdFsrs.dataset.label = "FSRS";
+      tdFsrs.className = "num muted";
+      tdFsrs.textContent = c.suspended ? "Suspended" : `${c.state} · ${c.reps} reps`;
 
-    const tdAct = document.createElement("td");
-    tdAct.dataset.label = "Actions";
-    tdAct.className = "actions-col";
-    const actions = document.createElement("div");
-    actions.className = "row-actions";
+      const tdAct = document.createElement("td");
+      tdAct.dataset.label = "Actions";
+      tdAct.className = "actions-col";
+      const actions = document.createElement("div");
+      actions.className = "row-actions";
 
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    const eSpan = document.createElement("span");
-    eSpan.textContent = "Edit";
-    editBtn.append(eSpan);
-    editBtn.addEventListener("click", () => openCardDialog(c));
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "btn btn-ghost btn-sm";
+      editBtn.dataset.focusKey = `card-edit:${c.id}`;
+      const eSpan = document.createElement("span");
+      eSpan.textContent = "Edit";
+      editBtn.append(eSpan);
+      editBtn.addEventListener("click", () => openCardDialog(c));
 
-    const suspBtn = document.createElement("button");
-    suspBtn.type = "button";
-    suspBtn.className = "btn btn-ghost btn-sm";
-    const sSpan = document.createElement("span");
-    sSpan.textContent = c.suspended ? "Resume" : "Pause";
-    suspBtn.append(sSpan);
-    suspBtn.addEventListener("click", async () => {
-      await apiJson(`/api/cards/${encodeURIComponent(c.id)}`, {
-        method: "PATCH",
-        body: JSON.stringify({ suspended: !c.suspended }),
+      const suspBtn = document.createElement("button");
+      suspBtn.type = "button";
+      suspBtn.className = "btn btn-ghost btn-sm";
+      suspBtn.dataset.focusKey = `card-susp:${c.id}`;
+      const sSpan = document.createElement("span");
+      sSpan.textContent = c.suspended ? "Resume" : "Pause";
+      suspBtn.append(sSpan);
+      suspBtn.addEventListener("click", async () => {
+        await apiJson(`/api/cards/${encodeURIComponent(c.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify({ suspended: !c.suspended }),
+        });
+        await Promise.all([loadAllCards(), loadReviewQueue()]);
       });
-      await Promise.all([loadAllCards(), loadReviewQueue()]);
-    });
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.setAttribute("aria-label", `Delete flashcard ${c.front}`);
-    delBtn.append(tbIcon("close"));
-    delBtn.addEventListener("click", () => scheduleDeleteCard(c));
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-icon btn-icon-danger";
+      delBtn.dataset.focusKey = `card-del:${c.id}`;
+      delBtn.setAttribute("aria-label", `Delete flashcard ${c.front}`);
+      delBtn.append(tbIcon("close"));
+      delBtn.addEventListener("click", () => scheduleDeleteCard(c));
 
-    actions.append(editBtn, suspBtn, delBtn);
-    tdAct.append(actions);
-    tr.append(th, tdBack, tdDeck, tdType, tdFsrs, tdAct);
-    tbody.append(tr);
-  }
+      actions.append(editBtn, suspBtn, delBtn);
+      tdAct.append(actions);
+      tr.append(th, tdBack, tdDeck, tdType, tdFsrs, tdAct);
+      tbody.append(tr);
+    }
+  };
+
+  preserveViewportState(
+    scroller,
+    () => {
+      if (tableWrap) {
+        preserveViewportState(tableWrap, renderBody, { focusContainer: panel });
+      } else {
+        renderBody();
+      }
+    },
+    { focusContainer: panel },
+  );
 }
 
 function scheduleDeleteCard(card) {
@@ -1877,7 +1960,7 @@ function renderCardBatchPreview() {
         _extractedBatchCards = [];
         renderCardBatchPreview();
         _cardAutofillCtrl?.setMode("manual");
-        $("card-front-input")?.focus();
+        focusIfFinePointer($("card-front-input"));
       } else {
         renderCardBatchPreview();
       }
@@ -1901,7 +1984,7 @@ function renderCardBatchPreview() {
     _extractedBatchCards = [];
     renderCardBatchPreview();
     _cardAutofillCtrl?.setMode("manual");
-    $("card-front-input")?.focus();
+    focusIfFinePointer($("card-front-input"));
   });
 
   const importBtn = document.createElement("button");
@@ -2058,7 +2141,7 @@ function openCardDialog(card = null) {
   setBtnLoading($("card-save-btn"), false);
   _cardAutofillCtrl.open({ mode: isEdit ? "manual" : "autofill" });
   window.requestAnimationFrame(() => {
-    (isEdit ? $("card-front-input") : $("card-autofill-text"))?.focus();
+    focusIfFinePointer(isEdit ? $("card-front-input") : $("card-autofill-text"));
   });
 }
 
@@ -2069,7 +2152,7 @@ function openDrillDialog() {
   setBtnLoading($("drill-save-btn"), false);
   _drillAutofillCtrl.open({ mode: "autofill" });
   window.requestAnimationFrame(() => {
-    $("drill-autofill-text")?.focus();
+    focusIfFinePointer($("drill-autofill-text"));
   });
 }
 
@@ -2634,7 +2717,7 @@ function openAdvisorWithPrompt(prompt) {
   _advisorDrawer?.setOpen(true);
   $("advisor-input").value = prompt;
   _chatComposer?.resize();
-  $("advisor-input").focus();
+  focusIfFinePointer($("advisor-input"));
 }
 
 // ── Tabs & URL Hash Sync ─────────────────────────────────────────────────────
@@ -2645,15 +2728,18 @@ function switchTab(tabKey, { updateHash = true } = {}) {
   const next = valid.has(tabKey) ? tabKey : "review";
   state.activeTab = next;
 
-  for (const key of valid) {
-    const btn = $(`tab-${key}`);
-    const panel = $(`panel-${key}`);
-    const selected = key === next;
-    btn.classList.toggle("active", selected);
-    btn.setAttribute("aria-selected", String(selected));
-    panel.hidden = !selected;
-    if (selected) btn.scrollIntoView({ block: "nearest", inline: "center" });
-  }
+  const panelsRoot = $("panel-review")?.parentElement || document.body;
+  swapPanel(panelsRoot, () => {
+    for (const key of valid) {
+      const btn = $(`tab-${key}`);
+      const panel = $(`panel-${key}`);
+      const selected = key === next;
+      btn.classList.toggle("active", selected);
+      btn.setAttribute("aria-selected", String(selected));
+      panel.hidden = !selected;
+      if (selected) scrollIntoViewSafe(btn, { block: "nearest", inline: "center", behavior: "instant" });
+    }
+  });
   if (updateHash) {
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     params.set("tab", next);
@@ -3110,8 +3196,7 @@ function wireEvents() {
 
     if (state.activeTab === "review" && e.key === " " && !state.cardRevealed && $("reveal-card-btn")) {
       e.preventDefault();
-      state.cardRevealed = true;
-      renderReviewTab();
+      revealCurrentCardAnswer();
       return;
     }
     if (state.activeTab === "review" && state.cardRevealed && ["1", "2", "3", "4"].includes(e.key)) {

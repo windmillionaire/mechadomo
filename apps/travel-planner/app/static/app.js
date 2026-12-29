@@ -27,17 +27,20 @@ import {
   fetchBootstrap,
   flashAutofilled,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initChatAutoScroll,
   initChatComposer,
   initGoogleSignIn,
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderMarkdown,
   renderTurnFooter,
   showToast as sharedShowToast,
   showUndoToast,
+  swapPanel,
   tbIcon,
 } from "toolbox-ui";
 
@@ -495,7 +498,8 @@ function renderMemberQuota() {
 
   const tone = pct >= 95 ? "danger" : (pct >= 80 ? "warm" : "");
   memberQuotaPct.textContent = (usdCap > 0 || tokCap > 0) ? `${pct}%` : `${usage.turns || 0} turns`;
-  memberQuotaFill.style.width = `${(usdCap > 0 || tokCap > 0) ? pct : 0}%`;
+  const ratio = (usdCap > 0 || tokCap > 0) ? Math.max(0, Math.min(1, pct / 100)) : 0;
+  memberQuotaFill.style.setProperty("--progress", String(ratio));
   memberQuotaFill.className = `quota-bar-fill ${tone}`.trim();
   memberQuotaDetail.textContent = detailText;
   memberQuotaCard.hidden = false;
@@ -2618,9 +2622,9 @@ const boardCallbacks = {
       setBoardExpanded(false);
     }
     promptInput.value = `Suggest 3–4 great exploratory ideas (sights, food, or neighborhood walks) for ${label} in ${day.leg_name || "this stop"}${stay ? ` near ${stay}` : ""}, factoring in what's already on our schedule.`;
-    syncPromptHeight();
+    composerCtrl.resize();
     setMobilePanel("chat");
-    promptInput.focus();
+    focusIfFinePointer(promptInput);
   },
 };
 
@@ -2654,11 +2658,13 @@ function renderBoardPane() {
     scheduleMapShowIdeas: state.scheduleMapShowIdeas,
     checklistHideChecked: state.checklistHideChecked,
   };
-  if (state.activeStage === "schedule") {
-    renderScheduleStage(boardContent, viewState, boardCallbacks);
-  } else {
-    renderStageBoard(boardContent, viewState, boardCallbacks);
-  }
+  preserveViewportState(document.querySelector(".board-pane-scroll"), () => {
+    if (state.activeStage === "schedule") {
+      renderScheduleStage(boardContent, viewState, boardCallbacks);
+    } else {
+      renderStageBoard(boardContent, viewState, boardCallbacks);
+    }
+  });
 }
 
 // ── Dialogs ─────────────────────────────────────────────────────────────
@@ -2678,7 +2684,7 @@ async function openTripDialog(existingTrip = null) {
 
   const checklist = document.getElementById("trip-members-checklist");
   checklist.replaceChildren("Loading allowlist…");
-  openDialog(tripDialog);
+  openDialog(tripDialog, { initialFocus: "#trip-title-input" });
 
   try {
     const { entries } = await apiJson("/api/allowlist");
@@ -2794,7 +2800,7 @@ function openArtifactDialog({ stage = state.activeStage, templateType = "", arti
   const artSubmitLabel = document.getElementById("art-submit-label");
   if (artSubmitLabel) artSubmitLabel.textContent = artifact ? "Refine with AI" : "Generate with AI";
   document.getElementById("art-focus-input").value = "";
-  openDialog(artifactDialog);
+  openDialog(artifactDialog, { initialFocus: "#art-template-select" });
 }
 
 function updateArtTemplateMeta() {
@@ -2911,12 +2917,9 @@ function openManualOptionDialog(artifact, { option = null, groupId = "", item = 
   }
   optExtractor.reset();
   optExtractor.setMode(isEdit ? "manual" : "autofill");
-  openDialog(optionDialog);
-  if (isEdit) {
-    document.getElementById("opt-name-input").focus();
-  } else {
-    document.getElementById("opt-snippet-input").focus();
-  }
+  openDialog(optionDialog, {
+    initialFocus: isEdit ? "#opt-name-input" : "#opt-snippet-input",
+  });
 }
 
 optionDialog.addEventListener("close", async () => {
@@ -3172,22 +3175,24 @@ function createScreenshotExtractor({
   function setMode(nextMode, { focus = false } = {}) {
     mode = nextMode === "manual" ? "manual" : "autofill";
     const isAutofill = mode === "autofill";
-    if (autofillPane) autofillPane.hidden = !isAutofill;
-    if (manualPane) manualPane.hidden = isAutofill;
-    if (snippetBtnEl) snippetBtnEl.hidden = !isAutofill;
-    if (saveBtnEl) saveBtnEl.hidden = isAutofill;
-    if (primaryInputEl) primaryInputEl.required = !isAutofill;
-    if (autofillModeBtn) {
-      autofillModeBtn.classList.toggle("active", isAutofill);
-      autofillModeBtn.setAttribute("aria-pressed", String(isAutofill));
-    }
-    if (manualModeBtn) {
-      manualModeBtn.classList.toggle("active", !isAutofill);
-      manualModeBtn.setAttribute("aria-pressed", String(!isAutofill));
-    }
+    const apply = () => {
+      if (autofillPane) autofillPane.hidden = !isAutofill;
+      if (manualPane) manualPane.hidden = isAutofill;
+      if (snippetBtnEl) snippetBtnEl.hidden = !isAutofill;
+      if (saveBtnEl) saveBtnEl.hidden = isAutofill;
+      if (primaryInputEl) primaryInputEl.required = !isAutofill;
+      if (autofillModeBtn) {
+        autofillModeBtn.classList.toggle("active", isAutofill);
+        autofillModeBtn.setAttribute("aria-pressed", String(isAutofill));
+      }
+      if (manualModeBtn) {
+        manualModeBtn.classList.toggle("active", !isAutofill);
+        manualModeBtn.setAttribute("aria-pressed", String(!isAutofill));
+      }
+    };
+    swapPanel(dialog, apply);
     if (focus) {
-      if (isAutofill) snippetInputEl?.focus();
-      else primaryInputEl?.focus();
+      focusIfFinePointer(isAutofill ? snippetInputEl : primaryInputEl);
     }
   }
 
@@ -3294,7 +3299,7 @@ function createScreenshotExtractor({
       setMode("manual");
       flashAutofilled(filled.map((f) => f.el));
       const focusTarget = filled[0]?.el || primaryInputEl || saveBtnEl;
-      focusTarget?.focus();
+      focusIfFinePointer(focusTarget);
     } catch (err) {
       if (err?.name === "AbortError") return;
       errorEl.textContent = err?.message || "Could not extract details.";
@@ -3801,7 +3806,7 @@ async function runDecisionHeliumPrefill({ force = false, flipToManual = false } 
     if (flipToManual) {
       decExtractor.setMode("manual");
       const focusTarget = filled[0]?.el || titleEl;
-      focusTarget?.focus();
+      focusIfFinePointer(focusTarget);
     }
     flashAutofilled(filled.map((f) => f.el));
   } catch (err) {
@@ -3921,7 +3926,9 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
   decExtractor.reset();
   const initialDecMode = (!decision && !option) ? "autofill" : "manual";
   decExtractor.setMode(initialDecMode);
-  openDialog(decisionDialog);
+  openDialog(decisionDialog, {
+    initialFocus: initialDecMode === "autofill" ? "#dec-snippet-input" : "#dec-title-input",
+  });
 
   if (decPrefillBar) {
     decPrefillBar.hidden = false;
@@ -3940,11 +3947,6 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
       decPrefillBtn.disabled = false;
       if (decPrefillLabel) decPrefillLabel.textContent = "Fill from trip chat";
     }
-  }
-  if (initialDecMode === "autofill") {
-    document.getElementById("dec-snippet-input").focus();
-  } else {
-    document.getElementById("dec-title-input").focus();
   }
 }
 
@@ -4092,7 +4094,7 @@ legNightsInput.addEventListener("input", () => {
 legDeleteBtn.addEventListener("click", async () => {
   const leg = editingLeg;
   if (!leg || !state.activeTripId) return;
-  legDialog.close("cancel");
+  closeDialog(legDialog, "cancel");
   const ok = await confirmAction({
     title: `Delete stop "${leg.name}"?`,
     body: "Remove this stop from the trip itinerary? Linked schedule items will stay in your trip.",
@@ -4124,7 +4126,7 @@ function openLegDialog(leg) {
   legNightsInput.value = leg?.nights ?? 3;
   document.getElementById("leg-notes-input").value = leg?.notes || "";
   legDeleteBtn.hidden = !leg;
-  openDialog(legDialog);
+  openDialog(legDialog, { initialFocus: "#leg-name-input" });
 }
 
 legDialog.addEventListener("close", async () => {
@@ -4324,12 +4326,9 @@ function openScheduleDialog(itemOrDefaults = null) {
   schedExtractor.reset();
   const initialSchedMode = (isExisting || Boolean(scheduleSeedMeta.title)) ? "manual" : "autofill";
   schedExtractor.setMode(initialSchedMode);
-  openDialog(scheduleDialog);
-  if (initialSchedMode === "autofill") {
-    document.getElementById("sched-snippet-input").focus();
-  } else {
-    document.getElementById("sched-title-input").focus();
-  }
+  openDialog(scheduleDialog, {
+    initialFocus: initialSchedMode === "autofill" ? "#sched-snippet-input" : "#sched-title-input",
+  });
   if (scheduleSeedMeta._flashPrefill) {
     flashAutofilled([
       document.getElementById("sched-title-input"),
@@ -4416,7 +4415,7 @@ const usageDialog = document.getElementById("usage-dialog");
 async function openUsageDialog() {
   const wrap = document.getElementById("usage-table-wrap");
   wrap.textContent = "Loading…";
-  openDialog(usageDialog);
+  openDialog(usageDialog, { initialFocus: '#usage-dialog button[value="close"]' });
   try {
     const data = await apiJson("/api/usage/summary");
     const users = data.users || [];
@@ -4611,6 +4610,7 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
       if (scrim) scrim.hidden = !openNow;
       toggleBtn?.setAttribute("aria-expanded", openNow ? "true" : "false");
     }
+    invalidateMapSize();
   }, { passive: true });
 
   return { setSidebarOpen, closeDrawer, applyPct: (v) => resizerCtrl.setValue(v) };
@@ -4622,12 +4622,36 @@ function closeDrawer() {
 }
 function setMobilePanel(panel) {
   closeDrawer();
-  workspaceEl.dataset.mobileView = panel;
-  for (const btn of document.querySelectorAll(".mobile-tabs .tab-btn")) {
-    const active = btn.dataset.mobilePanel === panel;
-    btn.classList.toggle("active", active);
-    if (active) btn.setAttribute("aria-current", "page");
-    else btn.removeAttribute("aria-current");
+  const changed = workspaceEl.dataset.mobileView !== panel;
+  const apply = () => {
+    workspaceEl.dataset.mobileView = panel;
+    for (const btn of document.querySelectorAll(".mobile-tabs .tab-btn")) {
+      const active = btn.dataset.mobilePanel === panel;
+      btn.classList.toggle("active", active);
+      if (active) btn.setAttribute("aria-current", "page");
+      else btn.removeAttribute("aria-current");
+    }
+  };
+  if (changed && window.innerWidth <= 820) {
+    const targetPane =
+      panel === "files"
+        ? document.getElementById("sidebar")
+        : panel === "chat"
+          ? workspaceEl.querySelector(".chat-pane")
+          : workspaceEl.querySelector(".board-pane");
+    targetPane?.removeAttribute("data-tb-reveal");
+    swapPanel(workspaceEl, apply, { revealSelector: ".tb-panel-swap" });
+    if (targetPane && !targetPane.hasAttribute("data-tb-reveal")) {
+      const cleanup = () => targetPane.removeAttribute("data-tb-reveal");
+      targetPane.addEventListener("animationend", cleanup, { once: true });
+      targetPane.addEventListener("animationcancel", cleanup, { once: true });
+      targetPane.setAttribute("data-tb-reveal", "");
+    }
+  } else {
+    apply();
+  }
+  if (panel === "board") {
+    invalidateMapSize();
   }
 }
 

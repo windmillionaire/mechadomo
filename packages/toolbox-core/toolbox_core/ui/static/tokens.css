@@ -112,17 +112,25 @@
 
     /* Motion & Industrial Spring Easing */
     --dur-fast: 120ms;
+    --dur-exit: 135ms;
     --dur-med: 200ms;
+    --dur-reduced: 80ms;
     --ease-out: ease-out;
+    --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+    --ease-exit: cubic-bezier(0.4, 0, 1, 1);
     --ease-spring: linear(0, 0.45 15%, 1.04 42%, 0.99 68%, 1);
 
-    /* Shell Geometry & Touch Targets */
+    /* Shell Geometry, Visual-Viewport Keyboard Vars & Touch Targets */
     --target-size: 24px;
     --topbar-min-h: 54px;
     --bottom-nav-height: 58px;
     --advisor-width: clamp(460px, 38vw, 640px);
     --sidebar-width: 260px;
     --chat-pane-pct: 50;
+    --tb-vv-height: 100dvh;
+    --tb-vv-bottom-inset: 0px;
+    --tb-vv-offset-top: 0px;
+    --tb-dialog-max-h: 90dvh;
 
     /* Canonical Z-Index Ladder (tabs < resizer < topbar < scrim < drawer < toast) */
     --z-tabs: 10;

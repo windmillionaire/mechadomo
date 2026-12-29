@@ -1,4 +1,10 @@
-import { showToast as sharedShowToast, tbIcon } from "toolbox-ui";
+import {
+  observeResize,
+  rafThrottle,
+  scrollIntoViewSafe,
+  showToast as sharedShowToast,
+  tbIcon,
+} from "toolbox-ui";
 import {
   currentLocalMinutes,
   currentMinutesInTz,
@@ -51,6 +57,7 @@ const printBtn = document.getElementById("print-btn");
 
 let currentPlan = null;
 let stickyObserver = null;
+let navResizeObserver = null;
 
 function showToast(msg, tone = "accent") {
   sharedShowToast(String(msg || ""), { tone, durationMs: 3200 });
@@ -72,21 +79,35 @@ function wireMorePopoverFallback() {
 
   const positionFallback = () => {
     const r = moreBtn.getBoundingClientRect();
-    const popW = Math.min(260, window.innerWidth - 16);
-    const left = Math.max(8, Math.min(r.right - popW, window.innerWidth - popW - 8));
-    const top = Math.min(r.bottom + 6, window.innerHeight - 160);
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const vTop = vv ? vv.offsetTop : 0;
+    const popW = Math.min(260, vw - 16);
+    const estH = Math.min(morePopover.offsetHeight || 220, vh - 16);
+    const left = Math.max(vLeft + 8, Math.min(r.right - popW, vLeft + vw - popW - 8));
+    const belowTop = r.bottom + 6;
+    const top = belowTop + estH <= vTop + vh - 8
+      ? belowTop
+      : Math.max(vTop + 8, r.top - estH - 6);
     morePopover.style.setProperty("--pop-top", `${Math.round(top)}px`);
     morePopover.style.setProperty("--pop-left", `${Math.round(left)}px`);
   };
+  const throttledPos = rafThrottle(() => {
+    if (morePopover.matches(":popover-open") || morePopover.classList.contains(":popover-open")) {
+      positionFallback();
+    }
+  });
 
   if (Object.hasOwn(HTMLElement.prototype, "popover")) {
     if (!CSS.supports("position-area: block-end")) {
       morePopover.addEventListener("toggle", (e) => {
         if (e.newState === "open") positionFallback();
       });
-      window.addEventListener("resize", () => {
-        if (morePopover.matches(":popover-open")) positionFallback();
-      }, { passive: true });
+      window.addEventListener("resize", throttledPos, { passive: true });
+      window.visualViewport?.addEventListener("resize", throttledPos, { passive: true });
+      window.visualViewport?.addEventListener("scroll", throttledPos, { passive: true });
     }
     return;
   }
@@ -297,8 +318,7 @@ function scrollToSection(id, clickedPill = null) {
       clickedPill.classList.add("active");
     }
   }
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "start" });
+  scrollIntoViewSafe(target, { behavior: "smooth", block: "start" });
 }
 
 function readLocalSavedIndex() {
@@ -1229,13 +1249,18 @@ function renderTripDossier(plan) {
   }
 
   syncStickyHeaderHeight();
-  if (navWrapEl) observeQuickNavStuck(navWrapEl);
+  navResizeObserver?.disconnect();
+  navResizeObserver = null;
+  if (navWrapEl) {
+    observeQuickNavStuck(navWrapEl);
+    navResizeObserver = observeResize(navWrapEl, syncStickyHeaderHeight);
+  }
 }
 
 async function init() {
   wireMorePopoverFallback();
   syncStickyHeaderHeight();
-  window.addEventListener("resize", syncStickyHeaderHeight, { passive: true });
+  if (headerEl) observeResize(headerEl, syncStickyHeaderHeight);
   await registerSW();
 
   const onSaveOffline = () => {

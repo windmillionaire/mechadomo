@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
@@ -320,7 +320,7 @@
                   </button>
                 </div>
 
-                <div id="places-filters-drawer" class="card-well shelf-filters-drawer" hidden>
+                <div id="places-filters-drawer" class="card-well shelf-filters-drawer tb-panel-swap" hidden>
                   <div id="places-rating-pills" class="shelf-rating-pills" role="group" aria-label="Filter by rating"></div>
                   <div class="drawer-select-grid">
                     <select id="places-city-select" class="tb-select select-sm" aria-label="Filter by city"><option value="">All cities</option></select>
@@ -390,7 +390,7 @@
                   </button>
                 </div>
 
-                <div id="events-filters-drawer" class="card-well shelf-filters-drawer" hidden>
+                <div id="events-filters-drawer" class="card-well shelf-filters-drawer tb-panel-swap" hidden>
                   <div class="drawer-select-grid">
                     <input
                       id="events-month-input"
@@ -576,7 +576,7 @@
         </div>
 
         <!-- Mobile Bottom Nav (3 Clean Tabs Matching Picks) -->
-        <nav class="mobile-bottom-nav no-print" aria-label="Mobile sections">
+        <nav class="mobile-bottom-nav tb-mobile-bottom-nav no-print" aria-label="Mobile sections">
           <button type="button" class="mobile-nav-btn active" data-tab="now" aria-current="page"><span>Now</span></button>
           <button type="button" class="mobile-nav-btn" data-tab="saved"><span>Saved</span></button>
           <button type="button" class="mobile-nav-btn" data-tab="discover"><span>Discover</span></button>
@@ -628,7 +628,6 @@
             id="add-text"
             class="tb-textarea"
             rows="2"
-            autofocus
             placeholder="Name, Maps/event link, flyer details..."
             autocomplete="off"
             data-1p-ignore="true"

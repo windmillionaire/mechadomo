@@ -477,3 +477,19 @@ def test_bundled_agent_skills_and_public_repo_hygiene() -> None:
     }
     assert "catalog.local.json" in gitignore_lines
     assert ".setup/" in gitignore_lines
+
+
+def test_catalog_accents_and_fallback_metadata_stay_in_sync_with_core() -> None:
+    from toolbox_core.config import _FALLBACK_APP_META
+    from toolbox_core.ui import _CURATED_APP_ACCENTS
+
+    raw_apps = json.loads((ROOT / "catalog.json").read_text(encoding="utf-8"))["apps"]
+    assert set(_CURATED_APP_ACCENTS.keys()) == set(raw_apps.keys())
+    assert set(_FALLBACK_APP_META.keys()) == set(raw_apps.keys())
+    for key, entry in raw_apps.items():
+        accent = entry["accent"]
+        assert _CURATED_APP_ACCENTS[key]["light"].lower() == accent["light"].lower(), key
+        assert _CURATED_APP_ACCENTS[key]["dark"].lower() == accent["dark"].lower(), key
+        assert _FALLBACK_APP_META[key]["accent_light"].lower() == accent["light"].lower(), key
+        assert _FALLBACK_APP_META[key]["accent_dark"].lower() == accent["dark"].lower(), key
+        assert _FALLBACK_APP_META[key]["port"] == entry["ports"]["main"], key

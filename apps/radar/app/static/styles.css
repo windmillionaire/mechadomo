@@ -1251,11 +1251,7 @@
     align-items: center;
   }
 
-  /* ===== Mobile Bottom Nav & Responsive Breakpoints (Matches Picks) ===== */
-  .mobile-bottom-nav {
-    display: none;
-  }
-
+  /* ===== Mobile Bottom Nav & Responsive Breakpoints (Uses Shared .tb-mobile-bottom-nav) ===== */
   @media (max-width: 960px) {
     .tabs-bar-wrap {
       display: none;
@@ -1265,17 +1261,12 @@
       padding: 0.9rem 0.85rem calc(var(--bottom-nav-height) + 1.5rem);
     }
 
-    .mobile-bottom-nav {
+    .mobile-bottom-nav.tb-mobile-bottom-nav {
       display: grid;
       grid-template-columns: repeat(3, 1fr);
-      position: fixed;
-      inset: auto 0 0 0;
+      padding-block: 0 env(safe-area-inset-bottom, 0px);
+      padding-inline: 0;
       block-size: calc(var(--bottom-nav-height) + env(safe-area-inset-bottom, 0px));
-      padding-bottom: env(safe-area-inset-bottom, 0px);
-      background: color-mix(in oklab, var(--surface) 94%, transparent);
-      backdrop-filter: blur(10px);
-      border-top: 1px solid var(--border);
-      z-index: 20;
     }
 
     .mobile-nav-btn {
@@ -1290,10 +1281,6 @@
 
     .mobile-nav-btn.active {
       color: var(--accent);
-    }
-
-    .tb-toast-host {
-      inset-block-end: calc(var(--bottom-nav-height) + max(0.75rem, env(safe-area-inset-bottom, 0px)));
     }
   }
 

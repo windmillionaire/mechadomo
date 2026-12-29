@@ -1,12 +1,22 @@
 /* Personal Toolbox Shared UI Chassis — D6 2-Column Editorial Jewel Suite Switcher & <tb-suite-menu> */
 
 import { tbIcon } from "./icons.js";
+import { animateExit, canTransitionTopLayerExit, rafThrottle } from "./motion.js";
 
 const HAS_NATIVE_POPOVER =
   typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
 
+function supportsPositionArea() {
+  return (
+    typeof CSS !== "undefined" &&
+    typeof CSS.supports === "function" &&
+    CSS.supports("position-area", "block-end")
+  );
+}
+
 function showPopoverSafe(el, source = null) {
   if (!el) return;
+  el.removeAttribute("data-closing");
   if (HAS_NATIVE_POPOVER && typeof el.showPopover === "function") {
     try {
       if (!el.matches(":popover-open")) {
@@ -30,15 +40,28 @@ function showPopoverSafe(el, source = null) {
 
 function hidePopoverSafe(el) {
   if (!el) return;
-  if (HAS_NATIVE_POPOVER && typeof el.hidePopover === "function") {
-    try {
-      if (el.matches(":popover-open")) el.hidePopover();
-      return;
-    } catch {
-      // fall through to class toggle
+  const finishHide = () => {
+    if (HAS_NATIVE_POPOVER && typeof el.hidePopover === "function") {
+      try {
+        if (el.matches(":popover-open")) el.hidePopover();
+        return;
+      } catch {
+        // fall through to class toggle
+      }
     }
+    el.classList.remove(":popover-open");
+  };
+
+  if (canTransitionTopLayerExit() && HAS_NATIVE_POPOVER) {
+    finishHide();
+    return;
   }
-  el.classList.remove(":popover-open");
+
+  if (isPopoverOpen(el)) {
+    animateExit(el, finishHide, { attr: "data-closing", timeoutMs: 220 });
+  } else {
+    finishHide();
+  }
 }
 
 function isPopoverOpen(el) {
@@ -84,6 +107,7 @@ export function initSuiteSwitcher({
   }
 
   const positionFallback = () => {
+    if (supportsPositionArea()) return;
     const rect = button.getBoundingClientRect();
     popover.style.setProperty("--suite-pop-top", `${Math.round(rect.bottom + 6)}px`);
     popover.style.setProperty(
@@ -93,11 +117,14 @@ export function initSuiteSwitcher({
   };
 
   const onToggle = (e) => {
-    if (e.newState === "open") positionFallback();
+    if (e.newState === "open") {
+      popover.removeAttribute("data-closing");
+      positionFallback();
+    }
   };
-  const onResize = () => {
+  const onResize = rafThrottle(() => {
     if (isPopoverOpen(popover)) positionFallback();
-  };
+  });
   const onBtnClick = (e) => {
     if (HAS_NATIVE_POPOVER) return;
     e.stopPropagation();
@@ -296,6 +323,7 @@ export function initSuiteSwitcher({
       hidePopoverSafe(popover);
     },
     destroy() {
+      onResize.cancel();
       popover.removeEventListener("toggle", onToggle);
       window.removeEventListener("resize", onResize);
       if (!HAS_NATIVE_POPOVER) {

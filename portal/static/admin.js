@@ -10,6 +10,7 @@ import {
   disableAutofill,
   openDialog,
   renderVmStatusBadge,
+  scrollIntoViewSafe,
   setCountPill,
   tbIcon,
   wirePortalDialogs,
@@ -890,7 +891,7 @@ els.addAppForm.addEventListener("submit", (e) => {
   closeDialog(els.addAppDialog, "added");
   renderApps();
   const addedEl = els.appsList.querySelector(`details[data-app-key="${CSS.escape(key)}"]`);
-  addedEl?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  scrollIntoViewSafe(addedEl, { block: "nearest" });
   announce(`Added ${name}. Remember to click Save Changes.`, els.announcer);
 });
 

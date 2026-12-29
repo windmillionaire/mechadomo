@@ -7,15 +7,20 @@ import {
   disableAutofill,
   fetchBootstrap,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initChatComposer,
   initGoogleSignIn,
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
+  rafThrottle,
   renderMarkdown,
+  scrollIntoViewSafe,
   showToast,
   showUndoToast,
+  swapPanel,
   tbIcon,
 } from "toolbox-ui";
 
@@ -376,16 +381,37 @@ function previewUrl(relPath, cacheBust = "", { embed = false } = {}) {
 
 function setMobileView(panel) {
   setDrawerOpen(false);
-  els.workspace.dataset.mobileView = panel;
-  els.appShell.classList.toggle("mobile-view-files", panel === "files");
-  for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
-    const active = btn.dataset.mobilePanel === panel;
-    btn.classList.toggle("active", active);
-    if (active) {
-      btn.setAttribute("aria-current", "page");
-    } else {
-      btn.removeAttribute("aria-current");
+  const changed = els.workspace.dataset.mobileView !== panel;
+  const apply = () => {
+    els.workspace.dataset.mobileView = panel;
+    els.appShell.classList.toggle("mobile-view-files", panel === "files");
+    for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
+      const active = btn.dataset.mobilePanel === panel;
+      btn.classList.toggle("active", active);
+      if (active) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
     }
+  };
+  if (changed && window.innerWidth <= 960) {
+    const targetPane =
+      panel === "files"
+        ? els.sidebar
+        : panel === "artifact"
+          ? els.workspace.querySelector(".artifact-pane")
+          : els.chatPane;
+    targetPane?.removeAttribute("data-tb-reveal");
+    swapPanel(els.workspace, apply, { revealSelector: ".tb-panel-swap" });
+    if (targetPane && !targetPane.hasAttribute("data-tb-reveal")) {
+      const cleanup = () => targetPane.removeAttribute("data-tb-reveal");
+      targetPane.addEventListener("animationend", cleanup, { once: true });
+      targetPane.addEventListener("animationcancel", cleanup, { once: true });
+      targetPane.setAttribute("data-tb-reveal", "");
+    }
+  } else {
+    apply();
   }
 }
 
@@ -421,7 +447,7 @@ function setDrawerOpen(open) {
   els.drawerScrim.hidden = !open;
   els.sidebarToggleBtn?.setAttribute("aria-expanded", String(open));
   if (!open && wasOpen) {
-    els.sidebarToggleBtn?.focus();
+    focusIfFinePointer(els.sidebarToggleBtn);
   }
 }
 
@@ -459,7 +485,7 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
       const wasOpen = ws.classList.contains("drawer-open");
       ws.classList.toggle("drawer-open", next);
       if (scrim) scrim.hidden = !next;
-      if (!next && wasOpen) toggleBtn?.focus();
+      if (!next && wasOpen) focusIfFinePointer(toggleBtn);
     } else {
       ws.classList.remove("drawer-open");
       ws.classList.toggle("sidebar-collapsed", !next);
@@ -584,26 +610,36 @@ function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, maxWidth =
 
   const positionFallback = () => {
     const r = btn.getBoundingClientRect();
-    const popW = Math.min(maxWidth, window.innerWidth - 16);
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const vTop = vv ? vv.offsetTop : 0;
+    const popW = Math.min(maxWidth, vw - 16);
     const rawLeft = alignEnd ? r.right - popW : r.left;
-    const left = Math.max(8, Math.min(rawLeft, window.innerWidth - popW - 8));
-    const estH = Math.min(pop.offsetHeight || 220, window.innerHeight - 16);
+    const left = Math.max(vLeft + 8, Math.min(rawLeft, vLeft + vw - popW - 8));
+    const estH = Math.min(pop.offsetHeight || 220, vh - 16);
     const belowTop = r.bottom + 6;
-    const top = belowTop + estH <= window.innerHeight - 8
+    const top = belowTop + estH <= vTop + vh - 8
       ? belowTop
-      : Math.max(8, r.top - estH - 6);
+      : Math.max(vTop + 8, r.top - estH - 6);
     pop.style.setProperty(`--${cssPrefix}-top`, `${Math.round(top)}px`);
     pop.style.setProperty(`--${cssPrefix}-left`, `${Math.round(left)}px`);
   };
+  const throttledPosition = rafThrottle(() => {
+    if (pop.matches(":popover-open") || pop.classList.contains(":popover-open")) {
+      positionFallback();
+    }
+  });
 
   if (Object.hasOwn(HTMLElement.prototype, "popover")) {
     if (!CSS.supports("position-area: block-end")) {
       pop.addEventListener("toggle", (e) => {
         if (e.newState === "open") positionFallback();
       });
-      window.addEventListener("resize", () => {
-        if (pop.matches(":popover-open")) positionFallback();
-      }, { passive: true });
+      window.addEventListener("resize", throttledPosition, { passive: true });
+      window.visualViewport?.addEventListener("resize", throttledPosition, { passive: true });
+      window.visualViewport?.addEventListener("scroll", throttledPosition, { passive: true });
     }
     return;
   }
@@ -904,7 +940,7 @@ function renderMemberQuota() {
 
   if (pct !== null && els.quotaBarTrack && els.quotaBarFill) {
     els.quotaBarTrack.hidden = false;
-    els.quotaBarFill.style.width = `${pct}%`;
+    els.quotaBarFill.style.setProperty("--progress", String(Math.max(0, Math.min(1, pct / 100))));
     els.quotaBarFill.classList.toggle("danger", pct >= 95);
     els.quotaBarFill.classList.toggle("warm", pct >= 75 && pct < 95);
   } else if (els.quotaBarTrack) {
@@ -1649,14 +1685,15 @@ function compactPracticeTestLabel(art, { forTab = false } = {}) {
 }
 
 function renderArtifacts() {
-  els.artifactTabs.replaceChildren();
-  els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
-  if (els.artifactCreateChips) {
-    els.artifactCreateChips.hidden = !state.activeTopicId;
-  }
-  els.sidebarTestList.replaceChildren();
-  els.sidebarArtifactList.replaceChildren();
-  setCountBadge(els.mobileArtifactCount, state.artifacts.length);
+  preserveViewportState(els.sidebar, () => {
+    els.artifactTabs.replaceChildren();
+    els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
+    if (els.artifactCreateChips) {
+      els.artifactCreateChips.hidden = !state.activeTopicId;
+    }
+    els.sidebarTestList.replaceChildren();
+    els.sidebarArtifactList.replaceChildren();
+    setCountBadge(els.mobileArtifactCount, state.artifacts.length);
 
   const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
   const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
@@ -1766,11 +1803,7 @@ function renderArtifacts() {
   } else {
     const activeTab = els.artifactTabs.querySelector(".artifact-tab.active");
     if (activeTab) {
-      try {
-        activeTab.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
-      } catch {
-        activeTab.scrollIntoView({ block: "nearest", inline: "nearest" });
-      }
+      scrollIntoViewSafe(activeTab, { block: "nearest", inline: "nearest", behavior: "instant" });
     }
   }
 
@@ -1808,6 +1841,7 @@ function renderArtifacts() {
     li.append(sideBtn, delBtn);
     els.sidebarArtifactList.append(li);
   }
+  });
 
   if (state.artifacts.length > 0 && !state.activePreviewPath) {
     openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at, { force: true });
@@ -1907,6 +1941,29 @@ async function confirmLeavePracticeTestIfNeeded(targetPath = "", { isReload = fa
   });
 }
 
+let _artifactFrameLoadTimer = null;
+
+function loadArtifactFrameUrl(url) {
+  const frame = els.artifactFrame;
+  if (!frame || !url) return;
+  if (_artifactFrameLoadTimer !== null) {
+    clearTimeout(_artifactFrameLoadTimer);
+    _artifactFrameLoadTimer = null;
+  }
+  const finishLoad = () => {
+    frame.classList.remove("is-loading");
+    if (_artifactFrameLoadTimer !== null) {
+      clearTimeout(_artifactFrameLoadTimer);
+      _artifactFrameLoadTimer = null;
+    }
+  };
+  frame.classList.add("is-loading");
+  frame.addEventListener("load", finishLoad, { once: true });
+  frame.addEventListener("error", finishLoad, { once: true });
+  _artifactFrameLoadTimer = setTimeout(finishLoad, 2500);
+  frame.src = url;
+}
+
 async function openPreview(relPath, label = "", cacheBust = "", { force = false, skipHash = false } = {}) {
   if (!force) {
     const ok = await confirmLeavePracticeTestIfNeeded(relPath);
@@ -1921,7 +1978,7 @@ async function openPreview(relPath, label = "", cacheBust = "", { force = false,
   setArtifactPaneCollapsed(false);
   els.artifactEmpty.hidden = true;
   els.artifactFrame.hidden = false;
-  els.artifactFrame.src = url;
+  loadArtifactFrameUrl(url);
   if (els.artifactPrintBtn) {
     const isHtmlArtifact = relPath.startsWith("artifacts/") && relPath.toLowerCase().endsWith(".html");
     els.artifactPrintBtn.hidden = !isHtmlArtifact;
@@ -1957,11 +2014,7 @@ async function openPreview(relPath, label = "", cacheBust = "", { force = false,
     if (isMatch) activeTabEl = tab;
   }
   if (activeTabEl) {
-    try {
-      activeTabEl.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
-    } catch {
-      activeTabEl.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
+    scrollIntoViewSafe(activeTabEl, { block: "nearest", inline: "nearest", behavior: "instant" });
   }
   for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
     item.classList.toggle("active", item.dataset.artifactPath === relPath);
@@ -2426,8 +2479,7 @@ function scrollToAndHighlightTurn(turnId) {
     : String(turnId).replace(/"/g, '\\"');
   const el = els.turnList.querySelector(`article.turn-block[data-turn-id="${escaped}"]`);
   if (!el) return;
-  const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  el.scrollIntoView({ behavior: reduced ? "auto" : "smooth", block: "center" });
+  scrollIntoViewSafe(el, { behavior: "smooth", block: "center" });
   for (const prev of els.turnList.querySelectorAll(".turn-block.turn-highlight")) {
     prev.classList.remove("turn-highlight");
   }
@@ -2794,7 +2846,7 @@ async function uploadFileList(fileList, { throwOnError = false } = {}) {
     renderPendingAttachments();
     els.uploadStatus.textContent = `Staged ${files.length} file(s) — ask a question or pick a quick action.`;
     setTimeout(() => { els.uploadStatus.textContent = ""; }, 4000);
-    els.promptInput.focus();
+    focusIfFinePointer(els.promptInput);
     return true;
   }
 
@@ -3116,7 +3168,7 @@ function openPracticeTestDialog(prefillFocus = "") {
   const title = state.activeTopic?.title || "this topic";
   els.practiceTestDialogTopic.textContent = `Uses the conversation and files in "${title}".`;
   els.testFocusInput.value = prefillFocus || "";
-  openDialog(els.practiceTestDialog);
+  openDialog(els.practiceTestDialog, { initialFocus: "#test-count-select" });
 }
 
 async function generatePracticeTest({ questionCount, difficulty, questionMix, focus }) {
@@ -3492,25 +3544,14 @@ els.effortSelect.addEventListener("change", async () => {
   }
 });
 
-if (window.visualViewport) {
-  const syncViewportHeight = () => {
-    const vv = window.visualViewport;
-    const kbOpen = vv.height < window.innerHeight - 80;
-    document.documentElement.style.setProperty(
-      "--app-height",
-      kbOpen ? `${Math.round(vv.height)}px` : "100dvh",
-    );
-    if (kbOpen && document.activeElement === els.promptInput) {
-      els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
-    }
-  };
-  window.visualViewport.addEventListener("resize", syncViewportHeight);
-  window.visualViewport.addEventListener("scroll", syncViewportHeight);
-}
-
 els.promptInput.addEventListener("focus", () => {
+  const scroller = els.chatScroll;
+  if (!scroller) return;
+  const distFromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
+  if (distFromBottom > 120) return;
   setTimeout(() => {
-    els.chatScroll.scrollTop = els.chatScroll.scrollHeight;
+    const stillNear = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 240;
+    if (stillNear) scroller.scrollTop = scroller.scrollHeight;
   }, 150);
 });
 
@@ -3663,7 +3704,7 @@ if (dropTarget) {
 for (const card of document.querySelectorAll(".starter-card")) {
   card.addEventListener("click", () => {
     els.promptInput.value = card.dataset.prompt || "";
-    els.promptInput.focus();
+    focusIfFinePointer(els.promptInput);
   });
 }
 
@@ -3724,7 +3765,7 @@ for (const chipBtn of document.querySelectorAll("[data-create-tool]")) {
     if (state.turns.length === 0 && state.uploads.length === 0) {
       els.promptInput.value = prompt;
       setMobileView("chat");
-      els.promptInput.focus();
+      focusIfFinePointer(els.promptInput);
       showToast("Add topic details or press Enter to generate");
       return;
     }
@@ -3745,7 +3786,7 @@ els.artifactAttachBtn?.addEventListener("click", () => {
     showToast(`"${fname}" is already attached`, { durationMs: 2000 });
   }
   setMobileView("chat");
-  els.promptInput.focus();
+  focusIfFinePointer(els.promptInput);
 });
 
 els.artifactReloadBtn.addEventListener("click", async () => {
@@ -3757,7 +3798,7 @@ els.artifactReloadBtn.addEventListener("click", async () => {
     : "";
   state.activeTestDraft = null;
   const isEmbedImage = state.activePreviewPath.startsWith("uploads/") && isImageFilename(state.activePreviewPath);
-  els.artifactFrame.src = previewUrl(state.activePreviewPath, Date.now(), { embed: isEmbedImage });
+  loadArtifactFrameUrl(previewUrl(state.activePreviewPath, Date.now(), { embed: isEmbedImage }));
 });
 
 /* St3: Highlight-to-Ask Floating Popover with LaTeX extraction */
@@ -3873,16 +3914,21 @@ function positionSelectionPopover(range) {
   }
 
   pop.hidden = false;
+  const vv = window.visualViewport;
+  const vw = vv ? vv.width : window.innerWidth;
+  const vh = vv ? vv.height : window.innerHeight;
+  const vLeft = vv ? vv.offsetLeft : 0;
+  const vTop = vv ? vv.offsetTop : 0;
   const popW = pop.offsetWidth || 280;
   const popH = pop.offsetHeight || 40;
   const anchorCenterX = rect.left + rect.width / 2;
-  const left = Math.max(8, Math.min(window.innerWidth - popW - 8, anchorCenterX - popW / 2));
+  const left = Math.max(vLeft + 8, Math.min(vLeft + vw - popW - 8, anchorCenterX - popW / 2));
   let top = rect.top - popH - 10;
-  if (top < 8) {
-    top = Math.min(window.innerHeight - popH - 8, rect.bottom + 10);
+  if (top < vTop + 8) {
+    top = Math.min(vTop + vh - popH - 8, rect.bottom + 10);
   }
   pop.style.left = `${Math.round(left)}px`;
-  pop.style.top = `${Math.round(Math.max(8, top))}px`;
+  pop.style.top = `${Math.round(Math.max(vTop + 8, Math.min(vTop + vh - popH - 8, top)))}px`;
 }
 
 function syncSelectionPopover() {
@@ -4220,7 +4266,7 @@ async function handleLogout() {
 async function openUsageDialog(selectedMonth = "") {
   setDrawerOpen(false);
   els.usageTableWrap.textContent = "Loading monthly usage…";
-  openDialog(els.usageDialog);
+  openDialog(els.usageDialog, { initialFocus: '#usage-dialog button[value="close"]' });
   try {
     const query = selectedMonth ? `?month=${encodeURIComponent(selectedMonth)}` : "";
     const data = await api(`/api/usage/summary${query}`);

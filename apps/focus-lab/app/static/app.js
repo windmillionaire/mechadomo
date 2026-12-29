@@ -5,6 +5,7 @@ import {
   attachBackdropDismiss,
   checkServerAwake,
   closeDialog,
+  commitTransition,
   confirmDialog,
   copyText,
   createOfflineQueue,
@@ -12,6 +13,7 @@ import {
   fetchBootstrap,
   flashAutofilled,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -20,6 +22,7 @@ import {
   initShortcutsDialog,
   makeUiIcon,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -27,7 +30,9 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast as tbShowToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -885,40 +890,8 @@ function wireFocusShortcuts({ onTabIndex, focusSearch }) {
   });
 }
 
-// ── iOS VisualViewport & Keyboard Sync (prevents black-void clipping) ────────
-function initIosViewportSync() {
-  if (!window.visualViewport) return;
-  const sync = () => {
-    const vv = window.visualViewport;
-    const kbOpen = vv.height < window.innerHeight - 80;
-    const isMobile = window.innerWidth <= 960;
-    document.documentElement.style.setProperty(
-      "--app-height",
-      kbOpen ? `${Math.round(vv.height)}px` : "100dvh",
-    );
-    document.documentElement.style.setProperty(
-      "--vv-offset-top",
-      kbOpen && isMobile ? `${Math.max(0, Math.round(vv.offsetTop))}px` : "0px",
-    );
-    if (!kbOpen && !isMobile && window.scrollY !== 0) {
-      window.scrollTo(0, 0);
-    }
-    if (kbOpen && state.advisorOpen && document.activeElement === $("advisor-input")) {
-      const box = $("advisor-messages");
-      if (box) box.scrollTop = box.scrollHeight;
-    }
-  };
-  window.visualViewport.addEventListener("resize", sync, { passive: true });
-  window.visualViewport.addEventListener("scroll", sync, { passive: true });
-  document.addEventListener("focusout", () => {
-    window.setTimeout(() => {
-      if (window.innerWidth > 960 && window.scrollY !== 0) {
-        window.scrollTo(0, 0);
-      }
-      sync();
-    }, 120);
-  });
-}
+// Mobile visualViewport & keyboard sync is handled globally by toolbox-core motion.js
+// (--tb-vv-height, --tb-vv-offset-top, --tb-vv-bottom-inset, :root[data-kb-open="true"]).
 
 // ── Offline Queue ────────────────────────────────────────────────────────────
 async function updateOfflineBadge() {
@@ -1114,12 +1087,14 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
     tab.setAttribute("aria-selected", String(selected));
     tab.tabIndex = selected ? 0 : -1;
     if (selected) {
-      tab.scrollIntoView({ block: "nearest", inline: "center" });
+      scrollIntoViewSafe(tab, { block: "nearest", inline: "center" });
     }
   }
-  for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
-    panel.hidden = panel.id !== `panel-${next}`;
-  }
+  swapPanel(document.querySelector(".workspace-main"), () => {
+    for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
+      panel.hidden = panel.id !== `panel-${next}`;
+    }
+  });
   if (next === "lab") {
     renderLabActiveExperiments();
     renderExperimentsList();
@@ -1133,7 +1108,7 @@ function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) 
     renderSetupTab();
     if (focusScrollTargetId) {
       const target = $(focusScrollTargetId);
-      if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (target) scrollIntoViewSafe(target, { behavior: "smooth", block: "start" });
     }
   } else if (next === "doctor") {
     loadDoctorSummary();
@@ -1162,28 +1137,40 @@ async function loadDashboard() {
     }
 
     await updateOfflineBadge();
-    updateTabBadges();
-    applyFacetConfigToDom();
-    renderQuickPresetsBar();
-    renderPulseTagsRow();
-    renderPulseMedControls();
-    populateTimelineFilterOptions();
-    if (hasActiveTimelineFilters()) {
-      state.timelineRangePulses = null;
-    }
-    renderLogTab();
-    renderSetupTab();
-    if (state.activeTab === "lab") {
-      renderLabActiveExperiments();
-      renderExperimentsList();
-      renderRotateReady();
-    } else if (state.activeTab === "habits") {
-      renderHabitsTab();
-    } else if (state.activeTab === "patterns") {
-      renderPatternsTab();
-    } else if (state.activeTab === "doctor") {
-      loadDoctorSummary();
-    }
+    const scroller = window.innerWidth <= 960 ? window : document.querySelector(".workspace-main");
+    await commitTransition(
+      () => {
+        preserveViewportState(
+          scroller,
+          () => {
+            updateTabBadges();
+            applyFacetConfigToDom();
+            renderQuickPresetsBar();
+            renderPulseTagsRow();
+            renderPulseMedControls();
+            populateTimelineFilterOptions();
+            if (hasActiveTimelineFilters()) {
+              state.timelineRangePulses = null;
+            }
+            renderLogTab();
+            renderSetupTab();
+            if (state.activeTab === "lab") {
+              renderLabActiveExperiments();
+              renderExperimentsList();
+              renderRotateReady();
+            } else if (state.activeTab === "habits") {
+              renderHabitsTab();
+            } else if (state.activeTab === "patterns") {
+              renderPatternsTab();
+            } else if (state.activeTab === "doctor") {
+              loadDoctorSummary();
+            }
+          },
+          { focusContainer: document.querySelector(".workspace-main") },
+        );
+      },
+      { label: "focus:dashboard" },
+    );
     if (data.profile) {
       state.profileNotesSaved = data.profile.notes || "";
       state.profileTzSaved = (data.profile.timezone || "").trim();
@@ -1272,8 +1259,7 @@ function renderPulseTagsRow() {
     const inp = $("quick-tag-label");
     if (!dlg || !inp) return;
     inp.value = "";
-    openDialog(dlg);
-    inp.focus();
+    openDialog(dlg, { initialFocus: inp });
   });
   tagBox.append(addChip);
 
@@ -1832,11 +1818,17 @@ function renderLabActiveExperiments() {
     progRight.textContent = rightBits.join(" · ");
     progHead.append(progLeft, progRight);
 
-    const progBar = document.createElement("progress");
-    progBar.className = "exp-progress";
-    progBar.value = Math.min(cycleDone, targetDays);
-    progBar.max = targetDays;
+    const progBar = document.createElement("div");
+    progBar.className = "tb-progress exp-progress";
+    progBar.setAttribute("role", "progressbar");
+    progBar.setAttribute("aria-valuemin", "0");
+    progBar.setAttribute("aria-valuemax", String(targetDays));
+    progBar.setAttribute("aria-valuenow", String(Math.min(cycleDone, targetDays)));
     progBar.setAttribute("aria-label", `${exp.title}: ${cycleDone} of ${targetDays} days done`);
+    const progFill = document.createElement("span");
+    progFill.className = "tb-progress-fill exp-progress-fill";
+    progFill.style.setProperty("--progress", String(Math.max(0, Math.min(1, cycleDone / targetDays))));
+    progBar.append(progFill);
     progWrap.append(progHead, progBar);
 
     const checkRow = document.createElement("div");
@@ -2638,7 +2630,7 @@ async function drillDownTimelineFromPatterns(patch = {}) {
   setTimelineFilterOpen(true, { fetch: false });
   populateTimelineFilterOptions();
   syncTimelineFilterUi();
-  $("timeline-disclosure")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  scrollIntoViewSafe($("timeline-disclosure"), { behavior: "smooth", block: "start" });
   state.timelineRangePulses = null;
   const fetchPromise = ensureTimelineRangePulses(true);
   renderTodayMoments();
@@ -3172,7 +3164,7 @@ function openEditPulseDialog(item) {
 
   renderEditPulseTagsRow();
   syncEditPulseUi();
-  $("edit-pulse-dialog").showModal();
+  openDialog($("edit-pulse-dialog"));
 }
 
 async function submitEditPulse(e) {
@@ -3206,7 +3198,7 @@ async function submitEditPulse(e) {
       method: "PATCH",
       body: JSON.stringify(body),
     });
-    $("edit-pulse-dialog").close("");
+    closeDialog($("edit-pulse-dialog"), "");
     state.selectedDate = localDate;
     state.timelineRangePulses = null;
     showToast("Entry updated", { tone: "ok" });
@@ -3583,7 +3575,7 @@ function openCreateExperimentDialog() {
   setBtnLabel($("custom-exp-submit-btn"), "Start 7-day test");
   entryAutofillControllers.exp?.reset();
   entryAutofillControllers.exp?.open({ mode: "autofill" });
-  $("exp-autofill-text")?.focus();
+  focusIfFinePointer($("exp-autofill-text"));
 }
 
 function openCreateHabitDialog() {
@@ -3597,7 +3589,7 @@ function openCreateHabitDialog() {
   setBtnLabel($("custom-exp-submit-btn"), "Save habit");
   entryAutofillControllers.exp?.reset();
   entryAutofillControllers.exp?.open({ mode: "autofill" });
-  $("exp-autofill-text")?.focus();
+  focusIfFinePointer($("exp-autofill-text"));
 }
 
 function openEditExperimentDialog(exp) {
@@ -3615,7 +3607,7 @@ function openEditExperimentDialog(exp) {
   setBtnLabel($("custom-exp-submit-btn"), "Save changes");
   entryAutofillControllers.exp?.reset();
   entryAutofillControllers.exp?.open({ mode: "manual" });
-  $("custom-exp-name")?.focus();
+  focusIfFinePointer($("custom-exp-name"));
 }
 
 async function dealLabCards(advance = false) {
@@ -3917,7 +3909,7 @@ async function jumpToDateOnLog(isoDate) {
   const disc = $("timeline-disclosure");
   if (disc) disc.open = true;
   await loadDashboard();
-  $("timeline-disclosure")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  scrollIntoViewSafe($("timeline-disclosure"), { behavior: "smooth", block: "start" });
 }
 
 function renderCrashFingerprint(cfp) {
@@ -4701,9 +4693,8 @@ function renderSetupTab() {
       const dlg = $("rename-tag-dialog");
       if (!inp || !dlg) return;
       inp.value = tag.label;
-      openDialog(dlg);
-      inp.focus();
-      inp.select();
+      openDialog(dlg, { initialFocus: inp });
+      if (focusIfFinePointer(inp)) inp.select();
     });
     const x = document.createElement("button");
     x.type = "button";
@@ -4843,7 +4834,7 @@ function openAddMedDialog() {
   setBtnLabel($("med-submit-btn"), "Add medication");
   entryAutofillControllers.med?.reset();
   entryAutofillControllers.med?.open({ mode: "autofill" });
-  $("med-autofill-text")?.focus();
+  focusIfFinePointer($("med-autofill-text"));
 }
 
 function openEditMedDialog(med) {
@@ -4856,7 +4847,7 @@ function openEditMedDialog(med) {
   $("med-notes").value = med.notes || "";
   entryAutofillControllers.med?.reset();
   entryAutofillControllers.med?.open({ mode: "manual" });
-  $("med-name")?.focus();
+  focusIfFinePointer($("med-name"));
 }
 
 async function submitMedForm(e) {
@@ -5691,11 +5682,12 @@ function openAdvisorWithPrompt(promptText) {
   input.value = clean;
   composerCtl?.resize?.();
   flashAutofilled([input]);
-  input.focus();
-  try {
-    input.setSelectionRange(clean.length, clean.length);
-  } catch {
-    /* ignore */
+  if (focusIfFinePointer(input)) {
+    try {
+      input.setSelectionRange(clean.length, clean.length);
+    } catch {
+      /* ignore */
+    }
   }
   showToast("Prompt ready in AI Advisor — press Enter to send", { tone: "accent", durationMs: 3200 });
 }
@@ -5766,7 +5758,6 @@ function buildStaticChips() {
 }
 
 function wireEvents() {
-  initIosViewportSync();
   restoreInitialViewPrefs();
   wireDialogs();
 
@@ -6020,7 +6011,7 @@ function wireEvents() {
         body: JSON.stringify({ label, category: "context" }),
       });
       const createdSlug = res.tag?.slug;
-      $("quick-tag-dialog").close("");
+      closeDialog($("quick-tag-dialog"), "");
       if (createdSlug && !state.pulseDraft.tags.includes(createdSlug)) {
         state.pulseDraft.tags.push(createdSlug);
       }
@@ -6042,7 +6033,7 @@ function wireEvents() {
         method: "PATCH",
         body: JSON.stringify({ label }),
       });
-      $("rename-tag-dialog").close("");
+      closeDialog($("rename-tag-dialog"), "");
       state.renameTagSlug = "";
       showToast(`Renamed to "${label}"`, { tone: "ok" });
       await loadDashboard();
@@ -6355,7 +6346,7 @@ function wireEvents() {
           target_days: Number($("custom-exp-days").value) || 7,
         }),
       });
-      $("custom-exp-dialog").close("");
+      closeDialog($("custom-exp-dialog"), "");
       state.fullCatalogLoaded = false;
       showToast(`Saved "${title}"`, { tone: "ok" });
       await dealLabCards(false);
@@ -6381,7 +6372,7 @@ function wireEvents() {
             target_days: targetDays,
           }),
         });
-        $("custom-exp-dialog").close("");
+        closeDialog($("custom-exp-dialog"), "");
         state.editExpId = "";
         showToast(`Updated "${title}"`, { tone: "ok" });
         await loadDashboard();
@@ -6400,7 +6391,7 @@ function wireEvents() {
           target_days: targetDays,
         }),
       });
-      $("custom-exp-dialog").close("");
+      closeDialog($("custom-exp-dialog"), "");
       showToast(creatingHabit ? `Added habit "${title}"` : `Started "${title}"`, { tone: "ok" });
       await loadDashboard();
       switchTab(creatingHabit ? "habits" : "log");

@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
@@ -404,7 +404,7 @@
                   <p id="flashcard-hint-text" class="muted tiny" hidden></p>
                 </div>
 
-                <div id="flashcard-back-wrap" class="flashcard-back-wrap" hidden>
+                <div id="flashcard-back-wrap" class="flashcard-back-wrap tb-panel-swap" hidden>
                   <hr class="card-divider">
                   <div class="flashcard-label muted tiny">Answer</div>
                   <div id="flashcard-back" class="flashcard-back prose"></div>
@@ -422,7 +422,7 @@
                 <button type="button" id="reveal-answer-btn" class="btn btn-primary btn-block"><span>Show Answer</span></button>
               </div>
 
-              <div id="review-grade-dock" class="review-dock fsrs-grade-grid" hidden>
+              <div id="review-grade-dock" class="review-dock fsrs-grade-grid tb-panel-swap" hidden>
                 <button type="button" class="fsrs-btn fsrs-again" data-grade="1">
                   <strong>Again</strong>
                   <span class="num tiny" data-interval-for="1">10m</span>
@@ -544,8 +544,8 @@
       </main>
     </div>
 
-    <!-- Mobile Thumb-Zone Bottom Navigation (<= 768px) -->
-    <nav id="mobile-bottom-nav" class="mobile-bottom-nav no-print" aria-label="Mobile navigation">
+    <!-- Mobile Thumb-Zone Bottom Navigation (<= 960px) -->
+    <nav id="mobile-bottom-nav" class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile navigation">
       <button type="button" class="bottom-nav-btn active" data-tab="explore" aria-current="page">
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>
         <span>Explore</span>
@@ -614,7 +614,6 @@
           class="illustration-prompt-input"
           rows="3"
           maxlength="600"
-          autofocus
           autocomplete="off"
           data-1p-ignore="true"
           data-lpignore="true"
@@ -643,7 +642,7 @@
   </dialog>
 
   <!-- Full-Viewport Interactive Artifact Dialog -->
-  <dialog id="artifact-dialog" class="tb-dialog artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
+  <dialog id="artifact-dialog" class="tb-dialog tb-dialog-full artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
     <div class="tb-dialog-shell artifact-shell">
       <div class="tb-dialog-head artifact-head">
         <h2 id="artifact-dialog-title" class="tb-dialog-title artifact-dialog-title">Interactive visual</h2>

@@ -16,6 +16,12 @@
     accent-color: var(--accent);
     scrollbar-color: var(--scrollbar-thumb) transparent;
     -webkit-text-size-adjust: 100%;
+    scroll-padding-block-start: calc(var(--topbar-min-h) + 12px);
+    scroll-padding-block-end: calc(var(--tb-vv-bottom-inset, 0px) + 16px);
+  }
+
+  :where(a, button, summary, select, input, textarea, label, [role="button"], [role="tab"], [role="switch"]) {
+    touch-action: manipulation;
   }
 
   body {
@@ -73,6 +79,7 @@
     min-block-size: max(36px, var(--target-size));
     min-inline-size: 0;
     max-inline-size: 100%;
+    scroll-margin-block: 16px;
     transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
   }
 
@@ -363,5 +370,25 @@
     text-overflow: ellipsis;
     white-space: nowrap;
     text-box: normal;
+  }
+
+  /* Containment & Rendering Optimization Helpers */
+  .tb-contain-layout {
+    contain: layout style;
+  }
+
+  .tb-contain-paint {
+    contain: layout style paint;
+  }
+
+  .tb-cv-auto {
+    contain: layout style paint;
+  }
+
+  @supports (content-visibility: auto) {
+    .tb-cv-auto {
+      content-visibility: auto;
+      contain-intrinsic-size: auto 72px;
+    }
   }
 }

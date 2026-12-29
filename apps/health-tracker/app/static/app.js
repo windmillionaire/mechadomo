@@ -2,12 +2,14 @@ import {
   ariaNotify,
   attachAutofillPane,
   closeDialog,
+  commitTransition,
   confirmDialog,
   copyText,
   disableAutofill,
   fetchBootstrap,
   flashAutofilled,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   htmlTableToMarkdown,
   initAdvisorDrawer,
   initChatAutoScroll,
@@ -17,6 +19,7 @@ import {
   initShortcutsDialog,
   makeUiIcon,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -24,8 +27,10 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast,
   showUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -1536,7 +1541,7 @@ async function loadAllData() {
     state.medEvents = medRes.recent_events || [];
     state.labs = (labRes.labs || []).filter((lb) => !pendingDeletes.has(`lab:${lb.id}`));
     state.reviews = revRes.reviews || [];
-    renderAll();
+    await renderAll();
   } catch (err) {
     setOmniStatus(err.message, { tone: "danger" });
     showToast(`Failed to refresh health data: ${err.message}`, { tone: "danger" });
@@ -1559,46 +1564,67 @@ async function loadDoctorSummary() {
 
 function renderAll() {
   const dash = state.dashboard;
-  if (!dash) return;
+  if (!dash) return Promise.resolve(false);
 
-  // Urgent BP banner
-  const bpBanner = $("urgent-bp-banner");
-  if (dash.urgent_bp) {
-    setText("urgent-bp-text", dash.urgent_bp.message);
-    bpBanner.hidden = false;
-  } else {
-    bpBanner.hidden = true;
-  }
+  return commitTransition(
+    () => {
+      const mainPane = document.querySelector(".workspace-main");
+      const hScrollers = [...document.querySelectorAll(".h-scroll-fade, .labs-table-wrapper, .table-wrapper")];
+      const savedHScroll = hScrollers.map((el) => [el, el.scrollLeft]);
 
-  // Sample banner & onboarding
-  const prof = dash.profile || {};
-  $("sample-banner").hidden = !prof.sample_seeded;
-  const isEmpty = !state.entries.length && !state.vitals.length && !state.meds.length;
-  $("empty-onboarding-card").hidden = !isEmpty;
+      preserveViewportState(
+        mainPane,
+        () => {
+          // Urgent BP banner
+          const bpBanner = $("urgent-bp-banner");
+          if (dash.urgent_bp) {
+            setText("urgent-bp-text", dash.urgent_bp.message);
+            bpBanner.hidden = false;
+          } else {
+            bpBanner.hidden = true;
+          }
 
-  // Badges (preserve inner <span> for D5-A optically dead-center .tb-count)
-  const revCount = dash.kpis?.needs_review_count || 0;
-  const revBadge = $("badge-review");
-  (revBadge.querySelector("span") || revBadge).textContent = String(revCount);
-  revBadge.hidden = revCount === 0;
+          // Sample banner & onboarding
+          const prof = dash.profile || {};
+          $("sample-banner").hidden = !prof.sample_seeded;
+          const isEmpty = !state.entries.length && !state.vitals.length && !state.meds.length;
+          $("empty-onboarding-card").hidden = !isEmpty;
 
-  const regCount = dash.kpis?.regression_count || 0;
-  const regBadge = $("badge-regression");
-  (regBadge.querySelector("span") || regBadge).textContent = String(regCount);
-  regBadge.hidden = regCount === 0;
+          // Badges (preserve inner <span> for D5-A optically dead-center .tb-count)
+          const revCount = dash.kpis?.needs_review_count || 0;
+          const revBadge = $("badge-review");
+          (revBadge.querySelector("span") || revBadge).textContent = String(revCount);
+          revBadge.hidden = revCount === 0;
 
-  renderRegressionWatch(dash.regression_alerts || []);
-  renderEveningCheckinButton(dash.evening_checkin || {});
-  renderOmniNudges(dash.nudges || []);
-  renderFrequentChips(dash.frequent_entries || []);
-  renderKpis(dash.kpis || {}, prof);
-  renderDailyGuardrails(dash.kpis || {}, dash.interventions || [], isEmpty);
-  renderDailyPlaybook(dash.interventions || []);
-  renderMedStacks(dash.med_stacks || [], dash.prn_meds || []);
-  renderTimeline();
-  renderPlaybookTab(dash.interventions || [], state.protocols || []);
-  renderTrendsTab(dash);
-  renderMedsLabsProfile(prof);
+          const regCount = dash.kpis?.regression_count || 0;
+          const regBadge = $("badge-regression");
+          (regBadge.querySelector("span") || regBadge).textContent = String(regCount);
+          regBadge.hidden = regCount === 0;
+
+          renderRegressionWatch(dash.regression_alerts || []);
+          renderEveningCheckinButton(dash.evening_checkin || {});
+          renderOmniNudges(dash.nudges || []);
+          renderFrequentChips(dash.frequent_entries || []);
+          renderKpis(dash.kpis || {}, prof);
+          renderDailyGuardrails(dash.kpis || {}, dash.interventions || [], isEmpty);
+          renderDailyPlaybook(dash.interventions || []);
+          renderMedStacks(dash.med_stacks || [], dash.prn_meds || []);
+          renderTimeline();
+          renderPlaybookTab(dash.interventions || [], state.protocols || []);
+          renderTrendsTab(dash);
+          renderMedsLabsProfile(prof);
+        },
+        { focusContainer: mainPane },
+      );
+
+      for (const [el, left] of savedHScroll) {
+        if (el.isConnected && left > 0) {
+          el.scrollLeft = Math.min(left, Math.max(0, el.scrollWidth - el.clientWidth));
+        }
+      }
+    },
+    { label: "health:renderAll" },
+  );
 }
 
 function renderRegressionWatch(alerts) {
@@ -1742,10 +1768,11 @@ function prefillOmniInput(prefixText) {
       input.value = `${cur.trimEnd()}, ${trimmed}`;
     }
   }
-  input.focus();
-  const pos = input.value.length;
-  input.setSelectionRange(pos, pos);
-  input.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  if (focusIfFinePointer(input)) {
+    const pos = input.value.length;
+    input.setSelectionRange(pos, pos);
+  }
+  scrollIntoViewSafe(input, { block: "nearest", behavior: "smooth" });
 }
 
 function renderOmniNudges(nudges) {
@@ -2137,11 +2164,18 @@ function renderDailyGuardrails(kpis, interventions, isEmpty) {
     val.textContent = g.valText;
     head.append(lbl, val);
 
-    const prog = document.createElement("progress");
-    prog.className = "guardrail-progress";
-    prog.max = g.max;
-    prog.value = g.value;
+    const prog = document.createElement("div");
+    prog.className = "tb-progress guardrail-progress";
+    prog.setAttribute("role", "progressbar");
+    prog.setAttribute("aria-valuemin", "0");
+    prog.setAttribute("aria-valuemax", String(g.max));
+    prog.setAttribute("aria-valuenow", String(g.value));
     prog.setAttribute("aria-label", `${g.label}: ${g.valText}${g.note ? ` (${g.note})` : ""}`);
+    const progFill = document.createElement("span");
+    progFill.className = "tb-progress-fill guardrail-progress-fill";
+    const pct = g.max > 0 ? Math.max(0, Math.min(1, Number(g.value || 0) / Number(g.max))) : 0;
+    progFill.style.setProperty("--progress", String(pct));
+    prog.append(progFill);
 
     cell.append(head, prog);
     if (g.note) {
@@ -3775,9 +3809,8 @@ function openPrefilledInterventionDialog(corr) {
     mode: "manual",
     bannerText: "Prefilled from 90-day correlation — review & start.",
   });
-  openDialog($("intervention-dialog"));
+  openDialog($("intervention-dialog"), { initialFocus: $("if-title") });
   flashAutofilled([$("if-title"), $("if-rule"), $("if-metric"), $("if-auto"), $("if-hyp")]);
-  $("if-title")?.focus();
 }
 
 function renderBpChart(dash) {
@@ -5510,7 +5543,7 @@ function createEntryAutofillController({
           );
           flashAutofilled(touched);
           window.requestAnimationFrame(() => {
-            (fallbackOutcome.focusEl || touched[0] || $(defaultFocusManualId))?.focus();
+            focusIfFinePointer(fallbackOutcome.focusEl || touched[0] || $(defaultFocusManualId));
           });
           return;
         }
@@ -5550,8 +5583,7 @@ function createEntryAutofillController({
     },
     focusActive() {
       window.requestAnimationFrame(() => {
-        if (currentMode === "autofill") textEl?.focus();
-        else $(defaultFocusManualId)?.focus();
+        focusIfFinePointer(currentMode === "autofill" ? textEl : $(defaultFocusManualId));
       });
     },
     setMode(nextMode) {
@@ -6511,7 +6543,7 @@ async function startOrOpenDailyCheckin({ forceNew = false } = {}) {
       "Server is asleep or offline — log quick items in Omni-Log (queued locally) or tap Wake Server to start your AI Check-In.",
       { tone: "warm", durationMs: 6000 },
     );
-    $("omni-input")?.focus();
+    focusIfFinePointer($("omni-input"));
     return;
   }
   setAdvisorOpen(true);
@@ -6527,7 +6559,7 @@ async function startOrOpenDailyCheckin({ forceNew = false } = {}) {
     } else {
       await loadThreads();
     }
-    $("advisor-input")?.focus();
+    focusIfFinePointer($("advisor-input"));
     return;
   }
 
@@ -6659,7 +6691,7 @@ async function startOrOpenDailyCheckin({ forceNew = false } = {}) {
       await loadThreads();
       await loadAllData();
     }
-    $("advisor-input")?.focus();
+    focusIfFinePointer($("advisor-input"));
   } catch (err) {
     liveCtrl.finish();
     activityCtrl.stop();
@@ -7241,14 +7273,12 @@ function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
     btn.setAttribute("aria-selected", String(isSel));
     if (isSel) activeBtn = btn;
   }
-  try {
-    activeBtn?.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
-  } catch {
-    activeBtn?.scrollIntoView({ block: "nearest", inline: "nearest" });
-  }
-  for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
-    panel.hidden = panel.id !== `panel-${safeTab}`;
-  }
+  scrollIntoViewSafe(activeBtn, { block: "nearest", inline: "center" });
+  swapPanel(document.querySelector(".workspace-main"), () => {
+    for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
+      panel.hidden = panel.id !== `panel-${safeTab}`;
+    }
+  });
   if (syncHash) {
     writeHashState({ tab: state.activeTab, days: state.days }, { replace: replaceHash });
   }
@@ -7379,8 +7409,8 @@ function wireEvents() {
       if (state.activeTab !== "today") switchTab("today", { syncHash: true, replaceHash: false });
       const omni = $("omni-input");
       if (omni) {
-        omni.focus();
-        omni.scrollIntoView({ block: "nearest" });
+        focusIfFinePointer(omni, { force: true, preventScroll: true });
+        scrollIntoViewSafe(omni, { block: "nearest" });
       }
     },
   });

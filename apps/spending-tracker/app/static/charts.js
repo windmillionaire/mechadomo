@@ -276,6 +276,11 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
 
   const positionTooltip = (anchorEl, pointerEvent = null) => {
     const pad = 10;
+    const vv = window.visualViewport;
+    const vvLeft = vv ? vv.offsetLeft : 0;
+    const vvTop = vv ? vv.offsetTop : 0;
+    const vvW = vv ? vv.width : window.innerWidth;
+    const vvH = vv ? vv.height : window.innerHeight;
     const tipRect = tooltip.getBoundingClientRect();
     const tipW = tipRect.width || 220;
     const tipH = tipRect.height || 84;
@@ -289,20 +294,20 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
       x = rBox.left + rBox.width / 2 - tipW / 2;
       y = rBox.top - tipH - 10;
     } else {
-      x = window.innerWidth / 2 - tipW / 2;
-      y = window.innerHeight / 2 - tipH / 2;
+      x = vvLeft + vvW / 2 - tipW / 2;
+      y = vvTop + vvH / 2 - tipH / 2;
     }
-    if (y < pad) {
+    if (y < vvTop + pad) {
       if (pointerEvent && Number.isFinite(pointerEvent.clientY) && pointerEvent.clientY > 0) {
         y = pointerEvent.clientY + 18;
       } else if (anchorEl) {
         y = anchorEl.getBoundingClientRect().bottom + 10;
       } else {
-        y = pad;
+        y = vvTop + pad;
       }
     }
-    x = Math.max(pad, Math.min(x, window.innerWidth - tipW - pad));
-    y = Math.max(pad, Math.min(y, window.innerHeight - tipH - pad));
+    x = Math.max(vvLeft + pad, Math.min(x, vvLeft + vvW - tipW - pad));
+    y = Math.max(vvTop + pad, Math.min(y, vvTop + vvH - tipH - pad));
     tooltip.style.left = `${Math.round(x)}px`;
     tooltip.style.top = `${Math.round(y)}px`;
   };
@@ -409,12 +414,19 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
       hideTooltip();
     }
   };
+  const onScrollDismiss = () => {
+    if (tooltipOpen) hideTooltip();
+  };
   document.addEventListener("keydown", onDocKeydown);
   document.addEventListener("pointerdown", onDocPointerDown);
+  window.addEventListener("scroll", onScrollDismiss, { capture: true, passive: true });
+  window.visualViewport?.addEventListener("resize", onScrollDismiss);
   container._donutCleanup = () => {
     cancelHide();
     document.removeEventListener("keydown", onDocKeydown);
     document.removeEventListener("pointerdown", onDocPointerDown);
+    window.removeEventListener("scroll", onScrollDismiss, { capture: true });
+    window.visualViewport?.removeEventListener("resize", onScrollDismiss);
     if (SUPPORTS_POPOVER) {
       try {
         if (tooltip.matches(":popover-open")) tooltip.hidePopover();

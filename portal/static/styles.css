@@ -12,7 +12,7 @@
 
   body {
     min-block-size: 100vh;
-    min-block-size: 100dvh;
+    min-block-size: 100svh;
   }
 
   .portal-shell {
@@ -28,7 +28,7 @@
   .portal-shell-narrow {
     max-inline-size: 460px;
     min-block-size: 100vh;
-    min-block-size: 100dvh;
+    min-block-size: 100svh;
     display: grid;
     align-content: center;
   }
@@ -347,23 +347,32 @@
 
   @media (prefers-reduced-motion: no-preference) {
     .disclosure-lead::before {
-      transition: rotate 0.18s ease;
+      transition: rotate 170ms var(--ease-standard);
     }
 
-    .disclosure-row::details-content {
-      transition: block-size 0.22s ease, content-visibility 0.22s ease;
+    .disclosure-row::details-content,
+    .policy-details::details-content {
+      transition: block-size var(--dur-med) var(--ease-standard), content-visibility var(--dur-med) var(--ease-standard);
       transition-behavior: allow-discrete;
     }
   }
 
-  .disclosure-row::details-content {
+  .disclosure-row::details-content,
+  .policy-details::details-content {
     interpolate-size: allow-keywords;
     overflow: clip;
     contain: layout;
   }
 
-  .disclosure-row:not([open])::details-content {
+  .disclosure-row:not([open])::details-content,
+  .policy-details:not([open])::details-content {
     block-size: 0;
+  }
+
+  [data-no-animate] .disclosure-row::details-content,
+  .disclosure-row[data-no-animate]::details-content,
+  [data-no-animate] .policy-details::details-content {
+    transition: none !important;
   }
 
   .disclosure-title {
@@ -798,7 +807,7 @@
     color: var(--ok);
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.15s ease;
+    transition: opacity var(--dur-fast) var(--ease-standard);
   }
 
   .copy-wrap:has([data-copied]) .copy-tip,

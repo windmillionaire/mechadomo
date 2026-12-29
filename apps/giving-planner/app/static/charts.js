@@ -200,7 +200,8 @@ export function renderCauseAllocationBars(container, causes, onSelectCause) {
     track.className = "cause-bar-track";
     const fill = document.createElement("div");
     fill.className = "cause-bar-fill";
-    fill.style.width = `${Math.min(100, (Number(c.actual_pct || 0) / maxPct) * 100)}%`;
+    const ratio = Math.max(0, Math.min(1, Number(c.actual_pct || 0) / maxPct));
+    fill.style.setProperty("--bar-scale", String(ratio));
     fill.style.background = c.color || "var(--accent)";
     track.append(fill);
 

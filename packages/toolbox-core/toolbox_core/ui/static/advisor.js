@@ -1,7 +1,9 @@
 /* Personal Toolbox Shared UI Chassis — D9 Advisor Shell, Resizer, Zero-Leak Proposals & Composer */
 
 import { tbIcon } from "./icons.js";
-import { copyText } from "./markdown.js";
+import { copyText, renderMarkdown } from "./markdown.js";
+import { animateExit, rafThrottle } from "./motion.js";
+import { showToast } from "./toast.js";
 
 function escapeRegExp(value) {
   return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -114,10 +116,36 @@ export function initPaneResizer({
   }
 
   let activePointerId = null;
+  let dragRect = null;
+  let lastDraggedValue = null;
+
+  function persistValue(val) {
+    if (!storageKey || val === null || !Number.isFinite(val)) return;
+    try {
+      localStorage.setItem(storageKey, String(val));
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
+  const applyDragClientX = rafThrottle((clientX) => {
+    const rect = dragRect && dragRect.width > 0 ? dragRect : container.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    if (mode === "percent") {
+      const relX = clientX - rect.left;
+      const pct = (relX / rect.width) * 100;
+      lastDraggedValue = applyValue(pct, false);
+    } else {
+      const px = clientX - rect.left;
+      lastDraggedValue = applyValue(px, false);
+    }
+  });
 
   const onPointerDown = (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     activePointerId = e.pointerId;
+    dragRect = container.getBoundingClientRect();
+    lastDraggedValue = null;
     resizer.classList.add("dragging");
     try {
       resizer.setPointerCapture(e.pointerId);
@@ -129,21 +157,16 @@ export function initPaneResizer({
 
   const onPointerMove = (e) => {
     if (activePointerId === null || e.pointerId !== activePointerId) return;
-    const rect = container.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    if (mode === "percent") {
-      const relX = e.clientX - rect.left;
-      const pct = (relX / rect.width) * 100;
-      applyValue(pct, true);
-    } else {
-      const px = e.clientX - rect.left;
-      applyValue(px, true);
-    }
+    applyDragClientX(e.clientX);
   };
 
   const endDrag = (e) => {
     if (activePointerId === null) return;
     if (e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
+    applyDragClientX.flush();
+    persistValue(lastDraggedValue);
+    lastDraggedValue = null;
+    dragRect = null;
     try {
       if (resizer.hasPointerCapture?.(activePointerId)) {
         resizer.releasePointerCapture(activePointerId);
@@ -190,6 +213,7 @@ export function initPaneResizer({
     reset,
     setValue: (v) => applyValue(v, true),
     destroy() {
+      applyDragClientX.cancel();
       resizer.removeEventListener("pointerdown", onPointerDown);
       resizer.removeEventListener("pointermove", onPointerMove);
       resizer.removeEventListener("pointerup", endDrag);
@@ -222,6 +246,7 @@ export function initAdvisorDrawer({
   }
 
   const isMobile = () => window.innerWidth <= breakpointPx;
+  const mainPane = layout.querySelector?.(".workspace-main, .main-pane") || null;
   let open = !isMobile();
 
   if (storageKeyOpen && !isMobile()) {
@@ -234,17 +259,59 @@ export function initAdvisorDrawer({
     }
   }
 
-  function syncDom() {
+  function syncDom({ animate = false } = {}) {
+    const mobile = isMobile();
     layout.classList.toggle("advisor-collapsed", !open);
     if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(open));
-    if (scrim) scrim.hidden = !(open && isMobile());
+
+    if (mobile) {
+      pane.inert = !open;
+      if (mainPane) mainPane.inert = open;
+    } else {
+      pane.inert = false;
+      if (mainPane) mainPane.inert = false;
+    }
+
+    if (scrim) {
+      if (open && mobile) {
+        scrim.removeAttribute("data-closing");
+        scrim.hidden = false;
+      } else if (animate && !scrim.hidden) {
+        animateExit(
+          scrim,
+          () => {
+            if (!open || !isMobile()) scrim.hidden = true;
+          },
+          { attr: "data-closing", timeoutMs: 220 },
+        );
+      } else {
+        scrim.removeAttribute("data-closing");
+        scrim.hidden = true;
+      }
+    }
   }
 
-  function setOpen(nextOpen, { persist = true } = {}) {
+  function restoreTriggerFocus() {
+    if (!toggleBtn || typeof toggleBtn.focus !== "function") return;
+    try {
+      toggleBtn.focus({ preventScroll: true });
+    } catch {
+      toggleBtn.focus();
+    }
+  }
+
+  function setOpen(nextOpen, { persist = true, restoreFocus = false } = {}) {
     const target = Boolean(nextOpen);
     const changed = target !== open;
+    const focusWasInsidePane =
+      !target &&
+      typeof document !== "undefined" &&
+      document.activeElement &&
+      pane.contains(document.activeElement);
+
     open = target;
-    syncDom();
+    syncDom({ animate: changed });
+
     if (persist && storageKeyOpen && !isMobile()) {
       try {
         localStorage.setItem(storageKeyOpen, open ? "1" : "0");
@@ -253,15 +320,18 @@ export function initAdvisorDrawer({
       }
     }
     if (changed) {
+      if (!open && (restoreFocus || (focusWasInsidePane && isMobile()))) {
+        restoreTriggerFocus();
+      }
       if (open && typeof onOpen === "function") onOpen();
       if (!open && typeof onClose === "function") onClose();
     }
   }
 
   const onToggleClick = () => setOpen(!open);
-  const onCloseClick = () => setOpen(false);
-  const onScrimClick = () => setOpen(false);
-  const onResize = () => syncDom();
+  const onCloseClick = () => setOpen(false, { restoreFocus: isMobile() });
+  const onScrimClick = () => setOpen(false, { restoreFocus: true });
+  const onResize = rafThrottle(() => syncDom({ animate: false }));
 
   const onKeyDown = (e) => {
     if (appShell?.hidden) return;
@@ -269,8 +339,7 @@ export function initAdvisorDrawer({
 
     if (e.key === "Escape" && open && isMobile()) {
       e.preventDefault();
-      setOpen(false);
-      toggleBtn?.focus?.();
+      setOpen(false, { restoreFocus: true });
       return;
     }
     if ((e.metaKey || e.ctrlKey) && e.key === ".") {
@@ -290,13 +359,31 @@ export function initAdvisorDrawer({
   window.addEventListener("resize", onResize);
   document.addEventListener("keydown", onKeyDown);
 
-  syncDom();
+  syncDom({ animate: false });
+
+  let readyRafId = null;
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    readyRafId = window.requestAnimationFrame(() => {
+      readyRafId = null;
+      layout.dataset.drawerReady = "true";
+    });
+  } else {
+    layout.dataset.drawerReady = "true";
+  }
 
   return {
     isOpen: () => open,
     setOpen,
     toggle: () => setOpen(!open),
     destroy() {
+      if (readyRafId !== null && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(readyRafId);
+        readyRafId = null;
+      }
+      delete layout.dataset.drawerReady;
+      onResize.cancel();
+      pane.inert = false;
+      if (mainPane) mainPane.inert = false;
       if (toggleBtn) toggleBtn.removeEventListener("click", onToggleClick);
       if (closeBtn) closeBtn.removeEventListener("click", onCloseClick);
       if (scrim) scrim.removeEventListener("click", onScrimClick);
@@ -509,13 +596,36 @@ export function renderProposalCard(
   };
 
   function render() {
+    const hadFocus =
+      typeof document !== "undefined" &&
+      document.activeElement &&
+      card.contains?.(document.activeElement);
+
     clearUndoTimer();
     card.onmouseenter = null;
     card.onmouseleave = null;
     card.onfocusin = null;
     card.onfocusout = null;
+    hovered = false;
+    focused = false;
+    delete card.dataset.paused;
     card.dataset.state = state;
     card.replaceChildren();
+
+    const restoreCardFocus = (preferredEl = null) => {
+      if (!hadFocus) return;
+      const target = preferredEl || card;
+      if (target === card && !card.getAttribute("tabindex")) {
+        card.setAttribute("tabindex", "-1");
+      }
+      if (typeof target.focus === "function") {
+        try {
+          target.focus({ preventScroll: true });
+        } catch {
+          target.focus();
+        }
+      }
+    };
 
     if (state === "building") {
       const head = document.createElement("div");
@@ -612,6 +722,7 @@ export function renderProposalCard(
 
       actions.append(applyBtn, dismissBtn);
       card.append(actions);
+      restoreCardFocus(applyBtn);
       return;
     }
 
@@ -639,15 +750,55 @@ export function renderProposalCard(
         bar.setAttribute("aria-hidden", "true");
         card.style.setProperty("--undo-ms", `${undoRemaining}ms`);
 
-        const scheduleExpire = () => {
-          if (state !== "applied") return;
+        const nowMs = () =>
+          typeof performance !== "undefined" && typeof performance.now === "function"
+            ? performance.now()
+            : Date.now();
+
+        const pauseUndo = () => {
+          if (state !== "applied" || undoTimerId === null) return;
           clearUndoTimer();
-          undoStarted = performance.now();
+          const elapsed = nowMs() - undoStarted;
+          undoRemaining = Math.max(250, undoRemaining - elapsed);
+          card.dataset.paused = "true";
+        };
+
+        const scheduleExpire = () => {
+          if (state !== "applied" || hovered || focused) return;
+          clearUndoTimer();
+          delete card.dataset.paused;
+          undoStarted = nowMs();
           undoTimerId = window.setTimeout(() => {
             undoTimerId = null;
             undoBtn.remove();
             bar.remove();
           }, undoRemaining);
+        };
+
+        const canHover =
+          typeof window === "undefined" ||
+          typeof window.matchMedia !== "function" ||
+          window.matchMedia("(hover: hover)").matches;
+
+        if (canHover) {
+          card.onmouseenter = () => {
+            hovered = true;
+            pauseUndo();
+          };
+          card.onmouseleave = () => {
+            hovered = false;
+            scheduleExpire();
+          };
+        }
+        card.onfocusin = () => {
+          focused = true;
+          pauseUndo();
+        };
+        card.onfocusout = (e) => {
+          if (!card.contains?.(e?.relatedTarget)) {
+            focused = false;
+            scheduleExpire();
+          }
         };
 
         undoBtn.addEventListener("click", async () => {
@@ -659,16 +810,19 @@ export function renderProposalCard(
             render();
           } catch {
             undoBtn.disabled = false;
+            scheduleExpire();
           }
         });
 
         row.append(undoBtn);
         card.append(row, bar);
         scheduleExpire();
+        restoreCardFocus(undoBtn);
         return;
       }
 
       card.append(row);
+      restoreCardFocus();
       return;
     }
 
@@ -678,6 +832,7 @@ export function renderProposalCard(
     statusBadge.textContent = state === "undone" ? "Undone" : "Dismissed";
     doneRow.append(statusBadge);
     card.append(doneRow);
+    restoreCardFocus();
   }
 
   render();
@@ -786,7 +941,7 @@ export function initChatComposer({
     textarea.style.height = `${Math.min(maxPx, Math.max(44, textarea.scrollHeight))}px`;
   };
 
-  const onInput = () => resize();
+  const onInput = rafThrottle(resize);
 
   const onKeyDown = (e) => {
     // Mandatory IME guard BEFORE preventDefault()
@@ -860,6 +1015,7 @@ export function initChatComposer({
   return {
     resize,
     destroy() {
+      onInput.cancel();
       textarea.removeEventListener("input", onInput);
       textarea.removeEventListener("keydown", onKeyDown);
       textarea.removeEventListener("paste", onPaste);
@@ -878,38 +1034,63 @@ export function initChatAutoScroll(scrollEl, { bottomThresholdPx = 36 } = {}) {
   }
 
   let following = true;
+  let lastTouchY = null;
 
   const isNearBottom = () =>
     scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= bottomThresholdPx;
 
+  const flushScroll = rafThrottle(() => {
+    if (!following) return;
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  });
+
   const onWheel = (e) => {
     if (e.deltaY < 0) following = false;
   };
-  const onTouchMove = () => {
-    if (!isNearBottom()) following = false;
+  const onTouchStart = (e) => {
+    lastTouchY = e.touches?.[0]?.clientY ?? null;
+  };
+  const onTouchMove = (e) => {
+    const y = e.touches?.[0]?.clientY;
+    if (typeof y === "number" && typeof lastTouchY === "number") {
+      // Finger dragging downward scrolls content upward -> yield auto-scroll without forcing layout read
+      if (y - lastTouchY > 4) following = false;
+      lastTouchY = y;
+    } else if (!isNearBottom()) {
+      following = false;
+    }
+  };
+  const onTouchEnd = () => {
+    lastTouchY = null;
   };
   const onScroll = () => {
     if (isNearBottom()) following = true;
   };
 
   scrollEl.addEventListener("wheel", onWheel, { passive: true });
+  scrollEl.addEventListener("touchstart", onTouchStart, { passive: true });
   scrollEl.addEventListener("touchmove", onTouchMove, { passive: true });
+  scrollEl.addEventListener("touchend", onTouchEnd, { passive: true });
   scrollEl.addEventListener("scroll", onScroll, { passive: true });
 
   return {
     scrollToBottom(force = false) {
       if (force) following = true;
       if (!following) return;
-      scrollEl.scrollTop = scrollEl.scrollHeight;
+      flushScroll();
     },
     isFollowing: () => following,
     reset() {
       following = true;
+      flushScroll.cancel();
       scrollEl.scrollTop = scrollEl.scrollHeight;
     },
     destroy() {
+      flushScroll.cancel();
       scrollEl.removeEventListener("wheel", onWheel);
+      scrollEl.removeEventListener("touchstart", onTouchStart);
       scrollEl.removeEventListener("touchmove", onTouchMove);
+      scrollEl.removeEventListener("touchend", onTouchEnd);
       scrollEl.removeEventListener("scroll", onScroll);
     },
   };
@@ -1005,4 +1186,597 @@ export function renderTurnFooter({ text = "", model = "", onCopy = null, onRetry
   }
 
   return bar;
+}
+
+/**
+ * Parse a Server-Sent Events (SSE) ``Response`` stream and invoke ``onEvent(type, payload)``
+ * for each complete frame. Supports CRLF, multi-line ``data:`` blocks, comment keep-alives,
+ * EOF flush, and optional ``AbortSignal`` cancellation.
+ */
+export async function readSSEStream(response, onEvent, { signal = null } = {}) {
+  const reader = response?.body?.getReader?.();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let eventName = "";
+  let dataLines = [];
+
+  const dispatch = () => {
+    if (!dataLines.length) {
+      eventName = "";
+      return;
+    }
+    const raw = dataLines.join("\n");
+    dataLines = [];
+    const typeHint = eventName;
+    eventName = "";
+    try {
+      const parsed = JSON.parse(raw);
+      const evType = (parsed && typeof parsed === "object" && parsed.type) || typeHint || "message";
+      onEvent(evType, parsed);
+    } catch {
+      onEvent(typeHint || "message", { text: raw });
+    }
+  };
+
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (line === "") {
+          dispatch();
+        } else if (line.startsWith(":")) {
+          // SSE comment / keep-alive
+        } else if (line.startsWith("event:")) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith("data:")) {
+          dataLines.push(line.slice(5).trimStart());
+        }
+      }
+    }
+    const tail = buffer + decoder.decode();
+    if (tail) {
+      for (const line of tail.split(/\r?\n/)) {
+        if (line === "") dispatch();
+        else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    dispatch();
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // ignore if already released
+    }
+  }
+}
+
+/**
+ * Reusable AI Advisor chat, SSE streaming, thread switcher, and proposal lifecycle controller.
+ * Wires composer, auto-scroll, zero-leak streaming sanitizer, live activity row,
+ * proposal cards + batch apply/dismiss bar + 10s undo, and stop/retry actions.
+ */
+export function createAdvisorController({
+  messagesEl,
+  formEl = null,
+  inputEl = null,
+  sendBtn = null,
+  stopBtn = null,
+  activityEl = null,
+  threadSelectEl = null,
+  threadBarEl = null,
+  newThreadBtn = null,
+  deleteThreadBtn = null,
+  starterPromptsEl = null,
+  fenceTag = "",
+  useThreads = false,
+  defaultThreadTitle = "AI Advisor",
+  streamUrl = "/api/advisor/stream",
+  cancelUrl = "/api/advisor/cancel",
+  applyProposalUrl = "/api/advisor/proposals/apply",
+  batchApplyUrl = "/api/advisor/proposals/batch-apply",
+  dismissUrl = "/api/advisor/proposals/dismiss",
+  undoProposalUrl = "/api/advisor/proposals/undo",
+  threadsUrl = "/api/advisor/threads",
+  getRequestBody = null,
+  getCancelBody = null,
+  starterPrompts = null,
+  renderMarkdownFn = renderMarkdown,
+  notify = showToast,
+  onDataChanged = null,
+  onEvent = null,
+  onPasteFiles = null,
+  fetchImpl = null,
+} = {}) {
+  const doFetch = fetchImpl || ((url, opts) => fetch(url, opts));
+  let streaming = false;
+  let activeAbort = null;
+  let activeActivityCtrl = null;
+  let activeThreadId = "";
+  let threads = [];
+
+  const autoScroll = initChatAutoScroll(messagesEl);
+  const composerCtrl = inputEl
+    ? initChatComposer({
+        textarea: inputEl,
+        form: formEl,
+        onSubmit: (val) => send(val),
+        onPasteFiles,
+      })
+    : { resize() {}, destroy() {} };
+
+  const jsonHeaders = { "Content-Type": "application/json" };
+
+  async function postJson(url, payload) {
+    const resp = await doFetch(url, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: jsonHeaders,
+      body: JSON.stringify(payload ?? {}),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const detail = data?.detail || data?.message || `Request failed (${resp.status})`;
+      throw new Error(detail);
+    }
+    return data;
+  }
+
+  function setBusy(busy) {
+    streaming = busy;
+    if (sendBtn) sendBtn.disabled = busy;
+    if (stopBtn) stopBtn.hidden = !busy;
+  }
+
+  function stopActivity() {
+    activeActivityCtrl?.stop?.();
+    activeActivityCtrl = null;
+    if (activityEl) {
+      activityEl.hidden = true;
+      activityEl.replaceChildren();
+    }
+  }
+
+  function updateActivity(text, startedAt) {
+    if (!activityEl) return;
+    activeActivityCtrl?.stop?.();
+    activeActivityCtrl = renderLiveActivity(activityEl, {
+      text: text || "Thinking...",
+      startedAt,
+      active: true,
+    });
+  }
+
+  function renderProposalsBlock(proposalsEl, items = [], malformed = []) {
+    proposalsEl.replaceChildren();
+    const list = Array.isArray(items) ? items : [];
+    const bad = Array.isArray(malformed) ? malformed : [];
+    if (!list.length && !bad.length) return;
+
+    const rerender = () => renderProposalsBlock(proposalsEl, list, bad);
+    const pending = list.filter((p) => (p.status || "pending") === "pending");
+
+    if (pending.length >= 2) {
+      const batchBar = renderProposalBatchBar(pending.length, {
+        onApplyAll: async () => {
+          try {
+            const ids = pending.map((p) => p.id).filter(Boolean);
+            const data = await postJson(batchApplyUrl, {
+              proposal_ids: ids,
+              proposals: ids.length ? [] : pending,
+            });
+            for (const applied of data.applied || []) {
+              const target = list.find((p) => p.id && p.id === applied.id);
+              if (target) Object.assign(target, applied);
+            }
+            notify?.(`Applied ${(data.applied || []).length} changes`, { tone: "ok" });
+            rerender();
+            if (typeof onDataChanged === "function") {
+              await onDataChanged(data.refresh_hints || [], data);
+            }
+          } catch (err) {
+            notify?.(err.message || "Batch apply failed", { tone: "danger" });
+          }
+        },
+        onDismissAll: async () => {
+          try {
+            const ids = pending.map((p) => p.id).filter(Boolean);
+            if (ids.length) {
+              await postJson(dismissUrl, { proposal_ids: ids });
+            }
+            for (const p of pending) p.status = "dismissed";
+            rerender();
+          } catch (err) {
+            notify?.(err.message || "Dismiss failed", { tone: "danger" });
+          }
+        },
+      });
+      proposalsEl.append(batchBar);
+    }
+
+    for (const prop of list) {
+      const card = renderProposalCard(prop, {
+        onApply: async (p) => {
+          try {
+            const body = p?.id ? { proposal_id: p.id, proposal: p } : { proposal: p };
+            const data = await postJson(applyProposalUrl, body);
+            if (data.proposal) Object.assign(p, data.proposal);
+            else p.status = "applied";
+            notify?.(data.summary || "Applied", { tone: "ok" });
+            if (typeof onDataChanged === "function") {
+              await onDataChanged(data.refresh_hints || [], data);
+            }
+            return data;
+          } catch (err) {
+            notify?.(err.message || "Apply failed", { tone: "danger" });
+            throw err;
+          }
+        },
+        onDismiss: async (p) => {
+          try {
+            if (p?.id) await postJson(dismissUrl, { proposal_id: p.id });
+            p.status = "dismissed";
+            rerender();
+          } catch (err) {
+            notify?.(err.message || "Dismiss failed", { tone: "danger" });
+            throw err;
+          }
+        },
+        onUndo: async (p) => {
+          try {
+            const url =
+              typeof undoProposalUrl === "function" ? undoProposalUrl(p) : undoProposalUrl;
+            const data = await postJson(url, p?.id ? { proposal_id: p.id, proposal: p } : { proposal: p });
+            if (data.proposal) Object.assign(p, data.proposal);
+            else p.status = "undone";
+            notify?.(data.summary || "Reverted", { tone: "ok" });
+            if (typeof onDataChanged === "function") {
+              await onDataChanged(data.refresh_hints || [], data);
+            }
+            return data;
+          } catch (err) {
+            notify?.(err.message || "Undo failed", { tone: "danger" });
+            throw err;
+          }
+        },
+      });
+      proposalsEl.append(card);
+    }
+
+    for (const rawBad of bad) {
+      proposalsEl.append(renderProposalCard({ state: "malformed", malformedRaw: rawBad }));
+    }
+  }
+
+  function appendMessageBubble(role, content, { proposals = [], model = "", retryText = "" } = {}) {
+    if (!messagesEl) return null;
+    const bubble = document.createElement("div");
+    bubble.className = role === "user" ? "chat-msg chat-msg-user" : "chat-msg chat-msg-assistant";
+    if (role === "user") {
+      bubble.textContent = String(content || "");
+      messagesEl.append(bubble);
+      return { bubble };
+    }
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "chat-body";
+    if (content) renderMarkdownFn(bodyEl, String(content));
+    const proposalsEl = document.createElement("div");
+    proposalsEl.className = "chat-proposals";
+    if (proposals.length) renderProposalsBlock(proposalsEl, proposals);
+    bubble.append(bodyEl, proposalsEl);
+    if (content) {
+      bubble.append(
+        renderTurnFooter({
+          text: String(content),
+          model,
+          onRetry: retryText ? () => send(retryText) : null,
+        })
+      );
+    }
+    messagesEl.append(bubble);
+    return { bubble, bodyEl, proposalsEl };
+  }
+
+  function renderStarterPrompts() {
+    if (!starterPromptsEl) return;
+    const prompts = typeof starterPrompts === "function" ? starterPrompts() : starterPrompts || [];
+    starterPromptsEl.replaceChildren();
+    for (const text of prompts) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tb-chip";
+      const sp = document.createElement("span");
+      sp.textContent = String(text);
+      btn.append(sp);
+      btn.addEventListener("click", () => send(String(text)));
+      starterPromptsEl.append(btn);
+    }
+  }
+
+  function syncThreadSelect() {
+    if (!threadSelectEl) return;
+    threadSelectEl.replaceChildren();
+    for (const t of threads) {
+      const opt = document.createElement("option");
+      opt.value = t.id;
+      opt.textContent = t.title || defaultThreadTitle;
+      threadSelectEl.append(opt);
+    }
+    if (activeThreadId) threadSelectEl.value = activeThreadId;
+    if (threadBarEl) threadBarEl.hidden = threads.length <= 1;
+    if (deleteThreadBtn) deleteThreadBtn.hidden = threads.length <= 1;
+  }
+
+  async function selectThread(threadId) {
+    if (!useThreads || !threadId) return;
+    activeThreadId = String(threadId);
+    syncThreadSelect();
+    const resp = await doFetch(`${threadsUrl}/${encodeURIComponent(activeThreadId)}/messages`, {
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => ({}));
+    if (messagesEl) messagesEl.replaceChildren();
+    const msgs = data.messages || [];
+    let lastUserText = "";
+    for (const m of msgs) {
+      if (m.role === "user") {
+        lastUserText = String(m.content || "");
+        appendMessageBubble("user", lastUserText);
+      } else {
+        appendMessageBubble("assistant", m.content || "", {
+          proposals: m.proposals || [],
+          model: m.model || "",
+          retryText: lastUserText,
+        });
+      }
+    }
+    autoScroll.reset();
+  }
+
+  async function loadThreads() {
+    if (!useThreads) return;
+    const resp = await doFetch(threadsUrl, { credentials: "same-origin", cache: "no-store" });
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => ({}));
+    threads = Array.isArray(data.threads) ? data.threads : [];
+    if (!threads.length) {
+      const created = await postJson(threadsUrl, { title: defaultThreadTitle });
+      if (created.thread) threads = [created.thread];
+    }
+    activeThreadId = threads[0]?.id || "";
+    syncThreadSelect();
+    if (activeThreadId) await selectThread(activeThreadId);
+    renderStarterPrompts();
+  }
+
+  async function createThread() {
+    if (!useThreads) return null;
+    const created = await postJson(threadsUrl, { title: defaultThreadTitle });
+    if (created.thread) {
+      threads = [created.thread, ...threads];
+      activeThreadId = created.thread.id;
+      syncThreadSelect();
+      if (messagesEl) messagesEl.replaceChildren();
+      renderStarterPrompts();
+      return created.thread;
+    }
+    return null;
+  }
+
+  async function deleteThread(threadId = activeThreadId) {
+    if (!useThreads || !threadId) return;
+    const resp = await doFetch(`${threadsUrl}/${encodeURIComponent(threadId)}`, {
+      method: "DELETE",
+      credentials: "same-origin",
+    });
+    if (!resp.ok) return;
+    threads = threads.filter((t) => t.id !== threadId);
+    if (!threads.length) {
+      await loadThreads();
+    } else {
+      await selectThread(threads[0].id);
+    }
+  }
+
+  async function stop() {
+    activeAbort?.abort?.();
+    const payload =
+      typeof getCancelBody === "function"
+        ? getCancelBody({ threadId: activeThreadId })
+        : activeThreadId
+          ? { thread_id: activeThreadId }
+          : {};
+    await doFetch(cancelUrl, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: jsonHeaders,
+      body: JSON.stringify(payload),
+    }).catch(() => {});
+  }
+
+  async function send(rawMessage) {
+    if (streaming) return;
+    const msg = String(rawMessage ?? inputEl?.value ?? "").trim();
+    if (!msg) return;
+    if (inputEl) {
+      inputEl.value = "";
+      composerCtrl.resize();
+    }
+
+    appendMessageBubble("user", msg);
+    const turn = appendMessageBubble("assistant", "");
+    const { bubble, bodyEl, proposalsEl } = turn || {};
+    autoScroll.scrollToBottom(true);
+
+    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    activeAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
+    setBusy(true);
+    updateActivity("Thinking...", startedAt);
+
+    let fullText = "";
+    let buildingCard = null;
+    let proposalsRendered = false;
+
+    const clearBuilding = () => {
+      if (buildingCard) {
+        buildingCard.remove();
+        buildingCard = null;
+      }
+    };
+
+    try {
+      const payload =
+        typeof getRequestBody === "function"
+          ? getRequestBody({ message: msg, threadId: activeThreadId })
+          : activeThreadId
+            ? { message: msg, thread_id: activeThreadId }
+            : { message: msg };
+
+      const resp = await doFetch(streamUrl, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: jsonHeaders,
+        body: JSON.stringify(payload),
+        signal: activeAbort?.signal,
+      });
+
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        const detail = errData?.detail || errData?.message || "Advisor request failed.";
+        if (bodyEl) bodyEl.textContent = detail;
+        notify?.(detail, { tone: "danger" });
+        return;
+      }
+
+      await readSSEStream(
+        resp,
+        (evType, ev) => {
+          onEvent?.(evType, ev);
+          if (evType === "meta" && ev.thread?.id) {
+            activeThreadId = ev.thread.id;
+          } else if (evType === "status") {
+            if (ev.status === "cancelled" && !fullText && bodyEl) {
+              bodyEl.textContent = "Stopped.";
+            } else if (ev.message) {
+              updateActivity(ev.message, startedAt);
+            }
+          } else if (evType === "tool_step" && (ev.label || ev.summary)) {
+            updateActivity(ev.label || ev.summary, startedAt);
+          } else if (evType === "text_delta") {
+            fullText += String(ev.text || "");
+            if (bodyEl) {
+              if (fenceTag) {
+                const san = sanitizeStreamingProposals(fullText, fenceTag, { isFinal: false });
+                renderMarkdownFn(bodyEl, san.text);
+                if (proposalsEl) syncPendingProposalPlaceholder(proposalsEl, san);
+              } else {
+                renderMarkdownFn(bodyEl, fullText);
+              }
+            }
+            autoScroll.scrollToBottom();
+          } else if (evType === "proposal_building" && proposalsEl) {
+            clearBuilding();
+            if (ev.building) {
+              buildingCard = renderProposalCard({
+                state: "building",
+                title: (ev.titles || [])[0] || "",
+              });
+              proposalsEl.append(buildingCard);
+              autoScroll.scrollToBottom();
+            }
+          } else if (evType === "proposals" && proposalsEl) {
+            clearBuilding();
+            proposalsRendered = true;
+            renderProposalsBlock(proposalsEl, ev.items || [], ev.malformed || []);
+            autoScroll.scrollToBottom();
+          } else if (evType === "done") {
+            clearBuilding();
+            const rawFinal = ev.clean_text ?? ev.content ?? fullText;
+            const finalTxt = fenceTag
+              ? sanitizeStreamingProposals(String(rawFinal), fenceTag, { isFinal: true }).text
+              : String(rawFinal);
+            if (bodyEl && finalTxt) renderMarkdownFn(bodyEl, finalTxt);
+            if (proposalsEl && !proposalsRendered && Array.isArray(ev.proposals) && ev.proposals.length) {
+              renderProposalsBlock(proposalsEl, ev.proposals, ev.malformed || []);
+            }
+            if (bubble && finalTxt) {
+              bubble.append(
+                renderTurnFooter({
+                  text: finalTxt,
+                  model: ev.model || "",
+                  onRetry: () => send(msg),
+                })
+              );
+            }
+            autoScroll.scrollToBottom();
+          } else if (evType === "error") {
+            clearBuilding();
+            const errMsg = ev.message || ev.error || "Advisor request failed.";
+            if (bodyEl) bodyEl.textContent = errMsg;
+            notify?.(errMsg, { tone: "danger" });
+          }
+        },
+        { signal: activeAbort?.signal }
+      );
+    } catch (err) {
+      clearBuilding();
+      if (err?.name === "AbortError") {
+        if (!fullText && bodyEl) bodyEl.textContent = "Stopped.";
+      } else {
+        if (bodyEl) bodyEl.textContent = "Connection error while streaming.";
+        notify?.("Connection error while streaming.", { tone: "danger" });
+      }
+    } finally {
+      activeAbort = null;
+      stopActivity();
+      setBusy(false);
+    }
+  }
+
+  const onStopClick = () => stop();
+  const onThreadChange = () => selectThread(threadSelectEl.value);
+  const onNewThreadClick = () => createThread();
+  const onDeleteThreadClick = () => deleteThread(activeThreadId);
+
+  stopBtn?.addEventListener("click", onStopClick);
+  threadSelectEl?.addEventListener("change", onThreadChange);
+  newThreadBtn?.addEventListener("click", onNewThreadClick);
+  deleteThreadBtn?.addEventListener("click", onDeleteThreadClick);
+
+  renderStarterPrompts();
+
+  return {
+    send,
+    stop,
+    isStreaming: () => streaming,
+    getThreadId: () => activeThreadId,
+    loadThreads,
+    selectThread,
+    createThread,
+    deleteThread,
+    renderStarterPrompts,
+    clear() {
+      if (messagesEl) messagesEl.replaceChildren();
+    },
+    destroy() {
+      stopActivity();
+      composerCtrl.destroy();
+      autoScroll.destroy();
+      stopBtn?.removeEventListener("click", onStopClick);
+      threadSelectEl?.removeEventListener("change", onThreadChange);
+      newThreadBtn?.removeEventListener("click", onNewThreadClick);
+      deleteThreadBtn?.removeEventListener("click", onDeleteThreadClick);
+    },
+  };
 }

@@ -334,7 +334,8 @@ export function renderAllocationBars(container, allocations, opts = {}) {
 
     const fill = document.createElement("div");
     fill.className = "alloc-bar-fill";
-    fill.style.width = `${Math.min(100, (Number(b.actual_pct || 0) / scaleMax) * 100)}%`;
+    const ratio = Math.min(1, Math.max(0, Number(b.actual_pct || 0) / scaleMax));
+    fill.style.setProperty("--alloc-scale", String(ratio));
     fill.style.background = b.color || "var(--accent)";
 
     const marker = document.createElement("div");

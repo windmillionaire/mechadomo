@@ -75,7 +75,7 @@ def render_lab_html(
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
@@ -145,7 +145,11 @@ def render_lab_html(
       gap: 1.25rem;
       background: var(--bg);
       color: var(--text);
-      transition: max-inline-size 180ms ease;
+    }}
+    @media (prefers-reduced-motion: no-preference) {{
+      .lab-stage {{
+        transition: max-inline-size 180ms var(--ease-standard);
+      }}
     }}
     .lab-stage.lab-frame-mobile {{
       max-inline-size: 390px;

@@ -1,15 +1,24 @@
 /* Interactive Leaflet + OpenStreetMap pin/route viewer + Google Maps deep links. */
 
-import { tbIcon } from "toolbox-ui";
+import { observeResize, tbIcon } from "toolbox-ui";
 import { googleMapsSearchUrl } from "./travel_utils.js";
 
 let activeMap = null;
+let activeMapResizeObserver = null;
 
 export function googleMapsUrl(opts = {}) {
   return googleMapsSearchUrl(opts);
 }
 
 export function destroyMap() {
+  if (activeMapResizeObserver) {
+    try {
+      activeMapResizeObserver.disconnect();
+    } catch {
+      // ignore
+    }
+    activeMapResizeObserver = null;
+  }
   if (activeMap) {
     try {
       activeMap.remove();
@@ -21,14 +30,18 @@ export function destroyMap() {
 }
 
 export function invalidateMapSize() {
-  if (activeMap) {
-    setTimeout(() => {
-      try {
-        activeMap?.invalidateSize();
-      } catch {
-        // ignore
-      }
-    }, 60);
+  if (!activeMap) return;
+  const run = () => {
+    try {
+      activeMap?.invalidateSize();
+    } catch {
+      // ignore
+    }
+  };
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
+    window.requestAnimationFrame(run);
+  } else {
+    run();
   }
 }
 
@@ -190,12 +203,15 @@ export function renderLeafletMap(container, points, { polylines = [] } = {}) {
     map.fitBounds(bounds, { padding: [36, 36], maxZoom: 14 });
   }
 
-  // Handle layout settling inside flex panes
-  setTimeout(() => {
-    try {
-      map.invalidateSize();
-    } catch {
-      // ignore
+  activeMapResizeObserver = observeResize(container, (rect) => {
+    if (!activeMap || activeMap !== map) return;
+    if (rect && rect.width > 0 && rect.height > 0) {
+      try {
+        map.invalidateSize();
+      } catch {
+        // ignore
+      }
     }
-  }, 80);
+  });
+  invalidateMapSize();
 }

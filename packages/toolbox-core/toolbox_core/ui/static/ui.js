@@ -1,6 +1,7 @@
 /* Personal Toolbox Shared UI Chassis — Convenience Barrel & Custom Element Registration */
 
 export * from "./icons.js";
+export * from "./motion.js";
 export * from "./suite.js";
 export * from "./dialog.js";
 export * from "./toast.js";
@@ -13,6 +14,7 @@ export * from "./offline_queue.js";
 import { registerAutofillModalElement } from "./autofill.js";
 import { installCommandPolyfill } from "./dialog.js";
 import { registerIconElement } from "./icons.js";
+import { initViewportSync } from "./motion.js";
 import { registerSuiteMenuElement } from "./suite.js";
 import { registerToastHostElement } from "./toast.js";
 
@@ -22,6 +24,7 @@ export function initToolboxUI() {
   registerToastHostElement();
   registerAutofillModalElement();
   installCommandPolyfill();
+  initViewportSync();
 }
 
 initToolboxUI();

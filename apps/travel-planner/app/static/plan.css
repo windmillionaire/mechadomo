@@ -173,6 +173,9 @@
   .plan-more-popover {
     min-inline-size: 228px;
     max-inline-size: min(280px, calc(100vw - 16px));
+    max-block-size: calc(var(--tb-vv-height, 100dvh) - 96px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 0.4rem;
     border: 1px solid var(--border);
     border-radius: var(--radius);

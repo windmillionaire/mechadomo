@@ -142,7 +142,7 @@ _SIMPLE_FONT_SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?|\.\d+)\s*(px|rem|em|pt)\s
 
 # Shared UI chassis detection (Point 9)
 _SHARED_UI_REF_RE = re.compile(
-    r"/_toolbox/ui/v/|/_toolbox/ui/|toolbox_ui_head_tags|mount_toolbox_ui|toolbox-ui-base"
+    r"/_toolbox/ui/v/|/_toolbox/ui/|toolbox_ui_head_tags|mount_toolbox_ui|register_shell_routes|toolbox-ui-base"
 )
 _CSS_LAYER_RE = re.compile(r"@layer\b")
 
@@ -289,16 +289,53 @@ def _shared_ui_static_dir() -> Path | None:
     return cand if cand.is_dir() else None
 
 
+def _iter_static_files(static_dir: Path, pattern: str) -> list[Path]:
+    """Recursively yield static files matching ``pattern``, skipping hidden/cache dirs."""
+    if not static_dir.is_dir():
+        return []
+    out: list[Path] = []
+    for path in sorted(static_dir.rglob(pattern)):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(static_dir).parts
+        if any(part in _HYGIENE_SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]):
+            continue
+        out.append(path)
+    return out
+
+
+def _iter_py_files(py_dir: Path) -> list[Path]:
+    """Recursively yield Python source files under ``py_dir``, skipping cache/venv dirs."""
+    if not py_dir.is_dir():
+        return []
+    out: list[Path] = []
+    for path in sorted(py_dir.rglob("*.py")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(py_dir).parts
+        if any(part in _HYGIENE_SKIP_DIRS or part.startswith(".") for part in rel_parts[:-1]):
+            continue
+        out.append(path)
+    return out
+
+
+def _rel_label(path: Path, base: Path) -> str:
+    try:
+        return path.relative_to(base).as_posix()
+    except ValueError:
+        return path.name
+
+
 def _app_references_shared_ui(static_dir: Path) -> bool:
     for ext in ("*.html", "*.js", "*.css"):
-        for path in sorted(static_dir.glob(ext)):
+        for path in _iter_static_files(static_dir, ext):
             text = path.read_text(encoding="utf-8", errors="replace")
             if _SHARED_UI_REF_RE.search(text):
                 return True
     app_root = _resolve_app_root(static_dir)
     app_py_dir = app_root / "app"
     if app_py_dir.is_dir():
-        for py_file in sorted(app_py_dir.glob("*.py")):
+        for py_file in _iter_py_files(app_py_dir):
             text = py_file.read_text(encoding="utf-8", errors="replace")
             if _SHARED_UI_REF_RE.search(text):
                 return True
@@ -453,11 +490,11 @@ class _ChromeGlyphParser(HTMLParser):
 
 
 def audit_static_html_autofill(static_dir: Path) -> tuple[list[str], set[str]]:
-    """Audit all ``*.html`` files in ``static_dir`` for autofill hygiene and collect DOM IDs."""
+    """Audit all ``*.html`` files in ``static_dir`` (recursively) for autofill hygiene and collect DOM IDs."""
     violations: list[str] = []
     html_ids: set[str] = set()
-    for html_file in sorted(static_dir.glob("*.html")):
-        parser = _AutofillAuditParser(html_file.name)
+    for html_file in _iter_static_files(static_dir, "*.html"):
+        parser = _AutofillAuditParser(_rel_label(html_file, static_dir))
         parser.feed(html_file.read_text(encoding="utf-8"))
         violations.extend(parser.violations)
         html_ids.update(parser.ids)
@@ -473,7 +510,7 @@ def audit_js_autofill(
 ) -> list[str]:
     """Audit JS-created ``<input>``/``<textarea>`` elements for autofill-suppression attrs."""
     violations: list[str] = []
-    js_files = sorted(static_dir.glob("*.js"))
+    js_files = _iter_static_files(static_dir, "*.js")
     combined_js = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in js_files)
     uses_shared_ui = _app_references_shared_ui(static_dir)
     shared_js_text = ""
@@ -489,6 +526,7 @@ def audit_js_autofill(
     )
 
     for js_file in js_files:
+        label = _rel_label(js_file, static_dir)
         text = js_file.read_text(encoding="utf-8", errors="replace")
         lines = text.splitlines()
 
@@ -515,7 +553,7 @@ def audit_js_autofill(
             if sets_inline:
                 continue
             violations.append(
-                f"{js_file.name}:{line_no} dynamically created <{tag}> "
+                f"{label}:{line_no} dynamically created <{tag}> "
                 "missing autofill-suppression attributes"
             )
 
@@ -523,12 +561,12 @@ def audit_js_autofill(
         for match in _JS_INLINE_TAG_RE.finditer(text):
             tag = match.group(1).lower()
             raw_tag = match.group(0)
-            parser = _AutofillAuditParser(f"{js_file.name} (inline)")
+            parser = _AutofillAuditParser(f"{label} (inline)")
             parser.feed(raw_tag)
             if parser.violations:
                 line_no = text.count("\n", 0, match.start()) + 1
                 violations.append(
-                    f"{js_file.name}:{line_no} inline <{tag}> template "
+                    f"{label}:{line_no} inline <{tag}> template "
                     "missing autofill-suppression attributes"
                 )
 
@@ -538,8 +576,8 @@ def audit_js_autofill(
 def audit_dark_mode_google_signin(static_dir: Path) -> list[str]:
     """Audit dark-mode Google Sign-In iframe CSS and ``filled_black``/``outline`` live switch."""
     violations: list[str] = []
-    css_parts = [p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.css"))]
-    js_parts = [p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.js"))]
+    css_parts = [p.read_text(encoding="utf-8", errors="replace") for p in _iter_static_files(static_dir, "*.css")]
+    js_parts = [p.read_text(encoding="utf-8", errors="replace") for p in _iter_static_files(static_dir, "*.js")]
     local_js = _strip_js_comments_preserving_lines("\n".join(js_parts))
     custom_gis_render = bool(re.search(r"google\.accounts\.id\.renderButton\s*\(", local_js))
 
@@ -579,37 +617,41 @@ def audit_dark_mode_google_signin(static_dir: Path) -> list[str]:
 
 
 def audit_no_native_popups(static_dir: Path) -> list[str]:
-    """Audit static JS files for forbidden native ``alert(``, ``confirm(``, or ``prompt(`` calls."""
+    """Audit static JS files (recursively) for forbidden native ``alert(``, ``confirm(``, or ``prompt(`` calls."""
     violations: list[str] = []
-    for js_file in sorted(static_dir.glob("*.js")):
+    for js_file in _iter_static_files(static_dir, "*.js"):
+        label = _rel_label(js_file, static_dir)
         raw = js_file.read_text(encoding="utf-8", errors="replace")
         stripped = _strip_js_comments_preserving_lines(raw)
         for match in _NATIVE_POPUP_RE.finditer(stripped):
             line_no = stripped.count("\n", 0, match.start()) + 1
             violations.append(
-                f"{js_file.name}:{line_no} uses forbidden native popup {match.group(0)!r}"
+                f"{label}:{line_no} uses forbidden native popup {match.group(0)!r}"
             )
     return violations
 
 
 def audit_no_manual_theme_toggles(static_dir: Path) -> list[str]:
-    """Audit HTML, CSS, and JS for forbidden manual theme toggles, ``data-theme``, or ``localStorage`` theme keys."""
+    """Audit HTML, CSS, and JS (recursively) for forbidden manual theme toggles, ``data-theme``, or ``localStorage`` theme keys."""
     violations: list[str] = []
-    for html_file in sorted(static_dir.glob("*.html")):
+    for html_file in _iter_static_files(static_dir, "*.html"):
+        label = _rel_label(html_file, static_dir)
         cleaned = _strip_html_comments_preserving_lines(html_file.read_text(encoding="utf-8", errors="replace"))
         for m in _MANUAL_THEME_RE.finditer(cleaned):
             line_no = cleaned.count("\n", 0, m.start()) + 1
-            violations.append(f"{html_file.name}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
-    for css_file in sorted(static_dir.glob("*.css")):
+            violations.append(f"{label}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
+    for css_file in _iter_static_files(static_dir, "*.css"):
+        label = _rel_label(css_file, static_dir)
         cleaned = _strip_css_comments_preserving_lines(css_file.read_text(encoding="utf-8", errors="replace"))
         for m in _MANUAL_THEME_RE.finditer(cleaned):
             line_no = cleaned.count("\n", 0, m.start()) + 1
-            violations.append(f"{css_file.name}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
-    for js_file in sorted(static_dir.glob("*.js")):
+            violations.append(f"{label}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
+    for js_file in _iter_static_files(static_dir, "*.js"):
+        label = _rel_label(js_file, static_dir)
         cleaned = _strip_js_comments_preserving_lines(js_file.read_text(encoding="utf-8", errors="replace"))
         for m in _MANUAL_THEME_RE.finditer(cleaned):
             line_no = cleaned.count("\n", 0, m.start()) + 1
-            violations.append(f"{js_file.name}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
+            violations.append(f"{label}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
     return violations
 
 
@@ -627,8 +669,8 @@ def audit_dom_id_parity(
 
     if index_ids is None:
         known_ids: set[str] = set()
-        for html_file in sorted(static_dir.glob("*.html")):
-            parser = _AutofillAuditParser(html_file.name)
+        for html_file in _iter_static_files(static_dir, "*.html"):
+            parser = _AutofillAuditParser(_rel_label(html_file, static_dir))
             parser.feed(html_file.read_text(encoding="utf-8"))
             known_ids.update(parser.ids)
             for tag in parser.custom_tags:
@@ -637,11 +679,18 @@ def audit_dom_id_parity(
         known_ids = set(index_ids)
 
     ignored = set(ignored_ids)
+    js_texts: list[str] = [
+        _strip_js_comments(js_file.read_text(encoding="utf-8", errors="replace"))
+        for js_file in _iter_static_files(static_dir, "*.js")
+    ]
+    # Detect `$` ID helper across the entire static JS tree so split ES modules importing `$` are audited too.
+    has_dollar_helper = check_dollar_helper and any(
+        _DOLLAR_ID_HELPER_DEF_RE.search(text) for text in js_texts
+    )
     referenced: set[str] = set()
-    for js_file in sorted(static_dir.glob("*.js")):
-        text = _strip_js_comments(js_file.read_text(encoding="utf-8", errors="replace"))
+    for text in js_texts:
         referenced.update(_GET_ELEMENT_BY_ID_RE.findall(text))
-        if check_dollar_helper and _DOLLAR_ID_HELPER_DEF_RE.search(text):
+        if has_dollar_helper:
             referenced.update(_DOLLAR_CALL_RE.findall(text))
 
     missing = sorted(referenced - known_ids - ignored)
@@ -651,7 +700,7 @@ def audit_dom_id_parity(
 
 
 def audit_close_button_glyphs(static_dir: Path) -> list[str]:
-    """Audit static ``*.html`` and ``*.js`` files for raw close/dismiss button glyphs.
+    """Audit static ``*.html`` and ``*.js`` files (recursively) for raw close/dismiss button glyphs.
 
     Flags ``<button>`` elements and JS ``.textContent`` / ``.innerText`` / ``.innerHTML``
     assignments or DOM-builder object literals whose sole trimmed label is a raw close glyph
@@ -662,12 +711,13 @@ def audit_close_button_glyphs(static_dir: Path) -> list[str]:
     static_path = Path(static_dir)
     violations: list[str] = []
 
-    for html_file in sorted(static_path.glob("*.html")):
-        parser = _CloseButtonGlyphParser(html_file.name)
+    for html_file in _iter_static_files(static_path, "*.html"):
+        parser = _CloseButtonGlyphParser(_rel_label(html_file, static_path))
         parser.feed(html_file.read_text(encoding="utf-8"))
         violations.extend(parser.violations)
 
-    for js_file in sorted(static_path.glob("*.js")):
+    for js_file in _iter_static_files(static_path, "*.js"):
+        label_file = _rel_label(js_file, static_path)
         raw = js_file.read_text(encoding="utf-8", errors="replace")
         stripped = _strip_js_comments_preserving_lines(raw)
 
@@ -676,7 +726,7 @@ def audit_close_button_glyphs(static_dir: Path) -> list[str]:
             if label in _RAW_CLOSE_GLYPHS:
                 line_no = stripped.count("\n", 0, match.start()) + 1
                 violations.append(
-                    f"{js_file.name}:{line_no} inline <button> uses raw close glyph {label!r}; "
+                    f"{label_file}:{line_no} inline <button> uses raw close glyph {label!r}; "
                     "use inline SVG instead"
                 )
 
@@ -685,7 +735,7 @@ def audit_close_button_glyphs(static_dir: Path) -> list[str]:
             if label in _RAW_CLOSE_GLYPHS:
                 line_no = stripped.count("\n", 0, match.start()) + 1
                 violations.append(
-                    f"{js_file.name}:{line_no} assigns raw close glyph {label!r}; "
+                    f"{label_file}:{line_no} assigns raw close glyph {label!r}; "
                     "use inline SVG instead"
                 )
 
@@ -694,7 +744,7 @@ def audit_close_button_glyphs(static_dir: Path) -> list[str]:
             if label in _RAW_CLOSE_GLYPHS:
                 line_no = stripped.count("\n", 0, match.start()) + 1
                 violations.append(
-                    f"{js_file.name}:{line_no} defines raw close glyph {label!r}; "
+                    f"{label_file}:{line_no} defines raw close glyph {label!r}; "
                     "use inline SVG instead"
                 )
 
@@ -702,23 +752,24 @@ def audit_close_button_glyphs(static_dir: Path) -> list[str]:
 
 
 def audit_chrome_glyphs(static_dir: Path) -> list[str]:
-    """Audit buttons & nav chrome for raw close, arrow, sparkle, star, and robot-emoji glyphs."""
+    """Audit buttons & nav chrome (recursively) for raw close, arrow, sparkle, star, and robot-emoji glyphs."""
     static_path = Path(static_dir)
     violations = audit_close_button_glyphs(static_path)
 
-    for html_file in sorted(static_path.glob("*.html")):
-        parser = _ChromeGlyphParser(html_file.name)
+    for html_file in _iter_static_files(static_path, "*.html"):
+        parser = _ChromeGlyphParser(_rel_label(html_file, static_path))
         parser.feed(html_file.read_text(encoding="utf-8"))
         violations.extend(parser.violations)
 
-    for js_file in sorted(static_path.glob("*.js")):
+    for js_file in _iter_static_files(static_path, "*.js"):
+        label_file = _rel_label(js_file, static_path)
         raw = js_file.read_text(encoding="utf-8", errors="replace")
         stripped = _strip_js_comments_preserving_lines(raw)
 
         for match in _SPARKLES_ICON_CALL_RE.finditer(stripped):
             line_no = stripped.count("\n", 0, match.start()) + 1
             violations.append(
-                f"{js_file.name}:{line_no} uses forbidden 'sparkles' icon; "
+                f"{label_file}:{line_no} uses forbidden 'sparkles' icon; "
                 "use Classic Robot ('robot') for AI or 'pin'/'bookmark' instead"
             )
 
@@ -730,14 +781,14 @@ def audit_chrome_glyphs(static_dir: Path) -> list[str]:
             for ch in label:
                 if ch in _BANNED_CHROME_SPARKLE_GLYPHS:
                     violations.append(
-                        f"{js_file.name}:{line_no} inline <button> uses banned chrome glyph {ch!r}; "
+                        f"{label_file}:{line_no} inline <button> uses banned chrome glyph {ch!r}; "
                         "use SVG sprite icon instead"
                     )
                     break
             arrow = _find_edge_chrome_arrow(label)
             if arrow:
                 violations.append(
-                    f"{js_file.name}:{line_no} inline <button> uses raw UI arrow glyph {arrow!r}; "
+                    f"{label_file}:{line_no} inline <button> uses raw UI arrow glyph {arrow!r}; "
                     "use SVG sprite icon instead"
                 )
 
@@ -749,7 +800,7 @@ def audit_chrome_glyphs(static_dir: Path) -> list[str]:
                 if label in _BANNED_CHROME_SPARKLE_GLYPHS or label in _BANNED_CHROME_ARROW_GLYPHS:
                     line_no = stripped.count("\n", 0, match.start()) + 1
                     violations.append(
-                        f"{js_file.name}:{line_no} {verb} raw chrome glyph {label!r}; "
+                        f"{label_file}:{line_no} {verb} raw chrome glyph {label!r}; "
                         "use SVG sprite icon instead"
                     )
 
@@ -788,7 +839,8 @@ def _selector_targets_text_control(selector_text: str) -> bool:
 def audit_ios_antizoom_css(static_dir: Path) -> list[str]:
     """Flag unconditional ``<1rem`` font sizes or ``font: inherit`` on text inputs outside ``@media (pointer: fine)``."""
     violations: list[str] = []
-    for css_file in sorted(static_dir.glob("*.css")):
+    for css_file in _iter_static_files(static_dir, "*.css"):
+        css_label = _rel_label(css_file, static_dir)
         raw = css_file.read_text(encoding="utf-8", errors="replace")
         cleaned = _strip_css_comments_preserving_lines(raw)
 
@@ -844,14 +896,14 @@ def audit_ios_antizoom_css(static_dir: Path) -> list[str]:
                         if not in_fine_pointer:
                             if _FONT_INHERIT_RE.search(body):
                                 violations.append(
-                                    f"{css_file.name}:{header_line} rule {header!r} uses 'font: inherit' "
+                                    f"{css_label}:{header_line} rule {header!r} uses 'font: inherit' "
                                     "outside @media (pointer: fine) (breaks iOS Safari 1rem anti-zoom)"
                                 )
                             for fm in _FONT_SIZE_DECL_RE.finditer(body):
                                 val = fm.group(1).strip()
                                 if _is_sub_1rem_font_size(val):
                                     violations.append(
-                                        f"{css_file.name}:{header_line} rule {header!r} sets font-size: {val} "
+                                        f"{css_label}:{header_line} rule {header!r} sets font-size: {val} "
                                         "(< 1rem) outside @media (pointer: fine) (triggers iOS Safari auto-zoom)"
                                     )
                 continue
@@ -871,14 +923,14 @@ def audit_cache_bust_versions(static_dir: Path, *, allow_manual_v: bool = True) 
         ("*.js", _strip_js_comments_preserving_lines),
         ("*.css", _strip_css_comments_preserving_lines),
     ):
-        for path in sorted(static_dir.glob(ext)):
+        for path in _iter_static_files(static_dir, ext):
             cleaned = stripper(path.read_text(encoding="utf-8", errors="replace"))
             for m in _LOCAL_CACHE_BUST_RE.finditer(cleaned):
                 url = m.group("url")
                 if url.startswith("//"):
                     continue
                 line_no = cleaned.count("\n", 0, m.start()) + 1
-                occurrences.append((path.name, line_no, m.group("ver")))
+                occurrences.append((_rel_label(path, static_dir), line_no, m.group("ver")))
 
     if not occurrences:
         return []
@@ -910,7 +962,7 @@ def audit_shared_ui_chassis(app_dir: Path | str) -> list[str]:
             "App does not reference shared '/_toolbox/ui/v/' chassis (mount_toolbox_ui / toolbox_ui_head_tags)"
         )
 
-    css_files = sorted(static_dir.glob("*.css"))
+    css_files = _iter_static_files(static_dir, "*.css")
     non_empty_css = [
         (p, _strip_css_comments_preserving_lines(p.read_text(encoding="utf-8", errors="replace")).strip())
         for p in css_files
@@ -921,23 +973,24 @@ def audit_shared_ui_chassis(app_dir: Path | str) -> list[str]:
             "App CSS missing '@layer' adoption (wrap app-specific rules in '@layer app { ... }')"
         )
 
-    # Check app/main.py or app/static/index.html for /_toolbox/ui/v/ or mount_toolbox_ui
+    # Check app/**/*.py or app/static/**/*.html for /_toolbox/ui/v/, mount_toolbox_ui, or register_shell_routes
     py_dir = app_root / "app"
     if py_dir.is_dir():
         py_corpus = "\n".join(
-            p.read_text(encoding="utf-8", errors="replace") for p in sorted(py_dir.glob("*.py"))
+            p.read_text(encoding="utf-8", errors="replace") for p in _iter_py_files(py_dir)
         )
         html_corpus = "\n".join(
-            p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.html"))
+            p.read_text(encoding="utf-8", errors="replace") for p in _iter_static_files(static_dir, "*.html")
         )
         has_versioned_mount = (
             "mount_toolbox_ui" in py_corpus
+            or "register_shell_routes" in py_corpus
             or "/_toolbox/ui/v/" in html_corpus
             or "/_toolbox/ui/v/" in py_corpus
         )
         if not has_versioned_mount:
             violations.append(
-                "App backend/HTML does not wire versioned '/_toolbox/ui/v/' assets (call mount_toolbox_ui(app))"
+                "App backend/HTML does not wire versioned '/_toolbox/ui/v/' assets (call mount_toolbox_ui(app) or register_shell_routes(app, ...))"
             )
 
     return violations
@@ -953,7 +1006,7 @@ def audit_pwa_contract(app_dir: Path | str) -> list[str]:
     py_corpus = ""
     if py_dir.is_dir():
         py_corpus = "\n".join(
-            p.read_text(encoding="utf-8", errors="replace") for p in sorted(py_dir.glob("*.py"))
+            p.read_text(encoding="utf-8", errors="replace") for p in _iter_py_files(py_dir)
         )
 
     # 1. manifest.json check
@@ -968,12 +1021,12 @@ def audit_pwa_contract(app_dir: Path | str) -> list[str]:
                 violations.append("manifest.json missing required 'name' or 'short_name'")
             if not isinstance(doc, dict) or not doc.get("start_url"):
                 violations.append("manifest.json missing required 'start_url'")
-    elif "/manifest.json" not in py_corpus:
+    elif "/manifest.json" not in py_corpus and "register_shell_routes" not in py_corpus:
         violations.append(f"Missing PWA manifest.json in {static_dir}")
 
     # 2. Service Worker Wake-Portal resilience check
     sw_file = static_dir / "sw.js"
-    uses_sw_response = "sw_response" in py_corpus
+    uses_sw_response = "sw_response" in py_corpus or "register_shell_routes" in py_corpus
     if not sw_file.is_file() and not uses_sw_response:
         violations.append(f"Missing PWA sw.js in {static_dir} (or sw_response() route)")
         return violations
@@ -1012,7 +1065,7 @@ def audit_feedback_and_proposals(
     if not py_dir.is_dir():
         return [f"Missing Python app/ directory in {app_root}"]
 
-    py_files = sorted(py_dir.glob("*.py"))
+    py_files = _iter_py_files(py_dir)
     py_corpus = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in py_files)
     violations: list[str] = []
 
@@ -1130,6 +1183,192 @@ def audit_public_repo_hygiene(app_dir: Path | str) -> list[str]:
     return violations
 
 
+_API_ROUTER_DEF_RE = re.compile(
+    r"""(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*APIRouter\s*\((?P<args>[^)]*)\)""",
+    re.DOTALL,
+)
+_API_ROUTER_PREFIX_RE = re.compile(r"""\bprefix\s*=\s*['"](?P<prefix>/[^'"]*)['"]""")
+_API_INCLUDE_ROUTER_RE = re.compile(
+    r"""\.include_router\s*\(\s*(?P<expr>[A-Za-z0-9_.()]+)[^)]*?\bprefix\s*=\s*['"](?P<prefix>/[^'"]*)['"]""",
+    re.DOTALL,
+)
+_API_ROUTE_DEC_RE = re.compile(
+    r"""@(?P<var>[A-Za-z_][A-Za-z0-9_]*)\.(?:get|post|put|patch|delete|api_route)\s*\(\s*[fFrR]?['"](?P<path>(?:/[^'"]*)?)['"]""",
+    re.DOTALL,
+)
+_API_EXTRACT_REG_RE = re.compile(
+    r"""register_extract_endpoint\s*\([^)]*?['"](?P<path>/api/[^'"]+)['"]""",
+    re.DOTALL,
+)
+_JS_API_LITERAL_RE = re.compile(r"""(['"`])(/api/[A-Za-z0-9_/${}.:?&=%-]+)\1""")
+_HTML_API_ENDPOINT_RE = re.compile(r"""\bendpoint\s*=\s*['"](/api/[^'"?]+)['"]""", re.IGNORECASE)
+_JS_TRAILING_QS_INTERP_RE = re.compile(r"""(?<!/)\$\{[^}]+\}$""")
+_JS_INTERP_RE = re.compile(r"""\$\{[^}]+\}""")
+
+_CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
+    "register_bootstrap_routes": ("/api/bootstrap", "/api/me", "/api/auth/me"),
+    "register_auth_routes": (
+        "/api/public-config",
+        "/api/auth/google",
+        "/api/auth/dev",
+        "/api/auth/logout",
+        "/api/bootstrap",
+        "/api/me",
+        "/api/auth/me",
+    ),
+    "register_advisor_routes": (
+        "/api/advisor/threads",
+        "/api/advisor/threads/{thread_id}",
+        "/api/advisor/threads/{thread_id}/messages",
+        "/api/advisor/cancel",
+        "/api/advisor/stream",
+        "/api/advisor/apply-proposal",
+        "/api/advisor/proposals/apply",
+        "/api/advisor/proposals/batch-apply",
+        "/api/advisor/proposals/dismiss",
+        "/api/advisor/proposals/undo",
+        "/api/advisor/proposals/{proposal_id}/undo",
+    ),
+}
+
+
+def _compile_route_pattern(route_path: str) -> re.Pattern[str]:
+    clean = route_path.split("?", 1)[0].rstrip("/") or "/"
+    parts: list[str] = []
+    pos = 0
+    for m in re.finditer(r"\{([^}]+)\}", clean):
+        parts.append(re.escape(clean[pos : m.start()]))
+        spec = m.group(1)
+        parts.append(".+" if spec.endswith(":path") else "[^/]+")
+        pos = m.end()
+    parts.append(re.escape(clean[pos:]))
+    return re.compile("^" + "".join(parts) + "$")
+
+
+def _extract_backend_api_routes(py_dir: Path) -> set[str]:
+    """Collect ``/api/...`` route patterns declared in ``app/**/*.py`` (including APIRouter prefixes & core helpers)."""
+    routes: set[str] = set()
+    py_files = _iter_py_files(py_dir)
+    all_text_parts: list[str] = []
+    include_prefixes: dict[str, set[str]] = {}
+
+    for py_file in py_files:
+        text = py_file.read_text(encoding="utf-8", errors="replace")
+        all_text_parts.append(text)
+        for m in _API_INCLUDE_ROUTER_RE.finditer(text):
+            expr = m.group("expr").strip()
+            prefix = m.group("prefix").rstrip("/")
+            short = expr.split(".")[-1].split("(")[0].strip()
+            if short:
+                include_prefixes.setdefault(short, set()).add(prefix)
+
+    for py_file in py_files:
+        text = py_file.read_text(encoding="utf-8", errors="replace")
+        router_prefixes: dict[str, str] = {}
+        for m in _API_ROUTER_DEF_RE.finditer(text):
+            pm = _API_ROUTER_PREFIX_RE.search(m.group("args"))
+            if pm:
+                router_prefixes[m.group("var")] = pm.group("prefix").rstrip("/")
+
+        file_stem = py_file.stem
+        for m in _API_ROUTE_DEC_RE.finditer(text):
+            var = m.group("var")
+            raw_path = m.group("path")
+            pref = router_prefixes.get(var, "")
+            candidates: list[str] = []
+            if pref:
+                combined = f"{pref}{raw_path}" if raw_path.startswith("/") else f"{pref}/{raw_path}"
+                candidates.append(combined)
+            else:
+                candidates.append(raw_path)
+            for inc_key in (var, file_stem):
+                for inc_pref in include_prefixes.get(inc_key, ()):
+                    base_p = candidates[0]
+                    if not base_p.startswith(inc_pref):
+                        candidates.append(f"{inc_pref}{base_p}")
+            for cand in candidates:
+                if cand.startswith("/api/"):
+                    routes.add(cand)
+
+        for m in _API_EXTRACT_REG_RE.finditer(text):
+            routes.add(m.group("path"))
+
+    combined_corpus = "\n".join(all_text_parts)
+    for helper_name, helper_routes in _CORE_HELPER_ROUTES.items():
+        if f"{helper_name}(" in combined_corpus:
+            routes.update(helper_routes)
+
+    return routes
+
+
+def audit_js_api_routes(
+    app_dir: Path | str,
+    *,
+    ignored_routes: Iterable[str] = (),
+) -> list[str]:
+    """Cross-check literal ``/api/...`` URLs in static JS/HTML against backend route declarations."""
+    app_root = _resolve_app_root(app_dir)
+    static_dir = _resolve_static_dir(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir() or not static_dir.is_dir():
+        return []
+
+    routes = _extract_backend_api_routes(py_dir)
+    compiled = [_compile_route_pattern(r) for r in sorted(routes)]
+    ignored = set(ignored_routes)
+    ignored_patterns = [_compile_route_pattern(r) for r in sorted(ignored)]
+
+    refs: list[tuple[str, int, str, str]] = []
+    for js_file in _iter_static_files(static_dir, "*.js"):
+        label = _rel_label(js_file, static_dir)
+        cleaned = _strip_js_comments_preserving_lines(
+            js_file.read_text(encoding="utf-8", errors="replace")
+        )
+        for m in _JS_API_LITERAL_RE.finditer(cleaned):
+            raw = m.group(2)
+            # Skip trailing-slash prefix checks like url.startsWith("/api/auth/")
+            if raw.endswith("/"):
+                continue
+            path = raw.split("?", 1)[0]
+            path = _JS_TRAILING_QS_INTERP_RE.sub("", path)
+            norm = _JS_INTERP_RE.sub("__PARAM__", path).rstrip("/") or "/"
+            if norm == "/api":
+                continue
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            refs.append((label, line_no, raw, norm))
+
+    for html_file in _iter_static_files(static_dir, "*.html"):
+        label = _rel_label(html_file, static_dir)
+        cleaned = _strip_html_comments_preserving_lines(
+            html_file.read_text(encoding="utf-8", errors="replace")
+        )
+        for m in _HTML_API_ENDPOINT_RE.finditer(cleaned):
+            raw = m.group(1)
+            norm = raw.split("?", 1)[0].rstrip("/") or "/"
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            refs.append((label, line_no, raw, norm))
+
+    if not refs:
+        return []
+
+    violations: list[str] = []
+    seen_missing: set[tuple[str, str]] = set()
+    for label, line_no, raw, norm in refs:
+        if any(p.match(norm) for p in ignored_patterns) or raw in ignored or norm in ignored:
+            continue
+        if any(p.match(norm) for p in compiled):
+            continue
+        key = (label, norm)
+        if key in seen_missing:
+            continue
+        seen_missing.add(key)
+        violations.append(
+            f"{label}:{line_no} references API route {raw!r} (normalized {norm!r}) "
+            "not found in backend app/**/*.py route definitions"
+        )
+    return violations
+
+
 def audit_js_syntax(static_dir: Path) -> list[str]:
     """Validate syntax of all ``*.js`` files under ``static_dir`` using ``node --check``."""
     js_files = sorted(static_dir.rglob("*.js"))
@@ -1197,11 +1436,13 @@ def assert_toolbox_app_contract(
     require_feedback: bool = True,
     allow_manual_v: bool = True,
     check_js_syntax: bool = True,
+    check_api_routes: bool = True,
     ignored_ids: Iterable[str] = (),
+    ignored_api_routes: Iterable[str] = (),
     check_dollar_helper: bool = True,
     strict_readonly_copy: bool = False,
 ) -> None:
-    """Assert the full 13-point Personal Toolbox application contract."""
+    """Assert the full Personal Toolbox application contract."""
     app_root = _resolve_app_root(app_dir)
     static_dir = _resolve_static_dir(app_dir)
     if not static_dir.is_dir():
@@ -1270,7 +1511,11 @@ def assert_toolbox_app_contract(
     if check_js_syntax:
         violations.extend(audit_js_syntax(static_dir))
 
+    # 14. Static JS/HTML /api/... references match backend app/**/*.py route declarations
+    if check_api_routes:
+        violations.extend(audit_js_api_routes(app_root, ignored_routes=ignored_api_routes))
+
     assert not violations, (
-        f"[{app_key}] Personal Toolbox 13-point contract violations ({len(violations)}):\n- "
+        f"[{app_key}] Personal Toolbox contract violations ({len(violations)}):\n- "
         + "\n- ".join(violations)
     )

@@ -487,10 +487,17 @@
 
   .quota-bar-fill {
     height: 100%;
-    width: 0%;
+    width: 100%;
     border-radius: 4px;
     background: var(--accent);
-    transition: width 180ms ease;
+    transform-origin: left center;
+    transform: scaleX(var(--progress, 0));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .quota-bar-fill {
+      transition: transform var(--dur-med) var(--ease-standard);
+    }
   }
 
   .quota-bar-fill.warm {
@@ -915,6 +922,10 @@
     background: var(--surface);
     padding: 0.6rem max(0.75rem, env(safe-area-inset-right, 0px)) max(0.6rem, env(safe-area-inset-bottom, 0px)) max(0.75rem, env(safe-area-inset-left, 0px));
     flex-shrink: 0;
+  }
+
+  :root[data-kb-open="true"] .composer {
+    padding-bottom: 0.5rem;
   }
 
   .composer-toolbar {
@@ -2865,16 +2876,23 @@
 
     #sidebar {
       position: fixed;
-      inset-block: 0;
+      inset-block-start: var(--tb-vv-offset-top, 0px);
       inset-inline-start: 0;
       inline-size: min(300px, 86vw);
+      block-size: var(--tb-vv-height, 100dvh);
+      max-block-size: var(--tb-vv-height, 100dvh);
       z-index: var(--z-drawer);
       box-shadow: var(--shadow-overlay);
+      overscroll-behavior: contain;
       padding-top: max(0.85rem, env(safe-area-inset-top, 0px));
       padding-bottom: max(0.85rem, env(safe-area-inset-bottom, 0px));
       padding-left: max(0.85rem, env(safe-area-inset-left, 0px));
       transform: translateX(-105%);
-      transition: transform 0.2s ease;
+      transition: transform var(--dur-med) var(--ease-standard);
+    }
+
+    :root[data-kb-open="true"] #sidebar {
+      padding-bottom: 0.85rem;
     }
 
     .workspace.drawer-open > #sidebar {

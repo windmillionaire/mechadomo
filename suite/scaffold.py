@@ -16,7 +16,7 @@ _RESERVED_APP_KEYS = frozenset(
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 VALID_TEMPLATES: tuple[str, ...] = ("advisor", "studio", "minimal")
 
-# Fresh Editorial Jewel palette — 100% unused by all 12 built-in catalog.json apps;
+# Fresh Editorial Jewel palette — 100% unused by all 13 built-in catalog.json apps;
 # every pair verified >= 6.5:1 WCAG AA/AAA on #ffffff, #f8f7f4, #1b1e23, and dark_fg.
 _JEWEL_PALETTE: tuple[tuple[str, str, str, str], ...] = (
     ("Slate Teal", "#2b5b6c", "#84c5db", "#0a1e26"),
@@ -116,97 +116,34 @@ def _render_env_example(key: str, env_prefix: str, port: int, *, include_ai: boo
 def _render_config_py(
     key: str, name: str, tagline: str, env_prefix: str, port: int, *, include_ai: bool
 ) -> str:
-    doc = _py_docstring(f"Configuration loader for {name} (backed by toolbox_core).")
-    ai_field = '    gemini_api_key: str = ""\n' if include_ai else ""
-    ai_arg = '        gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),\n' if include_ai else ""
+    del include_ai  # BaseToolboxSettings already carries gemini_api_key + sandbox/auth_mode fields.
+    doc = _py_docstring(f"Configuration loader for {name} (backed by toolbox_core.BaseToolboxSettings).")
     return f'''{doc}
 
 from __future__ import annotations
 
-import os
-from dataclasses import dataclass
 from pathlib import Path
 
-from dotenv import load_dotenv
-from toolbox_core.config import AllowlistPolicyCache, default_activity_file, validate_https_runtime
+from toolbox_core.config import BaseToolboxSettings, load_base_settings_kwargs
 
 APP_KEY, APP_NAME, APP_TAGLINE, ENV_PREFIX = {key!r}, {name!r}, {tagline!r}, {env_prefix!r}
 
-
-def _csv(raw: str | None) -> frozenset[str]:
-    return frozenset(s.strip().lower() for s in (raw or "").split(",") if s.strip())
-
-
-@dataclass(frozen=True)
-class Settings:
-    app_key: str
-    app_name: str
-    tagline: str
-    origin: str
-    port: int
-    app_secret_key: str
-    google_oauth_client_id: str
-    admin_emails: frozenset[str]
-    member_emails: frozenset[str]
-    allowlist_file: Path | None
-    wake_origin: str
-    base_domain: str
-    dev_bypass_email: str
-    data_dir: Path
-    db_path: Path
-    activity_file: Path
-    admin_auth_mode: str = "api_key"
-    admin_gemini_dir: Path | None = None
-    agent_image: str = "study-agent:latest"
-    sandbox_network: str = "study_sandbox_net"
-    users_dir: Path | None = None
-{ai_field}
-    @property
-    def secure_cookies(self) -> bool:
-        return self.origin.startswith("https://")
-
-    def validate_runtime(self) -> None:
-        validate_https_runtime(
-            self.app_secret_key, self.secure_cookies, self.dev_bypass_email,
-            dev_bypass_env_name=f"{{ENV_PREFIX}}_DEV_BYPASS_EMAIL",
-        )
-
-    def build_policy_cache(self) -> AllowlistPolicyCache:
-        return AllowlistPolicyCache(
-            self.allowlist_file, fallback_admins=self.admin_emails, fallback_members=self.member_emails
-        )
+Settings = BaseToolboxSettings
 
 
 def load_settings(app_dir: Path | None = None) -> Settings:
     base = (app_dir or Path(__file__).resolve().parents[1]).resolve()
-    if (base / ".env").is_file():
-        load_dotenv(base / ".env", override=False)
-    try:
-        port = int(os.environ.get(f"{{ENV_PREFIX}}_PORT", "{port}").strip())
-    except ValueError:
-        port = {port}
-    data_dir = Path(os.environ.get(f"{{ENV_PREFIX}}_DATA_DIR") or os.environ.get("DATA_DIR") or str(base / "data")).expanduser()
-    db_path = Path(os.environ.get(f"{{ENV_PREFIX}}_DB_PATH") or os.environ.get("DB_PATH") or str(data_dir / f"{{APP_KEY}}.db")).expanduser()
-    al_raw, act_raw = os.environ.get("ALLOWLIST_FILE", "").strip(), os.environ.get(f"{{ENV_PREFIX}}_ACTIVITY_FILE", "").strip()
-    admin_gemini_raw = os.environ.get("ADMIN_GEMINI_DIR", "").strip()
     return Settings(
-        app_key=APP_KEY, app_name=APP_NAME, tagline=APP_TAGLINE, port=port,
-        origin=os.environ.get(f"{{ENV_PREFIX}}_ORIGIN", f"http://127.0.0.1:{{port}}").strip().rstrip("/"),
-        app_secret_key=os.environ.get("APP_SECRET_KEY", "dev-insecure-change-me").strip(),
-        google_oauth_client_id=os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
-        admin_emails=_csv(os.environ.get("ADMIN_EMAILS")), member_emails=_csv(os.environ.get("MEMBER_EMAILS")),
-        allowlist_file=Path(al_raw).expanduser() if al_raw else None,
-        wake_origin=os.environ.get("WAKE_ORIGIN", "").strip().rstrip("/"),
-        base_domain=os.environ.get("BASE_DOMAIN", "").strip().lower(),
-        dev_bypass_email=(os.environ.get(f"{{ENV_PREFIX}}_DEV_BYPASS_EMAIL") or os.environ.get("DEV_BYPASS_EMAIL") or "").strip().lower(),
-        data_dir=data_dir, db_path=db_path,
-        activity_file=Path(act_raw).expanduser() if act_raw else default_activity_file(APP_KEY),
-        admin_auth_mode=os.environ.get("ADMIN_AUTH_MODE", "api_key").strip().lower() or "api_key",
-        admin_gemini_dir=Path(admin_gemini_raw).expanduser() if admin_gemini_raw else None,
-        agent_image=os.environ.get(f"{{ENV_PREFIX}}_AGENT_IMAGE", "study-agent:latest").strip() or "study-agent:latest",
-        sandbox_network=os.environ.get(f"{{ENV_PREFIX}}_SANDBOX_NETWORK", "study_sandbox_net").strip() or "study_sandbox_net",
-        users_dir=data_dir / "users",
-{ai_arg}    )
+        **load_base_settings_kwargs(
+            APP_KEY,
+            APP_NAME,
+            APP_TAGLINE,
+            ENV_PREFIX,
+            {port},
+            app_dir=base,
+            default_admin_auth_mode="api_key",
+        )
+    )
 '''
 
 
@@ -261,239 +198,348 @@ def build_system_prompt() -> str:
 '''
 
 
+def _render_routes_deps_py(name: str) -> str:
+    doc = _py_docstring(f"Shared FastAPI route dependencies for {name}.")
+    return f'''{doc}
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import Request, Response
+
+
+def get_current_user(request: Request, response: Response) -> dict[str, Any]:
+    return request.app.state.current_user(request, response)
+'''
+
+
+def _render_domain_router_py(name: str, template: str) -> str:
+    is_studio = template == "studio"
+    if is_studio:
+        doc = _py_docstring(f"Workspaces and Studio streaming routes for {name}.")
+        return f'''{doc}
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from toolbox_core.agent_runner import format_sse_event
+
+from app.routes.deps import get_current_user
+
+router = APIRouter(prefix="/api/workspaces")
+
+
+class CreateWorkspacePayload(BaseModel):
+    title: str
+
+
+class StudioTurnPayload(BaseModel):
+    message: str
+    model: str = "gemini-helium-medium"
+
+
+def _require_workspace(request: Request, workspace_id: int, user_email: str) -> dict[str, Any]:
+    cfg = request.app.state.settings
+    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+        conn.row_factory = sqlite3.Row
+        row = conn.execute(
+            "SELECT id, title, created_at FROM workspaces WHERE id = ? AND user_email = ?",
+            (workspace_id, user_email),
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Workspace not found.")
+    return dict(row)
+
+
+@router.get("")
+def list_workspaces(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = request.app.state.settings
+    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, title, created_at FROM workspaces WHERE user_email = ? ORDER BY id DESC LIMIT 100",
+            (user["email"],),
+        ).fetchall()
+    return {{"workspaces": [dict(r) for r in rows]}}
+
+
+@router.post("")
+def create_workspace(
+    body: CreateWorkspacePayload,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    val = body.title.strip()[:500]
+    if not val:
+        raise HTTPException(status_code=400, detail="Value is required.")
+    cfg = request.app.state.settings
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+        cur = conn.execute(
+            "INSERT INTO workspaces (user_email, title, created_at) VALUES (?, ?, ?)",
+            (user["email"], val, now),
+        )
+        rec_id = int(cur.lastrowid or 0)
+    return {{"workspace": {{"id": rec_id, "title": val, "created_at": now}}}}
+
+
+@router.delete("/{{workspace_id}}")
+def delete_workspace(
+    workspace_id: int,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    cfg = request.app.state.settings
+    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+        conn.execute(
+            "DELETE FROM workspaces WHERE id = ? AND user_email = ?",
+            (workspace_id, user["email"]),
+        )
+    return {{"ok": True}}
+
+
+@router.post("/{{workspace_id}}/turns")
+async def stream_turn(
+    workspace_id: int,
+    body: StudioTurnPayload,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> StreamingResponse:
+    _require_workspace(request, workspace_id, user["email"])
+    cfg = request.app.state.settings
+    runner = request.app.state.runner
+    ws_dir = cfg.data_dir / "workspaces" / str(workspace_id)
+    ws_dir.mkdir(parents=True, exist_ok=True)
+
+    async def _events() -> AsyncIterator[str]:
+        async for ev in runner.stream_turn(
+            prompt=body.message.strip(),
+            workspace_dir=ws_dir,
+            scope_id=f"{{user['email']}}:ws:{{workspace_id}}",
+            user_id=user["email"],
+            user_role=user["role"],
+            model=body.model,
+        ):
+            yield format_sse_event(ev)
+
+    return StreamingResponse(
+        _events(),
+        media_type="text/event-stream",
+        headers={{"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}},
+    )
+
+
+@router.post("/{{workspace_id}}/cancel")
+async def cancel_turn(
+    workspace_id: int,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    _require_workspace(request, workspace_id, user["email"])
+    runner = request.app.state.runner
+    return {{"ok": True, "cancelled": await runner.cancel(f"{{user['email']}}:ws:{{workspace_id}}")}}
+'''
+
+    doc = _py_docstring(f"Items CRUD router for {name}.")
+    return f'''{doc}
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+
+from app.routes.deps import get_current_user
+
+router = APIRouter(prefix="/api/items")
+
+
+class CreateItemPayload(BaseModel):
+    text: str
+
+
+@router.get("")
+def list_items(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = request.app.state.settings
+    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, text, created_at FROM items WHERE user_email = ? ORDER BY id DESC LIMIT 100",
+            (user["email"],),
+        ).fetchall()
+    return {{"items": [dict(r) for r in rows]}}
+
+
+@router.post("")
+def create_item(
+    body: CreateItemPayload,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    val = body.text.strip()[:500]
+    if not val:
+        raise HTTPException(status_code=400, detail="Value is required.")
+    cfg = request.app.state.settings
+    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+        cur = conn.execute(
+            "INSERT INTO items (user_email, text, created_at) VALUES (?, ?, ?)",
+            (user["email"], val, now),
+        )
+        rec_id = int(cur.lastrowid or 0)
+    return {{"item": {{"id": rec_id, "text": val, "created_at": now}}}}
+
+
+@router.delete("/{{record_id}}")
+def delete_item(
+    record_id: int,
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    cfg = request.app.state.settings
+    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+        conn.execute(
+            "DELETE FROM items WHERE id = ? AND user_email = ?",
+            (record_id, user["email"]),
+        )
+    return {{"ok": True}}
+'''
+
+
 def _render_main_py(key: str, name: str, template: str) -> str:
+    del key
     doc = _py_docstring(f"FastAPI entrypoint for {name} ({template} template powered by toolbox_core).")
     is_advisor = template == "advisor"
     is_studio = template == "studio"
     include_advisor_css = is_advisor or is_studio
 
-    hashlib_import = "import hashlib\n" if is_advisor else ""
-    abc_import = "AsyncIterator, Callable" if (is_advisor or is_studio) else "Callable"
-    resp_import = (
-        "FileResponse, HTMLResponse, JSONResponse, StreamingResponse"
-        if (is_advisor or is_studio)
-        else "FileResponse, HTMLResponse, JSONResponse"
-    )
-    runner_import = (
-        "from toolbox_core.agent_runner import ToolboxAgentRunner, format_sse_event\n"
-        if (is_advisor or is_studio)
-        else ""
-    )
-    advisor_core_imports = (
-        "from toolbox_core.gemini_extract import register_extract_endpoint\n"
-        "from toolbox_core.proposals import ProposalError\n"
-        if is_advisor
-        else ""
-    )
-    prompts_import = (
-        "\nfrom app.prompts import build_proposal_registry, build_system_prompt"
-        if is_advisor
-        else ""
-    )
-
-    extra_models = ""
-    if is_advisor:
-        extra_models = (
-            'EXTRACT_SCHEMA: dict[str, Any] = {"type": "OBJECT", "properties": {"text": {"type": "STRING"}}, "required": ["text"]}\n'
-            "class AdvisorPromptPayload(BaseModel):\n    message: str\n    model: str = 'gemini-helium-medium'\n"
-            "class ProposalActionPayload(BaseModel):\n    proposal: dict[str, Any]\n"
-        )
-    elif is_studio:
-        extra_models = (
-            "class StudioTurnPayload(BaseModel):\n    message: str\n    model: str = 'gemini-helium-medium'\n"
-        )
-
     table_name = "workspaces" if is_studio else "items"
     col_name = "title" if is_studio else "text"
+    router_mod = "workspaces" if is_studio else "items"
     caps_expr = (
         '{"advisor": True, "autofill": True, "proposals_undo": True, "pwa": True}'
         if is_advisor
         else ('{"studio": True, "pwa": True}' if is_studio else '{"advisor": False, "pwa": True}')
     )
 
-    kernel_setup = ""
+    extra_core_imports = ""
     if is_advisor:
-        kernel_setup = (
-            "    registry = build_proposal_registry(cfg.db_path)\n"
-            "    runner = ToolboxAgentRunner(app_key=cfg.app_key, settings=cfg, proposal_registry=registry, enable_feedback=True, inject_proposal_instructions=True)\n"
-            "    app.state.proposal_registry, app.state.runner = registry, runner\n"
+        extra_core_imports = (
+            "from toolbox_core.agent_runner import ToolboxAgentRunner\n"
+            "from toolbox_core.app_routes import (\n"
+            "    make_current_user_dependency,\n"
+            "    register_advisor_routes,\n"
+            "    register_auth_routes,\n"
+            "    register_shell_routes,\n"
+            ")\n"
+            "from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware\n"
+            "from toolbox_core.gemini_extract import register_extract_endpoint\n"
         )
     elif is_studio:
-        kernel_setup = (
-            "    runner = ToolboxAgentRunner(app_key=cfg.app_key, settings=cfg, enable_feedback=True)\n"
-            "    app.state.runner = runner\n"
+        extra_core_imports = (
+            "from toolbox_core.agent_runner import ToolboxAgentRunner\n"
+            "from toolbox_core.app_routes import (\n"
+            "    make_current_user_dependency,\n"
+            "    register_auth_routes,\n"
+            "    register_shell_routes,\n"
+            ")\n"
+            "from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware\n"
+        )
+    else:
+        extra_core_imports = (
+            "from toolbox_core.app_routes import (\n"
+            "    make_current_user_dependency,\n"
+            "    register_auth_routes,\n"
+            "    register_shell_routes,\n"
+            ")\n"
+            "from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware\n"
         )
 
-    extract_setup = (
-        '    register_extract_endpoint(\n'
-        '        app, "/api/items/extract", schema=EXTRACT_SCHEMA,\n'
-        '        system_prompt="Extract one concise entry summary.",\n'
-        '        get_current_user=current_user, api_key=cfg.gemini_api_key,\n'
-        '    )\n'
+    prompts_import = (
+        "from app.prompts import build_proposal_registry, build_system_prompt\n"
+        if is_advisor
+        else ""
+    )
+    typing_import = "from typing import Any\n" if is_advisor else ""
+    extract_schema = (
+        '\nEXTRACT_SCHEMA: dict[str, Any] = {\n'
+        '    "type": "OBJECT",\n'
+        '    "properties": {"text": {"type": "STRING"}},\n'
+        '    "required": ["text"],\n'
+        '}\n'
         if is_advisor
         else ""
     )
 
-    domain_routes = (
-        f'''    @app.get("/api/{table_name}")
-    def list_records(user: dict[str, str] = Depends(current_user)) -> dict[str, Any]:
-        with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-            conn.row_factory = sqlite3.Row
-            rows = conn.execute(
-                "SELECT id, {col_name}, created_at FROM {table_name} WHERE user_email = ? ORDER BY id DESC LIMIT 100",
-                (user["email"],),
-            ).fetchall()
-        return {{"{table_name}": [dict(r) for r in rows]}}
-
-    @app.post("/api/{table_name}")
-    def create_record(body: CreateRecordPayload, user: dict[str, str] = Depends(current_user)) -> dict[str, Any]:
-        val = body.{col_name}.strip()[:500]
-        if not val:
-            raise HTTPException(status_code=400, detail="Value is required.")
-        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-            cur = conn.execute(
-                "INSERT INTO {table_name} (user_email, {col_name}, created_at) VALUES (?, ?, ?)",
-                (user["email"], val, now),
-            )
-            rec_id = int(cur.lastrowid or 0)
-        return {{"{table_name[:-1]}": {{"id": rec_id, "{col_name}": val, "created_at": now}}}}
-
-    @app.delete("/api/{table_name}/{{record_id}}")
-    def delete_record(record_id: int, user: dict[str, str] = Depends(current_user)) -> dict[str, bool]:
-        with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-            conn.execute("DELETE FROM {table_name} WHERE id = ? AND user_email = ?", (record_id, user["email"]))
-        return {{"ok": True}}
-'''
-    )
-
-    ai_routes = ""
+    ai_wiring = ""
     if is_advisor:
-        ai_routes = '''
-    @app.post("/api/advisor/proposals/apply")
-    def apply_proposal(body: ProposalActionPayload, user: dict[str, str] = Depends(current_user)) -> dict[str, Any]:
-        try:
-            return registry.apply_one(body.proposal, context={"user_email": user["email"]})
-        except ProposalError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-    @app.post("/api/advisor/proposals/undo")
-    def undo_proposal(body: ProposalActionPayload, user: dict[str, str] = Depends(current_user)) -> dict[str, Any]:
-        try:
-            return registry.undo_applied(body.proposal, context={"user_email": user["email"]})
-        except ProposalError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-
-    @app.post("/api/advisor/stream")
-    async def stream_advisor(body: AdvisorPromptPayload, user: dict[str, str] = Depends(current_user)) -> StreamingResponse:
-        prompt = f"{build_system_prompt()}\\n\\nUser: {body.message.strip()}"
-        ws_slug = hashlib.sha256(user["email"].encode("utf-8")).hexdigest()[:16]
-        ws_dir = cfg.data_dir / "advisor-workspaces" / ws_slug
-        ws_dir.mkdir(parents=True, exist_ok=True)
-
-        async def _events() -> AsyncIterator[str]:
-            async for ev in runner.stream_turn(
-                prompt=prompt,
-                scope_id=f"{user['email']}:advisor",
-                user_id=user["email"],
-                user_role=user["role"],
-                workspace_dir=ws_dir,
-                model=body.model,
-            ):
-                yield format_sse_event(ev)
-
-        return StreamingResponse(
-            _events(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        ai_wiring = (
+            "    registry = build_proposal_registry(cfg.db_path)\n"
+            "    runner = ToolboxAgentRunner(\n"
+            "        app_key=cfg.app_key,\n"
+            "        settings=cfg,\n"
+            "        proposal_registry=registry,\n"
+            "        enable_feedback=True,\n"
+            "        inject_proposal_instructions=True,\n"
+            "    )\n"
+            "    app.state.proposal_registry = registry\n"
+            "    app.state.runner = runner\n"
+            "    register_advisor_routes(\n"
+            "        app,\n"
+            "        settings=cfg,\n"
+            "        get_current_user=current_user,\n"
+            "        runner=runner,\n"
+            "        proposal_registry=registry,\n"
+            "        system_prompt_builder=build_system_prompt,\n"
+            "    )\n"
+            "    register_extract_endpoint(\n"
+            '        app,\n'
+            '        "/api/items/extract",\n'
+            "        schema=EXTRACT_SCHEMA,\n"
+            '        system_prompt="Extract one concise entry summary.",\n'
+            "        get_current_user=current_user,\n"
+            "        api_key=cfg.gemini_api_key,\n"
+            "    )\n"
         )
-
-    @app.post("/api/advisor/cancel")
-    async def cancel_advisor(user: dict[str, str] = Depends(current_user)) -> dict[str, bool]:
-        return {"ok": True, "cancelled": await runner.cancel(f"{user['email']}:advisor")}
-'''
     elif is_studio:
-        ai_routes = '''
-    def _require_workspace(workspace_id: int, user_email: str) -> dict[str, Any]:
-        with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute(
-                "SELECT id, title, created_at FROM workspaces WHERE id = ? AND user_email = ?",
-                (workspace_id, user_email),
-            ).fetchone()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Workspace not found.")
-        return dict(row)
-
-    @app.post("/api/workspaces/{workspace_id}/turns")
-    async def stream_turn(workspace_id: int, body: StudioTurnPayload, user: dict[str, str] = Depends(current_user)) -> StreamingResponse:
-        _require_workspace(workspace_id, user["email"])
-        ws_dir = cfg.data_dir / "workspaces" / str(workspace_id)
-        ws_dir.mkdir(parents=True, exist_ok=True)
-
-        async def _events() -> AsyncIterator[str]:
-            async for ev in runner.stream_turn(
-                prompt=body.message.strip(),
-                workspace_dir=ws_dir,
-                scope_id=f"{user['email']}:ws:{workspace_id}",
-                user_id=user["email"],
-                user_role=user["role"],
-                model=body.model,
-            ):
-                yield format_sse_event(ev)
-
-        return StreamingResponse(
-            _events(),
-            media_type="text/event-stream",
-            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        ai_wiring = (
+            "    runner = ToolboxAgentRunner(app_key=cfg.app_key, settings=cfg, enable_feedback=True)\n"
+            "    app.state.runner = runner\n"
         )
-
-    @app.post("/api/workspaces/{workspace_id}/cancel")
-    async def cancel_turn(workspace_id: int, user: dict[str, str] = Depends(current_user)) -> dict[str, bool]:
-        _require_workspace(workspace_id, user["email"])
-        return {"ok": True, "cancelled": await runner.cancel(f"{user['email']}:ws:{workspace_id}")}
-'''
 
     return f'''{doc}
 
 from __future__ import annotations
 
-{hashlib_import}import sqlite3
-from collections.abc import {abc_import}
-from datetime import UTC, datetime
+import sqlite3
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
-
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import {resp_import}
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
-{runner_import}from toolbox_core.auth import (
-    AuthError,
-    TokenSigner,
-    healthz_response,
-    install_origin_csrf_middleware,
-    is_dev_bypass_allowed,
-    verify_google_id_token,
-)
-from toolbox_core.bootstrap import register_bootstrap_routes
-from toolbox_core.config import build_suite_switcher_payload, touch_activity
-{advisor_core_imports}from toolbox_core.ui import mount_toolbox_ui, sw_response, toolbox_ui_head_tags
-
-from app.config import Settings, load_settings{prompts_import}
+{typing_import}
+from fastapi import FastAPI
+{extra_core_imports}
+from app.config import Settings, load_settings
+{prompts_import}from app.routes.{router_mod} import router as domain_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+{extract_schema}
 
-
-class GoogleAuthPayload(BaseModel):
-    credential: str
-
-
-class CreateRecordPayload(BaseModel):
-    {col_name}: str
-
-
-{extra_models}
 def _init_db(db_path: Path) -> None:
     db_path.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(db_path, timeout=30.0) as conn:
@@ -514,84 +560,29 @@ def create_app(
     cfg.validate_runtime()
     _init_db(cfg.db_path)
 
-    policy_cache = cfg.build_policy_cache()
     signer = TokenSigner(cfg.app_secret_key, cookie_name=f"{{cfg.app_key}}_session", salt=f"{{cfg.app_key}}-v1")
-    verifier = google_verifier or verify_google_id_token
+    current_user = make_current_user_dependency(cfg, signer)
 
     app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None)
-{kernel_setup}    mount_toolbox_ui(app)
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    app.state.settings = cfg
+    app.state.current_user = current_user
+
     install_origin_csrf_middleware(app, get_allowed_origins=[cfg.origin], exempt_prefixes=("/healthz",))
-
-    def current_user(request: Request, response: Response) -> dict[str, str]:
-        claims = signer.read_session_from_request(request)
-        if claims:
-            role = policy_cache.role_for_email(claims["email"])
-            if role:
-                touch_activity(cfg.activity_file, data_dir=cfg.data_dir)
-                return {{"email": claims["email"], "name": str(claims.get("name") or claims["email"].split("@")[0]), "role": role}}
-            signer.clear_session_cookie(response, secure=cfg.secure_cookies)
-        if is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies):
-            email = cfg.dev_bypass_email
-            role = policy_cache.role_for_email(email) or "admin"
-            touch_activity(cfg.activity_file, data_dir=cfg.data_dir)
-            return {{"email": email, "name": email.split("@")[0], "role": role}}
-        raise HTTPException(status_code=401, detail="Sign in required.")
-
-    register_bootstrap_routes(
-        app, app_key=cfg.app_key, get_current_user=current_user, capabilities={caps_expr},
-        allowlist_file=cfg.allowlist_file, wake_origin=cfg.wake_origin, base_domain=cfg.base_domain,
+    register_shell_routes(
+        app,
+        settings=cfg,
+        static_dir=STATIC_DIR,
+        include_advisor={include_advisor_css!r},
     )
-{extract_setup}
-    @app.get("/healthz")
-    def healthz() -> JSONResponse:
-        return healthz_response(cfg.app_key, cfg.wake_origin)
-
-    @app.get("/")
-    def index_page() -> HTMLResponse:
-        raw = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        head = toolbox_ui_head_tags(cfg.app_key, include_advisor={include_advisor_css!r})
-        return HTMLResponse(raw.replace("<!-- toolbox:ui-head -->", head), headers={{"Cache-Control": "no-store"}})
-
-    @app.get("/manifest.json")
-    def manifest() -> FileResponse:
-        return FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
-
-    @app.get("/sw.js")
-    def service_worker() -> Response:
-        return sw_response(cfg.app_key, app_static_dir=STATIC_DIR)
-
-    @app.get("/api/public-config")
-    def public_config() -> dict[str, Any]:
-        return {{
-            "app_key": cfg.app_key, "app_name": cfg.app_name, "tagline": cfg.tagline,
-            "google_oauth_client_id": cfg.google_oauth_client_id,
-            "dev_bypass_active": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
-        }}
-
-    @app.post("/api/auth/google")
-    def auth_google(body: GoogleAuthPayload, response: Response) -> dict[str, Any]:
-        try:
-            profile = verifier(body.credential, cfg.google_oauth_client_id)
-        except AuthError as exc:
-            raise HTTPException(status_code=403, detail=str(exc)) from exc
-        role = policy_cache.role_for_email(profile["email"])
-        if not role:
-            raise HTTPException(status_code=403, detail="This Google account is not on the allowlist.")
-        token = signer.sign_session(profile["email"], profile["email"], role, name=profile.get("name") or "")
-        signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
-        suite = build_suite_switcher_payload(
-            profile["email"], cfg.app_key, allowlist_file=cfg.allowlist_file,
-            wake_origin=cfg.wake_origin, base_domain=cfg.base_domain, user_role=role,
-        )
-        return {{"user": {{"email": profile["email"], "name": profile["name"], "role": role}}, "suite": suite}}
-
-    @app.post("/api/auth/logout")
-    def auth_logout(response: Response) -> dict[str, bool]:
-        signer.clear_session_cookie(response, secure=cfg.secure_cookies)
-        return {{"ok": True}}
-
-{domain_routes}{ai_routes}
+    register_auth_routes(
+        app,
+        settings=cfg,
+        signer=signer,
+        get_current_user=current_user,
+        google_verifier=google_verifier,
+        capabilities={caps_expr},
+    )
+{ai_wiring}    app.include_router(domain_router)
     return app
 
 
@@ -736,6 +727,7 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
           </button>
         </div>
         <div id="advisor-messages" class="chat-messages"></div>
+        <div id="advisor-activity" class="chat-live-activity" hidden></div>
         <form id="advisor-form" class="chat-composer" autocomplete="off">
           <textarea id="advisor-input" class="chat-input" rows="2" placeholder="Ask AI Advisor…"
                     autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
@@ -864,159 +856,243 @@ def _render_styles_css(accent_light: str, accent_dark: str, accent_dark_fg: str,
 """
 
 
-_SSE_READER_JS = """async function readSSEStream(response, onEvent) {
-  const reader = response.body?.getReader();
-  if (!reader) return;
-  const decoder = new TextDecoder();
-  let buffer = "";
-  let eventName = "";
-  let dataLines = [];
-  const dispatch = () => {
-    if (!dataLines.length) { eventName = ""; return; }
-    const raw = dataLines.join("\\n");
-    dataLines = [];
-    const typeHint = eventName;
-    eventName = "";
-    try {
-      const parsed = JSON.parse(raw);
-      onEvent(parsed.type || typeHint || "message", parsed);
-    } catch {
-      onEvent(typeHint || "message", { text: raw });
-    }
-  };
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split(/\\r?\\n/);
-    buffer = lines.pop() ?? "";
-    for (const line of lines) {
-      if (line === "") dispatch();
-      else if (line.startsWith("event:")) eventName = line.slice(6).trim();
-      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
-    }
+def _render_dom_js() -> str:
+    return """export const $ = (id) => document.getElementById(id);
+
+export async function apiJson(url, options = {}) {
+  const opts = { credentials: "same-origin", cache: "no-store", ...options };
+  if (opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)) {
+    opts.headers = { "Content-Type": "application/json", ...(opts.headers || {}) };
+    opts.body = JSON.stringify(opts.body);
   }
-  if (buffer.trim() && buffer.startsWith("data:")) dataLines.push(buffer.slice(5).trimStart());
-  dispatch();
+  const resp = await fetch(url, opts);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.detail || `Request failed (${resp.status})`);
+  return data;
 }
 """
 
 
-def _render_app_js(key: str, template: str) -> str:
-    if template == "studio":
-        return f"""const uiBase = document.querySelector('meta[name="toolbox-ui-base"]')?.content || "/_toolbox/ui";
-const $ = (id) => document.getElementById(id);
+def _render_items_js(*, include_autofill: bool) -> str:
+    autofill_block = (
+        """  $("item-modal")?.configure?.({
+    endpoint: "/api/items/extract",
+    onExtracted: (data) => {
+      const fields = data?.fields || data;
+      const inp = $("item-modal").querySelector('input[name="text"]');
+      if (inp && fields?.text) {
+        inp.value = String(fields.text);
+        return [inp];
+      }
+      return [];
+    },
+  });
+  $("add-item-btn")?.addEventListener("click", () => $("item-modal")?.open?.({ mode: "autofill" }));
+  $("item-modal")?.querySelector("form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const inp = $("item-modal").querySelector('input[name="text"]');
+    if (!inp?.value.trim()) return;
+    await apiJson("/api/items", { method: "POST", body: { text: inp.value.trim() } });
+    inp.value = "";
+    $("item-modal").close();
+    showToast("Saved", { tone: "ok" });
+    await loadItems();
+  });
+"""
+        if include_autofill
+        else ""
+    )
+    return f"""import {{ showToast, showUndoToast, tbIcon }} from "toolbox-ui";
+import {{ $, apiJson }} from "./dom.js";
 
-{_SSE_READER_JS}
-async function boot() {{
-  const ui = await import(`${{uiBase}}/ui.js`);
-  let publicConfig = null;
-  let activeWorkspaceId = null;
-  let studioStreaming = false;
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {{}});
+export async function loadItems() {{
+  const data = await apiJson("/api/items").catch(() => null);
+  if (!data) return;
+  $("items-list").textContent = "";
+  for (const item of data.items || []) {{
+    const li = document.createElement("li");
+    const span = document.createElement("span");
+    span.textContent = item.text;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    del.setAttribute("aria-label", `Delete ${{item.text}}`);
+    del.append(tbIcon("close"));
+    del.addEventListener("click", () => {{
+      li.remove();
+      showUndoToast("Entry removed", {{
+        onUndo: () => loadItems(),
+        onCommit: () =>
+          fetch(`/api/items/${{item.id}}`, {{
+            method: "DELETE",
+            credentials: "same-origin",
+            keepalive: true,
+          }}),
+      }});
+    }});
+    li.append(span, del);
+    $("items-list").append(li);
+  }}
+}}
 
-  ui.initPaneResizer?.({{ resizer: $("pane-resizer"), container: $("studio-workspace"), mode: "percent", cssVar: "--chat-pane-pct" }});
-  $("sidebar-toggle-btn")?.addEventListener("click", () => {{
+export function wireItemsUI() {{
+  $("note-form").addEventListener("submit", async (e) => {{
+    e.preventDefault();
+    const text = $("note-input").value.trim();
+    if (!text) return;
+    await apiJson("/api/items", {{ method: "POST", body: {{ text }} }});
+    $("note-input").value = "";
+    showToast("Saved", {{ tone: "ok" }});
+    await loadItems();
+  }});
+{autofill_block}}}
+"""
+
+
+def _render_advisor_js(key: str) -> str:
+    return f"""import {{
+  createAdvisorController,
+  initAdvisorDrawer,
+  initPaneResizer,
+  initShortcutsDialog,
+}} from "toolbox-ui";
+import {{ $ }} from "./dom.js";
+
+export function initAdvisor({{ onDataChanged }} = {{}}) {{
+  initAdvisorDrawer({{
+    layout: $("workspace-layout"),
+    pane: $("advisor-pane"),
+    scrim: $("advisor-scrim"),
+    toggleBtn: $("toggle-advisor-btn"),
+    closeBtn: $("advisor-close-btn"),
+    appShell: $("app-shell"),
+    storageKeyOpen: "{key}.advisorOpen",
+  }});
+  initPaneResizer({{
+    resizer: $("advisor-resizer"),
+    container: $("workspace-layout"),
+    storageKey: "{key}.advisorWidthPx",
+  }});
+  const shortcutsCtrl = initShortcutsDialog({{
+    appShell: $("app-shell"),
+    shortcuts: [
+      {{ keys: ["Ctrl/Cmd", "."], label: "Toggle AI Advisor" }},
+      {{ keys: ["?"], label: "Keyboard shortcuts" }},
+    ],
+  }});
+  $("suite-menu")?.addEventListener("tb-shortcuts", () => shortcutsCtrl?.open?.());
+
+  return createAdvisorController({{
+    messagesEl: $("advisor-messages"),
+    formEl: $("advisor-form"),
+    inputEl: $("advisor-input"),
+    sendBtn: $("advisor-send-btn"),
+    stopBtn: $("advisor-stop-btn"),
+    activityEl: $("advisor-activity"),
+    fenceTag: "{key}-proposal",
+    onDataChanged,
+  }});
+}}
+"""
+
+
+def _render_workspaces_js() -> str:
+    return """import {
+  initPaneResizer,
+  readSSEStream,
+  renderMarkdown,
+  showToast,
+  showUndoToast,
+  tbIcon,
+} from "toolbox-ui";
+import { $, apiJson } from "./dom.js";
+
+let activeWorkspaceId = null;
+let studioStreaming = false;
+
+export async function loadWorkspaces() {
+  const data = await apiJson("/api/workspaces").catch(() => null);
+  if (!data) return;
+  const workspaces = data.workspaces || [];
+  if (!workspaces.some((w) => w.id === activeWorkspaceId)) {
+    activeWorkspaceId = workspaces.length ? workspaces[0].id : null;
+  }
+  $("workspace-list").textContent = "";
+  for (const ws of workspaces) {
+    const li = document.createElement("li");
+    const selBtn = document.createElement("button");
+    selBtn.type = "button";
+    selBtn.className = "btn btn-ghost btn-sm workspace-select-btn";
+    selBtn.textContent = ws.title;
+    if (ws.id === activeWorkspaceId) selBtn.setAttribute("aria-current", "true");
+    selBtn.addEventListener("click", () => {
+      activeWorkspaceId = ws.id;
+      $("studio-messages").textContent = "";
+      for (const btn of $("workspace-list").querySelectorAll(".workspace-select-btn")) {
+        btn.removeAttribute("aria-current");
+      }
+      selBtn.setAttribute("aria-current", "true");
+    });
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    del.setAttribute("aria-label", `Delete ${ws.title}`);
+    del.append(tbIcon("close"));
+    del.addEventListener("click", () => {
+      li.remove();
+      if (activeWorkspaceId === ws.id) activeWorkspaceId = null;
+      showUndoToast("Workspace removed", {
+        onUndo: () => loadWorkspaces(),
+        onCommit: () =>
+          fetch(`/api/workspaces/${ws.id}`, {
+            method: "DELETE",
+            credentials: "same-origin",
+            keepalive: true,
+          }),
+      });
+    });
+    li.append(selBtn, del);
+    $("workspace-list").append(li);
+  }
+}
+
+export function wireStudioUI() {
+  initPaneResizer({
+    resizer: $("pane-resizer"),
+    container: $("studio-workspace"),
+    mode: "percent",
+    cssVar: "--chat-pane-pct",
+  });
+  $("sidebar-toggle-btn")?.addEventListener("click", () => {
     const collapsed = $("studio-workspace").classList.toggle("sidebar-collapsed");
     $("sidebar-toggle-btn").setAttribute("aria-expanded", String(!collapsed));
-  }});
-
-  const showAuthGate = () => {{
-    $("app-shell").hidden = true;
-    $("auth-gate").hidden = false;
-    ui.initGoogleSignIn({{
-      slot: $("google-signin-slot"),
-      clientId: publicConfig?.google_oauth_client_id || "",
-      onCredential: async (credential) => {{
-        $("auth-error").hidden = true;
-        const r = await fetch("/api/auth/google", {{
-          method: "POST", credentials: "same-origin",
-          headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ credential }}),
-        }});
-        if (!r.ok) {{ $("auth-error").textContent = (await r.json().catch(() => ({{}}))).detail || "Sign-in failed."; $("auth-error").hidden = false; return; }}
-        await enterApp(await r.json());
-      }},
-    }});
-  }};
-
-  const loadWorkspaces = async () => {{
-    const r = await fetch("/api/workspaces", {{ credentials: "same-origin", cache: "no-store" }});
-    if (!r.ok) return;
-    const workspaces = (await r.json()).workspaces || [];
-    if (!workspaces.some((w) => w.id === activeWorkspaceId)) {{
-      activeWorkspaceId = workspaces.length ? workspaces[0].id : null;
-    }}
-    $("workspace-list").textContent = "";
-    for (const ws of workspaces) {{
-      const li = document.createElement("li");
-      const selBtn = document.createElement("button");
-      selBtn.type = "button";
-      selBtn.className = "btn btn-ghost btn-sm workspace-select-btn";
-      selBtn.textContent = ws.title;
-      if (ws.id === activeWorkspaceId) selBtn.setAttribute("aria-current", "true");
-      selBtn.addEventListener("click", () => {{
-        activeWorkspaceId = ws.id;
-        $("studio-messages").textContent = "";
-        for (const btn of $("workspace-list").querySelectorAll(".workspace-select-btn")) {{
-          btn.removeAttribute("aria-current");
-        }}
-        selBtn.setAttribute("aria-current", "true");
-      }});
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "btn-icon btn-icon-ghost btn-icon-danger";
-      del.setAttribute("aria-label", `Delete ${{ws.title}}`);
-      del.append(ui.tbIcon("close"));
-      del.addEventListener("click", () => {{
-        li.remove();
-        if (activeWorkspaceId === ws.id) activeWorkspaceId = null;
-        ui.showUndoToast("Workspace removed", {{
-          onUndo: () => loadWorkspaces(),
-          onCommit: () => fetch(`/api/workspaces/${{ws.id}}`, {{ method: "DELETE", credentials: "same-origin", keepalive: true }}),
-        }});
-      }});
-      li.append(selBtn, del);
-      $("workspace-list").append(li);
-    }}
-  }};
-
-  const enterApp = async (payload) => {{
-    $("suite-menu")?.setSuite?.(payload.suite, payload.user);
-    $("auth-gate").hidden = true;
-    $("app-shell").hidden = false;
-    await loadWorkspaces();
-  }};
-
-  $("suite-menu")?.addEventListener("tb-logout", async () => {{
-    await fetch("/api/auth/logout", {{ method: "POST", credentials: "same-origin" }}).catch(() => {{}});
-    showAuthGate();
-  }});
-  $("workspace-form").addEventListener("submit", async (e) => {{
+  });
+  $("workspace-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const title = $("workspace-title-input").value.trim();
     if (!title) return;
-    const r = await fetch("/api/workspaces", {{ method: "POST", credentials: "same-origin", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ title }}) }});
-    if (r.ok) {{
-      const created = await r.json();
-      if (created?.workspace?.id) activeWorkspaceId = created.workspace.id;
-      $("workspace-title-input").value = "";
-      ui.showToast("Workspace created", {{ tone: "ok" }});
-      await loadWorkspaces();
-    }}
-  }});
-  $("studio-stop-btn").addEventListener("click", async () => {{
+    const created = await apiJson("/api/workspaces", { method: "POST", body: { title } });
+    if (created?.workspace?.id) activeWorkspaceId = created.workspace.id;
+    $("workspace-title-input").value = "";
+    showToast("Workspace created", { tone: "ok" });
+    await loadWorkspaces();
+  });
+  $("studio-stop-btn").addEventListener("click", async () => {
     if (!activeWorkspaceId) return;
-    await fetch(`/api/workspaces/${{activeWorkspaceId}}/cancel`, {{ method: "POST", credentials: "same-origin" }}).catch(() => {{}});
-  }});
-  $("studio-form").addEventListener("submit", async (e) => {{
+    await fetch(`/api/workspaces/${activeWorkspaceId}/cancel`, {
+      method: "POST",
+      credentials: "same-origin",
+    }).catch(() => {});
+  });
+  $("studio-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     if (studioStreaming) return;
     const msg = $("studio-input").value.trim();
     if (!msg) return;
-    if (!activeWorkspaceId) {{
-      ui.showToast("Create or select a workspace first.", {{ tone: "warn" }});
+    if (!activeWorkspaceId) {
+      showToast("Create or select a workspace first.", { tone: "warn" });
       return;
-    }}
+    }
     const userBubble = document.createElement("div");
     userBubble.className = "chat-msg chat-msg-user";
     userBubble.textContent = msg;
@@ -1032,252 +1108,120 @@ async function boot() {{
     $("studio-send-btn").disabled = true;
     $("studio-stop-btn").hidden = false;
     let fullText = "";
-    try {{
-      const resp = await fetch(`/api/workspaces/${{activeWorkspaceId}}/turns`, {{
+    try {
+      const resp = await fetch(`/api/workspaces/${activeWorkspaceId}/turns`, {
         method: "POST",
         credentials: "same-origin",
-        headers: {{ "Content-Type": "application/json" }},
-        body: JSON.stringify({{ message: msg }}),
-      }});
-      if (!resp.ok) {{
-        const detail = (await resp.json().catch(() => ({{}}))).detail || "Studio turn failed.";
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ message: msg }),
+      });
+      if (!resp.ok) {
+        const detail = (await resp.json().catch(() => ({}))).detail || "Studio turn failed.";
         bodyEl.textContent = detail;
-        ui.showToast(detail, {{ tone: "danger" }});
+        showToast(detail, { tone: "danger" });
         return;
-      }}
-      await readSSEStream(resp, (evType, ev) => {{
-        if (evType === "text_delta") {{
+      }
+      await readSSEStream(resp, (evType, ev) => {
+        if (evType === "text_delta") {
           fullText += String(ev.text || "");
-          ui.renderMarkdown(bodyEl, fullText);
-        }} else if (evType === "done") {{
+          renderMarkdown(bodyEl, fullText);
+        } else if (evType === "done") {
           const finalTxt = ev.clean_text ?? ev.content ?? fullText;
-          if (finalTxt) ui.renderMarkdown(bodyEl, finalTxt);
-        }} else if (evType === "error") {{
+          if (finalTxt) renderMarkdown(bodyEl, finalTxt);
+        } else if (evType === "error") {
           const errMsg = ev.message || ev.error || "Studio turn failed.";
           bodyEl.textContent = errMsg;
-          ui.showToast(errMsg, {{ tone: "danger" }});
-        }} else if (evType === "status" && ev.status === "cancelled" && !fullText) {{
+          showToast(errMsg, { tone: "danger" });
+        } else if (evType === "status" && ev.status === "cancelled" && !fullText) {
           bodyEl.textContent = "Stopped.";
-        }}
-      }});
-    }} catch {{
+        }
+      });
+    } catch {
       bodyEl.textContent = "Connection error while streaming.";
-      ui.showToast("Connection error while streaming.", {{ tone: "danger" }});
-    }} finally {{
+      showToast("Connection error while streaming.", { tone: "danger" });
+    } finally {
       studioStreaming = false;
       $("studio-send-btn").disabled = false;
       $("studio-stop-btn").hidden = true;
-    }}
-  }});
+    }
+  });
+}
+"""
 
-  const cfgResp = await fetch("/api/public-config", {{ cache: "no-store" }}).catch(() => null);
-  if (cfgResp?.ok) {{ publicConfig = await cfgResp.json(); document.title = publicConfig.app_name; $("auth-title").textContent = publicConfig.app_name; }}
-  const bootPayload = await ui.fetchBootstrap();
+
+def _render_app_js(key: str, template: str) -> str:
+    del key
+    if template == "studio":
+        return """import { fetchBootstrap, initGoogleSignIn } from "toolbox-ui";
+import { $ } from "./js/dom.js";
+import { loadWorkspaces, wireStudioUI } from "./js/workspaces.js";
+
+async function boot() {
+  let publicConfig = null;
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+  wireStudioUI();
+
+  const enterApp = async (payload) => {
+    $("suite-menu")?.setSuite?.(payload.suite, payload.user);
+    $("auth-gate").hidden = true;
+    $("app-shell").hidden = false;
+    await loadWorkspaces();
+  };
+
+  const showAuthGate = () => {
+    $("app-shell").hidden = true;
+    $("auth-gate").hidden = false;
+    initGoogleSignIn({
+      slot: $("google-signin-slot"),
+      clientId: publicConfig?.google_oauth_client_id || "",
+      onCredential: async (credential) => {
+        $("auth-error").hidden = true;
+        const r = await fetch("/api/auth/google", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ credential }),
+        });
+        if (!r.ok) {
+          $("auth-error").textContent = (await r.json().catch(() => ({}))).detail || "Sign-in failed.";
+          $("auth-error").hidden = false;
+          return;
+        }
+        await enterApp(await r.json());
+      },
+    });
+  };
+
+  $("suite-menu")?.addEventListener("tb-logout", async () => {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    showAuthGate();
+  });
+
+  const cfgResp = await fetch("/api/public-config", { cache: "no-store" }).catch(() => null);
+  if (cfgResp?.ok) {
+    publicConfig = await cfgResp.json();
+    document.title = publicConfig.app_name;
+    $("auth-title").textContent = publicConfig.app_name;
+  }
+  const bootPayload = await fetchBootstrap();
   if (bootPayload?.authenticated) await enterApp(bootPayload);
   else showAuthGate();
-}}
+}
+
 boot();
 """
 
-    sse_helper = f"\n{_SSE_READER_JS}" if template == "advisor" else ""
-    advisor_wire = (
-        f"""  let advisorStreaming = false;
-  ui.initAdvisorDrawer?.({{
-    layout: $("workspace-layout"), pane: $("advisor-pane"), scrim: $("advisor-scrim"),
-    toggleBtn: $("toggle-advisor-btn"), closeBtn: $("advisor-close-btn"),
-    appShell: $("app-shell"), storageKeyOpen: "{key}.advisorOpen",
-  }});
-  ui.initPaneResizer?.({{ resizer: $("advisor-resizer"), container: $("workspace-layout"), storageKey: "{key}.advisorWidthPx" }});
-  const shortcutsCtrl = ui.initShortcutsDialog?.({{
-    appShell: $("app-shell"),
-    shortcuts: [{{ keys: ["Ctrl/Cmd", "."], label: "Toggle AI Advisor" }}, {{ keys: ["?"], label: "Keyboard shortcuts" }}],
-  }});
-  $("item-modal")?.configure?.({{
-    endpoint: "/api/items/extract",
-    onExtracted: (data) => {{
-      const fields = data?.fields || data;
-      const inp = $("item-modal").querySelector('input[name="text"]');
-      if (inp && fields?.text) {{ inp.value = String(fields.text); return [inp]; }}
-      return [];
-    }},
-  }});
-  $("add-item-btn")?.addEventListener("click", () => $("item-modal")?.open?.({{ mode: "autofill" }}));
-  $("item-modal")?.querySelector("form")?.addEventListener("submit", async (e) => {{
-    e.preventDefault();
-    const inp = $("item-modal").querySelector('input[name="text"]');
-    if (!inp?.value.trim()) return;
-    const r = await fetch("/api/items", {{ method: "POST", credentials: "same-origin", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ text: inp.value.trim() }}) }});
-    if (r.ok) {{ inp.value = ""; $("item-modal").close(); ui.showToast("Saved", {{ tone: "ok" }}); await loadItems(); }}
-  }});
-  $("suite-menu")?.addEventListener("tb-shortcuts", () => shortcutsCtrl?.open?.());
-  $("advisor-stop-btn")?.addEventListener("click", async () => {{
-    await fetch("/api/advisor/cancel", {{ method: "POST", credentials: "same-origin" }}).catch(() => {{}});
-  }});
-  $("advisor-form")?.addEventListener("submit", async (e) => {{
-    e.preventDefault();
-    if (advisorStreaming) return;
-    const msg = $("advisor-input").value.trim();
-    if (!msg) return;
-    const userBubble = document.createElement("div");
-    userBubble.className = "chat-msg chat-msg-user";
-    userBubble.textContent = msg;
-    const assistantBubble = document.createElement("div");
-    assistantBubble.className = "chat-msg chat-msg-assistant";
-    const bodyEl = document.createElement("div");
-    bodyEl.className = "chat-body";
-    const proposalsEl = document.createElement("div");
-    proposalsEl.className = "chat-proposals";
-    assistantBubble.append(bodyEl, proposalsEl);
-    $("advisor-messages").append(userBubble, assistantBubble);
-    $("advisor-input").value = "";
+    advisor_import = 'import { initAdvisor } from "./js/advisor.js";\n' if template == "advisor" else ""
+    advisor_init = "  initAdvisor({ onDataChanged: () => loadItems() });\n" if template == "advisor" else ""
+    return f"""import {{ fetchBootstrap, initGoogleSignIn }} from "toolbox-ui";
+{advisor_import}import {{ $ }} from "./js/dom.js";
+import {{ loadItems, wireItemsUI }} from "./js/items.js";
 
-    advisorStreaming = true;
-    $("advisor-send-btn").disabled = true;
-    $("advisor-stop-btn").hidden = false;
-    let fullText = "";
-    let buildingCard = null;
-    try {{
-      const resp = await fetch("/api/advisor/stream", {{
-        method: "POST",
-        credentials: "same-origin",
-        headers: {{ "Content-Type": "application/json" }},
-        body: JSON.stringify({{ message: msg }}),
-      }});
-      if (!resp.ok) {{
-        const detail = (await resp.json().catch(() => ({{}}))).detail || "Advisor request failed.";
-        bodyEl.textContent = detail;
-        ui.showToast(detail, {{ tone: "danger" }});
-        return;
-      }}
-      await readSSEStream(resp, (evType, ev) => {{
-        if (evType === "text_delta") {{
-          fullText += String(ev.text || "");
-          ui.renderMarkdown(bodyEl, fullText);
-        }} else if (evType === "proposal_building") {{
-          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
-          if (ev.building) {{
-            buildingCard = ui.renderProposalCard({{ state: "building", title: (ev.titles || [])[0] || "" }});
-            proposalsEl.append(buildingCard);
-          }}
-        }} else if (evType === "proposals") {{
-          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
-          for (const prop of ev.items || []) {{
-            const card = ui.renderProposalCard(prop, {{
-              onApply: async (p) => {{
-                const r = await fetch("/api/advisor/proposals/apply", {{
-                  method: "POST",
-                  credentials: "same-origin",
-                  headers: {{ "Content-Type": "application/json" }},
-                  body: JSON.stringify({{ proposal: p }}),
-                }});
-                const data = await r.json().catch(() => ({{}}));
-                if (!r.ok) {{
-                  ui.showToast(data.detail || "Apply failed", {{ tone: "danger" }});
-                  throw new Error(data.detail || "Apply failed");
-                }}
-                if (data.proposal) Object.assign(p, data.proposal);
-                ui.showToast(data.summary || "Applied", {{ tone: "ok" }});
-                await loadItems();
-              }},
-              onUndo: async (p) => {{
-                const r = await fetch("/api/advisor/proposals/undo", {{
-                  method: "POST",
-                  credentials: "same-origin",
-                  headers: {{ "Content-Type": "application/json" }},
-                  body: JSON.stringify({{ proposal: p }}),
-                }});
-                const data = await r.json().catch(() => ({{}}));
-                if (!r.ok) {{
-                  ui.showToast(data.detail || "Undo failed", {{ tone: "danger" }});
-                  throw new Error(data.detail || "Undo failed");
-                }}
-                ui.showToast(data.summary || "Reverted", {{ tone: "ok" }});
-                await loadItems();
-              }},
-            }});
-            proposalsEl.append(card);
-          }}
-          for (const rawBad of ev.malformed || []) {{
-            proposalsEl.append(ui.renderProposalCard({{ state: "malformed", malformedRaw: rawBad }}));
-          }}
-        }} else if (evType === "done") {{
-          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
-          const finalTxt = ev.clean_text ?? ev.content ?? fullText;
-          if (finalTxt) ui.renderMarkdown(bodyEl, finalTxt);
-        }} else if (evType === "error") {{
-          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
-          const errMsg = ev.message || ev.error || "Advisor request failed.";
-          bodyEl.textContent = errMsg;
-          ui.showToast(errMsg, {{ tone: "danger" }});
-        }} else if (evType === "status" && ev.status === "cancelled" && !fullText) {{
-          bodyEl.textContent = "Stopped.";
-        }}
-      }});
-    }} catch {{
-      bodyEl.textContent = "Connection error while streaming.";
-      ui.showToast("Connection error while streaming.", {{ tone: "danger" }});
-    }} finally {{
-      advisorStreaming = false;
-      $("advisor-send-btn").disabled = false;
-      $("advisor-stop-btn").hidden = true;
-    }}
-  }});
-"""
-        if template == "advisor"
-        else ""
-    )
-
-    return f"""const uiBase = document.querySelector('meta[name="toolbox-ui-base"]')?.content || "/_toolbox/ui";
-const $ = (id) => document.getElementById(id);
-{sse_helper}
 async function boot() {{
-  const ui = await import(`${{uiBase}}/ui.js`);
   let publicConfig = null;
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {{}});
-
-  const showAuthGate = () => {{
-    $("app-shell").hidden = true;
-    $("auth-gate").hidden = false;
-    ui.initGoogleSignIn({{
-      slot: $("google-signin-slot"),
-      clientId: publicConfig?.google_oauth_client_id || "",
-      onCredential: async (credential) => {{
-        $("auth-error").hidden = true;
-        const r = await fetch("/api/auth/google", {{
-          method: "POST", credentials: "same-origin",
-          headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ credential }}),
-        }});
-        if (!r.ok) {{ $("auth-error").textContent = (await r.json().catch(() => ({{}}))).detail || "Sign-in failed."; $("auth-error").hidden = false; return; }}
-        await enterApp(await r.json());
-      }},
-    }});
-  }};
-
-  const loadItems = async () => {{
-    const r = await fetch("/api/items", {{ credentials: "same-origin", cache: "no-store" }});
-    if (!r.ok) return;
-    $("items-list").textContent = "";
-    for (const item of (await r.json()).items || []) {{
-      const li = document.createElement("li");
-      const span = document.createElement("span");
-      span.textContent = item.text;
-      const del = document.createElement("button");
-      del.type = "button";
-      del.className = "btn-icon btn-icon-ghost btn-icon-danger";
-      del.setAttribute("aria-label", `Delete ${{item.text}}`);
-      del.append(ui.tbIcon("close"));
-      del.addEventListener("click", () => {{
-        li.remove();
-        ui.showUndoToast("Entry removed", {{
-          onUndo: () => loadItems(),
-          onCommit: () => fetch(`/api/items/${{item.id}}`, {{ method: "DELETE", credentials: "same-origin", keepalive: true }}),
-        }});
-      }});
-      li.append(span, del);
-      $("items-list").append(li);
-    }}
-  }};
-
+  wireItemsUI();
+{advisor_init}
   const enterApp = async (payload) => {{
     $("suite-menu")?.setSuite?.(payload.suite, payload.user);
     $("auth-gate").hidden = true;
@@ -1285,24 +1229,46 @@ async function boot() {{
     await loadItems();
   }};
 
-{advisor_wire}  $("suite-menu")?.addEventListener("tb-logout", async () => {{
+  const showAuthGate = () => {{
+    $("app-shell").hidden = true;
+    $("auth-gate").hidden = false;
+    initGoogleSignIn({{
+      slot: $("google-signin-slot"),
+      clientId: publicConfig?.google_oauth_client_id || "",
+      onCredential: async (credential) => {{
+        $("auth-error").hidden = true;
+        const r = await fetch("/api/auth/google", {{
+          method: "POST",
+          credentials: "same-origin",
+          headers: {{ "Content-Type": "application/json" }},
+          body: JSON.stringify({{ credential }}),
+        }});
+        if (!r.ok) {{
+          $("auth-error").textContent = (await r.json().catch(() => ({{}}))).detail || "Sign-in failed.";
+          $("auth-error").hidden = false;
+          return;
+        }}
+        await enterApp(await r.json());
+      }},
+    }});
+  }};
+
+  $("suite-menu")?.addEventListener("tb-logout", async () => {{
     await fetch("/api/auth/logout", {{ method: "POST", credentials: "same-origin" }}).catch(() => {{}});
     showAuthGate();
   }});
-  $("note-form").addEventListener("submit", async (e) => {{
-    e.preventDefault();
-    const text = $("note-input").value.trim();
-    if (!text) return;
-    const r = await fetch("/api/items", {{ method: "POST", credentials: "same-origin", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ text }}) }});
-    if (r.ok) {{ $("note-input").value = ""; ui.showToast("Saved", {{ tone: "ok" }}); await loadItems(); }}
-  }});
 
   const cfgResp = await fetch("/api/public-config", {{ cache: "no-store" }}).catch(() => null);
-  if (cfgResp?.ok) {{ publicConfig = await cfgResp.json(); document.title = publicConfig.app_name; $("auth-title").textContent = publicConfig.app_name; }}
-  const bootPayload = await ui.fetchBootstrap();
+  if (cfgResp?.ok) {{
+    publicConfig = await cfgResp.json();
+    document.title = publicConfig.app_name;
+    $("auth-title").textContent = publicConfig.app_name;
+  }}
+  const bootPayload = await fetchBootstrap();
   if (bootPayload?.authenticated) await enterApp(bootPayload);
   else showAuthGate();
 }}
+
 boot();
 """
 
@@ -1420,7 +1386,9 @@ def test_healthz_chassis_and_auth_boundary(tmp_path: Path) -> None:
     assert client.get("/api/bootstrap").status_code == 401 and client.get("/api/me").status_code == 401
     assert "/_toolbox/ui/v/" in client.get("/").text
     assert client.get("/_toolbox/ui/manifest.json").status_code == 200
-    assert client.get("/sw.js").status_code == 200 and client.get("/manifest.json").status_code == 200
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200 and "/js/dom.js" in sw_resp.text
+    assert client.get("/manifest.json").status_code == 200
 
 
 def test_dev_bypass_bootstrap_and_crud(tmp_path: Path) -> None:
@@ -1546,6 +1514,7 @@ def scaffold_app(
         else (_render_index_html_studio(clean_name, clean_tagline) if norm_template == "studio" else _render_index_html_advisor(clean_name, clean_tagline))
     )
 
+    domain_router_file = "workspaces.py" if norm_template == "studio" else "items.py"
     files_to_write: dict[Path, str] = {
         app_dir / "pyproject.toml": _render_pyproject(norm_key, clean_name),
         app_dir / ".env.example": _render_env_example(norm_key, env_prefix, chosen_port, include_ai=include_ai),
@@ -1553,16 +1522,27 @@ def scaffold_app(
         app_dir / "app" / "config.py": _render_config_py(
             norm_key, clean_name, clean_tagline, env_prefix, chosen_port, include_ai=include_ai
         ),
+        app_dir / "app" / "routes" / "__init__.py": f"{_py_docstring(f'{clean_name} API routers.')}\n",
+        app_dir / "app" / "routes" / "deps.py": _render_routes_deps_py(clean_name),
+        app_dir / "app" / "routes" / domain_router_file: _render_domain_router_py(clean_name, norm_template),
         app_dir / "app" / "main.py": _render_main_py(norm_key, clean_name, norm_template),
         app_dir / "app" / "run_server.py": _render_run_server_py(clean_name),
         app_dir / "app" / "static" / "index.html": html_src,
         app_dir / "app" / "static" / "styles.css": _render_styles_css(chosen_light, chosen_dark, dark_fg, norm_template),
         app_dir / "app" / "static" / "app.js": _render_app_js(norm_key, norm_template),
+        app_dir / "app" / "static" / "js" / "dom.js": _render_dom_js(),
         app_dir / "app" / "static" / "manifest.json": _render_manifest_json(clean_name, clean_tagline),
         app_dir / "tests" / "test_app.py": _render_test_app_py(norm_key, clean_name, chosen_port, norm_template),
     }
+    if norm_template == "studio":
+        files_to_write[app_dir / "app" / "static" / "js" / "workspaces.js"] = _render_workspaces_js()
+    else:
+        files_to_write[app_dir / "app" / "static" / "js" / "items.js"] = _render_items_js(
+            include_autofill=(norm_template == "advisor")
+        )
     if norm_template == "advisor":
         files_to_write[app_dir / "app" / "prompts.py"] = _render_prompts_py(norm_key, clean_name)
+        files_to_write[app_dir / "app" / "static" / "js" / "advisor.js"] = _render_advisor_js(norm_key)
 
     created_files: list[str] = []
     for path, content in files_to_write.items():

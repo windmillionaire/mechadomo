@@ -10,6 +10,7 @@ import {
   disableAutofill,
   fetchBootstrap,
   flashAutofilled as sharedFlashAutofilled,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -17,14 +18,18 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
+  rafThrottle,
   renderLiveActivity,
   renderMarkdown,
   renderProposalBatchBar,
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast as sharedShowToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -1274,6 +1279,10 @@ function syncTimeframeControls() {
 // ── Tab 1: Overview ───────────────────────────────────────────────────────────
 
 function renderOverview() {
+  preserveViewportState($("workspace-main"), _renderOverviewBody);
+}
+
+function _renderOverviewBody() {
   const ov = state.overview;
   if (!ov) return;
   const hasData = (ov.total_all_transactions || 0) > 0;
@@ -1844,18 +1853,31 @@ let activePickerSession = null;
 let sharedPickerMenu = null;
 let pickerOptionSeq = 0;
 
+const SUPPORTS_PICKER_POPOVER =
+  typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+
 function ensurePickerMenu(anchorInput) {
   if (!sharedPickerMenu) {
     sharedPickerMenu = document.createElement("div");
     sharedPickerMenu.id = "cat-picker-menu";
     sharedPickerMenu.className = "cat-picker-menu";
     sharedPickerMenu.setAttribute("role", "listbox");
+    if (SUPPORTS_PICKER_POPOVER) {
+      sharedPickerMenu.setAttribute("popover", "manual");
+    }
     sharedPickerMenu.hidden = true;
     // Prevent blur before option click fires
     sharedPickerMenu.addEventListener("mousedown", (e) => e.preventDefault());
   }
   const host = anchorInput.closest("dialog[open]") || document.body;
   if (sharedPickerMenu.parentNode !== host) {
+    if (SUPPORTS_PICKER_POPOVER && sharedPickerMenu.matches?.(":popover-open")) {
+      try {
+        sharedPickerMenu.hidePopover();
+      } catch {
+        // ignore
+      }
+    }
     host.append(sharedPickerMenu);
   }
   return sharedPickerMenu;
@@ -1870,6 +1892,13 @@ function closeActivePicker({ restoreLabel = true } = {}) {
     input.value = getSelectedLabel();
   }
   if (sharedPickerMenu) {
+    if (SUPPORTS_PICKER_POPOVER && sharedPickerMenu.matches?.(":popover-open")) {
+      try {
+        sharedPickerMenu.hidePopover();
+      } catch {
+        // ignore
+      }
+    }
     sharedPickerMenu.hidden = true;
     sharedPickerMenu.replaceChildren();
   }
@@ -1878,20 +1907,33 @@ function closeActivePicker({ restoreLabel = true } = {}) {
 
 function positionPickerMenu(input, menu) {
   const rect = input.getBoundingClientRect();
-  const estHeight = Math.min(260, menu.scrollHeight || 220);
-  const spaceBelow = window.innerHeight - rect.bottom - 12;
-  const openUp = spaceBelow < Math.min(estHeight, 180) && rect.top > spaceBelow;
-  const width = Math.max(235, rect.width);
-  const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+  const vv = window.visualViewport;
+  const vvLeft = vv ? vv.offsetLeft : 0;
+  const vvTop = vv ? vv.offsetTop : 0;
+  const vvW = vv ? vv.width : window.innerWidth;
+  const vvH = vv ? vv.height : window.innerHeight;
+  const vvBottom = vvTop + vvH;
+  const pad = 8;
 
-  menu.style.width = `${width}px`;
-  menu.style.left = `${left}px`;
+  const spaceBelow = Math.max(0, vvBottom - rect.bottom - pad - 4);
+  const spaceAbove = Math.max(0, rect.top - vvTop - pad - 4);
+  const naturalH = Math.min(260, menu.scrollHeight || 220);
+  const openUp = spaceBelow < Math.min(naturalH, 160) && spaceAbove > spaceBelow;
+  const maxH = Math.max(110, Math.min(260, openUp ? spaceAbove : spaceBelow));
+  const width = Math.min(Math.max(235, rect.width), Math.max(180, vvW - pad * 2));
+  const left = Math.max(vvLeft + pad, Math.min(rect.left, vvLeft + vvW - width - pad));
+
+  menu.style.width = `${Math.round(width)}px`;
+  menu.style.maxHeight = `${Math.round(maxH)}px`;
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.bottom = "auto";
   if (openUp) {
-    menu.style.top = "auto";
-    menu.style.bottom = `${Math.max(8, window.innerHeight - rect.top + 4)}px`;
+    const renderedH = Math.min(maxH, menu.scrollHeight || maxH);
+    const top = Math.max(vvTop + pad, rect.top - renderedH - 4);
+    menu.style.top = `${Math.round(top)}px`;
   } else {
-    menu.style.bottom = "auto";
-    menu.style.top = `${Math.min(window.innerHeight - 40, rect.bottom + 4)}px`;
+    const top = Math.min(vvBottom - Math.min(maxH, 120) - pad, rect.bottom + 4);
+    menu.style.top = `${Math.round(Math.max(vvTop + pad, top))}px`;
   }
 }
 
@@ -2049,6 +2091,13 @@ function createCategoryPicker({
     }
 
     menu.hidden = false;
+    if (SUPPORTS_PICKER_POPOVER && !menu.matches?.(":popover-open")) {
+      try {
+        menu.showPopover();
+      } catch {
+        // ignore if detached or unsupported
+      }
+    }
     input.setAttribute("aria-expanded", "true");
     if (activeIdx >= 0 && menu.children[activeIdx]) {
       input.setAttribute("aria-activedescendant", menu.children[activeIdx].id);
@@ -2057,7 +2106,7 @@ function createCategoryPicker({
     }
     positionPickerMenu(input, menu);
     if (activeIdx >= 0 && menu.children[activeIdx]) {
-      menu.children[activeIdx].scrollIntoView({ block: "nearest" });
+      scrollIntoViewSafe(menu.children[activeIdx], { block: "nearest", behavior: "instant" });
     }
   };
 
@@ -2070,7 +2119,7 @@ function createCategoryPicker({
     const activeEl = sharedPickerMenu.children[activeIdx];
     if (activeEl) {
       input.setAttribute("aria-activedescendant", activeEl.id);
-      activeEl.scrollIntoView({ block: "nearest" });
+      scrollIntoViewSafe(activeEl, { block: "nearest", behavior: "instant" });
     }
   };
 
@@ -2157,8 +2206,11 @@ function createCategoryPicker({
   return wrap;
 }
 
-window.addEventListener("scroll", () => activePickerSession?.reposition(), true);
-window.addEventListener("resize", () => activePickerSession?.reposition());
+const repositionActivePicker = rafThrottle(() => activePickerSession?.reposition());
+window.addEventListener("scroll", repositionActivePicker, { capture: true, passive: true });
+window.addEventListener("resize", repositionActivePicker, { passive: true });
+window.visualViewport?.addEventListener("resize", repositionActivePicker);
+window.visualViewport?.addEventListener("scroll", repositionActivePicker);
 
 // ── Tab 2: Quick Triage & Transactions Ledger ─────────────────────────────────
 
@@ -2228,6 +2280,10 @@ function scheduleDupScanPoll() {
 }
 
 function renderTriageCard() {
+  preserveViewportState($("workspace-main"), _renderTriageCardBody, { focusContainer: $("triage-card") });
+}
+
+function _renderTriageCardBody() {
   const triage = state.overview?.triage;
   const card = $("triage-card");
   const aiHeaderBtn = $("tx-ai-categorize-btn");
@@ -3625,7 +3681,7 @@ function initTxAutofillController() {
         txAutofillCtrl?.setStatus("");
         txAutofillCtrl?.setMode("manual");
         showTxAutofillBanner(label);
-        $("tx-add-merchant")?.focus();
+        focusIfFinePointer($("tx-add-merchant"));
       }
     },
   });
@@ -3662,7 +3718,7 @@ function openAddTransactionDialog() {
   slot.replaceChildren(txAddCategoryPicker);
   txAutofillCtrl?.reset();
   txAutofillCtrl?.open({ mode: "autofill" });
-  $("tx-nl-input")?.focus();
+  focusIfFinePointer($("tx-nl-input"));
 }
 
 function openRuleDialogFromRule(r) {
@@ -3677,6 +3733,12 @@ function openRuleDialogFromRule(r) {
 }
 
 function renderRulesManager() {
+  preserveViewportState($("workspace-main"), () =>
+    preserveViewportState($("rules-table-wrapper"), _renderRulesManagerBody),
+  );
+}
+
+function _renderRulesManagerBody() {
   syncRuleSortHeaders();
 
   const ui = state.rulesUi;
@@ -4425,7 +4487,7 @@ async function launchInlineCategorizer({ autoStart = false } = {}) {
   $("ai-cat-body").hidden = false;
   $("toggle-ai-cat-body-btn").textContent = "Collapse";
   $("toggle-ai-cat-body-btn").setAttribute("aria-expanded", "true");
-  card.scrollIntoView({ behavior: "smooth", block: "start" });
+  scrollIntoViewSafe(card, { behavior: "smooth", block: "start" });
 
   if (state.swarmRunning) {
     showToast("AI categorization workers are already running — watch the progress bar above.");
@@ -5560,12 +5622,14 @@ function switchTab(tabName, { updateHash = true } = {}) {
     const selected = btn.dataset.tab === tabName;
     btn.setAttribute("aria-selected", String(selected));
     if (selected) {
-      btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+      scrollIntoViewSafe(btn, { block: "nearest", inline: "nearest" });
     }
   }
-  for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
-    panel.hidden = panel.id !== `panel-${tabName}`;
-  }
+  swapPanel($("workspace-main"), () => {
+    for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
+      panel.hidden = panel.id !== `panel-${tabName}`;
+    }
+  });
   const scopeBar = $("scope-filter-bar");
   if (scopeBar) {
     scopeBar.hidden = !(tabName === "overview" || tabName === "transactions");
@@ -5600,9 +5664,10 @@ function openAdvisorWithPrefill(promptText) {
   if (!input) return;
   input.value = promptText;
   input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.focus();
-  const len = input.value.length;
-  input.setSelectionRange(len, len);
+  if (focusIfFinePointer(input)) {
+    const len = input.value.length;
+    input.setSelectionRange(len, len);
+  }
 }
 
 function wireEvents() {

@@ -19,6 +19,7 @@ import {
   fetchBootstrap,
   flashAutofilled,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -26,6 +27,7 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -33,8 +35,10 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast as _coreShowToast,
   showUndoToast as _coreShowUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -137,11 +141,12 @@ function openAdvisorWithPrompt(promptText) {
   if (!input) return;
   input.value = String(promptText || "");
   input.dispatchEvent(new Event("input", { bubbles: true }));
-  input.focus();
-  try {
-    input.setSelectionRange(input.value.length, input.value.length);
-  } catch {
-    /* ignore */
+  if (focusIfFinePointer(input)) {
+    try {
+      input.setSelectionRange(input.value.length, input.value.length);
+    } catch {
+      /* ignore */
+    }
   }
 }
 
@@ -432,9 +437,10 @@ function promptAction({
       },
       { once: true },
     );
-    openDialog(dialog);
-    input.focus();
-    input.select();
+    openDialog(dialog, { initialFocus: input });
+    if (document.activeElement === input) {
+      input.select();
+    }
   });
 }
 
@@ -683,15 +689,17 @@ function setActiveTab(tabName, { syncHash = true, replace = false } = {}) {
     const selected = t.dataset.tab === valid;
     t.setAttribute("aria-selected", selected ? "true" : "false");
     if (selected) {
-      t.scrollIntoView({
+      scrollIntoViewSafe(t, {
         block: "nearest",
         inline: window.matchMedia("(max-width: 960px)").matches ? "center" : "nearest",
       });
     }
   }
-  VALID_TABS.forEach((name) => {
-    const panel = $(`panel-${name}`);
-    if (panel) panel.hidden = name !== valid;
+  swapPanel($("workspace-main"), () => {
+    VALID_TABS.forEach((name) => {
+      const panel = $(`panel-${name}`);
+      if (panel) panel.hidden = name !== valid;
+    });
   });
   const valBar = $("valuation-bar");
   if (valBar) valBar.hidden = !["overview", "holdings", "rebalance"].includes(valid);
@@ -899,22 +907,24 @@ async function refreshOverview() {
 function renderAllFromOverview() {
   const ov = state.overview;
   if (!ov) return;
-  $("sample-banner").hidden = !ov.is_sample_portfolio;
-  $("reset-all-data-btn").hidden = !ov.accounts || ov.accounts.length === 0;
+  preserveViewportState($("workspace-main"), () => {
+    $("sample-banner").hidden = !ov.is_sample_portfolio;
+    $("reset-all-data-btn").hidden = !ov.accounts || ov.accounts.length === 0;
 
-  renderOverviewTab();
-  renderHoldingsBucketFilterOptions();
-  populateQuickPasteAccountSelector();
-  renderAccountsList();
-  renderTargetsEditor();
-  populatePolicyForm();
-  renderReviewCadenceBar();
-  renderOutsideAssetsEditor();
-  populateWhatIfSelectors();
-  populateTradeAccountSelector();
-  setSectionDirty("targets", false);
-  setSectionDirty("policy", false);
-  setSectionDirty("context", false);
+    renderOverviewTab();
+    renderHoldingsBucketFilterOptions();
+    populateQuickPasteAccountSelector();
+    renderAccountsList();
+    renderTargetsEditor();
+    populatePolicyForm();
+    renderReviewCadenceBar();
+    renderOutsideAssetsEditor();
+    populateWhatIfSelectors();
+    populateTradeAccountSelector();
+    setSectionDirty("targets", false);
+    setSectionDirty("policy", false);
+    setSectionDirty("context", false);
+  });
 }
 
 function renderOverviewTab() {
@@ -2420,7 +2430,7 @@ function wireHoldingsAndImport() {
         await api("/api/accounts", { method: "POST", body });
         showToast("Account added.");
       }
-      $("account-dialog").close();
+      closeDialog($("account-dialog"), "");
       await refreshOverview();
     } catch (err) {
       showToast(err.message, true);
@@ -2632,7 +2642,7 @@ function wireHoldingsAndImport() {
       showToast(`Extracted and staged ${count} holding(s) from screenshot.`, { tone: "ok" });
       const stagedCard = $("staged-imports-section")?.querySelector(".card");
       if (stagedCard) {
-        stagedCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        scrollIntoViewSafe(stagedCard, { behavior: "smooth", block: "nearest" });
         flashAutofilled(stagedCard);
       }
     } catch (err) {
@@ -2711,7 +2721,7 @@ function wireHoldingsAndImport() {
       showToast(`Staged ${rows.length} pasted holding(s) — review & confirm below.`, { tone: "ok" });
       const stagedCard = $("staged-imports-section")?.querySelector(".card");
       if (stagedCard) {
-        stagedCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        scrollIntoViewSafe(stagedCard, { behavior: "smooth", block: "nearest" });
         flashAutofilled(stagedCard);
       }
     } catch (err) {
@@ -2751,7 +2761,7 @@ function wireHoldingsAndImport() {
         });
         showToast("Created initial snapshot with holding.");
       }
-      $("holding-dialog").close();
+      closeDialog($("holding-dialog"), "");
       await refreshOverview();
     } catch (err) {
       showToast(err.message, true);
@@ -2884,7 +2894,7 @@ function wireHoldingsAndImport() {
           splits,
         },
       });
-      $("classify-dialog").close();
+      closeDialog($("classify-dialog"), "");
       await refreshOverview();
       showToast("Saved look-through classification.");
     } catch (err) {
@@ -2934,8 +2944,8 @@ function clearHoldingAutofillState() {
 
 function setHoldingDialogMode(mode, { focusTarget = null } = {}) {
   holdingAutofillCtrl?.setMode(mode === "manual" ? "manual" : "autofill", { animate: false });
-  if (focusTarget && typeof focusTarget.focus === "function") {
-    requestAnimationFrame(() => focusTarget.focus());
+  if (focusTarget) {
+    requestAnimationFrame(() => focusIfFinePointer(focusTarget));
   }
 }
 
@@ -4242,6 +4252,10 @@ function renderConsolidatedHoldings(container, accounts, isFiltered) {
 }
 
 function renderAccountsList() {
+  preserveViewportState($("workspace-main"), _renderAccountsListBody, { focusContainer: $("accounts-list") });
+}
+
+function _renderAccountsListBody() {
   const container = $("accounts-list");
   container.replaceChildren();
   const accounts = state.overview?.accounts || [];
@@ -4661,7 +4675,7 @@ async function openSnapshotsDialog(acc) {
     diffWrap.replaceChildren();
     diffWrap.hidden = true;
   }
-  $("snapshots-dialog").showModal();
+  openDialog($("snapshots-dialog"));
 
   const snapDetailCache = new Map();
   let activeCompareSnapId = "";
@@ -4907,7 +4921,7 @@ async function openSnapshotsDialog(acc) {
         ),
       );
       diffWrap.replaceChildren(panel);
-      diffWrap.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      scrollIntoViewSafe(diffWrap, { behavior: "smooth", block: "nearest" });
     } catch (err) {
       diffWrap.replaceChildren(el("div", { className: "snapshot-diff-panel" }, el("p", { className: "text-danger", textContent: err.message })));
     }
@@ -5034,7 +5048,7 @@ function openAccountDialog(acc) {
   $("acc-tax-bucket").value = acc ? acc.tax_bucket : "taxable";
   $("acc-auto-rebalancing").checked = acc ? Boolean(acc.is_auto_rebalancing) : false;
   $("acc-notes").value = acc ? acc.notes : "";
-  $("account-dialog").showModal();
+  openDialog($("account-dialog"), { initialFocus: $("acc-name") });
 }
 
 function openHoldingDialog(h, acc) {
@@ -5056,9 +5070,8 @@ function openHoldingDialog(h, acc) {
   if ($("hld-lookup-status")) $("hld-lookup-status").textContent = "";
   clearHoldingAutofillState();
   setHoldingDialogMode(h ? "manual" : "autofill");
-  $("holding-dialog").showModal();
   const focusEl = h ? $("hld-ticker") : $("hld-autofill-text");
-  requestAnimationFrame(() => focusEl?.focus());
+  openDialog($("holding-dialog"), { initialFocus: focusEl });
 }
 
 function updateClassifySumPill() {
@@ -5087,7 +5100,7 @@ function openClassifyDialog(h) {
     addClassifySplitRow(sp.bucket_id, sp.weight_pct);
   }
   updateClassifySumPill();
-  $("classify-dialog").showModal();
+  openDialog($("classify-dialog"));
 }
 
 function addClassifySplitRow(bucketId, weightPct) {
@@ -5181,7 +5194,7 @@ function wireTargetsAndPolicy() {
     setAdvisorOpen(true);
     $("advisor-input").value =
       "I want to set up / refine my target asset allocation buckets and Investment Policy rules. Ask me about my rough plan and propose a clean bucket structure I can apply in one click.";
-    $("advisor-input").focus();
+    focusIfFinePointer($("advisor-input"));
   });
 
   $("save-targets-btn").addEventListener("click", async () => {
@@ -5316,6 +5329,10 @@ function updateTargetsSumPill() {
 }
 
 function renderTargetsEditor() {
+  preserveViewportState($("workspace-main"), _renderTargetsEditorBody, { focusContainer: $("targets-editor-wrap") });
+}
+
+function _renderTargetsEditorBody() {
   const wrap = $("targets-editor-wrap");
   wrap.replaceChildren();
   const list = el("div", { className: "bucket-editor-list", role: "region", "aria-label": "Target asset-class buckets" });
@@ -5673,7 +5690,7 @@ function openTradeDialog(act) {
   $("trd-rationale").value = act?.rationale || "";
   $("trd-tax-note").value = act?.tax_note || "";
   $("trd-notes").value = act?.notes || "";
-  $("trade-dialog").showModal();
+  openDialog($("trade-dialog"), { initialFocus: $("trd-ticker") });
 }
 
 function wireRebalanceControls() {
@@ -5681,7 +5698,7 @@ function wireRebalanceControls() {
     setAdvisorOpen(true);
     $("advisor-input").value =
       "Review my current drift, unrealized gains/losses, and accounts (respecting my IPS, Legacy/DAF holdings, individual bonds, and auto-rebalancing accounts) and propose a practical set of trades to add to my Execution To-Do Checklist.";
-    $("advisor-input").focus();
+    focusIfFinePointer($("advisor-input"));
   });
 
   $("new-empty-plan-btn").addEventListener("click", async () => {
@@ -5758,7 +5775,7 @@ function wireRebalanceControls() {
         });
         showToast(`Added ${ticker} to checklist.`, { tone: "ok" });
       }
-      $("trade-dialog").close();
+      closeDialog($("trade-dialog"), "");
       await refreshRebalancePlans();
     } catch (err) {
       showToast(err.message, true);
@@ -6249,7 +6266,7 @@ function wireWhatIfControls() {
     setAdvisorOpen(true);
     $("advisor-input").value =
       `I'm looking at taking a ${$("wif-slider-readout").textContent} flyer on ${sym} in the What-If Lab. Based on my live scenario metrics (overlap, volatility, drawdowns, and policy caps), how should I size it, which account (Roth vs Taxable) makes more sense, and what risks am I overlooking?`;
-    $("advisor-input").focus();
+    focusIfFinePointer($("advisor-input"));
   });
 
   $("whatif-compare-advisor-btn")?.addEventListener("click", () => {

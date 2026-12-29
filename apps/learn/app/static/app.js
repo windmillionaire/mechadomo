@@ -10,6 +10,7 @@ import {
   disableAutofill,
   fetchBootstrap,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -17,6 +18,8 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  prefersReducedMotion,
+  preserveViewportState,
   purgeOnSignOut,
   renderInlineMarkdown as renderSharedInlineMarkdown,
   renderLiveActivity,
@@ -25,8 +28,10 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast,
   showUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -733,9 +738,15 @@ async function applyHashState({ resetDefaults = false } = {}) {
 async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
   const changed = state.activeTab !== tab;
   state.activeTab = tab;
-  els.panelExplore.hidden = tab !== "explore";
-  els.panelReview.hidden = tab !== "review";
-  els.panelAtlas.hidden = tab !== "atlas";
+  swapPanel(
+    els.workspaceMain,
+    () => {
+      els.panelExplore.hidden = tab !== "explore";
+      els.panelReview.hidden = tab !== "review";
+      els.panelAtlas.hidden = tab !== "atlas";
+    },
+    { revealSelector: ".tab-panel" },
+  );
 
   document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
     const active = btn.dataset.tab === tab;
@@ -771,7 +782,7 @@ const SCROLL_JUMP_MIN_OVERFLOW_PX = 120;
 let _scrollJumpRaf = 0;
 
 function preferredScrollBehavior() {
-  return window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
+  return prefersReducedMotion() ? "instant" : "smooth";
 }
 
 function isLessonQuizOpen() {
@@ -986,7 +997,7 @@ async function openSharedTopic(shareId) {
       }
     } else if (data.target_section_id) {
       const secEl = els.lessonSections.querySelector(`[data-section-id="${CSS.escape(data.target_section_id)}"]`);
-      if (secEl) secEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (secEl) scrollIntoViewSafe(secEl, { block: "start" });
     }
     if (!data.is_owner && !data.reused) {
       const from = data.shared_by_name ? ` from ${data.shared_by_name}` : "";
@@ -1062,7 +1073,7 @@ async function dealForDomain(domain) {
   loadingMsg.className = "muted";
   loadingMsg.textContent = "Finding topics...";
   els.dealCards.append(loadingMsg);
-  els.topicDealPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  scrollIntoViewSafe(els.topicDealPanel, { block: "nearest" });
 
   try {
     const data = await apiJson(`/api/domains/${encodeURIComponent(domain.key)}/deal`, {
@@ -1217,7 +1228,7 @@ async function openLesson(lessonId, { skipHash = false, pushHistory = true, auto
     if (!skipHash) updateHash({ push: pushHistory && changed });
     if (autoAction === "view-quiz" && data.lesson.quiz) {
       renderQuizPanel(data.lesson.quiz, { expandCompleted: true, expandActive: true });
-      els.lessonQuizPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+      scrollIntoViewSafe(els.lessonQuizPanel, { block: "start" });
     } else if (autoAction === "new-quiz") {
       startLessonQuiz({ forceNew: true });
     } else if (autoAction === "gen-cards") {
@@ -1525,7 +1536,7 @@ function openIllustrationDialog({ lesson, replaceMedia = null } = {}) {
 
   els.illustrationSubmitBtn.disabled = false;
   setIllustrationStyle("diagram");
-  openDialog(els.illustrationDialog);
+  openDialog(els.illustrationDialog, { initialFocus: els.illustrationPromptInput });
 }
 
 function renderLessonSections(lsn) {
@@ -2239,7 +2250,7 @@ async function generateLessonCardsPanel() {
   loading.className = "muted";
   loading.textContent = "Generating flashcards from this lesson...";
   els.lessonCardsPanel.append(loading);
-  els.lessonCardsPanel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+  scrollIntoViewSafe(els.lessonCardsPanel, { block: "nearest" });
 
   let drafts = [];
   try {
@@ -2373,7 +2384,7 @@ async function startLessonQuiz({ forceNew = false } = {}) {
     if (details) {
       details.open = !details.open;
       if (details.open) {
-        els.lessonQuizPanel.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+        scrollIntoViewSafe(els.lessonQuizPanel, { block: "nearest" });
       }
     }
     syncLessonActionTilesExpanded();
@@ -2388,7 +2399,7 @@ async function startLessonQuiz({ forceNew = false } = {}) {
   p.className = "muted recs-status-msg";
   p.textContent = "Generating quiz...";
   els.lessonQuizPanel.append(p);
-  els.lessonQuizPanel.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+  scrollIntoViewSafe(els.lessonQuizPanel, { block: "nearest" });
   scheduleScrollJumpSync();
 
   try {
@@ -2658,7 +2669,7 @@ async function toggleOrLoadLessonRecs({ forceRefresh = false } = {}) {
     if (details) {
       details.open = !details.open;
       if (details.open) {
-        els.lessonRecsPanel.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+        scrollIntoViewSafe(els.lessonRecsPanel, { block: "nearest" });
       }
     }
     syncLessonActionTilesExpanded();
@@ -2703,7 +2714,7 @@ async function generateRecommendationsFor(
   p.textContent = "Finding books & videos...";
   targetContainer.append(p);
   if (scrollIntoView) {
-    targetContainer.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+    scrollIntoViewSafe(targetContainer, { block: "nearest" });
   }
   scheduleScrollJumpSync();
 
@@ -2934,9 +2945,15 @@ function renderReviewSession() {
 function flipFlashcard() {
   if (state.reviewFlipped || !state.reviewQueue[state.reviewIndex]) return;
   state.reviewFlipped = true;
-  els.flashcardBackWrap.hidden = false;
-  els.reviewFlipDock.hidden = true;
-  els.reviewGradeDock.hidden = false;
+  swapPanel(
+    els.reviewStage,
+    () => {
+      els.flashcardBackWrap.hidden = false;
+      els.reviewFlipDock.hidden = true;
+      els.reviewGradeDock.hidden = false;
+    },
+    { revealSelector: "#flashcard-back-wrap, #review-grade-dock" },
+  );
 }
 
 async function gradeCurrentCard(grade) {
@@ -2989,69 +3006,77 @@ async function gradeCurrentCard(grade) {
 }
 
 function renderDeckBrowser() {
-  const q = (els.cardSearchInput.value || "").trim().toLowerCase();
-  const filtered = state.allCards.filter((c) => {
-    if (state.reviewDomainFilter && c.domain_key !== state.reviewDomainFilter) return false;
-    if (!q) return true;
-    return (
-      (c.front || "").toLowerCase().includes(q) ||
-      (c.back || "").toLowerCase().includes(q) ||
-      (c.lesson_title || "").toLowerCase().includes(q)
-    );
-  });
+  preserveViewportState(
+    els.workspaceMain,
+    () => {
+      const q = (els.cardSearchInput.value || "").trim().toLowerCase();
+      const filtered = state.allCards.filter((c) => {
+        if (state.reviewDomainFilter && c.domain_key !== state.reviewDomainFilter) return false;
+        if (!q) return true;
+        return (
+          (c.front || "").toLowerCase().includes(q) ||
+          (c.back || "").toLowerCase().includes(q) ||
+          (c.lesson_title || "").toLowerCase().includes(q)
+        );
+      });
 
-  els.deckList.replaceChildren();
-  if (!filtered.length) {
-    const empty = document.createElement("p");
-    empty.className = "muted";
-    empty.textContent = "No matching flashcards.";
-    els.deckList.append(empty);
-    return;
-  }
+      els.deckList.replaceChildren();
+      if (!filtered.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = "No matching flashcards.";
+        els.deckList.append(empty);
+        return;
+      }
 
-  for (const card of filtered) {
-    const row = document.createElement("div");
-    row.className = "deck-card-row";
+      for (const card of filtered) {
+        const row = document.createElement("div");
+        row.className = "deck-card-row";
 
-    const head = document.createElement("div");
-    head.className = "deck-card-head";
-    const left = document.createElement("div");
-    const front = document.createElement("strong");
-    renderInlineMarkdown(front, card.front);
-    const meta = document.createElement("div");
-    meta.className = "muted tiny";
-    meta.textContent = [
-      card.domain_name,
-      card.lesson_title,
-      card.suspended ? "Suspended" : `${card.state} · ${card.reps} reps`,
-    ]
-      .filter(Boolean)
-      .join(" · ");
-    left.append(front, meta);
+        const head = document.createElement("div");
+        head.className = "deck-card-head";
+        const left = document.createElement("div");
+        const front = document.createElement("strong");
+        renderInlineMarkdown(front, card.front);
+        const meta = document.createElement("div");
+        meta.className = "muted tiny";
+        meta.textContent = [
+          card.domain_name,
+          card.lesson_title,
+          card.suspended ? "Suspended" : `${card.state} · ${card.reps} reps`,
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        left.append(front, meta);
 
-    const actions = document.createElement("div");
-    actions.className = "deck-card-actions";
-    const editBtn = document.createElement("button");
-    editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-sm";
-    editBtn.textContent = "Edit";
-    editBtn.addEventListener("click", () => openCardEditDialog(card));
+        const actions = document.createElement("div");
+        actions.className = "deck-card-actions";
+        const editBtn = document.createElement("button");
+        editBtn.type = "button";
+        editBtn.className = "btn btn-ghost btn-sm";
+        editBtn.dataset.focusKey = `deck-edit:${card.id}`;
+        editBtn.textContent = "Edit";
+        editBtn.addEventListener("click", () => openCardEditDialog(card));
 
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-danger-ghost btn-sm";
-    delBtn.textContent = "Delete";
-    delBtn.addEventListener("click", () => deleteCardWithUndo(card));
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger-ghost btn-sm";
+        delBtn.dataset.focusKey = `deck-del:${card.id}`;
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", () => deleteCardWithUndo(card));
 
-    actions.append(editBtn, delBtn);
-    head.append(left, actions);
+        actions.append(editBtn, delBtn);
+        head.append(left, actions);
 
-    const back = document.createElement("div");
-    back.className = "muted tiny";
-    renderInlineMarkdown(back, card.back);
-    row.append(head, back);
-    els.deckList.append(row);
-  }
+        const back = document.createElement("div");
+        back.className = "muted tiny";
+        renderInlineMarkdown(back, card.back);
+        row.append(head, back);
+        els.deckList.append(row);
+      }
+    },
+    { focusContainer: els.panelReview },
+  );
 }
 
 function runCardAutofill() {
@@ -3066,11 +3091,7 @@ function openCardEditDialog(card = null) {
   els.cardHintInput.value = card ? card.hint || "" : "";
   _cardAutofillCtrl?.reset();
   _cardAutofillCtrl?.open({ mode: card ? "manual" : "autofill" });
-  if (card) {
-    els.cardFrontInput.focus();
-  } else {
-    els.cardAutofillText.focus();
-  }
+  focusIfFinePointer(card ? els.cardFrontInput : els.cardAutofillText);
 }
 
 function deleteCardWithUndo(card) {
@@ -3691,235 +3712,250 @@ function renderAtlasDomainFilters() {
 function renderAtlasTopicsList() {
   const atlas = state.atlas;
   if (!atlas) return;
-  const q = (els.atlasSearchInput.value || "").trim().toLowerCase();
-  els.atlasTopicsList.replaceChildren();
+  preserveViewportState(
+    els.workspaceMain,
+    () => {
+      const q = (els.atlasSearchInput.value || "").trim().toLowerCase();
+      els.atlasTopicsList.replaceChildren();
 
-  // Deduplicate strictly by lesson id (one row per topic)
-  const allLessons = [];
-  const byId = new Map();
-  for (const item of atlas.lessons || []) {
-    if (!item?.id || byId.has(item.id)) continue;
-    byId.set(item.id, item);
-    allLessons.push(item);
-  }
+      // Deduplicate strictly by lesson id (one row per topic)
+      const allLessons = [];
+      const byId = new Map();
+      for (const item of atlas.lessons || []) {
+        if (!item?.id || byId.has(item.id)) continue;
+        byId.set(item.id, item);
+        allLessons.push(item);
+      }
 
-  if (!allLessons.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-card";
-    const h = document.createElement("h2");
-    h.textContent = "Your Atlas is empty";
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = "Topics you explore will collect here so you can revisit them anytime.";
-    empty.append(h, p);
-    els.atlasTopicsList.append(empty);
-    return;
-  }
+      if (!allLessons.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-card";
+        const h = document.createElement("h2");
+        h.textContent = "Your Atlas is empty";
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "Topics you explore will collect here so you can revisit them anytime.";
+        empty.append(h, p);
+        els.atlasTopicsList.append(empty);
+        return;
+      }
 
-  const trailPathFor = (lesson) => {
-    const names = [];
-    const seen = new Set([lesson.id]);
-    let cur = lesson.parent_lesson_id;
-    while (cur && !seen.has(cur) && names.length < 4) {
-      seen.add(cur);
-      const p = byId.get(cur);
-      if (!p) break;
-      names.push(p.title);
-      cur = p.parent_lesson_id;
-    }
-    names.reverse();
-    return names;
-  };
+      const trailPathFor = (lesson) => {
+        const names = [];
+        const seen = new Set([lesson.id]);
+        let cur = lesson.parent_lesson_id;
+        while (cur && !seen.has(cur) && names.length < 4) {
+          seen.add(cur);
+          const p = byId.get(cur);
+          if (!p) break;
+          names.push(p.title);
+          cur = p.parent_lesson_id;
+        }
+        names.reverse();
+        return names;
+      };
 
-  const filtered = allLessons.filter((l) => {
-    if (state.atlasDomainFilter && l.domain_key !== state.atlasDomainFilter) return false;
-    if (!q) return true;
-    const trailText = trailPathFor(l).join(" ").toLowerCase();
-    return (
-      l.title.toLowerCase().includes(q) ||
-      (l.subtitle || "").toLowerCase().includes(q) ||
-      (l.domain_name || "").toLowerCase().includes(q) ||
-      trailText.includes(q)
-    );
-  });
+      const filtered = allLessons.filter((l) => {
+        if (state.atlasDomainFilter && l.domain_key !== state.atlasDomainFilter) return false;
+        if (!q) return true;
+        const trailText = trailPathFor(l).join(" ").toLowerCase();
+        return (
+          l.title.toLowerCase().includes(q) ||
+          (l.subtitle || "").toLowerCase().includes(q) ||
+          (l.domain_name || "").toLowerCase().includes(q) ||
+          trailText.includes(q)
+        );
+      });
 
-  if (!filtered.length) {
-    const empty = document.createElement("p");
-    empty.className = "muted";
-    empty.textContent = "No topics match that filter.";
-    els.atlasTopicsList.append(empty);
-    return;
-  }
+      if (!filtered.length) {
+        const empty = document.createElement("p");
+        empty.className = "muted";
+        empty.textContent = "No topics match that filter.";
+        els.atlasTopicsList.append(empty);
+        return;
+      }
 
-  const table = document.createElement("div");
-  table.className = "atlas-topics-table";
+      const table = document.createElement("div");
+      table.className = "atlas-topics-table";
 
-  const visible = filtered.slice(0, state.atlasPageLimit);
-  for (const lesson of visible) {
-    const row = document.createElement("button");
-    row.type = "button";
-    row.className = "atlas-topic-row";
-    row.addEventListener("click", () => openAtlasTopicDetail(lesson.id));
+      const visible = filtered.slice(0, state.atlasPageLimit);
+      for (const lesson of visible) {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.className = "atlas-topic-row";
+        row.dataset.focusKey = `atlas:${lesson.id}`;
+        row.addEventListener("click", () => openAtlasTopicDetail(lesson.id));
 
-    const copy = document.createElement("span");
-    copy.className = "atlas-row-copy";
+        const copy = document.createElement("span");
+        copy.className = "atlas-row-copy";
 
-    const title = document.createElement("span");
-    title.className = "atlas-row-title";
-    title.textContent = lesson.title;
+        const title = document.createElement("span");
+        title.className = "atlas-row-title";
+        title.textContent = lesson.title;
 
-    const sub = document.createElement("span");
-    sub.className = "atlas-row-sub";
-    const trail = trailPathFor(lesson);
-    const bits = [];
-    if (trail.length > 0) {
-      bits.push(`From ${trail.join(" / ")}`);
-    } else if (lesson.domain_name) {
-      bits.push(lesson.domain_name);
-    }
-    if (lesson.shared_by_name) {
-      bits.push(`Shared by ${lesson.shared_by_name}`);
-    }
-    sub.textContent = bits.join(" · ");
-    copy.append(title, sub);
+        const sub = document.createElement("span");
+        sub.className = "atlas-row-sub";
+        const trail = trailPathFor(lesson);
+        const bits = [];
+        if (trail.length > 0) {
+          bits.push(`From ${trail.join(" / ")}`);
+        } else if (lesson.domain_name) {
+          bits.push(lesson.domain_name);
+        }
+        if (lesson.shared_by_name) {
+          bits.push(`Shared by ${lesson.shared_by_name}`);
+        }
+        sub.textContent = bits.join(" · ");
+        copy.append(title, sub);
 
-    const right = document.createElement("span");
-    right.className = "atlas-row-right";
-    if (lesson.status === "completed") {
-      const dot = document.createElement("span");
-      dot.className = "ok-dot";
-      dot.title = "Finished";
-      dot.setAttribute("aria-label", "Finished");
-      right.append(dot);
-    }
-    if (lesson.quiz_total) {
-      const qz = document.createElement("span");
-      qz.className = "atlas-row-stat";
-      qz.textContent = `${lesson.quiz_score}/${lesson.quiz_total}`;
-      right.append(qz);
-    }
-    right.append(makeUiIcon("chevron-right", "muted"));
+        const right = document.createElement("span");
+        right.className = "atlas-row-right";
+        if (lesson.status === "completed") {
+          const dot = document.createElement("span");
+          dot.className = "ok-dot";
+          dot.title = "Finished";
+          dot.setAttribute("aria-label", "Finished");
+          right.append(dot);
+        }
+        if (lesson.quiz_total) {
+          const qz = document.createElement("span");
+          qz.className = "atlas-row-stat";
+          qz.textContent = `${lesson.quiz_score}/${lesson.quiz_total}`;
+          right.append(qz);
+        }
+        right.append(makeUiIcon("chevron-right", "muted"));
 
-    row.append(copy, right);
-    table.append(row);
-  }
+        row.append(copy, right);
+        table.append(row);
+      }
 
-  if (filtered.length > visible.length) {
-    const remaining = filtered.length - visible.length;
-    const moreBtn = document.createElement("button");
-    moreBtn.type = "button";
-    moreBtn.className = "atlas-load-more";
-    moreBtn.textContent = `Show more (${remaining} remaining)`;
-    moreBtn.addEventListener("click", () => {
-      state.atlasPageLimit += 40;
-      renderAtlasTopicsList();
-    });
-    table.append(moreBtn);
-  }
+      if (filtered.length > visible.length) {
+        const remaining = filtered.length - visible.length;
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "atlas-load-more";
+        moreBtn.textContent = `Show more (${remaining} remaining)`;
+        moreBtn.addEventListener("click", () => {
+          state.atlasPageLimit += 40;
+          renderAtlasTopicsList();
+        });
+        table.append(moreBtn);
+      }
 
-  els.atlasTopicsList.append(table);
+      els.atlasTopicsList.append(table);
+    },
+    { focusContainer: els.panelAtlas },
+  );
 }
 
 function renderShelfList() {
-  const items = (state.atlas?.shelf || []).filter((item) => {
-    if (state.shelfKindFilter && item.kind !== state.shelfKindFilter) return false;
-    if (state.shelfStatusFilter && item.status !== state.shelfStatusFilter) return false;
-    return true;
-  });
-  els.shelfList.replaceChildren();
-  if (!items.length) {
-    const empty = document.createElement("div");
-    empty.className = "empty-card";
-    const h = document.createElement("h2");
-    h.textContent = "Your Reading & Watch Shelf is empty";
-    const p = document.createElement("p");
-    p.className = "muted";
-    p.textContent = "Open any topic in Atlas or finish a lesson and tap “Books & Videos” to save picks here.";
-    empty.append(h, p);
-    els.shelfList.append(empty);
-    return;
-  }
-
-  for (const item of items) {
-    const row = document.createElement("div");
-    row.className = `shelf-row${item.status === "done" ? " is-done" : ""}`;
-
-    const main = document.createElement("div");
-    main.className = "shelf-row-main";
-
-    const cb = document.createElement("input");
-    cb.type = "checkbox";
-    cb.checked = item.status === "done";
-    cb.setAttribute("aria-label", `Mark ${item.title} done`);
-    cb.addEventListener("change", async () => {
-      const nextStatus = cb.checked ? "done" : "saved";
-      try {
-        const res = await apiJson(`/api/shelf/${encodeURIComponent(item.id)}`, {
-          method: "PATCH",
-          body: { status: nextStatus },
-        });
-        item.status = res.item.status;
-        renderShelfList();
-      } catch (err) {
-        cb.checked = !cb.checked;
-        showToast(err.message);
-      }
-    });
-
-    const textCol = document.createElement("div");
-    const kindBadge = document.createElement("span");
-    kindBadge.className = item.kind === "book" ? "badge" : "pill pill-accent";
-    kindBadge.textContent = item.kind === "book" ? "Book" : "Video";
-
-    const href = safeExternalUrl(item.url);
-    const titleEl = href ? document.createElement("a") : document.createElement("strong");
-    titleEl.className = "rec-card-title";
-    titleEl.style.marginLeft = "0.45rem";
-    titleEl.textContent = item.title;
-    if (href) {
-      titleEl.href = href;
-      titleEl.target = "_blank";
-      titleEl.rel = "noopener noreferrer";
-    }
-
-    const sub = document.createElement("div");
-    sub.className = "muted tiny";
-    sub.textContent = [item.creator, item.domain_name, item.lesson_title].filter(Boolean).join(" · ");
-
-    const why = document.createElement("div");
-    why.className = "tiny";
-    why.textContent = item.why || "";
-
-    textCol.append(kindBadge, titleEl, sub, why);
-    main.append(cb, textCol);
-
-    const delBtn = document.createElement("button");
-    delBtn.type = "button";
-    delBtn.className = "btn btn-danger-ghost btn-sm";
-    delBtn.textContent = "Remove";
-    delBtn.addEventListener("click", () => {
-      const prevShelf = state.atlas.shelf.slice();
-      state.atlas.shelf = state.atlas.shelf.filter((s) => s.id !== item.id);
-      renderShelfList();
-      queueUndoableDelete({
-        label: "Removed from shelf.",
-        commit: () => {
-          fetch(`/api/shelf/${encodeURIComponent(item.id)}`, {
-            method: "DELETE",
-            credentials: "same-origin",
-            keepalive: true,
-          }).catch(() => {});
-        },
-        undo: () => {
-          state.atlas.shelf = prevShelf;
-          renderShelfList();
-        },
+  preserveViewportState(
+    els.workspaceMain,
+    () => {
+      const items = (state.atlas?.shelf || []).filter((item) => {
+        if (state.shelfKindFilter && item.kind !== state.shelfKindFilter) return false;
+        if (state.shelfStatusFilter && item.status !== state.shelfStatusFilter) return false;
+        return true;
       });
-    });
+      els.shelfList.replaceChildren();
+      if (!items.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-card";
+        const h = document.createElement("h2");
+        h.textContent = "Your Reading & Watch Shelf is empty";
+        const p = document.createElement("p");
+        p.className = "muted";
+        p.textContent = "Open any topic in Atlas or finish a lesson and tap “Books & Videos” to save picks here.";
+        empty.append(h, p);
+        els.shelfList.append(empty);
+        return;
+      }
 
-    row.append(main, delBtn);
-    els.shelfList.append(row);
-  }
+      for (const item of items) {
+        const row = document.createElement("div");
+        row.className = `shelf-row${item.status === "done" ? " is-done" : ""}`;
+
+        const main = document.createElement("div");
+        main.className = "shelf-row-main";
+
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = item.status === "done";
+        cb.dataset.focusKey = `shelf-cb:${item.id}`;
+        cb.setAttribute("aria-label", `Mark ${item.title} done`);
+        cb.addEventListener("change", async () => {
+          const nextStatus = cb.checked ? "done" : "saved";
+          try {
+            const res = await apiJson(`/api/shelf/${encodeURIComponent(item.id)}`, {
+              method: "PATCH",
+              body: { status: nextStatus },
+            });
+            item.status = res.item.status;
+            renderShelfList();
+          } catch (err) {
+            cb.checked = !cb.checked;
+            showToast(err.message);
+          }
+        });
+
+        const textCol = document.createElement("div");
+        const kindBadge = document.createElement("span");
+        kindBadge.className = item.kind === "book" ? "badge" : "pill pill-accent";
+        kindBadge.textContent = item.kind === "book" ? "Book" : "Video";
+
+        const href = safeExternalUrl(item.url);
+        const titleEl = href ? document.createElement("a") : document.createElement("strong");
+        titleEl.className = "rec-card-title";
+        titleEl.style.marginLeft = "0.45rem";
+        titleEl.textContent = item.title;
+        if (href) {
+          titleEl.href = href;
+          titleEl.target = "_blank";
+          titleEl.rel = "noopener noreferrer";
+        }
+
+        const sub = document.createElement("div");
+        sub.className = "muted tiny";
+        sub.textContent = [item.creator, item.domain_name, item.lesson_title].filter(Boolean).join(" · ");
+
+        const why = document.createElement("div");
+        why.className = "tiny";
+        why.textContent = item.why || "";
+
+        textCol.append(kindBadge, titleEl, sub, why);
+        main.append(cb, textCol);
+
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger-ghost btn-sm";
+        delBtn.dataset.focusKey = `shelf-del:${item.id}`;
+        delBtn.textContent = "Remove";
+        delBtn.addEventListener("click", () => {
+          const prevShelf = state.atlas.shelf.slice();
+          state.atlas.shelf = state.atlas.shelf.filter((s) => s.id !== item.id);
+          renderShelfList();
+          queueUndoableDelete({
+            label: "Removed from shelf.",
+            commit: () => {
+              fetch(`/api/shelf/${encodeURIComponent(item.id)}`, {
+                method: "DELETE",
+                credentials: "same-origin",
+                keepalive: true,
+              }).catch(() => {});
+            },
+            undo: () => {
+              state.atlas.shelf = prevShelf;
+              renderShelfList();
+            },
+          });
+        });
+
+        row.append(main, delBtn);
+        els.shelfList.append(row);
+      }
+    },
+    { focusContainer: els.panelAtlas },
+  );
 }
 
 // ── Domains Customize Dialog ────────────────────────────────────────────────
@@ -5038,7 +5074,7 @@ function wireEvents() {
       scheduleScrollJumpSync();
       closeDialog(els.illustrationDialog, "ok");
       if (!els.lessonMediaStrip.hidden) {
-        els.lessonMediaStrip.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
+        scrollIntoViewSafe(els.lessonMediaStrip, { block: "nearest" });
       }
       showToast(replaceMediaId ? "Replaced illustration." : "Generated illustration.", {
         tone: "ok",

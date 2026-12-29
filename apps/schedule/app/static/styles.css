@@ -272,12 +272,12 @@
   }
 
   .capacity-bar {
+    position: relative;
     height: 11px;
     border-radius: 999px;
     background: var(--surface-2);
     border: 1px solid var(--border);
     overflow: hidden;
-    display: flex;
   }
 
   .capacity-bar.over {
@@ -285,9 +285,18 @@
   }
 
   .capacity-seg {
+    position: absolute;
+    inset: 0;
+    inline-size: 100%;
     height: 100%;
-    width: 0%;
-    transition: width 180ms ease;
+    transform-origin: left center;
+    transform: translateX(var(--seg-start, 0%)) scaleX(var(--seg-scale, 0));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .capacity-seg {
+      transition: transform var(--dur-med) var(--ease-standard);
+    }
   }
 
   .seg-must {
@@ -615,8 +624,12 @@
   }
 
   .mobile-day-pill-fill {
+    display: block;
+    inline-size: 100%;
     height: 100%;
     background: var(--accent);
+    transform-origin: left center;
+    transform: scaleX(var(--load-scale, 0));
   }
 
   .mobile-day-pill-fill.over {

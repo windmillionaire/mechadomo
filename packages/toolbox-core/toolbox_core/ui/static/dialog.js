@@ -1,53 +1,15 @@
 /* Personal Toolbox Shared UI Chassis — D7 Dialogs, Confirm, Shortcuts & Invoker Polyfill */
 
 import { tbIcon } from "./icons.js";
+import {
+  animateExit,
+  canTransitionTopLayerExit,
+  focusIfFinePointer,
+  initViewportSync,
+} from "./motion.js";
 
 const _backdropWired = new WeakSet();
 let _commandPolyfillInstalled = false;
-let _viewportSyncInstalled = false;
-
-function syncDialogViewport(dialog) {
-  if (!dialog || !dialog.open || typeof window === "undefined") return;
-  const vv = window.visualViewport;
-  if (!vv) return;
-  if (vv.scale && vv.scale > 1.05) return;
-  const layoutH = window.innerHeight || document.documentElement.clientHeight || vv.height;
-  const kbInset = Math.max(0, Math.round(layoutH - vv.height - vv.offsetTop));
-  const kbOpen = kbInset > 40;
-  const compactViewport = kbOpen || vv.height < 560;
-  const maxH = Math.max(
-    200,
-    compactViewport ? Math.floor(vv.height - 12) : Math.floor(vv.height * 0.9),
-  );
-  dialog.style.setProperty("--tb-dialog-max-h", `${maxH}px`);
-  if (kbOpen) {
-    dialog.style.setProperty("--tb-vv-bottom-inset", `${kbInset}px`);
-    dialog.setAttribute("data-kb-open", "true");
-  } else {
-    dialog.style.removeProperty("--tb-vv-bottom-inset");
-    dialog.removeAttribute("data-kb-open");
-  }
-}
-
-function clearDialogViewport(dialog) {
-  if (!dialog) return;
-  dialog.style.removeProperty("--tb-dialog-max-h");
-  dialog.style.removeProperty("--tb-vv-bottom-inset");
-  dialog.removeAttribute("data-kb-open");
-}
-
-function installDialogViewportSync() {
-  if (_viewportSyncInstalled || typeof window === "undefined" || !window.visualViewport) return;
-  _viewportSyncInstalled = true;
-  const syncAll = () => {
-    const openDialogs = document.querySelectorAll("dialog.tb-dialog[open], dialog.modal[open]");
-    for (const dlg of openDialogs) {
-      syncDialogViewport(dlg);
-    }
-  };
-  window.visualViewport.addEventListener("resize", syncAll);
-  window.visualViewport.addEventListener("scroll", syncAll);
-}
 
 function isOutsideDialog(event, dialog) {
   const rect = dialog.getBoundingClientRect();
@@ -60,18 +22,42 @@ function isOutsideDialog(event, dialog) {
 }
 
 /**
- * Safari fallback for <dialog closedby="any"> using pointerdown + pointerup outside-bounds
- * so dragging a text selection onto the backdrop never accidentally closes the dialog.
+ * Safari/Firefox dialog dismiss & smooth exit wiring:
+ * - Intercepts `cancel` (Esc / closedby light-dismiss) and `<form method="dialog">` submits
+ *   when native top-layer exit transitions are unsupported so exit animations play smoothly.
+ * - Provides Safari pointerdown + pointerup outside-bounds fallback for `<dialog closedby="any">`
+ *   so dragging a text selection onto the backdrop never accidentally closes the dialog.
  */
 export function attachBackdropDismiss(dialog) {
   if (!dialog || _backdropWired.has(dialog)) return;
   _backdropWired.add(dialog);
 
   dialog.addEventListener("close", () => {
-    clearDialogViewport(dialog);
+    dialog.removeAttribute("data-kb-open");
+    dialog.removeAttribute("data-closing");
     queueMicrotask(() => {
       dialog.returnValue = "";
     });
+  });
+
+  dialog.addEventListener("cancel", (e) => {
+    if (!e.cancelable || canTransitionTopLayerExit()) return;
+    e.preventDefault();
+    closeDialog(dialog, "cancel");
+  });
+
+  dialog.addEventListener("submit", (e) => {
+    const form = e.target;
+    if (
+      !form ||
+      String(form.getAttribute?.("method") || "").toLowerCase() !== "dialog" ||
+      canTransitionTopLayerExit()
+    ) {
+      return;
+    }
+    e.preventDefault();
+    const val = e.submitter?.value ?? "";
+    closeDialog(dialog, val);
   });
 
   if ("closedBy" in HTMLDialogElement.prototype) return;
@@ -88,49 +74,47 @@ export function attachBackdropDismiss(dialog) {
   });
 }
 
-/** Open a <dialog> as a modal with closedby="any", Safari fallback, and reset returnValue. */
-export function openDialog(dialog) {
+/**
+ * Open a <dialog> as a modal with closedby="any", Safari/Firefox exit & backdrop wiring,
+ * visual-viewport keyboard sync, and optional pointer-aware initial focus.
+ */
+export function openDialog(dialog, { initialFocus = null } = {}) {
   if (!dialog) return;
   if (!dialog.hasAttribute("closedby")) {
     dialog.setAttribute("closedby", "any");
   }
   attachBackdropDismiss(dialog);
-  installDialogViewportSync();
+  const vp = initViewportSync();
   dialog.removeAttribute("data-closing");
   dialog.returnValue = "";
   if (!dialog.open) {
     dialog.showModal();
   }
-  syncDialogViewport(dialog);
+  vp.sync();
+
+  if (initialFocus) {
+    const target =
+      typeof initialFocus === "string" ? dialog.querySelector(initialFocus) : initialFocus;
+    if (target) focusIfFinePointer(target);
+  }
 }
 
 /** Close a <dialog> with smooth fallback exit animation and clean returnValue reset. */
 export function closeDialog(dialog, returnValue = "") {
   if (!dialog || !dialog.open) return;
 
-  const supportsOverlayTransition =
-    typeof CSS !== "undefined" &&
-    typeof CSS.supports === "function" &&
-    CSS.supports("transition-behavior", "allow-discrete") &&
-    CSS.supports("overlay", "auto");
-
-  if (supportsOverlayTransition) {
+  if (canTransitionTopLayerExit()) {
     dialog.close(returnValue);
     return;
   }
 
-  dialog.setAttribute("data-closing", "true");
-  const animations = typeof dialog.getAnimations === "function" ? dialog.getAnimations() : [];
-  if (animations.length === 0) {
-    dialog.removeAttribute("data-closing");
-    dialog.close(returnValue);
-    return;
-  }
-
-  Promise.allSettled(animations.map((a) => a.finished)).then(() => {
-    dialog.removeAttribute("data-closing");
-    if (dialog.open) dialog.close(returnValue);
-  });
+  animateExit(
+    dialog,
+    () => {
+      if (dialog.open) dialog.close(returnValue);
+    },
+    { attr: "data-closing", timeoutMs: 320 },
+  );
 }
 
 /**
@@ -275,7 +259,13 @@ export function confirmDialog({
     };
     dlg.addEventListener("close", onClose);
     openDialog(dlg);
-    if (cancelBtn) cancelBtn.focus();
+    if (cancelBtn) {
+      try {
+        cancelBtn.focus({ preventScroll: true });
+      } catch {
+        cancelBtn.focus();
+      }
+    }
   });
 }
 
@@ -410,4 +400,4 @@ export function initShortcutsDialog({
 }
 
 installCommandPolyfill();
-installDialogViewportSync();
+initViewportSync();

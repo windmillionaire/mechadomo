@@ -1,4 +1,8 @@
-import { disableAutofill as sharedDisableAutofill, tbIcon } from "toolbox-ui";
+import {
+  disableAutofill as sharedDisableAutofill,
+  focusIfFinePointer,
+  tbIcon,
+} from "toolbox-ui";
 import { formatDateRange, formatMoney, formatPlainDate } from "./dates.js";
 import { destroyMap, googleMapsUrl, renderLeafletMap } from "./map_view.js";
 import {
@@ -214,7 +218,7 @@ export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }
     el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Cancel", onClick: onCancel }),
   );
   box.append(form);
-  setTimeout(() => input.focus(), 0);
+  requestAnimationFrame(() => focusIfFinePointer(input));
   return box;
 }
 

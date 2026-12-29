@@ -20,6 +20,12 @@ from toolbox_core.agy_json import (
     strip_json_fences,
     to_json_schema,
 )
+from toolbox_core.app_routes import (
+    make_current_user_dependency,
+    register_advisor_routes,
+    register_auth_routes,
+    register_shell_routes,
+)
 from toolbox_core.auth import (
     DEFAULT_SESSION_MAX_AGE,
     AuthError,
@@ -53,13 +59,18 @@ from toolbox_core.config import (
     WEAK_APP_SECRETS,
     AllowlistPolicy,
     AllowlistPolicyCache,
+    BaseToolboxSettings,
     build_suite_switcher_payload,
+    check_usage_budget,
     default_activity_file,
     derive_suite_app_url,
     find_monorepo_root,
     get_catalog_app_meta,
     get_suite_apps_for_user,
+    load_base_settings,
+    load_base_settings_kwargs,
     load_catalog_suite_apps,
+    parse_csv_emails,
     touch_activity,
     validate_https_runtime,
 )
@@ -139,6 +150,7 @@ from toolbox_core.testing import (
     assert_toolbox_app_contract,
     assert_ux_and_autofill_hygiene,
     audit_close_button_glyphs,
+    audit_js_api_routes,
 )
 from toolbox_core.tz import (
     DEFAULT_TZ,
@@ -157,6 +169,7 @@ from toolbox_core.tz import (
     zoneinfo_or_default,
 )
 from toolbox_core.ui import (
+    app_static_asset_urls,
     create_lab_app,
     get_app_accent,
     get_ui_version_hash,
@@ -177,6 +190,7 @@ from toolbox_core.uploads import (
 
 _UI_EXPORTS: frozenset[str] = frozenset(
     {
+        "app_static_asset_urls",
         "create_lab_app",
         "get_app_accent",
         "get_ui_version_hash",
@@ -217,6 +231,11 @@ __all__ = [
     "resolve_agy_model",
     "strip_json_fences",
     "to_json_schema",
+    # app_routes
+    "make_current_user_dependency",
+    "register_advisor_routes",
+    "register_auth_routes",
+    "register_shell_routes",
     # auth
     "AuthError",
     "DEFAULT_SESSION_MAX_AGE",
@@ -245,15 +264,20 @@ __all__ = [
     # config
     "AllowlistPolicy",
     "AllowlistPolicyCache",
+    "BaseToolboxSettings",
     "DEFAULT_MODEL_DEFAULTS",
     "WEAK_APP_SECRETS",
     "build_suite_switcher_payload",
+    "check_usage_budget",
     "default_activity_file",
     "derive_suite_app_url",
     "find_monorepo_root",
     "get_catalog_app_meta",
     "get_suite_apps_for_user",
+    "load_base_settings",
+    "load_base_settings_kwargs",
     "load_catalog_suite_apps",
+    "parse_csv_emails",
     "touch_activity",
     "validate_https_runtime",
     # csv_safe
@@ -323,6 +347,7 @@ __all__ = [
     "assert_toolbox_app_contract",
     "assert_ux_and_autofill_hygiene",
     "audit_close_button_glyphs",
+    "audit_js_api_routes",
     # tz
     "DEFAULT_TZ",
     "TZ_COOKIE",
@@ -339,6 +364,7 @@ __all__ = [
     "validate_tz",
     "zoneinfo_or_default",
     # ui (re-exported from toolbox_core.ui)
+    "app_static_asset_urls",
     "create_lab_app",
     "get_app_accent",
     "get_ui_version_hash",

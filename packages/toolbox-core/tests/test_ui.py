@@ -40,6 +40,7 @@ EXPECTED_STATIC_FILES = {
     "advisor.css",
     "icons.svg",
     "icons.js",
+    "motion.js",
     "suite.js",
     "dialog.js",
     "toast.js",
@@ -810,6 +811,334 @@ def test_manifest_response_hashes_static_icons_and_rotates_on_change(tmp_path: P
     src2 = r2.json()["icons"][0]["src"]
     assert src2 != src1
     assert client.get(src2).status_code == 200
+
+
+def test_motion_and_mobile_viewport_css_contracts() -> None:
+    tokens_css = (UI_STATIC_DIR / "tokens.css").read_text(encoding="utf-8")
+    base_css = (UI_STATIC_DIR / "base.css").read_text(encoding="utf-8")
+    components_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+
+    # Motion & visualViewport tokens
+    for tok in ("--dur-exit:", "--dur-reduced:", "--ease-standard:", "--ease-exit:", "--tb-vv-height:", "--tb-vv-bottom-inset:", "--tb-vv-offset-top:", "--tb-dialog-max-h:"):
+        assert tok in tokens_css, f"Missing {tok} in tokens.css"
+
+    # Base touch-action, scroll-padding, scroll-margin & containment utilities
+    assert "touch-action: manipulation;" in base_css
+    assert "scroll-padding-block-start:" in base_css
+    assert "scroll-padding-block-end:" in base_css
+    assert "scroll-margin-block:" in base_css
+    assert ".tb-cv-auto" in base_css
+    assert ".tb-contain-paint" in base_css
+
+    # Zero full-page repaint skeleton shimmer; zero backdrop-filter animation on dialog::backdrop
+    assert "background-attachment: fixed" not in components_css
+    backdrop_match = re.search(r"dialog\.tb-dialog::backdrop,\s*dialog\.modal::backdrop\s*\{([^}]+)\}", components_css)
+    assert backdrop_match is not None
+    assert "transition-property: opacity, display, overlay;" in backdrop_match.group(1)
+
+    # Constant-width chip dot, dialog size variants, disclosure, panel swap, progress & mobile bottom nav
+    assert ".tb-chip::before" in components_css
+    assert "dialog.tb-dialog-xl" in components_css
+    assert "dialog.tb-dialog-full" in components_css
+    assert "details.tb-disclosure::details-content" in components_css
+    assert ".tb-panel-swap[data-tb-reveal]" in components_css
+    assert ".tb-progress-fill" in components_css
+    assert "transform: scaleX(var(--progress, 0));" in components_css
+    assert ".tb-mobile-bottom-nav" in components_css
+    assert ".tb-toast[data-closing]" in components_css
+    assert "--tb-vv-bottom-inset" in components_css
+
+    # Mobile advisor drawer uses composited translate/opacity & visual-viewport height
+    assert "block-size: var(--tb-vv-height, 100dvh);" in advisor_css
+    assert "inset-block-start: var(--tb-vv-offset-top, 0px);" in advisor_css
+    assert "translate: -100% 0;" in advisor_css
+    assert "overscroll-behavior: contain;" in advisor_css
+
+    # Lab includes interactive-widget=resizes-content and SW precaches motion.js
+    lab_client = TestClient(create_lab_app())
+    assert "interactive-widget=resizes-content" in lab_client.get("/_toolbox/lab").text
+    sw_body = sw_response("demo").body.decode("utf-8")
+    assert "/motion.js" in sw_body
+
+
+def test_motion_js_primitives_runtime_behavior() -> None:
+    motion_uri = (UI_STATIC_DIR / "motion.js").as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+const listeners = new Map();
+const rootStyle = new Map();
+const rootAttrs = new Map();
+
+function makeListenerTarget() {{
+  const map = new Map();
+  return {{
+    addEventListener(type, fn) {{
+      if (!map.has(type)) map.set(type, new Set());
+      map.get(type).add(fn);
+    }},
+    removeEventListener(type, fn) {{
+      map.get(type)?.delete(fn);
+    }},
+    emit(type, evt = {{}}) {{
+      for (const fn of map.get(type) || []) fn(evt);
+    }},
+  }};
+}}
+
+const vvTarget = makeListenerTarget();
+const winTarget = makeListenerTarget();
+const docTarget = makeListenerTarget();
+
+let mockReducedMotion = false;
+let mockFinePointer = false;
+let mockActiveElement = null;
+
+const visualViewport = {{
+  height: 844,
+  offsetTop: 0,
+  scale: 1,
+  addEventListener: vvTarget.addEventListener,
+  removeEventListener: vvTarget.removeEventListener,
+  emit: vvTarget.emit,
+}};
+
+globalThis.window = {{
+  innerWidth: 390,
+  innerHeight: 844,
+  scrollX: 0,
+  scrollY: 0,
+  visualViewport,
+  location: {{ hostname: "example.test" }},
+  addEventListener: winTarget.addEventListener,
+  removeEventListener: winTarget.removeEventListener,
+  matchMedia: (q) => ({{
+    get matches() {{
+      if (q.includes("prefers-reduced-motion")) return mockReducedMotion;
+      if (q.includes("pointer: fine")) return mockFinePointer;
+      return false;
+    }},
+  }}),
+  requestAnimationFrame: (cb) => setTimeout(() => cb(Date.now()), 0),
+  cancelAnimationFrame: (id) => clearTimeout(id),
+  setTimeout,
+  clearTimeout,
+}};
+
+globalThis.document = {{
+  documentElement: {{
+    clientWidth: 390,
+    clientHeight: 844,
+    style: {{
+      setProperty: (k, v) => rootStyle.set(k, String(v)),
+      removeProperty: (k) => rootStyle.delete(k),
+    }},
+    setAttribute: (k, v) => rootAttrs.set(k, String(v)),
+    removeAttribute: (k) => rootAttrs.delete(k),
+    getAttribute: (k) => rootAttrs.get(k) ?? null,
+  }},
+  body: {{}},
+  get activeElement() {{ return mockActiveElement; }},
+  querySelectorAll: () => [],
+  addEventListener: docTarget.addEventListener,
+  removeEventListener: docTarget.removeEventListener,
+}};
+
+const {{
+  animateExit,
+  commitTransition,
+  createQueryEpoch,
+  focusIfFinePointer,
+  initViewportSync,
+  preserveViewportState,
+  rafThrottle,
+  scrollIntoViewSafe,
+}} = await import({json.dumps(motion_uri)});
+
+// 1. commitTransition: microtask batching, re-entrancy, and error isolation
+const order = [];
+const p1 = commitTransition(() => {{
+  order.push("a");
+  commitTransition(() => order.push("a-nested"));
+}});
+const p2 = commitTransition(() => {{
+  order.push("b-throws");
+  throw new Error("boom");
+}});
+const p3 = commitTransition(() => order.push("c"));
+assert.deepEqual(await Promise.all([p1, p2, p3]), [true, false, true]);
+assert.deepEqual(order, ["a", "a-nested", "b-throws", "c"]);
+
+// 2. createQueryEpoch: monotonic epoch + AbortController
+const qe = createQueryEpoch();
+const q1 = qe.next();
+assert.equal(q1.isCurrent(), true);
+const q2 = qe.next();
+assert.equal(q1.isCurrent(), false);
+assert.equal(q1.signal.aborted, true);
+assert.equal(q2.isCurrent(), true);
+assert.equal(qe.isCurrent(q2.epoch), true);
+qe.abort();
+assert.equal(q2.isCurrent(), false);
+
+// 3. focusIfFinePointer: skips on coarse touch, focuses with preventScroll on desktop
+let focusedOpts = null;
+const fakeInput = {{
+  tagName: "INPUT",
+  type: "text",
+  focus: (opts) => {{ focusedOpts = opts; }},
+}};
+mockFinePointer = false;
+assert.equal(focusIfFinePointer(fakeInput), false);
+assert.equal(focusedOpts, null);
+mockFinePointer = true;
+assert.equal(focusIfFinePointer(fakeInput), true);
+assert.deepEqual(focusedOpts, {{ preventScroll: true }});
+
+// 4. scrollIntoViewSafe: downgrades smooth -> instant under reduced motion
+let scrollArgs = null;
+const fakeTarget = {{ scrollIntoView: (opts) => {{ scrollArgs = opts; }} }};
+mockReducedMotion = false;
+scrollIntoViewSafe(fakeTarget, {{ block: "center" }});
+assert.equal(scrollArgs.behavior, "smooth");
+mockReducedMotion = true;
+scrollIntoViewSafe(fakeTarget, {{ block: "center" }});
+assert.equal(scrollArgs.behavior, "instant");
+
+// 5. animateExit: immediate when no animations; aborts if re-opened mid-exit
+const exitAttrs = new Map();
+let exitDone = 0;
+const instantEl = {{
+  setAttribute: (k, v) => exitAttrs.set(k, v),
+  removeAttribute: (k) => exitAttrs.delete(k),
+  hasAttribute: (k) => exitAttrs.has(k),
+  getAnimations: () => [],
+}};
+await animateExit(instantEl, () => {{ exitDone += 1; }});
+assert.equal(exitDone, 1);
+assert.equal(exitAttrs.has("data-closing"), false);
+
+let finishAnim;
+const animPromise = new Promise((r) => {{ finishAnim = r; }});
+let reopenedDone = 0;
+const reopeningEl = {{
+  setAttribute: (k, v) => exitAttrs.set(k, v),
+  removeAttribute: (k) => exitAttrs.delete(k),
+  hasAttribute: (k) => exitAttrs.has(k),
+  getAnimations: () => [{{ finished: animPromise }}],
+}};
+const exitP = animateExit(reopeningEl, () => {{ reopenedDone += 1; }}, {{ timeoutMs: 500 }});
+// Simulate re-open removing data-closing before animation finishes
+reopeningEl.removeAttribute("data-closing");
+finishAnim();
+assert.equal(await exitP, false);
+assert.equal(reopenedDone, 0);
+
+// 6. initViewportSync: desktop resize safety + iOS pan-bounce immunity + pinch-zoom guard + Android resizes-content
+mockFinePointer = true;
+const vp = initViewportSync();
+assert.equal(vp.getState().kbOpen, false);
+assert.equal(rootStyle.get("--tb-vv-height"), "844px");
+assert.equal(rootStyle.get("--tb-vv-bottom-inset"), "0px");
+
+// Desktop window resized shorter while unfocused, then input focused -> MUST NOT latch kbOpen!
+window.innerHeight = 620;
+visualViewport.height = 620;
+vp.sync();
+mockActiveElement = fakeInput;
+vp.sync();
+assert.equal(vp.getState().kbOpen, false);
+assert.equal(rootAttrs.has("data-kb-open"), false);
+
+// Desktop window resized shorter while input already focused -> still MUST NOT latch kbOpen!
+window.innerHeight = 460;
+visualViewport.height = 460;
+vp.sync();
+assert.equal(vp.getState().kbOpen, false);
+
+// Reset to coarse touch mobile viewport
+mockActiveElement = null;
+mockFinePointer = false;
+window.innerHeight = 844;
+visualViewport.height = 844;
+visualViewport.offsetTop = 0;
+vp.sync();
+
+// iOS Safari opens keyboard (layoutH stays 844, vv.height shrinks to 500)
+mockActiveElement = fakeInput;
+visualViewport.height = 500;
+visualViewport.offsetTop = 0;
+vp.sync();
+assert.equal(vp.getState().kbOpen, true);
+assert.equal(rootAttrs.get("data-kb-open"), "true");
+assert.equal(rootStyle.get("--tb-vv-bottom-inset"), "344px");
+
+// iOS Safari pans visual viewport (vv.offsetTop = 320) -> kbOpen MUST stay true (no pan-bounce!)
+visualViewport.offsetTop = 320;
+vp.sync();
+assert.equal(vp.getState().kbOpen, true);
+assert.equal(rootAttrs.get("data-kb-open"), "true");
+assert.equal(rootStyle.get("--tb-vv-offset-top"), "320px");
+
+// Pinch-zoom (vv.scale = 1.5) -> ignored completely
+visualViewport.scale = 1.5;
+visualViewport.height = 300;
+vp.sync();
+assert.equal(rootStyle.get("--tb-vv-height"), "500px");
+
+// Keyboard closes on iOS -> returns to closed state
+visualViewport.scale = 1;
+visualViewport.height = 844;
+visualViewport.offsetTop = 0;
+mockActiveElement = null;
+vp.sync();
+assert.equal(vp.getState().kbOpen, false);
+assert.equal(rootAttrs.has("data-kb-open"), false);
+
+// Android Chrome with interactive-widget=resizes-content (layoutH AND vv.height both shrink to 520)
+mockActiveElement = fakeInput;
+window.innerHeight = 520;
+visualViewport.height = 520;
+vp.sync();
+assert.equal(vp.getState().kbOpen, true);
+assert.equal(rootStyle.get("--tb-vv-bottom-inset"), "0px");
+vp.destroy();
+
+// 7. preserveViewportState: restores scroll offsets and focus across DOM rebuild
+const scroller = {{
+  scrollTop: 240,
+  scrollLeft: 12,
+  scrollHeight: 1200,
+  clientHeight: 400,
+  scrollWidth: 600,
+  clientWidth: 400,
+  contains: () => true,
+  querySelector: () => replacementBtn,
+}};
+let restoredFocus = false;
+const replacementBtn = {{ focus: (opts) => {{ restoredFocus = opts?.preventScroll === true; }} }};
+mockActiveElement = {{ id: "row-btn-4", isConnected: true }};
+preserveViewportState(scroller, () => {{
+  mockActiveElement.isConnected = false;
+  scroller.scrollTop = 0;
+  scroller.scrollLeft = 0;
+}});
+assert.equal(scroller.scrollTop, 240);
+assert.equal(scroller.scrollLeft, 12);
+assert.equal(restoredFocus, true);
+
+// 8. rafThrottle: coalesces multiple calls into one
+let calls = [];
+const throttled = rafThrottle((x) => calls.push(x));
+throttled(1);
+throttled(2);
+throttled(3);
+throttled.flush();
+assert.deepEqual(calls, [3]);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"motion.js runtime test failed:\n{res.stderr}\n{res.stdout}"
 
 
 def test_pyproject_packages_toolbox_core_ui() -> None:

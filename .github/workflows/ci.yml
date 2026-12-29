@@ -40,7 +40,14 @@ jobs:
           '
           uv pip install --python .venv/bin/python -e ".[dev]" -e packages/toolbox-core -r /tmp/app-deps.txt
 
-      - name: Run ruff, node --check, and pytest across suite, core, and all bundled apps
+      - name: Typecheck, lint, and test Cloudflare Worker (also installs oxlint for suite JS lint)
+        working-directory: worker
+        run: |
+          npm ci
+          npm run check
+          npm test
+
+      - name: Run ruff, node --check, oxlint, and pytest across suite, core, and all bundled apps
         run: |
           APPS=$(.venv/bin/python -c 'import json; print(" ".join(f"--app {k}" for k in json.load(open("catalog.json"))["apps"]))')
           ./setup.sh test $APPS
@@ -49,10 +56,3 @@ jobs:
         run: |
           sh -n setup.sh
           bash -n host/setup-firewall.sh host/devbox-idle-shutdown
-
-      - name: Typecheck, lint, and test Cloudflare Worker
-        working-directory: worker
-        run: |
-          npm ci
-          npm run check
-          npm test

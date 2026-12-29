@@ -18,6 +18,7 @@ import {
   fetchBootstrap,
   flashAutofilled,
   flushPendingUndoCommits,
+  focusIfFinePointer,
   initAdvisorDrawer,
   initChatAutoScroll,
   initChatComposer,
@@ -25,6 +26,7 @@ import {
   initPaneResizer,
   initShortcutsDialog,
   openDialog,
+  preserveViewportState,
   purgeOnSignOut,
   renderLiveActivity,
   renderMarkdown,
@@ -32,8 +34,10 @@ import {
   renderProposalCard,
   renderTurnFooter,
   sanitizeStreamingProposals,
+  scrollIntoViewSafe,
   showToast as tbShowToast,
   showUndoToast,
+  swapPanel,
   syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
@@ -485,14 +489,16 @@ function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHistory = f
     const active = btn.dataset.tab === tabKey;
     btn.setAttribute("aria-selected", active ? "true" : "false");
     if (active && mobileMedia.matches) {
-      btn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+      scrollIntoViewSafe(btn, { inline: "center", block: "nearest", behavior: "smooth" });
     }
   });
   const showDossier = Boolean(state.selectedOrgId);
-  ["overview", "orgs", "ledger", "thesis"].forEach((k) => {
-    $(`panel-${k}`).hidden = showDossier || k !== tabKey;
+  swapPanel(document.querySelector(".workspace-main, .main-pane"), () => {
+    ["overview", "orgs", "ledger", "thesis"].forEach((k) => {
+      $(`panel-${k}`).hidden = showDossier || k !== tabKey;
+    });
+    $("panel-org-detail").hidden = !showDossier;
   });
-  $("panel-org-detail").hidden = !showDossier;
   const scopeBar = $("scope-filter-bar");
   if (scopeBar) {
     scopeBar.hidden = showDossier || !(tabKey === "overview" || tabKey === "ledger");
@@ -790,6 +796,14 @@ function getFilteredOrgs() {
 }
 
 function renderOrgsTable() {
+  preserveViewportState(
+    document.querySelector(".workspace-main, .main-pane"),
+    _renderOrgsTableInner,
+    { focusContainer: $("panel-orgs") },
+  );
+}
+
+function _renderOrgsTableInner() {
   const tbody = $("orgs-tbody");
   tbody.replaceChildren();
   const orgs = state.overview?.organizations || [];
@@ -959,6 +973,14 @@ function renderOrgsTable() {
 }
 
 function renderLedgerTables() {
+  preserveViewportState(
+    document.querySelector(".workspace-main, .main-pane"),
+    _renderLedgerTablesInner,
+    { focusContainer: $("panel-ledger") },
+  );
+}
+
+function _renderLedgerTablesInner() {
   const q = state.ledgerSearch.trim().toLowerCase();
 
   // Grants Ledger
@@ -2548,8 +2570,7 @@ function openAddOrgModal() {
   $("propublica-picker").replaceChildren();
   switchOrgModalTab("profile");
   resetAutofillCtrl(orgAutofillCtrl, { mode: "autofill" });
-  openModal($("org-modal"));
-  $("org-autofill-text")?.focus();
+  openModal($("org-modal"), { initialFocus: $("org-autofill-text") });
 }
 
 function switchOrgModalTab(tabKey) {
@@ -2558,8 +2579,10 @@ function switchOrgModalTab(tabKey) {
     const active = btn.dataset.modalTab === tabKey;
     btn.setAttribute("aria-selected", active ? "true" : "false");
   });
-  ["analysis", "scorecard", "profile"].forEach((k) => {
-    $(`org-modal-pane-${k}`).hidden = k !== tabKey;
+  swapPanel($("org-modal"), () => {
+    ["analysis", "scorecard", "profile"].forEach((k) => {
+      $(`org-modal-pane-${k}`).hidden = k !== tabKey;
+    });
   });
 }
 
@@ -2856,12 +2879,9 @@ function openGrantModal(grant = null, { defaultOrgName = "", initialMode = "", a
   $("gr-memo").value = grant?.memo || "";
   const mode = initialMode || (isEdit ? "manual" : "autofill");
   resetAutofillCtrl(grantAutofillCtrl, { mode, banner: autofillBanner });
-  openModal($("grant-modal"));
-  if (mode === "autofill") {
-    $("grant-autofill-text")?.focus();
-  } else {
-    $("gr-org-name")?.focus();
-  }
+  openModal($("grant-modal"), {
+    initialFocus: mode === "autofill" ? $("grant-autofill-text") : $("gr-org-name"),
+  });
 }
 
 function openContribModal(contrib = null, { initialMode = "", autofillBanner = "" } = {}) {
@@ -2877,12 +2897,9 @@ function openContribModal(contrib = null, { initialMode = "", autofillBanner = "
   $("cn-memo").value = contrib?.memo || "";
   const mode = initialMode || (isEdit ? "manual" : "autofill");
   resetAutofillCtrl(contribAutofillCtrl, { mode, banner: autofillBanner });
-  openModal($("contrib-modal"));
-  if (mode === "autofill") {
-    $("contrib-autofill-text")?.focus();
-  } else {
-    $("cn-symbol")?.focus();
-  }
+  openModal($("contrib-modal"), {
+    initialFocus: mode === "autofill" ? $("contrib-autofill-text") : $("cn-symbol"),
+  });
 }
 
 function openSlateModal(slate = null) {
@@ -3776,11 +3793,11 @@ function wireEvents() {
     if (isModifiedLinkClick(e)) return;
     e.preventDefault();
     const oid = state.activeOrgId;
-    $("org-modal").close();
+    closeDialog($("org-modal"));
     if (oid) openOrgDossier(oid, { pushHistory: true });
   });
-  $("org-modal-close-btn").addEventListener("click", () => $("org-modal").close());
-  $("org-modal-done-btn").addEventListener("click", () => $("org-modal").close());
+  $("org-modal-close-btn").addEventListener("click", () => closeDialog($("org-modal")));
+  $("org-modal-done-btn").addEventListener("click", () => closeDialog($("org-modal")));
   $("org-modal-ai-audit-btn").addEventListener("click", () => {
     const org = (state.overview?.organizations || []).find((o) => o.id === state.activeOrgId);
     if (org) promptOrgAiAudit(org);
@@ -3808,7 +3825,7 @@ function wireEvents() {
         body: payload,
       });
       state.pendingOrgNotes = "";
-      $("org-modal").close();
+      closeDialog($("org-modal"));
       showToast({
         message: created.created === false
           ? `Updated existing organization "${created.name}".`
@@ -4013,7 +4030,7 @@ function wireEvents() {
     if (!ok) return;
     const deletedId = state.activeOrgId;
     await apiFetch(`/api/orgs/${deletedId}`, { method: "DELETE" });
-    $("org-modal").close();
+    closeDialog($("org-modal"));
     if (state.selectedOrgId === deletedId) {
       switchTab("orgs", { pushHistory: true });
     }
@@ -4107,7 +4124,7 @@ function wireEvents() {
     } else {
       await apiFetch("/api/grants", { method: "POST", body });
     }
-    $("grant-modal").close();
+    closeDialog($("grant-modal"));
     showToast({ message: state.editingGrantId ? "Updated grant." : "Recorded grant." });
     await refreshAll();
   });
@@ -4128,7 +4145,7 @@ function wireEvents() {
     } else {
       await apiFetch("/api/contributions", { method: "POST", body });
     }
-    $("contrib-modal").close();
+    closeDialog($("contrib-modal"));
     showToast({ message: state.editingContribId ? "Updated DAF contribution." : "Logged DAF contribution." });
     await refreshAll();
   });
@@ -4143,7 +4160,7 @@ function wireEvents() {
         notes: $("ck-notes").value.trim(),
       },
     });
-    $("checkpoint-modal").close();
+    closeDialog($("checkpoint-modal"));
     showToast({ message: "Saved DAF balance checkpoint." });
     await refreshAll();
   });
@@ -4168,7 +4185,7 @@ function wireEvents() {
     } else {
       await apiFetch("/api/slates", { method: "POST", body });
     }
-    $("slate-modal").close();
+    closeDialog($("slate-modal"));
     showToast({ message: "Saved Grant Slate." });
     await refreshAll();
   });

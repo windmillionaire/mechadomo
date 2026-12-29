@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
@@ -84,7 +84,7 @@
 
     <div class="workspace artifact-collapsed" data-mobile-view="chat">
       <!-- Left Sidebar -->
-      <aside id="sidebar" class="sidebar studio-sidebar no-print" aria-label="Topics and files">
+      <aside id="sidebar" class="sidebar studio-sidebar tb-panel-swap no-print" aria-label="Topics and files">
         <div class="sidebar-header">
           <button id="new-topic-btn" type="button" class="btn btn-primary full-width">
             <tb-icon name="plus" size="sm"></tb-icon>
@@ -187,7 +187,7 @@
       </aside>
 
       <!-- Center Chat Pane -->
-      <main class="chat-pane">
+      <main class="chat-pane tb-panel-swap">
         <div id="topic-bar" class="topic-bar no-print" hidden>
           <div class="topic-controls">
             <label class="inline-control" for="model-select">
@@ -339,7 +339,7 @@
       ></div>
 
       <!-- Right Artifact & File Preview Pane -->
-      <section class="artifact-pane studio-right-pane no-print" aria-label="Study artifact preview">
+      <section class="artifact-pane studio-right-pane tb-panel-swap no-print" aria-label="Study artifact preview">
         <div class="artifact-header">
           <div id="artifact-tabs" class="artifact-tabs"></div>
           <div class="artifact-actions">
@@ -492,7 +492,7 @@
         <p id="practice-test-dialog-topic" class="muted tiny"></p>
         <label class="field" for="test-count-select">
           <span>Number of questions</span>
-          <select id="test-count-select" name="question_count" autofocus>
+          <select id="test-count-select" name="question_count">
             <option value="5" selected>5 questions (Quick check)</option>
             <option value="8">8 questions (Standard)</option>
             <option value="12">12 questions (Full exam)</option>
@@ -551,7 +551,7 @@
       </div>
       <div class="tb-dialog-foot">
         <form method="dialog" autocomplete="off">
-          <button type="submit" value="close" class="btn btn-primary" autofocus><span>Close</span></button>
+          <button type="submit" value="close" class="btn btn-primary"><span>Close</span></button>
         </form>
       </div>
     </div>

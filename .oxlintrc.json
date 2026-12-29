@@ -1,0 +1,29 @@
+{
+  "$schema": "./worker/node_modules/oxlint/configuration_schema.json",
+  "env": {
+    "browser": true,
+    "es2024": true,
+    "serviceworker": true
+  },
+  "globals": {
+    "google": "readonly",
+    "L": "readonly",
+    "katex": "readonly",
+    "renderMathInElement": "readonly",
+    "Chart": "readonly",
+    "Temporal": "readonly",
+    "__TOOLBOX_SW__": "readonly",
+    "toolboxSw": "readonly"
+  },
+  "categories": {
+    "correctness": "off"
+  },
+  "rules": {
+    "no-undef": "error",
+    "no-redeclare": "error",
+    "no-dupe-keys": "error",
+    "no-const-assign": "error",
+    "no-unreachable": "error",
+    "no-duplicate-case": "error"
+  }
+}

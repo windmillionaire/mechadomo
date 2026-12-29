@@ -354,9 +354,17 @@
   }
 
   .cause-bar-fill {
+    inline-size: 100%;
     block-size: 100%;
     border-radius: 6px;
-    transition: width 220ms ease;
+    transform-origin: left center;
+    transform: scaleX(var(--bar-scale, 0));
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .cause-bar-fill {
+      transition: transform 220ms var(--ease-standard);
+    }
   }
 
   .cause-target-marker {
@@ -1022,15 +1030,7 @@
     }
   }
 
-  /* ── Org Detail Modal Sub-Tabs & Wide Layout ── */
-  dialog.tb-dialog.modal-lg {
-    inline-size: min(880px, calc(100vw - 24px));
-    max-block-size: min(92dvh, 860px);
-  }
-
-  dialog.tb-dialog.modal-lg > .modal-shell {
-    max-block-size: min(92dvh, 860px);
-  }
+  /* ── Org Detail Modal Sub-Tabs & Wide Layout (sizing/bottom-sheet handled by shared dialog.tb-dialog-xl) ── */
 
   .modal-head-info {
     flex: 1 1 220px;

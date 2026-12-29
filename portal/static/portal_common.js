@@ -8,6 +8,7 @@ import {
   disableAutofill,
   initGoogleSignIn,
   openDialog,
+  scrollIntoViewSafe,
   showToast,
   tbIcon,
 } from "toolbox-ui";
@@ -18,6 +19,7 @@ export {
   closeDialog,
   disableAutofill,
   openDialog,
+  scrollIntoViewSafe,
   showToast,
   tbIcon,
 };
@@ -251,11 +253,18 @@ export function wireToggleAllControl({
     const items = [...container.querySelectorAll(rowSelector)];
     if (items.length === 0) return;
     const expand = button.getAttribute("aria-expanded") !== "true";
+    // Skip animating dozens of simultaneous block-size disclosures on bulk toggle
+    container.setAttribute("data-no-animate", "");
     for (const details of items) {
       details.open = expand;
       if (typeof onRowToggled === "function") onRowToggled(details, expand);
     }
     sync();
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        container.removeAttribute("data-no-animate");
+      });
+    });
   }
 
   if ("CommandEvent" in window) {
@@ -296,9 +305,8 @@ export async function copyPromptText(button, text) {
     if (message === lastCopyMessage) message += "\u00A0";
     lastCopyMessage = message;
     if (tip) tip.textContent = "";
-    void button.offsetWidth;
-    button.setAttribute(ok ? "data-copied" : "data-failed", "");
     requestAnimationFrame(() => {
+      button.setAttribute(ok ? "data-copied" : "data-failed", "");
       if (tip) tip.textContent = message;
     });
     copyTimers.set(

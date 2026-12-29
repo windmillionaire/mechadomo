@@ -567,7 +567,14 @@
   .donut-slice {
     cursor: pointer;
     outline: none;
-    transition: stroke-width 140ms ease, opacity 140ms ease, filter 140ms ease;
+    transform-box: fill-box;
+    transform-origin: center;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .donut-slice {
+      transition: transform var(--dur-fast) var(--ease-standard), opacity var(--dur-fast) ease, filter var(--dur-fast) ease;
+    }
   }
 
   .donut-svg.has-hover .donut-slice:not(.is-active) {
@@ -577,7 +584,7 @@
   .donut-slice:hover,
   .donut-slice:focus-visible,
   .donut-slice.is-active {
-    stroke-width: 31;
+    transform: scale(1.035);
     opacity: 1;
     filter: brightness(1.06);
   }
@@ -1293,7 +1300,7 @@
   }
 
   .tx-ledger-wrapper {
-    max-block-size: min(760px, 76vh);
+    max-block-size: min(760px, 76dvh);
   }
 
   .sort-btn {
@@ -1704,7 +1711,7 @@
   }
 
   .rules-table-wrapper {
-    max-block-size: min(480px, 60vh);
+    max-block-size: min(480px, 60dvh);
   }
 
   .rules-table-wrapper .col-act {
@@ -1901,7 +1908,7 @@
   }
 
   .cat-review-wrapper {
-    max-block-size: min(56vh, 520px);
+    max-block-size: min(56dvh, 520px);
   }
 
   .cat-inspect-btn {
@@ -2050,11 +2057,14 @@
 
   .cat-picker-menu {
     position: fixed;
+    inset: auto;
+    margin: 0;
     z-index: 200;
     min-width: 235px;
     max-width: min(320px, calc(100vw - 1.5rem));
     max-height: 260px;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 0.3rem;
     border-radius: var(--radius-sm);
     border: 1px solid var(--border);
@@ -2063,6 +2073,10 @@
     box-shadow: var(--shadow-overlay);
     display: grid;
     gap: 2px;
+  }
+
+  .cat-picker-menu[hidden] {
+    display: none;
   }
 
   .cat-picker-option {

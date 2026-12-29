@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
@@ -367,7 +367,7 @@
               </button>
             </div>
 
-            <div id="shelf-filters-drawer" class="card-well shelf-filters-drawer" hidden>
+            <div id="shelf-filters-drawer" class="card-well shelf-filters-drawer tb-panel-swap" hidden>
               <div id="shelf-rating-pills" class="shelf-rating-pills" role="group" aria-label="Filter by rating"></div>
               <div id="shelf-genre-pills" class="tb-chip-bar shelf-genre-pills" role="group" aria-label="Filter by genre"></div>
               <div id="shelf-filters-footer" class="shelf-filters-footer" hidden>
@@ -467,7 +467,7 @@
         </section>
 
         <!-- Mobile Bottom Nav -->
-        <nav class="mobile-bottom-nav no-print" aria-label="Mobile sections">
+        <nav class="tb-mobile-bottom-nav mobile-bottom-nav no-print" aria-label="Mobile sections">
           <button type="button" class="mobile-nav-btn active" data-tab="explore" aria-current="page"><span>Suggestions</span></button>
           <button type="button" class="mobile-nav-btn" data-tab="shelf"><span>Library</span></button>
           <button type="button" class="mobile-nav-btn" data-tab="taste"><span>Settings</span></button>
@@ -503,7 +503,6 @@
           id="add-item-text"
           class="tb-textarea"
           rows="2"
-          autofocus
           placeholder="Title, link, details..."
           autocomplete="off"
           data-1p-ignore="true"
