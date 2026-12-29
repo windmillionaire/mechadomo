@@ -3,12 +3,12 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-import threading
 import uuid
-from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from toolbox_core.sqlite import SQLiteDatabase
 
 DEFAULT_CAUSE_BUCKETS: tuple[dict[str, Any], ...] = (
     {
@@ -107,29 +107,32 @@ def slugify_cause(name: str) -> str:
     return (s or "cause")[:40]
 
 
-class Database:
+_SAMPLE_SETTINGS = {
+    "daf_provider": "Schwab Charitable / DAFgiving360",
+    "annual_giving_target_usd": 36000.0,
+    "target_pct_of_portfolio": 1.5,
+    "review_cadence_months": 12,
+    "marginal_fed_state_rate_pct": 37.0,
+    "ltcg_rate_pct": 23.8,
+    "thesis_notes": (
+        "- Target 50% evidence-backed global health/poverty, 20% local direct aid, "
+        "10% climate policy, 10% open knowledge/civic, 10% experimental/animal welfare.\n"
+        "- Fund DAF monthly via low-basis appreciated shares (held >1 yr) to avoid LTCG.\n"
+        "- Re-audit every active recipient at least once every 12 months; challenge orgs "
+        "holding >36 months of unspent reserves or lacking outcome evidence."
+    ),
+    "is_sample_data": True,
+}
+
+_SAMPLE_TABLES = ("grants", "contributions", "daf_checkpoints", "grant_slates", "org_audits", "organizations")
+
+
+class Database(SQLiteDatabase):
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
+        super().__init__(db_path, serialize=True)
         self._init_db()
 
-    @contextmanager
-    def _conn(self):
-        with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=30.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA foreign_keys = ON;")
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("PRAGMA busy_timeout = 10000;")
-            try:
-                yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+    _conn = SQLiteDatabase._connect
 
     def _init_db(self) -> None:
         with self._conn() as conn:
@@ -156,6 +159,12 @@ class Database:
                     thesis_notes TEXT NOT NULL DEFAULT '',
                     is_sample_data INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS sample_settings (
+                    user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                    original_json TEXT NOT NULL,
+                    seeded_json TEXT NOT NULL
                 );
 
                 CREATE TABLE IF NOT EXISTS cause_buckets (
@@ -380,6 +389,13 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_usage_user_month ON usage_ledger(user_id, month_key);
                 """
             )
+
+            if not any(r["name"] == "paired_fingerprint" for r in conn.execute("PRAGMA table_info(contributions)")):
+                conn.execute("ALTER TABLE contributions ADD COLUMN paired_fingerprint TEXT NOT NULL DEFAULT ''")
+            for table in _SAMPLE_TABLES:
+                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
+                if "is_sample" not in cols:
+                    conn.execute(f"ALTER TABLE {table} ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0")
 
     # ── Users & Defaults ─────────────────────────────────────────────────────
 
@@ -789,7 +805,7 @@ class Database:
                 clean["updated_at"] = utc_now_iso()
                 cols = ", ".join(f"{k} = ?" for k in clean)
                 conn.execute(
-                    f"UPDATE organizations SET {cols} WHERE id = ? AND user_id = ?",
+                    f"UPDATE organizations SET {cols}, is_sample = 0 WHERE id = ? AND user_id = ?",
                     list(clean.values()) + [org_id, user_id],
                 )
         return self.get_org(user_id, org_id)
@@ -1282,7 +1298,7 @@ class Database:
             if clean:
                 cols = ", ".join(f"{k} = ?" for k in clean)
                 conn.execute(
-                    f"UPDATE grants SET {cols} WHERE id = ? AND user_id = ?",
+                    f"UPDATE grants SET {cols}, is_sample = 0 WHERE id = ? AND user_id = ?",
                     list(clean.values()) + [grant_id, user_id],
                 )
             row = conn.execute(
@@ -1452,7 +1468,7 @@ class Database:
             if clean:
                 cols = ", ".join(f"{k} = ?" for k in clean)
                 conn.execute(
-                    f"UPDATE contributions SET {cols} WHERE id = ? AND user_id = ?",
+                    f"UPDATE contributions SET {cols}, is_sample = 0 WHERE id = ? AND user_id = ?",
                     list(clean.values()) + [contrib_id, user_id],
                 )
             row = dict(conn.execute("SELECT * FROM contributions WHERE id = ?", (contrib_id,)).fetchone())
@@ -1470,73 +1486,25 @@ class Database:
             )
             return cur.rowcount > 0
 
-    def existing_contribution_fingerprints(self, user_id: str) -> set[str]:
+    def contribution_import_rows(self, user_id: str) -> list[dict[str, Any]]:
         with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT fingerprint FROM contributions WHERE user_id = ? AND fingerprint != ''", (user_id,)
-            ).fetchall()
-            return {r["fingerprint"] for r in rows}
+            return [dict(r) for r in conn.execute(
+                """SELECT c.id, c.fingerprint, c.paired_fingerprint, c.contrib_date, c.date_estimated,
+                          c.symbol, c.shares, c.fmv_usd, c.cost_basis_usd, b.detected_format
+                   FROM contributions c JOIN import_batches b ON b.id = c.import_batch_id
+                   WHERE c.user_id = ? AND c.is_sample = 0 ORDER BY c.rowid""",
+                (user_id,),
+            )]
 
-    def backfill_estimated_contribution_date(
-        self,
-        user_id: str,
-        *,
-        symbol: str,
-        shares: float,
-        real_date: str,
-        fmv_hint: float | None = None,
-    ) -> str | None:
-        """If an estimated-date contribution matches (symbol, shares), backfill its real transfer date (closest FMV first)."""
-        sym = symbol.strip().upper()
-        if not sym or not shares or not real_date:
-            return None
+    def pair_contribution(self, user_id: str, row: dict[str, Any]) -> None:
         with self._conn() as conn:
-            if fmv_hint is not None and fmv_hint > 0:
-                row = conn.execute(
-                    """
-                    SELECT id FROM contributions
-                    WHERE user_id = ? AND date_estimated = 1 AND UPPER(symbol) = ?
-                      AND shares IS NOT NULL AND ABS(shares - ?) < 0.001
-                    ORDER BY ABS(fmv_usd - ?) ASC, created_at ASC LIMIT 1
-                    """,
-                    (user_id, sym, float(shares), float(fmv_hint)),
-                ).fetchone()
-            else:
-                row = conn.execute(
-                    """
-                    SELECT id FROM contributions
-                    WHERE user_id = ? AND date_estimated = 1 AND UPPER(symbol) = ?
-                      AND shares IS NOT NULL AND ABS(shares - ?) < 0.001
-                    ORDER BY created_at ASC LIMIT 1
-                    """,
-                    (user_id, sym, float(shares)),
-                ).fetchone()
-            if not row:
-                return None
             conn.execute(
-                "UPDATE contributions SET contrib_date = ?, date_estimated = 0 WHERE id = ?",
-                (real_date[:10], row["id"]),
+                """UPDATE contributions SET contrib_date = ?, date_estimated = 0, paired_fingerprint = ?,
+                          fmv_usd = ?, cost_basis_usd = ?
+                   WHERE user_id = ? AND id = ?""",
+                (row["contrib_date"], row["paired_fingerprint"], row["fmv_usd"],
+                 row.get("cost_basis_usd"), user_id, row["id"]),
             )
-            return row["id"]
-
-    def has_dated_contribution(
-        self, user_id: str, *, contrib_date: str, symbol: str, shares: float
-    ) -> bool:
-        """Return True if a non-estimated contribution already matches (date, symbol, shares)."""
-        sym = symbol.strip().upper()
-        if not contrib_date or not sym or not shares:
-            return False
-        with self._conn() as conn:
-            row = conn.execute(
-                """
-                SELECT 1 FROM contributions
-                WHERE user_id = ? AND date_estimated = 0 AND contrib_date = ?
-                  AND UPPER(symbol) = ? AND shares IS NOT NULL AND ABS(shares - ?) < 0.001
-                LIMIT 1
-                """,
-                (user_id, contrib_date[:10], sym, float(shares)),
-            ).fetchone()
-            return row is not None
 
     # ── DAF Checkpoints ──────────────────────────────────────────────────────
 
@@ -1578,7 +1546,7 @@ class Database:
             if existing:
                 cid = existing["id"]
                 conn.execute(
-                    "UPDATE daf_checkpoints SET balance_usd = ?, holdings_json = ?, notes = ? WHERE id = ?",
+                    "UPDATE daf_checkpoints SET is_sample = 0, balance_usd = ?, holdings_json = ?, notes = ? WHERE id = ?",
                     (round(max(0.0, float(balance_usd)), 2), h_json, notes.strip()[:500], cid),
                 )
             else:
@@ -1708,7 +1676,7 @@ class Database:
                     raise ValueError("Grant slate not found.")
                 sid = slate_id
                 conn.execute(
-                    "UPDATE grant_slates SET title = ?, target_budget_usd = ?, notes = ?, updated_at = ? WHERE id = ?",
+                    "UPDATE grant_slates SET is_sample = 0, title = ?, target_budget_usd = ?, notes = ?, updated_at = ? WHERE id = ?",
                     (title.strip()[:140], max(0.0, float(target_budget_usd)), notes.strip()[:1000], now, sid),
                 )
                 if items is not None:
@@ -2099,8 +2067,90 @@ class Database:
                     return True
         return False
 
+    def _mark_legacy_samples(self, conn: sqlite3.Connection, user_id: str) -> None:
+        # Old workspaces have only a global sample flag. Match the original demo records
+        # individually and leave unrecognized data alone, even in a flagged workspace.
+        if not self.get_user_settings(user_id)["is_sample_data"]:
+            return
+        checkpoint = conn.execute(
+            """SELECT id FROM daf_checkpoints WHERE user_id = ? AND source = 'csv'
+               AND notes = 'Sample Schwab DAF Positions snapshot' AND balance_usd = 24850""",
+            (user_id,),
+        ).fetchone()
+        if not checkpoint:
+            return
+        conn.execute("UPDATE daf_checkpoints SET is_sample = 1 WHERE id = ?", (checkpoint["id"],))
+        conn.execute(
+            """UPDATE contributions SET is_sample = 1 WHERE user_id = ? AND import_batch_id IS NULL
+               AND memo = 'Synthetic monthly appreciated-stock DAF transfer' AND symbol = 'ACME'
+               AND asset_description = 'ACME TECHNOLOGIES CORP' AND cost_basis_usd = shares * 98""",
+            (user_id,),
+        )
+        for spec in self._sample_organizations(date.today()):
+            org = conn.execute(
+                "SELECT id FROM organizations WHERE user_id = ? AND name = ? AND ein = ? AND summary_notes = ?",
+                (user_id, spec["name"], spec["ein"], spec["rationale"]),
+            ).fetchone()
+            if not org:
+                continue
+            conn.execute("UPDATE organizations SET is_sample = 1 WHERE id = ?", (org["id"],))
+            conn.execute(
+                """UPDATE grants SET is_sample = 1 WHERE org_id = ? AND user_id = ? AND import_batch_id IS NULL
+                   AND raw_org_name = ? AND is_recurring = 1 AND designation = 'Where needed most'
+                   AND memo = '' AND amount_usd = ? AND substr(grant_date, 9) = '03'""",
+                (org["id"], user_id, spec["name"], spec["monthly_grant"]),
+            )
+            conn.execute(
+                "UPDATE org_audits SET is_sample = 1 WHERE org_id = ? AND user_id = ? AND rationale_md = ?",
+                (org["id"], user_id, spec["rationale"]),
+            )
+        conn.execute(
+            """UPDATE grant_slates SET is_sample = 1 WHERE user_id = ? AND title = 'Year-End Rebalance & Audit Slate'
+               AND target_budget_usd = 6000 AND created_at = updated_at AND status = 'draft'
+               AND notes = 'Deploy accumulated DAF balance toward underweight high-impact climate & local aid.'
+               AND NOT EXISTS (SELECT 1 FROM grant_slate_items si JOIN organizations o ON o.id = si.org_id
+                               WHERE si.slate_id = grant_slates.id AND o.is_sample = 0)""",
+            (user_id,),
+        )
+        original = {"is_sample_data": False, "annual_giving_target_usd": 0, "target_pct_of_portfolio": 0, "thesis_notes": ""}
+        conn.execute("INSERT INTO sample_settings VALUES (?, ?, ?)",
+                     (user_id, json.dumps(original), json.dumps(_SAMPLE_SETTINGS)))
+
+    def clear_sample_data(self, user_id: str) -> None:
+        with self.transaction() as conn:
+            if not conn.execute("SELECT 1 FROM sample_settings WHERE user_id = ?", (user_id,)).fetchone():
+                self._mark_legacy_samples(conn, user_id)
+            settings = conn.execute("SELECT * FROM sample_settings WHERE user_id = ?", (user_id,)).fetchone()
+            if not settings:
+                if self.has_user_data(user_id):
+                    raise ValueError("Workspace contains unmarked data. Only Clear All Giving Data can remove it.")
+                return
+            for table in _SAMPLE_TABLES:
+                if table != "organizations":
+                    conn.execute(f"DELETE FROM {table} WHERE user_id = ? AND is_sample = 1", (user_id,))
+            # Keep organizations required by new grants, audits, documents or slate items.
+            conn.execute(
+                """
+                DELETE FROM organizations WHERE user_id = ? AND is_sample = 1
+                    AND NOT EXISTS (SELECT 1 FROM grants WHERE org_id = organizations.id)
+                    AND NOT EXISTS (SELECT 1 FROM org_audits WHERE org_id = organizations.id)
+                    AND NOT EXISTS (SELECT 1 FROM org_documents WHERE org_id = organizations.id)
+                    AND NOT EXISTS (SELECT 1 FROM grant_slate_items WHERE org_id = organizations.id)
+                """,
+                (user_id,),
+            )
+            conn.execute("UPDATE organizations SET is_sample = 0 WHERE user_id = ?", (user_id,))
+            original = json.loads(settings["original_json"])
+            seeded = json.loads(settings["seeded_json"])
+            current = self.get_user_settings(user_id)
+            self.update_user_settings(user_id, {
+                key: value for key, value in original.items() if current.get(key) == seeded.get(key)
+            })
+            conn.execute("DELETE FROM sample_settings WHERE user_id = ?", (user_id,))
+
     def clear_all_user_data(self, user_id: str) -> None:
         with self._conn() as conn:
+            conn.execute("DELETE FROM sample_settings WHERE user_id = ?", (user_id,))
             for tbl in (
                 "grant_slates",
                 "grants",
@@ -2119,32 +2169,24 @@ class Database:
 
     def seed_sample_data(self, user_id: str) -> dict[str, Any]:
         """Seed 100% synthetic demo DAF & charitable giving history so the app is immediately explorable."""
-        self.clear_all_user_data(user_id)
-        causes = {c["slug"]: c["id"] for c in self.list_causes(user_id)}
-        today = date.today()
+        with self.transaction() as conn:
+            if self.has_user_data(user_id):
+                raise ValueError("Sample data can only be loaded into an empty workspace.")
+            original = self.get_user_settings(user_id)
+            result = self._seed_empty_workspace(user_id)
+            # The empty-workspace check and all inserts share one SQLite write transaction.
+            for table in _SAMPLE_TABLES:
+                conn.execute(f"UPDATE {table} SET is_sample = 1 WHERE user_id = ?", (user_id,))
+            conn.execute(
+                "INSERT OR REPLACE INTO sample_settings VALUES (?, ?, ?)",
+                (user_id, json.dumps(original), json.dumps(self.get_user_settings(user_id))),
+            )
+            return result
 
-        self.update_user_settings(
-            user_id,
-            {
-                "daf_provider": "Schwab Charitable / DAFgiving360",
-                "annual_giving_target_usd": 36000.0,
-                "target_pct_of_portfolio": 1.5,
-                "review_cadence_months": 12,
-                "marginal_fed_state_rate_pct": 37.0,
-                "ltcg_rate_pct": 23.8,
-                "thesis_notes": (
-                    "- Target 50% evidence-backed global health/poverty, 20% local direct aid, "
-                    "10% climate policy, 10% open knowledge/civic, 10% experimental/animal welfare.\n"
-                    "- Fund DAF monthly via low-basis appreciated shares (held >1 yr) to avoid LTCG.\n"
-                    "- Re-audit every active recipient at least once every 12 months; challenge orgs "
-                    "holding >36 months of unspent reserves or lacking outcome evidence."
-                ),
-                "is_sample_data": True,
-            },
-        )
-
+    @staticmethod
+    def _sample_organizations(today: date) -> list[dict[str, Any]]:
         # Synthetic organizations (100% placeholder names & EINs)
-        sample_orgs = [
+        return [
             {
                 "name": "Meridian Global Health Fund",
                 "ein": "910000101",
@@ -2246,6 +2288,12 @@ class Database:
             },
         ]
 
+    def _seed_empty_workspace(self, user_id: str) -> dict[str, Any]:
+        causes = {c["slug"]: c["id"] for c in self.list_causes(user_id)}
+        today = date.today()
+
+        self.update_user_settings(user_id, _SAMPLE_SETTINGS)
+        sample_orgs = self._sample_organizations(today)
         org_ids: dict[str, str] = {}
         for spec in sample_orgs:
             org, _ = self.find_or_create_org(

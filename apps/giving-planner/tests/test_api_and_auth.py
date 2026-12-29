@@ -1103,3 +1103,87 @@ def test_giving_tz_module_and_zero_innerhtml_in_static_js() -> None:
 
 
 
+
+
+def test_sample_cleanup_preserves_manual_giving_and_documents(tmp_path: Path) -> None:
+    client = _make_app(tmp_path)
+    uid = client.post("/api/auth/dev-login").json()["user"]["id"]
+    db = client.app.state.db
+    db.update_user_settings(uid, {"thesis_notes": "Original thesis"})
+    assert client.post("/api/sample/seed").status_code == 200
+    org_id = client.get("/api/orgs").json()[0]["id"]
+    manual = client.post("/api/contributions", json={"contrib_date": "2026-04-05", "fmv_usd": 42}).json()
+    grant = client.post("/api/grants", json={
+        "org_id": org_id, "grant_date": "2026-03-05", "amount_usd": 108,
+    }).json()
+    doc = client.post(f"/api/orgs/{org_id}/documents", files={"file": ("keep.txt", b"Real note", "text/plain")})
+    assert doc.status_code == 201
+    db.update_user_settings(uid, {"annual_giving_target_usd": 777})
+    assert client.post("/api/sample/clear").status_code == 200
+    assert [c["id"] for c in db.list_contributions(uid)] == [manual["id"]]
+    assert [g["id"] for g in db.list_grants(uid)] == [grant["id"]]
+    assert [o["id"] for o in db.list_orgs(uid)] == [org_id]
+    assert Path(db.list_org_documents_for_user(uid)[0]["stored_path"]).read_bytes() == b"Real note"
+    settings = db.get_user_settings(uid)
+    assert settings["is_sample_data"] is False
+    assert settings["thesis_notes"] == "Original thesis"
+    assert settings["annual_giving_target_usd"] == 777
+    assert client.post("/api/sample/clear").status_code == 409
+
+
+def test_sample_seed_refuses_checkpoint_only_workspace(tmp_path: Path) -> None:
+    client = _make_app(tmp_path)
+    client.post("/api/auth/dev-login")
+    checkpoint = client.post("/api/daf-checkpoints", json={"as_of_date": "2026-04-01", "balance_usd": 100}).json()
+    assert client.get("/api/overview").json()["can_seed_sample"] is False
+    assert client.post("/api/sample/seed").status_code == 409
+    assert client.get("/api/daf-checkpoints").json()[0]["id"] == checkpoint["id"]
+
+
+def test_daf_transfer_reconciliation_in_both_orders_and_across_uploads(tmp_path: Path) -> None:
+    daf = ("files", ("daf.csv", (
+        b"Requested Date,Status,Asset Source,Quantity,Symbol,Asset Description,Asset Type,Fair Market Value,Attributed to\n"
+        b"01/01/2001,Complete,Journal,15,ACME,ACME CORP,Security,4957.71,Sample\n"
+        b"01/01/2001,Complete,Journal,15,ACME,ACME CORP,Security,4960.00,Sample\n"
+    ), "text/csv"))
+    broker = ("files", ("broker.csv", (
+        b"Date,Action,Symbol,Description,Quantity,Price,Fees & Comm,Amount\n"
+        b"11/12/2026,Journaled Shares,ACME,ACME CORP CLASS A,-15,$330.514,,\n"
+        b"11/13/2026,Journaled Shares,ACME,ACME CORP CLASS A,-15,$330.670,,\n"
+    ), "text/csv"))
+    for i, uploads in enumerate(([[daf, broker]], [[broker, daf]], [[daf], [broker]], [[broker], [daf]])):
+        root = tmp_path / str(i)
+        root.mkdir()
+        client = _make_app(root)
+        client.post("/api/auth/dev-login")
+        for files in uploads:
+            preview = client.post("/api/import/preview", files=files).json()["files"]
+            results = client.post("/api/import/commit", files=files).json()["files"]
+            assert [r["filename"] for r in results] == [f[1][0] for f in files]
+            assert [r["contributions_inserted"] for r in results] == [p["new_contributions_count"] for p in preview]
+            assert [r["dates_backfilled"] for r in results] == [p["backfill_dates_count"] for p in preview]
+        for file in (broker, daf):
+            result = client.post("/api/import/commit", files=[file]).json()["files"][0]
+            assert result["contributions_duplicate"] == 2
+        rows = client.get("/api/contributions").json()
+        assert [(r["contrib_date"], r["fmv_usd"]) for r in rows] == [
+            ("2026-11-13", 4960.0), ("2026-11-12", 4957.71),
+        ]
+        assert not any(r["date_estimated"] for r in rows)
+
+
+def test_legacy_giving_demo_cleanup_preserves_unmarked_additions(tmp_path: Path) -> None:
+    client = _make_app(tmp_path)
+    uid = client.post("/api/auth/dev-login").json()["user"]["id"]
+    db = client.app.state.db
+    assert client.post("/api/sample/seed").status_code == 200
+    manual = db.create_contribution(uid, contrib_date="2026-04-01", fmv_usd=500)
+    with db._conn() as conn:
+        conn.execute("DELETE FROM sample_settings")
+        for table in ("grants", "contributions", "daf_checkpoints", "grant_slates", "org_audits", "organizations"):
+            conn.execute(f"UPDATE {table} SET is_sample = 0")
+    assert client.post("/api/sample/clear").status_code == 200
+    assert [r["id"] for r in db.list_contributions(uid)] == [manual["id"]]
+    assert not db.list_orgs(uid)
+    assert not db.list_slates(uid)
+    assert not db.get_user_settings(uid)["is_sample_data"]

@@ -924,3 +924,46 @@ def parse_giving_csv(
         "checkpoint": checkpoint,
         "warnings": warnings,
     }
+
+
+BROKERAGE_TRANSFERS = "schwab_brokerage_daf_transfers"
+DAF_CONTRIBUTIONS = "schwab_daf_contributions"
+
+
+class ContributionMatcher:
+    """Reconcile a whole upload one-to-one, retaining both source keys for later retries."""
+
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.seen = {fp for r in rows for fp in (r["fingerprint"], r["paired_fingerprint"]) if fp}
+
+    def match(self, c: dict[str, Any], source: str) -> tuple[str, dict[str, Any] | None]:
+        fp = c["fingerprint"]
+        if fp in self.seen:
+            return "duplicate", None
+        self.seen.add(fp)
+        other = {BROKERAGE_TRANSFERS: DAF_CONTRIBUTIONS, DAF_CONTRIBUTIONS: BROKERAGE_TRANSFERS}.get(source)
+        if other and c.get("symbol") and c.get("shares"):
+            candidates = [
+                r for r in self.rows
+                if r["detected_format"] == other and not r.get("paired_fingerprint")
+                and r.get("symbol") == c["symbol"] and r.get("shares")
+                and abs(r["shares"] - c["shares"]) < 0.001
+                and (r.get("date_estimated") or c.get("date_estimated") or r["contrib_date"] == c["contrib_date"])
+            ]
+            if candidates:
+                row = min(candidates, key=lambda r: (bool(r.get("date_estimated")), abs(r["fmv_usd"] - c["fmv_usd"])))
+                daf, broker = (c, row) if source == DAF_CONTRIBUTIONS else (row, c)
+                estimated = daf.get("date_estimated")
+                # The donor statement reports fair market value. The broker supplies the transfer date.
+                row.update(
+                    paired_fingerprint=fp, date_estimated=False, contrib_date=broker["contrib_date"],
+                    fmv_usd=daf["fmv_usd"],
+                    cost_basis_usd=daf.get("cost_basis_usd") if daf.get("cost_basis_usd") is not None else row.get("cost_basis_usd"),
+                )
+                return ("backfill" if estimated else "duplicate"), row
+        if c.get("backfill_only") or c["fmv_usd"] <= 0:
+            return "skip", None
+        row = {**c, "detected_format": source}
+        self.rows.append(row)
+        return "insert", row

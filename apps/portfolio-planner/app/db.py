@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import threading
 import uuid
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from toolbox_core.sqlite import SQLiteDatabase
 
 DEFAULT_TARGET_BUCKETS: list[dict[str, Any]] = [
     {
@@ -349,27 +349,12 @@ def normalize_symbol_key(ticker: str | None, name: str = "") -> str:
     return f"NAME:{norm_name}"
 
 
-class Database:
+class Database(SQLiteDatabase):
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
+        super().__init__(db_path, serialize=True)
         self._init_db()
 
-    @contextmanager
-    def _conn(self):
-        with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=30.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA foreign_keys=ON")
-            try:
-                yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+    _conn = SQLiteDatabase._connect
 
     def _init_db(self) -> None:
         with self._conn() as conn:
@@ -385,6 +370,9 @@ class Database:
             ("policy_settings", "annual_spending_usd", "REAL"),
             ("policy_settings", "other_annual_income_usd", "REAL NOT NULL DEFAULT 0.0"),
             ("policy_settings", "outside_assets_json", "TEXT NOT NULL DEFAULT '[]'"),
+            ("accounts", "is_sample", "INTEGER NOT NULL DEFAULT 0"),
+            ("account_snapshots", "is_sample", "INTEGER NOT NULL DEFAULT 0"),
+            ("rebalance_actions", "interim_snapshot_id", "TEXT NOT NULL DEFAULT ''"),
             ("accounts", "is_auto_rebalancing", "INTEGER NOT NULL DEFAULT 0"),
             ("holdings", "rebalance_policy", "TEXT NOT NULL DEFAULT 'normal'"),
             ("holdings", "daf_priority", "INTEGER NOT NULL DEFAULT 0"),
@@ -398,6 +386,51 @@ class Database:
             cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
             if col not in cols:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
+                if table == "account_snapshots" and col == "is_sample":
+                    Database._mark_legacy_demo_snapshots(conn)
+                if col == "interim_snapshot_id":
+                    # Older builds only recorded the time of the last application on the plan.
+                    conn.execute("""
+                        UPDATE rebalance_actions AS a SET interim_snapshot_id = 'legacy'
+                        WHERE a.is_completed = 1 AND a.account_id IS NOT NULL AND EXISTS (
+                            SELECT 1 FROM rebalance_plans p WHERE p.id = a.plan_id
+                            AND p.interim_applied_at != '' AND a.completed_at <= p.interim_applied_at
+                        )
+                    """)
+
+    @staticmethod
+    def _mark_legacy_demo_snapshots(conn: sqlite3.Connection) -> None:
+        # V1 marked only accounts. Require the exact original statement positions too.
+        samples = {
+            ("Fidelity Individual Brokerage", "****4821"): {
+                "2025-12-31": [("SPAXX", 16000), ("VTI", 117600), ("VXUS", 25200)],
+                "2026-11-30": [("SPAXX", 24000), ("VTI", 136500), ("VXUS", 26040)],
+            },
+            ("Fidelity Roth IRA", "****9034"): {
+                "2025-12-31": [("NVDA", 6500), ("QQQ", 47500)],
+                "2026-11-30": [("NVDA", 7400), ("QQQ", 53675)],
+            },
+            ("Employer 401(k)", "****1172"): {
+                "2025-12-31": [("BND", 23040), ("VFIFX", 67600)],
+                "2026-11-30": [("BND", 23520), ("VFIFX", 73450)],
+            },
+        }
+        for snap in conn.execute("""
+            SELECT s.id, s.account_id, s.as_of_date, a.name, a.account_mask
+            FROM account_snapshots s JOIN accounts a ON a.id = s.account_id
+            WHERE a.notes = '[sample]' AND s.source_type = 'manual' AND s.source_filename = ''
+              AND s.raw_file_path = '' AND s.notes = ''
+        """):
+            expected = samples.get((snap["name"], snap["account_mask"]), {}).get(snap["as_of_date"])
+            if not expected:
+                continue
+            positions = conn.execute(
+                "SELECT ticker, market_value_usd FROM holdings WHERE snapshot_id = ? ORDER BY ticker",
+                (snap["id"],),
+            )
+            if [tuple(row) for row in positions] == expected:
+                conn.execute("UPDATE account_snapshots SET is_sample = 1 WHERE id = ?", (snap["id"],))
+                conn.execute("UPDATE accounts SET is_sample = 1 WHERE id = ?", (snap["account_id"],))
 
     # ── Users & Onboarding Defaults ───────────────────────────────────────────
 
@@ -755,6 +788,7 @@ class Database:
         account_type: str = "taxable_brokerage",
         tax_bucket: str = "taxable",
         is_auto_rebalancing: bool = False,
+        is_sample: bool = False,
         notes: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
@@ -764,8 +798,8 @@ class Database:
                 """
                 INSERT INTO accounts (
                     id, user_id, name, institution, account_mask, account_type,
-                    tax_bucket, is_auto_rebalancing, notes, archived, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+                    tax_bucket, is_auto_rebalancing, is_sample, notes, archived, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
                 """,
                 (
                     acc_id,
@@ -776,6 +810,7 @@ class Database:
                     account_type,
                     tax_bucket,
                     1 if is_auto_rebalancing else 0,
+                    int(is_sample),
                     notes.strip(),
                     now,
                     now,
@@ -809,18 +844,23 @@ class Database:
             cur = conn.execute("DELETE FROM accounts WHERE id = ? AND user_id = ?", (account_id, user_id))
             return cur.rowcount > 0
 
-    def clear_user_portfolio_data(self, user_id: str, *, account_ids: list[str] | None = None) -> dict[str, int]:
-        """Delete user's accounts (cascading snapshots/holdings), plans, what-ifs, and staged imports."""
+    def clear_user_portfolio_data(self, user_id: str, *, only_sample: bool = False) -> dict[str, int]:
         with self._conn() as conn:
-            if account_ids is not None:
-                deleted_accounts = 0
-                for aid in account_ids:
-                    cur = conn.execute("DELETE FROM accounts WHERE id = ? AND user_id = ?", (aid, user_id))
-                    deleted_accounts += cur.rowcount
-            else:
+            if only_sample:
+                # Demo snapshots never have uploads. A later real snapshot must keep its account.
+                conn.execute("DELETE FROM account_snapshots WHERE user_id = ? AND is_sample = 1", (user_id,))
                 deleted_accounts = conn.execute(
-                    "DELETE FROM accounts WHERE user_id = ?", (user_id,)
+                    """DELETE FROM accounts WHERE user_id = ? AND is_sample = 1
+                       AND NOT EXISTS (SELECT 1 FROM account_snapshots WHERE account_id = accounts.id)""",
+                    (user_id,),
                 ).rowcount
+                conn.execute(
+                    """UPDATE accounts SET is_sample = 0, notes = CASE WHEN notes = '[sample]' THEN '' ELSE notes END
+                       WHERE user_id = ? AND is_sample = 1""",
+                    (user_id,),
+                )
+                return {"accounts": deleted_accounts, "plans": 0, "whatifs": 0, "imports": 0}
+            deleted_accounts = conn.execute("DELETE FROM accounts WHERE user_id = ?", (user_id,)).rowcount
             deleted_plans = conn.execute(
                 "DELETE FROM rebalance_plans WHERE user_id = ?", (user_id,)
             ).rowcount
@@ -848,6 +888,7 @@ class Database:
         source_filename: str = "",
         raw_file_path: str = "",
         reported_total_usd: float | None = None,
+        is_sample: bool = False,
         notes: str = "",
     ) -> dict[str, Any]:
         now = utc_now()
@@ -869,7 +910,7 @@ class Database:
                 """
                 SELECT id FROM account_snapshots
                 WHERE user_id = ? AND account_id = ?
-                ORDER BY as_of_date DESC, created_at DESC LIMIT 1
+                ORDER BY as_of_date DESC, created_at DESC, rowid DESC LIMIT 1
                 """,
                 (user_id, account_id),
             ).fetchone()
@@ -886,8 +927,8 @@ class Database:
                 """
                 INSERT INTO account_snapshots (
                     id, user_id, account_id, as_of_date, source_type, source_filename,
-                    raw_file_path, reported_total_usd, computed_total_usd, reconciled, notes, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    raw_file_path, reported_total_usd, computed_total_usd, reconciled, is_sample, notes, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     snap_id,
@@ -900,6 +941,7 @@ class Database:
                     reported_total_usd,
                     computed_total,
                     reconciled,
+                    int(is_sample),
                     notes,
                     now,
                 ),
@@ -978,7 +1020,7 @@ class Database:
             if account_id:
                 sql += " AND s.account_id = ?"
                 params.append(account_id)
-            sql += " ORDER BY s.as_of_date DESC, s.created_at DESC"
+            sql += " ORDER BY s.as_of_date DESC, s.created_at DESC, s.rowid DESC"
             out = []
             for r in conn.execute(sql, params).fetchall():
                 d = dict(r)
@@ -1000,7 +1042,7 @@ class Database:
                     """
                     SELECT * FROM account_snapshots
                     WHERE user_id = ? AND account_id = ?
-                    ORDER BY as_of_date DESC, created_at DESC
+                    ORDER BY as_of_date DESC, created_at DESC, rowid DESC
                     LIMIT 1
                     """,
                     (user_id, acc["id"]),
@@ -1379,10 +1421,14 @@ class Database:
             updates["raw_file_path"] = patch["raw_file_path"]
         with self._conn() as conn:
             cols = ", ".join(f"{k} = ?" for k in updates)
-            conn.execute(
-                f"UPDATE staged_imports SET {cols} WHERE id = ? AND user_id = ?",
+            # A slow extraction response must never reopen a committed or discarded import.
+            changed = conn.execute(
+                f"UPDATE staged_imports SET {cols} WHERE id = ? AND user_id = ? "
+                "AND status NOT IN ('committed', 'discarded')",
                 [*updates.values(), import_id, user_id],
             )
+            if not changed.rowcount:
+                return None
         return self.get_staged_import(user_id, import_id)
 
     def get_staged_import(self, user_id: str, import_id: str) -> dict[str, Any] | None:
@@ -1616,12 +1662,14 @@ class Database:
             updates["tax_bucket"] = str(patch["tax_bucket"])
         if not updates:
             return None
-        with self._conn() as conn:
+        with self.transaction() as conn:
             existing = conn.execute(
                 "SELECT * FROM rebalance_actions WHERE id = ? AND user_id = ?", (action_id, user_id)
             ).fetchone()
             if not existing:
                 return None
+            if existing["interim_snapshot_id"] and updates.keys() - {"notes"}:
+                raise ValueError("This trade has already been applied to a snapshot.")
             cols = ", ".join(f"{k} = ?" for k in updates)
             conn.execute(
                 f"UPDATE rebalance_actions SET {cols} WHERE id = ? AND user_id = ?",
@@ -1682,8 +1730,8 @@ class Database:
                         tax_bucket, action, ticker, target_ticker, bucket_id, bucket_name,
                         amount_usd, est_shares, est_price_usd, rationale, tax_note,
                         est_tax_usd, wash_sale_warning, is_completed, executed_amount_usd,
-                        notes, sort_order, completed_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        notes, sort_order, completed_at, interim_snapshot_id
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         aid,
@@ -1712,6 +1760,7 @@ class Database:
                         str(act.get("notes") or ""),
                         int(act.get("sort_order") or 0),
                         str(act.get("completed_at") or ""),
+                        str(act.get("interim_snapshot_id") or ""),
                     ),
                 )
                 touched_plans.add(plan_id)
@@ -1758,9 +1807,13 @@ class Database:
             )
             return True
 
-    def mark_plan_interim_applied(self, user_id: str, plan_id: str) -> None:
+    def mark_actions_applied(self, user_id: str, plan_id: str, action_ids: list[str], snapshot_id: str) -> None:
         now = utc_now()
         with self._conn() as conn:
+            conn.executemany(
+                "UPDATE rebalance_actions SET interim_snapshot_id = ? WHERE user_id = ? AND plan_id = ? AND id = ?",
+                [(snapshot_id, user_id, plan_id, action_id) for action_id in action_ids],
+            )
             conn.execute(
                 "UPDATE rebalance_plans SET interim_applied_at = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (now, now, plan_id, user_id),

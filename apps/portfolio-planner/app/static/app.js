@@ -5668,6 +5668,7 @@ function openTradeDialog(act) {
   $("trd-action").value = act?.action || "buy";
   $("trd-ticker").value = act?.ticker || "";
   $("trd-amount").value = act?.amount_usd != null ? String(act.amount_usd) : "";
+  $("trd-price").value = act?.est_price_usd ?? "";
   $("trd-bucket").value = act?.bucket_name || "";
   $("trd-rationale").value = act?.rationale || "";
   $("trd-tax-note").value = act?.tax_note || "";
@@ -5727,6 +5728,7 @@ function wireRebalanceControls() {
           body: {
             account_id: acc ? acc.id : null,
             action: $("trd-action").value,
+            est_price_usd: Number($("trd-price").value) || null,
             ticker,
             amount_usd: amount,
             bucket_name: $("trd-bucket").value.trim(),
@@ -5745,6 +5747,7 @@ function wireRebalanceControls() {
             institution: acc ? acc.institution : "Brokerage",
             tax_bucket: acc ? acc.tax_bucket : "taxable",
             action: $("trd-action").value,
+            est_price_usd: Number($("trd-price").value) || null,
             ticker,
             bucket_name: $("trd-bucket").value.trim(),
             amount_usd: amount,
@@ -5853,7 +5856,9 @@ function renderActiveRebalancePlan() {
 
   const actions = plan.actions || [];
   const doneCount = actions.filter((a) => a.is_completed).length;
-  $("apply-interim-btn").disabled = doneCount === 0;
+  $("apply-interim-btn").disabled = !actions.some(
+    (act) => act.is_completed && act.account_id && !act.interim_snapshot_id,
+  );
 
   const totalBuys = actions.filter((a) => a.action === "buy").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
   const totalSells = actions.filter((a) => a.action === "sell").reduce((s, a) => s + Number(a.amount_usd || 0), 0);
@@ -5901,7 +5906,8 @@ function renderActiveRebalancePlan() {
     );
 
     for (const act of group.items) {
-      const chk = el("input", { type: "checkbox", checked: Boolean(act.is_completed) });
+      const applied = Boolean(act.interim_snapshot_id);
+      const chk = el("input", { type: "checkbox", checked: Boolean(act.is_completed), disabled: applied });
       chk.addEventListener("change", async () => {
         try {
           await api(`/api/rebalance/actions/${act.id}`, {
@@ -5921,6 +5927,7 @@ function renderActiveRebalancePlan() {
         className: "checklist-inline-input checklist-exec-input",
         placeholder: `Executed (${fmtUsd(act.amount_usd)})`,
         value: act.executed_amount_usd ?? "",
+        disabled: applied,
       });
       execIn.addEventListener("change", async () => {
         await api(`/api/rebalance/actions/${act.id}`, {
@@ -5985,7 +5992,8 @@ function renderActiveRebalancePlan() {
                 el("button", {
                   type: "button",
                   className: "btn btn-ghost btn-sm",
-                  textContent: "Edit",
+                  textContent: applied ? "Applied" : "Edit",
+                  disabled: applied,
                   onClick: () => openTradeDialog(act),
                 }),
                 el(

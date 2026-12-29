@@ -592,7 +592,8 @@ function renderOverview() {
     (ov.organizations?.length || 0) > 0 ||
     state.grants.length > 0 ||
     state.contributions.length > 0;
-  $("empty-state-card").hidden = hasAny;
+  $("empty-state-card").hidden = hasAny || !ov.can_seed_sample;
+  $("settings-seed-sample-btn").disabled = !ov.can_seed_sample;
 
   const grid = $("kpi-grid");
   grid.replaceChildren();
@@ -3641,7 +3642,12 @@ function wireEvents() {
       confirmLabel: "Clear Sample Data",
     });
     if (!ok) return;
-    await apiFetch("/api/sample/clear", { method: "POST" });
+    try {
+      await apiFetch("/api/sample/clear", { method: "POST" });
+    } catch (err) {
+      showToast({ message: err.message, tone: "danger" });
+      return;
+    }
     showToast({ message: "Cleared sample data." });
     await refreshAll();
   });
@@ -4194,7 +4200,7 @@ function wireEvents() {
   $("settings-seed-sample-btn").addEventListener("click", async () => {
     const ok = await confirmAction({
       title: "Load Sample Data",
-      message: "Replace current workspace records with synthetic demo DAF & grant data?",
+      message: "Load synthetic demo DAF and grant data into this empty workspace?",
       confirmLabel: "Load Sample Data",
     });
     if (!ok) return;

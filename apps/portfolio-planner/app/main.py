@@ -250,7 +250,8 @@ class RebalancePlanCreateRequest(BaseModel):
 class RebalanceActionUpdateRequest(BaseModel):
     account_id: str | None = None
     is_completed: bool | None = None
-    executed_amount_usd: float | None = None
+    executed_amount_usd: float | None = Field(default=None, gt=0.0)
+    est_price_usd: float | None = Field(default=None, gt=0.0)
     amount_usd: float | None = Field(default=None, gt=0.0)
     action: str | None = None
     notes: str | None = None
@@ -293,7 +294,7 @@ class WhatIfPromoteRequest(BaseModel):
 
 
 class PortfolioClearRequest(BaseModel):
-    scope: str = "all"  # "sample" | "all"
+    scope: str = Field(pattern="^(sample|all)$")
 
 
 class ChatStreamRequest(BaseModel):
@@ -458,15 +459,7 @@ def _build_full_overview(
     overview["target_buckets"] = buckets
     overview["classifications"] = classifications
     overview["review_status"] = compute_review_status(policy, overview["accounts"], today=today)
-    sample_fingerprints = {
-        ("Fidelity Individual Brokerage", "****4821"),
-        ("Fidelity Roth IRA", "****9034"),
-        ("Employer 401(k)", "****1172"),
-    }
-    overview["is_sample_portfolio"] = bool(overview["accounts"]) and all(
-        a.get("notes") == "[sample]" or (a.get("name"), a.get("account_mask")) in sample_fingerprints
-        for a in overview["accounts"]
-    )
+    overview["is_sample_portfolio"] = any(a.get("is_sample") for a in overview["accounts"])
     return overview
 
 
@@ -1544,6 +1537,8 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Staged import not found.")
         _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
 
+        if imp["status"] in {"committed", "discarded"}:
+            raise HTTPException(status_code=409, detail="This import is already closed.")
         payload = imp.get("parsed_payload") or {}
         is_scanned = bool(payload.get("is_scanned"))
         if is_scanned and not allow_raw_image:
@@ -1574,7 +1569,9 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             existing_accounts=db.list_accounts(user["id"]),
         )
         model = cfg.resolve_auto_model(user["role"], workflow="statement_parse")
-        db.update_staged_import(user["id"], import_id, {"status": "parsing", "error_message": ""})
+        if not db.update_staged_import(user["id"], import_id, {"status": "parsing", "error_message": ""}):
+            (ws_dir / input_rel).unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="This import is already closed.")
 
         final_text = ""
         final_error = ""
@@ -1667,9 +1664,32 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         body: StagedImportCommitRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        # Serialize the state check with all account, snapshot and classification writes.
+        with db.transaction():
+            imp, created_snapshots, delete_raw = _commit_ready_import(request, import_id, body, user)
+
+        # Delete raw & scrubbed files if requested
+        stmt_dir = cfg.user_statements_dir(user["id"])
+        scrubbed_file = str((imp.get("parsed_payload") or {}).get("scrubbed_text_path") or "")
+        if scrubbed_file:
+            _delete_disk_file_safely(scrubbed_file, stmt_dir)
+        raw_purged = False
+        if delete_raw and imp.get("raw_file_path"):
+            raw_purged = _delete_disk_file_safely(imp["raw_file_path"], stmt_dir)
+
+        return {
+            "snapshots": created_snapshots,
+            "raw_file_purged": raw_purged,
+        }
+
+    def _commit_ready_import(
+        request: Request, import_id: str, body: StagedImportCommitRequest, user: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], bool]:
         imp = db.get_staged_import(user["id"], import_id)
         if not imp:
             raise HTTPException(status_code=404, detail="Staged import not found.")
+        if imp["status"] != "ready":
+            raise HTTPException(status_code=409, detail=f"Cannot commit an import in state {imp['status']}.")
         _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
         payload = body.parsed_payload if body.parsed_payload is not None else imp.get("parsed_payload") or {}
         accounts_data = [a for a in (payload.get("accounts") or []) if a.get("include_in_import", True)]
@@ -1757,43 +1777,34 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                         )
                         existing_cls[sym_key] = {"symbol_key": sym_key}
 
-        # Delete raw & scrubbed files if requested
-        stmt_dir = cfg.user_statements_dir(user["id"])
-        scrubbed_file = str((imp.get("parsed_payload") or {}).get("scrubbed_text_path") or "")
-        if scrubbed_file:
-            _delete_disk_file_safely(scrubbed_file, stmt_dir)
-        raw_purged = False
-        if delete_raw and imp.get("raw_file_path"):
-            raw_purged = _delete_disk_file_safely(imp["raw_file_path"], stmt_dir)
-
         db.update_staged_import(
             user["id"],
             import_id,
             {
                 "status": "committed",
-                "parsed_payload": payload,
+                "parsed_payload": {**payload, "committed_snapshot_ids": [snap["id"] for snap in created_snapshots]},
                 "delete_raw_on_commit": delete_raw,
                 "raw_file_path": "" if delete_raw else imp.get("raw_file_path", ""),
             },
         )
-        return {
-            "snapshots": created_snapshots,
-            "raw_file_purged": raw_purged,
-        }
+        return imp, created_snapshots, delete_raw
 
     @app.post("/api/imports/{import_id}/discard")
     def discard_staged_import(import_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, bool]:
-        imp = db.get_staged_import(user["id"], import_id)
-        if not imp:
-            raise HTTPException(status_code=404, detail="Staged import not found.")
-        _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
+        with db.transaction():
+            imp = db.get_staged_import(user["id"], import_id)
+            if not imp:
+                raise HTTPException(status_code=404, detail="Staged import not found.")
+            if imp["status"] == "committed":
+                raise HTTPException(status_code=409, detail="This import has already been committed.")
+            _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
+            db.update_staged_import(user["id"], import_id, {"status": "discarded", "raw_file_path": ""})
         stmt_dir = cfg.user_statements_dir(user["id"])
         if imp.get("raw_file_path"):
             _delete_disk_file_safely(imp["raw_file_path"], stmt_dir)
         scrubbed_file = str((imp.get("parsed_payload") or {}).get("scrubbed_text_path") or "")
         if scrubbed_file:
             _delete_disk_file_safely(scrubbed_file, stmt_dir)
-        db.update_staged_import(user["id"], import_id, {"status": "discarded", "raw_file_path": ""})
         return {"ok": True}
 
     # ── Targets, Policy & Classifications ─────────────────────────────────────
@@ -1903,6 +1914,9 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         patch = body.model_dump(exclude_none=True)
+        for key in ("est_price_usd", "executed_amount_usd"):
+            if key in body.model_fields_set:
+                patch[key] = getattr(body, key)
         acc_id = patch.pop("account_id", None)
         if acc_id:
             acc = db.get_account(user["id"], str(acc_id))
@@ -1911,7 +1925,10 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 patch["account_name"] = acc["name"]
                 patch["institution"] = acc["institution"]
                 patch["tax_bucket"] = acc["tax_bucket"]
-        act = db.update_rebalance_action(user["id"], action_id, patch)
+        try:
+            act = db.update_rebalance_action(user["id"], action_id, patch)
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         if not act:
             raise HTTPException(status_code=404, detail="Action item not found.")
         return {"action": act}
@@ -2551,7 +2568,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_mask="****4821",
             account_type="taxable_brokerage",
             tax_bucket="taxable",
-            notes="[sample]",
+            is_sample=True,
         )
         acc_roth = db.create_account(
             user["id"],
@@ -2560,7 +2577,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_mask="****9034",
             account_type="roth_ira",
             tax_bucket="tax_free",
-            notes="[sample]",
+            is_sample=True,
         )
         acc_401k = db.create_account(
             user["id"],
@@ -2569,7 +2586,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_mask="****1172",
             account_type="401k",
             tax_bucket="tax_deferred",
-            notes="[sample]",
+            is_sample=True,
         )
 
         # Older snapshot so timeline chart immediately comes alive!
@@ -2578,6 +2595,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_id=acc_tax["id"],
             as_of_date="2025-12-31",
             source_type="manual",
+            is_sample=True,
             holdings=[
                 {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 420, "price_usd": 280.0, "market_value_usd": 117600.0, "cost_basis_usd": 84000.0},
                 {"ticker": "VXUS", "name": "Vanguard Total International Stock ETF", "shares": 420, "price_usd": 60.0, "market_value_usd": 25200.0, "cost_basis_usd": 24000.0},
@@ -2589,6 +2607,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_id=acc_roth["id"],
             as_of_date="2025-12-31",
             source_type="manual",
+            is_sample=True,
             holdings=[
                 {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 95, "price_usd": 500.0, "market_value_usd": 47500.0, "cost_basis_usd": 31000.0},
                 {"ticker": "NVDA", "name": "NVIDIA Corp", "shares": 50, "price_usd": 130.0, "market_value_usd": 6500.0, "cost_basis_usd": 3800.0},
@@ -2599,6 +2618,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_id=acc_401k["id"],
             as_of_date="2025-12-31",
             source_type="manual",
+            is_sample=True,
             holdings=[
                 {"ticker": "VFIFX", "name": "Vanguard Target Retirement 2050", "shares": 1300, "price_usd": 52.0, "market_value_usd": 67600.0},
                 {"ticker": "BND", "name": "Vanguard Total Bond Market ETF", "shares": 320, "price_usd": 72.0, "market_value_usd": 23040.0},
@@ -2611,6 +2631,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_id=acc_tax["id"],
             as_of_date="2026-11-30",
             source_type="manual",
+            is_sample=True,
             holdings=[
                 {"ticker": "VTI", "name": "Vanguard Total Stock Market ETF", "shares": 420, "price_usd": 325.0, "market_value_usd": 136500.0, "cost_basis_usd": 84000.0},
                 {"ticker": "VXUS", "name": "Vanguard Total International Stock ETF", "shares": 420, "price_usd": 62.0, "market_value_usd": 26040.0, "cost_basis_usd": 24000.0},
@@ -2622,6 +2643,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_id=acc_roth["id"],
             as_of_date="2026-11-30",
             source_type="manual",
+            is_sample=True,
             holdings=[
                 {"ticker": "QQQ", "name": "Invesco QQQ Trust", "shares": 95, "price_usd": 565.0, "market_value_usd": 53675.0, "cost_basis_usd": 31000.0},
                 {"ticker": "NVDA", "name": "NVIDIA Corp", "shares": 50, "price_usd": 148.0, "market_value_usd": 7400.0, "cost_basis_usd": 3800.0},
@@ -2632,6 +2654,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             account_id=acc_401k["id"],
             as_of_date="2026-11-30",
             source_type="manual",
+            is_sample=True,
             holdings=[
                 {"ticker": "VFIFX", "name": "Vanguard Target Retirement 2050", "shares": 1300, "price_usd": 56.5, "market_value_usd": 73450.0},
                 {"ticker": "BND", "name": "Vanguard Total Bond Market ETF", "shares": 320, "price_usd": 73.5, "market_value_usd": 23520.0},
@@ -2643,31 +2666,16 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     def clear_portfolio_data(
         body: PortfolioClearRequest, user: dict[str, Any] = Depends(get_current_user)
     ) -> dict[str, Any]:
-        # Remove any stored statement files on disk for cleared snapshots
-        stmt_dir = cfg.user_statements_dir(user["id"])
-        sample_fingerprints = {
-            ("Fidelity Individual Brokerage", "****4821"),
-            ("Fidelity Roth IRA", "****9034"),
-            ("Employer 401(k)", "****1172"),
-        }
-        accounts = db.list_accounts(user["id"], include_archived=True)
-        if body.scope == "sample":
-            target_ids = [
-                a["id"]
-                for a in accounts
-                if a.get("notes") == "[sample]" or (a.get("name"), a.get("account_mask")) in sample_fingerprints
-            ]
-        else:
-            target_ids = None
+        if body.scope == "all":
+            stmt_dir = cfg.user_statements_dir(user["id"])
+            for snap in db.list_snapshots(user["id"]):
+                if snap.get("raw_file_path"):
+                    _delete_disk_file_safely(snap["raw_file_path"], stmt_dir)
+            for imp in db.list_staged_imports(user["id"], limit=-1):
+                if imp.get("raw_file_path"):
+                    _delete_disk_file_safely(imp["raw_file_path"], stmt_dir)
 
-        for snap in db.list_snapshots(user["id"]):
-            if (target_ids is None or snap["account_id"] in target_ids) and snap.get("raw_file_path"):
-                _delete_disk_file_safely(snap["raw_file_path"], stmt_dir)
-        for imp in db.list_staged_imports(user["id"], limit=100):
-            if imp.get("raw_file_path"):
-                _delete_disk_file_safely(imp["raw_file_path"], stmt_dir)
-
-        counts = db.clear_user_portfolio_data(user["id"], account_ids=target_ids)
+        counts = db.clear_user_portfolio_data(user["id"], only_sample=body.scope == "sample")
         return {
             "deleted": counts,
             "overview": _build_full_overview(db, market, user["id"], pricing_mode="statement"),

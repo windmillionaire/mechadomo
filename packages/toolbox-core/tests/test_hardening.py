@@ -29,7 +29,7 @@ from toolbox_core.egress_proxy import (
 from toolbox_core.fsrs import preview_intervals, schedule_review
 from toolbox_core.proposals import ProposalError, ProposalRegistry, ProposalUndoExpiredError
 from toolbox_core.sandbox import StreamingProposalSanitizer, build_docker_sandbox_args
-from toolbox_core.sqlite import init_wal_mode, sqlite_connection
+from toolbox_core.sqlite import SQLiteDatabase, init_wal_mode, sqlite_connection
 from toolbox_core.testing import audit_dark_mode_google_signin
 from toolbox_core.ui import mount_toolbox_ui
 from toolbox_core.uploads import UploadError, save_upload_file
@@ -42,6 +42,34 @@ def test_version_and_exports() -> None:
     assert hasattr(toolbox_core, "SandboxEgressProxy")
     assert hasattr(toolbox_core, "call_agy_json")
     assert hasattr(toolbox_core, "mount_app_static")
+
+
+def test_repository_transaction_and_nested_savepoints(tmp_path: Path) -> None:
+    db = SQLiteDatabase(tmp_path / "items.db")
+    with db._connect() as conn:
+        conn.execute("CREATE TABLE items (name TEXT)")
+
+    @db.transaction()
+    def write(name: str, *, fail: bool = False) -> None:
+        with db._connect() as conn:
+            conn.execute("INSERT INTO items VALUES (?)", (name,))
+        if fail:
+            raise ValueError("rejected")
+
+    with db.transaction():
+        write("first")
+        with pytest.raises(ValueError):
+            write("rejected", fail=True)
+        write("second")
+        with sqlite_connection(db.db_path) as reader:
+            assert reader.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
+    with pytest.raises(ValueError):
+        with db.transaction():
+            write("rolled back")
+            write("also rolled back", fail=True)
+    write("third")
+    with db._connect() as conn:
+        assert [row["name"] for row in conn.execute("SELECT * FROM items")] == ["first", "second", "third"]
 
 
 def test_sqlite_helper_wal_and_closes_handle(tmp_path: Path) -> None:

@@ -604,3 +604,74 @@ def test_bond_maturity_metadata_parsing_and_overview_fields(tmp_path: Path) -> N
 
 
 
+
+
+def _checklist(db: Database, uid: str, account_id: str, actions: list[dict]) -> dict:
+    return db.create_rebalance_plan(
+        uid, title="Reconcile", mode="manual", new_cash_usd=0, min_trade_usd=0,
+        pricing_mode="statement", summary={}, actions=[{"account_id": account_id, **act} for act in actions],
+    )
+
+
+def test_interim_snapshot_only_applies_newly_completed_actions(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    db, uid, ids = _seed_portfolio(tmp_path)
+    plan = _checklist(db, uid, ids["tax"], [
+        {"action": "donate_daf", "ticker": "QQQ", "amount_usd": 1000},
+        {"action": "donate_daf", "ticker": "QQQ", "amount_usd": 2000},
+    ])
+    first, second = plan["actions"]
+    db.update_rebalance_action(uid, first["id"], {"is_completed": True})
+
+    def apply(day):
+        return apply_completed_plan_as_interim_snapshots(db, uid, plan["id"], today=date(2026, 12, day))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        snaps = [s for result in pool.map(apply, [20, 20]) for s in result]
+    assert [s["computed_total_usd"] for s in snaps] == [149000]
+    assert db.get_rebalance_action(uid, first["id"])["interim_snapshot_id"] == snaps[0]["id"]
+    assert apply(21) == []
+    db.update_rebalance_action(uid, second["id"], {"is_completed": True})
+    assert apply(21)[0]["computed_total_usd"] == 147000
+
+
+def test_interim_sales_reject_missing_or_insufficient_lots_and_conserve_balance(tmp_path: Path) -> None:
+    import pytest
+
+    db, uid, ids = _seed_portfolio(tmp_path)
+    for ticker, amount in (("MISSING", 2000), ("QQQ", 25000)):
+        plan = _checklist(db, uid, ids["tax"], [
+            {"action": "sell", "ticker": "VTI", "amount_usd": 500, "account_id": ids["roth"]},
+            {"action": "sell", "ticker": ticker, "amount_usd": amount},
+        ])
+        for action in plan["actions"]:
+            db.update_rebalance_action(uid, action["id"], {"is_completed": True})
+        with pytest.raises(ValueError, match="Insufficient"):
+            apply_completed_plan_as_interim_snapshots(db, uid, plan["id"], today=date(2026, 12, 20))
+        assert len(db.list_snapshots(uid)) == 3
+        assert not any(a["interim_snapshot_id"] for a in db.get_rebalance_plan(uid, plan["id"])["actions"])
+
+    for amount in (5000, 15000):
+        plan = _checklist(db, uid, ids["tax"], [{"action": "sell", "ticker": "QQQ", "amount_usd": amount}])
+        db.update_rebalance_action(uid, plan["actions"][0]["id"], {"is_completed": True})
+        snap = apply_completed_plan_as_interim_snapshots(db, uid, plan["id"], today=date(2026, 12, 20))[0]
+        assert snap["computed_total_usd"] == 150000
+    assert not any(h["ticker"] == "QQQ" for h in snap["holdings"])
+
+
+def test_interim_manual_buy_falls_back_to_amount_without_fill_price(tmp_path: Path) -> None:
+    for price, expected_shares in ((None, None), (300, 410)):
+        db, uid, ids = _seed_portfolio(tmp_path / str(price))
+        plan = _checklist(db, uid, ids["tax"], [
+            {"action": "buy", "ticker": "VTI", "amount_usd": 3000, "est_price_usd": price},
+        ])
+        db.update_rebalance_action(uid, plan["actions"][0]["id"], {"is_completed": True})
+        snap = apply_completed_plan_as_interim_snapshots(db, uid, plan["id"], today=date(2026, 12, 20))[0]
+        assert next(h["shares"] for h in snap["holdings"] if h["ticker"] == "VTI") == expected_shares
+        ov = compute_portfolio_overview(
+            latest_account_snaps=db.get_latest_snapshots_per_account(uid), all_snapshots=db.list_snapshots(uid),
+            target_buckets=db.list_target_buckets(uid), classifications={}, policy=db.get_policy(uid),
+            market_cache={"VTI": {"quote_price": 300}}, pricing_mode="live",
+        )
+        assert ov["total_value_usd"] == 230000

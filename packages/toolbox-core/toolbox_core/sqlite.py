@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 DEFAULT_SQLITE_TIMEOUT = 30.0
@@ -55,9 +56,53 @@ def sqlite_connection(
         conn.close()
 
 
+class SQLiteDatabase:
+    """Group synchronous repository calls on one thread into a single write transaction."""
+
+    def __init__(self, db_path: Path, *, serialize: bool = False) -> None:
+        self.db_path = db_path
+        # Some repositories serialize all accesses, including read-modify-write
+        # methods outside explicit transactions. Preserve that contract.
+        self._lock = threading.RLock() if serialize else nullcontext()
+        self._local = threading.local()
+        init_wal_mode(db_path)
+
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        current = getattr(self._local, "connection", None)
+        if current is not None:
+            yield current
+        else:
+            with self._lock, sqlite_connection(self.db_path) as conn:
+                yield conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """Acquire the write lock before reading. Never hold this context across an await."""
+        with self._connect() as conn:
+            if conn.in_transaction:
+                # A failed action in a batch rolls back just that action.
+                conn.execute("SAVEPOINT nested_action")
+                try:
+                    yield conn
+                except BaseException:
+                    conn.execute("ROLLBACK TO nested_action")
+                    raise
+                finally:
+                    conn.execute("RELEASE nested_action")
+                return
+            conn.execute("BEGIN IMMEDIATE")
+            self._local.connection = conn
+            try:
+                yield conn
+            finally:
+                del self._local.connection
+
+
 __all__ = [
     "DEFAULT_BUSY_TIMEOUT_MS",
     "DEFAULT_SQLITE_TIMEOUT",
+    "SQLiteDatabase",
     "init_wal_mode",
     "sqlite_connection",
 ]

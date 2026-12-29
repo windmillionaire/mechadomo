@@ -1537,3 +1537,87 @@ def test_quota_enforced_for_usd_limits_and_parse_with_ai(tmp_path: Path) -> None
 
 
 
+
+
+def test_sample_clear_preserves_staged_upload_and_user_plans(tmp_path: Path) -> None:
+    app = create_portfolio_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    uid = _login(client, "alice@example.com")["id"]
+    db = app.state.db
+    assert client.post("/api/demo/seed").status_code == 200
+    source = (
+        b"Account Number,Account Name,Symbol,Description,Quantity,Last Price,Current Value,Cost Basis Total\n"
+        b"Z11112222,Fidelity Taxable,VTI,Vanguard Total Stock ETF,300,$300.00,$90000.00,$60000.00\n"
+    )
+    staged = client.post("/api/imports/upload", files={"file": ("statement.csv", source, "text/csv")}).json()["import"]
+    plan = client.post("/api/rebalance/plans", json={"title": "Keep"}).json()["plan"]
+    scenario = client.post("/api/whatif/scenarios", json={"name": "Keep", "ticker": "VTI"}).json()["scenario"]
+    # Names, masks and freeform notes do not constitute provenance.
+    real = db.create_account(uid, name="Fidelity Individual Brokerage", account_mask="****4821", notes="[sample]")
+    assert client.post("/api/portfolio/clear", json={"scope": "sample"}).status_code == 200
+    assert db.get_account(uid, real["id"])
+    assert db.get_rebalance_plan(uid, plan["id"])
+    assert db.get_whatif_scenario(uid, scenario["id"])
+    assert db.get_staged_import(uid, staged["id"])["status"] == "ready"
+    assert Path(staged["raw_file_path"]).read_bytes() == source
+
+
+def test_staged_import_commits_once_and_rejects_discarded(tmp_path: Path) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    client = TestClient(create_portfolio_app(_make_settings(tmp_path)))
+    uid = _login(client, "alice@example.com")["id"]
+    db = client.app.state.db
+    data = {"holdings": [{"name": "VTI", "market_value_usd": 100}]}
+    imp = client.post("/api/imports/stage-rows", json=data).json()["import"]
+    url = f"/api/imports/{imp['id']}"
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        statuses = list(pool.map(lambda _: client.post(f"{url}/commit", json={}).status_code, range(2)))
+    assert sorted(statuses) == [200, 409]
+    assert client.post(f"{url}/commit", json={}).status_code == 409
+    assert client.post(f"{url}/discard").status_code == 409
+    assert len(db.list_accounts(uid)) == len(db.list_snapshots(uid)) == 1
+    saved = db.get_staged_import(uid, imp["id"])
+    assert saved["parsed_payload"]["committed_snapshot_ids"] == [db.list_snapshots(uid)[0]["id"]]
+
+    imp = client.post("/api/imports/stage-rows", json=data).json()["import"]
+    url = f"/api/imports/{imp['id']}"
+    assert client.post(f"{url}/discard").status_code == 200
+    assert client.post(f"{url}/commit", json={}).status_code == 409
+    assert len(db.list_accounts(uid)) == 1
+
+
+def test_staged_import_rolls_back_on_snapshot_failure(tmp_path: Path, monkeypatch) -> None:
+    import pytest
+
+    client = TestClient(create_portfolio_app(_make_settings(tmp_path)))
+    uid = _login(client, "alice@example.com")["id"]
+    db = client.app.state.db
+    data = {"holdings": [{"name": "VTI", "market_value_usd": 100}]}
+    imp = client.post("/api/imports/stage-rows", json=data).json()["import"]
+
+    def fail_snapshot(*args, **kwargs):
+        raise RuntimeError("fixture write failure")
+
+    monkeypatch.setattr(db, "create_snapshot", fail_snapshot)
+    with pytest.raises(RuntimeError, match="fixture write failure"):
+        client.post(f"/api/imports/{imp['id']}/commit", json={})
+    assert db.list_accounts(uid) == []
+    assert db.get_staged_import(uid, imp["id"])["status"] == "ready"
+
+
+def test_old_sample_account_with_new_real_snapshot_keeps_only_real_snapshot(tmp_path: Path) -> None:
+    client = TestClient(create_portfolio_app(_make_settings(tmp_path)))
+    uid = _login(client, "alice@example.com")["id"]
+    db = client.app.state.db
+    assert client.post("/api/demo/seed").status_code == 200
+    account_id = db.list_accounts(uid)[0]["id"]
+    real = db.create_snapshot(uid, account_id=account_id, as_of_date="2026-12-15",
+                              holdings=[{"ticker": "ABC", "name": "My holding", "market_value_usd": 500}])
+    with db._conn() as conn:
+        conn.execute("UPDATE accounts SET notes = '[sample]', is_sample = 0")
+        conn.execute("ALTER TABLE account_snapshots DROP COLUMN is_sample")
+    db._init_db()
+    assert client.post("/api/portfolio/clear", json={"scope": "sample"}).status_code == 200
+    assert [s["id"] for s in db.list_snapshots(uid)] == [real["id"]]
+    assert [a["id"] for a in db.list_accounts(uid)] == [account_id]

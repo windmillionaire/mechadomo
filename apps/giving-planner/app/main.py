@@ -48,7 +48,7 @@ from app.extractor import (
     extract_org_profile,
     extract_pdf_text_local,
 )
-from app.parsers import parse_giving_csv
+from app.parsers import BROKERAGE_TRANSFERS, ContributionMatcher, parse_giving_csv
 from app.portfolio_bridge import build_bridge_hub, fetch_portfolio_context
 from app.prompts import (
     build_advisor_prompt,
@@ -789,6 +789,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         ov["causes"] = db.list_causes(user["id"])
         ov["checkpoints"] = db.list_daf_checkpoints(user["id"])[:10]
         ov["slates"] = db.list_slates(user["id"])
+        ov["can_seed_sample"] = not db.has_user_data(user["id"])
         ov["import_batches"] = db.list_import_batches(user["id"], limit=15)
         return ov
 
@@ -801,7 +802,10 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/sample/seed")
     def api_seed_sample(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        return db.seed_sample_data(user["id"])
+        try:
+            return db.seed_sample_data(user["id"])
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/api/sample/clear")
     async def api_clear_sample(
@@ -822,12 +826,12 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                     except (ValueError, UnicodeDecodeError):
                         pass
 
-        user_settings = db.get_user_settings(user["id"])
-        if not eff_force and not user_settings.get("is_sample_data") and db.has_user_data(user["id"]):
-            raise HTTPException(
-                status_code=409,
-                detail="Workspace contains non-sample giving data. Pass force=true to clear all workspace data.",
-            )
+        if not eff_force:
+            try:
+                db.clear_sample_data(user["id"])
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            return {"cleared": True}
 
         db.clear_all_user_data(user["id"])
         docs_dir = cfg.user_org_docs_dir(user["id"])
@@ -1296,6 +1300,21 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         except json.JSONDecodeError as exc:
             raise HTTPException(status_code=400, detail="Invalid column_map JSON.") from exc
 
+    def _parse_import_files(uploaded_files, cmap):
+        # Process statements before brokerage files so transfers without a price
+        # can still supply dates. The response always uses the original order.
+        files = []
+        for idx, (_, raw_fname, raw, _) in enumerate(uploaded_files[:10]):
+            if not raw:
+                continue
+            fname = raw_fname or "upload.csv"
+            try:
+                parsed = parse_giving_csv(raw.decode("utf-8-sig", errors="replace"), filename=fname, column_map=cmap)
+            except ValueError as exc:
+                parsed = {"error": str(exc)}
+            files.append((idx, fname, parsed))
+        return sorted(files, key=lambda item: item[2].get("detected_format") == BROKERAGE_TRANSFERS)
+
     @app.post("/api/import/preview")
     async def api_import_preview(
         request: Request,
@@ -1306,62 +1325,29 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Provide at least one CSV file to preview.")
         cmap = _parse_column_map(fields.get("column_map") or "")
         existing_g_fps = db.existing_grant_fingerprints(user["id"])
-        existing_c_fps = db.existing_contribution_fingerprints(user["id"])
+        matcher = ContributionMatcher(db.contribution_import_rows(user["id"]))
         existing_orgs = db.list_orgs(user["id"])
         known_eins = {o["ein"] for o in existing_orgs if o.get("ein")}
         known_keys = {o["canonical_key"] for o in existing_orgs}
 
-        previews: list[dict[str, Any]] = []
-        for _, raw_fname, raw, _ in uploaded_files[:10]:
-            fname = raw_fname or "upload.csv"
-            if not raw:
+        previews: dict[int, dict[str, Any]] = {}
+        for idx, fname, parsed in _parse_import_files(uploaded_files, cmap):
+            if "error" in parsed:
+                previews[idx] = {"filename": fname, "error": parsed["error"]}
                 continue
-            text = raw.decode("utf-8-sig", errors="replace")
-            try:
-                parsed = parse_giving_csv(text, filename=fname, column_map=cmap)
-            except ValueError as exc:
-                previews.append({"filename": fname, "error": str(exc)})
-                continue
-
             new_grants = [g for g in parsed["grants"] if g["fingerprint"] not in existing_g_fps]
+            existing_g_fps.update(g["fingerprint"] for g in new_grants)
             dup_grants = len(parsed["grants"]) - len(new_grants)
 
-            backfill_preview = 0
+            backfill_preview = dup_contribs = 0
             new_contribs = []
-            dup_contribs = 0
-            est_pool = [c for c in db.list_contributions(user["id"]) if c.get("date_estimated")]
-            used_est_ids: set[str] = set()
             for c in parsed["contributions"]:
-                if (
-                    parsed["detected_format"] == "schwab_brokerage_daf_transfers"
-                    and c.get("symbol")
-                    and c.get("shares")
-                    and not c.get("date_estimated")
-                ):
-                    sym_u = str(c["symbol"]).upper()
-                    sh_f = float(c["shares"])
-                    fmv_f = float(c.get("fmv_usd") or 0.0)
-                    cands = [
-                        e
-                        for e in est_pool
-                        if e["id"] not in used_est_ids
-                        and str(e.get("symbol") or "").upper() == sym_u
-                        and e.get("shares") is not None
-                        and abs(float(e["shares"]) - sh_f) < 0.001
-                    ]
-                    if cands:
-                        cands.sort(key=lambda e: abs(float(e["fmv_usd"]) - fmv_f))
-                        used_est_ids.add(cands[0]["id"])
-                        backfill_preview += 1
-                        continue
-                    if db.has_dated_contribution(
-                        user["id"], contrib_date=c["contrib_date"], symbol=sym_u, shares=sh_f
-                    ):
-                        dup_contribs += 1
-                        continue
-                if c["fingerprint"] in existing_c_fps:
+                operation, _ = matcher.match(c, parsed["detected_format"])
+                if operation == "backfill":
+                    backfill_preview += 1
+                elif operation == "duplicate":
                     dup_contribs += 1
-                else:
+                elif operation == "insert":
                     new_contribs.append(c)
 
             discovered_orgs: list[str] = []
@@ -1374,7 +1360,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 seen_new.add(ck)
                 discovered_orgs.append(g["org_name"])
 
-            previews.append(
+            previews[idx] = (
                 {
                     "filename": fname,
                     "detected_format": parsed["detected_format"],
@@ -1396,7 +1382,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                     "warnings": parsed.get("warnings", []),
                 }
             )
-        return {"files": previews}
+        return {"files": [previews[i] for i in sorted(previews)]}
 
     @app.post("/api/import/commit")
     async def api_import_commit(
@@ -1407,25 +1393,19 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         if not uploaded_files:
             raise HTTPException(status_code=400, detail="Provide at least one CSV file to import.")
         cmap = _parse_column_map(fields.get("column_map") or "")
-        uid = user["id"]
-        # Clear sample flag once real data is imported
-        if db.get_user_settings(uid).get("is_sample_data"):
-            db.update_user_settings(uid, {"is_sample_data": False})
+        files = _parse_import_files(uploaded_files, cmap)
+        with db.transaction():
+            return _commit_import_files(user["id"], files)
 
+    def _commit_import_files(uid: str, files) -> dict[str, Any]:
         existing_g_fps = db.existing_grant_fingerprints(uid)
-        existing_c_fps = db.existing_contribution_fingerprints(uid)
-        results: list[dict[str, Any]] = []
+        matcher = ContributionMatcher(db.contribution_import_rows(uid))
+        results: dict[int, dict[str, Any]] = {}
         created_org_ids: list[str] = []
 
-        for _, raw_fname, raw, _ in uploaded_files[:10]:
-            fname = raw_fname or "upload.csv"
-            if not raw:
-                continue
-            text = raw.decode("utf-8-sig", errors="replace")
-            try:
-                parsed = parse_giving_csv(text, filename=fname, column_map=cmap)
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"{fname}: {exc}") from exc
+        for idx, fname, parsed in files:
+            if "error" in parsed:
+                raise HTTPException(status_code=400, detail=f"{fname}: {parsed['error']}")
 
             if parsed.get("needs_mapping"):
                 raise HTTPException(
@@ -1474,38 +1454,16 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 g_ins += 1
 
             for c in parsed["contributions"]:
-                # If this is a Schwab Brokerage transfer with real date, try backfilling an estimated 01/01/2001 DAF row first
-                if (
-                    parsed["detected_format"] == "schwab_brokerage_daf_transfers"
-                    and c.get("symbol")
-                    and c.get("shares")
-                    and not c.get("date_estimated")
-                ):
-                    matched_id = db.backfill_estimated_contribution_date(
-                        uid,
-                        symbol=c["symbol"],
-                        shares=float(c["shares"]),
-                        real_date=c["contrib_date"],
-                        fmv_hint=float(c["fmv_usd"]) if c.get("fmv_usd") else None,
-                    )
-                    if matched_id:
+                operation, row = matcher.match(c, parsed["detected_format"])
+                if operation != "insert":
+                    if row is not None:
+                        db.pair_contribution(uid, row)
+                    if operation == "backfill":
                         backfilled += 1
-                        continue
-                    if db.has_dated_contribution(
-                        uid,
-                        contrib_date=c["contrib_date"],
-                        symbol=c["symbol"],
-                        shares=float(c["shares"]),
-                    ):
+                    elif operation == "duplicate":
                         c_dup += 1
-                        continue
-                if c.get("backfill_only") or float(c.get("fmv_usd") or 0.0) <= 0:
                     continue
-                fp = c["fingerprint"]
-                if fp in existing_c_fps:
-                    c_dup += 1
-                    continue
-                db.create_contribution(
+                inserted = db.create_contribution(
                     uid,
                     contrib_date=c["contrib_date"],
                     raw_date=c.get("raw_date", c["contrib_date"]),
@@ -1519,11 +1477,12 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                     cost_basis_usd=c.get("cost_basis_usd"),
                     status=c.get("status", "complete"),
                     external_ref=c.get("external_ref", ""),
-                    fingerprint=fp,
+                    fingerprint=c["fingerprint"],
                     memo=c.get("memo", ""),
                     import_batch_id=batch["id"],
                 )
-                existing_c_fps.add(fp)
+                assert row is not None
+                row["id"] = inserted["id"]
                 c_ins += 1
 
             ckpt = parsed.get("checkpoint")
@@ -1559,7 +1518,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                     ),
                 )
 
-            results.append(
+            results[idx] = (
                 {
                     "filename": fname,
                     "detected_format": parsed["detected_format"],
@@ -1573,7 +1532,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 }
             )
 
-        return {"files": results, "created_org_ids": created_org_ids}
+        return {"files": [results[i] for i in sorted(results)], "created_org_ids": created_org_ids}
 
     @app.post("/api/extract-receipt")
     async def api_extract_receipt(

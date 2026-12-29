@@ -711,6 +711,11 @@ def apply_completed_plan_as_interim_snapshots(
     db: Database, user_id: str, plan_id: str, *, today: date | None = None
 ) -> list[dict[str, Any]]:
     """Create interim_rebalance snapshots for accounts that have completed checklist actions."""
+    with db.transaction():
+        return _apply_interim(db, user_id, plan_id, today=today)
+
+
+def _apply_interim(db: Database, user_id: str, plan_id: str, *, today: date | None) -> list[dict[str, Any]]:
     plan = db.get_rebalance_plan(user_id, plan_id)
     if not plan:
         raise ValueError("Rebalance plan not found")
@@ -723,6 +728,8 @@ def apply_completed_plan_as_interim_snapshots(
     }
     by_acct: dict[str, list[dict[str, Any]]] = {}
     for act in completed:
+        if act.get("interim_snapshot_id"):
+            continue
         by_acct.setdefault(act["account_id"], []).append(act)
 
     today_str = (today or date.today()).isoformat()
@@ -731,7 +738,7 @@ def apply_completed_plan_as_interim_snapshots(
     for acc_id, acts in by_acct.items():
         entry = latest_by_acct.get(acc_id)
         if not entry:
-            continue
+            raise ValueError("A completed trade is linked to an unavailable or archived account.")
         holdings_copy = [
             {
                 "ticker": h["ticker"],
@@ -753,30 +760,30 @@ def apply_completed_plan_as_interim_snapshots(
             amt = float(act["executed_amount_usd"] if act.get("executed_amount_usd") is not None else act["amount_usd"])
             sym = (act.get("ticker") or "").strip().upper()
             px = act.get("est_price_usd")
-            if act["action"] == "donate_daf":
-                match = next((h for h in holdings_copy if h["ticker"].upper() == sym and not h["is_cash"]), None)
-                if match:
-                    old_val = match["market_value_usd"]
-                    new_val = max(0.0, round(old_val - amt, 2))
-                    ratio = (new_val / old_val) if old_val > 0 else 0.0
-                    match["market_value_usd"] = new_val
-                    if match["shares"] is not None:
-                        match["shares"] = round(float(match["shares"]) * ratio, 6)
-                    if match["cost_basis_usd"] is not None:
-                        match["cost_basis_usd"] = round(float(match["cost_basis_usd"]) * ratio, 2)
-            elif act["action"] == "sell":
-                match = next((h for h in holdings_copy if h["ticker"].upper() == sym and not h["is_cash"]), None)
-                if match:
-                    old_val = match["market_value_usd"]
-                    new_val = max(0.0, round(old_val - amt, 2))
-                    ratio = (new_val / old_val) if old_val > 0 else 0.0
-                    match["market_value_usd"] = new_val
-                    if match["shares"] is not None:
-                        match["shares"] = round(float(match["shares"]) * ratio, 6)
-                    if match["cost_basis_usd"] is not None:
-                        match["cost_basis_usd"] = round(float(match["cost_basis_usd"]) * ratio, 2)
-                # Credit proceeds to account cash unless raised specifically for external withdrawal
-                if act.get("target_ticker") != "CASH":
+            if not math.isfinite(amt) or amt <= 0 or not sym:
+                raise ValueError("A completed trade requires a ticker and positive executed amount.")
+            if act["action"] in {"donate_daf", "sell"}:
+                # A statement can include multiple lots of the same ticker. Never credit
+                # proceeds for a missing holding or for more than the recorded position.
+                remaining = amt
+                for lot in holdings_copy:
+                    if lot["ticker"].upper() != sym or lot["is_cash"] or lot["market_value_usd"] <= 0:
+                        continue
+                    old_val = lot["market_value_usd"]
+                    removed = min(old_val, remaining)
+                    remaining = round(remaining - removed, 2)
+                    lot["market_value_usd"] = round(old_val - removed, 2)
+                    ratio = lot["market_value_usd"] / old_val
+                    if lot["shares"] is not None:
+                        lot["shares"] = round(float(lot["shares"]) * ratio, 6)
+                    if lot["cost_basis_usd"] is not None:
+                        lot["cost_basis_usd"] = round(float(lot["cost_basis_usd"]) * ratio, 2)
+                    if not remaining:
+                        break
+                if remaining:
+                    raise ValueError(f"Insufficient {sym} in {entry['account']['name']} for this trade.")
+                # DAF gifts and sales for external withdrawal leave the account.
+                if act["action"] == "sell" and act.get("target_ticker") != "CASH":
                     cash_h = next((h for h in holdings_copy if h["is_cash"]), None)
                     if cash_h:
                         cash_h["market_value_usd"] = round(cash_h["market_value_usd"] + amt, 2)
@@ -803,10 +810,15 @@ def apply_completed_plan_as_interim_snapshots(
                     cash_h["market_value_usd"] = max(0.0, round(cash_h["market_value_usd"] - amt, 2))
                 match = next((h for h in holdings_copy if h["ticker"].upper() == sym and not h["is_cash"]), None)
                 add_shares = (amt / float(px)) if (px and float(px) > 0) else None
+                if add_shares is None and act.get("est_shares") and amt == act["amount_usd"]:
+                    add_shares = float(act["est_shares"])
                 if match:
                     match["market_value_usd"] = round(match["market_value_usd"] + amt, 2)
                     if match["shares"] is not None and add_shares is not None:
                         match["shares"] = round(float(match["shares"]) + add_shares, 6)
+                    else:
+                        # Live valuation must fall back to the full statement value.
+                        match["shares"] = None
                     if match["cost_basis_usd"] is not None:
                         match["cost_basis_usd"] = round(float(match["cost_basis_usd"]) + amt, 2)
                     if entry["account"]["tax_bucket"] == "taxable":
@@ -826,7 +838,10 @@ def apply_completed_plan_as_interim_snapshots(
                         }
                     )
 
-        cleaned_holdings = [h for h in holdings_copy if h["market_value_usd"] > 0.01]
+            else:
+                raise ValueError("Unsupported trade action.")
+
+        cleaned_holdings = [h for h in holdings_copy if h["market_value_usd"] != 0]
         snap = db.create_snapshot(
             user_id,
             account_id=acc_id,
@@ -836,9 +851,9 @@ def apply_completed_plan_as_interim_snapshots(
             source_filename=f"Rebalance: {plan['title']}",
             notes=f"Interim snapshot generated from {len(acts)} completed rebalance action(s).",
         )
+        db.mark_actions_applied(user_id, plan_id, [a["id"] for a in acts], snap["id"])
         created_snaps.append(snap)
 
-    db.mark_plan_interim_applied(user_id, plan_id)
     return created_snaps
 
 
