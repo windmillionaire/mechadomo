@@ -553,6 +553,49 @@ class ProposalRegistry:
                         f"Missing required payload field(s) for {handler.action!r}: {', '.join(missing)}",
                         status_code=422,
                     )
+            props = schema.get("properties")
+            if isinstance(props, Mapping):
+                for field_name, spec in props.items():
+                    if field_name not in payload or payload[field_name] is None or not isinstance(spec, Mapping):
+                        continue
+                    val = payload[field_name]
+                    expected_type = str(spec.get("type") or "").strip().lower()
+                    if expected_type == "string" and not isinstance(val, str):
+                        raise ProposalError(
+                            f"Payload field {field_name!r} for {handler.action!r} must be a string.",
+                            status_code=422,
+                        )
+                    elif expected_type == "integer" and (isinstance(val, bool) or not isinstance(val, int)):
+                        raise ProposalError(
+                            f"Payload field {field_name!r} for {handler.action!r} must be an integer.",
+                            status_code=422,
+                        )
+                    elif expected_type == "number" and (isinstance(val, bool) or not isinstance(val, (int, float))):
+                        raise ProposalError(
+                            f"Payload field {field_name!r} for {handler.action!r} must be a number.",
+                            status_code=422,
+                        )
+                    elif expected_type == "boolean" and not isinstance(val, bool):
+                        raise ProposalError(
+                            f"Payload field {field_name!r} for {handler.action!r} must be a boolean.",
+                            status_code=422,
+                        )
+                    elif expected_type == "array" and not isinstance(val, list):
+                        raise ProposalError(
+                            f"Payload field {field_name!r} for {handler.action!r} must be a list.",
+                            status_code=422,
+                        )
+                    elif expected_type == "object" and not isinstance(val, Mapping):
+                        raise ProposalError(
+                            f"Payload field {field_name!r} for {handler.action!r} must be an object.",
+                            status_code=422,
+                        )
+                    enum_vals = spec.get("enum")
+                    if isinstance(enum_vals, list) and val not in enum_vals:
+                        raise ProposalError(
+                            f"Payload field {field_name!r} for {handler.action!r} must be one of {enum_vals!r}.",
+                            status_code=422,
+                        )
             return dict(payload)
         return dict(payload)
 
@@ -810,7 +853,11 @@ class ProposalRegistry:
 
         ts = _utc_now(now)
         applied_dt = _parse_iso_dt(normalized.get("applied_at"))
-        if applied_dt is not None and effective_window > 0:
+        if effective_window > 0:
+            if applied_dt is None:
+                raise ProposalUndoExpiredError(
+                    "Undo window cannot be verified (missing or invalid applied_at timestamp)."
+                )
             elapsed = (ts - applied_dt).total_seconds()
             if elapsed > effective_window:
                 raise ProposalUndoExpiredError(

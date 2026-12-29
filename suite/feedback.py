@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import tempfile
 import urllib.error
 import urllib.parse
@@ -281,6 +282,38 @@ def _store_lock(store_path: Path) -> Iterator[None]:
         os.close(fd)
 
 
+_MAX_FEEDBACK_FILE_BYTES = 64 * 1024
+
+
+def _read_regular_file_capped(path: Path, max_bytes: int = _MAX_FEEDBACK_FILE_BYTES) -> str | None:
+    """Safely read a regular non-symlink file up to ``max_bytes`` using ``O_NOFOLLOW``."""
+    if path.is_symlink():
+        return None
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+        chunks: list[bytes] = []
+        remaining = max_bytes
+        while remaining > 0:
+            chunk = os.read(fd, min(8192, remaining))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+    except OSError:
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+
+
 def ingest_turn_feedback(
     feedback_dir: Path | None,
     *,
@@ -302,13 +335,14 @@ def ingest_turn_feedback(
     written = 0
     try:
         events_file = feedback_dir / "events.jsonl"
-        if not events_file.is_file():
+        raw_text = _read_regular_file_capped(events_file)
+        if raw_text is None:
             return 0
         clean_app = (app_key or "").strip().lower()
         if not APP_KEY_RE.match(clean_app):
             return 0
 
-        raw_lines = events_file.read_text(encoding="utf-8", errors="replace").splitlines()
+        raw_lines = raw_text.splitlines()
         target_outbox = resolve_outbox_dir(allowlist_file=allowlist_file, explicit_outbox=outbox_dir)
         role_norm = (user_role or "").strip().lower()
         if role_norm not in {"admin", "member"}:

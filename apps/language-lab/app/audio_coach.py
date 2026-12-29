@@ -7,7 +7,10 @@ import hashlib
 import io
 import json
 import logging
+import os
 import re
+import tempfile
+import threading
 import wave
 from pathlib import Path
 from typing import Any
@@ -62,9 +65,9 @@ VALID_INTELLIGIBILITY: tuple[str, ...] = (
 
 DIALECT_LABELS: dict[str, str] = {
     "es-MX": "Mexican / neutral Latin American Spanish",
-    "es-ES": "Spain (Barcelona / Castilian) Spanish",
+    "es-ES": "Spain (Castilian) Spanish",
     "es-419": "Latin American Spanish",
-    "ca": "Catalan (Barcelona)",
+    "ca": "Catalan",
     "fr-FR": "Metropolitan French (Paris)",
     "ja-JP": "Standard Tokyo Japanese",
     "it-IT": "Standard Italian",
@@ -280,7 +283,14 @@ class GeminiAudioCoach:
     def __init__(self, settings: Settings, *, timeout_seconds: float = 45.0) -> None:
         self.settings = settings
         self.timeout_seconds = timeout_seconds
-        self._session = requests.Session()
+        self._local = threading.local()
+
+    def _get_session(self) -> requests.Session:
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._local.session = sess
+        return sess
 
     def _post_gemini(
         self,
@@ -309,7 +319,7 @@ class GeminiAudioCoach:
 
         url = f"{GEMINI_API_BASE}/{model}:generateContent"
         try:
-            resp = self._session.post(
+            resp = self._get_session().post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json={"contents": [{"role": "user", "parts": parts}], "generationConfig": gen_cfg},
@@ -355,20 +365,21 @@ class GeminiAudioCoach:
         encoded_audio = base64.b64encode(raw_bytes).decode("ascii")
         audio_part = {"inline_data": {"mime_type": clean_mime, "data": encoded_audio}}
 
-        spoken_dialect = _dialect_label(str(profile.get("spoken_dialect") or "es-MX"))
-        listening_dialect = _dialect_label(str(profile.get("listening_dialect") or "es-ES"))
-        secondary_lang = str(profile.get("secondary_lang") or "").strip()
+        spoken_code = str(profile.get("spoken_dialect") or "es-MX").strip() or "es-MX"
+        listening_code = str(profile.get("listening_dialect") or spoken_code).strip() or spoken_code
+        spoken_dialect = _dialect_label(spoken_code)
+        listening_dialect = _dialect_label(listening_code)
+        secondary_lang = str(profile.get("secondary_lang") or "").strip().lower()
         goal_title = str(profile.get("goal_title") or "").strip()
         profile_notes = str(profile.get("notes") or "").strip()
 
         dialect_guardrail = ""
-        if str(profile.get("spoken_dialect") or "").startswith("es-MX") and str(
-            profile.get("listening_dialect") or ""
-        ).startswith("es-ES"):
+        if spoken_code.startswith(("es-MX", "es-419")) and listening_code.startswith("es-ES"):
+            region_label = "Spain/Catalonia" if secondary_lang == "ca" else "Spain"
             dialect_guardrail = (
-                "- CRITICAL DIALECT RULE: This learner speaks Mexican/neutral Latin American Spanish while "
-                "visiting Spain/Barcelona. NEVER penalize seseo (pronouncing c/z as /s/) or ustedes. "
-                "Evaluate whether a local in Barcelona would comfortably understand them, and focus strictly "
+                f"- CRITICAL DIALECT RULE: This learner speaks neutral Latin American Spanish while "
+                f"preparing for {region_label}. NEVER penalize seseo (pronouncing c/z as /s/) or ustedes. "
+                f"Evaluate whether a local in {region_label} would comfortably understand them, and focus strictly "
                 "on clarity, English accent bleed-through (diphthongized vowels, aspirated p/t/k, tapped r vs l/d, "
                 "rolled rr, word stress), and natural phrasing.\n"
             )
@@ -465,7 +476,7 @@ class GeminiAudioCoach:
             "- Give AT MOST 2 highest-impact fixes (`fixes`) with concrete mouth/tongue/stress instructions.\n"
             "- Add `natural_alt` if a local at the destination would phrase it more idiomatically (else empty string).\n"
             "- Emit 0–3 normalized `trouble_tags` (e.g. `pure_vowels`, `single_tap_r`, `rolled_rr`, `word_stress`, "
-            "`aspirated_stops`, `spain_vocab`) only for genuine patterns heard in this recording."
+            "`aspirated_stops`, `natural_rhythm`) only for genuine patterns heard in this recording."
         )
         p2_resp = self._post_gemini(
             model=coach_model,
@@ -543,6 +554,7 @@ class GeminiTTSClient:
     VOICE_BY_DIALECT: dict[str, str] = {
         "es-ES": "Kore",
         "es-MX": "Aoede",
+        "es-419": "Aoede",
         "ca": "Leda",
         "fr-FR": "Aoede",
         "ja-JP": "Kore",
@@ -551,7 +563,14 @@ class GeminiTTSClient:
     def __init__(self, settings: Settings, *, timeout_seconds: float = 35.0) -> None:
         self.settings = settings
         self.timeout_seconds = timeout_seconds
-        self._session = requests.Session()
+        self._local = threading.local()
+
+    def _get_session(self) -> requests.Session:
+        sess = getattr(self._local, "session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._local.session = sess
+        return sess
 
     def cache_path(self, user_id: str, text: str, voice_dialect: str, speed: str) -> Path:
         key = hashlib.sha256(
@@ -608,7 +627,7 @@ class GeminiTTSClient:
             },
         }
         try:
-            resp = self._session.post(
+            resp = self._get_session().post(
                 url,
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
                 json=payload,
@@ -647,7 +666,25 @@ class GeminiTTSClient:
             sample_rate = max(8000, min(48000, int(m.group(1))))
         wav_bytes = _wrap_pcm_as_wav(raw, sample_rate=sample_rate)
 
-        tmp_path = target_path.with_suffix(".tmp")
-        tmp_path.write_bytes(wav_bytes)
-        tmp_path.replace(target_path)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_name = ""
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=str(target_path.parent),
+                prefix=f".{target_path.stem}-",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_name = tmp_file.name
+                tmp_file.write(wav_bytes)
+                tmp_file.flush()
+                os.fsync(tmp_file.fileno())
+            os.replace(tmp_name, target_path)
+        except Exception:
+            if tmp_name:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+            raise
         return target_path, False, _extract_usage(data)

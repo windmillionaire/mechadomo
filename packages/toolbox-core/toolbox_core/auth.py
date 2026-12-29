@@ -168,9 +168,30 @@ def verify_google_id_token(credential: str, client_id: str) -> dict[str, str]:
     }
 
 
-def is_dev_bypass_allowed(dev_bypass_email: str | None, secure_cookies: bool) -> bool:
-    """Dev-bypass login is permitted ONLY when an email is set and HTTPS cookies are off."""
-    return bool((dev_bypass_email or "").strip()) and not bool(secure_cookies)
+_LOOPBACK_CLIENTS = frozenset({"127.0.0.1", "::1", "::ffff:127.0.0.1", "testclient"})
+_PROXY_HEADERS = ("cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-real-ip")
+
+
+def is_loopback_request(request: Request) -> bool:
+    """Return True only when the request originates directly from loopback without proxy headers."""
+    client_host = (request.client.host if request.client else "").strip().lower()
+    if client_host not in _LOOPBACK_CLIENTS:
+        return False
+    return not any((request.headers.get(h) or "").strip() for h in _PROXY_HEADERS)
+
+
+def is_dev_bypass_allowed(
+    dev_bypass_email: str | None,
+    secure_cookies: bool,
+    *,
+    request: Request | None = None,
+) -> bool:
+    """Dev-bypass login is permitted ONLY when an email is set, HTTPS cookies are off, and caller is loopback."""
+    if not (bool((dev_bypass_email or "").strip()) and not bool(secure_cookies)):
+        return False
+    if request is not None and not is_loopback_request(request):
+        return False
+    return True
 
 
 def _normalize_origin_pair(raw: str) -> tuple[str, str] | None:
@@ -190,8 +211,9 @@ def install_origin_csrf_middleware(
     exempt_prefixes: tuple[str, ...] = ("/internal/", "/healthz"),
     security_headers: bool = True,
     referrer_policy: str = "same-origin",
+    frame_options: str = "DENY",
 ) -> None:
-    """Install HTTP middleware blocking cross-origin mutating requests via Origin/Referer."""
+    """Install HTTP middleware blocking cross-origin mutating requests via Sec-Fetch-Site/Origin/Referer."""
 
     def _resolve_allowed() -> set[tuple[str, str]]:
         raw_origins = get_allowed_origins() if callable(get_allowed_origins) else get_allowed_origins
@@ -207,28 +229,53 @@ def install_origin_csrf_middleware(
         path = request.url.path
         is_exempt = any(path.startswith(prefix) for prefix in exempt_prefixes)
         if request.method in _MUTATING_METHODS and not is_exempt:
+            allowed_pairs = _resolve_allowed()
+            sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
             raw_origin = request.headers.get("origin")
             raw_referer = request.headers.get("referer")
             source_header = raw_origin if raw_origin is not None and raw_origin != "" else raw_referer
+
+            if sec_fetch_site == "cross-site":
+                return PlainTextResponse("Cross-origin request blocked.", status_code=403)
 
             if source_header:
                 pair = _normalize_origin_pair(source_header)
                 if pair is None:
                     return PlainTextResponse("Cross-origin request blocked.", status_code=403)
-                allowed_pairs = _resolve_allowed()
                 req_host = request.headers.get("host", "").strip().lower()
                 req_scheme = (request.url.scheme or "http").lower()
+                has_https_allowed = any(s == "https" for s, _ in allowed_pairs)
                 same_configured = pair in allowed_pairs
-                same_host = bool(req_host) and pair[1] == req_host and (
-                    pair[0] == req_scheme or req_scheme == "http"
+                is_https_host = ("https", pair[1]) in allowed_pairs
+                is_local_host = pair[1].split(":", 1)[0] in {"127.0.0.1", "localhost", "testserver", "[::1]"}
+                # Never downgrade a configured HTTPS host (or any non-local host when HTTPS is configured) to http://.
+                scheme_ok = (
+                    (pair[0] == "https")
+                    if (is_https_host or (has_https_allowed and not is_local_host))
+                    else (pair[0] == req_scheme or req_scheme == "http")
                 )
+                same_host = bool(req_host) and pair[1] == req_host and scheme_ok
+                if sec_fetch_site == "same-site" and not same_configured:
+                    return PlainTextResponse("Cross-origin request blocked.", status_code=403)
                 if not (same_configured or same_host):
                     return PlainTextResponse("Cross-origin request blocked.", status_code=403)
+            else:
+                # Fail closed on browser/cookie-authenticated mutating requests lacking Origin & Referer.
+                client_host = (request.client.host if request.client else "").strip().lower()
+                is_proxied = any((request.headers.get(h) or "").strip() for h in _PROXY_HEADERS)
+                has_cookies = bool(request.cookies) or bool((request.headers.get("cookie") or "").strip())
+                if sec_fetch_site and sec_fetch_site not in {"same-origin", "none"}:
+                    return PlainTextResponse("Cross-origin request blocked.", status_code=403)
+                if has_cookies and (client_host != "testclient" or is_proxied):
+                    if sec_fetch_site != "same-origin":
+                        return PlainTextResponse("Missing required request origin header.", status_code=403)
 
         response: Response = await call_next(request)
         if security_headers:
             response.headers.setdefault("X-Content-Type-Options", "nosniff")
             response.headers.setdefault("Referrer-Policy", referrer_policy)
+            if frame_options:
+                response.headers.setdefault("X-Frame-Options", frame_options)
         return response
 
 

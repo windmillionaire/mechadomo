@@ -9,12 +9,63 @@ import secrets
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
 logger = logging.getLogger("wake_hub.feedback_store")
+
+
+@contextmanager
+def _local_file_lock(target: Path) -> Iterator[None]:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.parent / f".{target.name}.lock"
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def _atomic_write_bytes(target: Path, payload: bytes, *, prefix: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    fd_owned = True
+    try:
+        os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "wb")
+        fd_owned = False
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 EVENT_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{4,80}$")
@@ -380,16 +431,7 @@ class FeedbackStore:
             )
         else:
             assert self._local_path is not None
-            self._local_path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp_name = tempfile.mkstemp(
-                prefix=".feedback.", suffix=".tmp", dir=str(self._local_path.parent)
-            )
-            try:
-                os.write(fd, payload)
-                os.fchmod(fd, 0o600)
-            finally:
-                os.close(fd)
-            os.replace(tmp_name, self._local_path)
+            _atomic_write_bytes(self._local_path, payload, prefix=".feedback.")
             generation = hashlib.sha256(payload).hexdigest()[:16]
             snap = FeedbackSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
 
@@ -399,26 +441,32 @@ class FeedbackStore:
 
     def _mutate_with_retry(self, mutator: Any) -> Any:
         with self._lock:
-            for attempt in range(4):
-                snap = self._read_uncached()
-                doc_copy = {
-                    "version": snap.doc.get("version", 1),
-                    "updated_at": snap.doc.get("updated_at", ""),
-                    "items": [dict(item) for item in snap.items],
-                }
-                result, changed = mutator(doc_copy)
-                if not changed:
-                    self._cached = snap
-                    self._cached_at = time.monotonic()
-                    return result
-                try:
-                    self._write_doc(doc_copy, snap.generation)
-                    return result
-                except Exception as exc:
-                    if exc.__class__.__name__ == "PreconditionFailed" and attempt < 3:
-                        continue
-                    raise
-            raise RuntimeError("Exceeded retry attempts saving feedback store.")
+            lock_ctx = (
+                _local_file_lock(self._local_path)
+                if (not self._gcs_bucket and self._local_path is not None)
+                else nullcontext()
+            )
+            with lock_ctx:
+                for attempt in range(4):
+                    snap = self._read_uncached()
+                    doc_copy = {
+                        "version": snap.doc.get("version", 1),
+                        "updated_at": snap.doc.get("updated_at", ""),
+                        "items": [dict(item) for item in snap.items],
+                    }
+                    result, changed = mutator(doc_copy)
+                    if not changed:
+                        self._cached = snap
+                        self._cached_at = time.monotonic()
+                        return result
+                    try:
+                        self._write_doc(doc_copy, snap.generation)
+                        return result
+                    except Exception as exc:
+                        if exc.__class__.__name__ == "PreconditionFailed" and attempt < 3:
+                            continue
+                        raise
+                raise RuntimeError("Exceeded retry attempts saving feedback store.")
 
     def load(self, *, force_refresh: bool = False) -> FeedbackSnapshot:
         with self._lock:

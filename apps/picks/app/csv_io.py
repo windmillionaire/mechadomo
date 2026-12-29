@@ -6,7 +6,7 @@ import csv
 import io
 from typing import Any
 
-from app.db import VALID_MEDIA, PicksDB
+from app.db import VALID_MEDIA, PicksDB, sanitize_http_url
 
 _RATING_NUMERIC_MAP = {
     "5": "Great",
@@ -90,7 +90,13 @@ def import_csv_text(
         genre_raw = _pick_col(row, ("genre", "genres", "bookshelves", "shelf", "tags"))
         subgenre = _pick_col(row, ("subgenre", "sub-genre"))
         description = _pick_col(row, ("description", "summary", "synopsis", "notes"))
-        trailer = _pick_col(row, ("trailer", "trailer_url", "trailer url")) if medium == "movie" else ""
+        trailer = (
+            sanitize_http_url(_pick_col(row, ("trailer", "trailer_url", "trailer url")))
+            if medium == "movie"
+            else ""
+        )
+        cover = sanitize_http_url(_pick_col(row, ("cover", "cover_url", "cover url", "poster", "poster_url")))
+        external_url = sanitize_http_url(_pick_col(row, ("external_url", "url", "link")))
         rating_raw = _pick_col(row, ("rating", "my rating", "score"))
         rating = _parse_rating(rating_raw)
         consumed_raw = _pick_col(
@@ -115,7 +121,9 @@ def import_csv_text(
             genres=genre_raw,
             subgenre=subgenre,
             description=description,
+            cover_url=cover,
             trailer_url=trailer,
+            external_url=external_url,
             status=status,
             rating=rating,
             source="csv",

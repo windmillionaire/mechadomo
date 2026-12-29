@@ -613,9 +613,16 @@ def test_cross_user_sharing_copy_on_open_trail_and_artifacts(tmp_path: Path) -> 
     assert reopened["reused"] is True
     assert reopened["lesson"]["id"] == cloned["id"]
 
-    # Any other allowlisted user (even not explicitly named) can also open the share link
+    # Targeted share restricts access to listed recipients; non-recipient kid2 is denied
     kid2 = _client_for("kid2@example.com", "Kid Two")
-    opened2 = kid2.post(f"/api/shares/{share['id']}/open").json()
+    assert kid2.post(f"/api/shares/{share['id']}/open").status_code == 404
+
+    # Open household share link (empty recipient_emails) allows any allowlisted household user
+    open_share = owner_client.post(
+        f"/api/lessons/{child['id']}/share",
+        json={"recipient_emails": [], "note": "Open family link", "include_trail": True},
+    ).json()["share"]
+    opened2 = kid2.post(f"/api/shares/{open_share['id']}/open").json()
     assert opened2["reused"] is False
     assert opened2["lesson"]["id"] not in {child["id"], cloned["id"]}
     assert len(opened2["lesson"]["breadcrumbs"]) == 1
@@ -1341,6 +1348,134 @@ def test_card_draft_json_and_multimodal_autofill(
     )
     assert err_413.status_code == 413
     assert "12 MiB" in err_413.json()["detail"]
+
+
+def test_learn_artifact_symlink_escape_and_https_csp(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    https_settings = replace(_make_settings(tmp_path), app_origin="https://learn.example.com")
+    signer = TokenSigner(https_settings.app_secret_key)
+    lesson_dir = https_settings.lesson_dir("usr_1", "lsn_1")
+
+    outside = tmp_path / "host-secret.txt"
+    outside.write_text("SECRET_OUTSIDE", encoding="utf-8")
+
+    # Directory whose index.html symlinks outside the lesson workspace
+    escape_dir = lesson_dir / "artifacts" / "escape-visual"
+    escape_dir.mkdir(parents=True, exist_ok=True)
+    (escape_dir / "index.html").symlink_to(outside)
+
+    # Normal artifact verifies hardened HTTPS CSP (no localhost frame-ancestors)
+    ok_dir = lesson_dir / "artifacts" / "good-visual"
+    ok_dir.mkdir(parents=True, exist_ok=True)
+    (ok_dir / "index.html").write_text("<html><body><h1>Safe</h1></body></html>", encoding="utf-8")
+
+    tok = signer.sign_artifact_scope("usr_1", "lsn_1")
+    art_client = TestClient(create_artifact_app(https_settings))
+
+    assert art_client.get(f"/learn/p/{tok}/artifacts/escape-visual").status_code == 403
+    assert art_client.get(f"/learn/p/{tok}/artifacts/escape-visual/index.html").status_code == 403
+
+    ok = art_client.get(f"/learn/p/{tok}/artifacts/good-visual")
+    assert ok.status_code == 200
+    csp = ok.headers["content-security-policy"]
+    assert "form-action 'none'" in csp
+    assert "base-uri 'self'" in csp
+    assert "frame-ancestors https://learn.example.com;" in csp
+    assert "127.0.0.1:8190" not in csp
+    assert "localhost:8190" not in csp
+
+
+def test_learn_svg_sanitizer_camelcase_doctype_and_fragment_urls() -> None:
+    # Reject <!DOCTYPE and <!ENTITY before XML parsing
+    assert sanitize_svg('<!DOCTYPE svg [<!ENTITY x "boom">]><svg><text>&x;</text></svg>') == ""
+    assert sanitize_svg('<!ENTITY x "boom"><svg><rect x="0" y="0" width="10" height="10"/></svg>') == ""
+
+    # Preserve camelCase tags + local url(#id), strip protocol-relative and external url(...)
+    rich_svg = (
+        '<svg viewBox="0 0 300 120">'
+        "<defs>"
+        '<linearGradient id="g1"><stop offset="0%" stop-color="#111"/><stop offset="100%" stop-color="#999"/></linearGradient>'
+        '<radialGradient id="g2"><stop offset="0%" stop-color="#222"/></radialGradient>'
+        '<clipPath id="c1"><rect x="0" y="0" width="100" height="50"/></clipPath>'
+        "</defs>"
+        '<rect x="5" y="5" width="90" height="40" fill="url(#g1)" clip-path="url(#c1)"/>'
+        '<circle cx="20" cy="20" r="10" fill="url(//evil.example/leak.svg#x)"/>'
+        '<text x="10" y="20"><textPath>Curved</textPath></text>'
+        "</svg>"
+    )
+    cleaned = sanitize_svg(rich_svg)
+    assert "<linearGradient" in cleaned and "</linearGradient>" in cleaned
+    assert "<radialGradient" in cleaned and "</radialGradient>" in cleaned
+    assert "<clipPath" in cleaned and "</clipPath>" in cleaned
+    assert "<textPath>" in cleaned and "</textPath>" in cleaned
+    assert 'fill="url(#g1)"' in cleaned
+    assert 'clip-path="url(#c1)"' in cleaned
+    assert "evil.example" not in cleaned
+
+
+def test_learn_share_skips_nested_symlinks_and_supports_revocation(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from app.db import Database
+
+    settings = replace(
+        _make_settings(tmp_path),
+        member_emails=frozenset({"member@example.com", "kid2@example.com"}),
+    )
+    app = create_learn_app(settings)
+    signer = TokenSigner(settings.app_secret_key)
+    db = Database(settings.db_path)
+
+    owner_client = TestClient(app, base_url="http://127.0.0.1:8190")
+    assert owner_client.post("/api/auth/dev").status_code == 200
+    owner_user = owner_client.get("/api/auth/me").json()["user"]
+
+    member = db.upsert_user(email="member@example.com", name="Member", role="member")
+    member_client = TestClient(app, base_url="http://127.0.0.1:8190")
+    member_client.cookies.set(signer.cookie_name, signer.sign({"uid": member["id"], "email": "member@example.com"}))
+
+    lsn = owner_client.post("/api/lessons", json={"topic": "Symlink Safety", "domain_key": "tech"}).json()["lesson"]
+    lsn_dir = settings.lesson_dir(owner_user["id"], lsn["id"])
+    nested_dir = lsn_dir / "artifacts" / "demo-art" / "assets"
+    nested_dir.mkdir(parents=True, exist_ok=True)
+    (lsn_dir / "artifacts" / "demo-art" / "index.html").write_text("<h1>Demo</h1>", encoding="utf-8")
+    (nested_dir / "safe.txt").write_text("safe-content", encoding="utf-8")
+
+    host_secret = tmp_path / "outside-host.txt"
+    host_secret.write_text("DO_NOT_COPY", encoding="utf-8")
+    (nested_dir / "leak.txt").symlink_to(host_secret)
+
+    # 1. Share copy skips nested symlink while copying safe nested files
+    share = owner_client.post(
+        f"/api/lessons/{lsn['id']}/share",
+        json={"recipient_emails": ["member@example.com"], "note": "Check demo"},
+    ).json()["share"]
+    opened = member_client.post(f"/api/shares/{share['id']}/open")
+    assert opened.status_code == 200
+    cloned_id = opened.json()["lesson"]["id"]
+    cloned_assets = settings.lesson_dir(member["id"], cloned_id) / "artifacts" / "demo-art" / "assets"
+    assert (cloned_assets / "safe.txt").read_text(encoding="utf-8") == "safe-content"
+    assert not (cloned_assets / "leak.txt").exists()
+
+    # 2. Share revocation deletes the share, removes inbox entry, blocks future opens, preserves prior clones
+    share_to_revoke = owner_client.post(
+        f"/api/lessons/{lsn['id']}/share",
+        json={"recipient_emails": ["member@example.com"], "note": "Will revoke"},
+    ).json()["share"]
+    assert len(member_client.get("/api/shares/inbox").json()["shares"]) == 1
+
+    # Non-owner cannot revoke
+    assert member_client.delete(f"/api/lessons/{lsn['id']}/shares/{share_to_revoke['id']}").status_code == 404
+    # Owner revokes successfully
+    rev = owner_client.delete(f"/api/lessons/{lsn['id']}/shares/{share_to_revoke['id']}")
+    assert rev.status_code == 200
+    assert rev.json() == {"ok": True}
+    assert member_client.get("/api/shares/inbox").json()["shares"] == []
+    assert member_client.post(f"/api/shares/{share_to_revoke['id']}/open").status_code == 404
+    # Previously cloned lesson still exists
+    assert member_client.get(f"/api/lessons/{cloned_id}").status_code == 200
+
 
 
 

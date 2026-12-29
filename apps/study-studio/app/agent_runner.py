@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -97,6 +97,7 @@ class StudyAgentRunner(ToolboxAgentRunner):
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
+        fallback_prompt: str | Callable[[], str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Execute a sandboxed Study Studio turn via ``ToolboxAgentRunner.stream_turn``."""
         async for ev in self.stream_turn(
@@ -110,8 +111,10 @@ class StudyAgentRunner(ToolboxAgentRunner):
             effort=effort,
             active_tab=active_tab,
             turn_id=turn_id,
+            fallback_prompt=fallback_prompt,
         ):
             etype = ev.get("type")
+            was_reset = bool(ev.get("conversation_reset"))
             if etype == "status":
                 status = str(ev.get("status") or "")
                 if status == "running":
@@ -128,7 +131,7 @@ class StudyAgentRunner(ToolboxAgentRunner):
                         "response": str(ev.get("content") or ""),
                         "error": "Turn cancelled.",
                         "usage": {},
-                        "usage_is_cumulative": bool(conversation_id),
+                        "usage_is_cumulative": bool(conversation_id) and not was_reset,
                         "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                     }
             elif etype == "text_delta":
@@ -156,7 +159,7 @@ class StudyAgentRunner(ToolboxAgentRunner):
                     "response": str(ev.get("raw_text") or ev.get("content") or ""),
                     "error": "",
                     "usage": usage,
-                    "usage_is_cumulative": bool(conversation_id),
+                    "usage_is_cumulative": bool(conversation_id) and not was_reset,
                     "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                 }
 

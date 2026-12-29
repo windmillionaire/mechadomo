@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_DOUBLE_QUOTE_UNESCAPE_RE = re.compile(r'\\(["\\])')
 WEAK_APP_SECRETS = frozenset(
     {
         "",
@@ -54,14 +55,17 @@ def parse_env_file(path: Path) -> dict[str, str]:
         if not ENV_KEY_RE.match(key):
             continue
         if len(value) >= 2 and value[0] == value[-1] and value[0] in {"'", '"'}:
+            quote_char = value[0]
             value = value[1:-1]
+            if quote_char == '"':
+                value = _DOUBLE_QUOTE_UNESCAPE_RE.sub(r"\1", value)
         result[key] = value
     return result
 
 
 def _format_env_value(value: str) -> str:
     cleaned = value.replace("\r", "").replace("\n", "")
-    if any(ch in cleaned for ch in (" ", "#", '"', "'")):
+    if any(ch in cleaned for ch in (" ", "#", '"', "'", "\\")):
         escaped = cleaned.replace("\\", "\\\\").replace('"', '\\"')
         return f'"{escaped}"'
     return cleaned

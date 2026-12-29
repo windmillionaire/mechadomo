@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from datetime import date
 from io import BytesIO
 from typing import Any
 from urllib.parse import urlparse
 
+import requests
+
+import toolbox_core.gemini_extract as _ge
 from app.config import Settings
 from app.db import format_ein, normalize_ein
 from app.parsers import scrub_text
@@ -14,10 +18,11 @@ from toolbox_core.gemini_extract import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_MAX_MEDIA_BYTES,
     EXT_TO_MIME,
+    GEMINI_API_BASE,
     HEIC_MIMES,
     SUPPORTED_MEDIA_MIMES,
     ExtractionError,
-    extract_structured_json,
+    prepare_media_part,
 )
 
 logger = logging.getLogger("giving_planner.extractor")
@@ -203,6 +208,115 @@ def _clean_website(raw: Any) -> str:
     return s[:240]
 
 
+def _extract_json_and_usage(
+    *,
+    api_key: str,
+    system_prompt: str,
+    response_schema: dict[str, Any],
+    text: str = "",
+    media_bytes: bytes | None = None,
+    mime_type: str = "",
+    filename: str = "",
+    model: str = GEMINI_MODEL,
+    timeout: float = 35.0,
+    temperature: float = 0.1,
+    max_bytes: int = MAX_EXTRACT_BYTES,
+    max_image_dim: int = MAX_IMAGE_EDGE,
+    thinking_level: str | None = "LOW",
+    max_retries: int = 1,
+    retry_backoff: float = 0.25,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Call Gemini REST generateContent via ``toolbox_core.gemini_extract`` and capture token usage."""
+    clean_key = (api_key or "").strip()
+    if not clean_key:
+        raise ExtractionError("GEMINI_API_KEY is not configured on the server.", status_code=503)
+
+    clean_text = (text or "").strip()
+    has_media = media_bytes is not None and len(media_bytes) > 0
+    if not has_media and not clean_text:
+        raise ExtractionError("Provide text or an image/PDF to extract.", status_code=400)
+
+    user_parts: list[dict[str, Any]] = []
+    if has_media and media_bytes is not None:
+        media_part, _ = prepare_media_part(
+            media_bytes,
+            mime_type,
+            filename,
+            max_bytes=max_bytes,
+            max_image_dim=max_image_dim,
+        )
+        user_parts.append(media_part)
+
+    if clean_text:
+        user_parts.append({"text": clean_text})
+    else:
+        user_parts.append({"text": "Extract the requested structured JSON from the attached media."})
+
+    generation_config: dict[str, Any] = {
+        "responseMimeType": "application/json",
+        "responseSchema": response_schema,
+        "temperature": temperature,
+    }
+    if thinking_level:
+        generation_config["thinkingConfig"] = {"thinkingLevel": thinking_level}
+
+    payload: dict[str, Any] = {
+        "contents": [{"role": "user", "parts": user_parts}],
+        "generationConfig": generation_config,
+    }
+    clean_system = (system_prompt or "").strip()
+    if clean_system:
+        payload["systemInstruction"] = {"parts": [{"text": clean_system}]}
+
+    clean_model = (model or GEMINI_MODEL).strip()
+    url = f"{GEMINI_API_BASE}/{clean_model}:generateContent"
+    headers = {"x-goog-api-key": clean_key, "Content-Type": "application/json"}
+
+    attempts = max(1, int(max_retries) + 1)
+    resp: requests.Response | None = None
+    last_exc: requests.RequestException | None = None
+    for attempt in range(attempts):
+        try:
+            resp = _ge.requests.post(url, headers=headers, json=payload, timeout=timeout)
+            last_exc = None
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            last_exc = exc
+            if attempt + 1 < attempts:
+                if retry_backoff > 0:
+                    time.sleep(retry_backoff * (attempt + 1))
+                continue
+            logger.warning("Gemini structured extraction request failed: %s", exc)
+            raise ExtractionError("Could not reach Gemini API right now. Please try again.", status_code=503) from exc
+        except requests.RequestException as exc:
+            logger.warning("Gemini structured extraction request error: %s", exc)
+            raise ExtractionError("Could not reach Gemini API right now. Please try again.", status_code=503) from exc
+
+        if resp.status_code in _ge._RETRYABLE_STATUS_CODES and attempt + 1 < attempts:
+            if retry_backoff > 0:
+                time.sleep(retry_backoff * (attempt + 1))
+            continue
+        break
+
+    if resp is None:
+        raise ExtractionError("Could not reach Gemini API right now. Please try again.", status_code=503) from last_exc
+
+    if not resp.ok:
+        detail = _ge._error_detail_from_response(resp)
+        logger.warning("Gemini structured extraction returned HTTP %s: %s", resp.status_code, detail)
+        raise ExtractionError(
+            detail or f"Gemini extraction failed (HTTP {resp.status_code}).",
+            status_code=_ge._status_code_for_upstream(resp.status_code),
+        )
+
+    try:
+        body = resp.json()
+    except ValueError as exc:
+        logger.warning("Gemini returned non-JSON HTTP response: %s", exc)
+        raise ExtractionError("Could not parse response from Gemini API.", status_code=502) from exc
+
+    return _ge._extract_response_json_dict(body), _ge._normalize_usage_meta(body)
+
+
 def extract_donation_receipt(
     settings: Settings,
     raw_bytes: bytes | None = None,
@@ -211,6 +325,7 @@ def extract_donation_receipt(
     mime_type: str = "",
     filename: str = "",
     default_entry_kind: str = "",
+    usage_out: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Use Gemini multimodal API to parse a charity tax receipt, email, or DAF confirmation."""
     api_key = (settings.gemini_api_key or "").strip()
@@ -245,7 +360,7 @@ def extract_donation_receipt(
         "Return strict JSON matching the schema."
     )
 
-    parsed = extract_structured_json(
+    parsed, usage = _extract_json_and_usage(
         api_key=api_key,
         system_prompt=system_prompt,
         response_schema=RECEIPT_SCHEMA,
@@ -260,6 +375,8 @@ def extract_donation_receipt(
         max_image_dim=MAX_IMAGE_EDGE,
         thinking_level="LOW",
     )
+    if usage_out is not None and usage:
+        usage_out.update(usage)
 
     symbol = str(parsed.get("symbol") or "").strip().upper()[:20]
     raw_kind = str(parsed.get("entry_kind") or "").strip().lower()
@@ -303,6 +420,7 @@ def extract_org_profile(
     mime_type: str = "",
     filename: str = "",
     causes: list[dict[str, Any]] | None = None,
+    usage_out: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Use Gemini multimodal API to extract charity metadata from a URL, blurb, email, or screenshot/PDF."""
     api_key = (settings.gemini_api_key or "").strip()
@@ -341,7 +459,7 @@ Rules:
 - Put a concise 1-2 sentence non-PII summary of the organization's mission/focus in `notes`. Do NOT include donor names, addresses, emails, or account numbers.
 - Never fabricate EINs. Return strict JSON matching the schema."""
 
-    parsed = extract_structured_json(
+    parsed, usage = _extract_json_and_usage(
         api_key=api_key,
         system_prompt=system_prompt,
         response_schema=ORG_SCHEMA,
@@ -356,6 +474,8 @@ Rules:
         max_image_dim=MAX_IMAGE_EDGE,
         thinking_level="LOW",
     )
+    if usage_out is not None and usage:
+        usage_out.update(usage)
 
     ein = normalize_ein(parsed.get("ein"))
     raw_cause = str(parsed.get("suggested_cause") or "").strip()

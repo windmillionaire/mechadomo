@@ -1,64 +1,91 @@
 from __future__ import annotations
 
 import hmac
-from typing import Any
+from typing import Literal
 
-from google.auth.transport import requests as google_requests
-from google.oauth2 import id_token
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from fastapi import Response
+
+from toolbox_core.auth import (
+    DEFAULT_SESSION_MAX_AGE,
+    AuthError,
+    TokenSigner,
+    verify_google_id_token,
+)
 
 SESSION_COOKIE = "wake_hub_session"
-SESSION_MAX_AGE = 14 * 24 * 3600
+SESSION_MAX_AGE = DEFAULT_SESSION_MAX_AGE
 
-
-class AuthError(Exception):
-    pass
+__all__ = [
+    "SESSION_COOKIE",
+    "SESSION_MAX_AGE",
+    "AuthError",
+    "SessionSigner",
+    "verify_google_credential",
+    "verify_sync_token",
+]
 
 
 class SessionSigner:
     def __init__(self, secret_key: str) -> None:
-        self._session = URLSafeTimedSerializer(secret_key, salt="wake-hub-session-v1")
+        self._signer = TokenSigner(
+            secret_key,
+            cookie_name=SESSION_COOKIE,
+            salt="wake-hub-session-v1",
+            max_age_seconds=SESSION_MAX_AGE,
+        )
 
     def sign_session(self, email: str, name: str, picture: str = "") -> str:
-        return self._session.dumps({"email": email, "name": name, "picture": picture})
+        return self._signer.sign({"email": email, "name": name, "picture": picture})
 
     def verify_session(self, token: str) -> dict[str, str] | None:
-        try:
-            data = self._session.loads(token, max_age=SESSION_MAX_AGE)
-            if isinstance(data, dict) and isinstance(data.get("email"), str) and data["email"]:
-                return {
-                    "email": data["email"].strip().lower(),
-                    "name": str(data.get("name") or data["email"].split("@")[0]).strip(),
-                    "picture": str(data.get("picture") or "").strip(),
-                }
-        except (BadSignature, SignatureExpired):
-            return None
+        data = self._signer.verify(token, max_age=SESSION_MAX_AGE)
+        if isinstance(data, dict) and isinstance(data.get("email"), str) and data["email"]:
+            return {
+                "email": data["email"].strip().lower(),
+                "name": str(data.get("name") or data["email"].split("@")[0]).strip(),
+                "picture": str(data.get("picture") or "").strip(),
+            }
         return None
+
+    def set_session_cookie(
+        self,
+        response: Response,
+        token: str,
+        *,
+        secure: bool,
+        samesite: Literal["lax", "strict", "none"] = "lax",
+        path: str = "/",
+    ) -> None:
+        self._signer.set_session_cookie(
+            response,
+            token,
+            secure=secure,
+            samesite=samesite,
+            path=path,
+        )
+
+    def clear_session_cookie(
+        self,
+        response: Response,
+        *,
+        secure: bool = False,
+        samesite: Literal["lax", "strict", "none"] = "lax",
+        path: str = "/",
+    ) -> None:
+        self._signer.clear_session_cookie(
+            response,
+            secure=secure,
+            samesite=samesite,
+            path=path,
+        )
 
 
 def verify_google_credential(credential: str, client_id: str) -> dict[str, str]:
-    if not client_id:
-        raise AuthError("Google Sign-In is not configured on this server.")
-    try:
-        info: dict[str, Any] = id_token.verify_oauth2_token(
-            credential,
-            google_requests.Request(),
-            client_id,
-        )
-    except Exception as exc:
-        raise AuthError("Invalid or expired Google Sign-In token.") from exc
-
-    if info.get("email_verified") is not True:
-        raise AuthError("Google account email is not verified.")
-
-    email = str(info.get("email") or "").strip().lower()
-    if not email:
-        raise AuthError("Google account did not provide an email address.")
-
+    profile = verify_google_id_token(credential, client_id)
     return {
-        "email": email,
-        "name": str(info.get("name") or email.split("@")[0]).strip(),
-        "picture": str(info.get("picture") or "").strip(),
+        "email": profile["email"],
+        "name": profile["name"],
+        "picture": profile["picture"],
     }
 
 

@@ -5177,7 +5177,42 @@ function wireEvents() {
   });
 
   // postMessage bridge from isolated interactive HTML artifacts
+  function isTrustedArtifactMessage(ev) {
+    const frame = els.artifactFrame;
+    if (!frame?.contentWindow || ev.source !== frame.contentWindow) return false;
+    const sandbox = frame.getAttribute("sandbox");
+    const isOpaqueSandboxed =
+      sandbox !== null &&
+      sandbox !== undefined &&
+      !sandbox.toLowerCase().split(/\s+/).includes("allow-same-origin");
+    if (ev.origin === "null") {
+      return isOpaqueSandboxed;
+    }
+    const rawExpected = String(
+      state.activeArtifactLesson?.artifact_origin || state.artifactOrigin || "",
+    ).trim();
+    if (!rawExpected) return false;
+    try {
+      const expectedOrigin = new URL(rawExpected, window.location.origin).origin;
+      if (!expectedOrigin || expectedOrigin === "null") return false;
+      if ("Origin" in globalThis) {
+        let senderOrigin;
+        try {
+          senderOrigin = Origin.from(ev);
+        } catch {
+          senderOrigin = Origin.from(ev.origin);
+        }
+        return senderOrigin.isSameOrigin(Origin.from(expectedOrigin));
+      }
+      const senderUrl = new URL(ev.origin);
+      return senderUrl.origin !== "null" && senderUrl.origin === expectedOrigin;
+    } catch {
+      return false;
+    }
+  }
+
   window.addEventListener("message", (ev) => {
+    if (!isTrustedArtifactMessage(ev)) return;
     const data = ev.data;
     if (!data || typeof data !== "object") return;
     if (data.type === "learn:context" && typeof data.summary === "string") {

@@ -9,7 +9,7 @@ from typing import Any
 from pydantic import BaseModel, Field
 
 from app.db import Database
-from app.parsers import is_generic_rule_pattern
+from app.parsers import is_generic_rule_pattern, validate_safe_regex
 from toolbox_core.proposals import (
     DEFAULT_UNDO_WINDOW_SECONDS,
     ProposalApplyResult,
@@ -302,6 +302,11 @@ def build_proposal_registry(
                 f"Proposal pattern '{pat}' is missing or too generic.",
                 status_code=400,
             )
+        if payload.match_type == "regex":
+            try:
+                validate_safe_regex(pat)
+            except ValueError as exc:
+                raise ProposalError(str(exc), status_code=400) from exc
         req_slug = payload.category_slug.strip()
         cat = _resolve_category(ctx.db.list_categories(ctx.user_id), req_slug) if req_slug else None
         if req_slug and not cat:

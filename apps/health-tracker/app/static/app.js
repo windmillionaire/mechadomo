@@ -1236,6 +1236,15 @@ function confirmAction({
   });
 }
 
+function confirmRawImageUpload(kindLabel = "medical screenshot or scanned PDF") {
+  return confirmAction({
+    title: "Send raw image to Gemini?",
+    body: `This ${kindLabel} cannot be PII-scrubbed locally. Send the raw image/PDF to Gemini for extraction? Non-lab attachments are purged from the server immediately afterward.`,
+    confirmLabel: "Send to Gemini",
+    cancelLabel: "Cancel",
+  });
+}
+
 function syncSuiteMenu(suite = state.suite, user = state.user) {
   const menu = $("suite-menu");
   if (menu && typeof menu.setSuite === "function") {
@@ -1311,9 +1320,17 @@ async function flushOfflineQueue(silent = false) {
       if (!silent) showToast("Server is still asleep — queued items are safe locally.", { tone: "warm" });
       return;
     }
+    const needsRawConsent = pending.some((it) => it.image_data_url && !it.allow_raw_image);
+    let itemsToSync = pending;
+    if (needsRawConsent) {
+      if (silent) return;
+      const ok = await confirmRawImageUpload("queued medical screenshot");
+      if (!ok) return;
+      itemsToSync = pending.map((it) => (it.image_data_url ? { ...it, allow_raw_image: true } : it));
+    }
     const res = await apiJson("/api/omni-log/batch-sync", {
       method: "POST",
-      body: JSON.stringify({ items: pending }),
+      body: JSON.stringify({ items: itemsToSync }),
     });
     let synced = 0;
     for (const r of res.results || []) {
@@ -4896,7 +4913,7 @@ async function updateAuthShareNote() {
   el.hidden = false;
 }
 
-async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab }) {
+async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab, allowRawImage = false }) {
   if (!queued.length) {
     await enqueuePendingLog({
       text,
@@ -4905,6 +4922,7 @@ async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLa
       image_data_url: "",
       image_name: "",
       keep_lab_file: keepLab,
+      allow_raw_image: false,
     });
     return;
   }
@@ -4918,6 +4936,7 @@ async function enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLa
       image_data_url: dataUrl,
       image_name: item.file.name || `screenshot_${i + 1}.jpg`,
       keep_lab_file: keepLab,
+      allow_raw_image: Boolean(allowRawImage),
     });
   }
 }
@@ -4928,6 +4947,7 @@ async function submitOmniPayload({
   localDate = localIsoDate(),
   occurredAt = localIsoDatetime(),
   keepLab = false,
+  allowRawImage = false,
   fromShare = false,
   sharedAtMs = 0,
   forceOffline = false,
@@ -4970,12 +4990,15 @@ async function submitOmniPayload({
   let finalStatus = null;
   setOmniBusy(true, initialBusy);
 
-  const submitOne = async (partText, fileObj) => {
+  let rawImageConsent = Boolean(allowRawImage);
+
+  const submitOne = async (partText, fileObj, forceRawConsent = rawImageConsent) => {
     const fd = new FormData();
     fd.append("text", partText);
     fd.append("local_date", localDate);
     fd.append("occurred_at", occurredAt);
     fd.append("keep_lab_file", keepLab ? "true" : "false");
+    fd.append("allow_raw_image", forceRawConsent ? "true" : "false");
     if (fileObj) {
       fd.append("file", fileObj, fileObj.name || "screenshot.png");
     }
@@ -5007,7 +5030,18 @@ async function submitOmniPayload({
     }
     if (!resp.ok) {
       const errBody = await resp.json().catch(() => ({}));
-      throw new Error(errBody.detail || `Failed (${resp.status})`);
+      const detail = errBody.detail || `Failed (${resp.status})`;
+      if (resp.status === 400 && !forceRawConsent && String(detail).includes("allow_raw_image")) {
+        const approved = await confirmRawImageUpload(
+          fileObj?.name?.toLowerCase().endsWith(".pdf") ? "scanned lab PDF" : "medical screenshot",
+        );
+        if (approved) {
+          rawImageConsent = true;
+          return submitOne(partText, fileObj, true);
+        }
+        throw new Error("Cancelled — raw image/PDF was not sent to Gemini.");
+      }
+      throw new Error(detail);
     }
     return await resp.json();
   };
@@ -5023,7 +5057,7 @@ async function submitOmniPayload({
         };
         return { ok: false, queuedOffline: false };
       }
-      await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab });
+      await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
       if (!fromShare) {
         $("omni-input").value = "";
         clearAttachedFiles();
@@ -5091,7 +5125,7 @@ async function submitOmniPayload({
           return { ok: false, authRequired: true };
         }
         if (err?.isOfflineError && !hasPdf) {
-          await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab });
+          await enqueueItemsOffline({ text, queued, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
           if (!fromShare) {
             $("omni-input").value = "";
             clearAttachedFiles();
@@ -5147,7 +5181,7 @@ async function submitOmniPayload({
         }
         if (err?.isOfflineError && !item.isPdf) {
           const rest = queued.slice(i);
-          await enqueueItemsOffline({ text: i === 0 ? text : "", queued: rest, localDate, occurredAt, keepLab });
+          await enqueueItemsOffline({ text: i === 0 ? text : "", queued: rest, localDate, occurredAt, keepLab, allowRawImage: rawImageConsent });
           queuedOfflineCount += rest.length;
           await refreshOfflineQueueBanner();
           break;
@@ -5238,6 +5272,17 @@ async function handleOmniSubmit(e) {
     setOmniStatus("Type an entry or paste/attach screenshot(s) or lab PDF(s) first.", { tone: "warm" });
     return;
   }
+  let allowRawImage = false;
+  if (queued.some((q) => !q.isPdf)) {
+    const ok = await confirmRawImageUpload(
+      queued.length > 1 ? "set of medical screenshots" : "medical screenshot",
+    );
+    if (!ok) {
+      setOmniStatus("Upload cancelled — raw image was not sent to Gemini.", { tone: "warm" });
+      return;
+    }
+    allowRawImage = true;
+  }
   const ts = state.pendingShareTimestamp;
   await submitOmniPayload({
     text,
@@ -5245,6 +5290,7 @@ async function handleOmniSubmit(e) {
     localDate: ts?.localDate || localIsoDate(),
     occurredAt: ts?.occurredAt || localIsoDatetime(),
     keepLab: $("omni-keep-lab").checked,
+    allowRawImage,
     fromShare: false,
     sharedAtMs: ts?.sharedAtMs || 0,
   });
@@ -5323,12 +5369,27 @@ async function drainPendingShares({ mode = "online" } = {}) {
         renderAttachedFileChips();
       }
 
+      let shareRawConsent = false;
+      if (mode === "online") {
+        shareRawConsent = await confirmRawImageUpload(
+          share.files.length > 1 ? "set of shared screenshots" : "shared screenshot",
+        );
+        if (!shareRawConsent) {
+          addAttachedFiles(share.files);
+          state.pendingShareTimestamp = { localDate, occurredAt, sharedAtMs };
+          await deletePendingShare(meta.share_id);
+          setOmniStatus("Shared screenshot staged in Omni-Log — tap Log Entry when ready to send.", { tone: "warm" });
+          continue;
+        }
+      }
+
       const res = await submitOmniPayload({
         text: "",
         queued,
         localDate,
         occurredAt,
         keepLab: false,
+        allowRawImage: shareRawConsent,
         fromShare: true,
         sharedAtMs,
         forceOffline: mode === "offline",
@@ -5374,14 +5435,20 @@ function createEntryAutofillController({
   const dialog = $(dialogId);
   const textEl = $(`${prefix}-autofill-text`);
   let currentMode = "autofill";
+  let lastSubmittedFile = null;
+  let consentedFile = null;
 
   const ctrl = attachAutofillPane(dialog, {
     endpoint,
     mode: "autofill",
     buildRequest: ({ text, file, signal }) => {
+      lastSubmittedFile = file || null;
       const fd = new FormData();
       if (text) fd.append("text", text);
-      if (file) fd.append("file", file, file.name || "attachment.png");
+      if (file) {
+        fd.append("file", file, file.name || "attachment.png");
+        fd.append("allow_raw_image", consentedFile === file ? "true" : "false");
+      }
       return {
         method: "POST",
         body: fd,
@@ -5391,6 +5458,7 @@ function createEntryAutofillController({
       };
     },
     onExtracted: (res, { setStatus }) => {
+      consentedFile = null;
       const outcome = applyExtracted(res, { offline: false });
       const touched = outcome?.touched || [];
       if (!touched.length) {
@@ -5402,7 +5470,21 @@ function createEntryAutofillController({
       setStatus(msg, { tone: "ok" });
       return touched;
     },
-    onError: (err) => {
+    onError: async (err) => {
+      const errMsg = String(err?.message || "");
+      if (lastSubmittedFile && consentedFile !== lastSubmittedFile && errMsg.includes("allow_raw_image")) {
+        const kindLabel = lastSubmittedFile.name?.toLowerCase().endsWith(".pdf")
+          ? "scanned PDF"
+          : "raw photo or screenshot";
+        const approved = await confirmRawImageUpload(kindLabel);
+        if (approved) {
+          consentedFile = lastSubmittedFile;
+          ctrl.runExtract();
+        } else {
+          ctrl.setStatus("Cancelled — raw image/PDF was not sent to Gemini.", { tone: "warm" });
+        }
+        return;
+      }
       const rawText = String(textEl?.value || "").trim();
       const fileInput = dialog?.querySelector("[data-autofill-file]");
       const hasFile = Boolean(fileInput?.files?.length);
@@ -5423,7 +5505,7 @@ function createEntryAutofillController({
           return;
         }
       }
-      if (String(err?.message || "").includes("401")) {
+      if (errMsg.includes("401")) {
         showAuthGate();
         $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
         initGoogleSignIn();
@@ -5440,6 +5522,8 @@ function createEntryAutofillController({
   });
 
   dialog?.addEventListener("close", () => {
+    lastSubmittedFile = null;
+    consentedFile = null;
     ctrl.reset();
     if (typeof onReset === "function") onReset();
   });
@@ -5447,6 +5531,8 @@ function createEntryAutofillController({
   return {
     reset({ mode: startMode = "autofill", bannerText = "" } = {}) {
       currentMode = startMode === "manual" ? "manual" : "autofill";
+      lastSubmittedFile = null;
+      consentedFile = null;
       ctrl.reset();
       if (typeof onReset === "function") onReset();
       ctrl.setMode(currentMode, { animate: false });
@@ -7856,22 +7942,46 @@ function wireEvents() {
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
+    const isPdf = file.name.toLowerCase().endsWith(".pdf");
+    let allowRawImage = false;
+    if (!isPdf) {
+      const ok = await confirmRawImageUpload("lab screenshot");
+      if (!ok) return;
+      allowRawImage = true;
+    }
     const btn = $("upload-lab-pdf-btn");
     btn.disabled = true;
     setText("lab-upload-status", `Extracting lab biomarkers from ${file.name}...`);
     try {
-      const fd = new FormData();
-      fd.append("text", "");
-      fd.append("local_date", localIsoDate());
-      fd.append("occurred_at", localIsoDatetime());
-      fd.append("keep_lab_file", "true");
-      fd.append("file", file, file.name);
-      const resp = await fetch("/api/omni-log", {
-      method: "POST",
-      body: fd,
-      credentials: "same-origin",
-      headers: tzHeaders(),
-    });
+      const postLabUpload = async (rawConsent) => {
+        const fd = new FormData();
+        fd.append("text", "");
+        fd.append("local_date", localIsoDate());
+        fd.append("occurred_at", localIsoDatetime());
+        fd.append("keep_lab_file", "true");
+        fd.append("allow_raw_image", rawConsent ? "true" : "false");
+        fd.append("file", file, file.name);
+        return fetch("/api/omni-log", {
+          method: "POST",
+          body: fd,
+          credentials: "same-origin",
+          headers: tzHeaders(),
+        });
+      };
+      let resp = await postLabUpload(allowRawImage);
+      if (resp.status === 400 && !allowRawImage) {
+        const errBody = await resp.json().catch(() => ({}));
+        if (String(errBody.detail || "").includes("allow_raw_image")) {
+          const ok = await confirmRawImageUpload("scanned lab PDF");
+          if (!ok) {
+            setText("lab-upload-status", "Cancelled — scanned PDF was not sent to Gemini.");
+            return;
+          }
+          resp = await postLabUpload(true);
+        } else {
+          throw new Error(errBody.detail || `Upload failed (${resp.status})`);
+        }
+      }
       if (resp.status === 401) {
         showAuthGate();
         $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;

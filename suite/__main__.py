@@ -433,6 +433,12 @@ def _build_parser() -> _JSONArgumentParser:
             help="Include optional YouTube Data API v3 key field in vault.",
         )
         target.add_argument(
+            "--include-tmdb",
+            action="store_true",
+            default=False,
+            help="Include optional TMDB API key field in vault.",
+        )
+        target.add_argument(
             "--include-sentry",
             action="store_true",
             default=False,
@@ -1590,6 +1596,7 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
                 open_browser=not args.no_browser,
                 include_tiingo=args.include_tiingo,
                 include_youtube=args.include_youtube,
+                include_tmdb=args.include_tmdb,
                 include_sentry=args.include_sentry,
             )
             return EXIT_OK, started, False
@@ -1599,6 +1606,7 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             "json_output": args.json_output,
             "include_tiingo": args.include_tiingo,
             "include_youtube": args.include_youtube,
+            "include_tmdb": args.include_tmdb,
             "include_sentry": args.include_sentry,
         }
         if port is not None:

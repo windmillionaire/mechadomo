@@ -31,18 +31,14 @@ def _inject_print_bridge(raw_html: str) -> str:
 def create_artifact_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="Learn Artifact Preview", docs_url=None, redoc_url=None)
     signer = TokenSigner(settings.app_secret_key)
-    frame_ancestors = " ".join(
-        dict.fromkeys(
-            [
-                settings.app_origin,
-                "http://127.0.0.1:8190",
-                "http://localhost:8190",
-            ]
-        )
-    )
+    ancestors = [settings.app_origin]
+    if not settings.app_origin.lower().startswith("https://"):
+        ancestors.extend(["http://127.0.0.1:8190", "http://localhost:8190"])
+    frame_ancestors = " ".join(dict.fromkeys(a for a in ancestors if a))
     csp = (
         "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: "
         "https://cdn.jsdelivr.net https://unpkg.com; "
+        "form-action 'none'; base-uri 'self'; "
         f"frame-ancestors {frame_ancestors};"
     )
 
@@ -65,19 +61,36 @@ def create_artifact_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=403, detail="Hidden files are not served.")
 
         lesson_root = (settings.users_dir / user_id / "lessons" / lesson_id).resolve()
+        allowed_root = (lesson_root / rel.parts[0]).resolve()
+        try:
+            allowed_root.relative_to(lesson_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Path escapes lesson workspace.") from exc
+
         candidate = (lesson_root / rel).resolve()
         try:
             candidate.relative_to(lesson_root)
+            candidate.relative_to(allowed_root)
         except ValueError as exc:
             raise HTTPException(status_code=403, detail="Path escapes lesson workspace.") from exc
 
         if candidate.is_dir():
-            candidate = candidate / "index.html"
+            candidate = (candidate / "index.html").resolve()
+            try:
+                candidate.relative_to(lesson_root)
+                candidate.relative_to(allowed_root)
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail="Path escapes lesson workspace.") from exc
+
+        resolved_rel = candidate.relative_to(lesson_root)
+        if any(part.startswith(".") for part in resolved_rel.parts):
+            raise HTTPException(status_code=403, detail="Hidden files are not served.")
+
         if not candidate.is_file():
             raise HTTPException(status_code=404, detail="Artifact file not found.")
 
         response: Response
-        if rel.parts[0] == "artifacts" and candidate.suffix.lower() == ".html":
+        if resolved_rel.parts[0] == "artifacts" and candidate.suffix.lower() == ".html":
             raw_html = candidate.read_text(encoding="utf-8", errors="replace")
             response = HTMLResponse(_inject_print_bridge(raw_html))
         else:

@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS language_profiles (
     preset_key TEXT NOT NULL DEFAULT 'custom',
     target_lang TEXT NOT NULL DEFAULT 'es',
     spoken_dialect TEXT NOT NULL DEFAULT 'es-MX',
-    listening_dialect TEXT NOT NULL DEFAULT 'es-ES',
+    listening_dialect TEXT NOT NULL DEFAULT 'es-MX',
     secondary_lang TEXT NOT NULL DEFAULT '',
     cefr_level TEXT NOT NULL DEFAULT 'A2',
     goal_title TEXT NOT NULL DEFAULT '',
@@ -307,10 +307,10 @@ class Database:
             assert updated is not None
             user = dict(updated)
 
-        # Seed default Barcelona profile on first sign-in so the app is immediately rich & usable
+        # Seed neutral starter profile on first sign-in so the app is immediately usable
         profiles = self.list_profiles(user["id"])
         if not profiles:
-            created = self.create_profile_from_preset(user["id"], "barcelona_from_mx")
+            created = self.create_profile_from_preset(user["id"], "spanish_travel")
             user["active_profile_id"] = created["id"]
         elif not user.get("active_profile_id"):
             self.set_active_profile(user["id"], profiles[0]["id"])
@@ -372,7 +372,7 @@ class Database:
         if profiles:
             self.set_active_profile(user_id, profiles[0]["id"])
             return profiles[0]
-        return self.create_profile_from_preset(user_id, "barcelona_from_mx")
+        return self.create_profile_from_preset(user_id, "spanish_travel")
 
     def create_profile_from_preset(
         self,
@@ -385,7 +385,7 @@ class Database:
             "name": "New Language",
             "target_lang": "es",
             "spoken_dialect": "es-MX",
-            "listening_dialect": "es-ES",
+            "listening_dialect": "es-MX",
             "secondary_lang": "",
             "cefr_level": "A2",
             "goal_title": "",
@@ -415,7 +415,7 @@ class Database:
                     preset_key if preset else "custom",
                     str(base["target_lang"]).strip().lower()[:12] or "es",
                     str(base["spoken_dialect"]).strip()[:20] or "es-MX",
-                    str(base["listening_dialect"]).strip()[:20] or "es-ES",
+                    str(base["listening_dialect"]).strip()[:20] or str(base["spoken_dialect"]).strip()[:20] or "es-MX",
                     str(base["secondary_lang"]).strip().lower()[:12],
                     str(base["cefr_level"]).strip().upper()[:12] or "A2",
                     str(base["goal_title"]).strip()[:80],

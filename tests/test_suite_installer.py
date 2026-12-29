@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import stat
 from pathlib import Path
@@ -667,6 +668,10 @@ def test_ops_render_user_systemd_spaces_tunnel_uuid_worker_vars_gce_and_apply_ho
     assert subprocess.run(["bash", "-n", str(apply_sh)], check=False).returncode == 0
     apply_text = apply_sh.read_text(encoding="utf-8")
     assert "study-sandbox-firewall.service" in apply_text
+    assert "/usr/local/sbin/toolbox-sandbox-firewall" in apply_text
+    fw_unit = (out_dir / "study-sandbox-firewall.service").read_text(encoding="utf-8")
+    assert "PartOf=docker.service" in fw_unit
+    assert "ExecStart=/usr/local/sbin/toolbox-sandbox-firewall" in fw_unit
     assert "/usr/local/bin/toolbox-pre-shutdown-backup" in apply_text
     assert "suite-backup.timer" in apply_text
     assert "wake-hub-sync.timer" in apply_text
@@ -1321,6 +1326,12 @@ def test_host_scripts_and_cloudflared_example() -> None:
     assert "SANDBOX_NET:-study_sandbox_net" in fw_text
     assert "SANDBOX_BRIDGE:-br-study-sbx" in fw_text
     assert "SANDBOX_SUBNET:-172.30.0.0/24" in fw_text
+    assert "SANDBOX_RESTRICTED_NET:-study_sandbox_restricted_net" in fw_text
+    assert "SANDBOX_RESTRICTED_BRIDGE:-br-sbx-strict" in fw_text
+    for bridge_match in re.findall(r"SANDBOX(?:_RESTRICTED)?_BRIDGE:-([^}\s]+)", fw_text):
+        assert len(bridge_match) <= 15, f"Linux bridge name {bridge_match!r} exceeds 15-char IFNAMSIZ limit"
+    for chain_match in re.findall(r"rebuild_input_chain\s+\w+\s+([A-Za-z0-9_-]+)", fw_text):
+        assert len(chain_match) <= 29, f"iptables chain name {chain_match!r} exceeds 29-char limit"
 
     cf_example = (REPO_ROOT / "host" / "cloudflared-config.example.yml").read_text(encoding="utf-8")
     assert "app2" not in cf_example
@@ -1381,3 +1392,150 @@ def test_learn_shares_artifacts_subdomain_with_path_precedence_and_youtube_key(t
     learn_svc_idx = cf.index("service: http://127.0.0.1:8191")
     study_art_idx = cf.index("service: http://127.0.0.1:8081")
     assert learn_rule_idx < learn_svc_idx < study_art_idx
+
+
+def test_catalog_driven_tmdb_youtube_routing_secret_scanner_backup_preserve_and_envfile_roundtrip(
+    tmp_path: Path,
+) -> None:
+    from suite.agent_mode import run_agent_secrets
+    from suite.envfile import upsert_env_file
+
+    root = _make_mini_toolbox(tmp_path / "repo")
+    allowlist_dir = tmp_path / "allowlists"
+
+    # 1. Secret scanner rejects GOCSPX, ya29, client_id, PEM key, 64-hex token, and embedded Sentry DSN
+    for bad_val in (
+        "GOCSPX-abcdef1234567890",
+        "ya29.a0AfH6SMC1234567890abcdef",
+        "123456789012-abcdef123456.apps.googleusercontent.com",
+        "-----BEGIN PRIVATE KEY-----\nMIIE",
+        "a1b2c3d4" * 8,
+        "prefix https://deadbeef@o123.ingest.sentry.io/456 suffix",
+    ):
+        bad_ans = tmp_path / "bad_secret_val.json"
+        bad_ans.write_text(
+            json.dumps(
+                {
+                    "apps": ["picks"],
+                    "hosting_mode": "local",
+                    "admin_emails": ["alice@example.com"],
+                    "sentry_environment": bad_val,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rc_bad, _ = run_agent_install(root, answers_path=bad_ans, check_docker=False, bootstrap_venvs=False)
+        assert rc_bad == EXIT_INVALID_ANSWERS, f"Expected rejection for {bad_val!r}"
+
+    # 2. Install picks + learn with tmdb_enabled + youtube_enabled -> routes TMDB to picks & YouTube to both
+    ans = tmp_path / "picks_learn.json"
+    ans.write_text(
+        json.dumps(
+            {
+                "apps": ["learn", "picks"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "local_dev_bypass": True,
+                "youtube_enabled": True,
+                "tmdb_enabled": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+                "backup": {"enabled": True, "backend": "local", "target": str(tmp_path / "bkp")},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def _fake_vault(**kwargs: Any) -> VaultSubmitResult:
+        return kwargs["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeTestKey1234567890abcdef",
+                "youtube_api_key": "AIzaSyFakeYouTubeKey9876543210xyz",
+                "tmdb_api_key": "tmdb-key-for-picks-12345",
+            }
+        )
+
+    code, _ = run_agent_install(
+        root,
+        answers_path=ans,
+        vault_runner=_fake_vault,
+        key_prober=lambda k: (True, "ok"),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code == EXIT_OK
+    picks_env = parse_env_file(root / "apps" / "picks" / ".env")
+    learn_env = parse_env_file(root / "apps" / "learn" / ".env")
+    assert picks_env["TMDB_API_KEY"] == "tmdb-key-for-picks-12345"
+    assert picks_env["YOUTUBE_API_KEY"] == "AIzaSyFakeYouTubeKey9876543210xyz"
+    assert learn_env["YOUTUBE_API_KEY"] == "AIzaSyFakeYouTubeKey9876543210xyz"
+    assert "TMDB_API_KEY" not in learn_env
+
+    # 3. run_agent_secrets routes YOUTUBE_API_KEY + TMDB_API_KEY via catalog (even when `language` isn't selected!)
+    sec_code, _ = run_agent_secrets(
+        root,
+        apps=["learn", "picks"],
+        include_youtube=True,
+        include_tmdb=True,
+        vault_runner=lambda **kw: kw["on_submit"](
+            {
+                "gemini_api_key": "AIzaSyFakeRotatedKey1234567890abcd",
+                "google_oauth_client_id": "123456-rot.apps.googleusercontent.com",
+                "youtube_api_key": "AIzaSyRotatedYouTubeKey1234567890",
+                "tmdb_api_key": "tmdb-rotated-key-99999",
+            }
+        ),
+        key_prober=lambda k: (True, "ok"),
+    )
+    assert sec_code == EXIT_OK
+    assert parse_env_file(root / "apps" / "picks" / ".env")["TMDB_API_KEY"] == "tmdb-rotated-key-99999"
+    assert parse_env_file(root / "apps" / "picks" / ".env")["YOUTUBE_API_KEY"] == "AIzaSyRotatedYouTubeKey1234567890"
+    assert parse_env_file(root / "apps" / "learn" / ".env")["YOUTUBE_API_KEY"] == "AIzaSyRotatedYouTubeKey1234567890"
+
+    # 4. Re-running install with "backup" omitted preserves existing .setup/backup.json & suite-backup.timer!
+    assert (root / ".setup" / "backup.json").is_file()
+    assert (root / "ops" / "generated" / "suite-backup.timer").is_file()
+    ans_no_bkp = tmp_path / "no_bkp.json"
+    ans_no_bkp.write_text(
+        json.dumps(
+            {
+                "apps": ["picks"],
+                "hosting_mode": "local",
+                "allowlist_dir": str(allowlist_dir),
+                "admin_emails": ["alice@example.com"],
+                "local_dev_bypass": True,
+                "install_systemd": False,
+                "setup_firewall": False,
+                "build_image": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    code_nb, _ = run_agent_install(
+        root,
+        answers_path=ans_no_bkp,
+        vault_runner=lambda **kw: (_ for _ in ()).throw(AssertionError("Vault should not reopen")),
+        check_docker=False,
+        bootstrap_venvs=False,
+    )
+    assert code_nb == EXIT_OK
+    assert (root / ".setup" / "backup.json").is_file()
+    assert (root / "ops" / "generated" / "suite-backup.timer").is_file()
+
+    # 5. Doctor skips "backups" freshness warning when backup.json has enabled: false
+    (root / ".setup" / "backup.json").write_text(
+        json.dumps({"enabled": False, "backend": "local", "target": str(tmp_path / "bkp")}),
+        encoding="utf-8",
+    )
+    doc = run_doctor(root, apps=["picks"], check_runtime=False)
+    assert not any(c["name"] == "backups" for c in doc["shared_checks"])
+
+    # 6. envfile roundtrip unescapes \" and \\ in double-quoted values without backslash growth
+    env_p = tmp_path / "roundtrip.env"
+    tricky = r'hello "world" \ path\to\file'
+    for _ in range(3):
+        upsert_env_file(env_p, {"TRICKY_VAL": tricky}, ensure_app_secret=False)
+        parsed = parse_env_file(env_p)
+        assert parsed["TRICKY_VAL"] == tricky

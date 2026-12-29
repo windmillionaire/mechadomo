@@ -640,7 +640,7 @@ export function renderProposalCard(
         card.style.setProperty("--undo-ms", `${undoRemaining}ms`);
 
         const scheduleExpire = () => {
-          if (hovered || focused || state !== "applied") return;
+          if (state !== "applied") return;
           clearUndoTimer();
           undoStarted = performance.now();
           undoTimerId = window.setTimeout(() => {
@@ -648,12 +648,6 @@ export function renderProposalCard(
             undoBtn.remove();
             bar.remove();
           }, undoRemaining);
-        };
-
-        const pauseExpire = () => {
-          if (undoTimerId === null) return;
-          clearUndoTimer();
-          undoRemaining = Math.max(250, undoRemaining - (performance.now() - undoStarted));
         };
 
         undoBtn.addEventListener("click", async () => {
@@ -667,25 +661,6 @@ export function renderProposalCard(
             undoBtn.disabled = false;
           }
         });
-
-        card.onmouseenter = () => {
-          hovered = true;
-          pauseExpire();
-        };
-        card.onmouseleave = () => {
-          hovered = false;
-          scheduleExpire();
-        };
-        card.onfocusin = () => {
-          focused = true;
-          pauseExpire();
-        };
-        card.onfocusout = (e) => {
-          if (!card.contains(e.relatedTarget)) {
-            focused = false;
-            scheduleExpire();
-          }
-        };
 
         row.append(undoBtn);
         card.append(row, bar);

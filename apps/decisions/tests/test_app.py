@@ -1283,6 +1283,95 @@ def test_decisions_agent_runner_inherits_shared_kernel(tmp_path: Path) -> None:
     assert runner.proposal_fence_tag == "decisions-proposal"
 
 
+def test_phase6_db_closure_guided_quotas_dev_login_and_cycle_detection(tmp_path: Path) -> None:
+    import sqlite3
+    from dataclasses import replace
+
+    from app.db import DecisionsDB
+    from app.guided import detect_intransitive_cycles, infer_full_comparisons
+
+    # 1. SQLite connections always close when leaving `with db._connect()`
+    db = DecisionsDB(tmp_path / "decisions_close.db")
+    with db._connect() as conn:
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+
+    # 2. POST /api/auth/dev-login alias works alongside /api/auth/dev
+    cfg = replace(_make_settings(tmp_path / "dev_login"), gemini_api_key="test-key")
+    app = create_decisions_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+    res_alias = client.post("/api/auth/dev-login")
+    assert res_alias.status_code == 200
+    assert res_alias.json()["user"]["email"] == cfg.dev_bypass_email
+
+    # 3. Cyclic pairwise preference detection in infer_full_comparisons AND /guided/rank
+    cyc_answers = [
+        {"a": "x", "b": "y", "winner": "x"},
+        {"a": "y", "b": "z", "winner": "y"},
+        {"a": "z", "b": "x", "winner": "z"},
+    ]
+    cycles = detect_intransitive_cycles(["x", "y", "z"], cyc_answers)
+    assert len(cycles) == 1
+    assert set(cycles[0]) == {"x", "y", "z"}
+    comps = infer_full_comparisons(["x", "y", "z"], cyc_answers, {"x": 3, "y": 3, "z": 3})
+    assert all(c.get("intransitive_cycle") is True for c in comps)
+    assert all(c.get("intransitive_cycles") for c in comps)
+
+    dec = client.post("/api/decisions", json={"title": "Cycle Test", "mode": "guided"}).json()["decision"]
+    did = dec["id"]
+    c1 = client.post(f"/api/decisions/{did}/criteria", json={"name": "Speed", "weight": 3}).json()["criterion"]
+    c2 = client.post(f"/api/decisions/{did}/criteria", json={"name": "Cost", "weight": 3}).json()["criterion"]
+    c3 = client.post(f"/api/decisions/{did}/criteria", json={"name": "Quality", "weight": 3}).json()["criterion"]
+    rank_res = client.post(
+        f"/api/decisions/{did}/guided/rank",
+        json={
+            "answers": [
+                {"a": c1["id"], "b": c2["id"], "winner": c1["id"]},
+                {"a": c2["id"], "b": c3["id"], "winner": c2["id"]},
+                {"a": c3["id"], "b": c1["id"], "winner": c3["id"]},
+            ]
+        },
+    )
+    assert rank_res.status_code == 200
+    rank_body = rank_res.json()
+    assert rank_body["has_intransitive_cycle"] is True
+    assert len(rank_body["intransitive_cycles"]) == 1
+    assert set(rank_body["intransitive_cycles"][0]) == {c1["id"], c2["id"], c3["id"]}
+
+    # 4. Quota enforcement (token & USD caps) across ALL 6 Guided/generator endpoints + /api/decisions/extract
+    quota_cfg = replace(
+        _make_settings(tmp_path / "quota"),
+        gemini_api_key="test-key",
+        member_monthly_usd_limit=0.05,
+        app_monthly_token_limit=10_000,
+    )
+    q_app = create_decisions_app(quota_cfg)
+    q_client = TestClient(q_app, base_url="http://127.0.0.1:8170")
+    assert q_client.post("/api/auth/dev-login").status_code == 200
+    q_dec = q_client.post("/api/decisions", json={"title": "Quota Test", "mode": "guided"}).json()["decision"]
+    q_did = q_dec["id"]
+    q_crit = q_client.post(f"/api/decisions/{q_did}/criteria", json={"name": "Impact", "weight": 4}).json()["criterion"]
+    q_db = DecisionsDB(quota_cfg.db_path)
+    uid = q_db.upsert_user(quota_cfg.dev_bypass_email, "Local Dev", "", "admin")["id"]
+
+    # Exceed member_monthly_usd_limit ($0.06 >= $0.05) -> all 7 AI endpoints return 429
+    q_db.record_usage(
+        uid,
+        workflow="guide_frame",
+        model="gemini-4-neon",
+        auth_mode="api_key",
+        usage={"input_tokens": 500, "output_tokens": 500, "est_usd": 0.06},
+    )
+    assert q_client.post(f"/api/decisions/{q_did}/options/generate", json={"count": 3}).status_code == 429
+    assert q_client.post(f"/api/decisions/{q_did}/criteria/{q_crit['id']}/clarify").status_code == 429
+    assert q_client.post(f"/api/decisions/{q_did}/criteria/generate", json={"count": 3}).status_code == 429
+    assert q_client.post(f"/api/decisions/{q_did}/scores/generate", json={"only_missing": True}).status_code == 429
+    assert q_client.post(f"/api/decisions/{q_did}/commit/draft", json={}).status_code == 429
+    assert q_client.post(f"/api/decisions/{q_did}/guide", json={"step": "frame"}).status_code == 429
+    assert q_client.post("/api/decisions/extract", json={"text": "Offer A vs Offer B"}).status_code == 429
+
+
 
 
 

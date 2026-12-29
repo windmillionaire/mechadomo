@@ -8,7 +8,17 @@ from typing import Any
 from toolbox_core.agent_runner import (
     CANONICAL_SSE_EVENTS,
     ToolboxAgentRunner,
+    format_recovery_transcript,
     format_sse_event,
+    is_conversation_not_found_error,
+)
+from toolbox_core.agy_json import (
+    call_agy_json,
+    extract_json_dict,
+    has_admin_oauth_creds,
+    resolve_agy_model,
+    strip_json_fences,
+    to_json_schema,
 )
 from toolbox_core.auth import (
     DEFAULT_SESSION_MAX_AGE,
@@ -17,6 +27,7 @@ from toolbox_core.auth import (
     healthz_response,
     install_origin_csrf_middleware,
     is_dev_bypass_allowed,
+    is_loopback_request,
     verify_google_id_token,
 )
 from toolbox_core.bootstrap import (
@@ -52,12 +63,31 @@ from toolbox_core.config import (
     touch_activity,
     validate_https_runtime,
 )
+from toolbox_core.csv_safe import (
+    sanitize_csv_cell,
+    sanitize_csv_dict,
+    sanitize_csv_row,
+)
+from toolbox_core.egress_proxy import (
+    DEFAULT_EGRESS_ALLOW_HOSTS,
+    DEFAULT_RESTRICTED_NETWORK,
+    SandboxEgressProxy,
+    is_host_allowed,
+    is_public_ip,
+    resolve_egress_allow_hosts,
+)
+from toolbox_core.fsrs import (
+    format_interval,
+    preview_intervals,
+    schedule_review,
+)
 from toolbox_core.gemini_extract import (
     DEFAULT_GEMINI_MODEL,
     DEFAULT_MAX_IMAGE_DIM,
     DEFAULT_MAX_MEDIA_BYTES,
     ExtractionError,
     extract_structured_json,
+    extract_structured_json_with_usage,
     prepare_media_part,
     register_extract_endpoint,
     resolve_media_mime,
@@ -99,6 +129,12 @@ from toolbox_core.sandbox import (
     prepare_isolated_oauth_dir,
     summarize_tool_step,
 )
+from toolbox_core.sqlite import (
+    DEFAULT_BUSY_TIMEOUT_MS,
+    DEFAULT_SQLITE_TIMEOUT,
+    init_wal_mode,
+    sqlite_connection,
+)
 from toolbox_core.testing import (
     assert_toolbox_app_contract,
     assert_ux_and_autofill_hygiene,
@@ -120,29 +156,39 @@ from toolbox_core.tz import (
     validate_tz,
     zoneinfo_or_default,
 )
+from toolbox_core.ui import (
+    create_lab_app,
+    get_app_accent,
+    get_ui_version_hash,
+    list_ui_accents,
+    manifest_response,
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+    ui_asset_url,
+)
+from toolbox_core.uploads import (
+    UploadError,
+    process_image_bytes,
+    sanitize_filename,
+    save_upload_file,
+)
 
 _UI_EXPORTS: frozenset[str] = frozenset(
     {
         "create_lab_app",
+        "get_app_accent",
         "get_ui_version_hash",
+        "list_ui_accents",
+        "manifest_response",
+        "mount_app_static",
         "mount_toolbox_ui",
         "sw_response",
         "toolbox_ui_head_tags",
         "ui_asset_url",
     }
 )
-
-try:
-    from toolbox_core.ui import (  # type: ignore[import-not-found]
-        create_lab_app,
-        get_ui_version_hash,
-        mount_toolbox_ui,
-        sw_response,
-        toolbox_ui_head_tags,
-        ui_asset_url,
-    )
-except ImportError:  # pragma: no cover - resolved dynamically via __getattr__ once toolbox_core.ui exists
-    pass
 
 
 def __getattr__(name: str) -> Any:
@@ -154,14 +200,23 @@ def __getattr__(name: str) -> Any:
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-__version__ = "0.2.0"
+__version__ = "1.0.0"
 
 __all__ = [
     "__version__",
     # agent_runner
     "CANONICAL_SSE_EVENTS",
     "ToolboxAgentRunner",
+    "format_recovery_transcript",
     "format_sse_event",
+    "is_conversation_not_found_error",
+    # agy_json
+    "call_agy_json",
+    "extract_json_dict",
+    "has_admin_oauth_creds",
+    "resolve_agy_model",
+    "strip_json_fences",
+    "to_json_schema",
     # auth
     "AuthError",
     "DEFAULT_SESSION_MAX_AGE",
@@ -169,6 +224,7 @@ __all__ = [
     "healthz_response",
     "install_origin_csrf_middleware",
     "is_dev_bypass_allowed",
+    "is_loopback_request",
     "verify_google_id_token",
     # bootstrap
     "build_bootstrap_payload",
@@ -200,12 +256,28 @@ __all__ = [
     "load_catalog_suite_apps",
     "touch_activity",
     "validate_https_runtime",
+    # csv_safe
+    "sanitize_csv_cell",
+    "sanitize_csv_dict",
+    "sanitize_csv_row",
+    # egress_proxy
+    "DEFAULT_EGRESS_ALLOW_HOSTS",
+    "DEFAULT_RESTRICTED_NETWORK",
+    "SandboxEgressProxy",
+    "is_host_allowed",
+    "is_public_ip",
+    "resolve_egress_allow_hosts",
+    # fsrs
+    "format_interval",
+    "preview_intervals",
+    "schedule_review",
     # gemini_extract
     "DEFAULT_GEMINI_MODEL",
     "DEFAULT_MAX_IMAGE_DIM",
     "DEFAULT_MAX_MEDIA_BYTES",
     "ExtractionError",
     "extract_structured_json",
+    "extract_structured_json_with_usage",
     "prepare_media_part",
     "register_extract_endpoint",
     "resolve_media_mime",
@@ -242,6 +314,11 @@ __all__ = [
     "normalize_usage",
     "prepare_isolated_oauth_dir",
     "summarize_tool_step",
+    # sqlite
+    "DEFAULT_BUSY_TIMEOUT_MS",
+    "DEFAULT_SQLITE_TIMEOUT",
+    "init_wal_mode",
+    "sqlite_connection",
     # testing
     "assert_toolbox_app_contract",
     "assert_ux_and_autofill_hygiene",
@@ -263,9 +340,18 @@ __all__ = [
     "zoneinfo_or_default",
     # ui (re-exported from toolbox_core.ui)
     "create_lab_app",
+    "get_app_accent",
     "get_ui_version_hash",
+    "list_ui_accents",
+    "manifest_response",
+    "mount_app_static",
     "mount_toolbox_ui",
     "sw_response",
     "toolbox_ui_head_tags",
     "ui_asset_url",
+    # uploads
+    "UploadError",
+    "process_image_bytes",
+    "sanitize_filename",
+    "save_upload_file",
 ]

@@ -46,6 +46,7 @@ from app.prompts import (
 )
 from app.templates import (
     TEMPLATE_CATALOG,
+    _clean_url,
     apply_plan_updates_to_db,
     consume_workspace_plan_updates,
     list_templates_metadata,
@@ -56,6 +57,7 @@ from app.templates import (
 )
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
 from app.uploads import UploadError, save_upload
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.auth import healthz_response
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
@@ -1332,7 +1334,7 @@ def create_travel_app(
             option_id=body.option_id,
             details=details,
             booking_status=body.booking_status,
-            booking_url=booking_url,
+            booking_url=_clean_url(booking_url),
             confirmation_code=body.confirmation_code,
             estimated_cost=estimated_cost,
             currency=currency,
@@ -1353,7 +1355,10 @@ def create_travel_app(
         admin: dict[str, Any] = Depends(require_admin),
     ) -> dict[str, Any]:
         require_trip(trip_id, admin)
-        updated = db.update_decision(trip_id, decision_id, **body.model_dump(exclude_none=True))
+        fields = body.model_dump(exclude_none=True)
+        if "booking_url" in fields:
+            fields["booking_url"] = _clean_url(fields["booking_url"])
+        updated = db.update_decision(trip_id, decision_id, **fields)
         if not updated:
             raise HTTPException(status_code=404, detail="Decision not found.")
         bundle = _schedule_bundle(trip_id)
@@ -1422,6 +1427,8 @@ def create_travel_app(
         existing = db.get_artifact(trip_id, artifact_id)
         if not existing:
             raise HTTPException(status_code=404, detail="Artifact not found.")
+        if user["role"] != "admin" and existing.get("created_by_email") != user["email"]:
+            raise HTTPException(status_code=403, detail="Only the admin or board creator can edit this board.")
 
         new_data = None
         new_title = body.title
@@ -1499,6 +1506,8 @@ def create_travel_app(
         existing = db.get_artifact(trip_id, artifact_id)
         if not existing:
             raise HTTPException(status_code=404, detail="Artifact not found.")
+        if user["role"] != "admin" and existing.get("created_by_email") != user["email"]:
+            raise HTTPException(status_code=403, detail="Only the admin or board creator can edit this board.")
         if user["role"] != "admin" and existing.get("created_by_email") != user["email"]:
             raise HTTPException(status_code=403, detail="Only the admin or creator can delete this board.")
         deleted = db.delete_artifact(trip_id, artifact_id)
@@ -1603,11 +1612,17 @@ def create_travel_app(
                     existing_pool_match = candidate
                     break
 
+        item_fields = body.model_dump()
+        item_fields["booking_url"] = _clean_url(item_fields.get("booking_url"))
+
         if existing_pool_match:
+            update_fields = {
+                k: v for k, v in item_fields.items() if k not in {"source_artifact_id", "source_option_id"}
+            }
             item = db.update_schedule_item(
                 trip_id,
                 existing_pool_match["id"],
-                **body.model_dump(exclude={"source_artifact_id", "source_option_id"}),
+                **update_fields,
             )
             assert item is not None
         else:
@@ -1615,7 +1630,7 @@ def create_travel_app(
                 trip_id=trip_id,
                 created_by_email=user["email"],
                 created_by_name=user["name"],
-                **body.model_dump(),
+                **item_fields,
             )
         bundle = _schedule_bundle(trip_id)
         event_hub.publish(trip_id, "schedule_updated", bundle)
@@ -1629,7 +1644,14 @@ def create_travel_app(
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, Any]:
         require_trip(trip_id, user)
+        existing = db.get_schedule_item(trip_id, item_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Schedule item not found.")
+        if user["role"] != "admin" and existing.get("created_by_email") != user["email"]:
+            raise HTTPException(status_code=403, detail="Only the admin or item creator can edit this item.")
         fields = body.model_dump(exclude_none=True, exclude={"clear_day"})
+        if "booking_url" in fields:
+            fields["booking_url"] = _clean_url(fields["booking_url"])
         if body.clear_day:
             fields["day_date"] = ""
             fields["day_index"] = None
@@ -1828,6 +1850,7 @@ def create_travel_app(
                     trip_id,
                     day_date=day_date,
                     day_index=int(day_index) if day_index is not None else None,
+                    created_by_email=None if user["role"] == "admin" else user["email"],
                 )
             for blk in day.get("blocks") or []:
                 db.create_schedule_item(
@@ -1845,7 +1868,7 @@ def create_travel_app(
                     lng=blk.get("lng"),
                     notes=str(blk.get("notes") or ""),
                     booking_status="to_book" if blk.get("reservation_needed") else "idea",
-                    booking_url=str(blk.get("booking_url") or ""),
+                    booking_url=_clean_url(blk.get("booking_url")),
                     estimated_cost=blk.get("estimated_cost"),
                     currency=str(blk.get("currency") or "USD"),
                     source_artifact_id=art["id"],
@@ -1960,6 +1983,7 @@ def create_travel_app(
             candidate,
             headers={
                 "Cache-Control": "private, max-age=300",
+                "X-Content-Type-Options": "nosniff",
                 "Content-Security-Policy": "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline';",
             },
         )
@@ -1985,6 +2009,11 @@ def create_travel_app(
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, bool]:
         require_trip(trip_id, user)
+        existing = db.get_upload(trip_id, upload_id)
+        if not existing:
+            raise HTTPException(status_code=404, detail="Upload not found.")
+        if user["role"] != "admin" and existing.get("uploaded_by_email") != user["email"]:
+            raise HTTPException(status_code=403, detail="Only the admin or uploader can delete this file.")
         deleted = db.delete_upload(upload_id, trip_id)
         if not deleted:
             raise HTTPException(status_code=404, detail="Upload not found.")
@@ -2170,21 +2199,32 @@ def create_travel_app(
             usage_obj: dict[str, Any] = {}
             duration_s = 0.0
 
+            def _build_recovery_prompt() -> str:
+                prior = [t for t in db.list_turns(trip_id) if t.get("id") != turn["id"]]
+                transcript = format_recovery_transcript(prior)
+                if not transcript:
+                    return effective_prompt
+                return f"{transcript}\n\n{effective_prompt}"
+
+            run_kwargs: dict[str, Any] = {
+                "turn_id": turn["id"],
+                "user_id": user["id"],
+                "user_email": user["email"],
+                "user_name": user["name"],
+                "user_role": user["role"],
+                "trip_id": trip_id,
+                "trip_dir": trip_dir,
+                "prompt": effective_prompt,
+                "conversation_id": conv_id,
+                "model": model,
+                "effort": effort,
+                "active_tab": stage_context,
+            }
+            if isinstance(agent_runner, ToolboxAgentRunner):
+                run_kwargs["fallback_prompt"] = _build_recovery_prompt
+
             try:
-                async for ev in agent_runner.run_turn(
-                    turn_id=turn["id"],
-                    user_id=user["id"],
-                    user_email=user["email"],
-                    user_name=user["name"],
-                    user_role=user["role"],
-                    trip_id=trip_id,
-                    trip_dir=trip_dir,
-                    prompt=effective_prompt,
-                    conversation_id=conv_id,
-                    model=model,
-                    effort=effort,
-                    active_tab=stage_context,
-                ):
+                async for ev in agent_runner.run_turn(**run_kwargs):
                     _touch_activity(cfg)
                     etype = ev.get("type")
                     if etype == "init":

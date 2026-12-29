@@ -2248,6 +2248,15 @@ class Database:
             )
         return cur.rowcount > 0
 
+    def revoke_lesson_share(self, owner_uid: str, lesson_id: str, share_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """DELETE FROM lesson_shares
+                   WHERE id = ? AND lesson_id = ? AND owner_user_id = ?""",
+                (share_id, lesson_id, owner_uid),
+            )
+        return cur.rowcount > 0
+
     def clone_shared_lesson_for_user(
         self,
         share_id: str,
@@ -2274,14 +2283,6 @@ class Database:
             if not target_row:
                 return None, []
 
-            if recip_email:
-                conn.execute(
-                    """UPDATE lesson_share_recipients
-                       SET opened_at = CASE WHEN opened_at = '' THEN ? ELSE opened_at END
-                       WHERE share_id = ? AND recipient_email = ?""",
-                    (now, share_id, recip_email),
-                )
-
             # Owner opening their own share link opens their original lesson directly
             if owner_uid == recip_uid:
                 conn.execute(
@@ -2299,6 +2300,27 @@ class Database:
                         "shared_note": "",
                     },
                     [],
+                )
+
+            # Enforce explicit recipient allowlist when targeted recipients were selected
+            # (empty recipient list remains an open household share link).
+            recip_rows = conn.execute(
+                "SELECT recipient_email FROM lesson_share_recipients WHERE share_id = ?",
+                (share_id,),
+            ).fetchall()
+            if recip_rows:
+                allowed_emails = {
+                    str(r["recipient_email"] or "").strip().lower() for r in recip_rows
+                }
+                if not recip_email or recip_email not in allowed_emails:
+                    return None, []
+
+            if recip_email:
+                conn.execute(
+                    """UPDATE lesson_share_recipients
+                       SET opened_at = CASE WHEN opened_at = '' THEN ? ELSE opened_at END
+                       WHERE share_id = ? AND recipient_email = ?""",
+                    (now, share_id, recip_email),
                 )
 
             # Reuse existing cloned copy if this user already accepted this share

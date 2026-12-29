@@ -527,3 +527,36 @@ def test_apply_app_config_through_real_app_dbs_and_rejects_secrets(tmp_path: Pat
     assert gv_res["ok"] is True
     assert gv_res["applied"]["causes"]["created"] == 1
     assert gv_res["applied"]["settings"]["updated"] == 1
+
+
+def test_inspect_csv_blocks_details_merchant_leak_and_disambiguates_dmy_dates(tmp_path: Path) -> None:
+    # 1. Bank CSV where "Details" IS the merchant description (no separate Description/Merchant/Payee column)
+    uk_csv = tmp_path / "uk_bank.csv"
+    uk_csv.write_text(
+        "Date,Details,Amount\n"
+        "31/12/2025,DR SMITH PRIVATE CLINIC,-120.00\n"
+        "05/12/2025,SECRET PAYROLL ACME LTD,4500.00\n",
+        encoding="utf-8",
+    )
+    rep_uk = inspect_csv_structure(uk_csv)
+    assert rep_uk["ok"] is True
+    assert rep_uk["detected_date_formats"] == {"DD/MM/YYYY": 2}
+    assert "details" not in rep_uk["enum_column_values"]
+    dumped_uk = json.dumps(rep_uk)
+    assert "DR SMITH PRIVATE CLINIC" not in dumped_uk
+    assert "SECRET PAYROLL ACME LTD" not in dumped_uk
+
+    # 2. Chase Checking CSV where "Details" is low-cardinality DEBIT/CREDIT alongside distinct "Description"
+    chase_chk = tmp_path / "chase_checking.csv"
+    chase_chk.write_text(
+        "Details,Posting Date,Description,Amount,Type\n"
+        "DEBIT,12/28/2025,PRIVATE COFFEE HOUSE,-8.50,ACH_DEBIT\n"
+        "CREDIT,12/05/2025,EMPLOYER PAYROLL,3000.00,ACH_CREDIT\n",
+        encoding="utf-8",
+    )
+    rep_chk = inspect_csv_structure(chase_chk)
+    assert rep_chk["ok"] is True
+    assert rep_chk["detected_date_formats"] == {"MM/DD/YYYY": 2}
+    assert rep_chk["enum_column_values"]["details"] == ["CREDIT", "DEBIT"]
+    assert "PRIVATE COFFEE HOUSE" not in json.dumps(rep_chk)
+    assert "EMPLOYER PAYROLL" not in json.dumps(rep_chk)

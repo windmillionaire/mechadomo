@@ -8,8 +8,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 from portal.auth import AuthError
-from portal.config import Settings
-from portal.main import create_app
+from portal.config import Settings, load_portal_catalog
+from portal.feedback_store import FeedbackStore
+from portal.main import SlidingWindowRateLimiter, create_app
 from portal.store import AppConfigStore, ConfigValidationError, _validate_url
 
 CSRF_HEADERS = {"X-Requested-With": "WakeHub"}
@@ -135,13 +136,21 @@ def test_auth_filters_apps_per_user_and_blocks_strangers(tmp_path: Path) -> None
     )
     client = TestClient(app)
 
-    bad = client.post("/api/auth/google", json={"credential": "bad"})
+    bad = client.post("/api/auth/google", json={"credential": "bad"}, headers=CSRF_HEADERS)
     assert bad.status_code == 403
 
-    stranger = client.post("/api/auth/google", json={"credential": "valid:stranger@example.com"})
+    stranger = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:stranger@example.com"},
+        headers=CSRF_HEADERS,
+    )
     assert stranger.status_code == 403
 
-    kid = client.post("/api/auth/google", json={"credential": "valid:kid@example.com"})
+    kid = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:kid@example.com"},
+        headers=CSRF_HEADERS,
+    )
     assert kid.status_code == 200
     payload = kid.json()
     assert payload["is_super_admin"] is False
@@ -172,7 +181,14 @@ def test_status_only_probes_when_running_and_scopes_to_user_apps(tmp_path: Path)
         google_verifier=_fake_verifier,
     )
     client = TestClient(app)
-    assert client.post("/api/auth/google", json={"credential": "valid:kid@example.com"}).status_code == 200
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
 
     # While VM is asleep, no health URLs should be probed
     st1 = client.get("/api/status").json()
@@ -208,8 +224,22 @@ def test_super_admin_crud_optimistic_lock_and_immediate_revocation(tmp_path: Pat
     admin_client = TestClient(app)
     kid_client = TestClient(app)
 
-    assert admin_client.post("/api/auth/google", json={"credential": "valid:super@example.com"}).status_code == 200
-    assert kid_client.post("/api/auth/google", json={"credential": "valid:kid@example.com"}).status_code == 200
+    assert (
+        admin_client.post(
+            "/api/auth/google",
+            json={"credential": "valid:super@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    assert (
+        kid_client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
     assert kid_client.get("/api/me").status_code == 200
 
     cfg = admin_client.get("/api/admin/config").json()
@@ -263,7 +293,14 @@ def test_admin_config_validation_rejects_bad_inputs(tmp_path: Path) -> None:
         google_verifier=_fake_verifier,
     )
     client = TestClient(app)
-    assert client.post("/api/auth/google", json={"credential": "valid:super@example.com"}).status_code == 200
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:super@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
 
     # Reserved app key
     r1 = client.put(
@@ -385,12 +422,35 @@ def test_https_runtime_validation(tmp_path: Path) -> None:
             app_secret_key="dev-insecure-change-me",
         ).validate_runtime()
 
+    # Delegated toolbox_core.config.validate_https_runtime enforces 24-char minimum
+    with pytest.raises(RuntimeError, match="APP_SECRET_KEY"):
+        _make_settings(
+            tmp_path,
+            public_origin="https://wake.example.com",
+            app_secret_key="x" * 20,
+        ).validate_runtime()
+
+    _make_settings(
+        tmp_path,
+        public_origin="https://wake.example.com",
+        app_secret_key="z" * 24,
+    ).validate_runtime()
+
     with pytest.raises(RuntimeError, match="WAKE_HUB_DEV_BYPASS_EMAIL"):
         _make_settings(
             tmp_path,
             public_origin="https://wake.example.com",
             dev_bypass_email="super@example.com",
         ).validate_runtime()
+
+    # Fallback catalog includes learn and picks when catalog.json is absent
+    empty_root = tmp_path / "no-catalog"
+    empty_root.mkdir()
+    fallback = load_portal_catalog(empty_root)
+    assert fallback["learn"]["accent_light"] == "#7c2d8f"
+    assert fallback["learn"]["accent_dark"] == "#df9bf0"
+    assert fallback["picks"]["accent_light"] == "#7a4424"
+    assert fallback["picks"]["accent_dark"] == "#e8a57d"
 
 
 def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path) -> None:
@@ -402,7 +462,14 @@ def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path
         google_verifier=_fake_verifier,
     )
     client = TestClient(app)
-    assert client.post("/api/auth/google", json={"credential": "valid:super@example.com"}).status_code == 200
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:super@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
 
     cfg = client.get("/api/admin/config").json()
     updated_apps = dict(cfg["apps"])
@@ -523,7 +590,11 @@ def test_legacy_persisted_whitespace_url_loads_cleanly_while_save_stays_strict(
     assert client.get("/admin").headers["Cache-Control"] == "no-store"
     assert client.get("/api/me").status_code == 401
 
-    login = client.post("/api/auth/google", json={"credential": "valid:kid@example.com"})
+    login = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:kid@example.com"},
+        headers=CSRF_HEADERS,
+    )
     assert login.status_code == 200
     assert login.json()["apps"] == [
         {
@@ -589,7 +660,11 @@ def test_portal_serves_dynamic_catalog_accents_and_local_overlay(tmp_path: Path)
     assert pub["accents"]["study"]["accent_light"] == "#1e4e79"
     assert pub["accents"]["study"]["accent_dark"] == "#6cb2eb"
 
-    login = client.post("/api/auth/google", json={"credential": "valid:super@example.com"})
+    login = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:super@example.com"},
+        headers=CSRF_HEADERS,
+    )
     assert login.status_code == 200
     assert "meals" in login.json()["accents"]
 
@@ -624,10 +699,10 @@ def test_portal_makita_ui_chassis_versioned_assets_and_contract(tmp_path: Path) 
     portal_dir = repo_root / "portal"
     static_dir = portal_dir / "static"
 
-    # Cloud Run Dockerfile bundles toolbox-core with --no-deps
+    # Cloud Run Dockerfile bundles toolbox-core cleanly
     dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY packages/toolbox-core ./packages/toolbox-core" in dockerfile
-    assert "pip install --no-cache-dir --no-deps ./packages/toolbox-core" in dockerfile
+    assert "pip install --no-cache-dir ./packages/toolbox-core" in dockerfile
 
     # Full shared UI chassis contract (zero manual ?v=, zero raw chrome glyphs, iOS anti-zoom, etc.)
     assert_toolbox_app_contract(
@@ -718,3 +793,306 @@ def test_portal_makita_ui_chassis_versioned_assets_and_contract(tmp_path: Path) 
 
     common_resp = client.get("/static/portal_common.js")
     assert common_resp.status_code == 200
+
+
+def test_auth_google_requires_csrf_and_logout_matches_cookie_flags(tmp_path: Path) -> None:
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path, public_origin="https://wake.example.com"),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app, base_url="https://wake.example.com")
+
+    # Missing CSRF header / Origin rejected with 403
+    no_csrf = client.post("/api/auth/google", json={"credential": "valid:kid@example.com"})
+    assert no_csrf.status_code == 403
+
+    # Foreign Origin rejected with 403
+    bad_origin = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:kid@example.com"},
+        headers={"Origin": "https://evil.example.com"},
+    )
+    assert bad_origin.status_code == 403
+
+    # Matching Origin allowed
+    ok_origin = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:kid@example.com"},
+        headers={"Origin": "https://wake.example.com"},
+    )
+    assert ok_origin.status_code == 200
+
+    # Logout delete_cookie mirrors Secure, HttpOnly, SameSite=lax flags
+    logout = client.post("/api/auth/logout", headers=CSRF_HEADERS)
+    assert logout.status_code == 200
+    set_cookie = logout.headers.get("set-cookie", "").lower()
+    assert "wake_hub_session=" in set_cookie
+    assert "secure" in set_cookie
+    assert "httponly" in set_cookie
+    assert "samesite=lax" in set_cookie
+
+
+def test_https_mode_rejects_loopback_health_url(tmp_path: Path) -> None:
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path, public_origin="https://wake.example.com"),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app, base_url="https://wake.example.com")
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:super@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+
+    for bad_health in (
+        "http://127.0.0.1:8080/healthz",
+        "http://localhost:8080/healthz",
+        "https://127.0.0.1/healthz",
+    ):
+        resp = client.put(
+            "/api/admin/config",
+            json={
+                "apps": {
+                    "study": {
+                        "name": "Study Studio",
+                        "url": "https://study.example.com",
+                        "health_url": bad_health,
+                        "admins": ["super@example.com"],
+                        "members": [],
+                    }
+                }
+            },
+            headers=CSRF_HEADERS,
+        )
+        assert resp.status_code == 400
+
+    # Implicit default health_url derived from loopback app url also rejected in HTTPS mode
+    implicit_loopback = client.put(
+        "/api/admin/config",
+        json={
+            "apps": {
+                "study": {
+                    "name": "Study Studio",
+                    "url": "http://127.0.0.1:8080",
+                    "admins": ["super@example.com"],
+                    "members": [],
+                }
+            }
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert implicit_loopback.status_code == 400
+
+    # Non-loopback HTTPS health_url succeeds
+    ok_resp = client.put(
+        "/api/admin/config",
+        json={
+            "apps": {
+                "study": {
+                    "name": "Study Studio",
+                    "url": "https://study.example.com",
+                    "health_url": "https://study.example.com/healthz",
+                    "admins": ["super@example.com"],
+                    "members": [],
+                }
+            }
+        },
+        headers=CSRF_HEADERS,
+    )
+    assert ok_resp.status_code == 200
+
+
+def test_invalid_gcs_expected_generation_returns_400(tmp_path: Path) -> None:
+    class FakeBlob:
+        def __init__(self) -> None:
+            self.generation = 7
+            self.payload = json.dumps(
+                {
+                    "version": 1,
+                    "updated_at": "",
+                    "updated_by": "",
+                    "apps": {
+                        "study": {
+                            "name": "Study Studio",
+                            "url": "https://study.example.com",
+                            "admins": ["super@example.com"],
+                            "members": [],
+                        }
+                    },
+                }
+            ).encode("utf-8")
+            self.last_kwargs: dict[str, object] = {}
+
+        def download_as_bytes(self) -> bytes:
+            return self.payload
+
+        def upload_from_string(self, data: bytes, **kwargs: object) -> None:
+            self.last_kwargs = dict(kwargs)
+            self.payload = data
+            self.generation += 1
+
+    fake_blob = FakeBlob()
+    gcs_store = AppConfigStore(gcs_bucket="unit-test-bucket", cache_ttl_sec=0.0)
+    gcs_store._get_gcs_blob = lambda: fake_blob  # type: ignore[method-assign]
+
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=gcs_store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:super@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+
+    valid_apps = {
+        "study": {
+            "name": "Study Studio",
+            "url": "https://study.example.com",
+            "admins": ["super@example.com"],
+            "members": [],
+        }
+    }
+    bad_gen = client.put(
+        "/api/admin/config",
+        json={"generation": "not-a-number", "apps": valid_apps},
+        headers=CSRF_HEADERS,
+    )
+    assert bad_gen.status_code == 400
+    assert "generation" in bad_gen.json()["detail"].lower()
+
+    neg_gen = client.put(
+        "/api/admin/config",
+        json={"generation": "-3", "apps": valid_apps},
+        headers=CSRF_HEADERS,
+    )
+    assert neg_gen.status_code == 400
+
+    ok_gen = client.put(
+        "/api/admin/config",
+        json={"generation": "7", "apps": valid_apps},
+        headers=CSRF_HEADERS,
+    )
+    assert ok_gen.status_code == 200
+    assert fake_blob.last_kwargs.get("if_generation_match") == 7
+
+
+def test_rate_limiting_on_auth_wake_and_status(tmp_path: Path) -> None:
+    now = [1000.0]
+    limiter = SlidingWindowRateLimiter(clock=lambda: now[0])
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(status="TERMINATED"),
+        google_verifier=_fake_verifier,
+        rate_limiter=limiter,
+        rate_limits={"auth": (2, 60.0), "wake": (2, 60.0), "status": (2, 60.0)},
+    )
+    client = TestClient(app)
+
+    # /api/auth/google allows 2 calls, 3rd returns 429 with Retry-After
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "bad"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 200
+    )
+    throttled_auth = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:kid@example.com"},
+        headers=CSRF_HEADERS,
+    )
+    assert throttled_auth.status_code == 429
+    assert int(throttled_auth.headers["Retry-After"]) >= 1
+
+    # /api/status allows 2 calls, 3rd returns 429
+    assert client.get("/api/status").status_code == 200
+    assert client.get("/api/status").status_code == 200
+    throttled_status = client.get("/api/status")
+    assert throttled_status.status_code == 429
+    assert int(throttled_status.headers["Retry-After"]) >= 1
+
+    # /api/wake allows 2 calls, 3rd returns 429
+    assert client.post("/api/wake", headers=CSRF_HEADERS).status_code == 200
+    assert client.post("/api/wake", headers=CSRF_HEADERS).status_code == 200
+    throttled_wake = client.post("/api/wake", headers=CSRF_HEADERS)
+    assert throttled_wake.status_code == 429
+    assert int(throttled_wake.headers["Retry-After"]) >= 1
+
+    # Sliding window expiry unblocks requests
+    now[0] += 61.0
+    assert client.get("/api/status").status_code == 200
+    assert client.post("/api/wake", headers=CSRF_HEADERS).status_code == 200
+
+    # Manual reset also clears state
+    app.state.rate_limiter.reset()
+    assert client.get("/api/status").status_code == 200
+
+
+def test_local_stores_atomic_write_and_temp_cleanup_on_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    apps_path = tmp_path / "apps.json"
+    fb_path = tmp_path / "feedback.json"
+    app_store = AppConfigStore(local_path=apps_path, cache_ttl_sec=0.0)
+    fb_store = FeedbackStore(local_path=fb_path, cache_ttl_sec=0.0)
+
+    def _boom_replace(_src: object, _dst: object) -> None:
+        raise OSError("simulated replace failure")
+
+    monkeypatch.setattr(os, "replace", _boom_replace)
+
+    with pytest.raises(OSError, match="simulated replace failure"):
+        app_store.save(
+            updated_by="super@example.com",
+            apps={
+                "study": {
+                    "name": "Study Studio",
+                    "url": "https://study.example.com",
+                    "admins": ["super@example.com"],
+                    "members": [],
+                }
+            },
+        )
+    assert list(tmp_path.glob("*.tmp")) == []
+
+    with pytest.raises(OSError, match="simulated replace failure"):
+        fb_store.ingest_batch(
+            [
+                {
+                    "app_key": "study",
+                    "category": "bug_or_parser",
+                    "title": "Atomic cleanup test",
+                    "detail": "Ensure temporary file is removed on replace error.",
+                }
+            ]
+        )
+    assert list(tmp_path.glob("*.tmp")) == []

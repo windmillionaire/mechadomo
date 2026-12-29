@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import shutil
@@ -14,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from suite.agent_mode import compute_agent_image_hash
 from suite.backup import _wal_safe_sqlite_snapshot, load_backup_config, run_backup
 from suite.catalog import (
     AppSpec,
@@ -24,6 +24,12 @@ from suite.catalog import (
 )
 from suite.customize import validate_custom_hooks
 from suite.envfile import parse_env_file
+from suite.process_ctl import (
+    _pid_file,
+    _read_live_pid,
+    _start_local_app,
+    _stop_local_app,
+)
 
 _HOOK_CAPABLE_APPS = frozenset({"spending", "portfolio", "giving"})
 _PRE_UPDATE_SNAPSHOT_RETENTION = 3
@@ -44,24 +50,8 @@ def _utc_now_iso() -> str:
 
 
 def _compute_docker_tree_hash(root: Path) -> str:
-    """Compute a deterministic SHA-256 digest of all files under `docker/`."""
-    docker_dir = root / "docker"
-    if not docker_dir.is_dir():
-        return ""
-    h = hashlib.sha256()
-    found = False
-    for path in sorted(docker_dir.rglob("*")):
-        if not path.is_file():
-            continue
-        rel = path.relative_to(docker_dir).as_posix()
-        if "__pycache__" in path.parts or path.name == ".DS_Store":
-            continue
-        h.update(rel.encode("utf-8"))
-        h.update(b"\x00")
-        h.update(path.read_bytes())
-        h.update(b"\x00")
-        found = True
-    return h.hexdigest() if found else ""
+    """Compute the canonical sandbox image SHA-256 matching `build-image`."""
+    return compute_agent_image_hash(root)
 
 
 def _read_recorded_agent_image_sha(root: Path) -> str:
@@ -230,9 +220,10 @@ def run_update(
     pre_docker_hash = _compute_docker_tree_hash(root)
     recorded_image_sha = _read_recorded_agent_image_sha(root)
 
-    # 1. Pre-update backup if configured, else lightweight local SQLite snapshot
+    # 1. Pre-update backup if configured & enabled, else lightweight local SQLite snapshot
     if not skip_backup:
-        if load_backup_config(root).get("target"):
+        bcfg = load_backup_config(root)
+        if bcfg.get("target") and bcfg.get("enabled", True):
             bkp = run_backup(root, if_changed=True)
             steps.append({"step": "pre_update_backup", "status": bkp.get("status", "ok")})
         else:
@@ -300,6 +291,7 @@ def run_update(
     # 3. Refresh root .venv
     has_uv = shutil.which("uv") is not None
     all_ok = True
+    root_venv_ok = True
     root_venv_py = root / ".venv" / "bin" / "python"
     if root_venv_py.is_file() and (root / "pyproject.toml").is_file():
         rc_root, out_root = _run(
@@ -308,6 +300,7 @@ def run_update(
         )
         if rc_root != 0:
             all_ok = False
+            root_venv_ok = False
             steps.append({"step": "root_venv", "status": "error", "detail": out_root[:240]})
         else:
             steps.append({"step": "root_venv", "status": "ok"})
@@ -367,8 +360,9 @@ def run_update(
                         entry["status"] = "error"
                         entry["stage"] = "custom_hooks"
 
-    # 6. Restart active systemd services (user or system via sudo -n) and poll /healthz
-    if restart_services and shutil.which("systemctl"):
+    # 6. Restart active systemd services (user or system via sudo -n) or local PID-tracked apps and poll /healthz
+    if restart_services and root_venv_ok:
+        has_systemctl = bool(shutil.which("systemctl"))
         for key in target_keys:
             entry = app_results.get(key)
             if not entry or entry.get("status") != "ok":
@@ -376,8 +370,38 @@ def run_update(
             spec = cat.get(key)
             app_dir = spec.app_dir(root)
             svc = f"{spec.service_name}.service"
-            scope = _detect_active_systemd_scope(svc)
+            scope = _detect_active_systemd_scope(svc) if has_systemctl else None
+
             if scope is None:
+                if _read_live_pid(_pid_file(root, key)) is None:
+                    continue
+                entry["service_scope"] = "local"
+                stop_res = _stop_local_app(root, spec)
+                if not stop_res.get("ok"):
+                    all_ok = False
+                    entry["restarted"] = False
+                    entry["status"] = "error"
+                    entry["detail"] = str(stop_res.get("detail") or "Failed stopping local app.")
+                    continue
+                start_res = _start_local_app(root, spec, parse_env_file(spec.env_path(root)))
+                if not start_res.get("ok"):
+                    all_ok = False
+                    entry["restarted"] = False
+                    entry["status"] = "error"
+                    entry["detail"] = str(start_res.get("detail") or "Failed starting local app.")
+                    continue
+                entry["restarted"] = True
+                ports = _effective_ports_for_app(root, spec)
+                healthy = _wait_for_healthz(
+                    ports,
+                    timeout_sec=healthz_timeout,
+                    interval_sec=healthz_interval,
+                )
+                entry["healthy"] = healthy
+                if not healthy:
+                    all_ok = False
+                    entry["status"] = "unhealthy"
+                    entry["detail"] = f"Health check failed on port(s) {ports} after restart."
                 continue
 
             entry["service_scope"] = scope

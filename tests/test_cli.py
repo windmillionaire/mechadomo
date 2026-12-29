@@ -355,6 +355,7 @@ def test_secrets_status_start_and_default_run(
             "--no-browser",
             "--include-tiingo",
             "--include-youtube",
+            "--include-tmdb",
             "--include-sentry",
             "--json",
         ],
@@ -370,6 +371,7 @@ def test_secrets_status_start_and_default_run(
     assert start_calls[0]["open_browser"] is False
     assert start_calls[0]["include_tiingo"] is True
     assert start_calls[0]["include_youtube"] is True
+    assert start_calls[0]["include_tmdb"] is True
     assert start_calls[0]["include_sentry"] is True
 
     # Default `secrets` without explicit action routes to `run`
@@ -381,7 +383,7 @@ def test_secrets_status_start_and_default_run(
 
     monkeypatch.setattr(suite_cli, "run_agent_secrets", _fake_run_secrets)
     rc_run = suite_cli.main(
-        ["secrets", "--app", "focus", "--port", "8766", "--no-browser", "--include-sentry", "--json"],
+        ["secrets", "--app", "focus", "--port", "8766", "--no-browser", "--include-tmdb", "--include-sentry", "--json"],
         root_dir=root,
     )
     assert rc_run == EXIT_OK
@@ -390,6 +392,7 @@ def test_secrets_status_start_and_default_run(
     assert ran["status"] == "ok"
     assert run_calls[0]["apps"] == ["focus"]
     assert run_calls[0]["open_browser"] is False
+    assert run_calls[0]["include_tmdb"] is True
     assert run_calls[0]["include_sentry"] is True
     assert run_calls[0]["vault_runner"].keywords == {"port": 8766}
 

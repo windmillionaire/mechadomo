@@ -5,13 +5,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
-import os
 import re
-import shutil
-import subprocess
-import tempfile
-import time
-from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree as ET
 
@@ -19,15 +13,16 @@ import requests
 
 from app.config import Settings
 from app.domains import fallback_topic_picks
+from toolbox_core.agy_json import (
+    call_agy_json as _core_call_agy_json,
+)
+from toolbox_core.agy_json import (
+    strip_json_fences as _strip_json_fences,
+)
 from toolbox_core.gemini_extract import (
     DEFAULT_GEMINI_MODEL,
     ExtractionError,
     extract_structured_json,
-)
-from toolbox_core.sandbox import (
-    build_docker_sandbox_args,
-    normalize_usage,
-    prepare_isolated_oauth_dir,
 )
 
 logger = logging.getLogger("learn.ai")
@@ -249,6 +244,7 @@ _ALLOWED_SVG_TAGS = frozenset(
         "polygon",
         "text",
         "tspan",
+        "textpath",
         "defs",
         "marker",
         "title",
@@ -259,6 +255,12 @@ _ALLOWED_SVG_TAGS = frozenset(
         "clippath",
     }
 )
+_CANONICAL_SVG_TAGS: dict[str, str] = {
+    "lineargradient": "linearGradient",
+    "radialgradient": "radialGradient",
+    "clippath": "clipPath",
+    "textpath": "textPath",
+}
 _ALLOWED_SVG_ATTRS = frozenset(
     {
         "viewbox",
@@ -312,8 +314,32 @@ _ALLOWED_SVG_ATTRS = frozenset(
         "preserveaspectratio",
     }
 )
-_DANGEROUS_VAL_RE = re.compile(r"(javascript:|data:|vbscript:|expression\(|url\(\s*['\"]?https?:)", re.IGNORECASE)
+_XML_UNSAFE_DECL_RE = re.compile(r"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+_DANGEROUS_VAL_RE = re.compile(r"(javascript:|data:|vbscript:|expression\(|@import)", re.IGNORECASE)
+_URL_FUNC_RE = re.compile(r"url\(\s*([^)]*)\)", re.IGNORECASE)
+_LOCAL_FRAGMENT_RE = re.compile(
+    r"^(?:#[A-Za-z_][A-Za-z0-9_.:-]*|'#[A-Za-z_][A-Za-z0-9_.:-]*'|\"#[A-Za-z_][A-Za-z0-9_.:-]*\")$"
+)
 _SVG_FENCE_RE = re.compile(r"^```(?:svg|xml|html)?\s*|\s*```$", re.IGNORECASE)
+
+
+def _is_safe_svg_attr_val(val: str) -> bool:
+    if _DANGEROUS_VAL_RE.search(val):
+        return False
+    low = val.lower()
+    if "url(" in low:
+        matches = list(_URL_FUNC_RE.finditer(val))
+        if not matches:
+            return False
+        for m in matches:
+            inner = m.group(1).strip()
+            if not _LOCAL_FRAGMENT_RE.match(inner):
+                return False
+        # Reject trailing unclosed url( after a valid url(#id)
+        stripped = _URL_FUNC_RE.sub("", val)
+        if "url(" in stripped.lower():
+            return False
+    return True
 
 
 def sanitize_svg(raw: str | None) -> str:
@@ -321,12 +347,14 @@ def sanitize_svg(raw: str | None) -> str:
     text = _SVG_FENCE_RE.sub("", (raw or "").strip()).strip()
     if not text or "<svg" not in text.lower():
         return ""
+    if _XML_UNSAFE_DECL_RE.search(text):
+        return ""
     start = text.lower().find("<svg")
     end = text.lower().rfind("</svg>")
     if start < 0 or end < 0:
         return ""
     candidate = text[start : end + 6]
-    if len(candidate) > 35_000:
+    if len(candidate) > 35_000 or _XML_UNSAFE_DECL_RE.search(candidate):
         return ""
     try:
         root = ET.fromstring(candidate)
@@ -345,7 +373,7 @@ def sanitize_svg(raw: str | None) -> str:
         tag_name = _local_name(elem.tag)
         if tag_name not in _ALLOWED_SVG_TAGS:
             return None
-        new_el = ET.Element(tag_name)
+        new_el = ET.Element(_CANONICAL_SVG_TAGS.get(tag_name, tag_name))
         new_el.text = elem.text
         new_el.tail = elem.tail
         for k, v in elem.attrib.items():
@@ -353,7 +381,7 @@ def sanitize_svg(raw: str | None) -> str:
             if attr_name.startswith("on") or attr_name not in _ALLOWED_SVG_ATTRS:
                 continue
             val = str(v or "").strip()
-            if _DANGEROUS_VAL_RE.search(val):
+            if not _is_safe_svg_attr_val(val):
                 continue
             # Restore canonical camelCase for key SVG attrs
             canonical = {
@@ -400,65 +428,6 @@ def _extract_usage(data: dict[str, Any]) -> dict[str, int]:
     }
 
 
-def _strip_json_fences(raw: str) -> str:
-    txt = (raw or "").strip()
-    if txt.startswith("```"):
-        txt = re.sub(r"^```(?:json)?\s*", "", txt, flags=re.IGNORECASE)
-        txt = re.sub(r"\s*```$", "", txt)
-    return txt.strip()
-
-
-def _extract_json_dict(raw: str) -> dict[str, Any] | None:
-    """Parse a JSON object from raw model output, tolerating code fences or stray wrapper prose."""
-    cleaned = _strip_json_fences(raw)
-    if not cleaned:
-        return None
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return parsed
-    except ValueError:
-        pass
-    first = cleaned.find("{")
-    last = cleaned.rfind("}")
-    if 0 <= first < last:
-        try:
-            parsed = json.loads(cleaned[first : last + 1])
-            if isinstance(parsed, dict):
-                return parsed
-        except ValueError:
-            pass
-    return None
-
-
-def _to_json_schema(obj: Any) -> Any:
-    """Convert Gemini OpenAPI-style uppercase types into standard JSON Schema lowercase types."""
-    if isinstance(obj, dict):
-        return {
-            k: (v.lower() if k == "type" and isinstance(v, str) else _to_json_schema(v))
-            for k, v in obj.items()
-        }
-    if isinstance(obj, list):
-        return [_to_json_schema(item) for item in obj]
-    return obj
-
-
-def _resolve_agy_model(base_model: str, *, tier: str = "medium") -> str:
-    clean = (base_model or "gemini-helium").strip()
-    if clean.endswith(("-low", "-medium", "-high", "-xhigh")):
-        return clean
-    return f"{clean}-{tier.lower()}"
-
-
-def _has_admin_oauth_creds(admin_gemini_dir: Path) -> bool:
-    src = Path(admin_gemini_dir).expanduser()
-    return (
-        (src / "oauth_creds.json").is_file()
-        or (src / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
-        or (src / "antigravity-cli" / "antigravity-oauth-token-unified-session").is_file()
-    )
-
-
 def call_agy_json(
     settings: Settings,
     *,
@@ -471,119 +440,21 @@ def call_agy_json(
     timeout: int = 150,
 ) -> tuple[dict[str, Any] | None, dict[str, int], str]:
     """Run a sandboxed one-shot Docker `agy` call using admin subscription OAuth for structured JSON."""
-    agy_model = _resolve_agy_model(model, tier=tier)
-    if settings.admin_auth_mode == "api_key" or not _has_admin_oauth_creds(settings.admin_gemini_dir):
-        return None, {}, agy_model
-
-    schema_json = json.dumps(_to_json_schema(response_schema), separators=(",", ":"))
-    full_prompt = (
-        f"{system_instruction.strip()}\n\n"
-        f"{user_prompt.strip()}\n\n"
-        "IMPORTANT: Do NOT call any tools, do NOT read or write files, and do NOT browse the web. "
-        "Respond immediately with ONLY a single raw JSON object (no markdown fences, no commentary) "
-        f"conforming strictly to this JSON schema:\n{schema_json}"
+    return _core_call_agy_json(
+        app_key="learn",
+        users_dir=settings.users_dir,
+        admin_gemini_dir=settings.admin_gemini_dir,
+        admin_auth_mode=settings.admin_auth_mode,
+        agent_image=settings.agent_image,
+        sandbox_network=settings.sandbox_network,
+        user_id=user_id,
+        model=model,
+        system_instruction=system_instruction,
+        user_prompt=user_prompt,
+        response_schema=response_schema,
+        tier=tier,
+        timeout=timeout,
     )
-
-    state_parent = settings.users_dir / (user_id or "_admin") / "gemini-state"
-    state_parent.mkdir(parents=True, exist_ok=True)
-    tmp_root = Path(tempfile.mkdtemp(prefix="agy-json-", dir=str(state_parent)))
-    container_name = f"app-run-learn-json-{os.getpid()}-{int(time.time() * 1000) % 100000}"
-    try:
-        oauth_dir = tmp_root / "oauth"
-        ws_dir = tmp_root / "ws"
-        ws_dir.mkdir(parents=True, exist_ok=True)
-        prepare_isolated_oauth_dir(settings.admin_gemini_dir, oauth_dir)
-
-        agy_settings = json.dumps({"showThinking": False, "disableSlashCommands": True})
-        cmd = build_docker_sandbox_args(
-            container_name=container_name,
-            image=settings.agent_image,
-            network=settings.sandbox_network,
-            memory="2g",
-            cpus="1.5",
-            pids_limit=256,
-            mounts=[
-                (ws_dir, "/workspace"),
-                (oauth_dir, "/home/student/.gemini"),
-            ],
-        )
-        cmd.extend(
-            [
-                "agy",
-                "-p",
-                full_prompt,
-                "--model",
-                agy_model,
-                "--output-format",
-                "stream-json",
-                "--dangerously-skip-permissions",
-                "--disable-slash-commands",
-                "--print-timeout",
-                "3m",
-                "--settings",
-                agy_settings,
-            ]
-        )
-
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        accumulated: list[str] = []
-        final_response = ""
-        usage_out: dict[str, int] = {}
-        resolved_model = agy_model
-        for raw_line in (res.stdout or "").splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            kind = str(ev.get("event") or "").lower()
-            if kind == "init":
-                init_model = (ev.get("init") or {}).get("model")
-                if init_model:
-                    resolved_model = str(init_model)
-            elif kind == "step_update":
-                su = ev.get("step_update") or {}
-                if str(su.get("step_type") or "").lower() == "agent_response" and su.get("text_delta"):
-                    accumulated.append(str(su["text_delta"]))
-            elif kind == "result":
-                payload = ev.get("result") or {}
-                if isinstance(payload.get("response"), str) and payload["response"]:
-                    final_response = payload["response"]
-                raw_usage = payload.get("usage")
-                if isinstance(raw_usage, dict):
-                    norm = normalize_usage(raw_usage)
-                    norm["total_tokens"] = int(
-                        raw_usage.get("total_tokens")
-                        or (norm["input_tokens"] + norm["output_tokens"])
-                    )
-                    usage_out = norm
-
-        text = final_response or "".join(accumulated)
-        parsed = _extract_json_dict(text)
-        if parsed is not None:
-            return parsed, usage_out, resolved_model
-        logger.warning(
-            "agy structured JSON call returned unparseable output (rc=%s, model=%s): %s",
-            res.returncode,
-            resolved_model,
-            (res.stderr or text or "")[:240],
-        )
-        return None, usage_out, resolved_model
-    except (subprocess.SubprocessError, OSError) as exc:
-        logger.warning("agy structured JSON call failed on %s: %s", agy_model, exc)
-        return None, {}, agy_model
-    finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 def call_gemini_json(

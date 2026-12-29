@@ -10,7 +10,7 @@ When the assistant runs `./setup.sh install --agent --answers .setup/answers.jso
 2. **Dry-run planning before touching disk:** Run `./setup.sh install --dry-run --answers .setup/answers.json --json` to preview the exact apps, ports, bridges, `service_scope`, `ops/generated/` files, and any host actions without mutating disk or executing host commands.
 3. **One-shot localhost browser vault (entered ONCE for all apps, plus SSH-safe detached mode):**
    - When adding apps to an existing install, shared credentials (`GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID`) are reused from sibling apps automatically in-process — no redundant vault prompt unless you set `"rotate_secrets": true` or enable a new optional secret.
-   - Whenever credentials are missing (`GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID`, optional `TIINGO_API_KEY` for `portfolio`, optional `YOUTUBE_API_KEY` for `language`, optional `PUSH_API_TOKEN` for `health`, optional Sentry DSNs), the installer launches a temporary `127.0.0.1` web page with a 256-bit single-use URL token, per-session CSRF token, loopback Host/Origin checks (supporting remapped `ssh -L` ports), and strict `no-store` headers. It validates your Gemini API key live, generates a **unique** 64-hex `APP_SECRET_KEY` per app, auto-wires all enabled cross-app localhost bridges, writes each app's `.env` atomically (`chmod 600`), and shuts down immediately.
+   - Whenever credentials are missing (`GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID`, optional `TIINGO_API_KEY` for `portfolio`, optional `YOUTUBE_API_KEY` for `language`/`learn`/`picks`, optional `TMDB_API_KEY` for `picks`, optional `PUSH_API_TOKEN` for `health`, optional Sentry DSNs), the installer launches a temporary `127.0.0.1` web page with a 256-bit single-use URL token, per-session CSRF token, loopback Host/Origin checks (supporting remapped `ssh -L` ports), and strict `no-store` headers. It validates your Gemini API key live, generates a **unique** 64-hex `APP_SECRET_KEY` per app, auto-wires all enabled cross-app localhost bridges, writes each app's `.env` atomically (`chmod 600`), and shuts down immediately.
    - On headless or remote SSH hosts, you can also run the vault detached without blocking a tool call:
      ```bash
      ./setup.sh secrets start --port 0 --no-browser --json   # returns URL, PID, port, SSH tip
@@ -53,7 +53,7 @@ Personal Toolbox supports four `service_scope` modes (`"auto" | "user" | "system
 
 Follow these safety rules strictly and keep the conversation friendly and paced (1–2 questions at a time — never dump a giant form):
 
-1. **Never handle secrets in chat or files:** NEVER ask the user to paste `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `SYNC_TOKEN`, Sentry DSNs, or OAuth JSON into chat. NEVER read `.env` contents into chat.
+1. **Never handle secrets in chat or files:** NEVER ask the user to paste `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `TMDB_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `SYNC_TOKEN`, Sentry DSNs, or OAuth JSON into chat. NEVER read `.env` contents into chat.
 2. **Present the live catalog first:** Run `./setup.sh catalog --json` and `./setup.sh schema --json`, and summarize available apps by category (Learning & Planning, Finance with automatic localhost bridges, Wellbeing, plus any custom apps in `catalog.local.json`). Ask which app(s) they want to install now (they can always add more later!).
 3. **Check prerequisites:** Verify `git`, Python 3.12+ (pinned in `.python-version`), and `docker info` (4 GB+ RAM recommended). If Docker isn't running or accessible, share [docs.docker.com/engine/install/](https://docs.docker.com/engine/install/) and wait.
 4. **Collect non-secret choices smoothly:**
@@ -124,7 +124,8 @@ Additional supported optional non-secret fields:
 - `"enable_cross_app_bridges"` — Auto-wire internal localhost read-only bridges across all installed apps (`"enable_portfolio_spending_bridge"` is accepted as a legacy alias).
 - `"local_dev_bypass"` — `true` only with `"hosting_mode": "local"` to test locally without Google OAuth (automatically cleared when switching to `"hosting_mode": "domain"`).
 - `"tiingo_enabled"` — `true` to show the optional Tiingo API key field in the vault when `portfolio` is enabled.
-- `"youtube_enabled"` — `true` to show the optional YouTube Data API v3 key field in the vault when `language` is enabled.
+- `"youtube_enabled"` — `true` to show the optional YouTube Data API v3 key field in the vault when `language`, `learn`, or `picks` is enabled.
+- `"tmdb_enabled"` — `true` to show the optional TMDB API key field in the vault when `picks` is enabled.
 - `"sentry_environment"` — Optional Sentry environment tag (defaults to `"production"` in `domain` mode, `"development"` in `local` mode).
 - `"open_browser"` (`true`), `"rotate_secrets"` (`false`), `"skip_image_build"` (`false`), `"rebuild_image"` (`false`). *(Legacy `"firewall_configured"` and `"systemd_installed"` flags are deprecated and ignored because the installer always checks live host state.)*
 
@@ -143,7 +144,7 @@ Additional supported optional non-secret fields:
 ./setup.sh users remove kid@gmail.com --app study --json
 ./setup.sh users promote partner@gmail.com --app spending --json
 ./setup.sh users demote partner@gmail.com --app spending --json
-./setup.sh secrets --json                       # blocking vault (optional: --port P --no-browser --include-tiingo --include-youtube --include-sentry)
+./setup.sh secrets --json                       # blocking vault (optional: --port P --no-browser --include-tiingo --include-youtube --include-tmdb --include-sentry)
 ./setup.sh secrets start --port 0 --json        # detached SSH-safe browser vault
 ./setup.sh secrets status --json                # poll detached vault status
 ./setup.sh build-image --json

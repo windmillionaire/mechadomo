@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import shutil
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -110,6 +110,7 @@ class PortfolioAgentRunner(ToolboxAgentRunner):
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
+        fallback_prompt: str | Callable[[], str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Execute a turn via ToolboxAgentRunner.stream_turn and adapt events for portfolio endpoints."""
         ephemeral_oauth_dir: Path | None = None
@@ -134,6 +135,7 @@ class PortfolioAgentRunner(ToolboxAgentRunner):
                 active_tab=active_tab,
                 turn_id=turn_id,
                 isolate_gemini_dir=isolate_dir,
+                fallback_prompt=fallback_prompt,
             ):
                 etype = ev.get("type")
                 if etype == "status":
@@ -148,7 +150,7 @@ class PortfolioAgentRunner(ToolboxAgentRunner):
                             "model": ev.get("model", model),
                             "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                         }
-                    elif not saw_init:
+                    elif not saw_init or (ev.get("status") == "running" and ev.get("conversation_reset")):
                         saw_init = True
                         yield {
                             "type": "init",

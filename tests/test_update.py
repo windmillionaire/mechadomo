@@ -375,3 +375,110 @@ def test_update_unhealthy_after_system_restart_and_git_pull_failure(
     assert res_unhealthy["apps"]["spending"]["restarted"] is True
     assert res_unhealthy["apps"]["spending"]["healthy"] is False
     assert res_unhealthy["apps"]["spending"]["status"] == "unhealthy"
+
+
+def test_update_unifies_docker_hash_with_build_image_and_respects_backup_disabled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import suite.agent_mode as am
+
+    root = _make_update_fixture(tmp_path)
+    (root / ".setup").mkdir(parents=True, exist_ok=True)
+    (root / ".setup" / "sandbox.json").write_text(
+        json.dumps({"extra_pip_packages": ["polars>=1.0"]}),
+        encoding="utf-8",
+    )
+    # Add __pycache__ and .DS_Store inside docker/ — both must be ignored consistently
+    (root / "docker" / "__pycache__").mkdir()
+    (root / "docker" / "__pycache__" / "junk.pyc").write_bytes(b"\x00")
+    (root / "docker" / ".DS_Store").write_bytes(b"ds")
+
+    monkeypatch.setattr(am.subprocess, "run", lambda cmd, *a, **kw: subprocess.CompletedProcess(cmd, 0, "", ""))
+    am.build_agent_image(root)
+    recorded = (root / ".setup" / "agent-image.sha").read_text(encoding="utf-8").strip()
+    assert recorded == _compute_docker_tree_hash(root)
+
+    # backup.json explicitly disabled -> must NOT call run_backup, takes local pre-update snapshot instead
+    (root / ".setup" / "backup.json").write_text(
+        json.dumps({"enabled": False, "backend": "local", "target": str(tmp_path / "bkp")}),
+        encoding="utf-8",
+    )
+    backup_calls: list[Any] = []
+    monkeypatch.setattr("suite.update.run_backup", lambda *a, **kw: backup_calls.append(True) or {"ok": True})
+    monkeypatch.setattr("suite.update.shutil.which", lambda name: None if name == "systemctl" else f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        "suite.update.subprocess.run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, "ok\n", ""),
+    )
+    monkeypatch.setattr(
+        "suite.update.validate_custom_hooks",
+        lambda root_dir, apps=None: {"ok": True, "status": "ok", "hooks": {}},
+    )
+
+    res = run_update(root, skip_pull=True, restart_services=False)
+    assert res["ok"] is True
+    assert res["docker_rebuild_recommended"] is False
+    assert backup_calls == []
+    assert any(s["step"] == "pre_update_snapshot" and s["status"] == "ok" for s in res["steps"])
+
+    # Mutating .setup/sandbox.json triggers docker_rebuild_recommended
+    (root / ".setup" / "sandbox.json").write_text(
+        json.dumps({"extra_pip_packages": ["polars>=1.0", "duckdb"]}),
+        encoding="utf-8",
+    )
+    res_drift = run_update(root, skip_backup=True, skip_pull=True, restart_services=False)
+    assert res_drift["docker_rebuild_recommended"] is True
+
+
+def test_update_aborts_restarts_when_root_venv_fails_and_restarts_local_pid_apps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _make_update_fixture(tmp_path)
+
+    # Case 1: root_venv refresh fails -> apps must NOT be restarted
+    restart_calls: list[str] = []
+
+    def _fake_root_fail(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[0] == "uv" and str(root / ".venv" / "bin" / "python") in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "uv install failed")
+        if cmd[:3] == ["systemctl", "--user", "restart"]:
+            restart_calls.append(cmd[3])
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return subprocess.CompletedProcess(cmd, 0, "active\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "ok\n", "")
+
+    monkeypatch.setattr("suite.update.subprocess.run", _fake_root_fail)
+    monkeypatch.setattr("suite.update.shutil.which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        "suite.update.validate_custom_hooks",
+        lambda root_dir, apps=None: {"ok": True, "status": "ok", "hooks": {}},
+    )
+    res_fail = run_update(root, skip_backup=True, skip_pull=True, restart_services=True)
+    assert res_fail["ok"] is False
+    assert restart_calls == []
+    assert res_fail["apps"]["spending"]["restarted"] is False
+
+    # Case 2: local PID-tracked app restarted when not managed by systemd
+    local_events: list[str] = []
+    monkeypatch.setattr("suite.update.shutil.which", lambda name: None if name == "systemctl" else f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        "suite.update.subprocess.run",
+        lambda cmd, **kwargs: subprocess.CompletedProcess(cmd, 0, "ok\n", ""),
+    )
+    monkeypatch.setattr("suite.update._read_live_pid", lambda p: 55555 if p.name == "spending.pid" else None)
+    monkeypatch.setattr(
+        "suite.update._stop_local_app",
+        lambda r, spec: local_events.append(f"stop:{spec.key}") or {"ok": True, "status": "stopped"},
+    )
+    monkeypatch.setattr(
+        "suite.update._start_local_app",
+        lambda r, spec, env: local_events.append(f"start:{spec.key}") or {"ok": True, "status": "started"},
+    )
+    monkeypatch.setattr("suite.update.probe_local_healthz", lambda port, **kw: True)
+
+    res_local = run_update(root, skip_backup=True, skip_pull=True, restart_services=True)
+    assert res_local["ok"] is True
+    assert local_events == ["stop:spending", "start:spending"]
+    assert res_local["apps"]["spending"]["service_scope"] == "local"
+    assert res_local["apps"]["spending"]["restarted"] is True
+    assert res_local["apps"]["spending"]["healthy"] is True

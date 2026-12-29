@@ -1118,6 +1118,17 @@
     background: color-mix(in oklab, var(--accent) 7%, var(--surface));
   }
 
+  .error-banner {
+    margin: 0;
+    padding: 0.65rem 0.85rem;
+    border-radius: var(--radius-sm, 8px);
+    background: var(--danger-tint);
+    border: 1px solid var(--danger-border);
+    color: var(--danger);
+    font-size: 0.9rem;
+    line-height: 1.45;
+  }
+
   .chat-pin-btn[aria-pressed="true"] {
     color: var(--warm);
     border-color: var(--warm-border);

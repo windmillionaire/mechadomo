@@ -153,7 +153,7 @@ def test_omni_log_local_and_multimodal_screenshot_purge(tmp_path: Path) -> None:
     fake_png = b"\x89PNG\r\n\x1a\nfakeimagebytes"
     r_img = client.post(
         "/api/omni-log",
-        data={"text": "", "keep_lab_file": "false"},
+        data={"text": "", "keep_lab_file": "false", "allow_raw_image": "true"},
         files={"file": ("workout.png", fake_png, "image/png")},
     )
     assert r_img.status_code == 200
@@ -173,6 +173,7 @@ def test_omni_log_local_and_multimodal_screenshot_purge(tmp_path: Path) -> None:
                     "text": "morning peloton",
                     "image_data_url": f"data:image/png;base64,{b64}",
                     "image_name": "peloton.png",
+                    "allow_raw_image": True,
                 }
             ]
         },
@@ -461,7 +462,7 @@ def test_lab_prompt_sanitization_aliases_upsert_and_doctor_summary(tmp_path: Pat
     fake_png = b"\x89PNG\r\n\x1a\nfake"
     r1 = client.post(
         "/api/omni-log",
-        data={"text": "", "keep_lab_file": "true"},
+        data={"text": "", "keep_lab_file": "true", "allow_raw_image": "true"},
         files={"file": ("labs.png", fake_png, "image/png")},
     )
     assert r1.status_code == 200
@@ -470,7 +471,7 @@ def test_lab_prompt_sanitization_aliases_upsert_and_doctor_summary(tmp_path: Pat
     # Re-uploading the exact same panel updates in place rather than duplicating rows
     r2 = client.post(
         "/api/omni-log",
-        data={"text": "", "keep_lab_file": "true"},
+        data={"text": "", "keep_lab_file": "true", "allow_raw_image": "true"},
         files={"file": ("labs.png", fake_png, "image/png")},
     )
     assert r2.status_code == 200
@@ -1008,7 +1009,7 @@ def test_med_photo_extract_endpoint_and_fallback(tmp_path: Path) -> None:
     resp = client.post(
         "/api/meds/extract",
         files={"file": ("rx_bottle.png", png_bytes, "image/png")},
-        data={"text": "with dinner"},
+        data={"text": "with dinner", "allow_raw_image": "true"},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()
@@ -1034,6 +1035,7 @@ def test_med_photo_extract_endpoint_and_fallback(tmp_path: Path) -> None:
     _login(c_nokey)
     r_nokey = c_nokey.post(
         "/api/meds/extract",
+        data={"allow_raw_image": "true"},
         files={"file": ("rx.png", png_bytes, "image/png")},
     )
     assert r_nokey.status_code == 503
@@ -3253,6 +3255,7 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
     with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(lab_payload)):
         r_lab = client.post(
             "/api/labs/extract",
+            data={"allow_raw_image": "true"},
             files={"file": ("mychart.png", png_bytes, "image/png")},
         )
     assert r_lab.status_code == 200, r_lab.text
@@ -3311,6 +3314,7 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
     with patch("toolbox_core.gemini_extract.requests.post", return_value=_mock_gemini(proto_payload)):
         r_proto = client.post(
             "/api/protocols/extract",
+            data={"allow_raw_image": "true"},
             files={"file": ("pt_sheet.png", png_bytes, "image/png")},
         )
     assert r_proto.status_code == 200, r_proto.text
@@ -3334,6 +3338,211 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
     assert ".btn-chip-close" in comp_css
     assert ".omni-chip-remove {" not in css
     assert 'id="upload-lab-pdf-btn"' in html
+
+
+def test_phase6_pii_gating_digital_pdf_scrub_and_ext_rejection(tmp_path: Path) -> None:
+    from unittest.mock import MagicMock, patch
+
+    captured_lab_calls: list[dict[str, Any]] = []
+
+    class CapturingExtractor:
+        def extract(self, **kwargs: Any) -> dict[str, Any]:
+            return {"extracted": {"name": "Metformin"}, "model": "gemini-helium", "usage": {}}
+
+        def extract_lab(self, **kwargs: Any) -> dict[str, Any]:
+            captured_lab_calls.append(kwargs)
+            return {
+                "extracted": {"biomarker": "LDL Cholesterol", "value": "110", "unit": "mg/dL", "flag": "high"},
+                "items": [{"biomarker": "LDL Cholesterol", "value": "110", "unit": "mg/dL", "flag": "high"}],
+                "model": "gemini-helium",
+                "usage": {"input_tokens": 120, "output_tokens": 35, "cached_tokens": 0},
+            }
+
+        def extract_intervention(self, **kwargs: Any) -> dict[str, Any]:
+            return {"extracted": {"title": "Walk"}, "model": "gemini-helium", "usage": {}}
+
+        def extract_protocol(self, **kwargs: Any) -> dict[str, Any]:
+            return {"extracted": {"title": "Guide"}, "model": "gemini-helium", "usage": {}}
+
+    runner = FakeRunner(parse_response={"entries": [], "vitals": [], "med_events": [], "labs": [], "summary": "ok"})
+    app = create_health_app(make_settings(tmp_path), runner=runner, med_extractor=CapturingExtractor())
+    client = TestClient(app)
+    _login(client)
+
+    png_bytes = b"\x89PNG\r\n\x1a\nfake"
+
+    # 1. Raw screenshots rejected without allow_raw_image=true across Omni-Log & all 4 extract endpoints
+    for route in (
+        "/api/omni-log",
+        "/api/meds/extract",
+        "/api/labs/extract",
+        "/api/interventions/extract",
+        "/api/protocols/extract",
+    ):
+        r_no_consent = client.post(route, files={"file": ("shot.png", png_bytes, "image/png")})
+        assert r_no_consent.status_code == 400, f"{route} should reject raw image without consent"
+        assert "allow_raw_image" in r_no_consent.json()["detail"]
+
+    # 2. Scanned (image-only) PDF rejected without allow_raw_image=true on both /api/labs/extract & /api/omni-log
+    with patch("app.main.extract_pdf_text", return_value=""):
+        r_scan_lab = client.post(
+            "/api/labs/extract",
+            files={"file": ("scanned.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        )
+        assert r_scan_lab.status_code == 400
+        assert "allow_raw_image" in r_scan_lab.json()["detail"]
+
+        r_scan_omni = client.post(
+            "/api/omni-log",
+            files={"file": ("scanned.pdf", b"%PDF-1.4 fake", "application/pdf")},
+        )
+        assert r_scan_omni.status_code == 400
+        assert "allow_raw_image" in r_scan_omni.json()["detail"]
+
+    # 3. Digital lab PDF locally scrubbed -> sends ZERO raw PDF bytes to Gemini and needs NO allow_raw_image!
+    from app.parsers import scrub_lab_text
+
+    raw_pdf_text = "Patient SSN 123-45-6789 DOB: 01/15/1980 MRN: AB998877 test@example.com 555-234-5678\nLDL Cholesterol: 110 mg/dL"
+    scrubbed = scrub_lab_text(raw_pdf_text)
+    with patch("app.main.extract_pdf_text", return_value=scrubbed):
+        r_dig = client.post(
+            "/api/labs/extract",
+            files={"file": ("digital_lab.pdf", b"%PDF-1.4 digital", "application/pdf")},
+        )
+    assert r_dig.status_code == 200, r_dig.text
+    assert len(captured_lab_calls) == 1
+    assert captured_lab_calls[0]["raw_bytes"] == b""
+    assert "123-45-6789" not in captured_lab_calls[0]["snippet_text"]
+    assert "[REDACTED-SSN]" in captured_lab_calls[0]["snippet_text"]
+    assert "LDL Cholesterol: 110 mg/dL" in captured_lab_calls[0]["snippet_text"]
+
+    # 4. Unsupported extension in Omni-Log rejected with 400 (never coerced to .png)
+    r_bad_ext = client.post(
+        "/api/omni-log",
+        data={"allow_raw_image": "true"},
+        files={"file": ("notes.html", b"<h1>not an image</h1>", "text/html")},
+    )
+    assert r_bad_ext.status_code == 400
+    assert "Unsupported file type" in r_bad_ext.json()["detail"]
+
+    # 5. Lab file download headers: private no-store, nosniff, attachment
+    uid = app.state.db.upsert_user(email="admin@example.com", name="admin", picture="", role="admin")["id"]
+    lab_path = app.state.settings.user_labs_dir(uid) / "panel-2026.pdf"
+    lab_path.write_bytes(b"%PDF-1.4 saved")
+    dl = client.get("/api/labs/files/panel-2026.pdf")
+    assert dl.status_code == 200
+    assert dl.headers["cache-control"] == "private, no-store"
+    assert dl.headers["x-content-type-options"] == "nosniff"
+    assert dl.headers["content-disposition"] == 'attachment; filename="panel-2026.pdf"'
+
+    # 6. CSV export neutralizes spreadsheet formula injection while keeping numbers intact
+    client.post(
+        "/api/entries",
+        json={"entry_type": "meal", "title": "=CMD|' /C calc'!A0", "notes": "+SUM(1,2)", "metrics": {"kcal": 450}},
+    )
+    csv_res = client.get("/api/export?format=csv")
+    assert csv_res.status_code == 200
+    assert "'=CMD|' /C calc'!A0" in csv_res.text
+    assert "'+SUM(1,2)" in csv_res.text
+    assert ",450," in csv_res.text
+
+    # 7. Real GeminiMedExtractor returns token usage and enforces api_key quota even for admins!
+    from dataclasses import replace
+
+    quota_cfg = replace(make_settings(tmp_path / "quota"), app_monthly_token_limit=150)
+    quota_app = create_health_app(quota_cfg, runner=FakeRunner())
+    q_client = TestClient(quota_app)
+    _login(q_client, email="admin@example.com")
+
+    mock_resp = MagicMock(ok=True, status_code=200)
+    mock_resp.json.return_value = {
+        "candidates": [
+            {"content": {"parts": [{"text": json.dumps({"name": "Zinc", "kind": "supplement", "dose": "15 mg", "schedule_slot": "morning"})}]}}
+        ],
+        "usageMetadata": {"promptTokenCount": 120, "candidatesTokenCount": 60, "totalTokenCount": 180},
+    }
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=mock_resp):
+        first = q_client.post("/api/meds/extract", data={"text": "Zinc 15mg morning"})
+        assert first.status_code == 200, first.text
+        # Usage was recorded (180 tokens >= 150 app_monthly_token_limit) -> next call blocked with 429 even for admin!
+        second = q_client.post("/api/meds/extract", data={"text": "Magnesium 200mg bedtime"})
+        assert second.status_code == 429
+
+
+def test_phase6_sleep_lag1_and_welch_t_significance_guard(tmp_path: Path) -> None:
+    from app.analytics import compute_correlations
+
+    # Build 20-day series where day i afternoon caffeine reduces day i+1 morning sleep (lag=1)
+    # and does NOT affect day i morning sleep!
+    series: list[dict[str, Any]] = []
+    for i in range(20):
+        prev_caf = (i - 1) >= 0 and ((i - 1) % 2 == 0)
+        today_caf = i % 2 == 0
+        series.append(
+            {
+                "date": f"2026-03-{i + 1:02d}",
+                "has_any_log": True,
+                "late_caffeine_13": today_caf,
+                "had_alcohol": False,
+                "active_min": 0,
+                "high_sodium_day": False,
+                "late_dinner": False,
+                "sleep_hours": 6.0 if prev_caf else 8.0,
+                "bp_systolic": None,
+                "energy": None,
+            }
+        )
+    corrs = {c["id"]: c for c in compute_correlations(series)}
+    assert "late_caffeine_sleep" in corrs
+    c_caf = corrs["late_caffeine_sleep"]
+    assert c_caf["lag_days"] == 1
+    assert c_caf["delta"] == -2.0
+    assert c_caf["confidence"] == "strong"
+
+    # Noisy high-variance groups (n>=8 each, small difference) must NOT be labeled "strong"
+    noisy_series: list[dict[str, Any]] = []
+    yes_outcomes = [3.0, 11.0, 4.0, 10.0, 3.5, 10.5, 4.5, 9.5, 5.0]
+    no_outcomes = [3.5, 11.5, 4.5, 10.5, 4.0, 11.0, 5.0, 10.0, 5.5]
+    yi = ni = 0
+    for i in range(19):
+        prev_caf = (i - 1) >= 0 and ((i - 1) % 2 == 0)
+        if i == 0:
+            sh = 7.0
+        elif prev_caf:
+            sh = yes_outcomes[yi]
+            yi += 1
+        else:
+            sh = no_outcomes[ni]
+            ni += 1
+        noisy_series.append(
+            {
+                "date": f"2026-04-{i + 1:02d}",
+                "has_any_log": True,
+                "late_caffeine_13": i % 2 == 0,
+                "had_alcohol": False,
+                "active_min": 0,
+                "high_sodium_day": False,
+                "late_dinner": False,
+                "sleep_hours": sh,
+                "bp_systolic": None,
+                "energy": None,
+            }
+        )
+    noisy_corrs = {c["id"]: c for c in compute_correlations(noisy_series)}
+    assert "late_caffeine_sleep" in noisy_corrs
+    assert noisy_corrs["late_caffeine_sleep"]["confidence"] != "strong"
+
+    # Seeded sample data aligns morning sleep with previous-day behaviors (lag=1)
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+    _login(client)
+    assert client.post("/api/sample/seed").status_code == 200
+    dash = client.get("/api/dashboard?days=35").json()
+    sample_corrs = {c["id"]: c for c in dash["correlations"]}
+    assert sample_corrs["late_caffeine_sleep"]["lag_days"] == 1
+    assert sample_corrs["late_caffeine_sleep"]["delta"] < -0.5
+    assert sample_corrs["alcohol_sleep"]["lag_days"] == 1
+    assert sample_corrs["alcohol_sleep"]["delta"] < -0.3
 
 
 

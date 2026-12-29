@@ -11,10 +11,59 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 VALID_MEDIA = ("book", "movie")
 VALID_STATUSES = ("want", "consumed", "passed")
 VALID_RATINGS = ("Great", "Good", "Meh", "Bad")
+
+MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
+    ("gemini-4-carbon", (4.00, 20.00, 0.20)),
+    ("gemini-4-neon", (3.00, 15.00, 0.15)),
+    ("gemini-helium", (0.30, 1.50, 0.03)),
+    ("gemini-4-helium", (0.30, 1.50, 0.03)),
+    ("gemini-4-hydrogen", (1.50, 7.50, 0.075)),
+    ("gemini-2.5-flash", (0.30, 2.50, 0.03)),
+)
+
+
+def estimate_cost_usd(
+    model: str,
+    input_tokens: int,
+    output_tokens: int,
+    cached_tokens: int = 0,
+) -> float:
+    low = (model or "").lower()
+    in_rate, out_rate, cache_rate = (1.50, 7.50, 0.075)
+    for prefix, rates in MODEL_PRICING_PER_1M:
+        if low.startswith(prefix):
+            in_rate, out_rate, cache_rate = rates
+            break
+    billable_in = max(0, int(input_tokens or 0) - int(cached_tokens or 0))
+    return round(
+        (billable_in / 1_000_000.0) * in_rate
+        + (max(0, int(cached_tokens or 0)) / 1_000_000.0) * cache_rate
+        + (max(0, int(output_tokens or 0)) / 1_000_000.0) * out_rate,
+        6,
+    )
+
+
+def sanitize_http_url(
+    raw: Any,
+    *,
+    strict: bool = False,
+    field_name: str = "URL",
+) -> str:
+    """Validate that a non-empty URL uses http:// or https:// with a host."""
+    cleaned = str(raw or "").strip()
+    if not cleaned:
+        return ""
+    parsed = urlsplit(cleaned)
+    if parsed.scheme.lower() in {"http", "https"} and bool(parsed.netloc):
+        return cleaned[:800]
+    if strict:
+        raise ValueError(f"{field_name} must use an http:// or https:// URL.")
+    return ""
 
 DEFAULT_GENRES: dict[str, list[str]] = {
     "book": [
@@ -224,6 +273,26 @@ CREATE TABLE IF NOT EXISTS sync_meta (
     updated_at TEXT NOT NULL,
     PRIMARY KEY (user_email, key)
 );
+
+CREATE TABLE IF NOT EXISTS usage_log (
+    id TEXT PRIMARY KEY,
+    user_email TEXT NOT NULL,
+    workflow TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    auth_mode TEXT NOT NULL DEFAULT 'api_key',
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cached_tokens INTEGER NOT NULL DEFAULT 0,
+    total_tokens INTEGER NOT NULL DEFAULT 0,
+    est_usd REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_usage_log_user_created
+    ON usage_log(user_email, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_usage_log_created
+    ON usage_log(created_at DESC);
 """
 
 
@@ -386,6 +455,10 @@ class PicksDB:
                 external_id=external_id,
             )
 
+        clean_cover = sanitize_http_url(cover_url)
+        clean_trailer = sanitize_http_url(trailer_url)
+        clean_ext_url = sanitize_http_url(external_url)
+
         if existing is not None:
             merged_creator = clean_creator or existing["creator"]
             merged_translator = translator.strip() or existing["translator"]
@@ -393,8 +466,8 @@ class PicksDB:
             merged_genres = clean_genres if clean_genres else existing["genres"]
             merged_subgenre = subgenre.strip() or existing["subgenre"]
             merged_desc = description.strip() or existing["description"]
-            merged_cover = cover_url.strip() or existing["cover_url"]
-            merged_trailer = trailer_url.strip() or existing["trailer_url"]
+            merged_cover = clean_cover or sanitize_http_url(existing["cover_url"])
+            merged_trailer = clean_trailer or sanitize_http_url(existing["trailer_url"])
             merged_runtime = runtime_or_pages.strip() or existing["runtime_or_pages"]
             merged_rating = clean_rating if (rating != "" or clean_status != "consumed") else existing["rating"]
             if clean_status != "consumed" and rating == "":
@@ -402,7 +475,7 @@ class PicksDB:
             merged_pass_reason = pass_reason.strip() if clean_status == "passed" else ""
             merged_notes = notes if notes != "" else existing["notes"]
             merged_ext_id = external_id.strip() or existing["external_id"]
-            merged_ext_url = external_url.strip() or existing["external_url"]
+            merged_ext_url = clean_ext_url or sanitize_http_url(existing["external_url"])
             consumed_at = existing["consumed_at"]
             if clean_status == "consumed" and not consumed_at:
                 consumed_at = now
@@ -497,8 +570,8 @@ class PicksDB:
                     json.dumps(clean_genres, ensure_ascii=False),
                     subgenre.strip()[:140],
                     description.strip()[:2000],
-                    cover_url.strip()[:800],
-                    trailer_url.strip()[:800],
+                    clean_cover,
+                    clean_trailer,
                     runtime_or_pages.strip()[:80],
                     clean_status,
                     clean_rating,
@@ -506,7 +579,7 @@ class PicksDB:
                     notes.strip()[:2000],
                     source[:40],
                     external_id.strip()[:120],
-                    external_url.strip()[:800],
+                    clean_ext_url,
                     sync_status,
                     "",
                     synced_at,
@@ -542,8 +615,16 @@ class PicksDB:
         genres = _clean_genres(updates["genres"]) if "genres" in updates else existing["genres"]
         subgenre = str(updates.get("subgenre", existing["subgenre"]) or "").strip()[:140]
         description = str(updates.get("description", existing["description"]) or "").strip()[:2000]
-        cover_url = str(updates.get("cover_url", existing["cover_url"]) or "").strip()[:800]
-        trailer_url = str(updates.get("trailer_url", existing["trailer_url"]) or "").strip()[:800]
+        cover_url = (
+            sanitize_http_url(updates["cover_url"])
+            if "cover_url" in updates
+            else sanitize_http_url(existing["cover_url"])
+        )
+        trailer_url = (
+            sanitize_http_url(updates["trailer_url"])
+            if "trailer_url" in updates
+            else sanitize_http_url(existing["trailer_url"])
+        )
         runtime_or_pages = str(
             updates.get("runtime_or_pages", existing["runtime_or_pages"]) or ""
         ).strip()[:80]
@@ -633,8 +714,8 @@ class PicksDB:
         genres = _clean_genres(snapshot.get("genres"))
         subgenre = str(snapshot.get("subgenre") or "").strip()[:140]
         description = str(snapshot.get("description") or "").strip()[:2000]
-        cover_url = str(snapshot.get("cover_url") or "").strip()[:800]
-        trailer_url = str(snapshot.get("trailer_url") or "").strip()[:800]
+        cover_url = sanitize_http_url(snapshot.get("cover_url"))
+        trailer_url = sanitize_http_url(snapshot.get("trailer_url"))
         runtime_or_pages = str(snapshot.get("runtime_or_pages") or "").strip()[:80]
         status = str(snapshot.get("status") or existing["status"])
         if status not in VALID_STATUSES:
@@ -813,7 +894,7 @@ class PicksDB:
             if not row:
                 return
             ext_id = external_id.strip() or row["external_id"]
-            ext_url = external_url.strip() or row["external_url"]
+            ext_url = sanitize_http_url(external_url) or sanitize_http_url(row["external_url"])
             synced_at = now if status == "synced" else row["external_synced_at"]
             conn.execute(
                 """
@@ -1319,6 +1400,134 @@ class PicksDB:
                     )
                     return True
         return False
+
+    # ── Usage Tracking ────────────────────────────────────────────────────────
+
+    def record_usage(
+        self,
+        user_email: str,
+        *,
+        workflow: str,
+        model: str = "",
+        usage: dict[str, Any] | None = None,
+        auth_mode: str = "api_key",
+    ) -> None:
+        u = usage or {}
+        in_tok = int(u.get("input_tokens") or u.get("promptTokenCount") or 0)
+        out_tok = int(u.get("output_tokens") or u.get("candidatesTokenCount") or 0)
+        cached_tok = int(
+            u.get("cached_tokens")
+            or u.get("cache_read_tokens")
+            or u.get("cachedContentTokenCount")
+            or 0
+        )
+        tot_tok = int(u.get("total_tokens") or u.get("totalTokenCount") or (in_tok + out_tok))
+        clean_mode = (auth_mode or "api_key").strip().lower()[:32]
+        est_usd = (
+            0.0
+            if clean_mode in {"subscription", "oauth"}
+            else estimate_cost_usd(model, in_tok, out_tok, cached_tok)
+        )
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO usage_log (
+                    id, user_email, workflow, model, auth_mode,
+                    input_tokens, output_tokens, cached_tokens, total_tokens, est_usd, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    new_id("usg"),
+                    user_email,
+                    (workflow or "")[:60],
+                    (model or "")[:80],
+                    clean_mode,
+                    in_tok,
+                    out_tok,
+                    cached_tok,
+                    tot_tok,
+                    est_usd,
+                    utc_now(),
+                ),
+            )
+
+    def monthly_usage(
+        self,
+        user_email: str | None = None,
+        *,
+        month: str = "",
+    ) -> dict[str, Any]:
+        month_prefix = (month or utc_now()[:7]).strip()[:7]
+        with self.connect() as conn:
+            if user_email:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                           COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                           COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                           COALESCE(SUM(est_usd), 0.0) AS est_usd,
+                           COUNT(*) AS calls
+                    FROM usage_log
+                    WHERE user_email = ? AND created_at LIKE ?
+                    """,
+                    (user_email, f"{month_prefix}%"),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                           COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                           COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                           COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                           COALESCE(SUM(est_usd), 0.0) AS est_usd,
+                           COUNT(*) AS calls
+                    FROM usage_log
+                    WHERE created_at LIKE ?
+                    """,
+                    (f"{month_prefix}%",),
+                ).fetchone()
+        return {
+            "month": month_prefix,
+            "input_tokens": int(row["input_tokens"] or 0),
+            "output_tokens": int(row["output_tokens"] or 0),
+            "cached_tokens": int(row["cached_tokens"] or 0),
+            "total_tokens": int(row["total_tokens"] or 0),
+            "est_usd": round(float(row["est_usd"] or 0.0), 4),
+            "calls": int(row["calls"] or 0),
+        }
+
+    def monthly_usage_by_user(self, *, month: str = "") -> list[dict[str, Any]]:
+        month_prefix = (month or utc_now()[:7]).strip()[:7]
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT user_email,
+                       COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(est_usd), 0.0) AS est_usd,
+                       COUNT(*) AS calls
+                FROM usage_log
+                WHERE created_at LIKE ?
+                GROUP BY user_email
+                ORDER BY total_tokens DESC, user_email ASC
+                """,
+                (f"{month_prefix}%",),
+            ).fetchall()
+        return [
+            {
+                "user_email": str(r["user_email"]),
+                "input_tokens": int(r["input_tokens"] or 0),
+                "output_tokens": int(r["output_tokens"] or 0),
+                "cached_tokens": int(r["cached_tokens"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "est_usd": round(float(r["est_usd"] or 0.0), 4),
+                "calls": int(r["calls"] or 0),
+            }
+            for r in rows
+        ]
 
     # ── Sync Meta ─────────────────────────────────────────────────────────────
 

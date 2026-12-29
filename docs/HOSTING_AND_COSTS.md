@@ -16,7 +16,8 @@ All Personal Toolbox apps (listed in [`catalog.json`](../catalog.json) plus opti
 2. **Google account for Sign-In (free)** — one Google Identity Services Web OAuth Client ID shared across all apps (choose **External** audience → **Web application** client and list each enabled app's origin under *Authorized JavaScript origins*; basic GIS ID-token sign-in needs no redirect URI or Google verification review).
 3. *(Optional, for phone/remote HTTPS)* **Domain name (~$10/year) + free Cloudflare account** for Cloudflare Tunnel (exposes `<app>.<domain>` over HTTPS with zero open router/VM ports).
 4. *(Optional, for Portfolio Planner live market quotes)* Free personal **Tiingo API key** (falls back to `yfinance` automatically if omitted).
-5. *(Optional, for Language Lab YouTube shadowing search)* Free **YouTube Data API v3 key** (`YOUTUBE_API_KEY`; curated decks and manual URLs still work without it).
+5. *(Optional, for Language Lab, Learn, and Picks YouTube lookup)* Free **YouTube Data API v3 key** (`YOUTUBE_API_KEY`; curated decks, fallbacks, and manual URLs still work without it).
+6. *(Optional, for Picks movie metadata/posters)* Free **TMDB API key** (`TMDB_API_KEY`; Wikipedia/Open Library fallbacks work without it).
 
 ## Hosting Tiers & Rough Monthly Costs
 

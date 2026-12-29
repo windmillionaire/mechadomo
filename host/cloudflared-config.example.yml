@@ -7,6 +7,9 @@ ingress:
   - hostname: study.example.com
     service: http://127.0.0.1:8080
   - hostname: artifacts.example.com
+    path: ^/learn(/|$)
+    service: http://127.0.0.1:8191
+  - hostname: artifacts.example.com
     service: http://127.0.0.1:8081
   - hostname: travel.example.com
     service: http://127.0.0.1:8090

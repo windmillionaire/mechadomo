@@ -854,5 +854,166 @@ def test_custom_prompt_override_and_sandbox_oauth_isolation(tmp_path: Path, monk
     assert (isolated_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
 
 
+def test_healthz_wake_cors_csv_formula_neutralization_and_redos_rules(tmp_path: Path) -> None:
+    import csv as csv_mod
+    import io
+
+    app = create_spending_app(_make_settings(tmp_path))
+    alice = TestClient(app)
+
+    # 1. /healthz returns exact {"ok": True} with Wake Portal CORS header
+    hz = alice.get("/healthz")
+    assert hz.status_code == 200
+    assert hz.json() == {"ok": True}
+    assert hz.headers.get("access-control-allow-origin") == "https://wake.example.com"
+    assert hz.headers.get("vary") == "Origin"
+
+    _login(alice, "alice@example.com")
+
+    # 2. CSV & tax_csv neutralize spreadsheet formula cells
+    acc = alice.post(
+        "/api/accounts",
+        json={
+            "name": "=EVIL_ACC",
+            "institution": "Chase",
+            "account_type": "checking",
+            "entity_scope": "personal",
+        },
+    ).json()["account"]
+    llc_acc = alice.post(
+        "/api/accounts",
+        json={
+            "name": "LLC Checking",
+            "institution": "Chase",
+            "account_type": "checking",
+            "entity_scope": "llc",
+        },
+    ).json()["account"]
+    cats = alice.get("/api/categories").json()["categories"]
+    llc_cat = next(c for c in cats if c["entity_scope"] == "llc")
+
+    assert alice.post(
+        "/api/transactions",
+        json={
+            "account_id": acc["id"],
+            "tx_date": "2026-04-15",
+            "merchant_name": "=CMD|' /C calc'!A0",
+            "amount_usd": -250.0,
+            "flow_kind": "tax",
+            "memo": "@SUM(A1:A10)",
+            "raw_description": "+RAW_TAX_DESC",
+        },
+    ).status_code == 200
+    assert alice.post(
+        "/api/transactions",
+        json={
+            "account_id": llc_acc["id"],
+            "tx_date": "2026-04-16",
+            "merchant_name": "-1+1 Merchant",
+            "amount_usd": -120.0,
+            "flow_kind": "expense",
+            "category_id": llc_cat["id"],
+            "memo": "+1+1 Memo",
+        },
+    ).status_code == 200
+
+    r_csv = alice.get("/api/export", params={"format": "csv"})
+    assert r_csv.status_code == 200
+    rows = list(csv_mod.DictReader(io.StringIO(r_csv.text)))
+    by_flow = {r["Flow"]: r for r in rows}
+    assert by_flow["tax"]["Merchant"] == "'=CMD|' /C calc'!A0"
+    assert by_flow["tax"]["Account"] == "'=EVIL_ACC"
+    assert by_flow["tax"]["Memo"] == "'@SUM(A1:A10)"
+    assert by_flow["tax"]["Raw Description"] == "'+RAW_TAX_DESC"
+    assert by_flow["expense"]["Merchant"] == "'-1+1 Merchant"
+    assert by_flow["expense"]["Memo"] == "'+1+1 Memo"
+
+    r_tax = alice.get("/api/export", params={"format": "tax_csv", "timeframe": "all"})
+    assert r_tax.status_code == 200
+    tax_rows = list(csv_mod.DictReader(io.StringIO(r_tax.text)))
+    tax_tx = next(r for r in tax_rows if r["Section"] == "TAX_TX")
+    assert tax_tx["Category / Item"] == "'=CMD|' /C calc'!A0"
+    assert tax_tx["Account"] == "'=EVIL_ACC"
+    assert tax_tx["Notes"] == "'@SUM(A1:A10)"
+
+    # 3. ReDoS regex patterns rejected with 400 on create & update, while safe regex succeeds
+    for bad_pat in ("(a+)+", "(a*)*", "(.+)+", "(foo|fo)+", "[unclosed"):
+        r_bad = alice.post(
+            "/api/rules",
+            json={"pattern": bad_pat, "match_type": "regex", "clean_merchant": "Evil"},
+        )
+        assert r_bad.status_code == 400, f"Expected 400 for {bad_pat!r}, got {r_bad.status_code}"
+    r_too_long = alice.post(
+        "/api/rules",
+        json={"pattern": "a" * 201, "match_type": "regex", "clean_merchant": "Evil"},
+    )
+    assert r_too_long.status_code in {400, 422}
+
+    r_ok = alice.post(
+        "/api/rules",
+        json={"pattern": r"^uber\s*(eats|trip)?", "match_type": "regex", "clean_merchant": "Uber"},
+    )
+    assert r_ok.status_code == 200
+    rule_id = r_ok.json()["rule"]["id"]
+
+    r_bad_patch = alice.patch(
+        f"/api/rules/{rule_id}",
+        json={"pattern": "(a+)+$", "match_type": "regex", "clean_merchant": "Uber"},
+    )
+    assert r_bad_patch.status_code == 400
+
+
+def test_spending_usd_quota_enforced_across_all_ai_endpoints(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    cfg = replace(
+        _make_settings(tmp_path),
+        member_monthly_usd_limit=0.05,
+        app_monthly_usd_limit=0.10,
+    )
+    app = create_spending_app(cfg)
+    db = app.state.db
+    bob = TestClient(app)
+    alice = TestClient(app)
+    bob_user = _login(bob, "bob@example.com")
+    _login(alice, "alice@example.com")
+
+    # Record $0.06 spend for Bob -> exceeds member_monthly_usd_limit ($0.05)
+    db.record_usage(
+        user_id=bob_user["id"],
+        email=bob_user["email"],
+        user_role="member",
+        auth_mode="api_key",
+        workflow="chat",
+        model="gemini-4-neon-high",
+        input_tokens=5000,
+        output_tokens=6000,
+        cached_tokens=0,
+        duration_seconds=1.0,
+    )
+
+    # All 4 AI endpoints reject Bob with 429
+    assert bob.post("/api/triage/screen-duplicates").status_code == 429
+    assert bob.post("/api/transactions/extract-receipt", data={"text": "Coffee $5"}).status_code == 429
+    assert bob.post("/api/categorize/swarm").status_code == 429
+    assert bob.post("/api/chat/stream", json={"message": "How much did I spend?"}).status_code == 429
+
+    # Exceed app_monthly_usd_limit ($0.10) -> even admin direct API endpoints (duplicate review & receipt extract) get 429
+    db.record_usage(
+        user_id=bob_user["id"],
+        email=bob_user["email"],
+        user_role="member",
+        auth_mode="api_key",
+        workflow="chat",
+        model="gemini-4-neon-high",
+        input_tokens=5000,
+        output_tokens=6000,
+        cached_tokens=0,
+        duration_seconds=1.0,
+    )
+    assert alice.post("/api/triage/screen-duplicates").status_code == 429
+    assert alice.post("/api/transactions/extract-receipt", data={"text": "Coffee $5"}).status_code == 429
+
+
 
 

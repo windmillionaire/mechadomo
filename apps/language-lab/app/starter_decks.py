@@ -1,4 +1,4 @@
-"""Curated starter language profiles, Barcelona trip decks, drills, and placement checks."""
+"""Curated starter language profiles, starter decks, drills, and placement checks."""
 
 from __future__ import annotations
 
@@ -13,38 +13,35 @@ def _next_july_iso() -> str:
 
 
 PRESET_CATALOG: dict[str, dict[str, Any]] = {
-    "barcelona_from_mx": {
-        "key": "barcelona_from_mx",
-        "title": "Barcelona Trip (from CA Mexican Spanish)",
-        "tagline": "Keep natural Mexican Spanish; train your Spain ear, tapas/transit fluency, and survival Catalan signs.",
+    "spanish_travel": {
+        "key": "spanish_travel",
+        "title": "General Travel Spanish",
+        "tagline": "Everyday travel Spanish for cafés, dining, transit, directions, shopping, and smooth local conversations.",
         "profile": {
-            "name": "Spanish — Barcelona Trip",
+            "name": "Spanish — General Travel",
             "target_lang": "es",
             "spoken_dialect": "es-MX",
-            "listening_dialect": "es-ES",
-            "secondary_lang": "ca",
+            "listening_dialect": "es-MX",
+            "secondary_lang": "",
             "cefr_level": "A2",
-            "goal_title": "Barcelona Trip",
-            "goal_date": _next_july_iso(),
+            "goal_title": "Travel Fluency",
+            "goal_date": "",
             "interests": [
-                "Barcelona food & tapas",
-                "Gràcia & El Born neighborhood walks",
-                "Markets, bakeries & cafés",
-                "Day trips (Girona, Montserrat, Costa Brava)",
+                "cafés & local restaurants",
+                "transit & asking directions",
+                "markets & shopping",
+                "everyday conversation",
             ],
             "notes": (
-                "Remedial California Mexican Spanish background. Keep natural Mexican/neutral pronunciation "
-                "(seseo & ustedes are completely fine in Barcelona — do NOT force Castilian distinción). "
-                "Focus on crisp vowels, single-tap r vs rolled rr, real-speed Spain listening comprehension "
-                "(vosotros recognition + Spain vocab swaps), and survival Catalan signs/greetings."
+                "Focus on crisp Spanish vowels, single-tap r vs rolled rr, practical travel phrasing, "
+                "and comfortable real-time listening and speaking."
             ),
             "daily_new_limit": 12,
         },
         "youtube_queries": [
-            {"topic": "Food & Tapas", "query": "como pedir tapas en Barcelona vlog español", "region": "ES", "lang": "es"},
-            {"topic": "Neighborhoods", "query": "paseo por Barcelona Gracia El Born español", "region": "ES", "lang": "es"},
-            {"topic": "Comprehensible Input (Spain)", "query": "Spanish comprehensible input Spain intermediate Barcelona", "region": "ES", "lang": "es"},
-            {"topic": "Transit & Everyday", "query": "consejos metro tren Barcelona en español", "region": "ES", "lang": "es"},
+            {"topic": "Travel & Everyday", "query": "comprehensible input spanish intermediate travel", "region": "MX", "lang": "es"},
+            {"topic": "Cafés & Food", "query": "como pedir comida en un restaurante español vlog", "region": "MX", "lang": "es"},
+            {"topic": "Directions & Transit", "query": "frases utiles para viajar transporte español", "region": "MX", "lang": "es"},
         ],
     },
     "spanish_general": {
@@ -72,7 +69,7 @@ PRESET_CATALOG: dict[str, dict[str, Any]] = {
     "french_travel": {
         "key": "french_travel",
         "title": "French for Travel",
-        "tagline": "Natural Parisian café/transit phrasing, liaison & nasal-vowel coaching, and authentic French vlogs.",
+        "tagline": "Natural café, transit, hotel, and shopping phrasing with liaison & nasal-vowel coaching.",
         "profile": {
             "name": "French — Travel",
             "target_lang": "fr",
@@ -82,12 +79,13 @@ PRESET_CATALOG: dict[str, dict[str, Any]] = {
             "cefr_level": "A2",
             "goal_title": "France Trip",
             "goal_date": "",
-            "interests": ["boulangeries & bistros", "Paris neighborhoods", "everyday French"],
+            "interests": ["boulangeries & bistros", "neighborhood walks", "everyday French"],
             "notes": "Focus on French u vs ou, nasal vowels, polite openings (Bonjour / Excusez-moi), and listening to casual contractions.",
             "daily_new_limit": 10,
         },
         "youtube_queries": [
             {"topic": "Everyday French", "query": "french comprehensible input intermediate paris vlog", "region": "FR", "lang": "fr"},
+            {"topic": "Boulangerie & Dining", "query": "commander au cafe restaurant en francais vlog", "region": "FR", "lang": "fr"},
         ],
     },
     "japanese_travel": {
@@ -103,15 +101,605 @@ PRESET_CATALOG: dict[str, dict[str, Any]] = {
             "cefr_level": "A1",
             "goal_title": "Japan Trip",
             "goal_date": "",
-            "interests": ["Tokyo food & izakaya", "trains & neighborhoods", "daily life"],
+            "interests": ["food & cafés", "trains & neighborhoods", "daily life"],
             "notes": "Focus on crisp vowel length (obasan vs obaasan), natural polite endings (-masu/-desu), and listening to station/shop phrases.",
             "daily_new_limit": 10,
         },
         "youtube_queries": [
             {"topic": "Japan Everyday", "query": "comprehensible japanese beginner travel tokyo", "region": "JP", "lang": "ja"},
+            {"topic": "Dining & Shops", "query": "japanese restaurant convenience store phrases vlog", "region": "JP", "lang": "ja"},
+        ],
+    },
+    "barcelona_from_mx": {
+        "key": "barcelona_from_mx",
+        "title": "Barcelona Trip (Latin American to Spain Spanish)",
+        "tagline": "Keep natural Latin American Spanish; train your Spain ear, tapas/transit fluency, and survival Catalan signs.",
+        "profile": {
+            "name": "Spanish — Barcelona Trip",
+            "target_lang": "es",
+            "spoken_dialect": "es-MX",
+            "listening_dialect": "es-ES",
+            "secondary_lang": "ca",
+            "cefr_level": "A2",
+            "goal_title": "Barcelona Trip",
+            "goal_date": _next_july_iso(),
+            "interests": [
+                "Barcelona food & tapas",
+                "Gràcia & El Born neighborhood walks",
+                "Markets, bakeries & cafés",
+                "Day trips (Girona, Montserrat, Costa Brava)",
+            ],
+            "notes": (
+                "Keep natural Mexican/neutral Latin American pronunciation "
+                "(seseo & ustedes are completely fine in Barcelona — do NOT force Castilian distinción). "
+                "Focus on crisp vowels, single-tap r vs rolled rr, real-speed Spain listening comprehension "
+                "(vosotros recognition + Spain vocab swaps), and survival Catalan signs/greetings."
+            ),
+            "daily_new_limit": 12,
+        },
+        "youtube_queries": [
+            {"topic": "Food & Tapas", "query": "como pedir tapas en Barcelona vlog español", "region": "ES", "lang": "es"},
+            {"topic": "Neighborhoods", "query": "paseo por Barcelona Gracia El Born español", "region": "ES", "lang": "es"},
+            {"topic": "Comprehensible Input (Spain)", "query": "Spanish comprehensible input Spain intermediate Barcelona", "region": "ES", "lang": "es"},
+            {"topic": "Transit & Everyday", "query": "consejos metro tren Barcelona en español", "region": "ES", "lang": "es"},
         ],
     },
 }
+
+
+SPANISH_TRAVEL_STARTER_CARDS: list[dict[str, Any]] = [
+    # ── Deck 1: Cafés & Dining ──
+    {
+        "deck": "Cafés & Dining",
+        "card_type": "speak",
+        "front": "Order an iced coffee to go politely at a café",
+        "back": "Hola, ¿me das un café con hielo para llevar, por favor?",
+        "example": "Buenos días, ¿me das un café con hielo para llevar, por favor?",
+        "notes": "'¿Me das...?' or '¿Me puede dar...?' works naturally across Latin America; keep vowels crisp and un-glided.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Cafés & Dining",
+        "card_type": "speak",
+        "front": "Ask for a table for two outside",
+        "back": "Buenas tardes, ¿tienen mesa para dos afuera?",
+        "example": "Hola, buenas tardes — ¿tienen mesa para dos en la terraza?",
+        "notes": "Keep the stress clean on 'te-RRA-za' and use a light single-tap 'r' in 'para'.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Cafés & Dining",
+        "card_type": "speak",
+        "front": "Ask the server what dish they recommend today",
+        "back": "¿Qué nos recomienda de la carta hoy?",
+        "example": "Es nuestra primera vez aquí — ¿qué nos recomienda pedir hoy?",
+        "notes": "'La carta' or 'el menú' both mean menu; 'recomienda' (usted) or 'recomiendas' (tú) both sound polite.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Cafés & Dining",
+        "card_type": "cloze",
+        "front": "Complete: «Disculpa, ¿este plato ___ nueces o mariscos?» (Does this dish contain nuts or shellfish?)",
+        "back": "lleva — «Disculpa, ¿este plato lleva nueces o mariscos?»",
+        "example": "Perdón, soy alérgico — ¿la salsa lleva cacahuates o nueces?",
+        "notes": "'Llevar' or 'tener' are the everyday verbs for asking what ingredients are in a dish.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Cafés & Dining",
+        "card_type": "recall",
+        "front": "Ask for still water vs. sparkling water",
+        "back": "Agua natural (sin gas) / Agua mineral (con gas)",
+        "example": "¿Nos puede traer una botella de agua sin gas y otra con gas, por favor?",
+        "notes": "Asking 'sin gas' vs 'con gas' is understood everywhere in the Spanish-speaking world.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Cafés & Dining",
+        "card_type": "speak",
+        "front": "Say everything was delicious and ask for the check",
+        "back": "Todo estuvo riquísimo. Cuando pueda, ¿nos trae la cuenta, por favor?",
+        "example": "Todo estuvo riquísimo, muchas gracias. ¿Se puede pagar con tarjeta?",
+        "notes": "Notice pure Spanish vowels in 'riquísimo' (ree-KEE-see-mo) without letting the final '-o' slide into '-ow'.",
+        "voice_dialect": "es-MX",
+    },
+    # ── Deck 2: Transit & Directions ──
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Ask someone politely to repeat more slowly",
+        "back": "Disculpa, ¿me lo puedes repetir un poco más despacio?",
+        "example": "Perdón, estoy practicando español — ¿me lo puedes repetir más despacio?",
+        "notes": "Your #1 conversation lifeline! Roll the initial 'r' in 'repetir' and tap the final 'r' lightly.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Ask how to get to the nearest metro or bus station",
+        "back": "Disculpe, ¿cómo llego a la estación de metro más cercana?",
+        "example": "Disculpe, ¿la estación de metro queda muy lejos caminando?",
+        "notes": "'¿Cómo llego a...?' (How do I get to...?) and '¿Queda cerca?' (Is it close?) are high-mileage travel phrases.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "listen",
+        "front": "A local says: «Sigue derecho dos cuadras y dobla a la izquierda.»",
+        "back": "Go straight two blocks and turn left.",
+        "example": "Sigue derecho hasta el semáforo y luego dobla a la izquierda.",
+        "notes": "Listen for 'derecho' (straight), 'a la derecha' (to the right), and 'a la izquierda' (to the left).",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "cloze",
+        "front": "Complete: «¿Cuánto ___ el autobús desde aquí hasta el centro?» (How long does the bus take?)",
+        "back": "tarda — «¿Cuánto tarda el autobús desde aquí hasta el centro?»",
+        "example": "¿Cuánto tarda en llegar el próximo tren?",
+        "notes": "'Tardar' is the standard verb for how long a trip or wait takes.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Check in at a hotel and ask to leave luggage early",
+        "back": "Hola, tenemos una reserva a nombre de... ¿Podríamos dejar las maletas aquí?",
+        "example": "Llegamos un poco temprano — ¿podríamos dejar las maletas hasta la hora del check-in?",
+        "notes": "Conditional '¿Podríamos...?' sounds warm and polite everywhere.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "recall",
+        "front": "Ask for two round-trip tickets and the departure platform",
+        "back": "Dos boletos de ida y vuelta, por favor. ¿De qué andén sale?",
+        "example": "¿A qué hora sale el próximo tren y de qué andén?",
+        "notes": "In Spain you'll hear 'billetes' instead of 'boletos'; 'ida y vuelta' (round trip) is universal.",
+        "voice_dialect": "es-MX",
+    },
+    # ── Deck 3: Shopping & Everyday ──
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "speak",
+        "front": "Ask how much something costs and whether they take cards",
+        "back": "Disculpa, ¿cuánto cuesta esto? ¿Aceptan tarjeta?",
+        "example": "Me gusta este — ¿cuánto cuesta y aceptan tarjeta o solo efectivo?",
+        "notes": "'Efectivo' = cash; 'tarjeta' = credit/debit card.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "speak",
+        "front": "Ask if a shop has a different size or color",
+        "back": "¿Tienen esto en otra talla o en otro color?",
+        "example": "Disculpe, ¿me puedo probar esta chaqueta en talla mediana?",
+        "notes": "'¿Me lo/la puedo probar?' = May I try it on?",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "recall",
+        "front": "Ask what time a shop or museum closes today",
+        "back": "Disculpa, ¿a qué hora cierran hoy?",
+        "example": "¿Abren los domingos o solo de lunes a sábado?",
+        "notes": "Short, natural question for markets, pharmacies, and museums.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "speak",
+        "front": "Say you're just browsing politely",
+        "back": "Solo estoy mirando, gracias. Si necesito algo le aviso.",
+        "example": "Muchas gracias, por ahora solo estoy viendo.",
+        "notes": "Friendly response when a shopkeeper asks '¿En qué le puedo ayudar?'.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "listen",
+        "front": "A cashier asks: «¿Necesita bolsa o factura, o así está bien?»",
+        "back": "Do you need a bag or an itemized receipt, or is it fine like this?",
+        "example": "No, así está bien, muchas gracias.",
+        "notes": "'Así está bien' ('It's fine as is') is one of the most useful everyday replies at counters.",
+        "voice_dialect": "es-MX",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "speak",
+        "front": "Politely fix a small mix-up in your order",
+        "back": "Disculpa, creo que pedimos agua sin gas, no con gas.",
+        "example": "Perdón, creo que hubo un pequeño error con el pedido.",
+        "notes": "'Creo que...' softens corrections so the tone stays warm and relaxed.",
+        "voice_dialect": "es-MX",
+    },
+]
+
+
+SPANISH_TRAVEL_STARTER_DRILLS: list[dict[str, Any]] = [
+    {
+        "title": "Neighborhood Café Morning Order",
+        "category": "scenario",
+        "difficulty": "A2",
+        "prompt": (
+            "You walk into a busy neighborhood café at 9am. Greet the barista, ask what pastry is fresh "
+            "today, order two pastries and an iced coffee to go, and ask if you can pay by card."
+        ),
+        "target_phrase": "Buenos días, ¿qué pan tienen recién hecho hoy? ¿Me das dos croissants y un café con hielo para llevar, por favor? ¿Se puede pagar con tarjeta?",
+        "focus_sounds": ["pure_vowels", "single_tap_r", "natural_rhythm"],
+    },
+    {
+        "title": "Asking for Directions & Transit",
+        "category": "scenario",
+        "difficulty": "A2",
+        "prompt": (
+            "You are heading to the central market and aren't sure which bus or metro line to take. "
+            "Ask a local how to get there, how long it takes, and confirm the stop name."
+        ),
+        "target_phrase": "Disculpe, ¿cómo llego al mercado central desde aquí? ¿Cuánto tarda el metro y en qué estación tengo que bajar?",
+        "focus_sounds": ["single_tap_r", "word_stress", "pure_vowels"],
+    },
+    {
+        "title": "Hotel Early Arrival & Local Tip",
+        "category": "scenario",
+        "difficulty": "A2",
+        "prompt": (
+            "You arrive at your hotel before check-in. Say you have a reservation for four nights, "
+            "ask if you can store your suitcases, and ask for a good nearby lunch spot."
+        ),
+        "target_phrase": "Hola, tenemos una reserva para cuatro noches. Llegamos un poco temprano — ¿podríamos dejar las maletas aquí? Y por cierto, ¿nos recomiendan un buen lugar para comer por aquí cerca?",
+        "focus_sounds": ["single_tap_r", "conditional_polite", "pure_vowels"],
+    },
+    {
+        "title": "Minimal Pairs: Single-Tap R vs. Rolled RR & Vowels",
+        "category": "minimal_pairs",
+        "difficulty": "All Levels",
+        "prompt": (
+            "Read these pairs cleanly with crisp Spanish vowels (no English '-ow/-ey' glide) and a clear "
+            "contrast between tapped 'r' and rolled 'rr': pero / perro · caro / carro · para / parra · hablo / habló."
+        ),
+        "target_phrase": "Pero, perro. Caro, carro. Para, parra. Hablo, habló.",
+        "focus_sounds": ["single_tap_r", "rolled_rr", "word_stress", "pure_vowels"],
+    },
+    {
+        "title": "Recovery & Small Talk (Zero-Freeze Drill)",
+        "category": "scenario",
+        "difficulty": "B1",
+        "prompt": (
+            "A local speaks rapidly and you only catch half of it. Politely ask them to repeat more "
+            "slowly, explain you're visiting and practicing your Spanish, and ask for their favorite "
+            "neighborhood spot."
+        ),
+        "target_phrase": "Disculpa, ¿me lo puedes repetir un poco más despacio? Estamos de visita y estoy practicando mi español. ¿Cuál es tu lugar favorito por este barrio?",
+        "focus_sounds": ["natural_rhythm", "pure_vowels", "rolled_rr"],
+    },
+]
+
+
+FRENCH_STARTER_CARDS: list[dict[str, Any]] = [
+    # ── Deck 1: Café & Boulangerie ──
+    {
+        "deck": "Café & Boulangerie",
+        "card_type": "speak",
+        "front": "Greet warmly and order a croissant and a coffee to go",
+        "back": "Bonjour ! Je voudrais un croissant et un café à emporter, s'il vous plaît.",
+        "example": "Bonjour madame, je voudrais un croissant et un café à emporter, s'il vous plaît.",
+        "notes": "Always open with 'Bonjour' in France before making any request.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Café & Boulangerie",
+        "card_type": "speak",
+        "front": "Ask for a table for two on the terrace",
+        "back": "Bonjour, auriez-vous une table pour deux en terrasse ?",
+        "example": "Bonsoir, nous sommes deux — est-ce qu'il y a de la place en terrasse ?",
+        "notes": "Notice the nasal vowel in 'en' and smooth rhythm in 'pour deux'.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Café & Boulangerie",
+        "card_type": "speak",
+        "front": "Ask for a carafe of tap water at a restaurant",
+        "back": "Est-ce qu'on pourrait avoir une carafe d'eau, s'il vous plaît ?",
+        "example": "Une carafe d'eau et un peu de pain, s'il vous plaît.",
+        "notes": "'Une carafe d'eau' is free tap water at French restaurants.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Café & Boulangerie",
+        "card_type": "speak",
+        "front": "Ask for the check politely and pay by card",
+        "back": "L'addition, s'il vous plaît. Je peux payer par carte ?",
+        "example": "Excusez-moi, est-ce qu'on pourrait avoir l'addition, s'il vous plaît ?",
+        "notes": "Keep the French 'u' rounded in 'excusez-moi'.",
+        "voice_dialect": "fr-FR",
+    },
+    # ── Deck 2: Transit & Directions ──
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Ask someone to repeat a little more slowly",
+        "back": "Pardon, vous pouvez répéter un peu plus lentement ?",
+        "example": "Excusez-moi, j'apprends le français — vous pouvez répéter plus lentement, s'il vous plaît ?",
+        "notes": "Practice the nasal vowels in 'un' and 'lentement'.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Ask which metro line goes toward the museum",
+        "back": "Excusez-moi, quelle ligne de métro va vers le musée ?",
+        "example": "Pardon, est-ce que c'est bien la bonne direction pour le Louvre ?",
+        "notes": "Watch the crisp 'u' sound in 'musée' vs 'ou' in 'Louvre'.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "listen",
+        "front": "A local says: « Continuez tout droit, puis tournez à gauche au feu. »",
+        "back": "Keep going straight, then turn left at the traffic light.",
+        "example": "C'est à cinq minutes à pied, juste après le feu rouge.",
+        "notes": "'Tout droit' = straight ahead; 'à gauche' = left; 'à droite' = right.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Check in at a hotel and ask to leave luggage",
+        "back": "Bonjour, j'ai une réservation au nom de... On peut laisser nos valises ici ?",
+        "example": "Nous sommes arrivés un peu tôt — est-ce qu'on peut laisser nos valises jusqu'à 15 heures ?",
+        "notes": "Polite everyday phrasing using 'on peut...' (casual-polite 'can we').",
+        "voice_dialect": "fr-FR",
+    },
+    # ── Deck 3: Shopping & Everyday ──
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "speak",
+        "front": "Say you are just looking politely in a shop",
+        "back": "Je regarde simplement, merci beaucoup.",
+        "example": "Bonjour ! Je regarde simplement, merci.",
+        "notes": "Always greet with 'Bonjour' when entering even a small boutique.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "recall",
+        "front": "Ask how much an item costs and what time the shop closes",
+        "back": "C'est combien ? / Vous fermez à quelle heure ?",
+        "example": "Excusez-moi, c'est combien cette baguette ? Et vous fermez à quelle heure ce soir ?",
+        "notes": "'C'est combien ?' is the crisp, natural way to ask prices.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "cloze",
+        "front": "Complete: « Est-ce que ce plat ___ des noix ? » (Does this dish contain nuts?)",
+        "back": "contient — « Est-ce que ce plat contient des noix ? »",
+        "example": "Pardon, je suis allergique — est-ce que la sauce contient des arachides ?",
+        "notes": "Useful allergy question in bistros and bakeries.",
+        "voice_dialect": "fr-FR",
+    },
+    {
+        "deck": "Shopping & Everyday",
+        "card_type": "listen",
+        "front": "A cashier asks: « Vous voulez un sac ou le ticket ? »",
+        "back": "Would you like a bag or the receipt?",
+        "example": "Non merci, c'est très bien comme ça. Bonne journée !",
+        "notes": "Close shop exchanges with 'Merci, bonne journée !' (day) or 'Bonne soirée !' (evening).",
+        "voice_dialect": "fr-FR",
+    },
+]
+
+
+FRENCH_STARTER_DRILLS: list[dict[str, Any]] = [
+    {
+        "title": "Morning Boulangerie Order",
+        "category": "scenario",
+        "difficulty": "A2",
+        "prompt": (
+            "Walk into a neighborhood boulangerie. Open with 'Bonjour', order a traditional baguette, "
+            "two croissants, and an espresso to go, ask to pay by card, and wish them a good day."
+        ),
+        "target_phrase": "Bonjour ! Je voudrais une baguette tradition, deux croissants et un espresso à emporter, s'il vous plaît. Je peux payer par carte ? Merci, bonne journée !",
+        "focus_sounds": ["nasal_vowels", "french_u", "polite_openings"],
+    },
+    {
+        "title": "Metro & Train Station Directions",
+        "category": "scenario",
+        "difficulty": "A2",
+        "prompt": (
+            "Ask a station attendant which line goes to the city center, how many stops it is, "
+            "and buy two round-trip tickets."
+        ),
+        "target_phrase": "Bonjour, excusez-moi — quelle ligne va vers le centre-ville et combien d'arrêts faut-il ? Je voudrais deux billets aller-retour, s'il vous plaît.",
+        "focus_sounds": ["uvular_r", "liaison", "nasal_vowels"],
+    },
+    {
+        "title": "Hotel Early Check-In & Local Recommendation",
+        "category": "scenario",
+        "difficulty": "A2-B1",
+        "prompt": (
+            "Arrive at your hotel before check-in. Give your reservation, ask if you can store your "
+            "suitcases, and ask for a quiet bistro nearby."
+        ),
+        "target_phrase": "Bonjour, j'ai une réservation pour trois nuits. Est-ce qu'on pourrait laisser nos valises ici en attendant ? Et auriez-vous un bon bistro à nous conseiller dans le quartier ?",
+        "focus_sounds": ["uvular_r", "french_u", "natural_rhythm"],
+    },
+    {
+        "title": "Minimal Pairs: French U vs. OU & Nasal Vowels",
+        "category": "minimal_pairs",
+        "difficulty": "All Levels",
+        "prompt": (
+            "Contrast rounded front 'u' vs back 'ou', and crisp nasal vowels without pronouncing a final 'n': "
+            "tu / tout · rue / roue · dessous / dessus · bon / bonne."
+        ),
+        "target_phrase": "Tu, tout. Rue, roue. Dessous, dessus. Bon, bonne.",
+        "focus_sounds": ["french_u", "nasal_vowels", "uvular_r"],
+    },
+]
+
+
+JAPANESE_STARTER_CARDS: list[dict[str, Any]] = [
+    # ── Deck 1: Dining & Cafés ──
+    {
+        "deck": "Dining & Cafés",
+        "card_type": "speak",
+        "front": "Order an iced coffee to go politely",
+        "back": "アイスコーヒーを一つ、テイクアウトでお願いします。(Aisu kōhī o hitotsu, teikuauto de onegaishimasu.)",
+        "example": "すみません、アイスコーヒーを一つ、テイクアウトでお願いします。",
+        "notes": "Hold the long vowels in kōhī clearly.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Dining & Cafés",
+        "card_type": "speak",
+        "front": "Say you are a party of two when entering a restaurant",
+        "back": "二人です。(Futari desu.)",
+        "example": "こんばんは、二人です。予約していません。",
+        "notes": "Hold up two fingers naturally; 'Yoyaku shite imasen' = we don't have a reservation.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Dining & Cafés",
+        "card_type": "speak",
+        "front": "Ask what the restaurant recommends",
+        "back": "おすすめは何ですか？(Osusume wa nan desu ka?)",
+        "example": "すみません、今日のおすすめは何ですか？",
+        "notes": "Keep 'desu' lightly devoiced at the end ('dess') rather than 'de-soo'.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Dining & Cafés",
+        "card_type": "speak",
+        "front": "Ask for the check at a restaurant",
+        "back": "すみません、お会計お願いします。(Sumimasen, okaikei onegaishimasu.)",
+        "example": "ごちそうさまでした！お会計お願いします。",
+        "notes": "Clear, even rhythm across every mora; 'Gochisōsama deshita' thanks the kitchen after eating.",
+        "voice_dialect": "ja-JP",
+    },
+    # ── Deck 2: Transit & Directions ──
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Ask someone politely to speak a little more slowly",
+        "back": "すみません、もう少しゆっくり話していただけますか？(Sumimasen, mō sukoshi yukkuri hanashite itadakemasu ka?)",
+        "example": "すみません、もう一度ゆっくりお願いします。",
+        "notes": "Pause clearly on the double consonant 'kk' in 'yukkuri'.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Ask where the nearest train station or exit is",
+        "back": "すみません、駅はどこですか？(Sumimasen, eki wa doko desu ka?)",
+        "example": "すみません、東口はどこですか？(Where is the East Exit?)",
+        "notes": "Use 'deguchi' (出口) for exit; 'higashiguchi' = east exit.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "recall",
+        "front": "Ask whether this train goes to Shinjuku",
+        "back": "この電車は新宿に行きますか？(Kono densha wa Shinjuku ni ikimasu ka?)",
+        "example": "すみません、この電車は新宿に止まりますか？(Does it stop at Shinjuku?)",
+        "notes": "'Tomarimasu ka?' (stops at) is crucial when checking express vs local trains.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Transit & Directions",
+        "card_type": "speak",
+        "front": "Check in at a hotel and ask to store luggage",
+        "back": "チェックインをお願いします。荷物を預けられますか？(Chekkuin o onegaishimasu. Nimotsu o azukeraremasu ka?)",
+        "example": "予約している〜です。先に荷物を預けられますか？",
+        "notes": "'Nimotsu' = luggage/bags.",
+        "voice_dialect": "ja-JP",
+    },
+    # ── Deck 3: Shops & Everyday ──
+    {
+        "deck": "Shops & Everyday",
+        "card_type": "listen",
+        "front": "A convenience store clerk asks: « 袋はご利用ですか？ / 温めますか？ »",
+        "back": "Do you need a bag? / Shall I warm this up?",
+        "example": "袋は大丈夫です。温めてください。(No bag needed. Please warm it up.)",
+        "notes": "'Daijōbu desu' politely means 'No thank you / I'm fine' in shops.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Shops & Everyday",
+        "card_type": "speak",
+        "front": "Ask how much an item costs and if card / IC payment is OK",
+        "back": "これはいくらですか？カードは使えますか？(Kore wa ikura desu ka? Kādo wa tsukaemasu ka?)",
+        "example": "すみません、Suicaは使えますか？",
+        "notes": "Hold the long 'ā' in 'kādo' (card).",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Shops & Everyday",
+        "card_type": "cloze",
+        "front": "Complete: « すみません、英語のメニューは ___ か？ » (Do you have an English menu?)",
+        "back": "あります — « すみません、英語のメニューはありますか？ » (Eigo no menyū wa arimasu ka?)",
+        "example": "写真のメニューはありますか？(Do you have a picture menu?)",
+        "notes": "'... wa arimasu ka?' is your all-purpose 'Do you have...?' pattern.",
+        "voice_dialect": "ja-JP",
+    },
+    {
+        "deck": "Shops & Everyday",
+        "card_type": "recall",
+        "front": "Excuse me / Thank you very much / Please (everyday polite trio)",
+        "back": "すみません (Sumimasen) · ありがとうございます (Arigatō gozaimasu) · お願いします (Onegaishimasu)",
+        "example": "すみません、これをお願いします。ありがとうございます！",
+        "notes": "Keep every syllable crisp and even, holding long 'ō' in 'arigatō'.",
+        "voice_dialect": "ja-JP",
+    },
+]
+
+
+JAPANESE_STARTER_DRILLS: list[dict[str, Any]] = [
+    {
+        "title": "Café & Restaurant Order",
+        "category": "scenario",
+        "difficulty": "A1-A2",
+        "prompt": (
+            "Enter a café for two people, ask for a recommendation, order an iced coffee to go, "
+            "and politely ask for the check."
+        ),
+        "target_phrase": "すみません、二人です。おすすめは何ですか？アイスコーヒーを一つ、テイクアウトでお願いします。お会計お願いします。",
+        "focus_sounds": ["long_vowels", "devoiced_u", "even_mora_rhythm"],
+    },
+    {
+        "title": "Train Station Platform Check",
+        "category": "scenario",
+        "difficulty": "A1-A2",
+        "prompt": (
+            "Ask a station attendant whether the next train stops at Shinjuku, where the East Exit is, "
+            "and ask them to repeat a little slower."
+        ),
+        "target_phrase": "すみません、この電車は新宿に止まりますか？もう少しゆっくりお願いします。東口はどこですか？",
+        "focus_sounds": ["double_consonants", "even_mora_rhythm", "long_vowels"],
+    },
+    {
+        "title": "Convenience Store Checkout",
+        "category": "scenario",
+        "difficulty": "A1",
+        "prompt": (
+            "Check out at a convenience store: ask if you can pay by card, say you don't need a bag, "
+            "ask them to warm up your bento, and say thank you."
+        ),
+        "target_phrase": "カードは使えますか？袋は大丈夫です。温めてください。ありがとうございます。",
+        "focus_sounds": ["long_vowels", "even_mora_rhythm", "polite_endings"],
+    },
+    {
+        "title": "Minimal Pairs: Long Vowels & Double Consonants",
+        "category": "minimal_pairs",
+        "difficulty": "All Levels",
+        "prompt": (
+            "Hold long vowels for a full two beats and pause cleanly on double consonants: "
+            "obasan / obāsan · biru / bīru · kite / kitte · saka / sakka."
+        ),
+        "target_phrase": "おばさん、おばあさん。ビル、ビール。きて、きって。さか、さっか。",
+        "focus_sounds": ["long_vowels", "double_consonants", "even_mora_rhythm"],
+    },
+]
 
 
 BARCELONA_STARTER_CARDS: list[dict[str, Any]] = [
@@ -131,7 +719,7 @@ BARCELONA_STARTER_CARDS: list[dict[str, Any]] = [
         "front": "Order a draft beer and patatas bravas to share",
         "back": "Una caña y unas patatas bravas para compartir, por favor.",
         "example": "Para empezar, una caña y unas patatas bravas para compartir.",
-        "notes": "A 'caña' is a small cold draft beer (~200ml) — the default order at tapas bars. Notice 'patatas' (Spain) vs 'papas' (Mexico).",
+        "notes": "A 'caña' is a small cold draft beer (~200ml) — the default order at tapas bars. Notice 'patatas' (Spain) vs 'papas' (Latin America).",
         "voice_dialect": "es-MX",
     },
     {
@@ -270,12 +858,12 @@ BARCELONA_STARTER_CARDS: list[dict[str, Any]] = [
         "notes": "'Creo que pedimos...' keeps the tone friendly and non-confrontational.",
         "voice_dialect": "es-MX",
     },
-    # ── Deck 3: Spain Ear & Vocab Swaps (Mexico -> Spain) ──
+    # ── Deck 3: Spain Ear & Vocab Swaps (Latin America -> Spain) ──
     {
         "deck": "Spain Ear & Vocab Swaps",
         "card_type": "listen",
         "front": "Spain waiter asks: «¿Qué vais a tomar?» (vosotros listening)",
-        "back": "What are you all going to have? (Mexican equiv: ¿Qué van a tomar?)",
+        "back": "What are you all going to have? (Latin American equiv: ¿Qué van a tomar?)",
         "example": "Buenas, ¿qué vais a tomar de beber?",
         "notes": "You don't have to conjugate vosotros yourself — just recognize '-áis / -éis / -ís' as 'you all' when locals talk to your group!",
         "voice_dialect": "es-ES",
@@ -284,15 +872,15 @@ BARCELONA_STARTER_CARDS: list[dict[str, Any]] = [
         "deck": "Spain Ear & Vocab Swaps",
         "card_type": "listen",
         "front": "Spain host asks: «¿Habéis reservado?»",
-        "back": "Have you all made a reservation? (Mexican equiv: ¿Hicieron reservación?)",
+        "back": "Have you all made a reservation? (Latin American equiv: ¿Hicieron reservación?)",
         "example": "Hola, buenas noches, ¿habéis reservado?",
-        "notes": "Spain uses present perfect ('habéis reservado', 'hemos llegado') for recent/same-day past actions where Mexico uses preterite.",
+        "notes": "Spain uses present perfect ('habéis reservado', 'hemos llegado') for recent/same-day past actions where Latin America often uses preterite.",
         "voice_dialect": "es-ES",
     },
     {
         "deck": "Spain Ear & Vocab Swaps",
         "card_type": "recall",
-        "front": "Mexico 'jugo de naranja' → Spain equivalent?",
+        "front": "Latin America 'jugo de naranja' → Spain equivalent?",
         "back": "zumo de naranja",
         "example": "Un zumo de naranja natural, por favor.",
         "notes": "Hear the Castilian 'z' (/θ/) on 'zumo' — totally fine if you pronounce it with /s/ or say 'zumo'.",
@@ -313,7 +901,7 @@ BARCELONA_STARTER_CARDS: list[dict[str, Any]] = [
         "front": "Local gives directions: «Coges la línea 3 hasta Diagonal y luego bajas.»",
         "back": "Take Line 3 to Diagonal and then get off. (In Spain, 'coger' simply means 'to take/catch'!)",
         "example": "Puedes coger el metro o un taxi desde aquí.",
-        "notes": "Classic California/Mexico double-take! In Spain 'coger' is 100% neutral everyday speech for taking transit, picking up objects, or answering the phone.",
+        "notes": "Classic regional double-take! In Spain 'coger' is 100% neutral everyday speech for taking transit, picking up objects, or answering the phone.",
         "voice_dialect": "es-ES",
     },
     {
@@ -329,7 +917,7 @@ BARCELONA_STARTER_CARDS: list[dict[str, Any]] = [
         "deck": "Spain Ear & Vocab Swaps",
         "card_type": "recall",
         "front": "Restaurant signs say 'Aseos' or 'Servicios' — what are they?",
-        "back": "Restrooms / bathrooms (Mexican: baños)",
+        "back": "Restrooms / bathrooms (Latin America: baños)",
         "example": "Perdona, ¿dónde están los aseos?",
         "notes": "You'll see 'Aseos' or 'Servicios' (or Catalan 'Lavabos') on almost every café and restaurant sign.",
         "voice_dialect": "es-ES",
@@ -501,10 +1089,10 @@ BARCELONA_STARTER_DRILLS: list[dict[str, Any]] = [
         "difficulty": "B1",
         "prompt": (
             "A local speaks rapidly in Spain Spanish and you only catch half of it. Politely ask them to "
-            "repeat more slowly, explain you're visiting from California and practicing your Spanish, "
+            "repeat more slowly, explain you're visiting and practicing your Spanish, "
             "and ask how long they've lived in Barcelona."
         ),
-        "target_phrase": "Perdona, ¿me lo puedes repetir un poco más despacio? Venimos de California y estoy practicando mi español. ¿Cuánto tiempo llevas viviendo en Barcelona?",
+        "target_phrase": "Perdona, ¿me lo puedes repetir un poco más despacio? Estamos de visita y estoy practicando mi español. ¿Cuánto tiempo llevas viviendo en Barcelona?",
         "focus_sounds": ["natural_rhythm", "pure_vowels", "spain_idioms"],
     },
 ]
@@ -523,22 +1111,22 @@ PLACEMENT_ITEMS: dict[str, list[dict[str, Any]]] = {
             "id": "p2",
             "kind": "speak",
             "level": "A2",
-            "prompt": "Say out loud in Spanish: 'Yesterday we walked around the neighborhood and ate really good tapas.'",
-            "target": "Ayer caminamos por el barrio y comimos unas tapas buenísimas.",
+            "prompt": "Say out loud in Spanish: 'Yesterday we walked around the neighborhood and had really good food.'",
+            "target": "Ayer caminamos por el barrio y comimos riquísimo.",
         },
         {
             "id": "p3",
             "kind": "speak",
             "level": "B1",
             "prompt": "Say out loud in Spanish: 'Sorry, could you repeat that a little slower? We're looking for the metro exit.'",
-            "target": "Perdona, ¿me lo podrías repetir un poco más despacio? Estamos buscando la salida del metro.",
+            "target": "Disculpa, ¿me lo podrías repetir un poco más despacio? Estamos buscando la salida del metro.",
         },
         {
             "id": "p4",
             "kind": "translate",
             "level": "A2-B1",
-            "prompt": "A waiter in Barcelona says: «Buenas, ¿habéis reservado o queréis comer en la barra? ¿Qué vais a tomar?» — What did they just ask you?",
-            "expected": "Whether you have a reservation or want to eat at the bar, and what you'd like to drink/have.",
+            "prompt": "A host at a café says: «Buenas, ¿tienen reservación o prefieren sentarse en la barra? ¿Qué les traigo de tomar?» — What did they just ask you?",
+            "expected": "Whether you have a reservation or prefer to sit at the bar, and what they can bring you to drink.",
         },
         {
             "id": "p5",
@@ -575,73 +1163,26 @@ PLACEMENT_ITEMS: dict[str, list[dict[str, Any]]] = {
 
 
 def get_starter_cards(preset_key: str) -> list[dict[str, Any]]:
+    if preset_key in {"spanish_travel", "spanish_general"}:
+        return [dict(c) for c in SPANISH_TRAVEL_STARTER_CARDS]
     if preset_key == "barcelona_from_mx":
         return [dict(c) for c in BARCELONA_STARTER_CARDS]
-    if preset_key == "spanish_general":
-        return [
-            dict(c)
-            for c in BARCELONA_STARTER_CARDS
-            if c["deck"] in {"Ordering & Tapas", "Transit & Everyday"}
-        ]
     if preset_key == "french_travel":
-        return [
-            {
-                "deck": "Café & Boulangerie",
-                "card_type": "speak",
-                "front": "Greet warmly and order a croissant and a coffee to go",
-                "back": "Bonjour ! Je voudrais un croissant et un café à emporter, s'il vous plaît.",
-                "example": "Bonjour madame, je voudrais un croissant et un café à emporter, s'il vous plaît.",
-                "notes": "Always open with 'Bonjour' in France before making any request.",
-                "voice_dialect": "fr-FR",
-            },
-            {
-                "deck": "Café & Boulangerie",
-                "card_type": "speak",
-                "front": "Ask for the check politely",
-                "back": "L'addition, s'il vous plaît.",
-                "example": "Excusez-moi, est-ce qu'on pourrait avoir l'addition, s'il vous plaît ?",
-                "notes": "Keep the French 'u' rounded in 'excusez-moi'.",
-                "voice_dialect": "fr-FR",
-            },
-            {
-                "deck": "Transit & Everyday",
-                "card_type": "speak",
-                "front": "Ask someone to repeat more slowly",
-                "back": "Pardon, vous pouvez répéter un peu plus lentement ?",
-                "example": "Excusez-moi, vous pouvez répéter un peu plus lentement, s'il vous plaît ?",
-                "notes": "Practice the nasal vowel in 'lentement'.",
-                "voice_dialect": "fr-FR",
-            },
-        ]
+        return [dict(c) for c in FRENCH_STARTER_CARDS]
     if preset_key == "japanese_travel":
-        return [
-            {
-                "deck": "Dining & Shops",
-                "card_type": "speak",
-                "front": "Order an iced coffee to go politely",
-                "back": "アイスコーヒーを一つ、テイクアウトでお願いします。(Aisu kōhī o hitotsu, teikuauto de onegaishimasu.)",
-                "example": "すみません、アイスコーヒーを一つ、テイクアウトでお願いします。",
-                "notes": "Hold the long vowels in kōhī clearly.",
-                "voice_dialect": "ja-JP",
-            },
-            {
-                "deck": "Dining & Shops",
-                "card_type": "speak",
-                "front": "Ask for the check at a restaurant",
-                "back": "すみません、お会計お願いします。(Sumimasen, okaikei onegaishimasu.)",
-                "example": "ごちそうさまでした！お会計お願いします。",
-                "notes": "Clear, even rhythm across every syllable.",
-                "voice_dialect": "ja-JP",
-            },
-        ]
+        return [dict(c) for c in JAPANESE_STARTER_CARDS]
     return []
 
 
 def get_starter_drills(preset_key: str) -> list[dict[str, Any]]:
+    if preset_key in {"spanish_travel", "spanish_general"}:
+        return [dict(d) for d in SPANISH_TRAVEL_STARTER_DRILLS]
     if preset_key == "barcelona_from_mx":
         return [dict(d) for d in BARCELONA_STARTER_DRILLS]
-    if preset_key == "spanish_general":
-        return [dict(d) for d in BARCELONA_STARTER_DRILLS[:4]]
+    if preset_key == "french_travel":
+        return [dict(d) for d in FRENCH_STARTER_DRILLS]
+    if preset_key == "japanese_travel":
+        return [dict(d) for d in JAPANESE_STARTER_DRILLS]
     return [
         {
             "title": "First Café Order",

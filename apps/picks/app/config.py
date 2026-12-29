@@ -73,6 +73,10 @@ class Settings:
     admin_default_effort: str = "high"
     member_default_model: str = "auto"
     member_default_effort: str = "high"
+    member_monthly_token_limit: int = 0
+    member_monthly_usd_limit: float = 0.0
+    app_monthly_token_limit: int = 0
+    app_monthly_usd_limit: float = 0.0
     sentry_backend_dsn: str = ""
     sentry_environment: str = "development"
     _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
@@ -82,6 +86,12 @@ class Settings:
             self.allowlist_file,
             fallback_admins=self.admin_emails,
             fallback_members=self.member_emails,
+            fallback_limits={
+                "member_monthly_token_limit": self.member_monthly_token_limit,
+                "member_monthly_usd_limit": self.member_monthly_usd_limit,
+                "app_monthly_token_limit": self.app_monthly_token_limit,
+                "app_monthly_usd_limit": self.app_monthly_usd_limit,
+            },
             admin_auth_mode=self.admin_auth_mode,
         )
         object.__setattr__(self, "_policy_cache", cache)
@@ -117,6 +127,9 @@ class Settings:
 
     def role_for_email(self, email: str) -> str | None:
         return self._policy_cache.role_for_email(email)
+
+    def effective_limits(self) -> dict[str, int | float]:
+        return self._policy_cache.effective_limits()
 
     def resolve_auto_model(self, role: str, workflow: str = "chat") -> str:
         return self._policy_cache.resolve_auto_model(role, heavy=(workflow != "chat"))
@@ -205,6 +218,10 @@ def load_settings(app_dir: Path | None = None) -> Settings:
         admin_default_effort=os.environ.get("ADMIN_DEFAULT_EFFORT", "high").strip() or "high",
         member_default_model=os.environ.get("MEMBER_DEFAULT_MODEL", "auto").strip() or "auto",
         member_default_effort=os.environ.get("MEMBER_DEFAULT_EFFORT", "high").strip() or "high",
+        member_monthly_token_limit=int(os.environ.get("MEMBER_MONTHLY_TOKEN_LIMIT", "0") or 0),
+        member_monthly_usd_limit=float(os.environ.get("MEMBER_MONTHLY_USD_LIMIT", "0") or 0.0),
+        app_monthly_token_limit=int(os.environ.get("APP_MONTHLY_TOKEN_LIMIT", "0") or 0),
+        app_monthly_usd_limit=float(os.environ.get("APP_MONTHLY_USD_LIMIT", "0") or 0.0),
         sentry_backend_dsn=os.environ.get("SENTRY_BACKEND_DSN", "").strip(),
         sentry_environment=os.environ.get("SENTRY_ENVIRONMENT", "development").strip(),
     )

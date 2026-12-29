@@ -16,16 +16,25 @@ import asyncio
 import json
 import logging
 import os
+import re
+import secrets
+import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 import requests
 
 from toolbox_core.bridges import BridgeHub, write_workspace_manifest
+from toolbox_core.egress_proxy import (
+    DEFAULT_PROXY_PORT_END,
+    DEFAULT_PROXY_PORT_START,
+    DEFAULT_RESTRICTED_NETWORK,
+    SandboxEgressProxy,
+)
 from toolbox_core.gemini_extract import DEFAULT_GEMINI_MODEL, GEMINI_API_BASE
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalRegistry, extract_proposals_from_text
@@ -53,8 +62,93 @@ CANONICAL_SSE_EVENTS: frozenset[str] = frozenset(
     }
 )
 
-_HELIUM_TIERS = ("low", "medium", "high", "xhigh")
+_MODEL_TIERS = ("low", "medium", "high", "xhigh")
+_HELIUM_TIERS = _MODEL_TIERS
+_TIERED_BASE_MODELS = ("gemini-helium", "gemini-4-neon")
 _TERMINAL_TOOL_STATES = frozenset({"DONE", "COMPLETED", "ERROR", "FAILED", "CANCELLED"})
+_PERSISTENT_POISON_CONFIGS = (
+    "settings.json",
+    "config/mcp_config.json",
+    "config/config.json",
+)
+_CONVERSATION_NOT_FOUND_RE = re.compile(
+    r'conversation\s+(?:["\']?[\w-]+["\']?\s+)?not\s+found',
+    re.IGNORECASE,
+)
+
+
+def is_conversation_not_found_error(text: str) -> bool:
+    """Return True when ``agy`` reports that a ``--conversation`` ID does not exist."""
+    return bool(text and _CONVERSATION_NOT_FOUND_RE.search(text))
+
+
+def format_recovery_transcript(
+    turns: Sequence[Mapping[str, Any]],
+    *,
+    max_turns: int = 8,
+    max_chars_per_side: int = 1200,
+    max_total_chars: int = 8000,
+) -> str:
+    """Format recent SQLite turns or messages into a compact session-recovery preamble.
+
+    Supports both ``{"user_prompt", "response_md"}`` turn dicts (Study Studio,
+    Travel Planner) and ``{"role", "content"}`` message dicts (Advisor drawers).
+    """
+
+    def _clip(raw: Any, limit: int) -> str:
+        text = str(raw or "").strip()
+        if len(text) <= limit:
+            return text
+        return text[: max(1, limit - 1)].rstrip() + "…"
+
+    entries: list[str] = []
+    for item in turns:
+        if not isinstance(item, Mapping):
+            continue
+        if "role" in item and ("content" in item or "text" in item):
+            role = str(item.get("role") or "").strip().lower()
+            content = _clip(item.get("content") or item.get("text") or "", max_chars_per_side)
+            if not content or role not in {"user", "assistant"}:
+                continue
+            if role == "assistant" and is_conversation_not_found_error(content):
+                continue
+            label = "User" if role == "user" else "Assistant"
+            entries.append(f"{label}: {content}")
+        elif "user_prompt" in item or "response_md" in item:
+            if str(item.get("status") or "").upper() == "ERROR" and not str(item.get("response_md") or "").strip():
+                continue
+            user_txt = _clip(item.get("user_prompt") or "", max_chars_per_side)
+            asst_txt = _clip(item.get("response_md") or "", max_chars_per_side)
+            if asst_txt and is_conversation_not_found_error(asst_txt):
+                asst_txt = ""
+            if user_txt:
+                entries.append(f"User: {user_txt}")
+            if asst_txt:
+                entries.append(f"Assistant: {asst_txt}")
+
+    if not entries:
+        return ""
+
+    # Keep the most recent entries up to max_turns pairs (2 * max_turns entries) and max_total_chars.
+    recent = entries[-(max(1, max_turns) * 2) :]
+    selected_rev: list[str] = []
+    total = 0
+    for block in reversed(recent):
+        if selected_rev and total + len(block) + 2 > max_total_chars:
+            break
+        selected_rev.append(block)
+        total += len(block) + 2
+    if not selected_rev:
+        return ""
+    body = "\n\n".join(reversed(selected_rev))
+    return (
+        "[Session Recovery Note: The previous CLI conversation session could not be resumed "
+        "(e.g., after OAuth directory isolation, auth-mode switch, or backup restore), so a fresh "
+        "session was started in the same workspace. Workspace files and artifacts are intact. "
+        "Recent conversation history for continuity:]\n\n"
+        f"{body}\n\n"
+        "[End of recent conversation history — continue seamlessly from the user's new request below.]"
+    )
 
 
 def format_sse_event(event: Mapping[str, Any]) -> str:
@@ -88,20 +182,44 @@ def _safe_path_component(raw: str, fallback: str = "user") -> str:
 
 
 def _build_api_agy_settings() -> dict[str, Any]:
+    custom_models: dict[str, dict[str, str]] = {}
+    for base in _TIERED_BASE_MODELS:
+        for tier in _MODEL_TIERS:
+            key = f"{base}-{tier}"
+            custom_models[key] = {
+                "modelName": f"gemini-api://{base}",
+                "label": key,
+            }
     return {
         "modelProvider": "gemini",
         "showThinking": True,
         "disableSlashCommands": True,
         "customModelsConfig": {
-            "customModels": {
-                f"gemini-helium-{tier}": {
-                    "modelName": "gemini-api://gemini-helium",
-                    "label": f"gemini-helium-{tier}",
-                }
-                for tier in _HELIUM_TIERS
-            }
+            "customModels": custom_models,
         },
     }
+
+
+def _strip_model_tier(model_name: str) -> tuple[str, str]:
+    """Split a synthetic ``<base>-<tier>`` model ID into ``(api_model, thinking_level)``."""
+    clean = (model_name or DEFAULT_GEMINI_MODEL).strip()
+    for base in _TIERED_BASE_MODELS:
+        for tier in _MODEL_TIERS:
+            if clean == f"{base}-{tier}":
+                level = "HIGH" if tier == "xhigh" else tier.upper()
+                return base, level
+    return clean, ""
+
+
+def _scrub_container_config_files(gemini_dir: Path) -> None:
+    """Remove container-mutable config/MCP files before API-key runs to prevent cross-turn poisoning."""
+    for rel in _PERSISTENT_POISON_CONFIGS:
+        target = gemini_dir / rel
+        try:
+            if target.is_symlink() or target.is_file():
+                target.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _normalize_gemini_usage(raw: Mapping[str, Any] | None) -> dict[str, int]:
@@ -141,6 +259,8 @@ class ToolboxAgentRunner:
         default_pids_limit: int = 256,
         agent_image: str = "",
         sandbox_network: str = "",
+        sandbox_egress: str = "",
+        restricted_network: str = "",
         users_dir: Path | str | None = None,
         admin_gemini_dir: Path | str | None = None,
         admin_auth_mode: str = "",
@@ -191,6 +311,18 @@ class ToolboxAgentRunner:
         ).strip()
         self.sandbox_network = (
             sandbox_network or str(getattr(settings, "sandbox_network", "") or "study_sandbox_net")
+        ).strip()
+        self.sandbox_egress = (
+            sandbox_egress
+            or str(getattr(settings, "sandbox_egress", "") or "")
+            or os.environ.get("TOOLBOX_SANDBOX_EGRESS", "")
+            or "open"
+        ).strip().lower()
+        self.restricted_network = (
+            restricted_network
+            or str(getattr(settings, "restricted_network", "") or "")
+            or os.environ.get("TOOLBOX_SANDBOX_RESTRICTED_NETWORK", "")
+            or DEFAULT_RESTRICTED_NETWORK
         ).strip()
 
         raw_users_dir = users_dir if users_dir is not None else getattr(settings, "users_dir", None)
@@ -351,6 +483,8 @@ class ToolboxAgentRunner:
         isolate_gemini_dir: Path | str | None = None,
         feedback_dir: Path | None = None,
         extra_mounts: Sequence[str | tuple[Path | str, str] | tuple[Path | str, str, str]] = (),
+        egress_mode: str | None = None,
+        proxy_url: str | None = None,
     ) -> tuple[list[str], Path | None, str]:
         """Build hardened Docker sandbox + ``agy`` CLI invocation args."""
         use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
@@ -358,6 +492,8 @@ class ToolboxAgentRunner:
         safe_uid = _safe_path_component(user_id, "user")
         safe_scope = _safe_path_component(scope_id, "default")
         base_users_dir = self.users_dir or (workspace_dir.parent / ".toolbox-users")
+        eff_egress = (egress_mode if egress_mode is not None else self.sandbox_egress).strip().lower() or "open"
+        env_lines: list[str] = []
 
         if use_admin_oauth:
             src_gemini_dir = self.admin_gemini_dir or (Path.home() / ".gemini")
@@ -367,7 +503,11 @@ class ToolboxAgentRunner:
                 if isolate_gemini_dir is not None
                 else (base_users_dir / safe_uid / "gemini-state" / "admin-oauth" / safe_scope)
             )
-            prepare_isolated_oauth_dir(src_gemini_dir, gemini_dir)
+            prepare_isolated_oauth_dir(
+                src_gemini_dir,
+                gemini_dir,
+                conversation_id=conversation_id,
+            )
             agy_settings: dict[str, Any] = {
                 "showThinking": True,
                 "disableSlashCommands": True,
@@ -382,13 +522,29 @@ class ToolboxAgentRunner:
                 else (base_users_dir / safe_uid / "gemini-state")
             )
             gemini_dir.mkdir(parents=True, exist_ok=True)
+            _scrub_container_config_files(gemini_dir)
             agy_settings = _build_api_agy_settings()
+            env_lines.append(f"GEMINI_API_KEY={api_key}")
+
+        if eff_egress == "restricted" and proxy_url:
+            env_lines.extend(
+                [
+                    f"HTTP_PROXY={proxy_url}",
+                    f"HTTPS_PROXY={proxy_url}",
+                    f"http_proxy={proxy_url}",
+                    f"https_proxy={proxy_url}",
+                    "NO_PROXY=localhost,127.0.0.1",
+                    "no_proxy=localhost,127.0.0.1",
+                ]
+            )
+
+        if env_lines:
             prefix = f"{self.app_key or 'toolbox'}-env-"
             fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".env")
             env_file_path = Path(tmp_name)
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(f"GEMINI_API_KEY={api_key}\n")
+                handle.write("\n".join(env_lines) + "\n")
 
         workspace_dir.mkdir(parents=True, exist_ok=True)
         mounts: list[str | tuple[Path | str, str] | tuple[Path | str, str, str]] = [
@@ -409,6 +565,8 @@ class ToolboxAgentRunner:
             pids_limit=self.default_pids_limit,
             mounts=mounts,
             env_file=env_file_path,
+            egress_mode=eff_egress,
+            restricted_network=self.restricted_network,
         )
         cmd.extend(
             [
@@ -429,9 +587,11 @@ class ToolboxAgentRunner:
             cmd.extend(["--conversation", conversation_id])
         if model:
             cmd.extend(["--model", model])
-        is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
-        has_tier_suffix = model.endswith(tuple(f"-{t}" for t in _HELIUM_TIERS))
-        if is_api_helium and has_tier_suffix:
+        is_api_tiered = (not use_admin_oauth) and any(
+            model.startswith(f"{base}-") for base in _TIERED_BASE_MODELS
+        )
+        has_tier_suffix = model.endswith(tuple(f"-{t}" for t in _MODEL_TIERS))
+        if is_api_tiered and has_tier_suffix:
             cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
         elif effort and not has_tier_suffix:
             cmd.extend(["--effort", effort])
@@ -582,12 +742,7 @@ class ToolboxAgentRunner:
             return
 
         resolved_model = (model or DEFAULT_GEMINI_MODEL).strip()
-        # Strip agy synthetic effort suffixes when hitting direct Gemini REST API.
-        api_model = resolved_model
-        for tier in _HELIUM_TIERS:
-            if api_model == f"gemini-helium-{tier}":
-                api_model = "gemini-helium"
-                break
+        api_model, thinking_level = _strip_model_tier(resolved_model)
 
         url = f"{GEMINI_API_BASE}/{api_model}:streamGenerateContent"
         headers = {
@@ -597,6 +752,8 @@ class ToolboxAgentRunner:
         payload: dict[str, Any] = {
             "contents": [{"role": "user", "parts": [{"text": prompt}]}],
         }
+        if thinking_level:
+            payload["generationConfig"] = {"thinkingConfig": {"thinkingLevel": thinking_level}}
         if system_prompt.strip():
             payload["systemInstruction"] = {"parts": [{"text": system_prompt.strip()}]}
 
@@ -661,29 +818,47 @@ class ToolboxAgentRunner:
                             if not isinstance(part, Mapping) or part.get("thought"):
                                 continue
                             txt = part.get("text")
-                            if isinstance(txt, str) and txt:
-                                loop.call_soon_threadsafe(
-                                    queue.put_nowait,
-                                    {"kind": "text", "text": txt},
-                                )
+                            if isinstance(txt, str) and txt and not loop.is_closed():
+                                try:
+                                    loop.call_soon_threadsafe(
+                                        queue.put_nowait,
+                                        {"kind": "text", "text": txt},
+                                    )
+                                except RuntimeError:
+                                    return
 
-                if usage:
-                    loop.call_soon_threadsafe(
-                        queue.put_nowait,
-                        {"kind": "result", "conversation_id": "", "response": "", "usage": usage, "error": ""},
-                    )
+                if usage and not loop.is_closed():
+                    try:
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait,
+                            {"kind": "result", "conversation_id": "", "response": "", "usage": usage, "error": ""},
+                        )
+                    except RuntimeError:
+                        return
             except requests.RequestException as exc:
-                loop.call_soon_threadsafe(
-                    queue.put_nowait,
-                    {"kind": "error", "error": f"Could not reach Gemini API: {exc}"},
-                )
+                if not loop.is_closed():
+                    try:
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait,
+                            {"kind": "error", "error": f"Could not reach Gemini API: {exc}"},
+                        )
+                    except RuntimeError:
+                        pass
             except Exception as exc:
-                loop.call_soon_threadsafe(
-                    queue.put_nowait,
-                    {"kind": "error", "error": str(exc)},
-                )
+                if not loop.is_closed():
+                    try:
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait,
+                            {"kind": "error", "error": str(exc)},
+                        )
+                    except RuntimeError:
+                        pass
             finally:
-                loop.call_soon_threadsafe(queue.put_nowait, None)
+                if not loop.is_closed():
+                    try:
+                        loop.call_soon_threadsafe(queue.put_nowait, None)
+                    except RuntimeError:
+                        pass
 
         thread = threading.Thread(target=_worker, daemon=True)
         thread.start()
@@ -715,6 +890,7 @@ class ToolboxAgentRunner:
         capabilities: Mapping[str, Any] | Sequence[str] | None = None,
         system_prompt: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
+        fallback_prompt: str | Callable[[], str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Execute one agent turn and yield canonical SSE event dicts."""
         if scope_id in self._active_runs:
@@ -733,11 +909,15 @@ class ToolboxAgentRunner:
         turn_started = time.monotonic()
         cancel_event = threading.Event()
         slug = _safe_path_component(turn_id or scope_id, "turn")[:16]
-        container_name = (
-            f"app-run-{self.app_key or 'toolbox'}-{slug}-{int(time.time() * 1000) % 100000}"
-            if effective_backend == "docker"
-            else ""
-        )
+
+        def _make_container_name() -> str:
+            return (
+                f"app-run-{self.app_key or 'toolbox'}-{slug}-{secrets.token_hex(4)}"
+                if effective_backend == "docker"
+                else ""
+            )
+
+        container_name = _make_container_name()
         self._active_runs[scope_id] = {
             "container": container_name,
             "cancelled": False,
@@ -745,14 +925,38 @@ class ToolboxAgentRunner:
         }
 
         env_file_path: Path | None = None
+        egress_proxy: SandboxEgressProxy | None = None
+        turn_completed = False
         fb_mod = self._get_feedback_module()
         feedback_dir: Path | None = None
         feedback_ingested = False
         resolved_model = model or (DEFAULT_GEMINI_MODEL if effective_backend == "gemini_api" else "")
         conv_out = conversation_id
+        conversation_reset = False
         auth_mode = (
             "api_key" if effective_backend == "gemini_api" else self.auth_mode_for_role(user_role)
         )
+
+        def _cleanup_env_file() -> None:
+            nonlocal env_file_path
+            if env_file_path is not None:
+                try:
+                    env_file_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                env_file_path = None
+
+        def _resolve_fallback_prompt() -> str:
+            if callable(fallback_prompt):
+                try:
+                    resolved = str(fallback_prompt() or "").strip()
+                    if resolved:
+                        return resolved
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("[%s] fallback_prompt builder failed: %s", self.app_key, exc)
+            elif isinstance(fallback_prompt, str) and fallback_prompt.strip():
+                return fallback_prompt.strip()
+            return prompt
 
         def _ingest_feedback_once() -> int:
             nonlocal feedback_ingested
@@ -780,12 +984,6 @@ class ToolboxAgentRunner:
             if fb_mod is not None and callable(getattr(fb_mod, "create_turn_feedback_dir", None)):
                 feedback_dir = fb_mod.create_turn_feedback_dir()
 
-            effective_prompt = self.build_effective_prompt(
-                prompt,
-                is_followup=bool(conversation_id),
-                fb_mod=fb_mod,
-            )
-
             ws_path: Path | None = None
             if workspace_dir is not None:
                 ws_path = self.prepare_workspace(
@@ -801,41 +999,20 @@ class ToolboxAgentRunner:
                 "status": "starting",
                 "model": resolved_model,
                 "conversation_id": conv_out,
+                "conversation_reset": False,
                 "auth_mode": auth_mode,
             }
 
+            proxy_url: str | None = None
             if effective_backend == "docker":
                 if ws_path is None:
                     raise RuntimeError("workspace_dir is required for Docker sandbox runs.")
-                cmd, env_file_path, auth_mode = self.build_docker_cmd(
-                    container_name=container_name,
-                    user_id=user_id,
-                    user_role=user_role,
-                    scope_id=scope_id,
-                    workspace_dir=ws_path,
-                    prompt=effective_prompt,
-                    conversation_id=conversation_id,
-                    model=model,
-                    effort=effort,
-                    timeout_str=timeout_str,
-                    memory=memory,
-                    cpus=cpus,
-                    isolate_gemini_dir=isolate_gemini_dir,
-                    feedback_dir=feedback_dir,
-                    extra_mounts=extra_mounts,
-                )
-                raw_stream = self._stream_docker_backend(cmd=cmd)
-            else:
-                raw_stream = self._stream_gemini_api_backend(
-                    prompt=effective_prompt,
-                    system_prompt=system_prompt,
-                    model=resolved_model,
-                    cancel_event=cancel_event,
-                )
+                if self.sandbox_egress == "restricted":
+                    egress_proxy = SandboxEgressProxy(
+                        port_range=(DEFAULT_PROXY_PORT_START, DEFAULT_PROXY_PORT_END),
+                    )
+                    proxy_url = await egress_proxy.start()
 
-            sanitizer = (
-                StreamingProposalSanitizer(self.proposal_fence_tag) if self.proposal_fence_tag else None
-            )
             raw_parts: list[str] = []
             final_response = ""
             steps_by_idx: dict[int, dict[str, Any]] = {}
@@ -845,94 +1022,189 @@ class ToolboxAgentRunner:
             result_error = ""
             returncode: int | None = 0
             stderr_text = ""
+            out_text = ""
+            ordered_steps: list[dict[str, Any]] = []
+            was_cancelled = False
 
-            async for raw_ev in raw_stream:
-                kind = raw_ev.get("kind")
-                if kind == "init":
-                    if raw_ev.get("conversation_id"):
-                        conv_out = str(raw_ev["conversation_id"])
-                    if raw_ev.get("model"):
-                        resolved_model = str(raw_ev["model"])
-                    yield {
-                        "type": "status",
-                        "status": "running",
-                        "model": resolved_model,
-                        "conversation_id": conv_out,
-                        "auth_mode": auth_mode,
-                    }
-                elif kind == "text":
-                    chunk = str(raw_ev.get("text") or "")
-                    if not chunk:
-                        continue
-                    raw_parts.append(chunk)
-                    if sanitizer is not None:
-                        clean_chunk, building = sanitizer.feed_chunk(chunk)
-                        if clean_chunk:
-                            yield {"type": "text_delta", "text": clean_chunk}
-                        if building is not None:
+            max_attempts = 2 if (effective_backend == "docker" and bool(conversation_id)) else 1
+            for attempt in range(max_attempts):
+                active_conv_id = conversation_id if attempt == 0 else ""
+                conversation_reset = attempt > 0
+                if attempt == 0:
+                    attempt_base_prompt = prompt
+                else:
+                    conv_out = ""
+                    container_name = _make_container_name()
+                    if scope_id in self._active_runs:
+                        self._active_runs[scope_id]["container"] = container_name
+                    attempt_base_prompt = _resolve_fallback_prompt()
+
+                effective_prompt = self.build_effective_prompt(
+                    attempt_base_prompt,
+                    is_followup=bool(active_conv_id),
+                    fb_mod=fb_mod,
+                )
+
+                if effective_backend == "docker":
+                    assert ws_path is not None
+                    _cleanup_env_file()
+                    cmd, env_file_path, auth_mode = self.build_docker_cmd(
+                        container_name=container_name,
+                        user_id=user_id,
+                        user_role=user_role,
+                        scope_id=scope_id,
+                        workspace_dir=ws_path,
+                        prompt=effective_prompt,
+                        conversation_id=active_conv_id,
+                        model=model,
+                        effort=effort,
+                        timeout_str=timeout_str,
+                        memory=memory,
+                        cpus=cpus,
+                        isolate_gemini_dir=isolate_gemini_dir,
+                        feedback_dir=feedback_dir,
+                        extra_mounts=extra_mounts,
+                        egress_mode=self.sandbox_egress,
+                        proxy_url=proxy_url,
+                    )
+                    raw_stream = self._stream_docker_backend(cmd=cmd)
+                else:
+                    raw_stream = self._stream_gemini_api_backend(
+                        prompt=effective_prompt,
+                        system_prompt=system_prompt,
+                        model=resolved_model,
+                        cancel_event=cancel_event,
+                    )
+
+                sanitizer = (
+                    StreamingProposalSanitizer(
+                        self.proposal_fence_tag,
+                        extra_fence_tags=self.extra_fence_tags,
+                    )
+                    if self.proposal_fence_tag
+                    else None
+                )
+                raw_parts = []
+                final_response = ""
+                steps_by_idx = {}
+                started_tools = set()
+                ended_tools = set()
+                usage_out = {}
+                result_error = ""
+                returncode = 0
+                stderr_text = ""
+
+                async for raw_ev in raw_stream:
+                    kind = raw_ev.get("kind")
+                    if kind == "init":
+                        if raw_ev.get("conversation_id"):
+                            conv_out = str(raw_ev["conversation_id"])
+                        if raw_ev.get("model"):
+                            resolved_model = str(raw_ev["model"])
+                        yield {
+                            "type": "status",
+                            "status": "running",
+                            "model": resolved_model,
+                            "conversation_id": conv_out,
+                            "conversation_reset": conversation_reset,
+                            "auth_mode": auth_mode,
+                        }
+                    elif kind == "text":
+                        chunk = str(raw_ev.get("text") or "")
+                        if not chunk:
+                            continue
+                        raw_parts.append(chunk)
+                        if sanitizer is not None:
+                            clean_chunk, building = sanitizer.feed_chunk(chunk)
+                            if clean_chunk:
+                                yield {"type": "text_delta", "text": clean_chunk}
+                            if building is not None:
+                                yield {
+                                    "type": "proposal_building",
+                                    "building": bool(building.get("building")),
+                                    "count": int(building.get("count") or 0),
+                                    "titles": list(building.get("titles") or []),
+                                }
+                        else:
+                            yield {"type": "text_delta", "text": chunk}
+                    elif kind == "tool":
+                        step = dict(raw_ev.get("step") or {})
+                        raw_idx = step.get("index")
+                        idx = int(raw_idx) if isinstance(raw_idx, int) else len(steps_by_idx)
+                        step["index"] = idx
+                        steps_by_idx[idx] = step
+                        if idx not in started_tools:
+                            started_tools.add(idx)
                             yield {
-                                "type": "proposal_building",
-                                "building": bool(building.get("building")),
-                                "count": int(building.get("count") or 0),
-                                "titles": list(building.get("titles") or []),
+                                "type": "tool_start",
+                                "index": idx,
+                                "tool": str(step.get("tool") or "tool"),
+                                "detail": str(step.get("detail") or ""),
+                                "step": step,
                             }
-                    else:
-                        yield {"type": "text_delta", "text": chunk}
-                elif kind == "tool":
-                    step = dict(raw_ev.get("step") or {})
-                    raw_idx = step.get("index")
-                    idx = int(raw_idx) if isinstance(raw_idx, int) else len(steps_by_idx)
-                    step["index"] = idx
-                    steps_by_idx[idx] = step
-                    if idx not in started_tools:
-                        started_tools.add(idx)
-                        yield {
-                            "type": "tool_start",
-                            "index": idx,
-                            "tool": str(step.get("tool") or "tool"),
-                            "detail": str(step.get("detail") or ""),
-                            "step": step,
-                        }
-                    state_upper = str(step.get("state") or "").upper()
-                    if state_upper in _TERMINAL_TOOL_STATES and idx not in ended_tools:
-                        ended_tools.add(idx)
-                        yield {
-                            "type": "tool_end",
-                            "index": idx,
-                            "tool": str(step.get("tool") or "tool"),
-                            "detail": str(step.get("detail") or ""),
-                            "duration": float(step.get("duration") or 0.0),
-                            "has_error": bool(step.get("has_error")),
-                            "step": step,
-                        }
-                elif kind == "result":
-                    if raw_ev.get("conversation_id"):
-                        conv_out = str(raw_ev["conversation_id"])
-                    if raw_ev.get("response"):
-                        final_response = str(raw_ev["response"])
-                    if raw_ev.get("usage"):
-                        usage_out = dict(raw_ev["usage"])
-                    if raw_ev.get("error"):
-                        result_error = str(raw_ev["error"])
-                elif kind == "error":
-                    result_error = str(raw_ev.get("error") or "Agent error")
-                elif kind == "process_exit":
-                    returncode = raw_ev.get("returncode")
-                    stderr_text = str(raw_ev.get("stderr") or "")
+                        state_upper = str(step.get("state") or "").upper()
+                        if state_upper in _TERMINAL_TOOL_STATES and idx not in ended_tools:
+                            ended_tools.add(idx)
+                            yield {
+                                "type": "tool_end",
+                                "index": idx,
+                                "tool": str(step.get("tool") or "tool"),
+                                "detail": str(step.get("detail") or ""),
+                                "duration": float(step.get("duration") or 0.0),
+                                "has_error": bool(step.get("has_error")),
+                                "step": step,
+                            }
+                    elif kind == "result":
+                        if raw_ev.get("conversation_id"):
+                            conv_out = str(raw_ev["conversation_id"])
+                        if raw_ev.get("response"):
+                            final_response = str(raw_ev["response"])
+                        if raw_ev.get("usage"):
+                            usage_out = dict(raw_ev["usage"])
+                        if raw_ev.get("error"):
+                            result_error = str(raw_ev["error"])
+                    elif kind == "error":
+                        result_error = str(raw_ev.get("error") or "Agent error")
+                    elif kind == "process_exit":
+                        returncode = raw_ev.get("returncode")
+                        stderr_text = str(raw_ev.get("stderr") or "")
 
-            if sanitizer is not None:
-                rem = sanitizer.flush_chunk()
-                if rem:
-                    yield {"type": "text_delta", "text": rem}
+                if sanitizer is not None:
+                    rem = sanitizer.flush_chunk()
+                    if rem:
+                        yield {"type": "text_delta", "text": rem}
+
+                out_text = final_response or "".join(raw_parts)
+                ordered_steps = [steps_by_idx[k] for k in sorted(steps_by_idx)]
+                was_cancelled = bool((self._active_runs.get(scope_id) or {}).get("cancelled"))
+
+                if (
+                    attempt == 0
+                    and effective_backend == "docker"
+                    and bool(active_conv_id)
+                    and not was_cancelled
+                    and not out_text
+                    and not ordered_steps
+                    and (
+                        is_conversation_not_found_error(result_error)
+                        or is_conversation_not_found_error(stderr_text)
+                    )
+                ):
+                    logger.warning(
+                        "[%s] Conversation %s not found; retrying with a fresh session.",
+                        self.app_key or "toolbox",
+                        active_conv_id,
+                    )
+                    _cleanup_env_file()
+                    continue
+                break
 
             elapsed_raw = time.monotonic() - turn_started
             elapsed_s = round(elapsed_raw, 3)
             elapsed_ms = int(round(elapsed_raw * 1000))
-            out_text = final_response or "".join(raw_parts)
-            ordered_steps = [steps_by_idx[k] for k in sorted(steps_by_idx)]
-            was_cancelled = bool((self._active_runs.get(scope_id) or {}).get("cancelled"))
 
             if was_cancelled or (returncode in {137, 143, -9, -15} and not out_text and not result_error):
+                turn_completed = True
                 _ingest_feedback_once()
                 yield {
                     "type": "status",
@@ -941,6 +1213,7 @@ class ToolboxAgentRunner:
                     "content": out_text,
                     "model": resolved_model,
                     "conversation_id": conv_out,
+                    "conversation_reset": conversation_reset,
                     "auth_mode": auth_mode,
                     "duration_seconds": elapsed_s,
                     "elapsed_ms": elapsed_ms,
@@ -948,6 +1221,7 @@ class ToolboxAgentRunner:
                 return
 
             if result_error and not out_text:
+                turn_completed = True
                 _ingest_feedback_once()
                 yield {
                     "type": "error",
@@ -960,6 +1234,7 @@ class ToolboxAgentRunner:
                 return
 
             if returncode not in (0, None) and not out_text:
+                turn_completed = True
                 _ingest_feedback_once()
                 err_msg = stderr_text[-400:] if stderr_text else f"Agent exited with code {returncode}."
                 yield {
@@ -989,6 +1264,7 @@ class ToolboxAgentRunner:
                     "count": len(proposals),
                 }
 
+            turn_completed = True
             fb_count = _ingest_feedback_once()
             yield {
                 "type": "done",
@@ -998,6 +1274,7 @@ class ToolboxAgentRunner:
                 "proposals": proposals,
                 "malformed_proposals": malformed,
                 "conversation_id": conv_out,
+                "conversation_reset": conversation_reset,
                 "model": resolved_model,
                 "auth_mode": auth_mode,
                 "steps": ordered_steps,
@@ -1007,6 +1284,7 @@ class ToolboxAgentRunner:
                 "feedback_captured": fb_count,
             }
         except Exception as exc:
+            turn_completed = True
             elapsed_raw = time.monotonic() - turn_started
             msg = str(exc)
             yield {
@@ -1019,12 +1297,26 @@ class ToolboxAgentRunner:
             }
         finally:
             self._active_runs.pop(scope_id, None)
-            _ingest_feedback_once()
-            if env_file_path is not None:
+            if not turn_completed:
+                cancel_event.set()
+                if container_name:
+                    try:
+                        subprocess.run(
+                            ["docker", "kill", container_name],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL,
+                            timeout=5,
+                            check=False,
+                        )
+                    except (subprocess.SubprocessError, OSError):
+                        pass
+            if egress_proxy is not None:
                 try:
-                    env_file_path.unlink(missing_ok=True)
-                except OSError:
+                    await egress_proxy.close()
+                except Exception:
                     pass
+            _ingest_feedback_once()
+            _cleanup_env_file()
 
     async def run_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Alias for :meth:`stream_turn` matching legacy ``run_turn`` callers."""

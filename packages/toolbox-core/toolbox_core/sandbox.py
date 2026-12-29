@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import threading
 from collections.abc import Mapping, Sequence
@@ -16,12 +17,15 @@ from pathlib import Path
 from typing import Any
 
 from toolbox_core.config import find_monorepo_root
+from toolbox_core.egress_proxy import DEFAULT_RESTRICTED_NETWORK
 
 logger = logging.getLogger("toolbox_core.sandbox")
 
 DEFAULT_SANDBOX_MEMORY = "2g"
 DEFAULT_SANDBOX_CPUS = "1.5"
 DEFAULT_SANDBOX_PIDS_LIMIT = "256"
+DEFAULT_SANDBOX_TMPFS_SIZE = "256m"
+DEFAULT_SANDBOX_EGRESS = "open"
 KEEP_AWAKE_LABEL = "wake-hub.keep-awake=true"
 SANDBOX_BIN_CONTAINER_PATH = "/usr/local/toolbox-bin"
 
@@ -48,16 +52,164 @@ _SUB_CONFIG_FILES = (
 
 _FEEDBACK_LOCK = threading.Lock()
 _FEEDBACK_CACHE: dict[Path | None, Any] = {}
+_SAFE_CONVERSATION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{3,127}$")
+_SQLITE_HEADER = b"SQLite format 3\x00"
+
+
+def _copy_file_wal_safe(src_path: Path, dst_path: Path, *, mode: int = 0o600) -> None:
+    """Copy a file into ``dst_path`` atomically, using SQLite backup API if it is a SQLite DB."""
+    dst_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = dst_path.with_name(f".{dst_path.name}.{os.getpid()}.tmp")
+    is_sqlite = False
+    try:
+        with src_path.open("rb") as fh:
+            is_sqlite = fh.read(16) == _SQLITE_HEADER
+    except OSError:
+        is_sqlite = False
+
+    try:
+        if is_sqlite:
+            src_uri = f"file:{src_path}?mode=ro"
+            src_conn = sqlite3.connect(src_uri, uri=True, timeout=5.0)
+            try:
+                dst_conn = sqlite3.connect(str(tmp_path), timeout=5.0)
+                try:
+                    src_conn.backup(dst_conn)
+                finally:
+                    dst_conn.close()
+            finally:
+                src_conn.close()
+        else:
+            shutil.copy2(src_path, tmp_path)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, dst_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+def _copy_tree_no_symlinks(src_dir: Path, dst_dir: Path) -> None:
+    """Copy regular files recursively from ``src_dir`` to ``dst_dir`` without following symlinks."""
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for item in src_dir.iterdir():
+        if item.is_symlink():
+            continue
+        target = dst_dir / item.name
+        if item.is_dir():
+            _copy_tree_no_symlinks(item, target)
+        elif item.is_file():
+            shutil.copy2(item, target)
+
+
+def _migrate_summary_row(src_db: Path, dst_db: Path, conversation_id: str) -> None:
+    """Copy one conversation summary row from ``src_db`` (read-only) into ``dst_db``."""
+    if not src_db.is_file() or src_db.is_symlink():
+        return
+    src_conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=5.0)
+    try:
+        ddl_row = src_conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'"
+        ).fetchone()
+        if not ddl_row or not ddl_row[0]:
+            return
+        cur = src_conn.execute(
+            "SELECT * FROM conversation_summaries WHERE conversation_id = ?",
+            (conversation_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return
+        cols = [desc[0] for desc in (cur.description or ())]
+        if not cols:
+            return
+    finally:
+        src_conn.close()
+
+    dst_db.parent.mkdir(parents=True, exist_ok=True)
+    dst_conn = sqlite3.connect(str(dst_db), timeout=5.0)
+    try:
+        has_table = dst_conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'conversation_summaries'"
+        ).fetchone()
+        if not has_table:
+            dst_conn.execute(str(ddl_row[0]))
+        dst_cols = {
+            r[1] for r in dst_conn.execute("PRAGMA table_info(conversation_summaries)").fetchall()
+        }
+        shared_pairs = [(c, v) for c, v in zip(cols, row, strict=False) if c in dst_cols]
+        if not shared_pairs:
+            return
+        col_sql = ", ".join(f'"{c.replace(chr(34), chr(34) * 2)}"' for c, _ in shared_pairs)
+        placeholders = ", ".join("?" for _ in shared_pairs)
+        dst_conn.execute(
+            f"INSERT OR IGNORE INTO conversation_summaries ({col_sql}) VALUES ({placeholders})",
+            [v for _, v in shared_pairs],
+        )
+        dst_conn.commit()
+    finally:
+        dst_conn.close()
+
+
+def _migrate_legacy_conversation(src_cli: Path, dst_cli: Path, conversation_id: str) -> bool:
+    """Copy one pre-isolation ``agy`` conversation from ``src_cli`` into ``dst_cli`` if present."""
+    clean_id = (conversation_id or "").strip()
+    if not clean_id or not _SAFE_CONVERSATION_ID_RE.match(clean_id):
+        return False
+
+    dst_conv = dst_cli / "conversations" / f"{clean_id}.db"
+    if dst_conv.exists():
+        return False
+
+    src_conv = src_cli / "conversations" / f"{clean_id}.db"
+    if not src_conv.is_file() or src_conv.is_symlink():
+        return False
+
+    try:
+        _copy_file_wal_safe(src_conv, dst_conv, mode=0o600)
+
+        src_brain = src_cli / "brain" / clean_id
+        dst_brain = dst_cli / "brain" / clean_id
+        if src_brain.is_dir() and not src_brain.is_symlink() and not dst_brain.exists():
+            _copy_tree_no_symlinks(src_brain, dst_brain)
+
+        src_ann = src_cli / "annotations"
+        if src_ann.is_dir() and not src_ann.is_symlink():
+            dst_ann = dst_cli / "annotations"
+            for entry in src_ann.iterdir():
+                if (
+                    entry.is_file()
+                    and not entry.is_symlink()
+                    and (entry.name == clean_id or entry.name.startswith(f"{clean_id}."))
+                ):
+                    dst_ann.mkdir(parents=True, exist_ok=True)
+                    target = dst_ann / entry.name
+                    if not target.exists():
+                        shutil.copy2(entry, target)
+
+        _migrate_summary_row(
+            src_cli / "conversation_summaries.db",
+            dst_cli / "conversation_summaries.db",
+            clean_id,
+        )
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed migrating legacy conversation %s into %s: %s", clean_id, dst_cli, exc)
+        return False
 
 
 def prepare_isolated_oauth_dir(
     admin_gemini_dir: Path | str,
     dest_dir: Path | str,
+    *,
+    conversation_id: str = "",
 ) -> Path:
     """Copy only OAuth credential and config files into ``dest_dir``.
 
     Avoids SQLite/log lock contention (e.g. ``conversation_summaries.db`` and
-    ``cli.log``) when concurrent admin containers run simultaneously.
+    ``cli.log``) when concurrent admin containers run simultaneously. When
+    ``conversation_id`` is provided and missing from ``dest_dir``, performs a
+    one-time read-only copy of that single conversation from ``admin_gemini_dir``
+    if it still exists there (preserving pre-isolation topics seamlessly).
     """
     src = Path(admin_gemini_dir).expanduser()
     dst = Path(dest_dir).expanduser()
@@ -93,6 +245,9 @@ def prepare_isolated_oauth_dir(
         sp = src_cfg / fname
         if sp.is_file():
             shutil.copy2(sp, dst_cfg / fname)
+
+    if conversation_id:
+        _migrate_legacy_conversation(src_cli, dst_cli, conversation_id)
 
     return dst
 
@@ -176,12 +331,19 @@ def build_docker_sandbox_args(
     dns: Sequence[str] = ("1.1.1.1", "8.8.8.8"),
     extra_args: Sequence[str] = (),
     sandbox_bin_dir: Path | str | None = None,
+    egress_mode: str | None = None,
+    restricted_network: str | None = None,
+    proxy_url: str | None = None,
+    tmpfs_size: str | None = None,
 ) -> list[str]:
     """Build hardened ``docker run`` arguments for Personal Toolbox agent sandboxes.
 
     - Always adds ``--label wake-hub.keep-awake=true``.
-    - Honors ``TOOLBOX_SANDBOX_MEMORY``, ``TOOLBOX_SANDBOX_CPUS``, and
-      ``TOOLBOX_SANDBOX_PIDS_LIMIT`` environment overrides.
+    - Honors ``TOOLBOX_SANDBOX_MEMORY``, ``TOOLBOX_SANDBOX_CPUS``,
+      ``TOOLBOX_SANDBOX_PIDS_LIMIT``, and ``TOOLBOX_SANDBOX_EGRESS`` overrides.
+    - Enforces ``--memory-swap=<memory>`` and a bounded ``/tmp`` tmpfs mount.
+    - When ``egress_mode == "restricted"``, attaches to the ``--internal`` restricted
+      network and routes outbound API requests via ``proxy_url``.
     - Automatically bind-mounts ``~/.config/toolbox/sandbox-bin`` to
       ``/usr/local/toolbox-bin:ro`` whenever that host directory exists.
     """
@@ -199,6 +361,27 @@ def build_docker_sandbox_args(
         os.environ.get("TOOLBOX_SANDBOX_PIDS_LIMIT", "").strip()
         or (str(pids_limit).strip() if pids_limit is not None else "")
         or DEFAULT_SANDBOX_PIDS_LIMIT
+    )
+    eff_tmpfs = (
+        os.environ.get("TOOLBOX_SANDBOX_TMPFS_SIZE", "").strip()
+        or (str(tmpfs_size).strip() if tmpfs_size else "")
+        or DEFAULT_SANDBOX_TMPFS_SIZE
+    )
+    eff_egress = (
+        (egress_mode if egress_mode is not None else os.environ.get("TOOLBOX_SANDBOX_EGRESS", ""))
+        .strip()
+        .lower()
+        or DEFAULT_SANDBOX_EGRESS
+    )
+    is_restricted = eff_egress == "restricted"
+    eff_network = (
+        (
+            (restricted_network or "").strip()
+            or os.environ.get("TOOLBOX_SANDBOX_RESTRICTED_NETWORK", "").strip()
+            or DEFAULT_RESTRICTED_NETWORK
+        )
+        if is_restricted
+        else network
     )
 
     cmd: list[str] = [
@@ -219,19 +402,23 @@ def build_docker_sandbox_args(
                 continue
             cmd.extend(["--label", f"{clean_key}={val}"])
 
-    cmd.extend(["--network", network])
-    for server in dns:
-        clean_dns = str(server).strip()
-        if clean_dns:
-            cmd.extend(["--dns", clean_dns])
+    cmd.extend(["--network", eff_network])
+    if not is_restricted:
+        for server in dns:
+            clean_dns = str(server).strip()
+            if clean_dns:
+                cmd.extend(["--dns", clean_dns])
 
     cmd.extend(
         [
             "--cap-drop=ALL",
             "--security-opt=no-new-privileges",
             f"--memory={eff_memory}",
+            f"--memory-swap={eff_memory}",
             f"--cpus={eff_cpus}",
             f"--pids-limit={eff_pids}",
+            "--tmpfs",
+            f"/tmp:rw,noexec,nosuid,size={eff_tmpfs}",
         ]
     )
 
@@ -255,9 +442,17 @@ def build_docker_sandbox_args(
     for spec in formatted_mounts:
         cmd.extend(["-v", spec])
 
-    if env:
-        for key, val in env.items():
-            cmd.extend(["-e", f"{key}={val}"])
+    merged_env: dict[str, str] = dict(env or {})
+    if is_restricted and proxy_url:
+        merged_env.setdefault("HTTP_PROXY", proxy_url)
+        merged_env.setdefault("HTTPS_PROXY", proxy_url)
+        merged_env.setdefault("http_proxy", proxy_url)
+        merged_env.setdefault("https_proxy", proxy_url)
+        merged_env.setdefault("NO_PROXY", "localhost,127.0.0.1")
+        merged_env.setdefault("no_proxy", "localhost,127.0.0.1")
+
+    for key, val in merged_env.items():
+        cmd.extend(["-e", f"{key}={val}"])
 
     if env_file is not None and str(env_file).strip():
         cmd.extend(["--env-file", str(Path(env_file).expanduser())])
@@ -311,16 +506,23 @@ class StreamingProposalSanitizer:
 
     _TITLE_RE = re.compile(r'"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"')
 
-    def __init__(self, fence_tag: str) -> None:
+    def __init__(self, fence_tag: str, *, extra_fence_tags: Sequence[str] = ()) -> None:
         self.fence_tag = fence_tag.strip().lower()
-        self._marker = f"```{self.fence_tag}"
-        escaped = re.escape(self.fence_tag)
+        tags: list[str] = []
+        for raw_tag in (self.fence_tag, *extra_fence_tags):
+            clean = (raw_tag or "").strip().lower()
+            if clean and clean not in tags:
+                tags.append(clean)
+        self._tags: tuple[str, ...] = tuple(tags)
+        self._markers: tuple[str, ...] = tuple(f"```{t}" for t in tags)
+        self._marker = self._markers[0] if self._markers else "```"
+        tag_pattern = "|".join(re.escape(t) for t in tags) if tags else re.escape(self.fence_tag)
         self._complete_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{|\[))[\s\S]*?```",
+            rf"```(?:{tag_pattern})(?:[ \t]*(?:\r?\n|\{{|\[))[\s\S]*?(?:\r?\n[ \t]*```[ \t]*(?=\r?\n|$)|(?<=\}}|\])[ \t]*```)",
             re.IGNORECASE,
         )
         self._open_re = re.compile(
-            rf"```{escaped}(?:[ \t]*(?:\r?\n|\{{|\[|$))",
+            rf"```(?:{tag_pattern})(?:[ \t]*(?:\r?\n|\{{|\[|$))",
             re.IGNORECASE,
         )
         self._raw = ""
@@ -360,15 +562,21 @@ class StreamingProposalSanitizer:
             cleaned = cleaned[: open_match.start()]
             building = True
             pending += 1
-        elif not is_final:
+        elif not is_final and self._markers:
             lower = cleaned.lower()
-            max_len = min(len(self._marker), len(cleaned))
-            for k in range(max_len, 0, -1):
-                if self._marker.startswith(lower[-k:]):
-                    cleaned = cleaned[: len(cleaned) - k]
-                    if k >= min(6, len(self._marker)):
-                        building = True
-                    break
+            best_k = 0
+            best_marker_len = 0
+            for marker in self._markers:
+                max_len = min(len(marker), len(cleaned))
+                for k in range(max_len, best_k, -1):
+                    if marker.startswith(lower[-k:]):
+                        best_k = k
+                        best_marker_len = len(marker)
+                        break
+            if best_k > 0:
+                cleaned = cleaned[: len(cleaned) - best_k]
+                if best_k >= min(6, best_marker_len):
+                    building = True
 
         ev_sig = (building or pending > 0, pending, tuple(titles))
         proposal_event: dict[str, Any] | None = None

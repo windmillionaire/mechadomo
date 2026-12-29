@@ -76,7 +76,7 @@ Click any app for features, bridges, and details — or run `./setup.sh catalog 
 
 | | App | What It Does |
 | :---: | :--- | :--- |
-| <img src="apps/health-tracker/app/static/icon.svg" width="24" height="24" alt="" /> | [**Health Tracker**](apps/health-tracker/README.md) | Offline-capable PWA health logger, PII-scrubbed screenshot & lab PDF extractor, lag-aware correlations, N-of-1 habits & experiments, optional Web Push reminders, and 90-day doctor summaries. |
+| <img src="apps/health-tracker/app/static/icon.svg" width="24" height="24" alt="" /> | [**Health Tracker**](apps/health-tracker/README.md) | Offline-capable PWA health logger, locally regex-scrubbed digital lab PDF & consent-gated screenshot extractor, lag-aware pattern splits, N-of-1 habits & experiments, optional Web Push reminders, and 90-day doctor summaries. |
 | <img src="apps/focus-lab/app/static/icon.svg" width="24" height="24" alt="" /> | [**Focus Lab**](apps/focus-lab/README.md) | Timestamped focus/mood/energy/medication notebook with customizable button bars, 30-idea 7-day experiments & Habits deck, med-vs-no-med patterns, doctor summary, and AI Advisor sidebar. |
 
 ---
@@ -110,7 +110,7 @@ recurring task tracker with an AI Advisor.
 
 - **`packages/toolbox-core/`:** Shared Python backend + zero-build UI chassis (`toolbox_core.ui`, live `/_toolbox/lab` showcase), Google ID-token auth, CSRF guard, catalog-driven `⊞` Suite Switcher, internal bridges, hardened Docker sandbox args, structured Gemini extraction, and shared `ToolboxAgentRunner` / `ProposalRegistry` (10s Undo).
 - **`suite/` + `./setup.sh`:** Unified agent-first CLI for catalog/schema inspection, dry-run installs, one-shot `127.0.0.1` secret vault, rootless `systemd --user` lifecycle, allowlist user management, privacy-safe CSV parser scaffolding, app scaffolding, cloud deploy registry (`./setup.sh deploy`), WAL-safe backups/restores, and safe updates.
-- **`docker/` + `host/`:** Shared unprivileged `agy` sandbox container image — extensible via `.setup/sandbox.json`, `docker/agent.local.Dockerfile`, and `~/.config/toolbox/sandbox-bin` (mounted read-only at `/usr/local/toolbox-bin:ro`) — plus a Linux `iptables` egress firewall.
+- **`docker/` + `host/`:** Shared unprivileged `agy` sandbox container image — extensible via `.setup/sandbox.json`, `docker/agent.local.Dockerfile`, and `~/.config/toolbox/sandbox-bin` (mounted read-only at `/usr/local/toolbox-bin:ro`) — plus a root-installed Linux `iptables`/`ip6tables` egress firewall and opt-in strict `--internal` egress proxy mode (`TOOLBOX_SANDBOX_EGRESS=restricted`).
 - **`portal/` + `worker/` (Optional):** Cloud Run Wake Gate, Allowlist Admin & Feedback Inbox + Cloudflare Worker 530→wake router and edge Web Push hub for auto-sleeping cloud VMs.
 
 ---

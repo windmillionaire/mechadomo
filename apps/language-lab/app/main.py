@@ -52,7 +52,11 @@ from app.proposals import (
 from app.starter_decks import PRESET_CATALOG, get_placement_items
 from app.tz import resolve_request_tz, today_iso_in_tz
 from app.youtube import YouTubeCurator, YouTubeError, extract_youtube_id
-from toolbox_core.agent_runner import ToolboxAgentRunner, format_sse_event
+from toolbox_core.agent_runner import (
+    ToolboxAgentRunner,
+    format_recovery_transcript,
+    format_sse_event,
+)
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
@@ -145,7 +149,7 @@ class GoogleLoginPayload(BaseModel):
 
 
 class CreateProfilePayload(BaseModel):
-    preset_key: str = "barcelona_from_mx"
+    preset_key: str = "spanish_travel"
     name: str | None = None
     target_lang: str | None = None
     spoken_dialect: str | None = None
@@ -975,10 +979,11 @@ self.__TOOLBOX_SW__.extraFetchHandler = function handleLanguageTtsCache(event) {
         filename: str,
         user: dict[str, Any] = Depends(_current_user),
     ) -> FileResponse:
-        if not _SAFE_FILENAME_RE.match(filename):
+        if ".." in filename or "/" in filename or "\\" in filename or not _SAFE_FILENAME_RE.match(filename):
             raise HTTPException(status_code=400, detail="Invalid filename.")
-        path = (cfg.user_recordings_dir(user["id"]) / filename).resolve()
-        if not str(path).startswith(str(cfg.user_recordings_dir(user["id"]).resolve())) or not path.is_file():
+        rec_dir = cfg.user_recordings_dir(user["id"]).resolve()
+        path = (rec_dir / filename).resolve()
+        if not path.is_relative_to(rec_dir) or not path.is_file():
             raise HTTPException(status_code=404, detail="Recording not found.")
         return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
 
@@ -1434,6 +1439,16 @@ self.__TOOLBOX_SW__.extraFetchHandler = function handleLanguageTtsCache(event) {
             )
             return saved_msg, malformed
 
+        def _build_recovery_prompt() -> str:
+            prior = existing_msgs[:-1] if existing_msgs else []
+            transcript = format_recovery_transcript(prior)
+            base = (
+                f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
+                if custom_prompt
+                else msg_text
+            )
+            return f"{transcript}\n\n{base}" if transcript else base
+
         async def _sse() -> AsyncIterator[str]:
             sanitizer = StreamingProposalSanitizer()
             if isinstance(agy_runner, ToolboxAgentRunner):
@@ -1448,6 +1463,7 @@ self.__TOOLBOX_SW__.extraFetchHandler = function handleLanguageTtsCache(event) {
                     model=chosen_model,
                     effort=cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
                     active_tab=body.active_tab,
+                    fallback_prompt=_build_recovery_prompt,
                 )
             else:
                 stream_iter = agy_runner.run_turn(

@@ -8,7 +8,7 @@ import json
 import logging
 import re
 import threading
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from datetime import UTC, date, datetime, timedelta
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
@@ -54,9 +54,11 @@ from app.proposals import (
 )
 from app.push_client import PushClientError, WorkerPushClient, subscription_id_for_endpoint
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
+from toolbox_core.csv_safe import sanitize_csv_dict
 from toolbox_core.gemini_extract import ExtractionError, resolve_media_mime
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
@@ -67,6 +69,10 @@ logger = logging.getLogger("health_tracker.main")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 MAX_UPLOAD_BYTES = 12 * 1024 * 1024
 ALLOWED_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif"}
+_RAW_IMAGE_CONSENT_DETAIL = (
+    "Raw medical screenshots and scanned (image-only) PDFs cannot be text-scrubbed locally. "
+    "Confirm 'allow_raw_image=true' to send this raw image/PDF to Gemini."
+)
 
 
 # ── Pydantic Request Models ───────────────────────────────────────────────────
@@ -304,6 +310,7 @@ class OfflineQueueItem(BaseModel):
     image_data_url: str = ""
     image_name: str = ""
     keep_lab_file: bool = False
+    allow_raw_image: bool = False
 
 
 class BatchSyncRequest(BaseModel):
@@ -1454,7 +1461,7 @@ def create_health_app(
         buf = io.StringIO()
         writer = csv.DictWriter(buf, fieldnames=csv_fields)
         writer.writeheader()
-        writer.writerows(rows)
+        writer.writerows(sanitize_csv_dict(r) for r in rows)
         return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
 
     # ── Omni-Log (Text + Screenshot / Lab PDF + Offline Queue Sync) ───────────
@@ -1468,6 +1475,7 @@ def create_health_app(
         file_bytes: bytes | None = None,
         file_name: str = "",
         keep_lab_file: bool = False,
+        allow_raw_image: bool = False,
         use_ai: bool = True,
         request: Request | None = None,
     ) -> dict[str, Any]:
@@ -1498,8 +1506,11 @@ def create_health_app(
         is_image = has_file and not is_pdf
         if has_file and len(file_bytes or b"") > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=400, detail="Uploaded file exceeds 12 MB limit.")
-        if is_image and ext not in ALLOWED_IMAGE_EXTS:
-            ext = ".png"
+        if has_file and ext not in (ALLOWED_IMAGE_EXTS | {".pdf"}):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsupported file type '{ext or '(none)'}'. Upload a PNG, JPEG, WebP, GIF, HEIC image or PDF.",
+            )
 
         lab_text = ""
         if is_pdf and file_bytes:
@@ -1524,11 +1535,13 @@ def create_health_app(
 
         should_call_ai = use_ai and (has_file or local_parsed.get("needs_ai"))
         if should_call_ai:
+            scanned_pdf_fname = "upload.pdf" if (is_pdf and file_bytes and not lab_text.strip()) else ""
+            if (is_image or scanned_pdf_fname) and not allow_raw_image:
+                raise HTTPException(status_code=400, detail=_RAW_IMAGE_CONSENT_DETAIL)
             auth_mode = agy.auth_mode_for_role(user["role"])
             _check_usage_limits(db, cfg, user, auth_mode)
             active_meds = [m for m in db.list_meds(uid) if m.get("active")]
             img_fname = f"upload{ext}" if is_image else ""
-            scanned_pdf_fname = "upload.pdf" if (is_pdf and file_bytes and not lab_text.strip()) else ""
             prompt = build_omni_parse_prompt(
                 text=text,
                 default_date=eff_date,
@@ -1643,6 +1656,10 @@ def create_health_app(
         local_date = str(fields.get("local_date") or "")
         occurred_at = str(fields.get("occurred_at") or "")
         keep_lab_file = _parse_bool_flag(fields.get("keep_lab_file"), default=False)
+        allow_raw_image = _parse_bool_flag(
+            fields.get("allow_raw_image"),
+            default=_parse_bool_flag(request.query_params.get("allow_raw_image"), default=False),
+        )
         use_ai = _parse_bool_flag(fields.get("use_ai"), default=True)
         file_bytes: bytes | None = raw_bytes if (raw_bytes and raw_filename) else (raw_bytes or None)
         file_name = raw_filename
@@ -1656,6 +1673,7 @@ def create_health_app(
             file_bytes=file_bytes,
             file_name=file_name,
             keep_lab_file=keep_lab_file,
+            allow_raw_image=allow_raw_image,
             use_ai=use_ai,
             request=request,
         )
@@ -1688,6 +1706,7 @@ def create_health_app(
                     file_bytes=file_bytes,
                     file_name=file_name,
                     keep_lab_file=item.keep_lab_file,
+                    allow_raw_image=item.allow_raw_image,
                     use_ai=True,
                     request=request,
                 )
@@ -1844,15 +1863,19 @@ def create_health_app(
     async def _read_extract_request(
         request: Request,
         empty_detail: str,
-    ) -> tuple[bytes, str, str, str]:
+    ) -> tuple[bytes, str, str, str, bool]:
         fields, file_bytes, raw_mime, filename = await _parse_form_or_json_request(request)
         text = str(fields.get("text") or "")
+        allow_raw_image = _parse_bool_flag(
+            fields.get("allow_raw_image"),
+            default=_parse_bool_flag(request.query_params.get("allow_raw_image"), default=False),
+        )
         if len(file_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
         mime_type = resolve_media_mime(raw_mime, filename) if file_bytes else ""
         if not file_bytes and not text.strip():
             raise HTTPException(status_code=400, detail=empty_detail)
-        return file_bytes, mime_type, filename, text
+        return file_bytes, mime_type, filename, text, allow_raw_image
 
     def _get_extractor_method(method_name: str) -> Any:
         fn = getattr(extractor, method_name, None)
@@ -1865,12 +1888,13 @@ def create_health_app(
         request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename, text = await _read_extract_request(
+        file_bytes, mime_type, filename, text, allow_raw_image = await _read_extract_request(
             request, "Attach/paste a bottle photo or label text first."
         )
+        if file_bytes and not allow_raw_image:
+            raise HTTPException(status_code=400, detail=_RAW_IMAGE_CONSENT_DETAIL)
 
-        auth_mode = agy.auth_mode_for_role(user["role"])
-        _check_usage_limits(db, cfg, user, auth_mode)
+        _check_usage_limits(db, cfg, user, "api_key")
         try:
             res = await asyncio.to_thread(
                 extractor.extract,
@@ -1972,18 +1996,41 @@ def create_health_app(
         request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename, text = await _read_extract_request(
+        file_bytes, mime_type, filename, text, allow_raw_image = await _read_extract_request(
             request, "Attach/paste a MyChart screenshot, lab PDF, or lab text first."
         )
-        auth_mode = agy.auth_mode_for_role(user["role"])
-        _check_usage_limits(db, cfg, user, auth_mode)
+        is_pdf = bool(file_bytes) and (
+            mime_type == "application/pdf" or Path(filename or "").suffix.lower() == ".pdf"
+        )
+        send_bytes = file_bytes
+        send_mime = mime_type
+        send_filename = filename
+        send_text = text
+
+        if is_pdf:
+            try:
+                scrubbed_text = extract_pdf_text(file_bytes)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=f"Could not read PDF: {exc}") from exc
+            if scrubbed_text.strip():
+                # Digital PDF: locally scrubbed text only — send ZERO raw PDF bytes to Gemini.
+                send_bytes = b""
+                send_mime = ""
+                send_filename = ""
+                send_text = f"{text.strip()}\n\n{scrubbed_text}".strip() if text.strip() else scrubbed_text
+            elif not allow_raw_image:
+                raise HTTPException(status_code=400, detail=_RAW_IMAGE_CONSENT_DETAIL)
+        elif file_bytes and not allow_raw_image:
+            raise HTTPException(status_code=400, detail=_RAW_IMAGE_CONSENT_DETAIL)
+
+        _check_usage_limits(db, cfg, user, "api_key")
         try:
             res = await asyncio.to_thread(
                 _get_extractor_method("extract_lab"),
-                raw_bytes=file_bytes,
-                mime_type=mime_type,
-                filename=filename,
-                snippet_text=text,
+                raw_bytes=send_bytes,
+                mime_type=send_mime,
+                filename=send_filename,
+                snippet_text=send_text,
             )
         except (MedExtractionError, ExtractionError) as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -2025,7 +2072,15 @@ def create_health_app(
         target = (cfg.user_labs_dir(user["id"]) / safe_name).resolve()
         if target.parent != cfg.user_labs_dir(user["id"]).resolve() or not target.is_file():
             raise HTTPException(status_code=404, detail="Lab file not found.")
-        return FileResponse(target)
+        disp_name = safe_name.replace('"', "").replace("\r", "").replace("\n", "")
+        return FileResponse(
+            target,
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Disposition": f'attachment; filename="{disp_name}"',
+            },
+        )
 
     # ── Interventions & Playbook ──────────────────────────────────────────────
 
@@ -2071,11 +2126,12 @@ def create_health_app(
         request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename, text = await _read_extract_request(
+        file_bytes, mime_type, filename, text, allow_raw_image = await _read_extract_request(
             request, "Paste doctor advice, a screenshot, or a habit idea first."
         )
-        auth_mode = agy.auth_mode_for_role(user["role"])
-        _check_usage_limits(db, cfg, user, auth_mode)
+        if file_bytes and not allow_raw_image:
+            raise HTTPException(status_code=400, detail=_RAW_IMAGE_CONSENT_DETAIL)
+        _check_usage_limits(db, cfg, user, "api_key")
         try:
             res = await asyncio.to_thread(
                 _get_extractor_method("extract_intervention"),
@@ -2186,11 +2242,12 @@ def create_health_app(
         request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename, text = await _read_extract_request(
+        file_bytes, mime_type, filename, text, allow_raw_image = await _read_extract_request(
             request, "Attach/paste a discharge sheet, handout photo, or guide text first."
         )
-        auth_mode = agy.auth_mode_for_role(user["role"])
-        _check_usage_limits(db, cfg, user, auth_mode)
+        if file_bytes and not allow_raw_image:
+            raise HTTPException(status_code=400, detail=_RAW_IMAGE_CONSENT_DETAIL)
+        _check_usage_limits(db, cfg, user, "api_key")
         try:
             res = await asyncio.to_thread(
                 _get_extractor_method("extract_protocol"),
@@ -2322,22 +2379,26 @@ def create_health_app(
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
+        fallback_prompt: str | Callable[[], str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream normalized advisor events across ToolboxAgentRunner.stream_turn and test FakeRunners."""
         if hasattr(agy, "stream_turn") and callable(agy.stream_turn):
             acc_clean = ""
-            async for ev in agy.stream_turn(
-                prompt=prompt,
-                scope_id=scope_key,
-                turn_id=turn_id,
-                user_id=user_id,
-                user_role=user_role,
-                workspace_dir=workspace_dir,
-                conversation_id=conversation_id,
-                model=model,
-                effort=effort,
-                active_tab=active_tab,
-            ):
+            stream_kwargs: dict[str, Any] = {
+                "prompt": prompt,
+                "scope_id": scope_key,
+                "turn_id": turn_id,
+                "user_id": user_id,
+                "user_role": user_role,
+                "workspace_dir": workspace_dir,
+                "conversation_id": conversation_id,
+                "model": model,
+                "effort": effort,
+                "active_tab": active_tab,
+            }
+            if fallback_prompt is not None and isinstance(agy, ToolboxAgentRunner):
+                stream_kwargs["fallback_prompt"] = fallback_prompt
+            async for ev in agy.stream_turn(**stream_kwargs):
                 etype = ev.get("type")
                 if etype == "text_delta":
                     chunk = str(ev.get("text") or "")
@@ -2422,6 +2483,17 @@ def create_health_app(
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         turn_id = new_id("trn")
 
+        def _build_recovery_prompt() -> str:
+            full_prompt = build_advisor_prompt(
+                user_message=req.message.strip(),
+                profile=profile,
+                dashboard=dashboard,
+                is_followup=False,
+                custom_prompt=load_custom_prompt(cfg.data_dir),
+            )
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{full_prompt}" if transcript else full_prompt
+
         async def _stream():
             async for ev in _stream_agent_events(
                 scope_key=uid,
@@ -2434,6 +2506,7 @@ def create_health_app(
                 model=model,
                 effort=effort,
                 active_tab=req.active_tab,
+                fallback_prompt=_build_recovery_prompt,
             ):
                 if ev["type"] == "done":
                     clean_md = str(ev.get("clean_text") or "")

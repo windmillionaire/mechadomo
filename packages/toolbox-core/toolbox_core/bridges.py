@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import requests
 from fastapi import HTTPException, Request
@@ -50,9 +51,33 @@ _SECRET_KEY_FRAGMENTS = (
     "email",
 )
 _EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b")
-_SECRET_VALUE_RE = re.compile(
-    r"(?:AIza[0-9A-Za-z\-_]{20,}|ya29\.[0-9A-Za-z\-_]+|sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._\-]{12,})"
+_BENIGN_TOKEN_COUNTER_KEYS = frozenset(
+    {
+        "max_tokens",
+        "token_count",
+        "input_tokens",
+        "output_tokens",
+        "cached_tokens",
+        "total_tokens",
+        "monthly_token_limit",
+        "member_monthly_token_limit",
+        "app_monthly_token_limit",
+    }
 )
+_LOOPBACK_BRIDGE_HOSTNAMES = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+_SECRET_VALUE_RE = re.compile(
+    r"(?:AIza[0-9A-Za-z\-_]{20,}|ya29\.[0-9A-Za-z\-_]+|GOCSPX-[0-9A-Za-z\-_]{8,}|sk-[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._\-]{12,})"
+)
+
+
+def _is_loopback_bridge_url(raw_url: str) -> bool:
+    parsed = urlsplit(raw_url)
+    if parsed.scheme.lower() not in {"http", "https"}:
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    return host in _LOOPBACK_BRIDGE_HOSTNAMES
 
 
 def _extract_bridge_token(request: Request) -> str:
@@ -106,6 +131,9 @@ def fetch_internal_bridge(
     clean_token = (token or "").strip()
     if not clean_url or not clean_token:
         return None
+    if not _is_loopback_bridge_url(clean_url):
+        logger.warning("Refusing internal bridge request to non-loopback URL: %s", clean_url)
+        return None
 
     try:
         resp = requests.get(
@@ -113,6 +141,7 @@ def fetch_internal_bridge(
             params=dict(params) if params is not None else None,
             headers={INTERNAL_TOKEN_HEADER: clean_token},
             timeout=timeout,
+            allow_redirects=False,
         )
     except requests.RequestException as exc:
         logger.warning("Internal bridge request failed for %s: %s", clean_url, exc)
@@ -159,7 +188,9 @@ def build_context_envelope(
 
 
 def _is_secret_key(key: str) -> bool:
-    norm = re.sub(r"[^a-z0-9]+", "_", (key or "").strip().lower())
+    norm = re.sub(r"[^a-z0-9]+", "_", (key or "").strip().lower()).strip("_")
+    if norm in _BENIGN_TOKEN_COUNTER_KEYS:
+        return False
     return any(frag in norm for frag in _SECRET_KEY_FRAGMENTS)
 
 
@@ -537,8 +568,13 @@ def write_workspace_manifest(
     encoded = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(prefix=".manifest.", suffix=".tmp", dir=str(ws_path))
     try:
-        os.write(fd, encoded)
-    finally:
-        os.close(fd)
-    os.replace(tmp_name, target)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(encoded)
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return target

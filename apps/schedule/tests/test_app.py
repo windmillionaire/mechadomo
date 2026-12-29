@@ -17,8 +17,12 @@ from app.agent_runner import ScheduleAgentRunner
 from app.config import Settings
 from app.main import create_schedule_app
 from app.planner import analyze_horizon, compute_day_capacity, pack_tasks_into_days
-from app.prompts import StreamingProposalSanitizer, extract_proposals_from_response
-from app.proposals import build_proposal_registry
+from app.prompts import (
+    StreamingProposalSanitizer,
+    extract_proposals_from_response,
+    extract_proposals_with_malformed,
+)
+from app.proposals import PROPOSAL_FENCE_TAG, build_proposal_registry
 from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.ui import get_ui_version_hash
@@ -38,11 +42,10 @@ class FakeCoachRunner:
     def auth_mode_for_role(self, user_role: str) -> str:
         return "api_key"
 
-    async def run_turn(
+    async def stream_turn(
         self,
         *,
-        scope_key: str,
-        turn_id: str,
+        scope_id: str,
         user_id: str,
         user_role: str,
         workspace_dir: Path,
@@ -54,7 +57,7 @@ class FakeCoachRunner:
     ) -> AsyncIterator[dict[str, Any]]:
         self.calls.append(
             {
-                "scope_key": scope_key,
+                "scope_key": scope_id,
                 "user_id": user_id,
                 "prompt": prompt,
                 "conversation_id": conversation_id,
@@ -62,11 +65,22 @@ class FakeCoachRunner:
             }
         )
         text = self.responses.pop(0) if self.responses else "Done."
-        yield {"type": "delta", "content": text[: max(1, len(text) // 2)]}
-        yield {"type": "delta", "content": text}
+        sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
+        half, prop_ev = sanitizer.feed_snapshot(text[: max(1, len(text) // 2)])
+        yield {"type": "delta", "content": half}
+        if prop_ev:
+            yield {"type": "proposal_building", **prop_ev}
+        full, prop_ev2 = sanitizer.feed_snapshot(text)
+        yield {"type": "delta", "content": full}
+        if prop_ev2:
+            yield {"type": "proposal_building", **prop_ev2}
+        clean_md, proposals, malformed = extract_proposals_with_malformed(text, fence_tag=PROPOSAL_FENCE_TAG)
         yield {
             "type": "done",
             "content": text,
+            "clean_text": clean_md,
+            "proposals": proposals,
+            "malformed": malformed,
             "conversation_id": conversation_id or "conv_fake_1",
             "usage": {"input_tokens": 120, "output_tokens": 80, "total_tokens": 200},
             "steps": [],
@@ -990,3 +1004,66 @@ def test_proposals_apply_undo_batch_dismiss_and_expired_window(tmp_path: Path) -
     time.sleep(0.08)
     expired = short_client.post(f"/api/advisor/proposals/{ps_id}/undo")
     assert expired.status_code == 409
+
+
+def test_phase6_custom_prompt_guided_quotas_and_admin_usage(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from app.db import ScheduleDB
+
+    # 1. custom_prompt.md is loaded cleanly from cfg.data_dir (not data_dir / "custom_prompt.md" / "custom_prompt.md")
+    cfg = _make_settings(tmp_path / "cp")
+    (cfg.data_dir / "custom_prompt.md").write_text("Always schedule violin practice before 5pm.", encoding="utf-8")
+    runner = FakeCoachRunner(["Sounds great."])
+    app = create_schedule_app(cfg, coach_runner=runner)
+    client = TestClient(app)
+    assert client.post("/api/auth/dev").status_code == 200
+
+    th = client.post("/api/advisor/threads", json={"title": "Custom prompt"}).json()["thread"]
+    resp = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Plan my day"})
+    assert resp.status_code == 200
+    assert len(runner.calls) == 1
+    assert "Always schedule violin practice before 5pm." in runner.calls[0]["prompt"]
+
+    # 2. Admin GET /api/usage returns monthly usage + limits; anon -> 401; member -> 403
+    anon = TestClient(app)
+    assert anon.get("/api/usage").status_code == 401
+
+    usage_res = client.get("/api/usage")
+    assert usage_res.status_code == 200
+    u_body = usage_res.json()
+    assert u_body["app"]["total_tokens"] == 200
+    assert u_body["me"]["total_tokens"] == 200
+    assert "limits" in u_body
+
+    member_cfg = _make_settings(tmp_path / "mem", dev_email="teen@example.com")
+    member_app = create_schedule_app(member_cfg, coach_runner=FakeCoachRunner([]))
+    member_client = TestClient(member_app)
+    assert member_client.post("/api/auth/dev").status_code == 200
+    assert member_client.get("/api/usage").status_code == 403
+
+    # 3. Guided endpoints (/parse, /reality-check, /draft) enforce token & USD usage budgets (429)
+    q_cfg = replace(
+        _make_settings(tmp_path / "quota", dev_email="teen@example.com"),
+        member_monthly_usd_limit=0.05,
+        app_monthly_token_limit=5000,
+    )
+    q_app = create_schedule_app(q_cfg, coach_runner=FakeCoachRunner([]))
+    q_client = TestClient(q_app)
+    assert q_client.post("/api/auth/dev").status_code == 200
+
+    sess = q_client.post("/api/plan/sessions", json={"horizon_days": 3}).json()["session"]
+    sid = sess["id"]
+    q_db = ScheduleDB(q_cfg.db_path)
+    uid = q_db.upsert_user(email="teen@example.com", name="Teen", picture="", role="member")["id"]
+    q_db.record_usage(
+        uid,
+        workflow="guided_parse",
+        model="gemini-4-neon",
+        auth_mode="api_key",
+        usage={"input_tokens": 100, "output_tokens": 100, "estimated_usd": 0.06},
+    )
+
+    assert q_client.post(f"/api/plan/sessions/{sid}/parse", json={"brain_dump": "Math homework"}).status_code == 429
+    assert q_client.post(f"/api/plan/sessions/{sid}/reality-check", json={}).status_code == 429
+    assert q_client.post(f"/api/plan/sessions/{sid}/draft", json={}).status_code == 429

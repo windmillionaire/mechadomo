@@ -2446,4 +2446,147 @@ def test_makita_chassis_bootstrap_and_agent_kernel_contract(tmp_path: Path) -> N
     assert runner.write_manifest is True
 
 
+def test_phase6_participant_permissions_url_sanitization_and_upload_headers(tmp_path: Path) -> None:
+    from app import uploads as travel_uploads
+    from toolbox_core import uploads as core_uploads
+
+    assert travel_uploads.UploadError is core_uploads.UploadError
+
+    cfg = _make_settings(tmp_path)
+    app = create_travel_app(cfg, runner=FakeRunner())
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Admin", "admin")
+    member = _sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+
+    trip = admin.post(
+        "/api/trips",
+        headers=CSRF_HEADERS,
+        json={"title": "Alpine Trip", "member_emails": ["alice@example.com"]},
+    ).json()["trip"]
+    tid = trip["id"]
+
+    # Admin creates a board, an unbooked schedule item, and an upload
+    admin_board = admin.post(
+        f"/api/trips/{tid}/artifacts",
+        headers=CSRF_HEADERS,
+        json={"template_type": "notes_summary", "title": "Admin Notes", "summary": "Top-level plan"},
+    ).json()["artifact"]
+    admin_item = admin.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "Admin Museum Visit",
+            "day_date": "2026-07-01",
+            "booking_status": "idea",
+            "booking_url": "javascript:alert(1)",
+        },
+    ).json()["item"]
+    assert admin_item["booking_url"] == ""
+
+    admin_up = admin.post(
+        f"/api/trips/{tid}/uploads",
+        headers=CSRF_HEADERS,
+        files={"files": ("admin-ticket.pdf", b"%PDF-1.4 ticket", "application/pdf")},
+    ).json()["uploads"][0]
+
+    # 1. Member receives HTTP 403 trying to edit admin's board, edit admin's schedule item, or delete admin's upload
+    assert (
+        member.patch(
+            f"/api/trips/{tid}/artifacts/{admin_board['id']}",
+            headers=CSRF_HEADERS,
+            json={"title": "Hijacked Title"},
+        ).status_code
+        == 403
+    )
+    assert (
+        member.patch(
+            f"/api/trips/{tid}/schedule/items/{admin_item['id']}",
+            headers=CSRF_HEADERS,
+            json={"title": "Hijacked Item"},
+        ).status_code
+        == 403
+    )
+    assert member.delete(f"/api/trips/{tid}/uploads/{admin_up['id']}", headers=CSRF_HEADERS).status_code == 403
+
+    # Member CAN edit/delete their own board, schedule item, and upload
+    member_item = member.post(
+        f"/api/trips/{tid}/schedule/items",
+        headers=CSRF_HEADERS,
+        json={
+            "title": "Alice Cafe",
+            "day_date": "2026-07-01",
+            "booking_status": "idea",
+            "booking_url": "https://cafe.example.com",
+        },
+    ).json()["item"]
+    assert member_item["booking_url"] == "https://cafe.example.com"
+    m_patch = member.patch(
+        f"/api/trips/{tid}/schedule/items/{member_item['id']}",
+        headers=CSRF_HEADERS,
+        json={"booking_url": "data:text/html,<script>x</script>"},
+    )
+    assert m_patch.status_code == 200
+    assert m_patch.json()["item"]["booking_url"] == ""
+
+    # 2. apply-proposal with replace_unbooked=True by member clears ONLY member's unbooked item (keeps admin's!)
+    prop = member.post(
+        f"/api/trips/{tid}/artifacts",
+        headers=CSRF_HEADERS,
+        json={
+            "template_type": "day_plan_proposal",
+            "stage": "schedule",
+            "title": "Member Proposal",
+            "data": {
+                "days": [
+                    {
+                        "id": "d1",
+                        "day_date": "2026-07-01",
+                        "blocks": [
+                            {
+                                "id": "b1",
+                                "title": "River Cruise",
+                                "booking_url": "javascript:void(0)",
+                            }
+                        ],
+                    }
+                ]
+            },
+        },
+    ).json()["artifact"]
+    applied = member.post(
+        f"/api/trips/{tid}/schedule/apply-proposal",
+        headers=CSRF_HEADERS,
+        json={"artifact_id": prop["id"], "replace_unbooked": True},
+    )
+    assert applied.status_code == 200
+    titles_on_day = {it["title"]: it for it in applied.json()["schedule_items"] if it["day_date"] == "2026-07-01"}
+    assert "Admin Museum Visit" in titles_on_day  # admin's unbooked item preserved!
+    assert "Alice Cafe" not in titles_on_day  # member's own unbooked item replaced!
+    assert titles_on_day["River Cruise"]["booking_url"] == ""
+
+    # 3. create_decision & patch_decision sanitize booking_url via _clean_url
+    dec = admin.post(
+        f"/api/trips/{tid}/decisions",
+        headers=CSRF_HEADERS,
+        json={"stage": "stays", "title": "Hotel Peak", "booking_url": "javascript:alert(2)"},
+    ).json()["decision"]
+    assert dec["booking_url"] == ""
+    dec_ok = admin.patch(
+        f"/api/trips/{tid}/decisions/{dec['id']}",
+        headers=CSRF_HEADERS,
+        json={"booking_url": "https://hotel.example.com/book"},
+    ).json()["decision"]
+    assert dec_ok["booking_url"] == "https://hotel.example.com/book"
+    dec_bad = admin.patch(
+        f"/api/trips/{tid}/decisions/{dec['id']}",
+        headers=CSRF_HEADERS,
+        json={"booking_url": "ftp://evil.example.com"},
+    ).json()["decision"]
+    assert dec_bad["booking_url"] == ""
+
+    # 4. Upload FileResponse includes X-Content-Type-Options: nosniff
+    dl = member.get(f"/api/trips/{tid}/uploads/{admin_up['filename']}")
+    assert dl.status_code == 200
+    assert dl.headers.get("x-content-type-options") == "nosniff"
+
+
 

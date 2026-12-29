@@ -277,13 +277,21 @@ def test_portal_feedback_ingest_dedupe_merge_and_admin_triage(tmp_path: Path) ->
 
     # Non-super-admin cannot see feedback counts or admin feedback endpoints
     fam = TestClient(client.app)
-    fam_login = fam.post("/api/auth/google", json={"credential": "valid:family@example.com"})
+    fam_login = fam.post(
+        "/api/auth/google",
+        json={"credential": "valid:family@example.com"},
+        headers={"X-Requested-With": "WakeHub"},
+    )
     assert fam_login.status_code == 200
     assert "feedback_counts" not in fam_login.json()
     assert fam.get("/api/admin/feedback").status_code == 403
 
     # Super-admin sees feedback counts and full merged item
-    sup_login = client.post("/api/auth/google", json={"credential": "valid:super@example.com"})
+    sup_login = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:super@example.com"},
+        headers={"X-Requested-With": "WakeHub"},
+    )
     assert sup_login.status_code == 200
     assert sup_login.json()["feedback_counts"]["new"] == 1
     assert sup_login.json()["feedback_counts"]["user_requests_open"] == 1
@@ -791,3 +799,47 @@ def test_resolve_and_list_feedback_remote_wake_hub_mode(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_ingest_turn_feedback_rejects_symlinks_and_caps_oversized_files(tmp_path: Path) -> None:
+    outbox = tmp_path / "outbox"
+    outbox.mkdir()
+
+    # Symlink to an external file must be rejected via O_NOFOLLOW / is_symlink().
+    secret_file = tmp_path / "host_secret.jsonl"
+    secret_file.write_text(
+        json.dumps(
+            {
+                "category": "bug_or_parser",
+                "severity": "high",
+                "trigger": "agent_observation",
+                "title": "Leaked host file",
+                "detail": "Should never be ingested",
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    fb_dir = tmp_path / "fb-symlink"
+    fb_dir.mkdir()
+    (fb_dir / "events.jsonl").symlink_to(secret_file)
+    assert ingest_turn_feedback(fb_dir, app_key="spending", outbox_dir=outbox) == 0
+    assert list(outbox.glob("*.json")) == []
+
+    # Oversized events file is capped cleanly without OOM or crash.
+    fb_big = tmp_path / "fb-big"
+    fb_big.mkdir()
+    valid_line = (
+        json.dumps(
+            {
+                "category": "missing_tool",
+                "severity": "low",
+                "trigger": "agent_observation",
+                "title": "First valid line",
+                "detail": "Still parsed safely.",
+            }
+        )
+        + "\n"
+    )
+    (fb_big / "events.jsonl").write_text(valid_line + ("x" * (200 * 1024)), encoding="utf-8")
+    assert ingest_turn_feedback(fb_big, app_key="spending", outbox_dir=outbox) == 1

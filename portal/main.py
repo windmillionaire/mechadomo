@@ -3,7 +3,11 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+import math
 import re
+import threading
+import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -14,7 +18,6 @@ from pydantic import BaseModel, ConfigDict
 
 from portal.auth import (
     SESSION_COOKIE,
-    SESSION_MAX_AGE,
     AuthError,
     SessionSigner,
     verify_google_credential,
@@ -82,6 +85,78 @@ def _render_portal_html(filename: str, static_url: Callable[[str], str]) -> HTML
     )
 
 
+DEFAULT_RATE_LIMITS: dict[str, tuple[int, float]] = {
+    "auth": (20, 60.0),
+    "wake": (10, 60.0),
+    "status": (120, 60.0),
+}
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe in-memory sliding-window rate limiter keyed by caller identity."""
+
+    def __init__(
+        self,
+        *,
+        clock: Callable[[], float] | None = None,
+        max_keys: int = 2048,
+    ) -> None:
+        self._clock = clock or time.monotonic
+        self._max_keys = max(64, max_keys)
+        self._lock = threading.Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check_and_record(self, key: str, *, limit: int, window_sec: float) -> tuple[bool, int]:
+        """Record a request if under ``limit`` in the last ``window_sec``.
+
+        Returns ``(allowed, retry_after_sec)``.
+        """
+        if limit <= 0 or window_sec <= 0:
+            return True, 0
+        now = self._clock()
+        cutoff = now - window_sec
+        with self._lock:
+            bucket = self._buckets.get(key)
+            if bucket is None:
+                if len(self._buckets) >= self._max_keys:
+                    stale = [k for k, dq in self._buckets.items() if not dq or dq[-1] <= cutoff]
+                    for k in stale:
+                        del self._buckets[k]
+                    if len(self._buckets) >= self._max_keys:
+                        oldest_key = min(
+                            self._buckets,
+                            key=lambda k: self._buckets[k][-1] if self._buckets[k] else 0.0,
+                        )
+                        del self._buckets[oldest_key]
+                bucket = deque()
+                self._buckets[key] = bucket
+            while bucket and bucket[0] <= cutoff:
+                bucket.popleft()
+            if len(bucket) >= limit:
+                retry_after = max(1, math.ceil(bucket[0] + window_sec - now))
+                return False, retry_after
+            bucket.append(now)
+            return True, 0
+
+    def reset(self) -> None:
+        with self._lock:
+            self._buckets.clear()
+
+
+def _client_ip(request: Request) -> str:
+    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
+    if cf_ip:
+        return cf_ip
+    xff = (request.headers.get("x-forwarded-for") or "").strip()
+    if xff:
+        first = xff.split(",", 1)[0].strip()
+        if first:
+            return first
+    if request.client and request.client.host:
+        return request.client.host.strip()
+    return "unknown"
+
+
 class GoogleAuthRequest(BaseModel):
     credential: str
 
@@ -125,6 +200,8 @@ def create_app(
     health_prober: Callable[[dict[str, str], float], dict[str, bool]] | None = None,
     google_verifier: Callable[[str, str], dict[str, str]] | None = None,
     catalog_root: Path | None = None,
+    rate_limiter: SlidingWindowRateLimiter | None = None,
+    rate_limits: dict[str, tuple[int, float]] | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     cfg.validate_runtime()
@@ -138,6 +215,7 @@ def create_app(
         gcs_object=cfg.gcs_object,
         local_path=cfg.local_config_file,
         cache_ttl_sec=cfg.config_cache_ttl_sec,
+        allow_loopback_health_url=not cfg.secure_cookies,
     )
     fb_store = feedback_store or FeedbackStore(
         gcs_bucket=cfg.gcs_bucket,
@@ -149,10 +227,27 @@ def create_app(
     prober = health_prober or probe_health_urls
     verifier = google_verifier or verify_google_credential
     signer = SessionSigner(cfg.app_secret_key)
+    limiter = rate_limiter or SlidingWindowRateLimiter()
+    effective_rate_limits = {**DEFAULT_RATE_LIMITS, **(rate_limits or {})}
 
     app = FastAPI(title=cfg.hub_title, docs_url=None, redoc_url=None)
+    app.state.rate_limiter = limiter
     mount_toolbox_ui(app)
     static_url = mount_app_static(app, STATIC_DIR)
+
+    def _enforce_rate_limit(bucket_name: str, subject: str) -> None:
+        limit, window_sec = effective_rate_limits.get(bucket_name, (0, 0.0))
+        allowed, retry_after = limiter.check_and_record(
+            f"{bucket_name}:{subject}",
+            limit=limit,
+            window_sec=window_sec,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Please try again shortly.",
+                headers={"Retry-After": str(retry_after)},
+            )
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -209,7 +304,7 @@ def create_app(
             claims = signer.verify_session(raw)
             if claims and _is_authorized(claims["email"], snap):
                 return claims, snap
-            response.delete_cookie(SESSION_COOKIE, path="/")
+            signer.clear_session_cookie(response, secure=cfg.secure_cookies)
         if not cfg.secure_cookies and cfg.dev_bypass_email:
             email = cfg.dev_bypass_email
             if _is_authorized(email, snap):
@@ -259,8 +354,13 @@ def create_app(
             "accents": catalog_apps,
         }
 
-    @app.post("/api/auth/google")
-    def auth_google(body: GoogleAuthRequest, response: Response) -> dict[str, Any]:
+    @app.post("/api/auth/google", dependencies=[Depends(require_csrf)])
+    def auth_google(
+        body: GoogleAuthRequest,
+        request: Request,
+        response: Response,
+    ) -> dict[str, Any]:
+        _enforce_rate_limit("auth", _client_ip(request))
         try:
             profile = verifier(body.credential, cfg.google_oauth_client_id)
         except AuthError as exc:
@@ -273,20 +373,12 @@ def create_app(
             )
 
         token = signer.sign_session(profile["email"], profile["name"], profile["picture"])
-        response.set_cookie(
-            key=SESSION_COOKIE,
-            value=token,
-            max_age=SESSION_MAX_AGE,
-            httponly=True,
-            secure=cfg.secure_cookies,
-            samesite="lax",
-            path="/",
-        )
+        signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
         return _session_payload(profile, snap)
 
     @app.post("/api/auth/logout", dependencies=[Depends(require_csrf)])
     def auth_logout(response: Response) -> dict[str, bool]:
-        response.delete_cookie(SESSION_COOKIE, path="/")
+        signer.clear_session_cookie(response, secure=cfg.secure_cookies)
         return {"ok": True}
 
     @app.get("/api/me")
@@ -298,9 +390,11 @@ def create_app(
 
     @app.get("/api/status")
     def api_status(
+        request: Request,
         session: tuple[dict[str, str], ConfigSnapshot] = Depends(current_session),
     ) -> dict[str, Any]:
         user, snap = session
+        _enforce_rate_limit("status", f"{user['email']}:{_client_ip(request)}")
         is_super = cfg.is_super_admin(user["email"])
         try:
             vm_status = vm_ctrl.get_status()
@@ -324,9 +418,11 @@ def create_app(
 
     @app.post("/api/wake", dependencies=[Depends(require_csrf)])
     def api_wake(
+        request: Request,
         session: tuple[dict[str, str], ConfigSnapshot] = Depends(current_session),
     ) -> dict[str, str]:
-        _user, _snap = session
+        user, _snap = session
+        _enforce_rate_limit("wake", f"{user['email']}:{_client_ip(request)}")
         try:
             vm_status = vm_ctrl.start()
         except RuntimeError as exc:
@@ -378,6 +474,7 @@ def create_app(
                 apps=body.apps,
                 updated_by=user["email"],
                 expected_generation=body.generation,
+                allow_loopback_health_url=not cfg.secure_cookies,
             )
         except ConfigValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

@@ -1545,7 +1545,12 @@ class ScheduleDB:
         in_tok = int(u.get("input_tokens") or 0)
         out_tok = int(u.get("output_tokens") or 0)
         tot_tok = int(u.get("total_tokens") or (in_tok + out_tok))
-        est_usd = float(u.get("estimated_usd") or 0.0)
+        raw_usd = u.get("estimated_usd") if u.get("estimated_usd") is not None else u.get("est_usd")
+        est_usd = (
+            round(float(raw_usd), 5)
+            if raw_usd is not None
+            else round(((in_tok * 1.25 + out_tok * 5.0) / 1_000_000), 5)
+        )
         with self._connect() as conn:
             conn.execute(
                 """

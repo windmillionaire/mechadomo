@@ -134,7 +134,6 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
             {"symbol": "AVGO", "name": "Broadcom", "weight_pct": 1.6},
             {"symbol": "TSLA", "name": "Tesla", "weight_pct": 1.5},
             {"symbol": "AMD", "name": "AMD", "weight_pct": 0.42},
-            {"symbol": "MU", "name": "Micron Technology", "weight_pct": 0.24},
             {"symbol": "INTC", "name": "Intel", "weight_pct": 0.20},
         ],
     },
@@ -158,8 +157,9 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
             {"symbol": "NVDA", "name": "NVIDIA", "weight_pct": 6.1},
             {"symbol": "AMZN", "name": "Amazon", "weight_pct": 3.9},
             {"symbol": "META", "name": "Meta Platforms", "weight_pct": 2.6},
+            {"symbol": "GOOGL", "name": "Alphabet", "weight_pct": 2.2},
             {"symbol": "AVGO", "name": "Broadcom", "weight_pct": 1.8},
-            {"symbol": "MU", "name": "Micron Technology", "weight_pct": 0.27},
+            {"symbol": "TSLA", "name": "Tesla", "weight_pct": 1.6},
         ],
     },
     "QQQ": {
@@ -181,8 +181,8 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
             {"symbol": "AMZN", "name": "Amazon", "weight_pct": 5.2},
             {"symbol": "META", "name": "Meta Platforms", "weight_pct": 4.5},
             {"symbol": "TSLA", "name": "Tesla", "weight_pct": 3.2},
+            {"symbol": "GOOGL", "name": "Alphabet", "weight_pct": 2.8},
             {"symbol": "AMD", "name": "AMD", "weight_pct": 1.3},
-            {"symbol": "MU", "name": "Micron Technology", "weight_pct": 0.78},
             {"symbol": "QCOM", "name": "Qualcomm", "weight_pct": 1.1},
         ],
     },
@@ -194,7 +194,6 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
             {"symbol": "AVGO", "name": "Broadcom", "weight_pct": 8.0},
             {"symbol": "AMD", "name": "AMD", "weight_pct": 5.2},
             {"symbol": "TXN", "name": "Texas Instruments", "weight_pct": 5.0},
-            {"symbol": "MU", "name": "Micron Technology", "weight_pct": 4.8},
             {"symbol": "QCOM", "name": "Qualcomm", "weight_pct": 4.6},
             {"symbol": "ASML", "name": "ASML", "weight_pct": 4.5},
             {"symbol": "AMAT", "name": "Applied Materials", "weight_pct": 4.4},
@@ -239,7 +238,7 @@ FALLBACK_ETF_PROFILES: dict[str, dict[str, Any]] = {
             {"symbol": "AAPL", "name": "Apple", "weight_pct": 4.0},
             {"symbol": "MSFT", "name": "Microsoft", "weight_pct": 3.7},
             {"symbol": "NVDA", "name": "NVIDIA", "weight_pct": 3.5},
-            {"symbol": "MU", "name": "Micron Technology", "weight_pct": 0.15},
+            {"symbol": "AMZN", "name": "Amazon", "weight_pct": 2.1},
         ],
     },
 }
@@ -428,8 +427,8 @@ class MarketDataService:
                 meta = self._http_get_json(f"https://api.tiingo.com/tiingo/daily/{urllib.parse.quote(tsym)}", headers=headers, timeout=8)
                 if isinstance(meta, dict) and meta.get("name"):
                     name = str(meta["name"]).strip()
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("Tiingo metadata lookup skipped for %s: %s", symbol, exc)
 
         # Fetch 3-year weekly adjusted closes (or recent 10d daily close if we only need an EOD quote for a mutual fund)
         if need_meta or quote_price is None:
@@ -606,8 +605,8 @@ class MarketDataService:
                 curr = fi.get("currency") if isinstance(fi, dict) else getattr(fi, "currency", None)
                 if curr:
                     currency = str(curr)
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("yfinance fast_info lookup skipped for %s: %s", symbol, exc)
 
         # Fallback recent close via 5d history if fast_info didn't return a price
         if quote_price is None:
@@ -617,8 +616,8 @@ class MarketDataService:
                     last_close = float(h5["Close"].dropna().iloc[-1])
                     if math.isfinite(last_close) and last_close > 0:
                         quote_price = round(last_close, 4)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("yfinance 5d history fallback failed for %s: %s", symbol, exc)
 
         # 2. Metadata & analytics (refresh every 24h or when explicitly requested & missing)
         need_meta = (
@@ -659,8 +658,8 @@ class MarketDataService:
                         rp = info.get("regularMarketPrice") or info.get("previousClose") or info.get("navPrice")
                         if rp is not None and math.isfinite(float(rp)) and float(rp) > 0:
                             quote_price = round(float(rp), 4)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("yfinance info metadata failed for %s: %s", symbol, exc)
 
             # Weekly 3y returns for deterministic volatility, max drawdown, and correlation math
             try:
@@ -681,8 +680,8 @@ class MarketDataService:
                                 for idx, val in rets.items()
                                 if math.isfinite(float(val))
                             ][-156:]
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.debug("yfinance 3y weekly history failed for %s: %s", symbol, exc)
 
             # ETF top holdings & sector weights for indirect overlap analysis
             if quote_type.upper() in {"ETF", "MUTUALFUND", ""} or symbol in FALLBACK_ETF_PROFILES:
@@ -717,8 +716,8 @@ class MarketDataService:
                                     clean_sw[label] = round(vf * 100.0 if vf <= 1.0 else vf, 2)
                             if clean_sw:
                                 sector_weights = clean_sw
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug("yfinance funds_data lookup skipped for %s: %s", symbol, exc)
 
         # Enrich with curated fallback if Yahoo didn't populate ETF top holdings / sectors
         if symbol in FALLBACK_ETF_PROFILES:

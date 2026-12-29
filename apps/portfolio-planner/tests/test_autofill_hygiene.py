@@ -169,9 +169,9 @@ def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:
         thread_id=thread["id"],
         message_id=msg["id"],
         action="create_whatif",
-        title="Save MU flyer",
-        summary="Save 1.5% MU flyer.",
-        payload={"name": "MU 1.5%", "ticker": "MU", "sizing_value": 1.5},
+        title="Save NVDA flyer",
+        summary="Save 1.5% NVDA flyer.",
+        payload={"name": "NVDA 1.5%", "ticker": "NVDA", "sizing_value": 1.5},
     )
     batch = client.post(
         "/api/chat/proposals/batch-apply",

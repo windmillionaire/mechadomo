@@ -324,6 +324,7 @@ CREATE TABLE IF NOT EXISTS usage_logs (
     output_tokens INTEGER NOT NULL DEFAULT 0,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
     total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
     duration_seconds REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL
 );
@@ -391,6 +392,7 @@ class Database:
             ("rebalance_plans", "cash_withdraw_usd", "REAL NOT NULL DEFAULT 0.0"),
             ("chat_proposals", "undo_payload_json", "TEXT NOT NULL DEFAULT ''"),
             ("chat_proposals", "meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("usage_logs", "cost_usd", "REAL NOT NULL DEFAULT 0.0"),
         ]
         for table, col, col_def in migrations:
             cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -2185,6 +2187,17 @@ class Database:
                 return None
         return self.get_chat_proposal(user_id, proposal_id)
 
+    @staticmethod
+    def _estimate_cost_usd(usage: dict[str, Any], model: str) -> float:
+        inp = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
+        out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
+        cached = int(usage.get("cached_tokens") or 0)
+        uncached = max(0, inp - cached)
+        low_m = (model or "").lower()
+        if "neon" in low_m or "pro" in low_m:
+            return round((uncached * 1.25 + cached * 0.3125 + out * 10.0) / 1_000_000.0, 6)
+        return round((uncached * 0.30 + cached * 0.075 + out * 2.50) / 1_000_000.0, 6)
+
     def log_usage(
         self,
         *,
@@ -2196,19 +2209,26 @@ class Database:
         model: str,
         usage: dict[str, Any],
         duration_seconds: float,
+        cost_usd: float | None = None,
     ) -> None:
         inp = int(usage.get("input_tokens") or usage.get("prompt_tokens") or 0)
         out = int(usage.get("output_tokens") or usage.get("completion_tokens") or 0)
         cached = int(usage.get("cached_tokens") or 0)
         tot = int(usage.get("total_tokens") or (inp + out))
+        if cost_usd is not None:
+            est_cost = float(cost_usd)
+        elif usage.get("cost_usd") is not None:
+            est_cost = float(usage["cost_usd"])
+        else:
+            est_cost = self._estimate_cost_usd(usage, model)
         with self._conn() as conn:
             conn.execute(
                 """
                 INSERT INTO usage_logs (
                     id, user_id, email, user_role, auth_mode, workflow, model,
                     input_tokens, output_tokens, cached_tokens, total_tokens,
-                    duration_seconds, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    cost_usd, duration_seconds, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id("usg"),
@@ -2222,16 +2242,37 @@ class Database:
                     out,
                     cached,
                     tot,
+                    round(max(0.0, est_cost), 6),
                     round(float(duration_seconds), 2),
                     utc_now(),
                 ),
             )
 
-    def monthly_token_usage(self, user_id: str) -> int:
+    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
         prefix = datetime.now(UTC).strftime("%Y-%m")
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(SUM(total_tokens), 0) AS t FROM usage_logs WHERE user_id = ? AND created_at LIKE ?",
-                (user_id, f"{prefix}%"),
-            ).fetchone()
-            return int(row["t"] or 0)
+            if user_id:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
+                    FROM usage_logs WHERE user_id = ? AND created_at LIKE ?
+                    """,
+                    (user_id, f"{prefix}%"),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
+                    FROM usage_logs WHERE created_at LIKE ?
+                    """,
+                    (f"{prefix}%",),
+                ).fetchone()
+            return {
+                "total_tokens": int(row["total_tokens"] or 0),
+                "total_cost_usd": round(float(row["total_cost_usd"] or 0.0), 6),
+            }
+
+    def monthly_token_usage(self, user_id: str) -> int:
+        return int(self.monthly_usage(user_id)["total_tokens"])

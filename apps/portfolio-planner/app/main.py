@@ -29,7 +29,6 @@ from app.portfolio_engine import (
     analyze_whatif_scenario,
     apply_completed_plan_as_interim_snapshots,
     compute_portfolio_overview,
-    generate_rebalance_plan,
 )
 from app.privacy import (
     extract_pdf_text,
@@ -52,10 +51,12 @@ from app.proposals import (
 )
 from app.reminders import compute_review_status, generate_review_ics
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.bridges import BridgeHub, verify_internal_bridge_request
 from toolbox_core.config import touch_activity
+from toolbox_core.csv_safe import sanitize_csv_row
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
 from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
@@ -214,21 +215,6 @@ class StageRowsRequest(BaseModel):
     holdings: list[HoldingPayload] = Field(..., min_length=1)
 
 
-class RebalancePreviewRequest(BaseModel):
-    mode: str = "full_tax_aware"
-    new_cash_usd: float = Field(default=0.0, ge=0.0)
-    daf_gift_usd: float = Field(default=0.0, ge=0.0)
-    daf_swap_cash: bool = False
-    cash_withdraw_usd: float = Field(default=0.0, ge=0.0)
-    min_trade_usd: float | None = Field(default=None, ge=0.0)
-    pricing_mode: str = "statement"
-
-
-class RebalancePlanCreateRequest(RebalancePreviewRequest):
-    title: str = ""
-    empty: bool = False
-
-
 class RebalanceActionCreateRequest(BaseModel):
     account_id: str | None = None
     account_name: str = ""
@@ -246,6 +232,19 @@ class RebalanceActionCreateRequest(BaseModel):
     tax_note: str = ""
     est_tax_usd: float = 0.0
     notes: str = ""
+
+
+class RebalancePlanCreateRequest(BaseModel):
+    title: str = ""
+    mode: str = "manual"
+    new_cash_usd: float = Field(default=0.0, ge=0.0)
+    daf_gift_usd: float = Field(default=0.0, ge=0.0)
+    cash_withdraw_usd: float = Field(default=0.0, ge=0.0)
+    min_trade_usd: float | None = Field(default=None, ge=0.0)
+    pricing_mode: str = "statement"
+    empty: bool = True
+    summary: dict[str, Any] | None = None
+    actions: list[RebalanceActionCreateRequest] = Field(default_factory=list)
 
 
 class RebalanceActionUpdateRequest(BaseModel):
@@ -963,26 +962,28 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                     for s in (h.get("splits") or [])
                 )
                 writer.writerow(
-                    [
-                        h.get("account_name") or acc.get("name", ""),
-                        h.get("institution") or acc.get("institution", ""),
-                        acc.get("account_mask", ""),
-                        h.get("tax_bucket") or acc.get("tax_bucket", ""),
-                        acc.get("as_of_date", ""),
-                        h.get("ticker", ""),
-                        h.get("name", ""),
-                        h.get("asset_kind", ""),
-                        splits_str,
-                        h.get("rebalance_policy", "normal"),
-                        bool(h.get("daf_priority")),
-                        bool(h.get("is_cash")),
-                        bool(h.get("has_short_term_lots")),
-                        "" if h.get("shares") is None else h.get("shares"),
-                        "" if h.get("effective_price_usd") is None else h.get("effective_price_usd"),
-                        h.get("effective_value_usd", h.get("market_value_usd", "")),
-                        "" if h.get("cost_basis_usd") is None else h.get("cost_basis_usd"),
-                        "" if h.get("unrealized_gain_usd") is None else h.get("unrealized_gain_usd"),
-                    ]
+                    sanitize_csv_row(
+                        [
+                            h.get("account_name") or acc.get("name", ""),
+                            h.get("institution") or acc.get("institution", ""),
+                            acc.get("account_mask", ""),
+                            h.get("tax_bucket") or acc.get("tax_bucket", ""),
+                            acc.get("as_of_date", ""),
+                            h.get("ticker", ""),
+                            h.get("name", ""),
+                            h.get("asset_kind", ""),
+                            splits_str,
+                            h.get("rebalance_policy", "normal"),
+                            bool(h.get("daf_priority")),
+                            bool(h.get("is_cash")),
+                            bool(h.get("has_short_term_lots")),
+                            "" if h.get("shares") is None else h.get("shares"),
+                            "" if h.get("effective_price_usd") is None else h.get("effective_price_usd"),
+                            h.get("effective_value_usd", h.get("market_value_usd", "")),
+                            "" if h.get("cost_basis_usd") is None else h.get("cost_basis_usd"),
+                            "" if h.get("unrealized_gain_usd") is None else h.get("unrealized_gain_usd"),
+                        ]
+                    )
                 )
             return Response(
                 content=buf.getvalue(),
@@ -1163,17 +1164,41 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=404, detail="Holding not found.")
         return {"ok": True}
 
+    def _check_usage_limits(user: dict[str, Any], *, auth_mode: str) -> None:
+        if auth_mode != "api_key":
+            return
+        limits = cfg.effective_limits()
+        user_usage = db.monthly_usage(user["id"])
+        app_usage = db.monthly_usage(None)
+        if user["role"] != "admin":
+            if (
+                limits["member_monthly_token_limit"] > 0
+                and user_usage["total_tokens"] >= limits["member_monthly_token_limit"]
+            ):
+                raise HTTPException(status_code=429, detail="Monthly AI token limit reached.")
+            if (
+                limits["member_monthly_usd_limit"] > 0
+                and user_usage["total_cost_usd"] >= limits["member_monthly_usd_limit"]
+            ):
+                raise HTTPException(status_code=429, detail="Monthly AI spend limit reached.")
+        if (
+            limits["app_monthly_token_limit"] > 0
+            and app_usage["total_tokens"] >= limits["app_monthly_token_limit"]
+        ):
+            raise HTTPException(status_code=429, detail="Monthly app AI token limit reached.")
+        if (
+            limits["app_monthly_usd_limit"] > 0
+            and app_usage["total_cost_usd"] >= limits["app_monthly_usd_limit"]
+        ):
+            raise HTTPException(status_code=429, detail="Monthly app AI spend limit reached.")
+
     @app.post("/api/holdings/extract-screenshot")
     async def extract_holding_screenshot(
         request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         """Extract holding row(s) from pasted text and/or a brokerage screenshot/PDF via Gemini Helium."""
-        limits = cfg.effective_limits()
-        if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
-            used = db.monthly_token_usage(user["id"])
-            if used >= limits["member_monthly_token_limit"]:
-                raise HTTPException(status_code=429, detail="Monthly AI token limit reached.")
+        _check_usage_limits(user, auth_mode="api_key")
 
         fields, uploaded_file = await _parse_upload_request(request, allow_json=True)
         clean_text = (fields.get("text") or "").strip()
@@ -1392,6 +1417,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         imp = db.get_staged_import(user["id"], import_id)
         if not imp:
             raise HTTPException(status_code=404, detail="Staged import not found.")
+        _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
         return {"import": imp}
 
     @app.post("/api/imports/upload")
@@ -1516,6 +1542,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         imp = db.get_staged_import(user["id"], import_id)
         if not imp:
             raise HTTPException(status_code=404, detail="Staged import not found.")
+        _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
 
         payload = imp.get("parsed_payload") or {}
         is_scanned = bool(payload.get("is_scanned"))
@@ -1643,6 +1670,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         imp = db.get_staged_import(user["id"], import_id)
         if not imp:
             raise HTTPException(status_code=404, detail="Staged import not found.")
+        _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
         payload = body.parsed_payload if body.parsed_payload is not None else imp.get("parsed_payload") or {}
         accounts_data = [a for a in (payload.get("accounts") or []) if a.get("include_in_import", True)]
         if not accounts_data:
@@ -1758,6 +1786,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         imp = db.get_staged_import(user["id"], import_id)
         if not imp:
             raise HTTPException(status_code=404, detail="Staged import not found.")
+        _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
         stmt_dir = cfg.user_statements_dir(user["id"])
         if imp.get("raw_file_path"):
             _delete_disk_file_safely(imp["raw_file_path"], stmt_dir)
@@ -1800,34 +1829,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         )
         return {"classification": cls}
 
-    # ── Rebalance Planner & Persistent Checklist ──────────────────────────────
-
-    @app.post("/api/rebalance/preview")
-    def preview_rebalance(
-        body: RebalancePreviewRequest, user: dict[str, Any] = Depends(get_current_user)
-    ) -> dict[str, Any]:
-        overview = _build_full_overview(db, market, user["id"], pricing_mode=body.pricing_mode)
-        symbols = sorted(
-            {
-                t.upper()
-                for b in overview["target_buckets"]
-                for t in (b.get("proxy_tickers") or [])
-            }
-            | {h["ticker"].upper() for h in overview["holdings"] if h.get("ticker")}
-        )
-        plan_data = generate_rebalance_plan(
-            overview=overview,
-            target_buckets=overview["target_buckets"],
-            policy=overview["policy"],
-            market_cache=market.get_cached(symbols),
-            mode=body.mode,
-            new_cash_usd=body.new_cash_usd,
-            daf_gift_usd=body.daf_gift_usd,
-            daf_swap_cash=body.daf_swap_cash,
-            cash_withdraw_usd=body.cash_withdraw_usd,
-            min_trade_usd=body.min_trade_usd,
-        )
-        return {"preview": plan_data}
+    # ── Execution Checklist Plans ─────────────────────────────────────────────
 
     @app.post("/api/rebalance/plans")
     def create_rebalance_plan(
@@ -1836,60 +1838,45 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         today_s = today_iso_in_tz(resolve_request_tz(request))
-        if body.empty:
-            title = body.title.strip() or f"{today_s} — Action Checklist"
-            saved = db.create_rebalance_plan(
-                user["id"],
-                title=title,
-                mode="manual",
-                new_cash_usd=0.0,
-                daf_gift_usd=0.0,
-                cash_withdraw_usd=0.0,
-                min_trade_usd=float(body.min_trade_usd or 0.0),
-                pricing_mode=body.pricing_mode,
-                summary={"notes": ["Created as an empty checklist."]},
-                actions=[],
-            )
-            return {"plan": saved}
-
-        overview = _build_full_overview(db, market, user["id"], pricing_mode=body.pricing_mode)
-        symbols = sorted(
-            {
-                t.upper()
-                for b in overview["target_buckets"]
-                for t in (b.get("proxy_tickers") or [])
+        title = body.title.strip() or f"{today_s} — Action Checklist"
+        resolved_actions: list[dict[str, Any]] = []
+        for act in body.actions or []:
+            item = act.model_dump()
+            acc_id = str(item.get("account_id") or "").strip()
+            if acc_id:
+                acc = db.get_account(user["id"], acc_id)
+                if acc:
+                    item["account_id"] = acc["id"]
+                    if not item.get("account_name"):
+                        item["account_name"] = acc["name"]
+                    if not item.get("institution"):
+                        item["institution"] = acc["institution"]
+                    item["tax_bucket"] = acc["tax_bucket"]
+                else:
+                    item["account_id"] = None
+            resolved_actions.append(item)
+        summary = (
+            dict(body.summary)
+            if isinstance(body.summary, dict)
+            else {
+                "notes": (
+                    ["Created as an empty checklist."]
+                    if not resolved_actions
+                    else [f"Created checklist with {len(resolved_actions)} item(s)."]
+                )
             }
-            | {h["ticker"].upper() for h in overview["holdings"] if h.get("ticker")}
         )
-        plan_data = generate_rebalance_plan(
-            overview=overview,
-            target_buckets=overview["target_buckets"],
-            policy=overview["policy"],
-            market_cache=market.get_cached(symbols),
-            mode=body.mode,
-            new_cash_usd=body.new_cash_usd,
-            daf_gift_usd=body.daf_gift_usd,
-            daf_swap_cash=body.daf_swap_cash,
-            cash_withdraw_usd=body.cash_withdraw_usd,
-            min_trade_usd=body.min_trade_usd,
-        )
-        mode_labels = {
-            "buy_only": "Buy-Only",
-            "tax_advantaged_only": "Tax-Advantaged Only",
-            "full_tax_aware": "Full Tax-Aware",
-        }
-        title = body.title.strip() or f"{today_s} — {mode_labels.get(body.mode, body.mode)} Rebalance"
         saved = db.create_rebalance_plan(
             user["id"],
             title=title,
-            mode=body.mode,
+            mode=body.mode or "manual",
             new_cash_usd=body.new_cash_usd,
             daf_gift_usd=body.daf_gift_usd,
             cash_withdraw_usd=body.cash_withdraw_usd,
-            min_trade_usd=plan_data["min_trade_usd"],
+            min_trade_usd=float(body.min_trade_usd or 0.0),
             pricing_mode=body.pricing_mode,
-            summary=plan_data["summary"],
-            actions=plan_data["actions"],
+            summary=summary,
+            actions=resolved_actions,
         )
         return {"plan": saved}
 
@@ -2181,12 +2168,8 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/chat/stream")
     async def stream_chat(body: ChatStreamRequest, user: dict[str, Any] = Depends(get_current_user)):
-        # Enforce optional monthly member token limit
-        limits = cfg.effective_limits()
-        if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
-            used = db.monthly_token_usage(user["id"])
-            if used >= limits["member_monthly_token_limit"]:
-                raise HTTPException(status_code=429, detail="Monthly AI token limit reached.")
+        # Enforce optional monthly member/app token & USD limits
+        _check_usage_limits(user, auth_mode=runner.auth_mode_for_role(user["role"]))
 
         ws_dir = cfg.user_workspace_dir(user["id"]) / "advisor"
         ws_dir.mkdir(parents=True, exist_ok=True)
@@ -2311,17 +2294,29 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             usage: dict[str, Any] = {}
             duration = 0.0
 
-            async for ev in runner.run_turn(
-                scope_key=f"chat:{user['id']}",
-                turn_id=new_id("c"),
-                user_id=user["id"],
-                user_role=user["role"],
-                workspace_dir=ws_dir,
-                prompt=prompt,
-                conversation_id=conv_id,
-                model=model,
-                active_tab=str((body.context or {}).get("active_tab") or ""),
-            ):
+            def _build_recovery_prompt() -> str:
+                prior = [
+                    m for m in db.list_chat_messages(user["id"], thread["id"])
+                    if m.get("id") != user_msg.get("id")
+                ]
+                transcript = format_recovery_transcript(prior)
+                return f"{transcript}\n\n{prompt}" if transcript else prompt
+
+            run_kwargs: dict[str, Any] = {
+                "scope_key": f"chat:{user['id']}",
+                "turn_id": new_id("c"),
+                "user_id": user["id"],
+                "user_role": user["role"],
+                "workspace_dir": ws_dir,
+                "prompt": prompt,
+                "conversation_id": conv_id,
+                "model": model,
+                "active_tab": str((body.context or {}).get("active_tab") or ""),
+            }
+            if isinstance(runner, ToolboxAgentRunner):
+                run_kwargs["fallback_prompt"] = _build_recovery_prompt
+
+            async for ev in runner.run_turn(**run_kwargs):
                 kind = ev["type"]
                 if kind == "init":
                     if ev.get("conversation_id"):

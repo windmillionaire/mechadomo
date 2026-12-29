@@ -124,7 +124,7 @@ def test_end_to_end_csv_upload_commit_raw_purge_whatif_and_ics(tmp_path: Path) -
     wif = client.post(
         "/api/whatif/analyze",
         json={
-            "ticker": "MU",
+            "ticker": "NVDA",
             "funding_source": "new_cash",
             "sizing_mode": "pct_portfolio",
             "sizing_value": 2.0,
@@ -137,10 +137,10 @@ def test_end_to_end_csv_upload_commit_raw_purge_whatif_and_ics(tmp_path: Path) -
 
     prom = client.post(
         "/api/whatif/promote-to-plan",
-        json={"ticker": "MU", "trade_usd": res["trade_usd"], "funding_source": "new_cash"},
+        json={"ticker": "NVDA", "trade_usd": res["trade_usd"], "funding_source": "new_cash"},
     )
     assert prom.status_code == 200
-    assert any(a["ticker"] == "MU" for a in prom.json()["plan"]["actions"])
+    assert any(a["ticker"] == "NVDA" for a in prom.json()["plan"]["actions"])
 
     # Download recurring .ics calendar reminder
     ics = client.get("/api/reminders/calendar.ics")
@@ -1164,7 +1164,7 @@ def test_treasury_curve_endpoint_snapshot_diff_and_whatif_comparison_payloads(tm
     wif = alice.post(
         "/api/whatif/analyze",
         json={
-            "ticker": "MU",
+            "ticker": "NVDA",
             "funding_source": "new_cash",
             "target_account_id": acc["id"],
             "sizing_mode": "pct_portfolio",
@@ -1180,8 +1180,8 @@ def test_treasury_curve_endpoint_snapshot_diff_and_whatif_comparison_payloads(tm
     saved = alice.post(
         "/api/whatif/scenarios",
         json={
-            "name": "MU (2% of Portfolio)",
-            "ticker": "MU",
+            "name": "NVDA (2% of Portfolio)",
+            "ticker": "NVDA",
             "funding_source": "new_cash",
             "target_account_id": acc["id"],
             "sizing_mode": "pct_portfolio",
@@ -1387,6 +1387,146 @@ def test_holding_autofill_text_only_and_text_plus_image_via_toolbox_core(tmp_pat
     assert captured_calls[1]["media_bytes"] == fake_png
     assert captured_calls[1]["mime_type"] == "image/png"
     assert "Hold this position for DAF gifting" in captured_calls[1]["text"]
+
+
+def test_csv_export_neutralizes_formula_injection_and_dead_preview_removed(tmp_path: Path) -> None:
+    import csv as csv_mod
+    import io
+
+    app = create_portfolio_app(_make_settings(tmp_path))
+    alice = TestClient(app)
+    _login(alice, "alice@example.com")
+
+    # Dead rebalance preview route was removed; checklist creation works cleanly without dead solver
+    assert alice.post("/api/rebalance/preview", json={}).status_code == 404
+
+    acc = alice.post(
+        "/api/accounts",
+        json={
+            "name": "=CMD|' /C calc'!A0",
+            "institution": "+Brokerage",
+            "account_type": "taxable_brokerage",
+            "tax_bucket": "taxable",
+        },
+    ).json()["account"]
+    snap = alice.post(
+        f"/api/accounts/{acc['id']}/snapshots",
+        json={
+            "as_of_date": "2026-12-20",
+            "holdings": [
+                {
+                    "ticker": "VTI",
+                    "name": "@SUM(A1:A5)",
+                    "shares": 10,
+                    "price_usd": 300.0,
+                    "market_value_usd": 3000.0,
+                },
+                {
+                    "ticker": "BND",
+                    "name": "-1+2",
+                    "shares": 20,
+                    "price_usd": 75.0,
+                    "market_value_usd": 1500.0,
+                },
+            ],
+        },
+    )
+    assert snap.status_code == 200
+
+    res = alice.get("/api/export?format=csv")
+    assert res.status_code == 200
+    rows = list(csv_mod.DictReader(io.StringIO(res.text)))
+    assert len(rows) == 2
+    for row in rows:
+        assert row["account_name"] == "'=CMD|' /C calc'!A0"
+        assert row["institution"] == "'+Brokerage"
+    names = {r["ticker"]: r["name"] for r in rows}
+    assert names["VTI"] == "'@SUM(A1:A5)"
+    assert names["BND"] == "'-1+2"
+
+    # Checklist creation with explicit actions
+    plan_res = alice.post(
+        "/api/rebalance/plans",
+        json={
+            "title": "Q4 Checklist",
+            "empty": False,
+            "actions": [
+                {
+                    "account_id": acc["id"],
+                    "action": "buy",
+                    "ticker": "VXUS",
+                    "amount_usd": 1200.0,
+                }
+            ],
+        },
+    )
+    assert plan_res.status_code == 200
+    plan = plan_res.json()["plan"]
+    assert plan["title"] == "Q4 Checklist"
+    assert len(plan["actions"]) == 1
+    assert plan["actions"][0]["ticker"] == "VXUS"
+
+
+def test_quota_enforced_for_usd_limits_and_parse_with_ai(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    cfg = replace(
+        _make_settings(tmp_path),
+        member_monthly_usd_limit=0.05,
+        app_monthly_usd_limit=0.10,
+    )
+    app = create_portfolio_app(cfg)
+    db = app.state.db
+    bob = TestClient(app)
+    alice = TestClient(app)
+    bob_user = _login(bob, "bob@example.com")
+    _login(alice, "alice@example.com")
+
+    # Stage an import for Bob so parse-with-ai can be exercised
+    imp = db.create_staged_import(
+        bob_user["id"],
+        filename="statement.pdf",
+        source_type="pdf",
+        raw_file_path="",
+        status="needs_ai_parse",
+        parsed_payload={"is_scanned": False},
+    )
+
+    # Record $0.06 usage for Bob -> exceeds member_monthly_usd_limit ($0.05)
+    db.log_usage(
+        user_id=bob_user["id"],
+        email=bob_user["email"],
+        user_role="member",
+        auth_mode="api_key",
+        workflow="chat",
+        model="gemini-4-neon-high",
+        usage={"input_tokens": 5000, "output_tokens": 6000, "total_tokens": 11000},
+        duration_seconds=1.2,
+    )
+
+    # All three AI endpoints must reject Bob with 429
+    r_chat = bob.post("/api/chat/stream", json={"message": "Analyze drift"})
+    assert r_chat.status_code == 429
+
+    r_ext = bob.post("/api/holdings/extract-screenshot", data={"text": "AAPL 10 shares"})
+    assert r_ext.status_code == 429
+
+    r_parse = bob.post(f"/api/imports/{imp['id']}/parse-with-ai")
+    assert r_parse.status_code == 429
+
+    # Record another $0.06 -> exceeds app_monthly_usd_limit ($0.10); even admin direct API extract is blocked!
+    db.log_usage(
+        user_id=bob_user["id"],
+        email=bob_user["email"],
+        user_role="member",
+        auth_mode="api_key",
+        workflow="chat",
+        model="gemini-4-neon-high",
+        usage={"input_tokens": 5000, "output_tokens": 6000, "total_tokens": 11000},
+        duration_seconds=1.0,
+    )
+    r_admin_ext = alice.post("/api/holdings/extract-screenshot", data={"text": "AAPL 10 shares"})
+    assert r_admin_ext.status_code == 429
 
 
 

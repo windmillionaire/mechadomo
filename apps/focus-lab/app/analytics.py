@@ -757,7 +757,7 @@ def build_analytics_bundle(
                 "energy": with_metrics["energy"],
                 "with": with_metrics,
                 "without": without_metrics,
-                "sufficient": len(taken_rows) >= 2 and len(without_rows) >= 2,
+                "sufficient": len(taken_rows) >= 4 and len(without_rows) >= 4,
                 "top_feel_tags": [
                     {"tag": tag, "label": MED_FEEL_LABELS.get(tag, tag.replace("_", " ").capitalize()), "count": cnt}
                     for tag, cnt in mfeel.most_common(4)
@@ -811,7 +811,7 @@ def build_analytics_bundle(
         combinations.sort(key=lambda x: (x["key"] == "none", -x["days"], x["label"].lower()))
 
     med_comparison = {
-        "sufficient": len(med_days) >= 2 and len(nomed_days) >= 2,
+        "sufficient": len(med_days) >= 4 and len(nomed_days) >= 4,
         "multi_med": multi_med,
         "med": _summary_metrics(med_days),
         "no_med": _summary_metrics(nomed_days),
@@ -823,12 +823,12 @@ def build_analytics_bundle(
             for tag, cnt in med_feel_counts.most_common(6)
         ],
         "med_protein_split": {
-            "sufficient": len(med_with_protein) >= 2 and len(med_no_protein) >= 2,
+            "sufficient": len(med_with_protein) >= 4 and len(med_no_protein) >= 4,
             "with_protein": _summary_metrics(med_with_protein),
             "without_protein": _summary_metrics(med_no_protein),
         },
         "med_caffeine_split": {
-            "sufficient": len(med_with_caffeine) >= 2 and len(med_no_caffeine) >= 2,
+            "sufficient": len(med_with_caffeine) >= 4 and len(med_no_caffeine) >= 4,
             "with_caffeine": _summary_metrics(med_with_caffeine),
             "without_caffeine": _summary_metrics(med_no_caffeine),
         },
@@ -890,7 +890,7 @@ def build_analytics_bundle(
     for tag, label in tag_label_map.items():
         with_t = [r for r in logged_win if tag in r["context_tags"]]
         without_t = [r for r in logged_win if tag not in r["context_tags"]]
-        if len(with_t) >= 2 and len(without_t) >= 2:
+        if len(with_t) >= 4 and len(without_t) >= 4:
             f_with = _avg([r["focus"] for r in with_t if r["focus"] is not None])
             f_out = _avg([r["focus"] for r in without_t if r["focus"] is not None])
             m_with = _avg([r["mood"] for r in with_t if r["mood"] is not None])

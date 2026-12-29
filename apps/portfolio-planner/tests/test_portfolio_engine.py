@@ -8,7 +8,6 @@ from app.portfolio_engine import (
     analyze_whatif_scenario,
     apply_completed_plan_as_interim_snapshots,
     compute_portfolio_overview,
-    generate_rebalance_plan,
 )
 from app.privacy import parse_bond_metadata
 from app.reminders import compute_review_status, generate_review_ics
@@ -101,56 +100,43 @@ def test_overview_lookthrough_drift_and_live_pricing(tmp_path: Path) -> None:
     assert live_ov["live_priced_count"] == 2
 
 
-def test_rebalance_three_modes_tax_priority_and_interim_snapshot(tmp_path: Path) -> None:
-    db, uid, _ = _seed_portfolio(tmp_path)
-    buckets = db.list_target_buckets(uid)
-    policy = db.get_policy(uid)
-    overview = compute_portfolio_overview(
-        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
-        all_snapshots=db.list_snapshots(uid),
-        target_buckets=buckets,
-        classifications={},
-        policy=policy,
-        market_cache={},
-        pricing_mode="statement",
-    )
+def test_rebalance_checklist_and_interim_snapshot(tmp_path: Path) -> None:
+    db, uid, acc_ids = _seed_portfolio(tmp_path)
 
-    # 1. Buy-only deploys new cash with $0 tax and zero sells
-    buy_only = generate_rebalance_plan(
-        overview=overview, target_buckets=buckets, policy=policy, market_cache={}, mode="buy_only", new_cash_usd=10000.0
-    )
-    assert all(a["action"] == "buy" for a in buy_only["actions"])
-    assert buy_only["summary"]["total_buy_usd"] == 10000.0
-    assert buy_only["summary"]["est_total_tax_usd"] == 0.0
-
-    # 2. Tax-advantaged-only rebalances inside Roth IRA ($30k VTI -> VXUS/BND) with $0 tax
-    tax_adv = generate_rebalance_plan(
-        overview=overview, target_buckets=buckets, policy=policy, market_cache={}, mode="tax_advantaged_only", new_cash_usd=0.0
-    )
-    assert len(tax_adv["actions"]) >= 2
-    assert all(a["tax_bucket"] != "taxable" for a in tax_adv["actions"])
-    assert tax_adv["summary"]["est_total_tax_usd"] == 0.0
-
-    # 3. Full tax-aware uses Roth first, then harvests QQQ taxable loss BEFORE selling appreciated VTI!
-    full = generate_rebalance_plan(
-        overview=overview, target_buckets=buckets, policy=policy, market_cache={}, mode="full_tax_aware", new_cash_usd=0.0
-    )
-    taxable_sells = [a for a in full["actions"] if a["tax_bucket"] == "taxable" and a["action"] == "sell"]
-    assert len(taxable_sells) >= 1
-    assert taxable_sells[0]["ticker"] == "QQQ"
-    assert taxable_sells[0]["est_tax_usd"] == 0.0
-    assert "loss" in taxable_sells[0]["tax_note"].lower()
-
-    # Save plan, check off Roth actions, and apply as interim snapshot
+    # Save a manual/proposal execution checklist, check off Roth actions, and apply as interim snapshot
     saved = db.create_rebalance_plan(
         uid,
-        title="Test Rebalance",
-        mode="tax_advantaged_only",
+        title="Test Rebalance Checklist",
+        mode="manual",
         new_cash_usd=0.0,
         min_trade_usd=250.0,
         pricing_mode="statement",
-        summary=tax_adv["summary"],
-        actions=tax_adv["actions"],
+        summary={"notes": ["Manual Roth rebalance checklist."]},
+        actions=[
+            {
+                "account_id": acc_ids["roth"],
+                "account_name": "Fidelity Roth IRA",
+                "institution": "Fidelity",
+                "tax_bucket": "tax_free",
+                "action": "sell",
+                "ticker": "VTI",
+                "target_ticker": "VXUS",
+                "bucket_name": "US Equities",
+                "amount_usd": 10000.0,
+                "est_tax_usd": 0.0,
+            },
+            {
+                "account_id": acc_ids["roth"],
+                "account_name": "Fidelity Roth IRA",
+                "institution": "Fidelity",
+                "tax_bucket": "tax_free",
+                "action": "buy",
+                "ticker": "VXUS",
+                "bucket_name": "International Equities",
+                "amount_usd": 10000.0,
+                "est_tax_usd": 0.0,
+            },
+        ],
     )
     for act in saved["actions"]:
         db.update_rebalance_action(uid, act["id"], {"is_completed": True})
@@ -159,7 +145,7 @@ def test_rebalance_three_modes_tax_priority_and_interim_snapshot(tmp_path: Path)
     assert snaps[0]["source_type"] == "interim_rebalance"
 
 
-def test_whatif_mu_flyer_overlap_risk_and_stress_tests(tmp_path: Path) -> None:
+def test_whatif_flyer_overlap_risk_and_stress_tests(tmp_path: Path) -> None:
     db, uid, acc_ids = _seed_portfolio(tmp_path)
     buckets = db.list_target_buckets(uid)
     policy = db.get_policy(uid)
@@ -169,21 +155,21 @@ def test_whatif_mu_flyer_overlap_risk_and_stress_tests(tmp_path: Path) -> None:
     vti_rets = [{"d": d, "r": 0.015 if i % 2 == 0 else -0.008} for i, d in enumerate(dates)]
     qqq_rets = [{"d": d, "r": 0.022 if i % 2 == 0 else -0.012} for i, d in enumerate(dates)]
     bnd_rets = [{"d": d, "r": -0.002 if i % 2 == 0 else 0.003} for i, d in enumerate(dates)]
-    mu_rets = [{"d": d, "r": 0.055 if i % 2 == 0 else -0.042} for i, d in enumerate(dates)]
+    nvda_rets = [{"d": d, "r": 0.055 if i % 2 == 0 else -0.042} for i, d in enumerate(dates)]
 
     market_cache = {
         "VTI": {"quote_price": 300.0, "returns": vti_rets},
         "QQQ": {"quote_price": 500.0, "returns": qqq_rets},
         "BND": {"quote_price": 75.0, "returns": bnd_rets},
-        "MU": {
+        "NVDA": {
             "quote_price": 100.0,
-            "name": "Micron Technology, Inc.",
+            "name": "NVIDIA Corporation",
             "sector": "Technology",
             "industry": "Semiconductors",
             "beta": 1.45,
             "annual_vol_pct": 48.5,
             "max_drawdown_pct": -54.0,
-            "returns": mu_rets,
+            "returns": nvda_rets,
         },
     }
 
@@ -202,16 +188,16 @@ def test_whatif_mu_flyer_overlap_risk_and_stress_tests(tmp_path: Path) -> None:
         target_buckets=buckets,
         policy=policy,
         market_cache=market_cache,
-        ticker="MU",
+        ticker="NVDA",
         funding_source="new_cash",
         target_account_id=acc_ids["roth"],
         sizing_mode="pct_portfolio",
         sizing_value=2.0,
     )
-    assert res["ticker"] == "MU"
+    assert res["ticker"] == "NVDA"
     assert res["trade_pct_portfolio"] == 2.0
     assert res["est_shares"] is not None and res["est_shares"] > 40
-    # Indirect overlap should catch MU inside VTI ($150k * 0.24% = $360) and QQQ ($20k * 0.78% = $156)
+    # Indirect overlap should catch NVDA inside VTI ($150k * 5.5%) and QQQ ($20k * 8.4%)
     assert res["overlap"]["indirect_etf_usd"] > 400.0
     assert len(res["overlap"]["indirect_sources"]) >= 2
     assert res["risk_metrics"]["available"] is True
@@ -235,7 +221,7 @@ def test_review_status_and_ics_reminder() -> None:
     assert "BEGIN:VALARM" in ics
 
 
-def test_short_term_override_deferred_behind_ltcg_and_nested_buckets(tmp_path: Path) -> None:
+def test_nested_buckets_parent_rollup(tmp_path: Path) -> None:
     db = Database(tmp_path / "nested.db")
     user = db.upsert_user(email="nested@example.com", name="Nested", picture="", role="admin")
     uid = user["id"]
@@ -261,7 +247,6 @@ def test_short_term_override_deferred_behind_ltcg_and_nested_buckets(tmp_path: P
         account_id=acc["id"],
         as_of_date="2026-12-01",
         holdings=[
-            # VOO is flagged short-term (<1 yr) with tiny gain, SPY is LTCG with slightly higher gain -> SPY must be sold BEFORE short-term VOO!
             {"ticker": "VOO", "name": "Vanguard S&P 500", "shares": 100, "price_usd": 500.0, "market_value_usd": 50000.0, "cost_basis_usd": 49000.0, "has_short_term_lots": True},
             {"ticker": "SPY", "name": "SPDR S&P 500", "shares": 100, "price_usd": 500.0, "market_value_usd": 50000.0, "cost_basis_usd": 45000.0, "has_short_term_lots": False},
         ],
@@ -280,14 +265,8 @@ def test_short_term_override_deferred_behind_ltcg_and_nested_buckets(tmp_path: P
     assert parent_row["actual_pct"] == 100.0
     assert parent_row["target_pct"] == 80.0
 
-    plan = generate_rebalance_plan(
-        overview=ov, target_buckets=buckets, policy=db.get_policy(uid), market_cache={}, mode="full_tax_aware"
-    )
-    sells = [a for a in plan["actions"] if a["action"] == "sell"]
-    assert sells[0]["ticker"] == "SPY"  # LTCG sold first before short-term VOO!
 
-
-def test_legacy_carveout_daf_cash_swap_attrition_and_carry_forward(tmp_path: Path) -> None:
+def test_legacy_carveout_daf_interim_and_carry_forward(tmp_path: Path) -> None:
     db = Database(tmp_path / "legacy_daf.db")
     user = db.upsert_user(email="legacy@example.com", name="Legacy", picture="", role="admin")
     uid = user["id"]
@@ -353,57 +332,30 @@ def test_legacy_carveout_daf_cash_swap_attrition_and_carry_forward(tmp_path: Pat
     ss_gr = next(g for g in ov["guardrails"] if g["key"] == "single_stock")
     assert ss_gr["status"] == "pass"
 
-    # 1. Normal full_tax_aware rebalance NEVER auto-sells Legacy GOOGL!
-    normal_plan = generate_rebalance_plan(
-        overview=ov, target_buckets=buckets, policy=policy, market_cache={}, mode="full_tax_aware"
-    )
-    assert not any(a["ticker"] == "GOOGL" for a in normal_plan["actions"])
-
-    # 2. DAF Gift ($20k) + Cash Swap donates GOOGL tax-free AND invests $20k cash into underweight Core buckets!
-    daf_plan = generate_rebalance_plan(
-        overview=ov,
-        target_buckets=buckets,
-        policy=policy,
-        market_cache={},
-        mode="buy_only",
-        daf_gift_usd=20000.0,
-        daf_swap_cash=True,
-    )
-    daf_actions = [a for a in daf_plan["actions"] if a["action"] == "donate_daf"]
-    assert len(daf_actions) == 1
-    assert daf_actions[0]["ticker"] == "GOOGL"
-    assert daf_actions[0]["amount_usd"] == 20000.0
-    assert daf_actions[0]["est_tax_usd"] == 0.0
-    # $20k of GOOGL has 80% embedded gain ($16k) -> at 15% LTCG = $2,400 tax permanently avoided!
-    assert daf_plan["summary"]["est_tax_avoided_usd"] == 2400.0
-    assert daf_plan["summary"]["total_buy_usd"] == 20000.0
-    assert daf_plan["summary"]["legacy_pct_after"] < daf_plan["summary"]["legacy_pct_before"]
-
-    # 3. Cash Withdrawal ($10k) prefers selling Legacy GOOGL first!
-    wd_plan = generate_rebalance_plan(
-        overview=ov,
-        target_buckets=buckets,
-        policy=policy,
-        market_cache={},
-        mode="buy_only",
-        cash_withdraw_usd=10000.0,
-    )
-    wd_sells = [a for a in wd_plan["actions"] if a["action"] == "sell"]
-    assert len(wd_sells) == 1
-    assert wd_sells[0]["ticker"] == "GOOGL"
-    assert wd_sells[0]["target_ticker"] == "CASH"
-
-    # 4. Apply completed DAF donation as interim snapshot reduces GOOGL without adding cash!
+    # Apply completed DAF donation as interim snapshot reduces GOOGL without adding cash!
     saved = db.create_rebalance_plan(
         uid,
         title="DAF Test",
-        mode="buy_only",
+        mode="manual",
         new_cash_usd=0.0,
         daf_gift_usd=20000.0,
         min_trade_usd=250.0,
         pricing_mode="statement",
-        summary=daf_plan["summary"],
-        actions=daf_actions,
+        summary={"notes": ["Donate $20k GOOGL to DAF"]},
+        actions=[
+            {
+                "account_id": acc["id"],
+                "account_name": acc["name"],
+                "institution": acc["institution"],
+                "tax_bucket": "taxable",
+                "action": "donate_daf",
+                "ticker": "GOOGL",
+                "target_ticker": "DAF",
+                "bucket_name": "Legacy / DAF Gift",
+                "amount_usd": 20000.0,
+                "est_tax_usd": 0.0,
+            }
+        ],
     )
     db.update_rebalance_action(uid, saved["actions"][0]["id"], {"is_completed": True})
     snaps = apply_completed_plan_as_interim_snapshots(db, uid, saved["id"])
@@ -411,13 +363,13 @@ def test_legacy_carveout_daf_cash_swap_attrition_and_carry_forward(tmp_path: Pat
     assert googl_after["market_value_usd"] == 460000.0
     assert not any(h["is_cash"] for h in snaps[0]["holdings"])
 
-    # 5. What-If Flyer Lab sizes MU against Manageable Core ($120k), NOT $600k total net worth!
+    # What-If Flyer Lab sizes NVDA against Manageable Core ($120k), NOT $600k total net worth!
     wif = analyze_whatif_scenario(
         overview=ov,
         target_buckets=buckets,
         policy=policy,
-        market_cache={"MU": {"quote_price": 100.0, "sector": "Technology"}},
-        ticker="MU",
+        market_cache={"NVDA": {"quote_price": 100.0, "sector": "Technology"}},
+        ticker="NVDA",
         funding_source="new_cash",
         sizing_mode="pct_portfolio",
         sizing_value=2.0,
@@ -429,7 +381,7 @@ def test_legacy_carveout_daf_cash_swap_attrition_and_carry_forward(tmp_path: Pat
     assert wif["trade_pct_total_net_worth"] < 0.5
 
 
-def test_auto_rebalancing_account_included_in_totals_excluded_from_manual_trades(tmp_path: Path) -> None:
+def test_auto_rebalancing_account_included_in_totals_and_bucket_replace(tmp_path: Path) -> None:
     db = Database(tmp_path / "auto_rebal.db")
     user = db.upsert_user(email="schwab@example.com", name="Schwab User", picture="", role="admin")
     uid = user["id"]
@@ -482,26 +434,6 @@ def test_auto_rebalancing_account_included_in_totals_excluded_from_manual_trades
     assert us_bucket["actual_usd"] == 150000.0
     assert us_bucket["actual_pct"] == 75.0
 
-    # Tax-advantaged-only mode must NOT touch the auto-rebalancing IRA even though it is the only tax-advantaged account!
-    tax_adv_plan = generate_rebalance_plan(
-        overview=ov, target_buckets=buckets, policy=policy, market_cache={}, mode="tax_advantaged_only"
-    )
-    assert not any(a["account_id"] == acc_auto["id"] for a in tax_adv_plan["actions"])
-    assert any("auto-rebalancing" in n.lower() for n in tax_adv_plan["summary"]["notes"])
-
-    # Full tax-aware + cash withdrawal must ONLY generate trades inside the manual account!
-    full_plan = generate_rebalance_plan(
-        overview=ov,
-        target_buckets=buckets,
-        policy=policy,
-        market_cache={},
-        mode="full_tax_aware",
-        new_cash_usd=5000.0,
-        cash_withdraw_usd=2000.0,
-    )
-    assert len(full_plan["actions"]) >= 1
-    assert all(a["account_id"] == acc_manual["id"] for a in full_plan["actions"])
-
     # Replacing target buckets clears stale auto-classifications so granular sleeves take effect immediately
     default_bonds_id = next(b["id"] for b in buckets if b["slug"] == "bonds")
     db.upsert_classification(
@@ -524,7 +456,7 @@ def test_auto_rebalancing_account_included_in_totals_excluded_from_manual_trades
     assert any(b["slug"] == "tips" and b["parent_id"] for b in new_buckets)
 
 
-def test_individual_bond_cusip_rebalance_prefers_etfs_and_avoids_single_stock_breach(tmp_path: Path) -> None:
+def test_individual_bond_cusip_avoids_single_stock_breach(tmp_path: Path) -> None:
     db = Database(tmp_path / "cusip_bonds.db")
     user = db.upsert_user(email="bonds@example.com", name="Bonds User", picture="", role="admin")
     uid = user["id"]
@@ -563,41 +495,6 @@ def test_individual_bond_cusip_rebalance_prefers_etfs_and_avoids_single_stock_br
     assert ov["total_quoted_eligible"] == 2  # SCHX & SCHR only, not 91282C002
     ss_gr = next(g for g in ov["guardrails"] if g["key"] == "single_stock")
     assert ss_gr["status"] == "pass"
-
-    # Rebalance trimming $30k of Intermediate Treasuries must sell SCHR ($20k) FIRST before touching 91282C002 ($10k)
-    plan = generate_rebalance_plan(
-        overview=ov, target_buckets=buckets, policy=policy, market_cache={}, mode="tax_advantaged_only"
-    )
-    sells = [a for a in plan["actions"] if a["action"] == "sell"]
-    assert len(sells) == 2
-    assert sells[0]["ticker"] == "SCHR"
-    assert sells[0]["amount_usd"] == 20000.0
-    assert sells[1]["ticker"] == "91282C002"
-    assert sells[1]["est_shares"] is None
-    assert "$1,000 par" in sells[1]["tax_note"]
-
-    # Buying into underweight Intermediate Treasuries when ONLY a CUSIP is held must pick proxy ETF SCHR, never the CUSIP!
-    db.create_snapshot(
-        uid,
-        account_id=acc["id"],
-        as_of_date="2026-12-10",
-        holdings=[
-            {"ticker": "SCHX", "name": "Schwab US Large-Cap ETF", "shares": 1800, "price_usd": 50.0, "market_value_usd": 90000.0},
-            {"ticker": "91282C002", "name": "US TREASUR NT 3.5%09/32", "shares": 10000, "price_usd": 100.0, "market_value_usd": 10000.0},
-        ],
-    )
-    ov2 = compute_portfolio_overview(
-        latest_account_snaps=db.get_latest_snapshots_per_account(uid),
-        all_snapshots=db.list_snapshots(uid),
-        target_buckets=buckets,
-        classifications={},
-        policy=policy,
-        market_cache={},
-    )
-    buy_plan = generate_rebalance_plan(
-        overview=ov2, target_buckets=buckets, policy=policy, market_cache={}, mode="buy_only", new_cash_usd=5000.0
-    )
-    assert buy_plan["actions"][0]["ticker"] == "SCHR"
 
 
 def test_bond_maturity_metadata_parsing_and_overview_fields(tmp_path: Path) -> None:

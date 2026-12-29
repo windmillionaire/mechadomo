@@ -141,7 +141,7 @@ OPTIONAL_SECRET_SPECS: Mapping[str, _OptionalSecretTemplate] = {
         title_base="YouTube Data API v3 Key",
         default_app_label="Language Lab",
         description=(
-            "Powers curated YouTube immersion video discovery in Language Lab "
+            "Powers curated YouTube discovery and trailer lookups in enabled YouTube-capable apps "
             "(read-only public search, 10,000 free units/day, no OAuth review needed). "
             "Leave blank to paste YouTube URLs manually."
         ),
@@ -155,6 +155,25 @@ OPTIONAL_SECRET_SPECS: Mapping[str, _OptionalSecretTemplate] = {
             ),
         ),
     ),
+    "TMDB_API_KEY": _OptionalSecretTemplate(
+        section_id="tmdb",
+        field_name="tmdb_api_key",
+        title_base="TMDB API Key",
+        default_app_label="Picks",
+        description=(
+            "Powers verified movie/TV metadata, posters, and streaming availability in Picks. "
+            "Leave blank to rely on built-in fallbacks."
+        ),
+        field_label="TMDB API Key",
+        placeholder="Optional",
+        help_text="Leave blank to skip TMDB lookups.",
+        links=(
+            VaultLink(
+                "Open TMDB API Settings",
+                "https://www.themoviedb.org/settings/api",
+            ),
+        ),
+    ),
     "PUSH_API_TOKEN": _OptionalSecretTemplate(
         section_id="push",
         field_name="push_api_token",
@@ -162,7 +181,7 @@ OPTIONAL_SECRET_SPECS: Mapping[str, _OptionalSecretTemplate] = {
         default_app_label="Health Tracker",
         description=(
             "Shared bearer token for optional Web Push reminders routed through your Cloudflare Worker. "
-            "Leave blank to skip Web Push (or generate keys locally via `app.push_keygen --write-env`)."
+            "Leave blank to skip Web Push (or generate keys locally via `./setup.sh push-setup`)."
         ),
         field_label="Push API Token",
         placeholder="Optional",
@@ -336,6 +355,7 @@ def build_suite_vault_sections(
     need_google_client_id: bool,
     need_tiingo_key: bool = False,
     need_youtube_key: bool = False,
+    need_tmdb_key: bool = False,
     need_sentry_backend: bool = False,
     need_sentry_frontend: bool = False,
     optional_secret_keys: Sequence[str] = (),
@@ -423,6 +443,8 @@ def build_suite_vault_sections(
         requested_optional.append("TIINGO_API_KEY")
     if need_youtube_key:
         requested_optional.append("YOUTUBE_API_KEY")
+    if need_tmdb_key:
+        requested_optional.append("TMDB_API_KEY")
     for raw_key in optional_secret_keys:
         norm = str(raw_key).strip().upper()
         if norm and norm not in requested_optional:
@@ -779,6 +801,7 @@ def run_secret_vault(
     csrf_token = secrets.token_urlsafe(32)
     vault_path = f"/vault/{url_token}"
     done_event = threading.Event()
+    submit_lock = threading.Lock()
     state: dict[str, Any] = {"result": None}
     secret_field_names = {f.name for sec in sections for f in sec.fields if f.secret}
 
@@ -860,14 +883,19 @@ def run_secret_vault(
                 for key, vals in parsed.items()
                 if key != "_csrf" and vals
             }
-            result = on_submit(values)
+            with submit_lock:
+                if done_event.is_set():
+                    self._send_html(HTTPStatus.GONE, "<h1>Vault Already Completed</h1>")
+                    return
+                result = on_submit(values)
+                if result.ok:
+                    state["result"] = result
+                    done_event.set()
             if result.ok:
-                state["result"] = result
                 self._send_html(
                     HTTPStatus.OK,
                     _render_success_page(title=title, summary=result.summary),
                 )
-                done_event.set()
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
                 return
 
@@ -975,6 +1003,19 @@ def _is_our_vault_process(pid: int) -> bool:
         with suppress(OSError):
             text = cmdline.read_bytes().decode("utf-8", errors="replace")
             return "suite.secret_vault" in text and "--detached-worker" in text
+    try:
+        proc = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2.0,
+            check=False,
+        )
+        if proc.returncode == 0:
+            text = proc.stdout or ""
+            return "suite.secret_vault" in text and "--detached-worker" in text
+    except (OSError, subprocess.SubprocessError):
+        pass
     return False
 
 
@@ -1093,6 +1134,7 @@ def _resolve_requested_optional_secrets(
     *,
     include_tiingo: bool,
     include_youtube: bool,
+    include_tmdb: bool = False,
     optional_secret_keys: Sequence[str],
 ) -> list[str]:
     supported = catalog_optional_secret_apps(catalog, app_keys)
@@ -1101,6 +1143,8 @@ def _resolve_requested_optional_secrets(
         requested.append("TIINGO_API_KEY")
     if include_youtube and ("YOUTUBE_API_KEY" in supported or "language" in app_keys):
         requested.append("YOUTUBE_API_KEY")
+    if include_tmdb and ("TMDB_API_KEY" in supported or "picks" in app_keys):
+        requested.append("TMDB_API_KEY")
     for raw_key in optional_secret_keys:
         norm = str(raw_key).strip().upper()
         if norm and norm not in requested:
@@ -1119,6 +1163,7 @@ def start_detached_vault(
     need_google_client_id: bool = True,
     include_tiingo: bool = False,
     include_youtube: bool = False,
+    include_tmdb: bool = False,
     include_sentry: bool = False,
     optional_secret_keys: Sequence[str] = (),
     authorized_origins: Sequence[tuple[str, str]] | None = None,
@@ -1150,6 +1195,7 @@ def start_detached_vault(
         target_keys,
         include_tiingo=include_tiingo,
         include_youtube=include_youtube,
+        include_tmdb=include_tmdb,
         optional_secret_keys=optional_secret_keys,
     )
 
@@ -1182,6 +1228,9 @@ def start_detached_vault(
         if _is_our_vault_process(old_pid):
             with suppress(OSError):
                 os.kill(old_pid, signal.SIGTERM)
+            stop_deadline = time.monotonic() + 2.0
+            while time.monotonic() < stop_deadline and _pid_is_alive(old_pid):
+                time.sleep(0.05)
 
     eff_subtitle = subtitle or (
         f"Enter credentials once to configure {len(target_keys)} selected app(s) "

@@ -258,12 +258,60 @@ def find_priority_tensions(
     return selected
 
 
+def detect_intransitive_cycles(
+    criterion_ids: list[str],
+    answers: list[dict[str, str]],
+) -> list[list[str]]:
+    """Return strongly connected preference cycles (size >= 2) where A > ... > B > ... > A."""
+    ids = [cid for cid in criterion_ids if cid]
+    idset = set(ids)
+    beats: dict[str, set[str]] = {cid: set() for cid in ids}
+    for ans in answers:
+        a, b = str(ans.get("a") or ""), str(ans.get("b") or "")
+        winner = str(ans.get("winner") or "tie")
+        if a not in idset or b not in idset or a == b:
+            continue
+        if winner == a:
+            beats[a].add(b)
+        elif winner == b:
+            beats[b].add(a)
+
+    def reaches(src: str, dst: str) -> bool:
+        seen, stack = {src}, [src]
+        while stack:
+            cur = stack.pop()
+            for nxt in beats.get(cur, ()):
+                if nxt == dst:
+                    return True
+                if nxt not in seen:
+                    seen.add(nxt)
+                    stack.append(nxt)
+        return False
+
+    visited: set[str] = set()
+    cycles: list[list[str]] = []
+    for cid in ids:
+        if cid in visited:
+            continue
+        comp = [other for other in ids if other == cid or (reaches(cid, other) and reaches(other, cid))]
+        for member in comp:
+            visited.add(member)
+        if len(comp) >= 2:
+            cycles.append(comp)
+    return cycles
+
+
 def infer_full_comparisons(
     criterion_ids: list[str],
     answers: list[dict[str, str]],
     base_weights: dict[str, int],
-) -> list[dict[str, str]]:
-    """Fill in every priority pair: user answers first, then transitivity, then starting weights."""
+) -> list[dict[str, Any]]:
+    """Fill in every priority pair: user answers first, then transitivity, then starting weights.
+
+    Detects intransitive preference cycles (``reaches(a, b) and reaches(b, a)``) and flags
+    cyclic pairs with ``intransitive_cycle=True`` and ``intransitive_cycles`` so callers can
+    surface a warning instead of silently ignoring cycles.
+    """
     ids = [cid for cid in criterion_ids if cid]
     idset = set(ids)
     asked: dict[tuple[str, str], str] = {}
@@ -291,22 +339,27 @@ def infer_full_comparisons(
                     stack.append(nxt)
         return False
 
-    out: list[dict[str, str]] = []
+    cycles = detect_intransitive_cycles(ids, answers)
+    out: list[dict[str, Any]] = []
     for i, a in enumerate(ids):
         for b in ids[i + 1 :]:
             key = (min(a, b), max(a, b))
+            ab, ba = reaches(a, b), reaches(b, a)
+            in_cycle = ab and ba
             if key in asked:
                 winner = asked[key]
+            elif ab and not ba:
+                winner = a
+            elif ba and not ab:
+                winner = b
             else:
-                ab, ba = reaches(a, b), reaches(b, a)
-                if ab and not ba:
-                    winner = a
-                elif ba and not ab:
-                    winner = b
-                else:
-                    wa, wb = int(base_weights.get(a, 3)), int(base_weights.get(b, 3))
-                    winner = a if wa > wb else b if wb > wa else "tie"
-            out.append({"a": a, "b": b, "winner": winner})
+                wa, wb = int(base_weights.get(a, 3)), int(base_weights.get(b, 3))
+                winner = a if wa > wb else b if wb > wa else "tie"
+            entry: dict[str, Any] = {"a": a, "b": b, "winner": winner}
+            if in_cycle:
+                entry["intransitive_cycle"] = True
+                entry["intransitive_cycles"] = [c for c in cycles if a in c and b in c]
+            out.append(entry)
     return out
 
 

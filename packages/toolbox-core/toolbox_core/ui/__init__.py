@@ -399,16 +399,22 @@ def _resolve_ui_asset(rel_path: str) -> tuple[int, Path | None]:
     return _resolve_static_asset(UI_STATIC_DIR, rel_path)
 
 
-def _file_etag(path: Path) -> str:
+def _file_etag_and_bytes(path: Path, *, need_bytes: bool) -> tuple[str, bytes | None]:
     st = path.stat()
     with _ETAG_LOCK:
         cached = _ETAG_CACHE.get(path)
         if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
-            return cached[2]
-    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+            return cached[2], (path.read_bytes() if need_bytes else None)
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()[:16]
     etag = f'W/"{digest}"'
     with _ETAG_LOCK:
         _ETAG_CACHE[path] = (st.st_mtime_ns, st.st_size, etag)
+    return etag, (data if need_bytes else None)
+
+
+def _file_etag(path: Path) -> str:
+    etag, _ = _file_etag_and_bytes(path, need_bytes=False)
     return etag
 
 
@@ -434,7 +440,9 @@ def _serve_static_asset(
     if status != 200 or target is None:
         return Response(status_code=status)
 
-    etag = _file_etag(target)
+    is_head = request.method == "HEAD"
+    has_inm = bool(request.headers.get("if-none-match"))
+    etag, body_bytes = _file_etag_and_bytes(target, need_bytes=(not is_head and not has_inm))
     cache_control = "public, max-age=31536000, immutable" if immutable else "no-cache"
     media_type = (
         _MIME_TYPES.get(target.suffix.lower())
@@ -447,13 +455,13 @@ def _serve_static_asset(
         "X-Content-Type-Options": "nosniff",
     }
 
-    if _etag_matches(request.headers.get("if-none-match"), etag):
+    if has_inm and _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
 
-    if request.method == "HEAD":
+    if is_head:
         return Response(status_code=200, media_type=media_type, headers=headers)
 
-    return Response(content=target.read_bytes(), media_type=media_type, headers=headers)
+    return Response(content=body_bytes if body_bytes is not None else target.read_bytes(), media_type=media_type, headers=headers)
 
 
 def _serve_ui_asset(request: Request, rel_path: str, *, immutable: bool) -> Response:
@@ -496,13 +504,21 @@ def mount_toolbox_ui(
 
     mounted: set[str] = getattr(app.state, "_toolbox_ui_mounted_prefixes", set())
     if clean_prefix not in mounted:
-        @app.get(f"{clean_prefix}/v/{{version}}/{{path:path}}", include_in_schema=False)
-        async def _toolbox_ui_versioned(version: str, path: str, request: Request) -> Response:
+        @app.api_route(
+            f"{clean_prefix}/v/{{version}}/{{path:path}}",
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        def _toolbox_ui_versioned(version: str, path: str, request: Request) -> Response:
             is_current = version == get_ui_version_hash()
             return _serve_ui_asset(request, path, immutable=is_current)
 
-        @app.get(f"{clean_prefix}/manifest.json", include_in_schema=False)
-        async def _toolbox_ui_manifest(request: Request) -> Response:
+        @app.api_route(
+            f"{clean_prefix}/manifest.json",
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        def _toolbox_ui_manifest(request: Request) -> Response:
             payload = _load_manifest_payload(clean_prefix)
             body = json.dumps(payload, indent=2).encode()
             etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
@@ -513,10 +529,16 @@ def mount_toolbox_ui(
             }
             if _etag_matches(request.headers.get("if-none-match"), etag):
                 return Response(status_code=304, headers=headers)
+            if request.method == "HEAD":
+                return Response(status_code=200, media_type="application/json; charset=utf-8", headers=headers)
             return Response(content=body, media_type="application/json; charset=utf-8", headers=headers)
 
-        @app.get(f"{clean_prefix}/{{path:path}}", include_in_schema=False)
-        async def _toolbox_ui_unversioned(path: str, request: Request) -> Response:
+        @app.api_route(
+            f"{clean_prefix}/{{path:path}}",
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        def _toolbox_ui_unversioned(path: str, request: Request) -> Response:
             return _serve_ui_asset(request, path, immutable=False)
 
         mounted.add(clean_prefix)
@@ -593,7 +615,7 @@ def mount_app_static(
             methods=["GET", "HEAD"],
             include_in_schema=False,
         )
-        async def _toolbox_app_static_versioned(version: str, path: str, request: Request) -> Response:
+        def _toolbox_app_static_versioned(version: str, path: str, request: Request) -> Response:
             is_current = version == _get_dir_version_hash(root)
             return _serve_static_asset(root, request, path, immutable=is_current)
 
@@ -603,7 +625,7 @@ def mount_app_static(
                 methods=["GET", "HEAD"],
                 include_in_schema=False,
             )
-            async def _toolbox_app_static_unversioned(path: str, request: Request) -> Response:
+            def _toolbox_app_static_unversioned(path: str, request: Request) -> Response:
                 return _serve_static_asset(root, request, path, immutable=False)
 
         mounted.add(clean_prefix)

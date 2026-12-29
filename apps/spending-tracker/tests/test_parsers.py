@@ -184,3 +184,33 @@ def test_llc_account_uses_llc_hints_and_leaves_unknown_vendor_uncategorized() ->
     assert by_desc["ORIG CO NAME:MYSTERY WIDGET FOUNDRY LLC"]["category_id"] is None
     assert by_desc["ORIG CO NAME:MYSTERY WIDGET FOUNDRY LLC"]["categorized_by"] == "uncategorized"
     assert by_desc["ONLINE TRANSFER FROM PERSONAL CHK 4120"]["transfer_subtype"] == "llc_funding"
+
+
+def test_validate_safe_regex_and_rule_matches_redos_guard() -> None:
+    import pytest
+
+    from app.parsers import rule_matches, validate_safe_regex
+
+    # Safe merchant patterns compile and match cleanly
+    rx = validate_safe_regex(r"^whole\s+foods|trader\s+joe")
+    assert rx.search("WHOLE FOODS MARKET #12")
+
+    assert rule_matches(
+        {"pattern": r"^uber\s+(eats|trip)", "match_type": "regex", "account_scope": "any"},
+        raw_description="UBER EATS HELP.UBER.COM",
+        merchant_name="Uber Eats",
+        merchant_key="uber eats",
+        account_scope="personal",
+    )
+
+    # Catastrophic backtracking / invalid / overly long patterns rejected
+    for bad in ("(a+)+", "(a*)*", "(.+)+", "((a+)b)+", "(a+){2,}", "(a|aa)+", r"(a+)\1+", "a{1,200}", "x" * 201, "[bad"):
+        with pytest.raises(ValueError):
+            validate_safe_regex(bad)
+        assert not rule_matches(
+            {"pattern": bad, "match_type": "regex", "account_scope": "any"},
+            raw_description="aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa!",
+            merchant_name="aaa",
+            merchant_key="aaa",
+            account_scope="personal",
+        )

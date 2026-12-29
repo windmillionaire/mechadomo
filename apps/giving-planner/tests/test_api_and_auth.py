@@ -990,4 +990,116 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
     assert proc.returncode == 0, f"Frontend CSV column_map test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
 
 
+def test_giving_document_security_sample_clear_guard_csv_export_and_healthz_cors(tmp_path: Path) -> None:
+    import csv as csv_mod
+    import io
+    import stat
+
+    client = _make_app(tmp_path)
+
+    # 1. /healthz returns exact {"ok": True} with Wake Portal CORS header
+    hz = client.get("/healthz")
+    assert hz.status_code == 200
+    assert hz.json() == {"ok": True}
+    assert hz.headers.get("access-control-allow-origin") == "https://wake.example.com"
+    assert hz.headers.get("vary") == "Origin"
+
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    # 2. Sample seed -> unforced /api/sample/clear succeeds
+    assert client.post("/api/sample/seed").status_code == 200
+    assert client.post("/api/sample/clear").status_code == 200
+    assert client.get("/api/orgs").json() == []
+
+    # 3. Create two real organizations + grant with formula-triggering fields
+    org_a = client.post("/api/orgs", json={"name": "=CMD|' /C calc'!A0"}).json()
+    org_b = client.post("/api/orgs", json={"name": "Safe Relief Org"}).json()
+    assert client.post(
+        "/api/grants",
+        json={
+            "org_id": org_a["id"],
+            "grant_date": "2026-06-15",
+            "amount_usd": 500.0,
+            "channel": "daf",
+            "designation": "+1+1",
+            "memo": "@SUM(A1:A5)",
+        },
+    ).status_code == 201
+
+    # 4. CSV export neutralizes formulas and sets charset + security headers
+    csv_exp = client.get("/api/export?format=csv")
+    assert csv_exp.status_code == 200
+    assert "charset=utf-8" in csv_exp.headers.get("content-type", "").lower()
+    assert csv_exp.headers.get("cache-control") == "private, no-store"
+    assert csv_exp.headers.get("x-content-type-options") == "nosniff"
+    rows = list(csv_mod.DictReader(io.StringIO(csv_exp.text)))
+    assert len(rows) == 1
+    assert rows[0]["org_name"] == "'=CMD|' /C calc'!A0"
+    assert rows[0]["designation"] == "'+1+1"
+    assert rows[0]["memo"] == "'@SUM(A1:A5)"
+
+    json_exp = client.get("/api/export?format=json")
+    assert json_exp.status_code == 200
+    assert json_exp.headers.get("cache-control") == "private, no-store"
+    assert json_exp.headers.get("x-content-type-options") == "nosniff"
+
+    # 5. Document upload rejects disallowed extensions with 400 and enforces 0o600 on allowed files
+    bad_ext = client.post(
+        f"/api/orgs/{org_a['id']}/documents",
+        files={"file": ("payload.html", b"<script>alert(1)</script>", "text/html")},
+    )
+    assert bad_ext.status_code == 400
+    bad_sh = client.post(
+        f"/api/orgs/{org_a['id']}/documents",
+        files={"file": ("run.sh", b"#!/bin/sh\necho hi", "text/plain")},
+    )
+    assert bad_sh.status_code == 400
+
+    ok_doc = client.post(
+        f"/api/orgs/{org_a['id']}/documents",
+        files={"file": ("annual-report.txt", b"Impact summary 2026", "text/plain")},
+    )
+    assert ok_doc.status_code == 201
+    doc_id = ok_doc.json()["id"]
+
+    db = client.app.state.db
+    user = db.get_user_by_email("alice@example.com")
+    docs_before = db.list_org_documents_for_user(user["id"])
+    assert len(docs_before) == 1
+    stored_path = Path(docs_before[0]["stored_path"])
+    assert stored_path.is_file()
+    assert stat.S_IMODE(stored_path.stat().st_mode) == 0o600
+
+    # 6. Deleting document with mismatched org_id returns 404 WITHOUT deleting DB row or disk file!
+    wrong_del = client.delete(f"/api/orgs/{org_b['id']}/documents/{doc_id}")
+    assert wrong_del.status_code == 404
+    assert len(db.list_org_documents_for_user(user["id"])) == 1
+    assert stored_path.is_file()
+
+    # 7. Unforced /api/sample/clear refuses with 409 when user has real non-sample data
+    refused = client.post("/api/sample/clear")
+    assert refused.status_code == 409
+    assert len(client.get("/api/orgs").json()) == 2
+    assert stored_path.is_file()
+
+    # 8. Forced /api/sample/clear?force=true clears DB data AND deletes orphaned disk docs!
+    forced = client.post("/api/sample/clear?force=true")
+    assert forced.status_code == 200
+    assert client.get("/api/orgs").json() == []
+    assert not stored_path.exists()
+
+
+def test_giving_tz_module_and_zero_innerhtml_in_static_js() -> None:
+    from app import tz as giving_tz
+
+    assert giving_tz.validate_tz("America/Los_Angeles") == "America/Los_Angeles"
+    assert giving_tz.validate_tz("../etc/passwd") is None
+    assert len(giving_tz.today_iso_in_tz("UTC")) == 10
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    for fname in ("app.js", "charts.js"):
+        src = (static_dir / fname).read_text(encoding="utf-8")
+        assert ".innerHTML" not in src, f"Unexpected .innerHTML sink found in {fname}"
+
+
 

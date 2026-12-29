@@ -99,9 +99,9 @@ def test_suggest_classification_lookthrough_and_flyer() -> None:
     assert td["asset_kind"] == "target_date"
     assert len(td["splits"]) == 3
 
-    mu = suggest_classification("MU", "Micron Technology Inc", False, buckets)
-    assert mu["asset_kind"] == "stock"
-    assert mu["splits"][0]["bucket_id"] == "bkt_flyers"
+    stock = suggest_classification("NVDA", "NVIDIA Corp", False, buckets)
+    assert stock["asset_kind"] == "stock"
+    assert stock["splits"][0]["bucket_id"] == "bkt_flyers"
 
 
 def test_parse_schwab_all_accounts_csv_with_daf_skip_and_auto_rebalance() -> None:

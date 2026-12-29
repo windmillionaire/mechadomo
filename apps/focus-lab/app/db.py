@@ -5,9 +5,13 @@ import re
 import secrets
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+
+from toolbox_core.sqlite import init_wal_mode, sqlite_connection
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
@@ -163,6 +167,7 @@ CREATE TABLE IF NOT EXISTS usage_events (
     input_tokens INTEGER NOT NULL DEFAULT 0,
     output_tokens INTEGER NOT NULL DEFAULT 0,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
+    est_usd REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_usage_user_created ON usage_events(user_id, created_at DESC);
@@ -431,7 +436,7 @@ class FocusDB:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self._lock = threading.RLock()
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        init_wal_mode(self.db_path)
         self._init_db()
 
     def _init_db(self) -> None:
@@ -461,12 +466,14 @@ class FocusDB:
                 conn.execute("ALTER TABLE coach_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
             if "applied_at" not in prop_cols:
                 conn.execute("ALTER TABLE coach_proposals ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
+            usage_cols = {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}
+            if "est_usd" not in usage_cols:
+                conn.execute("ALTER TABLE usage_events ADD COLUMN est_usd REAL NOT NULL DEFAULT 0.0")
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with sqlite_connection(self.db_path, timeout=30.0) as conn:
+            yield conn
 
     # ── Users & Profile ──────────────────────────────────────────────────────
 
@@ -2465,14 +2472,26 @@ class FocusDB:
         workflow: str,
         model: str,
         auth_mode: str,
-        usage: dict[str, int] | None,
+        usage: dict[str, Any] | None,
     ) -> None:
         u = usage or {}
+        in_tok = int(u.get("input_tokens") or 0)
+        out_tok = int(u.get("output_tokens") or 0)
+        cached = int(u.get("cached_tokens") or 0)
+        raw_usd = u.get("est_usd") if u.get("est_usd") is not None else u.get("estimated_usd")
+        est_usd = (
+            round(float(raw_usd), 5)
+            if raw_usd is not None
+            else round(((max(0, in_tok - cached) * 1.25 + cached * 0.30 + out_tok * 5.0) / 1_000_000), 5)
+        )
         with self._lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO usage_events (id, user_id, workflow, model, auth_mode, input_tokens, output_tokens, cached_tokens, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO usage_events (
+                    id, user_id, workflow, model, auth_mode,
+                    input_tokens, output_tokens, cached_tokens, est_usd, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id("usg"),
@@ -2480,20 +2499,28 @@ class FocusDB:
                     workflow,
                     model,
                     auth_mode,
-                    int(u.get("input_tokens") or 0),
-                    int(u.get("output_tokens") or 0),
-                    int(u.get("cached_tokens") or 0),
+                    in_tok,
+                    out_tok,
+                    cached,
+                    est_usd,
                     utc_now_iso(),
                 ),
             )
 
-    def monthly_token_usage(self, user_id: str | None = None) -> int:
+    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
         month_prefix = datetime.now(UTC).strftime("%Y-%m")
+        usd_expr = (
+            "COALESCE(SUM("
+            "CASE WHEN est_usd > 0 THEN est_usd "
+            "ELSE ((MAX(0, input_tokens - cached_tokens) * 1.25 + cached_tokens * 0.30 + output_tokens * 5.0) / 1000000.0) END"
+            "), 0.0)"
+        )
         with self._lock, self._connect() as conn:
             if user_id:
                 row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total
+                    f"""
+                    SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tokens,
+                           {usd_expr} AS total_usd
                     FROM usage_events
                     WHERE user_id = ? AND auth_mode = 'api_key' AND created_at LIKE ?
                     """,
@@ -2501,11 +2528,18 @@ class FocusDB:
                 ).fetchone()
             else:
                 row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total
+                    f"""
+                    SELECT COALESCE(SUM(input_tokens + output_tokens), 0) AS total_tokens,
+                           {usd_expr} AS total_usd
                     FROM usage_events
                     WHERE auth_mode = 'api_key' AND created_at LIKE ?
                     """,
                     (f"{month_prefix}%",),
                 ).fetchone()
-            return int(row["total"]) if row else 0
+            return {
+                "total_tokens": int(row["total_tokens"] or 0) if row else 0,
+                "total_usd": round(float(row["total_usd"] or 0.0), 4) if row else 0.0,
+            }
+
+    def monthly_token_usage(self, user_id: str | None = None) -> int:
+        return int(self.monthly_usage(user_id)["total_tokens"])

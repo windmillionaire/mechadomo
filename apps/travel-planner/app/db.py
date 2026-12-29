@@ -1431,18 +1431,26 @@ class Database:
         *,
         day_date: str = "",
         day_index: int | None = None,
+        created_by_email: str | None = None,
     ) -> int:
         with self.connect() as conn:
+            owner_clause = " AND created_by_email = ?" if created_by_email is not None else ""
             if day_date:
+                params: tuple[Any, ...] = (
+                    (trip_id, day_date, created_by_email) if created_by_email is not None else (trip_id, day_date)
+                )
                 cur = conn.execute(
-                    "DELETE FROM schedule_items WHERE trip_id = ? AND day_date = ? AND booking_status != 'booked'",
-                    (trip_id, day_date),
+                    f"DELETE FROM schedule_items WHERE trip_id = ? AND day_date = ? AND booking_status != 'booked'{owner_clause}",
+                    params,
                 )
                 return cur.rowcount
             if day_index is not None:
+                params = (
+                    (trip_id, day_index, created_by_email) if created_by_email is not None else (trip_id, day_index)
+                )
                 cur = conn.execute(
-                    "DELETE FROM schedule_items WHERE trip_id = ? AND day_index = ? AND booking_status != 'booked'",
-                    (trip_id, day_index),
+                    f"DELETE FROM schedule_items WHERE trip_id = ? AND day_index = ? AND booking_status != 'booked'{owner_clause}",
+                    params,
                 )
                 return cur.rowcount
             return 0
@@ -1773,6 +1781,18 @@ class Database:
                 "UPDATE uploads SET offline_include = ? WHERE id = ? AND trip_id = ?",
                 (1 if offline_include else 0, upload_id, trip_id),
             )
+            row = conn.execute(
+                "SELECT * FROM uploads WHERE id = ? AND trip_id = ?",
+                (upload_id, trip_id),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["offline_include"] = bool(d["offline_include"])
+            return d
+
+    def get_upload(self, trip_id: str, upload_id: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
             row = conn.execute(
                 "SELECT * FROM uploads WHERE id = ? AND trip_id = ?",
                 (upload_id, trip_id),

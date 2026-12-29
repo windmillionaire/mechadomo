@@ -36,6 +36,7 @@ from app.guided import (
     ai_context_bundle,
     apply_check_answer,
     check_key,
+    detect_intransitive_cycles,
     find_decisive_calls,
     find_priority_tensions,
     infer_full_comparisons,
@@ -46,7 +47,11 @@ from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extrac
 from app.proposals import DecisionsProposalContext, build_proposal_registry
 from app.templates_catalog import DECISION_TEMPLATES, TEMPLATES_BY_KEY
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
-from toolbox_core.agent_runner import format_sse_event
+from toolbox_core.agent_runner import (
+    ToolboxAgentRunner,
+    format_recovery_transcript,
+    format_sse_event,
+)
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
 from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
 from toolbox_core.config import touch_activity
@@ -391,12 +396,22 @@ def _check_usage_limits(db: DecisionsDB, cfg: Settings, user: dict[str, Any], au
     if auth_mode != "api_key":
         return
     limits = cfg.effective_limits()
-    member_limit = int(limits.get("member_monthly_token_limit") or 0)
-    app_limit = int(limits.get("app_monthly_token_limit") or 0)
-    if member_limit > 0 and db.monthly_token_usage(user["id"]) >= member_limit:
-        raise HTTPException(status_code=429, detail="Monthly AI Adviser token budget reached for your account.")
-    if app_limit > 0 and db.monthly_token_usage(None) >= app_limit:
-        raise HTTPException(status_code=429, detail="Monthly AI Adviser token budget reached for this app.")
+    member_tok = int(limits.get("member_monthly_token_limit") or 0)
+    member_usd = float(limits.get("member_monthly_usd_limit") or 0.0)
+    app_tok = int(limits.get("app_monthly_token_limit") or 0)
+    app_usd = float(limits.get("app_monthly_usd_limit") or 0.0)
+    if member_tok > 0 or member_usd > 0:
+        user_usage = db.monthly_usage(user["id"])
+        if member_tok > 0 and user_usage["total_tokens"] >= member_tok:
+            raise HTTPException(status_code=429, detail="Monthly AI Adviser token budget reached for your account.")
+        if member_usd > 0 and user_usage["total_usd"] >= member_usd:
+            raise HTTPException(status_code=429, detail="Monthly AI Adviser spend budget reached for your account.")
+    if app_tok > 0 or app_usd > 0:
+        app_usage = db.monthly_usage(None)
+        if app_tok > 0 and app_usage["total_tokens"] >= app_tok:
+            raise HTTPException(status_code=429, detail="Monthly AI Adviser token budget reached for this app.")
+        if app_usd > 0 and app_usage["total_usd"] >= app_usd:
+            raise HTTPException(status_code=429, detail="Monthly AI Adviser spend budget reached for this app.")
 
 
 def _bundle_response(bundle: dict[str, Any]) -> dict[str, Any]:
@@ -555,12 +570,17 @@ def create_decisions_app(
 
     # ── Shared 🤖 Autofill | Manual Decision Extraction Endpoint ───────────────
 
+    def _current_user_for_extract(request: Request) -> dict[str, Any]:
+        user = _current_user(request)
+        _check_usage_limits(db, cfg, user, "api_key")
+        return user
+
     register_extract_endpoint(
         app,
         "/api/decisions/extract",
         schema=DECISION_EXTRACT_SCHEMA,
         system_prompt=DECISION_EXTRACT_SYSTEM_PROMPT,
-        get_current_user=_current_user,
+        get_current_user=_current_user_for_extract,
         postprocess=_postprocess_extracted_decision,
         api_key_getter=lambda: cfg.gemini_api_key,
     )
@@ -641,6 +661,7 @@ def create_decisions_app(
         return resp
 
     @app.post("/api/auth/dev")
+    @app.post("/api/auth/dev-login")
     def auth_dev(request: Request) -> JSONResponse:
         if not _dev_bypass_enabled():
             raise HTTPException(status_code=403, detail="Local dev sign-in is disabled.")
@@ -869,6 +890,7 @@ def create_decisions_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_limits(db, cfg, user, "api_key")
         bundle = db.get_decision_bundle(uid, decision_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
@@ -971,6 +993,7 @@ def create_decisions_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_limits(db, cfg, user, "api_key")
         bundle = db.get_decision_bundle(uid, decision_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
@@ -988,6 +1011,7 @@ def create_decisions_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_limits(db, cfg, user, "api_key")
         bundle = db.get_decision_bundle(uid, decision_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
@@ -1084,6 +1108,7 @@ def create_decisions_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_limits(db, cfg, user, "api_key")
         bundle = db.get_decision_bundle(uid, decision_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
@@ -1120,6 +1145,7 @@ def create_decisions_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_limits(db, cfg, user, "api_key")
         bundle = db.get_decision_bundle(uid, decision_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
@@ -1191,6 +1217,7 @@ def create_decisions_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_limits(db, cfg, user, "api_key")
         bundle = db.get_decision_bundle(uid, decision_id)
         if not bundle:
             raise HTTPException(status_code=404, detail="Decision not found.")
@@ -1305,6 +1332,7 @@ def create_decisions_app(
                 merged["|".join(sorted([a, b]))] = {"a": a, "b": b, "winner": winner}
         answers = list(merged.values())
         comparisons = infer_full_comparisons(crit_ids, answers, base)
+        intransitive_cycles = detect_intransitive_cycles(crit_ids, answers)
         computed = compute_pairwise_weights(crit_ids, comparisons)
         # Guided floor: nothing the user kept on the list drops to "barely matters" (1/5).
         computed = {cid: max(2, w) for cid, w in computed.items()}
@@ -1312,7 +1340,12 @@ def create_decisions_app(
         db.update_guided(uid, decision_id, {"rank_answers": answers})
         updated = db.get_decision_bundle(uid, decision_id)
         assert updated is not None
-        return {"weights": computed, **_bundle_response(updated)}
+        return {
+            "weights": computed,
+            "intransitive_cycles": intransitive_cycles,
+            "has_intransitive_cycle": bool(intransitive_cycles),
+            **_bundle_response(updated),
+        }
 
     @app.post("/api/decisions/{decision_id}/guided/check")
     def guided_check(
@@ -1617,20 +1650,36 @@ def create_decisions_app(
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         turn_id = new_id("trn")
 
+        def _build_recovery_prompt() -> str:
+            full_prompt = build_advisor_prompt(
+                user_message=req.message.strip(),
+                active_decision=active_bundle,
+                active_analysis=active_analysis,
+                calibration=calibration,
+                all_decisions=all_decisions,
+                is_followup=False,
+                custom_prompt=custom_prompt,
+            )
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{full_prompt}" if transcript else full_prompt
+
         async def _stream():
             if uses_shared_runner:
                 try:
-                    async for ev in coach.stream_turn(
-                        user_id=uid,
-                        user_role=user["role"],
-                        scope_id=uid,
-                        workspace_dir=ws,
-                        prompt=prompt,
-                        conversation_id=str(th.get("conversation_id") or ""),
-                        model=model,
-                        effort=effort,
-                        active_tab=req.active_tab or "work",
-                    ):
+                    stream_kwargs: dict[str, Any] = {
+                        "user_id": uid,
+                        "user_role": user["role"],
+                        "scope_id": uid,
+                        "workspace_dir": ws,
+                        "prompt": prompt,
+                        "conversation_id": str(th.get("conversation_id") or ""),
+                        "model": model,
+                        "effort": effort,
+                        "active_tab": req.active_tab or "work",
+                    }
+                    if isinstance(coach, ToolboxAgentRunner):
+                        stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                    async for ev in coach.stream_turn(**stream_kwargs):
                         if ev.get("type") == "done":
                             clean_md = str(ev.get("clean_text") or "")
                             raw_proposals = list(ev.get("proposals") or [])

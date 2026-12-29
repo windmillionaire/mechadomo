@@ -19,7 +19,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.agent_runner import ScheduleAgentRunner
 from app.auth import AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import ScheduleDB, new_id
+from app.db import ScheduleDB
 from app.guided import extract_task_fields, generate_plan_note, generate_reality_check, parse_brain_dump
 from app.planner import (
     analyze_horizon,
@@ -28,10 +28,14 @@ from app.planner import (
     pack_tasks_into_days,
     summarize_day,
 )
-from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_with_malformed
-from app.proposals import PROPOSAL_FENCE_TAG, ScheduleProposalContext, build_proposal_registry
+from app.prompts import build_advisor_prompt
+from app.proposals import ScheduleProposalContext, build_proposal_registry
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
-from toolbox_core.agent_runner import format_sse_event
+from toolbox_core.agent_runner import (
+    ToolboxAgentRunner,
+    format_recovery_transcript,
+    format_sse_event,
+)
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
@@ -449,8 +453,8 @@ def create_schedule_app(
 
         return caps, existing_load, existing_deep
 
-    def _check_usage_budget(user: dict[str, Any]) -> None:
-        if user["role"] == "admin":
+    def _check_usage_budget(user: dict[str, Any], *, api_key_call: bool = False) -> None:
+        if not api_key_call and user["role"] == "admin":
             return
         limits = cfg.effective_limits()
         mem_tok = int(limits.get("member_monthly_token_limit") or 0)
@@ -752,7 +756,7 @@ def create_schedule_app(
         request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        _check_usage_budget(user)
+        _check_usage_budget(user, api_key_call=True)
         content_type = (request.headers.get("content-type") or "").lower()
         text = ""
         today = ""
@@ -925,6 +929,7 @@ def create_schedule_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_budget(user, api_key_call=True)
         session = db.get_planning_session(uid, session_id)
         if not session:
             raise HTTPException(status_code=404, detail="Planning session not found.")
@@ -1047,6 +1052,7 @@ def create_schedule_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_budget(user, api_key_call=True)
         session = db.get_planning_session(uid, session_id)
         if not session:
             raise HTTPException(status_code=404, detail="Planning session not found.")
@@ -1085,6 +1091,7 @@ def create_schedule_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
+        _check_usage_budget(user, api_key_call=True)
         session = db.get_planning_session(uid, session_id)
         if not session:
             raise HTTPException(status_code=404, detail="Planning session not found.")
@@ -1223,6 +1230,16 @@ def create_schedule_app(
 
     # ── AI Advisor ───────────────────────────────────────────────────────────
 
+    @app.get("/api/usage")
+    def get_usage(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
+        if user["role"] != "admin":
+            raise HTTPException(status_code=403, detail="Admin access required.")
+        return {
+            "app": db.monthly_usage(None),
+            "me": db.monthly_usage(user["id"]),
+            "limits": cfg.effective_limits(),
+        }
+
     @app.get("/api/advisor/threads")
     def list_advisor_threads(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
         return {"threads": db.list_threads(user["id"])}
@@ -1283,7 +1300,7 @@ def create_schedule_app(
         snapshot_path = workspace_dir / "schedule_snapshot.json"
         snapshot_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        custom_prompt = "" if isinstance(runner, ScheduleAgentRunner) else load_custom_prompt(cfg.data_dir / "custom_prompt.md")
+        custom_prompt = "" if isinstance(runner, ScheduleAgentRunner) else load_custom_prompt(cfg.data_dir)
         is_followup = bool(th.get("conversation_id"))
         prompt = build_advisor_prompt(
             user_message=req.message,
@@ -1302,144 +1319,95 @@ def create_schedule_app(
         effort = cfg.admin_default_effort if role == "admin" else cfg.member_default_effort
         model = cfg.resolve_auto_model(role, "chat") if default_model == "auto" else default_model
         auth_mode = runner.auth_mode_for_role(role)
-        turn_id = new_id("trn")
+
+        prior_msgs = list(th.get("messages") or [])
+
+        def _build_recovery_prompt() -> str:
+            full_prompt = build_advisor_prompt(
+                user_message=req.message,
+                today_iso=today_iso,
+                profile=board["profile"],
+                active_preset=board["active_preset"],
+                days_board=board["days"],
+                carryover=board["carryover"],
+                backlog=board["backlog"],
+                is_followup=False,
+                custom_prompt=custom_prompt,
+            )
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{full_prompt}" if transcript else full_prompt
 
         async def _stream() -> AsyncIterator[str]:
             yield format_sse_event({"type": "user_message", "message": user_msg})
-            if hasattr(runner, "stream_turn"):
-                try:
-                    async for ev in runner.stream_turn(
-                        user_id=uid,
-                        user_role=role,
-                        scope_id=scope_key,
-                        workspace_dir=workspace_dir,
-                        prompt=prompt,
-                        conversation_id=str(th.get("conversation_id") or ""),
-                        model=model,
-                        effort=effort,
-                        active_tab=req.active_tab or "today",
-                    ):
-                        ev_type = ev.get("type")
-                        if ev_type == "proposals":
-                            continue
-                        if ev_type == "done":
-                            if ev.get("cancelled"):
-                                yield format_sse_event(
-                                    {
-                                        "type": "cancelled",
-                                        "content": str(ev.get("clean_text") or "").strip(),
-                                        "duration_seconds": ev.get("duration_seconds", 0),
-                                    }
-                                )
-                                continue
-                            clean_md = str(ev.get("clean_text") or ev.get("content") or "")
-                            raw_proposals = list(ev.get("proposals") or [])
-                            malformed = list(ev.get("malformed") or [])
-                            steps = list(ev.get("steps") or [])
-                            final_model = str(ev.get("model") or model)
-                            msg = db.add_message(
-                                uid,
-                                thread_id,
-                                role="assistant",
-                                content=clean_md,
-                                steps=steps,
-                                model=final_model,
-                            )
-                            if ev.get("conversation_id"):
-                                db.update_thread(uid, thread_id, conversation_id=str(ev["conversation_id"]))
-                            saved_props = (
-                                db.create_proposals(uid, thread_id, msg["id"], raw_proposals) if raw_proposals else []
-                            )
-                            db.record_usage(
-                                uid,
-                                workflow="advisor_chat",
-                                model=final_model,
-                                auth_mode=str(ev.get("auth_mode") or auth_mode),
-                                usage=ev.get("usage"),
-                            )
+            try:
+                stream_kwargs: dict[str, Any] = {
+                    "user_id": uid,
+                    "user_role": role,
+                    "scope_id": scope_key,
+                    "workspace_dir": workspace_dir,
+                    "prompt": prompt,
+                    "conversation_id": str(th.get("conversation_id") or ""),
+                    "model": model,
+                    "effort": effort,
+                    "active_tab": req.active_tab or "today",
+                }
+                if isinstance(runner, ToolboxAgentRunner):
+                    stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                async for ev in runner.stream_turn(**stream_kwargs):
+                    ev_type = ev.get("type")
+                    if ev_type == "proposals":
+                        continue
+                    if ev_type == "done":
+                        if ev.get("cancelled"):
                             yield format_sse_event(
                                 {
-                                    **ev,
-                                    "type": "done",
-                                    "message": msg,
-                                    "proposals": saved_props,
-                                    "malformed": malformed,
-                                    "model": final_model,
-                                    "steps": steps,
+                                    "type": "cancelled",
+                                    "content": str(ev.get("clean_text") or "").strip(),
                                     "duration_seconds": ev.get("duration_seconds", 0),
                                 }
                             )
-                        else:
-                            yield format_sse_event(ev)
-                except Exception as exc:
-                    yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
-                return
-
-            sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
-            async for ev in runner.run_turn(
-                scope_key=scope_key,
-                turn_id=turn_id,
-                user_id=uid,
-                user_role=role,
-                workspace_dir=workspace_dir,
-                prompt=prompt,
-                conversation_id=str(th.get("conversation_id") or ""),
-                model=model,
-                effort=effort,
-                active_tab=req.active_tab,
-            ):
-                if ev["type"] == "delta":
-                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                    yield format_sse_event({"type": "delta", "content": safe_content})
-                    if prop_ev:
-                        yield format_sse_event({"type": "proposal_building", **prop_ev})
-                elif ev["type"] == "cancelled":
-                    safe_partial, _ = sanitizer.feed_snapshot(ev.get("content") or "")
-                    yield format_sse_event(
-                        {
-                            "type": "cancelled",
-                            "content": safe_partial.strip(),
-                            "duration_seconds": ev.get("duration_seconds", 0),
-                        }
-                    )
-                elif ev["type"] == "done":
-                    clean_md, raw_proposals, malformed = extract_proposals_with_malformed(
-                        ev.get("content") or "",
-                        fence_tag=PROPOSAL_FENCE_TAG,
-                    )
-                    final_model = str(ev.get("model") or model)
-                    msg = db.add_message(
-                        uid,
-                        thread_id,
-                        role="assistant",
-                        content=clean_md,
-                        steps=ev.get("steps") or [],
-                        model=final_model,
-                    )
-                    db.update_thread(uid, thread_id, conversation_id=str(ev.get("conversation_id") or ""))
-                    saved_props = (
-                        db.create_proposals(uid, thread_id, msg["id"], raw_proposals) if raw_proposals else []
-                    )
-                    db.record_usage(
-                        uid,
-                        workflow="advisor_chat",
-                        model=final_model,
-                        auth_mode=str(ev.get("auth_mode") or auth_mode),
-                        usage=ev.get("usage"),
-                    )
-                    yield format_sse_event(
-                        {
-                            "type": "done",
-                            "message": msg,
-                            "proposals": saved_props,
-                            "malformed": malformed,
-                            "model": final_model,
-                            "steps": ev.get("steps") or [],
-                            "duration_seconds": ev.get("duration_seconds", 0),
-                        }
-                    )
-                else:
-                    yield format_sse_event(ev)
+                            continue
+                        clean_md = str(ev.get("clean_text") or ev.get("content") or "")
+                        raw_proposals = list(ev.get("proposals") or [])
+                        malformed = list(ev.get("malformed") or [])
+                        steps = list(ev.get("steps") or [])
+                        final_model = str(ev.get("model") or model)
+                        msg = db.add_message(
+                            uid,
+                            thread_id,
+                            role="assistant",
+                            content=clean_md,
+                            steps=steps,
+                            model=final_model,
+                        )
+                        if ev.get("conversation_id"):
+                            db.update_thread(uid, thread_id, conversation_id=str(ev["conversation_id"]))
+                        saved_props = (
+                            db.create_proposals(uid, thread_id, msg["id"], raw_proposals) if raw_proposals else []
+                        )
+                        db.record_usage(
+                            uid,
+                            workflow="advisor_chat",
+                            model=final_model,
+                            auth_mode=str(ev.get("auth_mode") or auth_mode),
+                            usage=ev.get("usage"),
+                        )
+                        yield format_sse_event(
+                            {
+                                **ev,
+                                "type": "done",
+                                "message": msg,
+                                "proposals": saved_props,
+                                "malformed": malformed,
+                                "model": final_model,
+                                "steps": steps,
+                                "duration_seconds": ev.get("duration_seconds", 0),
+                            }
+                        )
+                    else:
+                        yield format_sse_event(ev)
+            except Exception as exc:
+                yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
 
         return StreamingResponse(
             _stream(),

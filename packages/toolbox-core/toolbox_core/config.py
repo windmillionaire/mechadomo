@@ -168,6 +168,30 @@ _CATALOG_CACHE: dict[
     Path,
     tuple[tuple[int | None, int | None, int | None, int | None], list[dict[str, Any]]],
 ] = {}
+_ALLOWLIST_JSON_CACHE_LOCK = threading.Lock()
+_ALLOWLIST_JSON_CACHE: dict[Path, tuple[int, int, dict[str, Any]]] = {}
+
+
+def _read_cached_allowlist_json(path: Path) -> dict[str, Any] | None:
+    try:
+        st = path.stat()
+    except OSError:
+        with _ALLOWLIST_JSON_CACHE_LOCK:
+            _ALLOWLIST_JSON_CACHE.pop(path, None)
+        return None
+    with _ALLOWLIST_JSON_CACHE_LOCK:
+        cached = _ALLOWLIST_JSON_CACHE.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(doc, dict):
+        return None
+    with _ALLOWLIST_JSON_CACHE_LOCK:
+        _ALLOWLIST_JSON_CACHE[path] = (st.st_mtime_ns, st.st_size, doc)
+    return doc
 
 
 def find_monorepo_root(start_path: Path | str | None = None) -> Path | None:
@@ -520,11 +544,8 @@ def get_suite_apps_for_user(
             key = path.stem.lower()
             if not _APP_KEY_RE.match(key):
                 continue
-            try:
-                doc = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError, TypeError):
-                continue
-            if not isinstance(doc, dict):
+            doc = _read_cached_allowlist_json(path)
+            if doc is None:
                 continue
             admins = {str(e).strip().lower() for e in (doc.get("admins") or []) if str(e).strip()}
             members = {str(e).strip().lower() for e in (doc.get("members") or []) if str(e).strip()}
@@ -753,6 +774,12 @@ class AllowlistPolicyCache:
         with self._lock:
             try:
                 st = self.allowlist_file.stat()
+            except FileNotFoundError:
+                logger.warning("Allowlist file %s removed; reverting to fallback policy.", self.allowlist_file)
+                self._cached = None
+                self._mtime_ns = None
+                self._size = None
+                return self._fallback_policy()
             except OSError as exc:
                 logger.warning("Allowlist file %s unavailable: %s", self.allowlist_file, exc)
                 return self._cached if self._cached is not None else self._fallback_policy()

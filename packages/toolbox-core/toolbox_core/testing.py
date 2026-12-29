@@ -126,7 +126,6 @@ _MANUAL_THEME_RE = re.compile(
 _LOCAL_CACHE_BUST_RE = re.compile(
     r"""(?:['"`(]|href=|src=)\s*(?P<url>(?:\.{0,2}/|/)[^'"`\s)>]*?)\?v=(?P<ver>[A-Za-z0-9_.-]+)"""
 )
-_BARE_CACHE_BUST_RE = re.compile(r"""(?<!https:)(?<!http:)\?v=(?P<ver>[A-Za-z0-9_.-]+)""")
 
 # CSS iOS Safari anti-zoom detection (Point 7)
 _FORM_CONTROL_SELECTOR_RE = re.compile(
@@ -307,8 +306,7 @@ def _app_references_shared_ui(static_dir: Path) -> bool:
 
 
 def _strip_js_comments(source: str) -> str:
-    without_block = _JS_BLOCK_COMMENT_RE.sub("", source)
-    return _JS_LINE_COMMENT_RE.sub("", without_block)
+    return _strip_js_comments_preserving_lines(source)
 
 
 def _strip_js_comments_preserving_lines(source: str) -> str:
@@ -542,6 +540,8 @@ def audit_dark_mode_google_signin(static_dir: Path) -> list[str]:
     violations: list[str] = []
     css_parts = [p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.css"))]
     js_parts = [p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.js"))]
+    local_js = _strip_js_comments_preserving_lines("\n".join(js_parts))
+    custom_gis_render = bool(re.search(r"google\.accounts\.id\.renderButton\s*\(", local_js))
 
     uses_shared_ui = _app_references_shared_ui(static_dir)
     if uses_shared_ui:
@@ -550,11 +550,13 @@ def audit_dark_mode_google_signin(static_dir: Path) -> list[str]:
             css_parts.extend(
                 p.read_text(encoding="utf-8", errors="replace") for p in sorted(ui_dir.rglob("*.css"))
             )
-            local_js = "\n".join(js_parts)
-            if _SHARED_UI_REF_RE.search(local_js) or "initGoogleSignIn" in local_js:
-                js_parts.extend(
-                    p.read_text(encoding="utf-8", errors="replace") for p in sorted(ui_dir.rglob("*.js"))
-                )
+            # Only inherit shared JS dark-mode Google Sign-In checks when the app actually uses
+            # initGoogleSignIn (never auto-pass a custom broken renderButton() implementation!).
+            uses_shared_gis = bool(re.search(r"\binitGoogleSignIn\b", local_js))
+            if uses_shared_gis and not custom_gis_render:
+                auth_js = ui_dir / "auth.js"
+                if auth_js.is_file():
+                    js_parts.append(auth_js.read_text(encoding="utf-8", errors="replace"))
 
     css_text = "\n".join(css_parts)
     js_text = "\n".join(js_parts)

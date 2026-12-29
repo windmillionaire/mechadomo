@@ -416,7 +416,11 @@ def _render_apply_host_script(
     enable_units: list[str] = ["study-sandbox-firewall.service"]
     system_app_units: list[str] = []
 
+    fw_script_src = root / catalog.sandbox.firewall_script
     fw_src = out_dir / "study-sandbox-firewall.service"
+    lines.append(
+        f"install -m 0755 {shlex.quote(str(fw_script_src))} /usr/local/sbin/toolbox-sandbox-firewall"
+    )
     lines.append(
         f"install -m 0644 {shlex.quote(str(fw_src))} /etc/systemd/system/study-sandbox-firewall.service"
     )
@@ -498,7 +502,13 @@ def plan_ops_files(
     """Compute exact ops/generated/ outputs and stale files to prune without touching disk."""
     out_dir = root / "ops" / "generated"
     all_apps = _resolve_suite_apps(root, catalog, selected_apps, exclude_apps=exclude_apps)
-    backup_enabled = bool(backup_cfg and backup_cfg.get("enabled"))
+    backup_enabled = bool(
+        backup_cfg
+        and (
+            backup_cfg.get("enabled") is True
+            or (backup_cfg.get("enabled", True) and str(backup_cfg.get("target") or "").strip())
+        )
+    )
     planned: list[str] = [str(out_dir / "study-sandbox-firewall.service")]
 
     active_app_services: set[str] = set()
@@ -596,7 +606,13 @@ def render_ops_files(
     rendered: list[str] = []
 
     all_apps = _resolve_suite_apps(root, catalog, selected_apps, exclude_apps=exclude_apps)
-    backup_enabled = bool(backup_cfg and backup_cfg.get("enabled"))
+    backup_enabled = bool(
+        backup_cfg
+        and (
+            backup_cfg.get("enabled") is True
+            or (backup_cfg.get("enabled", True) and str(backup_cfg.get("target") or "").strip())
+        )
+    )
     unit_scope = "system" if service_scope == "system" else "user"
 
     # Prune stale app service units and inactive optional units
@@ -620,17 +636,17 @@ def render_ops_files(
         ):
             (out_dir / bkp_file).unlink(missing_ok=True)
 
-    # 1. Shared sandbox firewall service (system unit)
-    fw_script_path = root / catalog.sandbox.firewall_script
+    # 1. Shared sandbox firewall service (system unit — runs root-owned copy installed by apply-host.sh)
     fw_text = (
         "[Unit]\n"
         "Description=Personal Toolbox Docker sandbox network and metadata firewall\n"
         "After=docker.service\n"
-        "Requires=docker.service\n\n"
+        "Requires=docker.service\n"
+        "PartOf=docker.service\n\n"
         "[Service]\n"
         "Type=oneshot\n"
         "RemainAfterExit=yes\n"
-        f"ExecStart={systemd_exec_quote(fw_script_path)}\n\n"
+        "ExecStart=/usr/local/sbin/toolbox-sandbox-firewall\n\n"
         "[Install]\n"
         "WantedBy=multi-user.target\n"
     )

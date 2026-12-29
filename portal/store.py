@@ -8,17 +8,69 @@ import re
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
 logger = logging.getLogger("wake_hub.store")
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
 RESERVED_APP_KEYS = frozenset({"admin", "api", "internal", "static", "healthz", "auth", "feedback"})
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+@contextmanager
+def _local_file_lock(target: Path) -> Iterator[None]:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = target.parent / f".{target.name}.lock"
+    lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        if fcntl is not None:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            if fcntl is not None:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+        finally:
+            os.close(lock_fd)
+
+
+def _atomic_write_bytes(target: Path, payload: bytes, *, prefix: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(target.parent))
+    tmp_path = Path(tmp_name)
+    fd_owned = True
+    try:
+        os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "wb")
+        fd_owned = False
+        with handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, target)
+    except BaseException:
+        if fd_owned:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise
 
 
 class ConfigValidationError(ValueError):
@@ -36,12 +88,21 @@ def normalize_email(raw: str) -> str:
     return email
 
 
-def _validate_url(raw: str, field_name: str, *, strict: bool = True) -> str:
+def _validate_url(
+    raw: str,
+    field_name: str,
+    *,
+    strict: bool = True,
+    allow_loopback_http: bool = True,
+) -> str:
     url = raw.strip().rstrip("/")
+    err_msg = (
+        f"{field_name} must be a valid https:// URL (or http://localhost for local dev)."
+        if allow_loopback_http
+        else f"{field_name} must be a valid non-loopback https:// URL."
+    )
     if not url:
-        raise ConfigValidationError(
-            f"{field_name} must be a valid https:// URL (or http://localhost for local dev)."
-        )
+        raise ConfigValidationError(err_msg)
     if any(ch.isspace() for ch in url):
         if strict:
             raise ConfigValidationError(f"{field_name} must not contain whitespace.")
@@ -54,13 +115,14 @@ def _validate_url(raw: str, field_name: str, *, strict: bool = True) -> str:
         )
         url = cleaned
     parsed = urlparse(url)
-    if parsed.scheme == "https" and parsed.netloc and parsed.hostname:
+    host = (parsed.hostname or "").lower()
+    if parsed.scheme == "https" and parsed.netloc and host:
+        if not allow_loopback_http and host in _LOOPBACK_HOSTS:
+            raise ConfigValidationError(err_msg)
         return url
-    if parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost"}:
+    if allow_loopback_http and parsed.scheme == "http" and host in {"127.0.0.1", "localhost"}:
         return url
-    raise ConfigValidationError(
-        f"{field_name} must be a valid https:// URL (or http://localhost for local dev)."
-    )
+    raise ConfigValidationError(err_msg)
 
 
 MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
@@ -131,7 +193,12 @@ def _compact_model_defaults(defaults: dict[str, Any] | None) -> dict[str, str]:
     return {k: v for k, v in defaults.items() if isinstance(v, str) and v.strip()}
 
 
-def validate_apps_payload(raw_apps: Any, *, strict: bool = True) -> dict[str, dict[str, Any]]:
+def validate_apps_payload(
+    raw_apps: Any,
+    *,
+    strict: bool = True,
+    allow_loopback_health_url: bool = True,
+) -> dict[str, dict[str, Any]]:
     if not isinstance(raw_apps, dict):
         raise ConfigValidationError("'apps' must be a JSON object keyed by app slug.")
     if len(raw_apps) > 50:
@@ -161,10 +228,12 @@ def validate_apps_payload(raw_apps: Any, *, strict: bool = True) -> dict[str, di
 
         url = _validate_url(str(entry.get("url") or ""), f"App {key!r} url", strict=strict)
         raw_health = str(entry.get("health_url") or "").strip()
-        health_url = (
-            _validate_url(raw_health, f"App {key!r} health_url", strict=strict)
-            if raw_health
-            else f"{url}/healthz"
+        health_candidate = raw_health if raw_health else f"{url}/healthz"
+        health_url = _validate_url(
+            health_candidate,
+            f"App {key!r} health_url",
+            strict=strict,
+            allow_loopback_http=allow_loopback_health_url,
         )
 
         raw_admins = entry.get("admins", [])
@@ -293,11 +362,13 @@ class AppConfigStore:
         gcs_object: str = "apps.json",
         local_path: Path | None = None,
         cache_ttl_sec: float = 30.0,
+        allow_loopback_health_url: bool = True,
     ) -> None:
         self._gcs_bucket = gcs_bucket.strip()
         self._gcs_object = gcs_object.strip() or "apps.json"
         self._local_path = local_path
         self._cache_ttl_sec = max(0.0, cache_ttl_sec)
+        self._allow_loopback_health_url = allow_loopback_health_url
         self._lock = threading.Lock()
         self._cached: ConfigSnapshot | None = None
         self._cached_at: float = 0.0
@@ -365,8 +436,18 @@ class AppConfigStore:
         apps: Any,
         updated_by: str,
         expected_generation: str | None = None,
+        allow_loopback_health_url: bool | None = None,
     ) -> ConfigSnapshot:
-        cleaned_apps = validate_apps_payload(apps, strict=True)
+        effective_allow_loopback = (
+            self._allow_loopback_health_url
+            if allow_loopback_health_url is None
+            else allow_loopback_health_url
+        )
+        cleaned_apps = validate_apps_payload(
+            apps,
+            strict=True,
+            allow_loopback_health_url=effective_allow_loopback,
+        )
         doc = {
             "version": 1,
             "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -382,7 +463,17 @@ class AppConfigStore:
                 blob = self._get_gcs_blob()
                 kwargs: dict[str, Any] = {"content_type": "application/json"}
                 if expected_generation is not None and expected_generation != "":
-                    kwargs["if_generation_match"] = int(expected_generation)
+                    try:
+                        gen_int = int(expected_generation)
+                    except (TypeError, ValueError) as exc:
+                        raise ConfigValidationError(
+                            f"Invalid generation token: {expected_generation!r}"
+                        ) from exc
+                    if gen_int < 0:
+                        raise ConfigValidationError(
+                            f"Invalid generation token: {expected_generation!r}"
+                        )
+                    kwargs["if_generation_match"] = gen_int
                 try:
                     blob.upload_from_string(payload, **kwargs)
                 except PreconditionFailed as exc:
@@ -396,25 +487,17 @@ class AppConfigStore:
                 )
             else:
                 assert self._local_path is not None
-                current = self._read_uncached()
-                if (
-                    expected_generation is not None
-                    and expected_generation != ""
-                    and expected_generation != current.generation
-                ):
-                    raise ConflictError(
-                        "Configuration was modified by another request. Reload and try again."
-                    )
-                self._local_path.parent.mkdir(parents=True, exist_ok=True)
-                fd, tmp_name = tempfile.mkstemp(
-                    prefix=".apps.", suffix=".tmp", dir=str(self._local_path.parent)
-                )
-                try:
-                    os.write(fd, payload)
-                    os.fchmod(fd, 0o600)
-                finally:
-                    os.close(fd)
-                os.replace(tmp_name, self._local_path)
+                with _local_file_lock(self._local_path):
+                    current = self._read_uncached()
+                    if (
+                        expected_generation is not None
+                        and expected_generation != ""
+                        and expected_generation != current.generation
+                    ):
+                        raise ConflictError(
+                            "Configuration was modified by another request. Reload and try again."
+                        )
+                    _atomic_write_bytes(self._local_path, payload, prefix=".apps.")
                 generation = hashlib.sha256(payload).hexdigest()[:16]
                 snap = ConfigSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
 

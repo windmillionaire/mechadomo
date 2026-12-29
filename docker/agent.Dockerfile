@@ -45,16 +45,17 @@ RUN chmod 0755 /usr/local/bin/toolbox-feedback \
   && ln -sf /usr/local/bin/toolbox-feedback /usr/local/bin/feedback
 
 # Optional local extensibility layers (configured via gitignored .setup/sandbox.json)
+# Word-split safely without shell I/O redirection so PEP 508 specifiers like polars>=1.0,<2.0 work.
 ARG EXTRA_APT_PACKAGES=""
 RUN if [ -n "${EXTRA_APT_PACKAGES}" ]; then \
       apt-get update -qq \
-      && apt-get install -y -qq --no-install-recommends ${EXTRA_APT_PACKAGES} \
+      && printf '%s\n' "${EXTRA_APT_PACKAGES}" | xargs -r apt-get install -y -qq --no-install-recommends \
       && rm -rf /var/lib/apt/lists/*; \
     fi
 
 ARG EXTRA_PIP_PACKAGES=""
 RUN if [ -n "${EXTRA_PIP_PACKAGES}" ]; then \
-      /opt/study-venv/bin/pip install --no-cache-dir -q ${EXTRA_PIP_PACKAGES}; \
+      python3 -c 'import os, shlex, subprocess; pkgs = shlex.split(os.environ.get("EXTRA_PIP_PACKAGES", "")); subprocess.run(["/opt/study-venv/bin/pip", "install", "--no-cache-dir", "-q", *pkgs], check=True) if pkgs else None'; \
     fi
 
 USER ${HOST_UID}:${HOST_GID}

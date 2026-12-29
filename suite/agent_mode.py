@@ -31,8 +31,13 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from suite.backup import save_backup_config
-from suite.catalog import Catalog, discover_configured_apps, load_catalog
+from suite.backup import load_backup_config, save_backup_config
+from suite.catalog import (
+    Catalog,
+    catalog_optional_secret_apps,
+    discover_configured_apps,
+    load_catalog,
+)
 from suite.doctor import run_doctor
 from suite.envfile import is_configured_value, parse_env_file, upsert_env_file
 from suite.ops_render import (
@@ -52,6 +57,7 @@ from suite.secret_vault import (
     VaultSubmitResult,
     build_suite_vault_sections,
     extract_google_client_id,
+    optional_secret_field_name,
     probe_gemini_api_key,
     run_secret_vault,
 )
@@ -66,7 +72,13 @@ _DOMAIN_RE = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$"
 )
 _ORIGIN_RE = re.compile(r"^https?://[a-z0-9.-]+(?::\d+)?$")
-_GEMINI_KEY_VALUE_RE = re.compile(r"AIza[0-9A-Za-z_-]{20,}")
+_GEMINI_KEY_VALUE_RE = re.compile(r"AIza[0-9A-Za-z_-]{12,}")
+_GOOGLE_OAUTH_SECRET_RE = re.compile(r"GOCSPX-[0-9A-Za-z_-]{8,}")
+_GOOGLE_ACCESS_TOKEN_RE = re.compile(r"ya29\.[0-9A-Za-z_-]{16,}")
+_GOOGLE_CLIENT_ID_RE = re.compile(r"\d+-[0-9A-Za-z._-]+\.apps\.googleusercontent\.com")
+_PRIVATE_KEY_RE = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----", re.IGNORECASE)
+_SENTRY_DSN_UNANCHORED_RE = re.compile(r"https?://[^@\s:]+(?::[^@\s]+)?@[^/\s]+/\d+")
+_HEX_64_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{64,}(?![0-9a-fA-F])")
 
 _ALLOWED_NON_SECRET_KEYS = frozenset(
     {
@@ -88,6 +100,7 @@ _ALLOWED_NON_SECRET_KEYS = frozenset(
         "local_dev_bypass",
         "tiingo_enabled",
         "youtube_enabled",
+        "tmdb_enabled",
         "sentry_enabled",
         "sentry_environment",
         "build_image",
@@ -239,7 +252,12 @@ def get_answers_schema(
         "youtube_enabled": {
             "type": "boolean",
             "default": False,
-            "description": "Prompt for optional YouTube Data API v3 key in the localhost browser vault for Language Lab.",
+            "description": "Prompt for optional YouTube Data API v3 key in the localhost browser vault for enabled YouTube-capable apps.",
+        },
+        "tmdb_enabled": {
+            "type": "boolean",
+            "default": False,
+            "description": "Prompt for optional TMDB API key in the localhost browser vault for Picks.",
         },
         "sentry_enabled": {
             "type": "boolean",
@@ -435,7 +453,16 @@ def _parse_emails(raw: Any, field_name: str) -> list[str]:
 
 def _scan_value_for_secrets(key: str, value: Any) -> None:
     if isinstance(value, str):
-        if _GEMINI_KEY_VALUE_RE.search(value) or SENTRY_DSN_RE.match(value.strip()):
+        if (
+            _GEMINI_KEY_VALUE_RE.search(value)
+            or _GOOGLE_OAUTH_SECRET_RE.search(value)
+            or _GOOGLE_ACCESS_TOKEN_RE.search(value)
+            or _GOOGLE_CLIENT_ID_RE.search(value)
+            or _PRIVATE_KEY_RE.search(value)
+            or _SENTRY_DSN_UNANCHORED_RE.search(value)
+            or SENTRY_DSN_RE.match(value.strip())
+            or _HEX_64_RE.search(value)
+        ):
             raise AgentAnswersError(
                 f"Refusing answers file: field '{key}' appears to contain a raw credential or DSN. "
                 "Remove it from answers.json and enter secrets only in the localhost browser vault."
@@ -602,24 +629,54 @@ def _load_sandbox_overrides(root: Path) -> dict[str, list[str]]:
     }
 
 
-def _compute_agent_image_hash(root: Path, *, uid: int, gid: int) -> str:
-    hasher = hashlib.sha256()
-    hasher.update(f"uid={uid}:gid={gid}\n".encode())
+def compute_agent_image_hash(
+    root: Path,
+    *,
+    uid: int | None = None,
+    gid: int | None = None,
+) -> str:
+    """Compute canonical SHA-256 over host UID/GID, `docker/**`, and `.setup/sandbox.json`."""
+    if uid is None or gid is None:
+        _, _, host_uid, host_gid = resolve_host_user_group()
+        eff_uid = host_uid if uid is None else uid
+        eff_gid = host_gid if gid is None else gid
+    else:
+        eff_uid = uid
+        eff_gid = gid
+
     docker_dir = root / "docker"
-    if docker_dir.is_dir():
-        for path in sorted(p for p in docker_dir.rglob("*") if p.is_file()):
-            rel = path.relative_to(root).as_posix()
-            hasher.update(rel.encode("utf-8") + b"\0")
-            with contextlib.suppress(OSError):
-                hasher.update(path.read_bytes())
-            hasher.update(b"\n")
     sandbox_cfg = root / ".setup" / "sandbox.json"
-    if sandbox_cfg.is_file():
+    docker_files: list[Path] = []
+    if docker_dir.is_dir():
+        for path in sorted(docker_dir.rglob("*")):
+            if not path.is_file():
+                continue
+            if "__pycache__" in path.parts or path.name == ".DS_Store":
+                continue
+            docker_files.append(path)
+
+    has_sandbox_cfg = sandbox_cfg.is_file()
+    if not docker_files and not has_sandbox_cfg:
+        return ""
+
+    hasher = hashlib.sha256()
+    hasher.update(f"uid={eff_uid}:gid={eff_gid}\n".encode())
+    for path in docker_files:
+        rel = path.relative_to(root).as_posix()
+        hasher.update(rel.encode("utf-8") + b"\0")
+        with contextlib.suppress(OSError):
+            hasher.update(path.read_bytes())
+        hasher.update(b"\n")
+    if has_sandbox_cfg:
         hasher.update(b".setup/sandbox.json\0")
         with contextlib.suppress(OSError):
             hasher.update(sandbox_cfg.read_bytes())
         hasher.update(b"\n")
     return hasher.hexdigest()
+
+
+def _compute_agent_image_hash(root: Path, *, uid: int, gid: int) -> str:
+    return compute_agent_image_hash(root, uid=uid, gid=gid)
 
 
 def _local_dockerfile_stacks_on_base(local_dockerfile: Path, base_tags: Sequence[str]) -> bool:
@@ -813,6 +870,13 @@ def _ensure_app_venv(app_dir: Path, root_dir: Path | None = None) -> None:
                 )
 
 
+_FALLBACK_OPTIONAL_SECRET_OWNERS: Mapping[str, tuple[str, ...]] = {
+    "TIINGO_API_KEY": ("portfolio",),
+    "YOUTUBE_API_KEY": ("language", "learn", "picks"),
+    "TMDB_API_KEY": ("picks",),
+}
+
+
 def _collect_shared_vault_credentials(
     *,
     env_paths: Sequence[tuple[str, Path]],
@@ -821,29 +885,54 @@ def _collect_shared_vault_credentials(
     need_google_client_id: bool,
     need_tiingo_key: bool,
     need_youtube_key: bool = False,
+    need_tmdb_key: bool = False,
     need_sentry_backend: bool = False,
     need_sentry_frontend: bool = False,
+    optional_secret_keys: Sequence[str] = (),
+    catalog: Catalog | None = None,
     open_browser: bool,
     json_output: bool,
     vault_runner: Callable[..., VaultSubmitResult] = run_secret_vault,
     key_prober: Callable[[str], tuple[bool, str]] = probe_gemini_api_key,
 ) -> tuple[str, ...]:
+    selected_app_keys = [app_key for app_key, _ in env_paths]
+    requested_optional: list[str] = []
+    if need_tiingo_key:
+        requested_optional.append("TIINGO_API_KEY")
+    if need_youtube_key:
+        requested_optional.append("YOUTUBE_API_KEY")
+    if need_tmdb_key:
+        requested_optional.append("TMDB_API_KEY")
+    for raw_opt in optional_secret_keys:
+        norm_opt = str(raw_opt).strip().upper()
+        if norm_opt and norm_opt not in requested_optional:
+            requested_optional.append(norm_opt)
+
     sections = build_suite_vault_sections(
         authorized_origins=authorized_origins,
         need_gemini_key=need_gemini_key,
         need_google_client_id=need_google_client_id,
         need_tiingo_key=need_tiingo_key,
         need_youtube_key=need_youtube_key,
+        need_tmdb_key=need_tmdb_key,
         need_sentry_backend=need_sentry_backend,
         need_sentry_frontend=need_sentry_frontend,
+        optional_secret_keys=optional_secret_keys,
+        catalog=catalog,
+        app_keys=selected_app_keys,
     )
     if not sections:
         return ()
 
+    secret_owners = (
+        catalog_optional_secret_apps(catalog, selected_app_keys)
+        if catalog is not None
+        else {}
+    )
+
     def _on_submit(values: Mapping[str, str]) -> VaultSubmitResult:
         shared_updates: dict[str, str] = {}
-        portfolio_only: dict[str, str] = {}
-        language_only: dict[str, str] = {}
+        per_app_optional: dict[str, dict[str, str]] = {app_key: {} for app_key in selected_app_keys}
         summary: list[str] = []
         field_errors: dict[str, str] = {}
 
@@ -870,17 +959,30 @@ def _collect_shared_vault_credentials(
                 except ValueError as exc:
                     field_errors["google_oauth_client_id"] = str(exc)
 
-        if need_tiingo_key:
-            tkey = values.get("tiingo_api_key", "").strip()
-            if tkey:
-                portfolio_only["TIINGO_API_KEY"] = tkey
-                summary.append("Tiingo API token saved to Portfolio Planner.")
-
-        if need_youtube_key:
-            ykey = values.get("youtube_api_key", "").strip()
-            if ykey:
-                language_only["YOUTUBE_API_KEY"] = ykey
-                summary.append("YouTube Data API v3 key saved to enabled YouTube-capable app(s).")
+        for env_key in requested_optional:
+            fname = optional_secret_field_name(env_key)
+            val = values.get(fname, "").strip()
+            if not val:
+                continue
+            owners = secret_owners.get(env_key)
+            if not owners:
+                fallback = _FALLBACK_OPTIONAL_SECRET_OWNERS.get(env_key)
+                owners = (
+                    [k for k in selected_app_keys if k in fallback]
+                    if fallback is not None
+                    else list(selected_app_keys)
+                )
+            targeted: list[str] = []
+            for owner_key in owners:
+                if owner_key in per_app_optional:
+                    per_app_optional[owner_key][env_key] = val
+                    targeted.append(owner_key)
+            if targeted:
+                if catalog is not None:
+                    owner_label = ", ".join(catalog.get(k).name for k in targeted)
+                else:
+                    owner_label = ", ".join(targeted)
+                summary.append(f"{env_key} saved to {owner_label}.")
 
         if need_sentry_backend:
             dsn = values.get("sentry_backend_dsn", "").strip()
@@ -908,10 +1010,7 @@ def _collect_shared_vault_credentials(
         gen_count = 0
         for app_key, path in env_paths:
             per_app = dict(shared_updates)
-            if app_key == "portfolio" and portfolio_only:
-                per_app.update(portfolio_only)
-            if app_key in {"language", "learn"} and language_only:
-                per_app.update(language_only)
+            per_app.update(per_app_optional.get(app_key, {}))
             generated, _ = upsert_env_file(path, per_app, ensure_app_secret=True)
             if generated:
                 gen_count += 1
@@ -1000,7 +1099,13 @@ def _compute_host_apply_reasons(
     """Check live host state (unit existence/content hash & firewall) to see if apply-host.sh is needed."""
     reasons: list[str] = []
     out_dir = root / "ops" / "generated"
-    backup_enabled = bool(backup_cfg and backup_cfg.get("enabled"))
+    backup_enabled = bool(
+        backup_cfg
+        and (
+            backup_cfg.get("enabled") is True
+            or (backup_cfg.get("enabled", True) and str(backup_cfg.get("target") or "").strip())
+        )
+    )
 
     def _needs_file(gen_path: Path, dst_path: Path) -> bool:
         if dry_run:
@@ -1195,6 +1300,7 @@ def run_agent_install(
             enable_bridge = _parse_bool(answers.get("enable_portfolio_spending_bridge"), default=True)
         tiingo_enabled = _parse_bool(answers.get("tiingo_enabled"), default=False)
         youtube_enabled = _parse_bool(answers.get("youtube_enabled"), default=False)
+        tmdb_enabled = _parse_bool(answers.get("tmdb_enabled"), default=False)
         sentry_enabled = _parse_bool(answers.get("sentry_enabled"), default=False)
         open_browser = _parse_bool(answers.get("open_browser"), default=True)
         rotate_secrets = _parse_bool(answers.get("rotate_secrets"), default=False)
@@ -1551,14 +1657,20 @@ def run_agent_install(
             rotate_secrets
             or any(not is_configured_value(e.get("GOOGLE_OAUTH_CLIENT_ID")) for e in refreshed_envs.values())
         )
+        opt_secret_apps = catalog_optional_secret_apps(cat, list(refreshed_envs.keys()))
+        tiingo_apps = opt_secret_apps.get("TIINGO_API_KEY", [])
         need_tiingo = (
             tiingo_enabled
-            and "portfolio" in refreshed_envs
-            and (rotate_secrets or not is_configured_value(refreshed_envs["portfolio"].get("TIINGO_API_KEY")))
+            and bool(tiingo_apps)
+            and (
+                rotate_secrets
+                or any(
+                    not is_configured_value(refreshed_envs[k].get("TIINGO_API_KEY"))
+                    for k in tiingo_apps
+                )
+            )
         )
-        youtube_apps = [
-            k for k in refreshed_envs if "YOUTUBE_API_KEY" in cat.get(k).optional_secrets
-        ]
+        youtube_apps = opt_secret_apps.get("YOUTUBE_API_KEY", [])
         need_youtube = (
             youtube_enabled
             and bool(youtube_apps)
@@ -1567,6 +1679,18 @@ def run_agent_install(
                 or any(
                     not is_configured_value(refreshed_envs[k].get("YOUTUBE_API_KEY"))
                     for k in youtube_apps
+                )
+            )
+        )
+        tmdb_apps = opt_secret_apps.get("TMDB_API_KEY", [])
+        need_tmdb = (
+            tmdb_enabled
+            and bool(tmdb_apps)
+            and (
+                rotate_secrets
+                or any(
+                    not is_configured_value(refreshed_envs[k].get("TMDB_API_KEY"))
+                    for k in tmdb_apps
                 )
             )
         )
@@ -1587,6 +1711,8 @@ def run_agent_install(
             missing_secret_names.append("TIINGO_API_KEY")
         if need_youtube:
             missing_secret_names.append("YOUTUBE_API_KEY")
+        if need_tmdb:
+            missing_secret_names.append("TMDB_API_KEY")
         if need_sentry_be:
             missing_secret_names.append("SENTRY_BACKEND_DSN")
         if need_sentry_fe:
@@ -1611,7 +1737,12 @@ def run_agent_install(
                 dns_cmds = " && ".join(f"cloudflared tunnel route dns <tunnel-name> {h}" for h in dns_hosts)
                 next_steps.append(f"Route DNS for the newly added hostname(s): {dns_cmds}")
 
-        backup_cfg = answers.get("backup") if isinstance(answers.get("backup"), dict) else None
+        explicit_backup_cfg = answers.get("backup") if isinstance(answers.get("backup"), dict) else None
+        if explicit_backup_cfg is not None:
+            backup_cfg: dict[str, Any] | None = explicit_backup_cfg
+        else:
+            existing_bkp = load_backup_config(root)
+            backup_cfg = existing_bkp if existing_bkp else None
         image_needs_build = (
             docker_ready and (rebuild_image or _docker_image_needs_build(cat.sandbox.image, root=root))
         )
@@ -1701,8 +1832,10 @@ def run_agent_install(
             need_google_client_id=need_oauth,
             need_tiingo_key=need_tiingo,
             need_youtube_key=need_youtube,
+            need_tmdb_key=need_tmdb,
             need_sentry_backend=need_sentry_be,
             need_sentry_frontend=need_sentry_fe,
+            catalog=cat,
             open_browser=open_browser,
             json_output=json_output,
             vault_runner=vault_runner,
@@ -1719,9 +1852,11 @@ def run_agent_install(
                 "Sandbox Docker image not built yet (skipped); run `./setup.sh build-image` before starting AI turns."
             )
 
-        # 6. Persist optional backup config
-        if backup_cfg and backup_cfg.get("enabled"):
-            save_backup_config(root, dict(backup_cfg))
+        # 6. Persist optional backup config (preserving existing .setup/backup.json when answers omit "backup")
+        if explicit_backup_cfg is not None and (
+            explicit_backup_cfg.get("enabled") or (root / ".setup" / "backup.json").is_file()
+        ):
+            save_backup_config(root, dict(explicit_backup_cfg))
 
         # 7. Render ops/generated/ (unions all configured + selected apps, prunes stale units, generates apply-host.sh)
         generated_ops = render_ops_files(
@@ -1954,6 +2089,7 @@ def run_agent_secrets(
     json_output: bool = False,
     include_tiingo: bool = False,
     include_youtube: bool = False,
+    include_tmdb: bool = False,
     include_sentry: bool = False,
     vault_runner: Callable[..., VaultSubmitResult] = run_secret_vault,
     key_prober: Callable[[str], tuple[bool, str]] = probe_gemini_api_key,
@@ -1974,16 +2110,19 @@ def run_agent_secrets(
         em = parse_env_file(ep)
         origins.append((spec.name, em.get(spec.origin_env, spec.local_origin())))
 
+    opt_secret_apps = catalog_optional_secret_apps(cat, keys)
     try:
         summary = _collect_shared_vault_credentials(
             env_paths=env_paths,
             authorized_origins=origins,
             need_gemini_key=True,
             need_google_client_id=True,
-            need_tiingo_key=include_tiingo and "portfolio" in keys,
-            need_youtube_key=include_youtube and "language" in keys,
+            need_tiingo_key=include_tiingo and bool(opt_secret_apps.get("TIINGO_API_KEY")),
+            need_youtube_key=include_youtube and bool(opt_secret_apps.get("YOUTUBE_API_KEY")),
+            need_tmdb_key=include_tmdb and bool(opt_secret_apps.get("TMDB_API_KEY")),
             need_sentry_backend=include_sentry,
             need_sentry_frontend=include_sentry,
+            catalog=cat,
             open_browser=open_browser,
             json_output=json_output,
             vault_runner=vault_runner,

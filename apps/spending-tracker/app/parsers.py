@@ -757,6 +757,109 @@ _LLC_MERCHANT_HINTS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+MAX_REGEX_PATTERN_LEN = 200
+_MAX_REGEX_REPEAT_COUNT = 50
+_BRACE_QUANT_RE = re.compile(r"^\{\s*(\d+)(?:\s*,\s*(\d*))?\s*\}")
+_BACKREF_RE = re.compile(r"(?<!\\)(?:\\\\)*\\([1-9])")
+
+
+def validate_safe_regex(pattern: str) -> re.Pattern[str]:
+    """Validate and compile a merchant-rule regex pattern with ReDoS guards.
+
+    Rejects empty patterns, patterns longer than 200 characters, invalid regex
+    syntax, backreferences, large explicit repetition counts, and nested
+    quantifiers / quantified alternations (e.g. ``(a+)+``, ``(a*)*``, ``(.+)+``).
+    """
+    pat = (pattern or "").strip()
+    if not pat:
+        raise ValueError("Regex pattern cannot be empty.")
+    if len(pat) > MAX_REGEX_PATTERN_LEN:
+        raise ValueError(f"Regex pattern exceeds maximum length of {MAX_REGEX_PATTERN_LEN} characters.")
+    if _BACKREF_RE.search(pat):
+        raise ValueError("Regex backreferences are not permitted in merchant rules.")
+
+    stack: list[dict[str, bool]] = []
+    in_char_class = False
+    i = 0
+    n = len(pat)
+    while i < n:
+        ch = pat[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_char_class:
+            if ch == "]":
+                in_char_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_char_class = True
+            if i + 1 < n and pat[i + 1] == "^":
+                i += 1
+            if i + 1 < n and pat[i + 1] == "]":
+                i += 1
+            i += 1
+            continue
+        if ch == "(":
+            stack.append({"has_quantifier": False, "has_alt": False})
+            i += 1
+            continue
+        if ch == "|":
+            if stack:
+                stack[-1]["has_alt"] = True
+            i += 1
+            continue
+        if ch == ")":
+            frame = stack.pop() if stack else {"has_quantifier": False, "has_alt": False}
+            j = i + 1
+            outer_repeats = False
+            if j < n and pat[j] in {"+", "*"}:
+                outer_repeats = True
+            elif j < n and pat[j] == "{":
+                m_brace = _BRACE_QUANT_RE.match(pat[j:])
+                if m_brace:
+                    lo = int(m_brace.group(1))
+                    hi_s = m_brace.group(2)
+                    if lo > _MAX_REGEX_REPEAT_COUNT or (hi_s and int(hi_s) > _MAX_REGEX_REPEAT_COUNT):
+                        raise ValueError(
+                            f"Regex repetition count exceeds safe limit ({_MAX_REGEX_REPEAT_COUNT})."
+                        )
+                    outer_repeats = (lo > 1) if hi_s is None else ((hi_s == "") or int(hi_s) > 1)
+            if outer_repeats and (frame["has_quantifier"] or frame["has_alt"]):
+                raise ValueError(
+                    "Regex pattern contains nested quantifiers or quantified alternation that can cause excessive backtracking."
+                )
+            if stack and (frame["has_quantifier"] or outer_repeats):
+                stack[-1]["has_quantifier"] = True
+            i += 1
+            continue
+        if ch in {"+", "*"}:
+            if stack:
+                stack[-1]["has_quantifier"] = True
+            i += 1
+            continue
+        if ch == "{":
+            m_brace = _BRACE_QUANT_RE.match(pat[i:])
+            if m_brace:
+                lo = int(m_brace.group(1))
+                hi_s = m_brace.group(2)
+                if lo > _MAX_REGEX_REPEAT_COUNT or (hi_s and int(hi_s) > _MAX_REGEX_REPEAT_COUNT):
+                    raise ValueError(
+                        f"Regex repetition count exceeds safe limit ({_MAX_REGEX_REPEAT_COUNT})."
+                    )
+                is_rep = (lo > 1) if hi_s is None else ((hi_s == "") or int(hi_s) > 1)
+                if is_rep and stack:
+                    stack[-1]["has_quantifier"] = True
+                i += m_brace.end()
+                continue
+        i += 1
+
+    try:
+        return re.compile(pat, re.IGNORECASE)
+    except re.error as exc:
+        raise ValueError(f"Invalid regex pattern: {exc}") from exc
+
+
 def rule_matches(rule: dict[str, Any], *, raw_description: str, merchant_name: str, merchant_key: str, account_scope: str) -> bool:
     r_scope = rule.get("account_scope") or "any"
     if r_scope != "any" and r_scope != account_scope:
@@ -771,9 +874,9 @@ def rule_matches(rule: dict[str, Any], *, raw_description: str, merchant_name: s
         return any(h.lower() == low for h in haystacks)
     if mtype == "regex":
         try:
-            rx = re.compile(pat, re.IGNORECASE)
-            return any(bool(rx.search(h)) for h in haystacks)
-        except re.error:
+            rx = validate_safe_regex(pat)
+            return any(bool(rx.search(h[:512])) for h in haystacks)
+        except ValueError:
             return False
     low = pat.lower()
     return any(low in h.lower() for h in haystacks)

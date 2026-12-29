@@ -1,7 +1,13 @@
 import { env as testEnv } from "cloudflare:test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index.ts";
-import { getLocalClock, matchReminderDueDate, runScheduledPushCheck } from "../src/push.ts";
+import {
+	getLocalClock,
+	isAllowedPushEndpoint,
+	matchReminderDueDate,
+	runScheduledPushCheck,
+	sanitizeSafePathOrUrl,
+} from "../src/push.ts";
 import {
 	base64UrlDecode,
 	base64UrlEncode,
@@ -209,6 +215,40 @@ describe("Local timezone reminder matching", () => {
 				afterMidnight,
 			),
 		).toBe("2026-06-14");
+	});
+
+	it("fires reminders scheduled in a skipped spring-forward DST hour cleanly", () => {
+		const skippedRule = {
+			id: "night-meds",
+			enabled: true,
+			time: "02:15",
+			title: "Night Check",
+			body: "Skipped-hour reminder",
+			url: "/",
+		};
+
+		// America/Los_Angeles springs forward on 2026-03-08 (01:59 PST -> 03:00 PDT at 10:00Z)
+		const beforeJump = getLocalClock(new Date("2026-03-08T09:55:00Z"), "America/Los_Angeles");
+		expect(beforeJump.minutesOfDay).toBe(1 * 60 + 55);
+		expect(matchReminderDueDate(skippedRule, beforeJump)).toBeNull();
+
+		const rightAfterJump = getLocalClock(new Date("2026-03-08T10:05:00Z"), "America/Los_Angeles");
+		expect(rightAfterJump.localDate).toBe("2026-03-08");
+		expect(rightAfterJump.minutesOfDay).toBe(3 * 60 + 5);
+		expect(rightAfterJump.dueWindowMinutes).toBe(90);
+		expect(matchReminderDueDate(skippedRule, rightAfterJump)).toBe("2026-03-08");
+		// Reminder from 01:35 PST (30 real minutes ago) is outside the window
+		expect(matchReminderDueDate({ ...skippedRule, time: "01:35" }, rightAfterJump)).toBeNull();
+
+		const stillWithinWindow = getLocalClock(
+			new Date("2026-03-08T10:20:00Z"),
+			"America/Los_Angeles",
+		);
+		expect(matchReminderDueDate(skippedRule, stillWithinWindow)).toBe("2026-03-08");
+
+		const afterWindow = getLocalClock(new Date("2026-03-08T10:35:00Z"), "America/Los_Angeles");
+		expect(afterWindow.dueWindowMinutes).toBe(30);
+		expect(matchReminderDueDate(skippedRule, afterWindow)).toBeNull();
 	});
 });
 
@@ -549,5 +589,421 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 		const runFallback = await runScheduledPushCheck(env, new Date("2026-06-21T20:35:00Z"));
 		expect(runFallback.sent).toBe(1);
 		expect(sendSpy.mock.calls[1][0].payload.body).toBe("Default fallback body.");
+	});
+
+	it("rejects non-allowlisted endpoints and supports PUSH_ALLOWED_HOSTS", async () => {
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+
+		expect(isAllowedPushEndpoint("https://fcm.googleapis.com/fcm/send/abc")).toBe(true);
+		expect(isAllowedPushEndpoint("https://android.googleapis.com/gcm/send/abc")).toBe(true);
+		expect(isAllowedPushEndpoint("https://web.push.apple.com/QToken")).toBe(true);
+		expect(isAllowedPushEndpoint("https://api.push.apple.com/3/device/abc")).toBe(true);
+		expect(isAllowedPushEndpoint("https://updates.push.services.mozilla.com/wpush/v2/abc")).toBe(
+			true,
+		);
+		expect(isAllowedPushEndpoint("https://wns2-bl2p.notify.windows.com/w/abc")).toBe(true);
+
+		const badEndpoints = [
+			"https://evil.example.com/push",
+			"http://fcm.googleapis.com/fcm/send/abc",
+			"https://user:pass@fcm.googleapis.com/fcm/send/abc",
+			"https://fcm.googleapis.com:8443/fcm/send/abc",
+			"https://evilfcm.googleapis.com/fcm/send/abc",
+			"https://169.254.169.254/latest/meta-data/",
+		];
+		for (const badEndpoint of badEndpoints) {
+			const resp = await worker.fetch(
+				new Request("https://health.example.com/_toolbox/push/subscriptions/sub_bad_ep_01", {
+					method: "PUT",
+					headers: {
+						Authorization: "Bearer test-push-secret-token",
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						app_key: "health",
+						user_key: "usr_ep_01",
+						endpoint: badEndpoint,
+						p256dh: keys.p256dh,
+						auth: keys.auth,
+					}),
+				}),
+				env,
+			);
+			expect(resp.status).toBe(400);
+		}
+
+		const customEnv = {
+			...env,
+			PUSH_ALLOWED_HOSTS: "custom.relay.example, *.push.corp.example",
+		};
+		const okCustom = await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/subscriptions/sub_custom_ep_01", {
+				method: "PUT",
+				headers: {
+					Authorization: "Bearer test-push-secret-token",
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					app_key: "health",
+					user_key: "usr_ep_01",
+					endpoint: "https://eu.push.corp.example/send/123",
+					p256dh: keys.p256dh,
+					auth: keys.auth,
+				}),
+			}),
+			customEnv,
+		);
+		expect(okCustom.status).toBe(200);
+	});
+
+	it("rejects malformed p256dh and auth subscription keys", async () => {
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+
+		const badPrefix = new Uint8Array(65);
+		badPrefix[0] = 0x02;
+		const shortPub = new Uint8Array(32);
+		shortPub[0] = 0x04;
+		const shortAuth = new Uint8Array(8);
+
+		const badPayloads = [
+			{ p256dh: base64UrlEncode(badPrefix), auth: keys.auth },
+			{ p256dh: base64UrlEncode(shortPub), auth: keys.auth },
+			{ p256dh: "!!!not-valid-base64!!!", auth: keys.auth },
+			{ p256dh: keys.p256dh, auth: base64UrlEncode(shortAuth) },
+			{ p256dh: keys.p256dh, auth: "!!!bad!!!" },
+		];
+
+		for (const bad of badPayloads) {
+			const resp = await worker.fetch(
+				new Request("https://health.example.com/_toolbox/push/subscriptions/sub_bad_key_01", {
+					method: "PUT",
+					headers: {
+						Authorization: "Bearer test-push-secret-token",
+						"Content-Type": "application/json",
+					},
+					body: JSON.stringify({
+						app_key: "health",
+						user_key: "usr_key_01",
+						endpoint: "https://fcm.googleapis.com/fcm/send/key-1",
+						p256dh: bad.p256dh,
+						auth: bad.auth,
+					}),
+				}),
+				env,
+			);
+			expect(resp.status).toBe(400);
+		}
+	});
+
+	it("rejects protocol-relative // URLs while preserving safe paths and https URLs", async () => {
+		expect(sanitizeSafePathOrUrl("//evil.example/phish")).toBeUndefined();
+		expect(sanitizeSafePathOrUrl(String.raw`/\evil.example/phish`)).toBeUndefined();
+		expect(sanitizeSafePathOrUrl("javascript:alert(1)")).toBeUndefined();
+		expect(sanitizeSafePathOrUrl("http://insecure.example/x")).toBeUndefined();
+		expect(sanitizeSafePathOrUrl("/#tab=today")).toBe("/#tab=today");
+		expect(sanitizeSafePathOrUrl("https://health.example.com/today")).toBe(
+			"https://health.example.com/today",
+		);
+
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+		const putResp = await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/subscriptions/sub_url_01", {
+				method: "PUT",
+				headers: {
+					Authorization: "Bearer test-push-secret-token",
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify({
+					app_key: "health",
+					user_key: "usr_url_01",
+					endpoint: "https://fcm.googleapis.com/fcm/send/url-1",
+					p256dh: keys.p256dh,
+					auth: keys.auth,
+					reminders: [
+						{
+							id: "daily",
+							enabled: true,
+							time: "09:00",
+							title: "Check",
+							body: "Body",
+							url: "//evil.example/steal",
+							icon: "//evil.example/icon.png",
+							badge: "//evil.example/badge.png",
+						},
+					],
+				}),
+			}),
+			env,
+		);
+		expect(putResp.status).toBe(200);
+		const stored = await env.PUSH_KV?.get<{
+			reminders: Array<{ url: string; icon?: string; badge?: string }>;
+		}>("sub:health:sub_url_01", "json");
+		expect(stored?.reminders[0]?.url).toBe("/");
+		expect(stored?.reminders[0]?.icon).toBeUndefined();
+		expect(stored?.reminders[0]?.badge).toBeUndefined();
+	});
+
+	it("enforces appKeyFromHost scoping and user_key ownership on /test and DELETE", async () => {
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+		const headers = {
+			Authorization: "Bearer test-push-secret-token",
+			"Content-Type": "application/json",
+		};
+
+		// Conflicting body/query app_key vs host returns 403 across endpoints
+		expect(
+			(
+				await worker.fetch(
+					new Request("https://health.example.com/_toolbox/push/subscriptions/sub_scope_01", {
+						method: "PUT",
+						headers,
+						body: JSON.stringify({
+							app_key: "focus",
+							user_key: "usr_scope_1",
+							endpoint: "https://fcm.googleapis.com/fcm/send/scope-1",
+							p256dh: keys.p256dh,
+							auth: keys.auth,
+						}),
+					}),
+					env,
+				)
+			).status,
+		).toBe(403);
+
+		expect(
+			(
+				await worker.fetch(
+					new Request(
+						"https://health.example.com/_toolbox/push/subscriptions?app_key=focus&user_key=usr_scope_1",
+						{ headers: { Authorization: "Bearer test-push-secret-token" } },
+					),
+					env,
+				)
+			).status,
+		).toBe(403);
+
+		expect(
+			(
+				await worker.fetch(
+					new Request("https://health.example.com/_toolbox/push/mark-done", {
+						method: "POST",
+						headers,
+						body: JSON.stringify({
+							app_key: "focus",
+							user_key: "usr_scope_1",
+							slot: "evening",
+							local_date: "2026-06-15",
+						}),
+					}),
+					env,
+				)
+			).status,
+		).toBe(403);
+
+		expect(
+			(
+				await worker.fetch(
+					new Request("https://health.example.com/_toolbox/push/daily-summary", {
+						method: "POST",
+						headers,
+						body: JSON.stringify({
+							app_key: "focus",
+							user_key: "usr_scope_1",
+							slot: "evening",
+							local_date: "2026-06-15",
+							body: "Summary",
+						}),
+					}),
+					env,
+				)
+			).status,
+		).toBe(403);
+
+		expect(
+			(
+				await worker.fetch(
+					new Request("https://health.example.com/_toolbox/push/test", {
+						method: "POST",
+						headers,
+						body: JSON.stringify({ app_key: "focus", user_key: "usr_scope_1" }),
+					}),
+					env,
+				)
+			).status,
+		).toBe(403);
+
+		expect(
+			(
+				await worker.fetch(
+					new Request(
+						"https://health.example.com/_toolbox/push/subscriptions/sub_scope_01?app_key=focus",
+						{ method: "DELETE", headers: { Authorization: "Bearer test-push-secret-token" } },
+					),
+					env,
+				)
+			).status,
+		).toBe(403);
+
+		// Create two subscriptions owned by usr_owner_1
+		for (const subId of ["sub_owner_01", "sub_owner_02"]) {
+			const putResp = await worker.fetch(
+				new Request(`https://health.example.com/_toolbox/push/subscriptions/${subId}`, {
+					method: "PUT",
+					headers,
+					body: JSON.stringify({
+						app_key: "health",
+						user_key: "usr_owner_1",
+						endpoint: `https://fcm.googleapis.com/fcm/send/${subId}`,
+						p256dh: keys.p256dh,
+						auth: keys.auth,
+					}),
+				}),
+				env,
+			);
+			expect(putResp.status).toBe(200);
+		}
+
+		// Mismatched user_key on POST /test by sub_id -> 403
+		const testMismatch = await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/test", {
+				method: "POST",
+				headers,
+				body: JSON.stringify({
+					app_key: "health",
+					sub_id: "sub_owner_01",
+					user_key: "usr_intruder_9",
+				}),
+			}),
+			env,
+		);
+		expect(testMismatch.status).toBe(403);
+
+		// Mismatched user_key on DELETE -> 403 and preserves stored record
+		const delMismatch = await worker.fetch(
+			new Request(
+				"https://health.example.com/_toolbox/push/subscriptions/sub_owner_01?user_key=usr_intruder_9",
+				{ method: "DELETE", headers: { Authorization: "Bearer test-push-secret-token" } },
+			),
+			env,
+		);
+		expect(delMismatch.status).toBe(403);
+		expect(await env.PUSH_KV?.get("sub:health:sub_owner_01")).not.toBeNull();
+
+		// Matching user_key on DELETE -> 200 and deletes record
+		const delMatch = await worker.fetch(
+			new Request(
+				"https://health.example.com/_toolbox/push/subscriptions/sub_owner_01?user_key=usr_owner_1",
+				{ method: "DELETE", headers: { Authorization: "Bearer test-push-secret-token" } },
+			),
+			env,
+		);
+		expect(delMatch.status).toBe(200);
+		expect(await env.PUSH_KV?.get("sub:health:sub_owner_01")).toBeNull();
+
+		// Backwards-compatible DELETE omitting user_key -> 200 and deletes record
+		const delLegacy = await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/subscriptions/sub_owner_02", {
+				method: "DELETE",
+				headers: { Authorization: "Bearer test-push-secret-token" },
+			}),
+			env,
+		);
+		expect(delLegacy.status).toBe(200);
+		expect(await env.PUSH_KV?.get("sub:health:sub_owner_02")).toBeNull();
+	});
+
+	it("isolates throwing sendWebPush failures across cron and /test batches", async () => {
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+		const headers = {
+			Authorization: "Bearer test-push-secret-token",
+			"Content-Type": "application/json",
+		};
+
+		for (const subId of ["sub_batch_01", "sub_batch_02"]) {
+			const putResp = await worker.fetch(
+				new Request(`https://health.example.com/_toolbox/push/subscriptions/${subId}`, {
+					method: "PUT",
+					headers,
+					body: JSON.stringify({
+						app_key: "health",
+						user_key: "usr_batch_1",
+						endpoint: `https://fcm.googleapis.com/fcm/send/${subId}`,
+						p256dh: keys.p256dh,
+						auth: keys.auth,
+						timezone: "UTC",
+						enabled: true,
+						reminders: [
+							{
+								id: "evening",
+								enabled: true,
+								time: "20:30",
+								title: "Evening Check",
+								body: "Check in",
+								url: "/",
+							},
+						],
+					}),
+				}),
+				env,
+			);
+			expect(putResp.status).toBe(200);
+		}
+
+		const webpushMod = await import("../src/webpush.ts");
+		const sendSpy = vi
+			.spyOn(webpushMod, "sendWebPush")
+			.mockRejectedValueOnce(new Error("Simulated transient network failure"))
+			.mockResolvedValueOnce({ ok: true, status: 201, expired: false });
+
+		const cronRes = await runScheduledPushCheck(env, new Date("2026-06-15T20:35:00Z"));
+		expect(sendSpy).toHaveBeenCalledTimes(2);
+		expect(cronRes.checked).toBe(2);
+		expect(cronRes.failed).toBe(1);
+		expect(cronRes.sent).toBe(1);
+
+		sendSpy
+			.mockRejectedValueOnce(new Error("Simulated crypto error"))
+			.mockResolvedValueOnce({ ok: true, status: 201, expired: false });
+
+		const testResp = await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/test", {
+				method: "POST",
+				headers,
+				body: JSON.stringify({
+					app_key: "health",
+					user_key: "usr_batch_1",
+				}),
+			}),
+			env,
+		);
+		expect(testResp.status).toBe(200);
+		const testData = await testResp.json<{
+			ok: boolean;
+			sent: number;
+			total: number;
+			results: Array<{
+				sub_id: string;
+				ok: boolean;
+				status: number;
+				expired: boolean;
+				error?: string;
+			}>;
+		}>();
+		expect(testData.ok).toBe(true);
+		expect(testData.sent).toBe(1);
+		expect(testData.total).toBe(2);
+		expect(testData.results[0]).toMatchObject({
+			ok: false,
+			status: 0,
+			expired: false,
+			error: "Simulated crypto error",
+		});
+		expect(testData.results[1]).toMatchObject({ ok: true, status: 201, expired: false });
 	});
 });

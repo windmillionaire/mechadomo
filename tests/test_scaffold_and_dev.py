@@ -451,3 +451,75 @@ def test_ui_lab_runner_and_cli_dispatch(
     sc_out = json.loads(capsys.readouterr().out)
     assert sc_out["ok"] is True
     assert sc_out["template"] == "minimal"
+
+
+@pytest.mark.parametrize("template", ["advisor", "studio"])
+def test_scaffold_special_characters_escape_cleanly_and_stream_tests_pass(
+    tmp_path: Path, template: str
+) -> None:
+    import tomllib
+
+    root = _make_scaffold_repo(tmp_path)
+    key = f"quoted-{template}"
+    special_name = 'Quoted & <Safe> "App"'
+    special_tagline = 'Notes for "A & B" <team>'
+    res = scaffold_app(root, key, special_name, tagline=special_tagline, template=template)
+    assert res["ok"] is True
+
+    app_dir = root / "apps-local" / key
+    # pyproject.toml parses cleanly with valid TOML escaping
+    pyproject_data = tomllib.loads((app_dir / "pyproject.toml").read_text(encoding="utf-8"))
+    assert special_name in pyproject_data["project"]["description"]
+
+    # index.html properly escapes &, <, >
+    html_text = (app_dir / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "Quoted &amp; &lt;Safe&gt;" in html_text
+    assert "<Safe>" not in html_text
+
+    # config.py includes sandbox & auth_mode fields
+    config_text = (app_dir / "app" / "config.py").read_text(encoding="utf-8")
+    for field_name in ("admin_auth_mode", "admin_gemini_dir", "agent_image", "sandbox_network", "users_dir"):
+        assert field_name in config_text
+
+    # Generated ruff + node --check + pytest (including mocked streaming, cancel, and Studio ownership 404!) pass
+    suite_res = run_suite_tests(root, app_keys=[key], include_root=False, include_core=False)
+    assert suite_res["ok"] is True, json.dumps(suite_res, indent=2)
+    checks = {c["name"]: c for c in suite_res["targets"]["apps"][key]["checks"]}
+    assert checks["pytest"]["ok"] is True
+    assert checks["ruff"]["ok"] is True
+    assert checks["node --check"]["ok"] is True
+
+
+def test_dev_server_overrides_extra_ports_and_wake_setup_grants_group_read(tmp_path: Path) -> None:
+    root = _make_scaffold_repo(tmp_path)
+    (root / "apps" / "study-studio").mkdir(parents=True)
+    (root / "apps" / "learn").mkdir(parents=True)
+
+    captured_envs: dict[str, dict[str, str]] = {}
+
+    def _capture(app_key: str) -> Any:
+        def _runner(cmd: list[str], *, cwd: str, env: dict[str, str], check: bool) -> Any:
+            captured_envs[app_key] = dict(env)
+            return subprocess.CompletedProcess(cmd, 0)
+
+        return _runner
+
+    res_study = run_dev_server(root, "study", ephemeral=True, runner=_capture("study"))
+    res_learn = run_dev_server(root, "learn", ephemeral=True, runner=_capture("learn"))
+
+    assert res_study["ok"] is True and res_learn["ok"] is True
+    study_art = int(captured_envs["study"]["ARTIFACT_PORT"])
+    learn_art = int(captured_envs["learn"]["LEARN_ARTIFACT_PORT"])
+    assert study_art != res_study["port"]
+    assert learn_art != res_learn["port"]
+    assert captured_envs["study"]["ARTIFACT_ORIGIN"] == f"http://127.0.0.1:{study_art}"
+    assert captured_envs["learn"]["LEARN_ARTIFACT_ORIGIN"] == f"http://127.0.0.1:{learn_art}"
+    assert res_study["extra_ports"]["artifacts"] == study_art
+    assert res_learn["extra_ports"]["artifacts"] == learn_art
+
+    # wake-setup host_sync_env_install grants group read so non-root CLI can read SYNC_TOKEN
+    wk = run_wake_setup(root, write_sync_env=tmp_path / "sync.env", dry_run=True)
+    install_cmd = wk["commands"]["host_sync_env_install"]
+    assert "0750" in install_cmd
+    assert "0640" in install_cmd
+    assert " -g " in install_cmd

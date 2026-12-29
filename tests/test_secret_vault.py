@@ -475,3 +475,117 @@ def test_detached_vault_expires_cleanly_after_ttl(tmp_path: Path) -> None:
                 os.kill(pid, signal.SIGTERM)
             except OSError:
                 pass
+
+
+def test_tmdb_optional_secret_push_hint_and_concurrent_submit_serialization(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess as sp
+
+    from suite.secret_vault import OPTIONAL_SECRET_SPECS, _is_our_vault_process
+
+    assert "TMDB_API_KEY" in OPTIONAL_SECRET_SPECS
+    assert "./setup.sh push-setup" in OPTIONAL_SECRET_SPECS["PUSH_API_TOKEN"].description
+    assert "push_keygen" not in OPTIONAL_SECRET_SPECS["PUSH_API_TOKEN"].description
+
+    cat = load_catalog(REPO_ROOT)
+    secs = build_suite_vault_sections(
+        authorized_origins=[],
+        need_gemini_key=False,
+        need_google_client_id=False,
+        need_tmdb_key=True,
+        catalog=cat,
+        app_keys=["picks"],
+    )
+    assert [s.section_id for s in secs] == ["tmdb"]
+    assert "Picks" in secs[0].title
+    assert secs[0].fields[0].name == "tmdb_api_key"
+
+    # Concurrent POST race protection: only ONE submission invokes on_submit; the other gets HTTP 410
+    submit_count = {"n": 0}
+    in_submit = threading.Event()
+    release_submit = threading.Event()
+
+    def _slow_submit(values: Mapping[str, str]) -> VaultSubmitResult:
+        submit_count["n"] += 1
+        in_submit.set()
+        release_submit.wait(timeout=3.0)
+        return VaultSubmitResult(ok=True, summary=("Saved once.",))
+
+    url_holder: dict[str, str] = {}
+    ready_ev = threading.Event()
+
+    srv_res: dict[str, Any] = {}
+    srv_thread = threading.Thread(
+        target=lambda: srv_res.setdefault(
+            "res",
+            run_secret_vault(
+                title="Race Test",
+                subtitle="Concurrent POST check",
+                sections=secs,
+                on_submit=_slow_submit,
+                timeout_seconds=10.0,
+                open_browser=False,
+                on_ready=lambda u: (url_holder.__setitem__("url", u), ready_ev.set()),
+            ),
+        ),
+        daemon=True,
+    )
+    srv_thread.start()
+    assert ready_ev.wait(timeout=5.0)
+    parsed = urlparse(url_holder["url"])
+    assert parsed.port is not None
+
+    conn = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=5.0)
+    conn.request("GET", parsed.path, headers={"Host": f"127.0.0.1:{parsed.port}"})
+    html_body = conn.getresponse().read().decode("utf-8")
+    conn.close()
+    csrf = _CSRF_RE.search(html_body)
+    assert csrf is not None
+    form = urlencode({"_csrf": csrf.group(1), "tmdb_api_key": "tmdb-test-key-123"})
+
+    statuses: list[int] = []
+
+    def _post_once() -> None:
+        c = http.client.HTTPConnection("127.0.0.1", parsed.port, timeout=5.0)
+        try:
+            c.request(
+                "POST",
+                parsed.path,
+                body=form,
+                headers={
+                    "Host": f"127.0.0.1:{parsed.port}",
+                    "Origin": f"http://127.0.0.1:{parsed.port}",
+                    "Content-Type": "application/x-www-form-urlencoded",
+                },
+            )
+            r = c.getresponse()
+            r.read()
+            statuses.append(r.status)
+        finally:
+            c.close()
+
+    t1 = threading.Thread(target=_post_once, daemon=True)
+    t1.start()
+    assert in_submit.wait(timeout=5.0)
+    t2 = threading.Thread(target=_post_once, daemon=True)
+    t2.start()
+    time.sleep(0.1)
+    release_submit.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    srv_thread.join(timeout=5.0)
+
+    assert submit_count["n"] == 1
+    assert sorted(statuses) == [200, 410]
+
+    # _is_our_vault_process falls back to `ps` when /proc/<pid>/cmdline is unavailable
+    monkeypatch.setattr("suite.secret_vault._pid_is_alive", lambda _pid: True)
+    monkeypatch.setattr(Path, "is_file", lambda self: False if str(self).startswith("/proc/") else True)
+    monkeypatch.setattr(
+        "suite.secret_vault.subprocess.run",
+        lambda cmd, **kw: sp.CompletedProcess(
+            cmd, 0, stdout="python -m suite.secret_vault --detached-worker\n", stderr=""
+        ),
+    )
+    assert _is_our_vault_process(12345) is True

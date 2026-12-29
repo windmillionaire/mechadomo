@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +93,7 @@ class TravelAgentRunner(ToolboxAgentRunner):
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
+        fallback_prompt: str | Callable[[], str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
         if self.is_running(trip_id):
             yield {"type": "error", "error": "Another turn is already running in this trip."}
@@ -115,8 +116,10 @@ class TravelAgentRunner(ToolboxAgentRunner):
                 effort=effort,
                 active_tab=active_tab,
                 turn_id=turn_id,
+                fallback_prompt=fallback_prompt,
             ):
                 ev_type = ev.get("type")
+                was_reset = bool(ev.get("conversation_reset"))
                 if ev_type == "status":
                     status_name = str(ev.get("status") or "")
                     if status_name == "running":
@@ -133,7 +136,7 @@ class TravelAgentRunner(ToolboxAgentRunner):
                             "response": ev.get("content", ""),
                             "error": "Turn cancelled.",
                             "usage": {},
-                            "usage_is_cumulative": bool(conversation_id),
+                            "usage_is_cumulative": bool(conversation_id) and not was_reset,
                             "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                         }
                 elif ev_type == "text_delta":
@@ -148,7 +151,7 @@ class TravelAgentRunner(ToolboxAgentRunner):
                         "response": str(ev.get("clean_text") or ev.get("content") or ""),
                         "error": "",
                         "usage": dict(ev.get("usage") or {}),
-                        "usage_is_cumulative": bool(conversation_id),
+                        "usage_is_cumulative": bool(conversation_id) and not was_reset,
                         "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                     }
                 elif ev_type == "error":
@@ -159,7 +162,7 @@ class TravelAgentRunner(ToolboxAgentRunner):
                         "response": "",
                         "error": str(ev.get("error") or ev.get("message") or "Agent error"),
                         "usage": {},
-                        "usage_is_cumulative": bool(conversation_id),
+                        "usage_is_cumulative": bool(conversation_id) and not was_reset,
                         "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                     }
         finally:

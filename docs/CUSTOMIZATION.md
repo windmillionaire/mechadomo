@@ -275,7 +275,7 @@ To build your own personal/one-off Toolbox apps with **zero upstream `git pull` 
   --category personal --json
 ```
 
-Optional flags: `--template advisor|studio|minimal` (default: `advisor`), `--port N` (defaults to next unused `:8170+` block), `--accent-light "#RRGGBB"`, `--accent-dark "#RRGGBB"`, `--accent-name "..."`, `--tracked` (scaffold into tracked `apps/<key>/` instead of gitignored `apps-local/<key>/`), `--no-register`.
+Optional flags: `--template advisor|studio|minimal` (default: `advisor`), `--port N` (defaults to next unused `:8210+` block), `--accent-light "#RRGGBB"`, `--accent-dark "#RRGGBB"`, `--accent-name "..."`, `--tracked` (scaffold into tracked `apps/<key>/` instead of gitignored `apps-local/<key>/`), `--no-register`.
 
 What `./setup.sh scaffold` creates automatically:
 - A complete thin FastAPI + SQLite app under gitignored **`apps-local/<key>/`** powered by `packages/toolbox-core` (auth, CSRF guard, host-only cookies, live-reloading allowlist, catalog-driven `⊞` Suite Switcher, Editorial Jewel CSS, and `tests/test_app.py`).

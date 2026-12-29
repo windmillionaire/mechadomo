@@ -127,12 +127,13 @@ def build_bootstrap_payload(
             user_role=role,
         )
 
-    final_is_admin = effective_is_admin or bool(suite_payload.get("is_admin"))
+    # Keep app-local admin authority strictly scoped to the current app (suite.is_admin
+    # only controls Wake Portal admin links in the suite switcher).
     user_obj: dict[str, Any] = {
         "email": clean_email,
         "name": (user_name or "").strip() or (clean_email.split("@")[0] if "@" in clean_email else clean_email),
-        "role": "admin" if final_is_admin and not user_role else role,
-        "is_admin": final_is_admin,
+        "role": role,
+        "is_admin": effective_is_admin,
     }
     if user_extra:
         for k, v in user_extra.items():

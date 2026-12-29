@@ -3158,10 +3158,7 @@ async function retakePracticeTest({ slug, mode = "missed" }) {
   } catch (err) {
     const msg = err?.message || "Could not create retake test.";
     showToast(msg, { tone: "danger" });
-    els.artifactFrame.contentWindow?.postMessage(
-      { type: "study-studio:retake-failed", reason: msg },
-      "*",
-    );
+    postToArtifactFrame({ type: "study-studio:retake-failed", reason: msg });
   }
 }
 
@@ -3169,10 +3166,10 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
   if (!state.activeTopicId || !slug) return;
   if (state.streaming || state.bgRunning) {
     showToast("Wait for the current response to finish first.");
-    els.artifactFrame.contentWindow?.postMessage(
-      { type: "study-studio:submit-rejected", reason: "Wait for the current response to finish first." },
-      "*",
-    );
+    postToArtifactFrame({
+      type: "study-studio:submit-rejected",
+      reason: "Wait for the current response to finish first.",
+    });
     return;
   }
 
@@ -3212,10 +3209,7 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
       const msg = err?.message || "Failed to upload photo.";
       showToast(msg);
       state.activeTestDraft = priorDraftState;
-      els.artifactFrame.contentWindow?.postMessage(
-        { type: "study-studio:submit-rejected", reason: msg },
-        "*",
-      );
+      postToArtifactFrame({ type: "study-studio:submit-rejected", reason: msg });
       return;
     }
   }
@@ -3683,7 +3677,7 @@ els.printTopicBtn?.addEventListener("click", () => {
 els.artifactPrintBtn?.addEventListener("click", () => {
   if (!state.activePreviewPath) return;
   if (els.artifactFrame.contentWindow && state.activePreviewPath.startsWith("artifacts/")) {
-    els.artifactFrame.contentWindow.postMessage({ type: "study-studio:print" }, "*");
+    postToArtifactFrame({ type: "study-studio:print" });
   } else {
     showToast("Open a practice test or study tool to print it.");
   }
@@ -4042,8 +4036,70 @@ window.addEventListener("beforeunload", (event) => {
   }
 });
 
+function resolveExpectedArtifactOrigin() {
+  const raw = String(state.artifactOrigin || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    return parsed.origin !== "null" ? parsed.origin : "";
+  } catch {
+    return "";
+  }
+}
+
+function isArtifactFrameOpaque() {
+  const sandbox = els.artifactFrame?.getAttribute("sandbox");
+  if (sandbox === null || sandbox === undefined) return false;
+  return !sandbox.toLowerCase().split(/\s+/).includes("allow-same-origin");
+}
+
+function isTrustedArtifactMessage(event) {
+  if (!els.artifactFrame?.contentWindow || event.source !== els.artifactFrame.contentWindow) {
+    return false;
+  }
+  // Sandboxed artifact iframe without allow-same-origin has an opaque ("null") origin.
+  // Accept "null" strictly when the sender is our sandboxed artifactFrame.contentWindow.
+  if (event.origin === "null") {
+    return isArtifactFrameOpaque();
+  }
+  const expectedOrigin = resolveExpectedArtifactOrigin();
+  if (!expectedOrigin) return false;
+  try {
+    if ("Origin" in globalThis) {
+      let senderOrigin;
+      try {
+        senderOrigin = Origin.from(event);
+      } catch {
+        senderOrigin = Origin.from(event.origin);
+      }
+      return senderOrigin.isSameOrigin(Origin.from(expectedOrigin));
+    }
+    const senderUrl = new URL(event.origin);
+    return senderUrl.origin !== "null" && senderUrl.origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+function postToArtifactFrame(payload) {
+  const win = els.artifactFrame?.contentWindow;
+  if (!win) return;
+  // Sandboxed iframes without allow-same-origin run in an opaque ("null") origin where
+  // browsers require targetOrigin="*" for delivery; non-opaque iframes pin the exact artifact origin.
+  const targetOrigin = isArtifactFrameOpaque() ? "*" : resolveExpectedArtifactOrigin();
+  if (!targetOrigin) return;
+  win.postMessage(payload, targetOrigin);
+}
+
+function getActivePracticeTestSlug() {
+  const match = /^artifacts\/(practice-test-\d+)(?:\/index\.html)?$/.exec(
+    String(state.activePreviewPath || ""),
+  );
+  return match ? match[1] : "";
+}
+
 window.addEventListener("message", (event) => {
-  if (event.source !== els.artifactFrame.contentWindow) return;
+  if (!isTrustedArtifactMessage(event)) return;
   if (!event.data || typeof event.data !== "object") return;
   if (event.data.type === "study-studio:context") {
     state.artifactContext = String(event.data.summary || "").trim().slice(0, 600);
@@ -4051,17 +4107,16 @@ window.addEventListener("message", (event) => {
   }
   if (event.data.type === "study-studio:draft-request") {
     const slug = String(event.data.slug || "");
+    if (!slug || slug !== getActivePracticeTestSlug()) return;
     const saved = loadSavedTestDraft(state.activeTopicId, slug);
     if (saved) {
-      els.artifactFrame.contentWindow?.postMessage(
-        { type: "study-studio:draft-restore", slug, answers: saved },
-        "*",
-      );
+      postToArtifactFrame({ type: "study-studio:draft-restore", slug, answers: saved });
     }
     return;
   }
   if (event.data.type === "study-studio:draft-state") {
     const slug = String(event.data.slug || "");
+    if (!slug || slug !== getActivePracticeTestSlug()) return;
     const status = String(event.data.status || "");
     const hasUnsavedDraft = Boolean(event.data.hasUnsavedDraft);
     const pendingPhotoCount = Math.max(0, Number(event.data.pendingPhotoCount || 0));
@@ -4083,15 +4138,19 @@ window.addEventListener("message", (event) => {
     return;
   }
   if (event.data.type === "study-studio:retake-test") {
+    const slug = String(event.data.slug || "");
+    if (!slug || slug !== getActivePracticeTestSlug()) return;
     retakePracticeTest({
-      slug: String(event.data.slug || ""),
+      slug,
       mode: String(event.data.mode || "missed"),
     });
     return;
   }
   if (event.data.type === "study-studio:submit-test") {
+    const slug = String(event.data.slug || "");
+    if (!slug || slug !== getActivePracticeTestSlug()) return;
     submitPracticeTestFromIframe({
-      slug: String(event.data.slug || ""),
+      slug,
       answers: event.data.answers || {},
       photos: Array.isArray(event.data.photos) ? event.data.photos : [],
       retry: false,
@@ -4099,8 +4158,10 @@ window.addEventListener("message", (event) => {
     return;
   }
   if (event.data.type === "study-studio:retry-grade") {
+    const slug = String(event.data.slug || "");
+    if (!slug || slug !== getActivePracticeTestSlug()) return;
     submitPracticeTestFromIframe({
-      slug: String(event.data.slug || ""),
+      slug,
       retry: true,
     });
     return;

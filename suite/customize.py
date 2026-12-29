@@ -16,18 +16,16 @@ from typing import Any
 
 from suite.envfile import parse_env_file
 
-_DATE_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("YYYY-MM-DD", re.compile(r"^\d{4}-\d{2}-\d{2}$")),
-    ("MM/DD/YYYY", re.compile(r"^\d{1,2}/\d{1,2}/\d{4}$")),
-    ("MM/DD/YY", re.compile(r"^\d{1,2}/\d{1,2}/\d{2}$")),
-    ("MM-DD-YYYY", re.compile(r"^\d{1,2}-\d{1,2}-\d{4}$")),
-    ("YYYY/MM/DD", re.compile(r"^\d{4}/\d{1,2}/\d{1,2}$")),
-    ("DD/MM/YYYY", re.compile(r"^\d{1,2}/\d{1,2}/\d{4}$")),
-)
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_YMD_SLASH_RE = re.compile(r"^\d{4}/\d{1,2}/\d{1,2}$")
+_SLASH_4Y_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{4})$")
+_SLASH_2Y_RE = re.compile(r"^(\d{1,2})/(\d{1,2})/(\d{2})$")
+_DASH_4Y_RE = re.compile(r"^(\d{1,2})-(\d{1,2})-(\d{4})$")
 
 _ENUM_HEADER_HINTS = frozenset(
-    {"type", "status", "action", "details", "category", "transaction type", "account type"}
+    {"type", "status", "action", "category", "transaction type", "account type"}
 )
+_DISTINCT_DESC_HEADERS = frozenset({"description", "merchant", "payee"})
 _NUMERIC_RE = re.compile(r"^\(?[+-]?\$?\s*[\d,]+(?:\.\d+)?\)?$")
 _HEADER_SCAN_LIMIT = 60
 
@@ -243,6 +241,66 @@ def _detect_portfolio_match(cols: set[str]) -> bool:
     return has_sym and has_val
 
 
+def _classify_ambiguous_date_group(
+    pairs: Sequence[tuple[int, int]],
+    *,
+    md_label: str,
+    dm_label: str,
+) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    if not pairs:
+        return counts
+    any_first_gt_12 = any(a > 12 for a, _ in pairs)
+    any_second_gt_12 = any(b > 12 for _, b in pairs)
+    if any_first_gt_12 and not any_second_gt_12:
+        counts[dm_label] += len(pairs)
+    elif any_second_gt_12 and not any_first_gt_12:
+        counts[md_label] += len(pairs)
+    elif not any_first_gt_12 and not any_second_gt_12:
+        # Preserve MM/DD default when all numeric date components are <= 12
+        counts[md_label] += len(pairs)
+    else:
+        for a, b in pairs:
+            if a > 12 and b <= 12:
+                counts[dm_label] += 1
+            else:
+                counts[md_label] += 1
+    return counts
+
+
+def _classify_date_column(values: Sequence[str]) -> Counter[str]:
+    counts: Counter[str] = Counter()
+    slash_4y: list[tuple[int, int]] = []
+    slash_2y: list[tuple[int, int]] = []
+    dash_4y: list[tuple[int, int]] = []
+
+    for v in values:
+        if _ISO_DATE_RE.match(v):
+            counts["YYYY-MM-DD"] += 1
+            continue
+        if _YMD_SLASH_RE.match(v):
+            counts["YYYY/MM/DD"] += 1
+            continue
+        m_s4 = _SLASH_4Y_RE.match(v)
+        if m_s4:
+            slash_4y.append((int(m_s4.group(1)), int(m_s4.group(2))))
+            continue
+        m_s2 = _SLASH_2Y_RE.match(v)
+        if m_s2:
+            slash_2y.append((int(m_s2.group(1)), int(m_s2.group(2))))
+            continue
+        m_d4 = _DASH_4Y_RE.match(v)
+        if m_d4:
+            dash_4y.append((int(m_d4.group(1)), int(m_d4.group(2))))
+            continue
+        counts["other"] += 1
+
+    counts.update(_classify_ambiguous_date_group(slash_4y, md_label="MM/DD/YYYY", dm_label="DD/MM/YYYY"))
+    counts.update(_classify_ambiguous_date_group(slash_2y, md_label="MM/DD/YY", dm_label="DD/MM/YY"))
+    counts.update(_classify_ambiguous_date_group(dash_4y, md_label="MM-DD-YYYY", dm_label="DD-MM-YYYY"))
+    return counts
+
+
 def _parse_sign(raw: str) -> str | None:
     s = raw.strip()
     if not s or not _NUMERIC_RE.match(s):
@@ -419,17 +477,9 @@ def inspect_csv_structure(
         if not values:
             continue
 
-        # Date format detection
+        # Date format detection (with column-level MM/DD vs DD/MM disambiguation)
         if "date" in h:
-            for v in values:
-                matched = False
-                for fmt_name, rx in _DATE_PATTERNS:
-                    if rx.match(v):
-                        date_formats[fmt_name] += 1
-                        matched = True
-                        break
-                if not matched:
-                    date_formats["other"] += 1
+            date_formats.update(_classify_date_column(values))
 
         # Amount sign/shape detection (counts only — never values!)
         if any(
@@ -444,8 +494,12 @@ def inspect_csv_structure(
             if sign_counts:
                 amount_columns[h] = dict(sign_counts)
 
-        # Low-cardinality safe enum columns ONLY (e.g., Status, Type, Action, Category)
-        if h in _ENUM_HEADER_HINTS:
+        # Low-cardinality safe enum columns ONLY (e.g., Status, Type, Action, Category;
+        # treat "details" as enum ONLY when a distinct description/merchant/payee column exists).
+        is_safe_enum = h in _ENUM_HEADER_HINTS or (
+            h == "details" and bool(cols_set & _DISTINCT_DESC_HEADERS)
+        )
+        if is_safe_enum:
             distinct = sorted(
                 {v[:40] for v in values if len(v) <= 40 and not re.search(r"\d{4,}", v)}
             )
@@ -661,11 +715,21 @@ def _resolve_hook_python(app_dir: Path) -> str:
 def _subprocess_env_with_core(root: Path, app_dir: Path) -> dict[str, str]:
     env = dict(os.environ)
     parts = [str(app_dir)]
-    core_dir = root / "packages" / "toolbox-core"
-    if core_dir.is_dir():
-        parts.append(str(core_dir))
+    for core_cand in (
+        root / "packages" / "toolbox-core",
+        Path(__file__).resolve().parents[1] / "packages" / "toolbox-core",
+    ):
+        if core_cand.is_dir():
+            cand_str = str(core_cand.resolve())
+            if cand_str not in parts:
+                parts.append(cand_str)
     if env.get("PYTHONPATH"):
-        parts.append(env["PYTHONPATH"])
+        for raw_entry in env["PYTHONPATH"].split(os.pathsep):
+            if not raw_entry:
+                continue
+            resolved = str(Path(raw_entry).resolve())
+            if resolved not in parts:
+                parts.append(resolved)
     env["PYTHONPATH"] = os.pathsep.join(parts)
     return env
 

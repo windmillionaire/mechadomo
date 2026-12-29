@@ -51,9 +51,11 @@ from app.prompts import (
     build_turn_prompt,
     ensure_topic_workspace,
     normalize_study_level,
+    study_level_label,
 )
 from app.tz import resolve_request_tz, today_iso_in_tz
 from app.uploads import UploadError, discover_artifacts, save_upload
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.auth import healthz_response
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
@@ -1032,18 +1034,39 @@ def create_studio_app(
             usage_obj: dict[str, Any] = {}
             duration_s = 0.0
 
+            def _build_recovery_prompt() -> str:
+                prior = [t for t in db.list_turns(topic_id) if t.get("id") != turn["id"]]
+                parts: list[str] = []
+                title = " ".join(str(topic.get("title") or "").split()).strip()
+                desc = " ".join(str(topic.get("description") or "").split()).strip()
+                if title or desc:
+                    line = f"Topic: {title}" if title else "Topic"
+                    line += f" — Level: {study_level_label(topic_level)}"
+                    if desc:
+                        line += f" — Notes: {desc}"
+                    parts.append(f"[{line}]")
+                transcript = format_recovery_transcript(prior)
+                if transcript:
+                    parts.append(transcript)
+                parts.append(effective_prompt)
+                return "\n\n".join(parts)
+
+            run_kwargs: dict[str, Any] = {
+                "turn_id": turn["id"],
+                "user_id": user["id"],
+                "user_role": user["role"],
+                "topic_id": topic_id,
+                "topic_dir": topic_dir,
+                "prompt": effective_prompt,
+                "conversation_id": conv_id,
+                "model": model,
+                "effort": effort,
+            }
+            if isinstance(agent_runner, ToolboxAgentRunner):
+                run_kwargs["fallback_prompt"] = _build_recovery_prompt
+
             try:
-                async for ev in agent_runner.run_turn(
-                    turn_id=turn["id"],
-                    user_id=user["id"],
-                    user_role=user["role"],
-                    topic_id=topic_id,
-                    topic_dir=topic_dir,
-                    prompt=effective_prompt,
-                    conversation_id=conv_id,
-                    model=model,
-                    effort=effort,
-                ):
+                async for ev in agent_runner.run_turn(**run_kwargs):
                     _touch_activity(cfg)
                     etype = ev.get("type")
                     if etype == "init":

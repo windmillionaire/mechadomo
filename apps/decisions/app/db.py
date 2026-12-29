@@ -3,9 +3,14 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from toolbox_core.sqlite import init_wal_mode, sqlite_connection
 
 VALID_MODES = frozenset({"guided", "quick", "deep"})
 DEFAULT_MODE = "guided"
@@ -79,15 +84,14 @@ def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
 class DecisionsDB:
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        init_wal_mode(self.db_path)
         self._init_schema()
 
-    def _connect(self) -> sqlite3.Connection:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        return conn
+    @contextmanager
+    def _connect(self) -> Iterator[sqlite3.Connection]:
+        with self._lock, sqlite_connection(self.db_path, timeout=30.0) as conn:
+            yield conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:
@@ -271,6 +275,7 @@ class DecisionsDB:
                     input_tokens INTEGER NOT NULL DEFAULT 0,
                     output_tokens INTEGER NOT NULL DEFAULT 0,
                     total_tokens INTEGER NOT NULL DEFAULT 0,
+                    est_usd REAL NOT NULL DEFAULT 0.0,
                     created_at TEXT NOT NULL
                 );
 
@@ -296,6 +301,9 @@ class DecisionsDB:
                 conn.execute("ALTER TABLE advisor_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
             if "applied_at" not in prop_cols:
                 conn.execute("ALTER TABLE advisor_proposals ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
+            usage_cols = {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}
+            if "est_usd" not in usage_cols:
+                conn.execute("ALTER TABLE usage_events ADD COLUMN est_usd REAL NOT NULL DEFAULT 0.0")
 
     # ── Users & Profiles ─────────────────────────────────────────────────────
 
@@ -1973,32 +1981,53 @@ class DecisionsDB:
         in_tok = int(u.get("input_tokens") or 0)
         out_tok = int(u.get("output_tokens") or 0)
         tot_tok = int(u.get("total_tokens") or (in_tok + out_tok))
+        raw_usd = u.get("est_usd") if u.get("est_usd") is not None else u.get("estimated_usd")
+        est_usd = (
+            round(float(raw_usd), 5)
+            if raw_usd is not None
+            else round(((in_tok * 1.25 + out_tok * 5.0) / 1_000_000), 5)
+        )
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO usage_events (
                     id, user_id, workflow, model, auth_mode,
-                    input_tokens, output_tokens, total_tokens, created_at
+                    input_tokens, output_tokens, total_tokens, est_usd, created_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (new_id("usg"), user_id, workflow, model, auth_mode, in_tok, out_tok, tot_tok, utc_now_iso()),
+                (new_id("usg"), user_id, workflow, model, auth_mode, in_tok, out_tok, tot_tok, est_usd, utc_now_iso()),
             )
 
-    def monthly_token_usage(self, user_id: str | None) -> int:
+    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
         month_prefix = datetime.now(UTC).strftime("%Y-%m")
+        usd_expr = (
+            "COALESCE(SUM("
+            "CASE WHEN est_usd > 0 THEN est_usd "
+            "ELSE ((input_tokens * 1.25 + output_tokens * 5.0) / 1000000.0) END"
+            "), 0.0)"
+        )
         with self._connect() as conn:
             if user_id is None:
                 row = conn.execute(
-                    "SELECT COALESCE(SUM(total_tokens), 0) AS s FROM usage_events WHERE created_at LIKE ?",
+                    f"""
+                    SELECT COALESCE(SUM(total_tokens), 0) AS s, {usd_expr} AS u
+                    FROM usage_events WHERE created_at LIKE ?
+                    """,
                     (f"{month_prefix}%",),
                 ).fetchone()
             else:
                 row = conn.execute(
-                    """
-                    SELECT COALESCE(SUM(total_tokens), 0) AS s FROM usage_events
-                     WHERE user_id = ? AND created_at LIKE ?
+                    f"""
+                    SELECT COALESCE(SUM(total_tokens), 0) AS s, {usd_expr} AS u
+                    FROM usage_events WHERE user_id = ? AND created_at LIKE ?
                     """,
                     (user_id, f"{month_prefix}%"),
                 ).fetchone()
-            return int(row["s"]) if row else 0
+            return {
+                "total_tokens": int(row["s"] or 0) if row else 0,
+                "total_usd": round(float(row["u"] or 0.0), 4) if row else 0.0,
+            }
+
+    def monthly_token_usage(self, user_id: str | None) -> int:
+        return int(self.monthly_usage(user_id)["total_tokens"])

@@ -37,10 +37,15 @@ from app.extractor import MAX_EXTRACT_BYTES, FocusExtractor
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
 from app.proposals import FocusProposalContext, build_proposal_registry
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
-from toolbox_core.agent_runner import ToolboxAgentRunner, format_sse_event
+from toolbox_core.agent_runner import (
+    ToolboxAgentRunner,
+    format_recovery_transcript,
+    format_sse_event,
+)
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
+from toolbox_core.csv_safe import sanitize_csv_row
 from toolbox_core.gemini_extract import ExtractionError, resolve_media_mime
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
@@ -337,12 +342,22 @@ def _check_usage_limits(db: FocusDB, cfg: Settings, user: dict[str, Any], auth_m
     if auth_mode != "api_key":
         return
     limits = cfg.effective_limits()
-    member_limit = int(limits.get("member_monthly_token_limit") or 0)
-    app_limit = int(limits.get("app_monthly_token_limit") or 0)
-    if member_limit > 0 and db.monthly_token_usage(user["id"]) >= member_limit:
-        raise HTTPException(status_code=429, detail="Monthly Advisor token budget reached for your account.")
-    if app_limit > 0 and db.monthly_token_usage(None) >= app_limit:
-        raise HTTPException(status_code=429, detail="Monthly Advisor token budget reached for this app.")
+    member_tok = int(limits.get("member_monthly_token_limit") or 0)
+    member_usd = float(limits.get("member_monthly_usd_limit") or 0.0)
+    app_tok = int(limits.get("app_monthly_token_limit") or 0)
+    app_usd = float(limits.get("app_monthly_usd_limit") or 0.0)
+    if member_tok > 0 or member_usd > 0:
+        user_usage = db.monthly_usage(user["id"])
+        if member_tok > 0 and user_usage["total_tokens"] >= member_tok:
+            raise HTTPException(status_code=429, detail="Monthly Advisor token budget reached for your account.")
+        if member_usd > 0 and user_usage["total_usd"] >= member_usd:
+            raise HTTPException(status_code=429, detail="Monthly Advisor spend budget reached for your account.")
+    if app_tok > 0 or app_usd > 0:
+        app_usage = db.monthly_usage(None)
+        if app_tok > 0 and app_usage["total_tokens"] >= app_tok:
+            raise HTTPException(status_code=429, detail="Monthly Advisor token budget reached for this app.")
+        if app_usd > 0 and app_usage["total_usd"] >= app_usd:
+            raise HTTPException(status_code=429, detail="Monthly Advisor spend budget reached for this app.")
 
 
 def _export_user_workspace(
@@ -1362,22 +1377,24 @@ def create_focus_app(
                     if isinstance(e, dict) and e.get("event")
                 )
                 writer.writerow(
-                    [
-                        p.get("id", ""),
-                        p.get("local_date", ""),
-                        p.get("occurred_at", ""),
-                        p.get("time_label", ""),
-                        p.get("tz", ""),
-                        "" if p.get("focus") is None else p["focus"],
-                        "" if p.get("mood") is None else p["mood"],
-                        "" if p.get("energy") is None else p["energy"],
-                        p.get("med_event", ""),
-                        p.get("med_name", ""),
-                        med_events_csv,
-                        ",".join(p.get("tags") or []),
-                        p.get("activity", ""),
-                        p.get("note", ""),
-                    ]
+                    sanitize_csv_row(
+                        [
+                            p.get("id", ""),
+                            p.get("local_date", ""),
+                            p.get("occurred_at", ""),
+                            p.get("time_label", ""),
+                            p.get("tz", ""),
+                            "" if p.get("focus") is None else p["focus"],
+                            "" if p.get("mood") is None else p["mood"],
+                            "" if p.get("energy") is None else p["energy"],
+                            p.get("med_event", ""),
+                            p.get("med_name", ""),
+                            med_events_csv,
+                            ",".join(p.get("tags") or []),
+                            p.get("activity", ""),
+                            p.get("note", ""),
+                        ]
+                    )
                 )
             return Response(
                 content=buf.getvalue().encode("utf-8"),
@@ -1510,21 +1527,37 @@ def create_focus_app(
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         turn_id = new_id("trn")
 
+        def _build_recovery_prompt() -> str:
+            full_prompt = build_advisor_prompt(
+                user_message=req.message.strip(),
+                profile=profile,
+                analytics=analytics,
+                user_tags=user_tags,
+                medications=medications,
+                facet_config=facet_config,
+                is_followup=False,
+                custom_prompt=custom_prompt,
+            )
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{full_prompt}" if transcript else full_prompt
+
         async def _stream() -> AsyncIterator[str]:
             if use_shared_runner:
                 try:
-                    async for ev in coach.stream_turn(
-                        user_id=uid,
-                        user_role=user["role"],
-                        scope_id=uid,
-                        workspace_dir=ws,
-                        prompt=prompt,
-                        conversation_id=str(th.get("conversation_id") or ""),
-                        model=model,
-                        effort=effort,
-                        active_tab=req.active_tab,
-                        is_followup=is_followup,
-                    ):
+                    stream_kwargs: dict[str, Any] = {
+                        "user_id": uid,
+                        "user_role": user["role"],
+                        "scope_id": uid,
+                        "workspace_dir": ws,
+                        "prompt": prompt,
+                        "conversation_id": str(th.get("conversation_id") or ""),
+                        "model": model,
+                        "effort": effort,
+                        "active_tab": req.active_tab,
+                    }
+                    if isinstance(coach, ToolboxAgentRunner):
+                        stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                    async for ev in coach.stream_turn(**stream_kwargs):
                         if ev.get("type") == "done":
                             clean_md = str(ev.get("clean_text") or ev.get("content") or "")
                             raw_props = list(ev.get("proposals") or [])

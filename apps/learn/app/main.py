@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import random
 import re
 import shutil
@@ -41,7 +42,11 @@ from app.prompts import list_lesson_artifacts, write_workspace_context
 from app.proposals import LearnProposalContext, build_proposal_registry
 from app.recommendations import generate_recommendations
 from app.wikimedia import fetch_and_cache_wikimedia_media
-from toolbox_core.agent_runner import format_sse_event
+from toolbox_core.agent_runner import (
+    ToolboxAgentRunner,
+    format_recovery_transcript,
+    format_sse_event,
+)
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
@@ -466,6 +471,40 @@ def create_learn_app(
         bundle["artifact_origin"] = cfg.artifact_origin
         return bundle
 
+    def _safe_copy_tree_no_symlinks(src_root: Path, dst_root: Path) -> None:
+        if not src_root.is_dir() or src_root.is_symlink():
+            return
+        resolved_src_root = src_root.resolve()
+        for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+            cur_dir = Path(dirpath)
+            safe_dirs: list[str] = []
+            for dname in dirnames:
+                dpath = cur_dir / dname
+                if dpath.is_symlink():
+                    continue
+                try:
+                    if not dpath.resolve().is_relative_to(resolved_src_root):
+                        continue
+                except OSError:
+                    continue
+                safe_dirs.append(dname)
+            dirnames[:] = safe_dirs
+
+            rel_dir = cur_dir.relative_to(src_root)
+            out_dir = dst_root / rel_dir
+            out_dir.mkdir(parents=True, exist_ok=True)
+            for fname in filenames:
+                fpath = cur_dir / fname
+                if fpath.is_symlink() or not fpath.is_file():
+                    continue
+                try:
+                    resolved_file = fpath.resolve()
+                    if not resolved_file.is_relative_to(resolved_src_root):
+                        continue
+                except OSError:
+                    continue
+                shutil.copy2(resolved_file, out_dir / fname)
+
     def _copy_lesson_assets(
         owner_uid: str,
         src_lesson_id: str,
@@ -477,24 +516,15 @@ def create_learn_app(
             return
         dst_dir = cfg.lesson_dir(dst_uid, dst_lesson_id)
         src_media = src_dir / "media"
-        if src_media.is_dir():
-            dst_media = dst_dir / "media"
-            dst_media.mkdir(parents=True, exist_ok=True)
-            for item in src_media.iterdir():
-                if item.is_file() and not item.is_symlink():
-                    shutil.copy2(item, dst_media / item.name)
+        if src_media.is_dir() and not src_media.is_symlink() and src_media.resolve().is_relative_to(src_dir):
+            _safe_copy_tree_no_symlinks(src_media, dst_dir / "media")
         src_artifacts = src_dir / "artifacts"
-        if src_artifacts.is_dir():
-            dst_artifacts = dst_dir / "artifacts"
-            dst_artifacts.mkdir(parents=True, exist_ok=True)
-            for child in src_artifacts.iterdir():
-                if child.is_dir() and not child.is_symlink():
-                    shutil.copytree(
-                        child,
-                        dst_artifacts / child.name,
-                        dirs_exist_ok=True,
-                        symlinks=False,
-                    )
+        if (
+            src_artifacts.is_dir()
+            and not src_artifacts.is_symlink()
+            and src_artifacts.resolve().is_relative_to(src_dir)
+        ):
+            _safe_copy_tree_no_symlinks(src_artifacts, dst_dir / "artifacts")
 
     def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
         token = signer.sign({"uid": user["id"], "email": user["email"]})
@@ -1072,6 +1102,16 @@ def create_learn_app(
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, bool]:
         db.dismiss_shared_inbox_item(share_id, str(user.get("email") or ""))
+        return {"ok": True}
+
+    @app.delete("/api/lessons/{lesson_id}/shares/{share_id}")
+    def api_revoke_lesson_share(
+        lesson_id: str,
+        share_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, bool]:
+        if not db.revoke_lesson_share(user["id"], lesson_id, share_id):
+            raise HTTPException(status_code=404, detail="Share not found.")
         return {"ok": True}
 
     @app.post("/api/lessons/{lesson_id}/deepen")
@@ -1874,20 +1914,28 @@ def create_learn_app(
                 "`artifacts/<slug>/index.html` and `artifacts/<slug>/meta.json` that makes this topic click visually."
             )
         full_prompt = "\n".join(prompt_parts)
+        prior_msgs = list(thread.get("messages") or [])
+
+        def _build_recovery_prompt() -> str:
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{full_prompt}" if transcript else full_prompt
 
         async def _sse() -> AsyncIterator[str]:
             try:
-                async for ev in runner.stream_turn(
-                    user_id=user["id"],
-                    user_role=role,
-                    scope_id=thread_id,
-                    workspace_dir=workspace_dir,
-                    prompt=full_prompt,
-                    conversation_id=str(thread.get("conversation_id") or ""),
-                    model=resolved_model,
-                    effort=effort,
-                    active_tab=body.active_tab or ("explore" if lesson_bundle else ""),
-                ):
+                stream_kwargs: dict[str, Any] = {
+                    "user_id": user["id"],
+                    "user_role": role,
+                    "scope_id": thread_id,
+                    "workspace_dir": workspace_dir,
+                    "prompt": full_prompt,
+                    "conversation_id": str(thread.get("conversation_id") or ""),
+                    "model": resolved_model,
+                    "effort": effort,
+                    "active_tab": body.active_tab or ("explore" if lesson_bundle else ""),
+                }
+                if isinstance(runner, ToolboxAgentRunner):
+                    stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                async for ev in runner.stream_turn(**stream_kwargs):
                     if ev.get("type") == "done":
                         clean_text = str(ev.get("clean_text") or ev.get("content") or "")
                         proposals_list = list(ev.get("proposals") or [])

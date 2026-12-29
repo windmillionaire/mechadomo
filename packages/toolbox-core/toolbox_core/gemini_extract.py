@@ -25,6 +25,7 @@ DEFAULT_GEMINI_MODEL = "gemini-helium"
 GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
 DEFAULT_MAX_MEDIA_BYTES = 12 * 1024 * 1024
 DEFAULT_MAX_IMAGE_DIM = 2048
+DEFAULT_MAX_IMAGE_PIXELS = 25_000_000
 
 SUPPORTED_MEDIA_MIMES: frozenset[str] = frozenset(
     {
@@ -62,6 +63,7 @@ _CODE_FENCE_END_RE = re.compile(r"\s*```$")
 __all__ = [
     "DEFAULT_GEMINI_MODEL",
     "DEFAULT_MAX_IMAGE_DIM",
+    "DEFAULT_MAX_IMAGE_PIXELS",
     "DEFAULT_MAX_MEDIA_BYTES",
     "EXT_TO_MIME",
     "ExtractionError",
@@ -69,6 +71,7 @@ __all__ = [
     "HEIC_MIMES",
     "SUPPORTED_MEDIA_MIMES",
     "extract_structured_json",
+    "extract_structured_json_with_usage",
     "prepare_media_part",
     "register_extract_endpoint",
     "resolve_media_mime",
@@ -147,6 +150,8 @@ def prepare_media_part(
                 status_code=400,
             ) from exc
 
+        prev_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None)
+        Image.MAX_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
         try:
             with Image.open(BytesIO(file_bytes)) as img:
                 transposed = ImageOps.exif_transpose(img)
@@ -158,6 +163,8 @@ def prepare_media_part(
                 final_mime = "image/jpeg"
         except Exception as exc:
             raise ExtractionError("Could not decode HEIC/HEIF image.", status_code=400) from exc
+        finally:
+            Image.MAX_IMAGE_PIXELS = prev_pixels
 
     elif resolved_mime not in SUPPORTED_MEDIA_MIMES:
         raise ExtractionError(
@@ -170,18 +177,23 @@ def prepare_media_part(
         try:
             from PIL import Image, ImageOps  # type: ignore[import-not-found]
 
-            with Image.open(BytesIO(file_bytes)) as img:
-                transposed = ImageOps.exif_transpose(img)
-                if max(transposed.size) > max_image_dim:
-                    transposed.thumbnail((max_image_dim, max_image_dim), _pil_lanczos(Image))
-                    buf = BytesIO()
-                    if resolved_mime == "image/png":
-                        transposed.save(buf, format="PNG", optimize=True)
-                    elif resolved_mime == "image/webp":
-                        transposed.save(buf, format="WEBP", quality=88)
-                    else:
-                        transposed.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
-                    prepared_bytes = buf.getvalue()
+            prev_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None)
+            Image.MAX_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
+            try:
+                with Image.open(BytesIO(file_bytes)) as img:
+                    transposed = ImageOps.exif_transpose(img)
+                    if max(transposed.size) > max_image_dim:
+                        transposed.thumbnail((max_image_dim, max_image_dim), _pil_lanczos(Image))
+                        buf = BytesIO()
+                        if resolved_mime == "image/png":
+                            transposed.save(buf, format="PNG", optimize=True)
+                        elif resolved_mime == "image/webp":
+                            transposed.save(buf, format="WEBP", quality=88)
+                        else:
+                            transposed.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
+                        prepared_bytes = buf.getvalue()
+            finally:
+                Image.MAX_IMAGE_PIXELS = prev_pixels
         except ImportError:
             pass
         except Exception:
@@ -277,6 +289,7 @@ def extract_structured_json(
     thinking_level: str | None = "LOW",
     max_retries: int = 1,
     retry_backoff: float = 0.25,
+    session: Any = None,
 ) -> dict[str, Any]:
     """Call Gemini REST ``generateContent`` with text and/or image/PDF and return parsed JSON.
 
@@ -349,9 +362,10 @@ def extract_structured_json(
     resp: requests.Response | None = None
     last_exc: requests.RequestException | None = None
 
+    poster = session.post if session is not None else requests.post
     for attempt in range(attempts):
         try:
-            resp = requests.post(
+            resp = poster(
                 url,
                 headers=headers,
                 json=payload,
@@ -408,6 +422,112 @@ def extract_structured_json(
     return _extract_response_json_dict(body)
 
 
+def _normalize_usage_meta(body: Any) -> dict[str, int]:
+    if not isinstance(body, Mapping):
+        return {}
+    meta = body.get("usageMetadata")
+    if not isinstance(meta, Mapping):
+        return {}
+    in_tok = int(meta.get("promptTokenCount") or 0)
+    out_tok = int(meta.get("candidatesTokenCount") or 0)
+    cached_tok = int(meta.get("cachedContentTokenCount") or 0)
+    total_tok = int(meta.get("totalTokenCount") or (in_tok + out_tok))
+    if not (in_tok or out_tok or cached_tok or total_tok):
+        return {}
+    return {
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cached_tokens": cached_tok,
+        "total_tokens": total_tok,
+    }
+
+
+def extract_structured_json_with_usage(
+    *,
+    api_key: str,
+    system_prompt: str,
+    response_schema: dict[str, Any],
+    text: str = "",
+    media_bytes: bytes | None = None,
+    mime_type: str = "",
+    filename: str = "",
+    model: str = DEFAULT_GEMINI_MODEL,
+    timeout: float = 45.0,
+    temperature: float = 0.1,
+    max_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
+    max_image_dim: int = DEFAULT_MAX_IMAGE_DIM,
+    thinking_level: str | None = "LOW",
+    max_retries: int = 1,
+    session: requests.Session | None = None,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Same as :func:`extract_structured_json`, returning ``(parsed_dict, usage_dict)``."""
+    usage_holder: dict[str, int] = {}
+
+    class _CapturingSession:
+        def post(self, *args: Any, **kwargs: Any) -> requests.Response:
+            poster = session.post if session is not None else requests.post
+            resp = poster(*args, **kwargs)
+            if getattr(resp, "ok", False):
+                try:
+                    usage_holder.update(_normalize_usage_meta(resp.json()))
+                except Exception:
+                    pass
+            return resp
+
+    parsed = extract_structured_json(
+        api_key=api_key,
+        system_prompt=system_prompt,
+        response_schema=response_schema,
+        text=text,
+        media_bytes=media_bytes,
+        mime_type=mime_type,
+        filename=filename,
+        model=model,
+        timeout=timeout,
+        temperature=temperature,
+        max_bytes=max_bytes,
+        max_image_dim=max_image_dim,
+        thinking_level=thinking_level,
+        max_retries=max_retries,
+        session=_CapturingSession(),  # type: ignore[arg-type]
+    )
+    return parsed, usage_holder
+
+
+async def _read_request_body_capped(request: Request, max_total_bytes: int) -> bytes:
+    """Read request body incrementally while enforcing a hard byte ceiling before buffering."""
+    cl_header = (request.headers.get("content-length") or "").strip()
+    if cl_header.isdigit() and int(cl_header) > max_total_bytes:
+        limit_mib = max(1, round(max_total_bytes / (1024 * 1024)))
+        raise HTTPException(status_code=413, detail=f"Request payload exceeds {limit_mib} MiB limit.")
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > max_total_bytes:
+            limit_mib = max(1, round(max_total_bytes / (1024 * 1024)))
+            raise HTTPException(status_code=413, detail=f"Request payload exceeds {limit_mib} MiB limit.")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _read_upload_capped(upload: Any, max_bytes: int) -> bytes:
+    """Read an UploadFile in chunks so oversized uploads fail fast with HTTP 413."""
+    buf = bytearray()
+    while True:
+        chunk = await upload.read(256 * 1024)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        if len(buf) > max_bytes:
+            limit_mib = max(1, round(max_bytes / (1024 * 1024)))
+            raise HTTPException(
+                status_code=413,
+                detail=f"File is too large for extraction ({limit_mib} MiB max).",
+            )
+    return bytes(buf)
+
+
 def _call_with_optional_user(fn: Callable[..., Any], *args: Any) -> Any:
     sig = inspect.signature(fn)
     params = list(sig.parameters.values())
@@ -422,12 +542,12 @@ def _call_with_optional_user(fn: Callable[..., Any], *args: Any) -> Any:
     return fn(*args[: len(positional)])
 
 
-async def _parse_multipart_stdlib(request: Request) -> tuple[str, str, bytes | None, str, str]:
+async def _parse_multipart_stdlib(request: Request, *, max_bytes: int = DEFAULT_MAX_MEDIA_BYTES) -> tuple[str, str, bytes | None, str, str]:
     """Stdlib multipart/form-data fallback when ``python-multipart`` is not installed."""
     from email.parser import BytesParser
     from email.policy import default as email_default_policy
 
-    raw_body = await request.body()
+    raw_body = await _read_request_body_capped(request, max_bytes + 512 * 1024)
     content_type = request.headers.get("content-type") or ""
     header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
     msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
@@ -467,9 +587,11 @@ async def _parse_extract_request(
     filename = ""
 
     if "application/json" in content_type or not content_type:
+        # Base64 expands binary payload by ~4/3; cap total JSON envelope before parsing.
+        raw_json_bytes = await _read_request_body_capped(request, int(max_bytes * 1.45) + 512 * 1024)
         try:
-            body = await request.json()
-        except ValueError as exc:
+            body = json.loads(raw_json_bytes.decode("utf-8"))
+        except (ValueError, UnicodeDecodeError) as exc:
             raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
         if not isinstance(body, Mapping):
             raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
@@ -484,23 +606,33 @@ async def _parse_extract_request(
             mime_type = str(body.get("mime_type") or "").strip()
             filename = str(body.get("filename") or "").strip()
     elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        cl_header = (request.headers.get("content-length") or "").strip()
+        if cl_header.isdigit() and int(cl_header) > max_bytes + 1024 * 1024:
+            limit_mib = max(1, round(max_bytes / (1024 * 1024)))
+            raise HTTPException(
+                status_code=413,
+                detail=f"File is too large for extraction ({limit_mib} MiB max).",
+            )
         try:
             form = await request.form()
             text = str(form.get("text") or "").strip()
             url = str(form.get("url") or "").strip()
             upload = form.get("file") or form.get("image") or form.get("media")
             if upload is not None and hasattr(upload, "read"):
-                media_bytes = await upload.read()
+                media_bytes = await _read_upload_capped(upload, max_bytes)
                 mime_type = str(getattr(upload, "content_type", "") or "")
                 filename = str(getattr(upload, "filename", "") or "")
         except (RuntimeError, AssertionError) as exc:
             if "python-multipart" in str(exc):
                 if "multipart/form-data" in content_type:
-                    text, url, media_bytes, mime_type, filename = await _parse_multipart_stdlib(request)
+                    text, url, media_bytes, mime_type, filename = await _parse_multipart_stdlib(
+                        request,
+                        max_bytes=max_bytes,
+                    )
                 else:
                     from urllib.parse import parse_qs
 
-                    raw_qs = (await request.body()).decode("utf-8", errors="replace")
+                    raw_qs = (await _read_request_body_capped(request, 256 * 1024)).decode("utf-8", errors="replace")
                     parsed_qs = parse_qs(raw_qs, keep_blank_values=False)
                     text = (parsed_qs.get("text") or [""])[0].strip()
                     url = (parsed_qs.get("url") or [""])[0].strip()

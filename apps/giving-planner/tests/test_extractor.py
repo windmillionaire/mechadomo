@@ -262,3 +262,89 @@ def test_extract_org_profile_with_propublica_chaining_and_fallback(tmp_path: Pat
         assert body3["ein"] == ""
         assert body3["propublica"]["matched"] is False
         assert len(body3["propublica"]["candidates"]) == 2
+
+
+def test_extract_endpoints_record_usage_and_enforce_quotas(tmp_path: Path) -> None:
+    settings = Settings(
+        root_dir=tmp_path,
+        data_dir=tmp_path / "data",
+        giving_origin="http://127.0.0.1:8150",
+        wake_origin="https://wake.example.com",
+        google_oauth_client_id="",
+        app_secret_key="test-secret-key-giving-0123456789abcdef",
+        admin_emails=frozenset({"alice@example.com"}),
+        member_emails=frozenset({"bob@example.com"}),
+        gemini_api_key="test-giving-key",
+        member_default_model="gemini-helium-high",
+        member_default_effort="high",
+        admin_default_model="gemini-4-neon-medium",
+        admin_default_effort="medium",
+        member_monthly_token_limit=500,
+        app_monthly_token_limit=1000,
+        admin_gemini_dir=tmp_path / "gemini-admin",
+        agent_image="study-agent:latest",
+        sandbox_network="study_sandbox_net",
+        activity_touch_path=tmp_path / "run" / "last-active",
+        dev_bypass_email="alice@example.com",
+    )
+    from app.auth import SESSION_COOKIE, TokenSigner
+
+    app = create_giving_app(settings)
+    alice = TestClient(app)
+    bob = TestClient(app)
+    assert alice.post("/api/auth/dev-login").status_code == 200
+    bob_user = app.state.db.upsert_user(
+        email="bob@example.com", name="Bob", picture="", role="member"
+    )
+    bob_tok = TokenSigner(settings.app_secret_key).sign_session(
+        bob_user["id"], bob_user["email"], "member"
+    )
+    bob.cookies.set(SESSION_COOKIE, bob_tok)
+
+    resp = _mock_gemini_response(
+        {
+            "entry_kind": "grant",
+            "tx_date": "2026-04-14",
+            "org_name": "GiveDirectly",
+            "ein": "27-1661997",
+            "amount_usd": 500.0,
+            "cost_basis_usd": None,
+            "asset_kind": "cash",
+            "channel": "daf",
+            "designation": "",
+            "symbol": "",
+            "shares": None,
+            "memo": "Grant",
+        }
+    )
+    resp.json.return_value["usageMetadata"] = {
+        "promptTokenCount": 400,
+        "candidatesTokenCount": 200,
+        "totalTokenCount": 600,
+    }
+
+    with patch("toolbox_core.gemini_extract.requests.post", return_value=resp):
+        r_ok = bob.post("/api/extract-receipt", data={"text": "Donated $500 to GiveDirectly"})
+        assert r_ok.status_code == 200
+
+    # Usage recorded in ledger (600 tokens >= Bob's 500 token member limit)
+    bob_user = app.state.db.get_user_by_email("bob@example.com")
+    bob_usage = app.state.db.get_monthly_usage(bob_user["id"])
+    assert bob_usage["total_tokens"] == 600
+    assert bob_usage["total_cost_usd"] > 0
+
+    # Both extract endpoints now reject Bob with 429
+    assert bob.post("/api/extract-receipt", data={"text": "Another $250"}).status_code == 429
+    assert bob.post("/api/orgs/extract", data={"text": "GiveDirectly"}).status_code == 429
+
+    # Once app_monthly_token_limit (1000) is exceeded, even admin extract calls return 429
+    app.state.db.record_usage(
+        bob_user["id"],
+        model="gemini-helium",
+        auth_mode="api_key",
+        input_tokens=300,
+        output_tokens=200,
+        cost_usd=0.001,
+    )
+    assert alice.post("/api/extract-receipt", data={"text": "Admin receipt"}).status_code == 429
+    assert alice.post("/api/orgs/extract", data={"text": "Admin org"}).status_code == 429

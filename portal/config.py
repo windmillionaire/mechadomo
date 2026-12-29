@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import logging
 import os
 import re
 from dataclasses import dataclass
@@ -10,7 +8,11 @@ from typing import Any
 
 from dotenv import load_dotenv
 
-logger = logging.getLogger("wake_hub.config")
+from toolbox_core.config import (
+    WEAK_APP_SECRETS,
+    load_catalog_suite_apps,
+    validate_https_runtime,
+)
 
 _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
@@ -48,6 +50,18 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
         "accent_light": "#8f510c",
         "accent_dark": "#f0b35c",
         "tagline": "AI language PWA with FSRS flashcards and AI Tutor",
+    },
+    "learn": {
+        "name": "Learn",
+        "accent_light": "#7c2d8f",
+        "accent_dark": "#df9bf0",
+        "tagline": "Curiosity & micro-learning PWA with structured AI lessons, FSRS flashcards, and an AI Guide",
+    },
+    "picks": {
+        "name": "Picks",
+        "accent_light": "#7a4424",
+        "accent_dark": "#e8a57d",
+        "tagline": "Interactive taste-driven book & movie suggestions with AI Curator drawer",
     },
     "portfolio": {
         "name": "Portfolio Planner",
@@ -96,61 +110,19 @@ def load_portal_catalog(root_dir: Path | None = None) -> dict[str, dict[str, str
     non-secret, non-URL catalog metadata safe for public UI accent rendering.
     """
     root = (root_dir or Path(__file__).resolve().parents[1]).resolve()
-    cat_path = root / "catalog.json"
-    local_path = root / "catalog.local.json"
-
-    if not cat_path.is_file():
+    descriptors = load_catalog_suite_apps(root)
+    if not descriptors:
         return {k: dict(v) for k, v in _FALLBACK_CATALOG_APPS.items()}
-
-    try:
-        raw = json.loads(cat_path.read_text(encoding="utf-8"))
-        if not isinstance(raw, dict) or not isinstance(raw.get("apps"), dict):
-            return {k: dict(v) for k, v in _FALLBACK_CATALOG_APPS.items()}
-    except (OSError, json.JSONDecodeError, TypeError) as exc:
-        logger.warning("Failed to read %s; falling back to built-in accents: %s", cat_path, exc)
-        return {k: dict(v) for k, v in _FALLBACK_CATALOG_APPS.items()}
-
-    merged_apps: dict[str, dict[str, Any]] = {
-        str(k).strip().lower(): dict(v)
-        for k, v in raw["apps"].items()
-        if isinstance(v, dict)
-    }
-
-    if local_path.is_file():
-        try:
-            local_raw = json.loads(local_path.read_text(encoding="utf-8"))
-            if isinstance(local_raw, dict) and isinstance(local_raw.get("apps"), dict):
-                for raw_key, overlay in local_raw["apps"].items():
-                    if not isinstance(overlay, dict):
-                        continue
-                    key = str(raw_key).strip().lower()
-                    if key in merged_apps:
-                        merged_entry = dict(merged_apps[key])
-                        if isinstance(merged_entry.get("accent"), dict) and isinstance(
-                            overlay.get("accent"), dict
-                        ):
-                            merged_entry["accent"] = {
-                                **merged_entry["accent"],
-                                **overlay["accent"],
-                            }
-                        for field_name, val in overlay.items():
-                            if field_name != "accent":
-                                merged_entry[field_name] = val
-                        merged_apps[key] = merged_entry
-                    else:
-                        merged_apps[key] = dict(overlay)
-        except (OSError, json.JSONDecodeError, TypeError) as exc:
-            logger.warning("Ignoring unreadable %s: %s", local_path, exc)
 
     out: dict[str, dict[str, str]] = {}
-    for key, entry in merged_apps.items():
+    for entry in descriptors:
+        key = str(entry.get("key") or "").strip().lower()
         if not _APP_KEY_RE.match(key):
             continue
-        accent = entry.get("accent") if isinstance(entry.get("accent"), dict) else {}
         out[key] = {
             "name": str(entry.get("name") or key.replace("-", " ").title()).strip(),
-            "accent_light": _safe_hex_color(accent.get("light"), DEFAULT_ACCENT_LIGHT),
-            "accent_dark": _safe_hex_color(accent.get("dark"), DEFAULT_ACCENT_DARK),
+            "accent_light": _safe_hex_color(entry.get("accent_light"), DEFAULT_ACCENT_LIGHT),
+            "accent_dark": _safe_hex_color(entry.get("accent_dark"), DEFAULT_ACCENT_DARK),
             "tagline": str(entry.get("tagline") or "").strip(),
         }
     return out
@@ -197,18 +169,14 @@ class Settings:
         return email.strip().lower() in self.super_admin_emails
 
     def validate_runtime(self) -> None:
-        weak_keys = {"", "dev-insecure-change-me", "replace-me"}
-        if self.secure_cookies and (
-            self.app_secret_key in weak_keys or len(self.app_secret_key) < 16
-        ):
-            raise RuntimeError(
-                "Refusing to start on HTTPS with a missing or default APP_SECRET_KEY. "
-                'Generate one with: python3 -c "import secrets; print(secrets.token_hex(32))"'
-            )
-        if self.secure_cookies and self.dev_bypass_email:
-            raise RuntimeError(
-                "Refusing to start on HTTPS with WAKE_HUB_DEV_BYPASS_EMAIL enabled."
-            )
+        validate_https_runtime(
+            self.app_secret_key,
+            self.secure_cookies,
+            self.dev_bypass_email,
+            weak_secrets=WEAK_APP_SECRETS,
+            min_secret_length=24,
+            dev_bypass_env_name="WAKE_HUB_DEV_BYPASS_EMAIL",
+        )
 
 
 def load_settings(root_dir: Path | None = None) -> Settings:

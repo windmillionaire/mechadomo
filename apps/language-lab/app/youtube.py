@@ -23,12 +23,12 @@ _BREAKDOWN_SCHEMA: dict[str, Any] = {
     "properties": {
         "summary": {"type": "STRING", "description": "2–3 concise sentences on what happens and why it's useful."},
         "speech_pace": {"type": "STRING", "enum": ["slow", "moderate", "fast"]},
-        "dialect_tag": {"type": "STRING", "description": "e.g. Spain (Barcelona), Spain (Madrid), Mexico."},
+        "dialect_tag": {"type": "STRING", "description": "e.g. Mexico, Spain, France (Paris), Tokyo."},
         "cefr_estimate": {"type": "STRING", "enum": ["A1", "A2", "B1", "B2", "C1"]},
         "dialect_notes": {
             "type": "ARRAY",
             "items": {"type": "STRING"},
-            "description": "1–3 practical listening notes (vosotros, slang, Spain vs Mexico words, Catalan).",
+            "description": "1–3 practical listening notes (regional vocabulary, contractions, local expressions, or pace).",
         },
         "key_phrases": {
             "type": "ARRAY",
@@ -213,7 +213,7 @@ class YouTubeCurator:
         *,
         query: str,
         relevance_language: str = "es",
-        region_code: str = "ES",
+        region_code: str = "",
         duration_bucket: str = "medium",
         max_results: int = 12,
         min_sec: int = 90,
@@ -342,20 +342,23 @@ class YouTubeCurator:
                 status_code=429,
             )
 
-        spoken = _dialect_label(str(profile.get("spoken_dialect") or "es-MX"))
-        listening = _dialect_label(str(profile.get("listening_dialect") or "es-ES"))
-        secondary = str(profile.get("secondary_lang") or "").strip()
+        spoken_code = str(profile.get("spoken_dialect") or "es-MX").strip() or "es-MX"
+        listening_code = str(profile.get("listening_dialect") or spoken_code).strip() or spoken_code
+        spoken = _dialect_label(spoken_code)
+        listening = _dialect_label(listening_code)
+        secondary = str(profile.get("secondary_lang") or "").strip().lower()
         cefr = str(profile.get("cefr_level") or "A2")
         goal = str(profile.get("goal_title") or "travel fluency")
 
-        extra_note = ""
-        if str(profile.get("spoken_dialect") or "").startswith("es-MX") and str(
-            profile.get("listening_dialect") or ""
-        ).startswith("es-ES"):
-            extra_note = (
-                "- Highlight any Spain vs. Mexican Spanish vocabulary differences, vosotros forms, "
-                "casual Spain fillers (vale/venga/pues nada), and any Catalan signs/words seen or heard.\n"
+        extra_notes: list[str] = []
+        if spoken_code.startswith(("es-MX", "es-419")) and listening_code.startswith("es-ES"):
+            extra_notes.append(
+                "- Highlight any Spain vs. Latin American Spanish vocabulary differences, vosotros forms, "
+                "and casual Spain fillers (vale/venga/pues nada).\n"
             )
+        if secondary == "ca":
+            extra_notes.append("- Note any Catalan signs or greetings seen or heard.\n")
+        extra_note = "".join(extra_notes)
 
         prompt = (
             f"Analyze this YouTube video as a practical study lesson for a {cefr} learner.\n"

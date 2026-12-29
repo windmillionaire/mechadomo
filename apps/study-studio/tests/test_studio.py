@@ -2105,4 +2105,185 @@ def test_pwa_manifest_sw_and_versioned_static_assets(tmp_path: Path) -> None:
     assert "immutable" in (r_ui.headers.get("cache-control") or "")
 
 
+def test_artifact_server_symlink_escape_practice_test_json_and_csp(tmp_path: Path) -> None:
+    https_settings = make_settings(tmp_path, study_origin="https://study.example.com")
+    signer = TokenSigner(https_settings.app_secret_key)
+    token = signer.sign_artifact_scope("usr_1", "top_1")
+    topic_root = https_settings.users_dir / "usr_1" / "topics" / "top_1"
+    (topic_root / "artifacts").mkdir(parents=True, exist_ok=True)
+    (topic_root / "AGENTS.md").write_text("internal instructions", encoding="utf-8")
+
+    # Secret file outside topic workspace
+    outside_secret = tmp_path / "host-secret.txt"
+    outside_secret.write_text("TOP_SECRET_HOST_DATA", encoding="utf-8")
+
+    # Directory whose index.html is a symlink escaping outside topic_root
+    escape_dir = topic_root / "artifacts" / "escape-dir"
+    escape_dir.mkdir(parents=True, exist_ok=True)
+    (escape_dir / "index.html").symlink_to(outside_secret)
+
+    # Directory whose index.html symlinks to AGENTS.md outside artifacts/
+    agents_dir = topic_root / "artifacts" / "agents-escape"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    (agents_dir / "index.html").symlink_to(topic_root / "AGENTS.md")
+
+    # Practice test directory with answer-key JSON files
+    pt_dir = topic_root / "artifacts" / "practice-test-1"
+    pt_dir.mkdir(parents=True, exist_ok=True)
+    (pt_dir / "test.json").write_text(
+        json.dumps(
+            {
+                "title": "Practice Test 1",
+                "questions": [
+                    {
+                        "id": "q1",
+                        "type": "short_answer",
+                        "points": 10,
+                        "prompt": "What is 2+2?",
+                        "answer_key": "SECRET_ANSWER_4",
+                        "rubric": "SECRET_RUBRIC",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    (pt_dir / "submission.json").write_text(json.dumps({"answers": {}}), encoding="utf-8")
+    (pt_dir / "index.html").write_text("<html><body>placeholder</body></html>", encoding="utf-8")
+
+    art_client = TestClient(create_artifact_app(https_settings))
+
+    # Directory-index symlink escapes MUST return 403
+    assert art_client.get(f"/p/{token}/artifacts/escape-dir").status_code == 403
+    assert art_client.get(f"/p/{token}/artifacts/escape-dir/index.html").status_code == 403
+    assert art_client.get(f"/p/{token}/artifacts/agents-escape").status_code == 403
+
+    # Practice-test index.html (ungraded) hides answer keys and serves hardened HTTPS CSP
+    ok = art_client.get(f"/p/{token}/artifacts/practice-test-1")
+    assert ok.status_code == 200
+    assert "SECRET_ANSWER_4" not in ok.text
+    csp = ok.headers["content-security-policy"]
+    assert "form-action 'none'" in csp
+    assert "base-uri 'self'" in csp
+    assert "frame-ancestors https://study.example.com;" in csp
+    assert "127.0.0.1:8080" not in csp
+    assert "localhost:8080" not in csp
+
+    # Practice-test internal JSON files MUST NOT be served directly (403), even once results.json exists
+    (pt_dir / "results.json").write_text(json.dumps({"percent": 100}), encoding="utf-8")
+    for blocked_name in ("test.json", "submission.json", "results.json"):
+        blocked = art_client.get(f"/p/{token}/artifacts/practice-test-1/{blocked_name}")
+        assert blocked.status_code == 403
+        assert "SECRET_ANSWER_4" not in blocked.text
+
+    # HTTP mode includes local dev ancestors
+    http_settings = make_settings(tmp_path / "http", study_origin="http://127.0.0.1:8080")
+    http_signer = TokenSigner(http_settings.app_secret_key)
+    http_tok = http_signer.sign_artifact_scope("usr_1", "top_1")
+    http_art = http_settings.users_dir / "usr_1" / "topics" / "top_1" / "artifacts" / "demo"
+    http_art.mkdir(parents=True, exist_ok=True)
+    (http_art / "index.html").write_text("<h1>Demo</h1>", encoding="utf-8")
+    http_resp = TestClient(create_artifact_app(http_settings)).get(f"/p/{http_tok}/artifacts/demo")
+    assert http_resp.status_code == 200
+    http_csp = http_resp.headers["content-security-policy"]
+    assert "http://127.0.0.1:8080" in http_csp
+    assert "http://localhost:8080" in http_csp
+
+
+def test_stale_conversation_recovers_with_prior_turns_and_fresh_usage(tmp_path: Path) -> None:
+    from app.agent_runner import StudyAgentRunner
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    runner = StudyAgentRunner(settings)
+    seen_cmds: list[list[str]] = []
+
+    async def _fake_stream_docker(*, cmd: list[str]):
+        seen_cmds.append(list(cmd))
+        if "--conversation" in cmd:
+            yield {
+                "kind": "result",
+                "conversation_id": "65efea30-stale",
+                "response": "",
+                "usage": {},
+                "error": 'conversation "65efea30-stale" not found',
+            }
+            yield {
+                "kind": "process_exit",
+                "returncode": 1,
+                "stderr": 'error: conversation "65efea30-stale" not found',
+            }
+            return
+        yield {"kind": "init", "conversation_id": "new-conv-789", "model": "gemini-4-neon-high"}
+        yield {"kind": "text", "text": "Right triangle with opposite 3 and hypotenuse 5."}
+        yield {
+            "kind": "result",
+            "conversation_id": "new-conv-789",
+            "response": "Right triangle with opposite 3 and hypotenuse 5.",
+            "usage": {"input_tokens": 500, "output_tokens": 120},
+            "error": "",
+        }
+        yield {"kind": "process_exit", "returncode": 0, "stderr": ""}
+
+    runner._stream_docker_backend = _fake_stream_docker  # type: ignore[method-assign]
+
+    client = TestClient(create_studio_app(settings, runner=runner))
+    db = Database(settings.db_path)
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+    hdrs = {"X-Requested-With": "StudyStudio"}
+    topic = client.post(
+        "/api/topics",
+        json={"title": "Trig", "description": "SOH-CAH-TOA basics"},
+        cookies=auth_cookie(settings, admin),
+        headers=hdrs,
+    ).json()["topic"]
+    db.update_topic(topic["id"], admin["id"], agy_conversation_id="65efea30-stale")
+    old_turn = db.create_turn(
+        topic_id=topic["id"],
+        user_prompt="What does SOH stand for?",
+        attachments=[],
+        model="gemini-4-neon-high",
+        effort="high",
+    )
+    db.finish_turn(
+        old_turn["id"],
+        status="SUCCESS",
+        response_md="Sine equals opposite over hypotenuse.",
+        steps=[],
+        input_tokens=2000,
+        output_tokens=400,
+    )
+
+    resp = client.post(
+        f"/api/topics/{topic['id']}/turns",
+        json={"prompt": "Give me a quick beginner practice problem using SOH-CAH-TOA!"},
+        cookies=auth_cookie(settings, admin),
+        headers=hdrs,
+    )
+    assert resp.status_code == 200
+    assert "Right triangle with opposite 3 and hypotenuse 5." in resp.text
+    assert "not found" not in resp.text
+
+    assert len(seen_cmds) == 2
+    assert "--conversation" in seen_cmds[0]
+    assert "--conversation" not in seen_cmds[1]
+    retry_prompt = seen_cmds[1][seen_cmds[1].index("-p") + 1]
+    assert "Topic: Trig" in retry_prompt
+    assert "What does SOH stand for?" in retry_prompt
+    assert "Sine equals opposite over hypotenuse." in retry_prompt
+
+    updated_topic = db.get_topic(topic["id"], admin["id"])
+    assert updated_topic is not None
+    assert updated_topic["agy_conversation_id"] == "new-conv-789"
+
+    turns = db.list_turns(topic["id"])
+    assert len(turns) == 2
+    assert turns[-1]["status"] == "SUCCESS"
+    # Fresh recovered conversation must NOT subtract prior 2000/400 tokens
+    assert turns[-1]["input_tokens"] == 500
+    assert turns[-1]["output_tokens"] == 120
+
+
+
+
 

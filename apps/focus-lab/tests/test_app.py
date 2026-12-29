@@ -970,16 +970,16 @@ def test_patterns_returns_more_than_8_activity_and_context_signals(tmp_path: Pat
     _login_as(client, cfg, "admin@example.com")
 
     # Seed 10 distinct activities (each logged 2+ times) and 10 distinct tags
-    # (each present on 2+ logged days and absent on 2+ logged days) within 30d window
+    # (each present on 4+ logged days and absent on 4+ logged days) within 30d window
     activities = [f"activity_{i}" for i in range(10)]
     tags = [f"custom_tag_{i}" for i in range(10)]
 
-    # 12 logged days: days 1..10 each carry two tags (sliding window so each tag has 2 days with, 10 without)
+    # 14 logged days: days 0..9 each carry 4 tags (sliding window so each tag has 4 days with, 10 without)
     # and two activities (sliding window so each activity has 2 pulses)
-    for idx in range(12):
-        day = f"2026-12-{13 + idx:02d}"
+    for idx in range(14):
+        day = f"2026-12-{11 + idx:02d}"
         if idx < 10:
-            t_pair = [tags[idx], tags[(idx + 1) % 10]]
+            t_quad = [tags[(idx + k) % 10] for k in range(4)]
             a1 = activities[idx]
             a2 = activities[(idx + 1) % 10]
             assert (
@@ -991,7 +991,7 @@ def test_patterns_returns_more_than_8_activity_and_context_signals(tmp_path: Pat
                         "focus": 3 if idx % 2 == 0 else 2,
                         "mood": 3 if idx % 2 == 0 else 2,
                         "energy": 2,
-                        "tags": t_pair,
+                        "tags": t_quad,
                         "activity": a1,
                     },
                 ).status_code
@@ -1012,7 +1012,7 @@ def test_patterns_returns_more_than_8_activity_and_context_signals(tmp_path: Pat
                 == 200
             )
         else:
-            # Extra baseline days without those tags so every tag has >=2 days without
+            # Extra baseline days without those tags so every tag has >=4 days without
             assert (
                 client.post(
                     "/api/pulses",
@@ -1310,8 +1310,8 @@ def test_multi_med_analytics_combinations_prescriber_summary_and_export(tmp_path
             },
         ).status_code == 200
 
-    # Days 5-6: Neither med
-    for d in ("2026-12-23", "2026-12-24"):
+    # Days 5-8: Neither med (4 no-med days so med vs no-med & Lexapro splits satisfy n >= 4)
+    for d in ("2026-12-15", "2026-12-16", "2026-12-23", "2026-12-24"):
         assert client.post(
             "/api/pulses",
             json={
@@ -1333,7 +1333,7 @@ def test_multi_med_analytics_combinations_prescriber_summary_and_export(tmp_path
     assert mc["multi_med"] is True
     assert mc["sufficient"] is True
     assert mc["med"]["days"] == 4
-    assert mc["no_med"]["days"] == 2
+    assert mc["no_med"]["days"] == 4
     assert mc["avg_hours_to_drop"] == 6.5
 
     by_med = {m["med_name"]: m for m in mc["by_medication"]}
@@ -1341,19 +1341,20 @@ def test_multi_med_analytics_combinations_prescriber_summary_and_export(tmp_path
 
     lex_stat = by_med["Lexapro 10mg"]
     assert lex_stat["days_taken"] == 4
-    assert lex_stat["days_skipped"] == 2
+    assert lex_stat["days_skipped"] == 4
     assert lex_stat["sufficient"] is True
     assert lex_stat["with"]["mood"] == 3.0
     assert lex_stat["without"]["mood"] == 1.0
 
     vyv_stat = by_med["Vyvanse 30mg"]
     assert vyv_stat["days_taken"] == 2
-    assert vyv_stat["days_skipped"] == 4
+    assert vyv_stat["days_skipped"] == 6
+    assert vyv_stat["sufficient"] is False
     assert vyv_stat["wearing_off_count"] == 2
     assert vyv_stat["crash_count"] == 1
     assert vyv_stat["avg_hours_to_drop"] == 6.5
     assert vyv_stat["with"]["focus"] == 3.0
-    assert vyv_stat["without"]["focus"] == 1.5
+    assert vyv_stat["without"]["focus"] == 1.33
 
     combos = {c["label"]: c for c in mc["combinations"]}
     assert set(combos.keys()) == {"Lexapro 10mg + Vyvanse 30mg", "Lexapro 10mg only", "No meds"}
@@ -1362,7 +1363,7 @@ def test_multi_med_analytics_combinations_prescriber_summary_and_export(tmp_path
     assert combos["Lexapro 10mg only"]["days"] == 2
     assert combos["Lexapro 10mg only"]["focus"] == 2.0
     assert combos["Lexapro 10mg only"]["mood"] == 3.0
-    assert combos["No meds"]["days"] == 2
+    assert combos["No meds"]["days"] == 4
     assert combos["No meds"]["focus"] == 1.0
 
     # Doctor Summary includes per-med counts, wear-off/crash, and Daily Medication Combinations
@@ -1370,8 +1371,8 @@ def test_multi_med_analytics_combinations_prescriber_summary_and_export(tmp_path
     md = summary["markdown"]
     assert "Lexapro 10mg (daily morning) [Antidepressant]" in md
     assert "Vyvanse 30mg (as needed) [Stimulant]" in md
-    assert "taken 2d, skipped 4d, 2 wearing-off, 1 crash" in md
-    assert "taken 4d, skipped 2d" in md
+    assert "taken 2d, skipped 6d, 2 wearing-off, 1 crash" in md
+    assert "taken 4d, skipped 4d" in md
     assert "### Daily Medication Combinations" in md
     assert "Lexapro 10mg + Vyvanse 30mg (2d)" in md
     assert "Lexapro 10mg only (2d)" in md
@@ -1724,9 +1725,9 @@ def test_pattern_matched_lab_deck_recommendations(tmp_path: Path) -> None:
     ).json()["medication"]
 
     # Seed signals:
-    # - 2 med + caffeine days with low mood, phone_spiral, and afternoon crashes
-    # - 2 med + no-caffeine days with high mood/focus (clean baseline)
-    for d in ("2026-12-20", "2026-12-21"):
+    # - 4 med + caffeine days with low mood, phone_spiral, and afternoon crashes
+    # - 4 med + no-caffeine days with high mood/focus (clean baseline)
+    for d in ("2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"):
         assert client.post(
             "/api/pulses",
             json={
@@ -1753,7 +1754,7 @@ def test_pattern_matched_lab_deck_recommendations(tmp_path: Path) -> None:
             },
         ).status_code == 200
 
-    for d in ("2026-12-22", "2026-12-23"):
+    for d in ("2026-12-20", "2026-12-21", "2026-12-22", "2026-12-23"):
         assert client.post(
             "/api/pulses",
             json={
@@ -2676,3 +2677,95 @@ def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_pa
     time.sleep(0.08)
     expired = sc.post(f"/api/advisor/proposals/{pr_idea['id']}/undo")
     assert expired.status_code == 409
+
+
+def test_phase6_db_connection_closure_csv_sanitization_and_usd_quota(tmp_path: Path) -> None:
+    import sqlite3
+    from dataclasses import replace
+
+    import pytest
+
+    from app.auth import SESSION_COOKIE, TokenSigner
+    from app.db import FocusDB
+
+    # 1. SQLite connection context manager closes every connection on exit (no FD leak)
+    db = FocusDB(tmp_path / "conn_close.db")
+    with db._connect() as conn:
+        assert conn.execute("SELECT 1").fetchone()[0] == 1
+    with pytest.raises(sqlite3.ProgrammingError):
+        conn.execute("SELECT 1")
+
+    # 2. CSV export neutralizes formula injection while preserving numbers
+    cfg = _make_settings(tmp_path / "csv_test")
+    app = create_focus_app(cfg, coach_runner=FakeCoachRunner("ok"))
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+    assert (
+        client.post(
+            "/api/pulses",
+            json={
+                "local_date": "2026-12-24",
+                "focus": 3,
+                "activity": "=HYPERLINK(\"http://evil\",\"click\")",
+                "note": "+cmd|' /C calc'!A0",
+            },
+        ).status_code
+        == 200
+    )
+    csv_res = client.get("/api/export?format=csv")
+    assert csv_res.status_code == 200
+    assert "'=HYPERLINK" in csv_res.text
+    assert "'+cmd|' /C calc'!A0" in csv_res.text
+    assert ",3," in csv_res.text
+
+    # 3. Member and app USD monthly limits are enforced (429) alongside token limits
+    usd_cfg = replace(
+        _make_settings(tmp_path / "usd_limit"),
+        member_monthly_usd_limit=0.05,
+        app_monthly_usd_limit=0.10,
+    )
+    usd_app = create_focus_app(usd_cfg, coach_runner=FakeCoachRunner("ok"))
+    usd_db = FocusDB(usd_cfg.db_path)
+    son = usd_db.upsert_user(email="son@example.com", name="Son", picture="", role="member")
+    signer = TokenSigner(usd_cfg.app_secret_key)
+    son_client = TestClient(usd_app)
+    son_client.cookies.set(SESSION_COOKIE, signer.sign_session(son["id"], son["email"], "member"))
+
+    # Record $0.06 spend for son -> exceeds member_monthly_usd_limit ($0.05)
+    usd_db.record_usage(
+        son["id"],
+        workflow="advisor_chat",
+        model="gemini-4-neon",
+        auth_mode="api_key",
+        usage={"input_tokens": 10_000, "output_tokens": 10_000, "est_usd": 0.06},
+    )
+    th = son_client.post("/api/advisor/threads", json={"title": "Quota"}).json()["thread"]
+    blocked = son_client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "hi", "today": "2026-12-24"})
+    assert blocked.status_code == 429
+    assert "spend" in blocked.json()["detail"].lower()
+
+    # Also test app_monthly_usd_limit with a second member when total app spend >= $0.10
+    usd_cfg2 = replace(
+        _make_settings(tmp_path / "app_usd_limit"),
+        member_emails=frozenset({"son@example.com", "daughter@example.com"}),
+        member_monthly_usd_limit=0.0,
+        app_monthly_usd_limit=0.08,
+    )
+    usd_app2 = create_focus_app(usd_cfg2, coach_runner=FakeCoachRunner("ok"))
+    usd_db2 = FocusDB(usd_cfg2.db_path)
+    u1 = usd_db2.upsert_user(email="son@example.com", name="Son", picture="", role="member")
+    u2 = usd_db2.upsert_user(email="daughter@example.com", name="Daughter", picture="", role="member")
+    usd_db2.record_usage(
+        u1["id"],
+        workflow="advisor_chat",
+        model="gemini-4-neon",
+        auth_mode="api_key",
+        usage={"input_tokens": 20_000, "output_tokens": 20_000, "est_usd": 0.09},
+    )
+    signer2 = TokenSigner(usd_cfg2.app_secret_key)
+    u2_client = TestClient(usd_app2)
+    u2_client.cookies.set(SESSION_COOKIE, signer2.sign_session(u2["id"], u2["email"], "member"))
+    th2 = u2_client.post("/api/advisor/threads", json={"title": "App Cap"}).json()["thread"]
+    blocked_app = u2_client.post(f"/api/advisor/threads/{th2['id']}/chat", json={"message": "hi", "today": "2026-12-24"})
+    assert blocked_app.status_code == 429
+    assert "app" in blocked_app.json()["detail"].lower()

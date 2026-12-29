@@ -32,6 +32,7 @@ from app.parsers import (
     normalize_merchant,
     parse_transactions_csv,
     scrub_text,
+    validate_safe_regex,
 )
 from app.portfolio_bridge import fetch_portfolio_context
 from app.prompts import (
@@ -41,10 +42,12 @@ from app.prompts import (
 )
 from app.proposals import SpendingProposalContext, build_proposal_registry
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
-from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
+from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.bridges import BridgeHub, verify_internal_bridge_request
 from toolbox_core.config import touch_activity
+from toolbox_core.csv_safe import sanitize_csv_row
 from toolbox_core.proposals import DEFAULT_UNDO_WINDOW_SECONDS, ProposalError
 from toolbox_core.ui import (
     manifest_response,
@@ -518,6 +521,41 @@ def _write_sanitized_advisor_workspace(
     (ws_dir / "spending_state.json").write_text(json.dumps(state, indent=2), encoding="utf-8")
 
 
+def _check_usage_limits(
+    db: Database,
+    settings: Settings,
+    user: dict[str, Any],
+    *,
+    auth_mode: str,
+) -> None:
+    if auth_mode != "api_key":
+        return
+    limits = settings.effective_limits()
+    user_usage = db.monthly_usage(user["id"])
+    app_usage = db.monthly_usage(None)
+    if user.get("role") != "admin":
+        if (
+            limits["member_monthly_token_limit"] > 0
+            and user_usage["total_tokens"] >= limits["member_monthly_token_limit"]
+        ):
+            raise HTTPException(status_code=429, detail="Monthly AI token quota reached.")
+        if (
+            limits["member_monthly_usd_limit"] > 0
+            and user_usage["total_cost_usd"] >= limits["member_monthly_usd_limit"]
+        ):
+            raise HTTPException(status_code=429, detail="Monthly AI spend quota reached.")
+    if (
+        limits["app_monthly_token_limit"] > 0
+        and app_usage["total_tokens"] >= limits["app_monthly_token_limit"]
+    ):
+        raise HTTPException(status_code=429, detail="Monthly app AI token quota reached.")
+    if (
+        limits["app_monthly_usd_limit"] > 0
+        and app_usage["total_cost_usd"] >= limits["app_monthly_usd_limit"]
+    ):
+        raise HTTPException(status_code=429, detail="Monthly app AI spend quota reached.")
+
+
 class DuplicateReviewManager:
     """Per-user non-blocking Gemini Helium duplicate screening manager with transient cooldown."""
 
@@ -589,10 +627,12 @@ class DuplicateReviewManager:
 
     def _screen_locked(self, user: dict[str, Any], *, raise_on_error: bool) -> dict[str, int]:
         user_id = user["id"]
-        limits = self.settings.effective_limits()
-        if user.get("role") != "admin" and limits["member_monthly_token_limit"] > 0:
-            if self.db.monthly_token_usage(user_id) >= limits["member_monthly_token_limit"]:
-                return {"reviewed": 0, "likely_duplicates": 0, "dismissed_or_cleared": 0}
+        try:
+            _check_usage_limits(self.db, self.settings, user, auth_mode="api_key")
+        except HTTPException:
+            if raise_on_error:
+                raise
+            return {"reviewed": 0, "likely_duplicates": 0, "dismissed_or_cleared": 0}
 
         candidates, unreviewed, existing = self._find_unreviewed(user_id)
         newly_reviewed = 0
@@ -791,8 +831,8 @@ def create_spending_app(
     # ── Health & Static Frontend ──────────────────────────────────────────────
 
     @app.get("/healthz")
-    def healthz() -> dict[str, bool]:
-        return {"ok": True}
+    def healthz() -> Response:
+        return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/internal/context")
     def internal_spending_context(
@@ -1278,6 +1318,11 @@ def create_spending_app(
                 status_code=400,
                 detail=f"Pattern '{body.pattern.strip()}' is too generic (e.g. checks or bare payment rails) and would match unrelated transactions.",
             )
+        if body.match_type == "regex":
+            try:
+                validate_safe_regex(body.pattern)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         cat_id = body.category_id
         if not cat_id and body.category_slug:
             cats = {c["slug"]: c["id"] for c in db.list_categories(user["id"])}
@@ -1322,6 +1367,11 @@ def create_spending_app(
                 status_code=400,
                 detail=f"Pattern '{body.pattern.strip()}' is too generic (e.g. checks or bare payment rails) and would match unrelated transactions.",
             )
+        if body.match_type == "regex":
+            try:
+                validate_safe_regex(body.pattern)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         cat_id = body.category_id
         if not cat_id and body.category_slug:
             cats = {c["slug"]: c["id"] for c in db.list_categories(user["id"])}
@@ -1555,11 +1605,7 @@ def create_spending_app(
         request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        limits = cfg.effective_limits()
-        if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
-            used = db.monthly_token_usage(user["id"])
-            if used >= limits["member_monthly_token_limit"]:
-                raise HTTPException(status_code=429, detail="Monthly AI token quota reached.")
+        _check_usage_limits(db, cfg, user, auth_mode="api_key")
 
         fields, uploaded = await _parse_form_or_json_request(request)
         text = (fields.get("text") or [""])[0]
@@ -1763,18 +1809,20 @@ def create_spending_app(
             )
             for t in rows:
                 writer.writerow(
-                    [
-                        t["tx_date"],
-                        t.get("merchant_name") or "",
-                        t.get("account_name") or "",
-                        t.get("entity_scope") or "personal",
-                        t.get("flow_kind") or "expense",
-                        t.get("category_name") or "",
-                        "Yes" if t.get("is_one_off") else "No",
-                        f"{float(t.get('amount_usd') or 0.0):.2f}",
-                        t.get("memo") or "",
-                        t.get("raw_description") or "",
-                    ]
+                    sanitize_csv_row(
+                        [
+                            t["tx_date"],
+                            t.get("merchant_name") or "",
+                            t.get("account_name") or "",
+                            t.get("entity_scope") or "personal",
+                            t.get("flow_kind") or "expense",
+                            t.get("category_name") or "",
+                            "Yes" if t.get("is_one_off") else "No",
+                            f"{float(t.get('amount_usd') or 0.0):.2f}",
+                            t.get("memo") or "",
+                            t.get("raw_description") or "",
+                        ]
+                    )
                 )
             return Response(
                 content=buf.getvalue(),
@@ -1818,32 +1866,36 @@ def create_spending_app(
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(["Section", "Date", "Scope", "Category / Item", "Account", "Amount USD", "Notes"])
-        writer.writerow(["SUMMARY", f"{win_from}..{win_to}", "combined", "Taxes Paid (Gross)", "", f"{float(k.get('taxes_paid_gross_usd') or 0.0):.2f}", ov.get("timeframe_label") or ""])
-        writer.writerow(["SUMMARY", f"{win_from}..{win_to}", "combined", "Tax Refunds", "", f"{float(k.get('tax_refunds_usd') or 0.0):.2f}", ""])
-        writer.writerow(["SUMMARY", f"{win_from}..{win_to}", "combined", "Taxes Paid (Net)", "", f"{float(k.get('taxes_usd') or 0.0):.2f}", ""])
+        writer.writerow(sanitize_csv_row(["SUMMARY", f"{win_from}..{win_to}", "combined", "Taxes Paid (Gross)", "", f"{float(k.get('taxes_paid_gross_usd') or 0.0):.2f}", ov.get("timeframe_label") or ""]))
+        writer.writerow(sanitize_csv_row(["SUMMARY", f"{win_from}..{win_to}", "combined", "Tax Refunds", "", f"{float(k.get('tax_refunds_usd') or 0.0):.2f}", ""]))
+        writer.writerow(sanitize_csv_row(["SUMMARY", f"{win_from}..{win_to}", "combined", "Taxes Paid (Net)", "", f"{float(k.get('taxes_usd') or 0.0):.2f}", ""]))
         for c in llc_cats:
             writer.writerow(
-                [
-                    f"{llc_lbl.upper()}_CATEGORY",
-                    f"{win_from}..{win_to}",
-                    "llc",
-                    c["name"],
-                    "",
-                    f"{float(c['total_usd']):.2f}",
-                    f"Baseline ${float(c.get('baseline_usd') or 0.0):.2f}, One-offs ${float(c.get('one_off_usd') or 0.0):.2f}, {c.get('tx_count', 0)} txs",
-                ]
+                sanitize_csv_row(
+                    [
+                        f"{llc_lbl.upper()}_CATEGORY",
+                        f"{win_from}..{win_to}",
+                        "llc",
+                        c["name"],
+                        "",
+                        f"{float(c['total_usd']):.2f}",
+                        f"Baseline ${float(c.get('baseline_usd') or 0.0):.2f}, One-offs ${float(c.get('one_off_usd') or 0.0):.2f}, {c.get('tx_count', 0)} txs",
+                    ]
+                )
             )
         for t in sorted(tax_rows, key=lambda x: x["tx_date"]):
             writer.writerow(
-                [
-                    "TAX_TX",
-                    t["tx_date"],
-                    t.get("entity_scope") or "personal",
-                    t.get("merchant_name") or t.get("raw_description") or "",
-                    t.get("account_name") or "",
-                    f"{float(t.get('amount_usd') or 0.0):.2f}",
-                    t.get("memo") or "",
-                ]
+                sanitize_csv_row(
+                    [
+                        "TAX_TX",
+                        t["tx_date"],
+                        t.get("entity_scope") or "personal",
+                        t.get("merchant_name") or t.get("raw_description") or "",
+                        t.get("account_name") or "",
+                        f"{float(t.get('amount_usd') or 0.0):.2f}",
+                        t.get("memo") or "",
+                    ]
+                )
             )
         return Response(
             content=buf.getvalue(),
@@ -1872,6 +1924,7 @@ def create_spending_app(
 
     @app.post("/api/triage/screen-duplicates")
     async def screen_duplicates(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, int]:
+        _check_usage_limits(db, cfg, user, auth_mode="api_key")
         try:
             return await asyncio.to_thread(dup_review_manager.screen_user_now, user)
         except DuplicateReviewError as exc:
@@ -1918,11 +1971,7 @@ def create_spending_app(
 
     @app.post("/api/categorize/swarm")
     async def run_categorize_swarm_stream(user: dict[str, Any] = Depends(get_current_user)) -> StreamingResponse:
-        limits = cfg.effective_limits()
-        if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
-            used = db.monthly_token_usage(user["id"])
-            if used >= limits["member_monthly_token_limit"]:
-                raise HTTPException(status_code=429, detail="Monthly AI token quota reached.")
+        _check_usage_limits(db, cfg, user, auth_mode=runner.auth_mode_for_role(user["role"]))
 
         groups = _collect_uncategorized_merchant_groups(db, user["id"])
         categories = db.list_categories(user["id"])
@@ -2129,11 +2178,7 @@ def create_spending_app(
         body: ChatStreamRequest,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> StreamingResponse:
-        limits = cfg.effective_limits()
-        if user["role"] != "admin" and limits["member_monthly_token_limit"] > 0:
-            used = db.monthly_token_usage(user["id"])
-            if used >= limits["member_monthly_token_limit"]:
-                raise HTTPException(status_code=429, detail="Monthly AI token quota reached.")
+        _check_usage_limits(db, cfg, user, auth_mode=runner.auth_mode_for_role(user["role"]))
 
         thread = db.get_or_create_active_thread(user["id"], thread_id=body.thread_id)
         existing_msgs = db.list_chat_messages(user["id"], thread["id"])
@@ -2222,6 +2267,14 @@ def create_spending_app(
                     "model": model,
                 },
             )
+            def _build_recovery_prompt() -> str:
+                prior = [
+                    m for m in db.list_chat_messages(user["id"], thread["id"])
+                    if m.get("id") != user_msg.get("id")
+                ]
+                transcript = format_recovery_transcript(prior)
+                return f"{transcript}\n\n{prompt}" if transcript else prompt
+
             use_legacy_run_turn = "run_turn" in getattr(runner, "__dict__", {})
             if use_legacy_run_turn:
                 turn_stream = runner.run_turn(
@@ -2237,18 +2290,21 @@ def create_spending_app(
                     active_tab=active_tab,
                 )
             else:
-                turn_stream = runner.stream_turn(
-                    scope_id=f"advisor:{user['id']}",
-                    turn_id=turn_id,
-                    user_id=user["id"],
-                    user_role=user["role"],
-                    workspace_dir=ws_dir,
-                    prompt=prompt,
-                    conversation_id=thread.get("agy_conversation_id") or "",
-                    model=model,
-                    effort=effort,
-                    active_tab=active_tab,
-                )
+                stream_kwargs: dict[str, Any] = {
+                    "scope_id": f"advisor:{user['id']}",
+                    "turn_id": turn_id,
+                    "user_id": user["id"],
+                    "user_role": user["role"],
+                    "workspace_dir": ws_dir,
+                    "prompt": prompt,
+                    "conversation_id": thread.get("agy_conversation_id") or "",
+                    "model": model,
+                    "effort": effort,
+                    "active_tab": active_tab,
+                }
+                if isinstance(runner, ToolboxAgentRunner):
+                    stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                turn_stream = runner.stream_turn(**stream_kwargs)
 
             async for ev in turn_stream:
                 ev_type = ev.get("type")

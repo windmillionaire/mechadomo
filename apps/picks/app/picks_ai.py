@@ -4,23 +4,14 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import random
-import re
-import shutil
-import subprocess
-import tempfile
-import time
-from pathlib import Path
 from typing import Any
 
 import requests
+from toolbox_core.agy_json import call_agy_json as _core_call_agy_json
+from toolbox_core.agy_json import strip_json_fences as _strip_json_fences
 from toolbox_core.gemini_extract import ExtractionError, extract_structured_json
 from toolbox_core.overrides import load_custom_prompt
-from toolbox_core.sandbox import (
-    build_docker_sandbox_args,
-    prepare_isolated_oauth_dir,
-)
 
 from app.config import Settings
 from app.db import DEFAULT_GENRES, PicksDB, normalize_key
@@ -110,62 +101,46 @@ DEEP_LOOK_SCHEMA: dict[str, Any] = {
 }
 
 
-def _strip_json_fences(text: str) -> str:
-    cleaned = (text or "").strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```[a-zA-Z0-9_-]*\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned).strip()
-    return cleaned
+def _extract_usage(data: dict[str, Any]) -> dict[str, int]:
+    meta = data.get("usageMetadata") or {}
+    in_tok = int(meta.get("promptTokenCount") or 0)
+    out_tok = int(meta.get("candidatesTokenCount") or 0)
+    cached_tok = int(meta.get("cachedContentTokenCount") or 0)
+    tot_tok = int(meta.get("totalTokenCount") or (in_tok + out_tok))
+    if not (in_tok or out_tok or cached_tok or tot_tok):
+        return {}
+    return {
+        "input_tokens": in_tok,
+        "output_tokens": out_tok,
+        "cached_tokens": cached_tok,
+        "total_tokens": tot_tok,
+    }
 
 
-def _extract_json_dict(text: str) -> dict[str, Any] | None:
-    cleaned = _strip_json_fences(text)
-    if not cleaned:
-        return None
-    try:
-        parsed = json.loads(cleaned)
-        if isinstance(parsed, dict):
-            return parsed
-    except ValueError:
-        pass
-    first = cleaned.find("{")
-    last = cleaned.rfind("}")
-    if 0 <= first < last:
-        try:
-            parsed = json.loads(cleaned[first : last + 1])
-            if isinstance(parsed, dict):
-                return parsed
-        except ValueError:
-            pass
-    return None
+def _sum_usage(a: dict[str, int], b: dict[str, int]) -> dict[str, int]:
+    if not a:
+        return dict(b or {})
+    if not b:
+        return dict(a)
+    return {
+        "input_tokens": int(a.get("input_tokens") or 0) + int(b.get("input_tokens") or 0),
+        "output_tokens": int(a.get("output_tokens") or 0) + int(b.get("output_tokens") or 0),
+        "cached_tokens": int(a.get("cached_tokens") or 0) + int(b.get("cached_tokens") or 0),
+        "total_tokens": int(a.get("total_tokens") or 0) + int(b.get("total_tokens") or 0),
+    }
 
 
-def _to_json_schema(obj: Any) -> Any:
-    """Convert Gemini OpenAPI-style uppercase types into standard JSON Schema lowercase types."""
-    if isinstance(obj, dict):
-        return {
-            k: (v.lower() if k == "type" and isinstance(v, str) else _to_json_schema(v))
-            for k, v in obj.items()
-        }
-    if isinstance(obj, list):
-        return [_to_json_schema(item) for item in obj]
-    return obj
-
-
-def _resolve_agy_model(base_model: str, *, tier: str = "medium") -> str:
-    clean = (base_model or "gemini-helium").strip()
-    if clean.endswith(("-low", "-medium", "-high", "-xhigh")):
-        return clean
-    return f"{clean}-{tier.lower()}"
-
-
-def _has_admin_oauth_creds(admin_gemini_dir: Path) -> bool:
-    src = Path(admin_gemini_dir).expanduser()
-    return (
-        (src / "oauth_creds.json").is_file()
-        or (src / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
-        or (src / "antigravity-cli" / "antigravity-oauth-token-unified-session").is_file()
-    )
+def _unpack_llm_result(res: tuple[Any, ...]) -> tuple[dict[str, Any] | None, dict[str, int], str]:
+    """Support both 3-tuple ``(parsed, usage, model)`` and legacy 2-tuple ``(parsed, model)`` mocks."""
+    if len(res) == 3:
+        parsed, usage, model = res
+        return (
+            parsed if isinstance(parsed, dict) else None,
+            dict(usage) if isinstance(usage, dict) else {},
+            str(model or ""),
+        )
+    parsed, model = res[0], res[1]
+    return (parsed if isinstance(parsed, dict) else None), {}, str(model or "")
 
 
 def call_agy_json(
@@ -178,113 +153,23 @@ def call_agy_json(
     response_schema: dict[str, Any],
     tier: str = "medium",
     timeout: int = 120,
-) -> tuple[dict[str, Any] | None, str]:
+) -> tuple[dict[str, Any] | None, dict[str, int], str]:
     """Run a sandboxed one-shot Docker `agy` call using admin subscription OAuth for structured JSON."""
-    agy_model = _resolve_agy_model(model, tier=tier)
-    if settings.admin_auth_mode == "api_key" or not _has_admin_oauth_creds(settings.admin_gemini_dir):
-        return None, agy_model
-
-    schema_json = json.dumps(_to_json_schema(response_schema), separators=(",", ":"))
-    full_prompt = (
-        f"{system_instruction.strip()}\n\n"
-        f"{user_prompt.strip()}\n\n"
-        "IMPORTANT: Do NOT call any tools, do NOT read or write files, and do NOT browse the web. "
-        "Respond immediately with ONLY a single raw JSON object (no markdown fences, no commentary) "
-        f"conforming strictly to this JSON schema:\n{schema_json}"
+    return _core_call_agy_json(
+        app_key="picks",
+        users_dir=settings.users_dir,
+        admin_gemini_dir=settings.admin_gemini_dir,
+        admin_auth_mode=settings.admin_auth_mode,
+        agent_image=settings.agent_image,
+        sandbox_network=settings.sandbox_network,
+        user_id=user_id,
+        model=model,
+        system_instruction=system_instruction,
+        user_prompt=user_prompt,
+        response_schema=response_schema,
+        tier=tier,
+        timeout=timeout,
     )
-
-    safe_uid = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in (user_id or "_admin"))[:80] or "_admin"
-    state_parent = settings.users_dir / safe_uid / "gemini-state"
-    state_parent.mkdir(parents=True, exist_ok=True)
-    tmp_root = Path(tempfile.mkdtemp(prefix="agy-json-", dir=str(state_parent)))
-    container_name = f"app-run-picks-json-{os.getpid()}-{int(time.time() * 1000) % 100000}"
-    try:
-        oauth_dir = tmp_root / "oauth"
-        ws_dir = tmp_root / "ws"
-        ws_dir.mkdir(parents=True, exist_ok=True)
-        prepare_isolated_oauth_dir(settings.admin_gemini_dir, oauth_dir)
-
-        agy_settings = json.dumps({"showThinking": False, "disableSlashCommands": True})
-        cmd = build_docker_sandbox_args(
-            container_name=container_name,
-            image=settings.agent_image,
-            network=settings.sandbox_network,
-            memory="2g",
-            cpus="1.5",
-            pids_limit=256,
-            mounts=[
-                (ws_dir, "/workspace"),
-                (oauth_dir, "/home/student/.gemini"),
-            ],
-        )
-        cmd.extend(
-            [
-                "agy",
-                "-p",
-                full_prompt,
-                "--model",
-                agy_model,
-                "--output-format",
-                "stream-json",
-                "--dangerously-skip-permissions",
-                "--disable-slash-commands",
-                "--print-timeout",
-                "3m",
-                "--settings",
-                agy_settings,
-            ]
-        )
-
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-        accumulated: list[str] = []
-        final_response = ""
-        resolved_model = agy_model
-        for raw_line in (res.stdout or "").splitlines():
-            line = raw_line.strip()
-            if not line:
-                continue
-            try:
-                ev = json.loads(line)
-            except ValueError:
-                continue
-            if not isinstance(ev, dict):
-                continue
-            kind = str(ev.get("event") or "").lower()
-            if kind == "init":
-                init_model = (ev.get("init") or {}).get("model")
-                if init_model:
-                    resolved_model = str(init_model)
-            elif kind == "step_update":
-                su = ev.get("step_update") or {}
-                if str(su.get("step_type") or "").lower() == "agent_response" and su.get("text_delta"):
-                    accumulated.append(str(su["text_delta"]))
-            elif kind == "result":
-                payload = ev.get("result") or {}
-                if isinstance(payload.get("response"), str) and payload["response"]:
-                    final_response = payload["response"]
-
-        text = final_response or "".join(accumulated)
-        parsed = _extract_json_dict(text)
-        if parsed is not None:
-            return parsed, resolved_model
-        logger.warning(
-            "agy structured JSON call returned unparseable output (rc=%s, model=%s): %s",
-            res.returncode,
-            resolved_model,
-            (res.stderr or text or "")[:240],
-        )
-        return None, resolved_model
-    except (subprocess.SubprocessError, OSError) as exc:
-        logger.warning("agy structured JSON call failed on %s: %s", agy_model, exc)
-        return None, agy_model
-    finally:
-        shutil.rmtree(tmp_root, ignore_errors=True)
 
 
 def call_gemini_json(
@@ -296,10 +181,10 @@ def call_gemini_json(
     response_schema: dict[str, Any],
     temperature: float = 0.65,
     timeout: int = 45,
-) -> tuple[dict[str, Any] | None, str]:
+) -> tuple[dict[str, Any] | None, dict[str, int], str]:
     api_key = settings.gemini_api_key.strip()
     if not api_key:
-        return None, "fallback"
+        return None, {}, "fallback"
     url = f"{GEMINI_API_BASE}/{model}:generateContent"
     body: dict[str, Any] = {
         "systemInstruction": {"parts": [{"text": system_instruction}]},
@@ -319,20 +204,21 @@ def call_gemini_json(
         )
         if resp.status_code != 200:
             logger.warning("Gemini API returned %s: %s", resp.status_code, resp.text[:300])
-            return None, "fallback"
+            return None, {}, "fallback"
         data = resp.json()
+        usage = _extract_usage(data)
         candidates = data.get("candidates") or []
         if not candidates:
-            return None, "fallback"
+            return None, usage, "fallback"
         parts = ((candidates[0].get("content") or {}).get("parts")) or []
         raw_text = "".join(str(p.get("text") or "") for p in parts if not p.get("thought")).strip()
         if not raw_text:
-            return None, "fallback"
+            return None, usage, "fallback"
         parsed = json.loads(_strip_json_fences(raw_text))
-        return (parsed if isinstance(parsed, dict) else None), model
+        return (parsed if isinstance(parsed, dict) else None), usage, model
     except (requests.RequestException, ValueError) as exc:
         logger.warning("Gemini JSON call failed: %s", exc)
-        return None, "fallback"
+        return None, {}, "fallback"
 
 
 def build_compact_taste_prompt_context(
@@ -664,36 +550,41 @@ def deal_recommendations(
     if custom_prompt:
         sys_prompt += f"\n\nAdditional user curation instructions:\n{custom_prompt}"
 
-    def _invoke_deal_llm(prompt_text: str) -> tuple[dict[str, Any] | None, str, str]:
+    def _invoke_deal_llm(prompt_text: str) -> tuple[dict[str, Any] | None, dict[str, int], str, str]:
         if use_admin_subscription and settings.admin_auth_mode != "api_key":
-            sub_parsed, sub_model = call_agy_json(
+            sub_parsed, sub_usage, sub_model = _unpack_llm_result(
+                call_agy_json(
+                    settings,
+                    user_id=user_id or user_email,
+                    model=settings.fast_model,
+                    system_instruction=sys_prompt,
+                    user_prompt=prompt_text,
+                    response_schema=DEAL_SCHEMA,
+                    tier="medium",
+                    timeout=120,
+                )
+            )
+            if sub_parsed and isinstance(sub_parsed.get("picks"), list):
+                return sub_parsed, sub_usage, sub_model, "subscription"
+        api_parsed, api_usage, api_model = _unpack_llm_result(
+            call_gemini_json(
                 settings,
-                user_id=user_id or user_email,
                 model=settings.fast_model,
                 system_instruction=sys_prompt,
                 user_prompt=prompt_text,
                 response_schema=DEAL_SCHEMA,
-                tier="medium",
-                timeout=120,
+                temperature=0.85,
             )
-            if sub_parsed and isinstance(sub_parsed.get("picks"), list):
-                return sub_parsed, sub_model, "subscription"
-        api_parsed, api_model = call_gemini_json(
-            settings,
-            model=settings.fast_model,
-            system_instruction=sys_prompt,
-            user_prompt=prompt_text,
-            response_schema=DEAL_SCHEMA,
-            temperature=0.85,
         )
         if api_parsed and isinstance(api_parsed.get("picks"), list):
-            return api_parsed, api_model, "api_key"
-        return None, "fallback", "fallback"
+            return api_parsed, api_usage, api_model, "api_key"
+        return None, {}, "fallback", "fallback"
 
     base_prompt = "\n".join(prompt_lines)
-    parsed, model_used, auth_mode = _invoke_deal_llm(base_prompt)
+    parsed, total_usage, model_used, auth_mode = _invoke_deal_llm(base_prompt)
     if not parsed:
         parsed = _fallback_deal(medium, genre, query or steer_prompt or anchor_title)
+        total_usage = {}
         model_used = "fallback"
         auth_mode = "fallback"
 
@@ -775,7 +666,11 @@ def deal_recommendations(
             topup_note.append("Already picked (do not repeat): " + ", ".join(p["title"] for p in filtered))
         if rejected_titles:
             topup_note.append("Rejected collisions (already in library — NEVER suggest): " + ", ".join(rejected_titles))
-        topup_parsed, topup_model, topup_auth = _invoke_deal_llm(base_prompt + "\n" + "\n".join(topup_note))
+        topup_parsed, topup_usage, topup_model, topup_auth = _invoke_deal_llm(
+            base_prompt + "\n" + "\n".join(topup_note)
+        )
+        if topup_usage:
+            total_usage = _sum_usage(total_usage, topup_usage)
         if topup_parsed and isinstance(topup_parsed.get("picks"), list):
             logger.info("Picks top-up generated via %s (%s)", topup_auth, topup_model)
             _collect_candidates(topup_parsed.get("picks") or [])
@@ -799,6 +694,7 @@ def deal_recommendations(
         "pivot_chips": pivot_chips,
         "model_used": model_used,
         "auth_mode": auth_mode,
+        "usage": total_usage,
     }
 
 
@@ -827,32 +723,38 @@ def explain_pick_deep_look(
         "honest taste alignment + any caveats, and 3 concrete branch angles."
     )
     parsed: dict[str, Any] | None = None
+    usage: dict[str, int] = {}
     model_used = ""
     auth_mode = "api_key"
     if use_admin_subscription and settings.admin_auth_mode != "api_key":
-        parsed, model_used = call_agy_json(
-            settings,
-            user_id=user_id or user_email,
-            model=settings.deep_model,
-            system_instruction=CURATOR_VOICE,
-            user_prompt=prompt,
-            response_schema=DEEP_LOOK_SCHEMA,
-            tier="medium",
-            timeout=120,
+        parsed, usage, model_used = _unpack_llm_result(
+            call_agy_json(
+                settings,
+                user_id=user_id or user_email,
+                model=settings.deep_model,
+                system_instruction=CURATOR_VOICE,
+                user_prompt=prompt,
+                response_schema=DEEP_LOOK_SCHEMA,
+                tier="medium",
+                timeout=120,
+            )
         )
         if parsed and parsed.get("pitch"):
             auth_mode = "subscription"
         else:
             parsed = None
+            usage = {}
 
     if parsed is None:
-        parsed, model_used = call_gemini_json(
-            settings,
-            model=settings.deep_model,
-            system_instruction=CURATOR_VOICE,
-            user_prompt=prompt,
-            response_schema=DEEP_LOOK_SCHEMA,
-            temperature=0.55,
+        parsed, usage, model_used = _unpack_llm_result(
+            call_gemini_json(
+                settings,
+                model=settings.deep_model,
+                system_instruction=CURATOR_VOICE,
+                user_prompt=prompt,
+                response_schema=DEEP_LOOK_SCHEMA,
+                temperature=0.55,
+            )
         )
         auth_mode = "api_key"
 
@@ -868,6 +770,7 @@ def explain_pick_deep_look(
             ],
             "model_used": "fallback",
             "auth_mode": "fallback",
+            "usage": {},
         }
     return {
         "pitch": str(parsed.get("pitch") or "").strip(),
@@ -876,6 +779,7 @@ def explain_pick_deep_look(
         "branch_angles": [str(x).strip()[:60] for x in (parsed.get("branch_angles") or []) if str(x).strip()][:4],
         "model_used": model_used,
         "auth_mode": auth_mode,
+        "usage": usage,
     }
 
 
@@ -988,6 +892,7 @@ def research_library_item_preview(
     )
 
     parsed: dict[str, Any] | None = None
+    usage: dict[str, int] = {}
     model_used = ""
     auth_mode = "api_key"
 
@@ -1008,20 +913,23 @@ def research_library_item_preview(
         auth_mode = "api_key"
     else:
         if use_admin_subscription and settings.admin_auth_mode != "api_key":
-            parsed, model_used = call_agy_json(
-                settings,
-                user_id=user_id,
-                model=settings.fast_model,
-                system_instruction=sys_prompt,
-                user_prompt=user_prompt,
-                response_schema=RESEARCH_PREVIEW_SCHEMA,
-                tier="medium",
-                timeout=90,
+            parsed, usage, model_used = _unpack_llm_result(
+                call_agy_json(
+                    settings,
+                    user_id=user_id,
+                    model=settings.fast_model,
+                    system_instruction=sys_prompt,
+                    user_prompt=user_prompt,
+                    response_schema=RESEARCH_PREVIEW_SCHEMA,
+                    tier="medium",
+                    timeout=90,
+                )
             )
             if parsed and parsed.get("title"):
                 auth_mode = "subscription"
             else:
                 parsed = None
+                usage = {}
 
         if parsed is None and settings.gemini_api_key.strip():
             parsed = extract_structured_json(
@@ -1084,6 +992,7 @@ def research_library_item_preview(
     verified["medium"] = resolved_medium
     verified["model_used"] = model_used or "fallback"
     verified["auth_mode"] = auth_mode
+    verified["usage"] = usage
     return verified
 
 
@@ -1115,33 +1024,39 @@ def research_library_item(
     )
 
     parsed: dict[str, Any] | None = None
+    usage: dict[str, int] = {}
     model_used = ""
     auth_mode = "api_key"
     if use_admin_subscription and settings.admin_auth_mode != "api_key":
-        parsed, model_used = call_agy_json(
-            settings,
-            user_id=user_id,
-            model=settings.fast_model,
-            system_instruction=sys_prompt,
-            user_prompt=user_prompt,
-            response_schema=RESEARCH_ITEM_SCHEMA,
-            tier="medium",
-            timeout=90,
+        parsed, usage, model_used = _unpack_llm_result(
+            call_agy_json(
+                settings,
+                user_id=user_id,
+                model=settings.fast_model,
+                system_instruction=sys_prompt,
+                user_prompt=user_prompt,
+                response_schema=RESEARCH_ITEM_SCHEMA,
+                tier="medium",
+                timeout=90,
+            )
         )
         if parsed and parsed.get("title"):
             auth_mode = "subscription"
         else:
             parsed = None
+            usage = {}
 
     if parsed is None:
-        parsed, model_used = call_gemini_json(
-            settings,
-            model=settings.fast_model,
-            system_instruction=sys_prompt,
-            user_prompt=user_prompt,
-            response_schema=RESEARCH_ITEM_SCHEMA,
-            temperature=0.2,
-            timeout=45,
+        parsed, usage, model_used = _unpack_llm_result(
+            call_gemini_json(
+                settings,
+                model=settings.fast_model,
+                system_instruction=sys_prompt,
+                user_prompt=user_prompt,
+                response_schema=RESEARCH_ITEM_SCHEMA,
+                temperature=0.2,
+                timeout=45,
+            )
         )
         auth_mode = "api_key" if parsed else "fallback"
 
@@ -1178,4 +1093,5 @@ def research_library_item(
     )[0]
     verified["model_used"] = model_used or "fallback"
     verified["auth_mode"] = auth_mode
+    verified["usage"] = usage
     return verified

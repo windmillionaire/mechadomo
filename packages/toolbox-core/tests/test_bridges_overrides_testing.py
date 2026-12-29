@@ -103,7 +103,15 @@ def test_fetch_internal_bridge(monkeypatch: pytest.MonkeyPatch) -> None:
                 raise self._payload
             return self._payload
 
-    def _fake_get(url: str, *, params: Any, headers: dict[str, str], timeout: float) -> _FakeResp:
+    def _fake_get(
+        url: str,
+        *,
+        params: Any,
+        headers: dict[str, str],
+        timeout: float,
+        allow_redirects: bool = True,
+    ) -> _FakeResp:
+        assert allow_redirects is False
         seen.update({"url": url, "params": params, "headers": headers, "timeout": timeout})
         return _FakeResp(200, {"found": True, "total": 123})
 

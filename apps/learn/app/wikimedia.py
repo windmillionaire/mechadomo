@@ -7,12 +7,14 @@ import re
 import uuid
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
 logger = logging.getLogger("learn.wikimedia")
 
 COMMONS_API_URL = "https://commons.wikimedia.org/w/api.php"
+ALLOWED_UPLOAD_HOST = "upload.wikimedia.org"
 USER_AGENT = "PersonalToolboxLearn/0.1 (self-hosted educational reader; contact: local-admin)"
 ALLOWED_MIMES: dict[str, str] = {
     "image/jpeg": ".jpg",
@@ -30,6 +32,20 @@ def _strip_html(raw: str | None) -> str:
         return ""
     cleaned = _HTML_TAG_RE.sub(" ", str(raw))
     return _SPACE_RE.sub(" ", cleaned).strip()
+
+
+def _is_allowed_wikimedia_upload_url(raw_url: str | None) -> bool:
+    url = (raw_url or "").strip()
+    if not url:
+        return False
+    parsed = urlsplit(url)
+    return (
+        parsed.scheme == "https"
+        and (parsed.hostname or "").lower() == ALLOWED_UPLOAD_HOST
+        and parsed.port is None
+        and not parsed.username
+        and not parsed.password
+    )
 
 
 def search_wikimedia_image(query: str, *, timeout: int = 10) -> dict[str, Any] | None:
@@ -81,7 +97,7 @@ def search_wikimedia_image(query: str, *, timeout: int = 10) -> dict[str, Any] |
         if width < 300 or height < 200:
             continue
         thumb_url = str(info.get("thumburl") or info.get("url") or "").strip()
-        if not thumb_url.startswith("https://"):
+        if not _is_allowed_wikimedia_upload_url(thumb_url):
             continue
 
         meta = info.get("extmetadata") or {}
@@ -115,25 +131,49 @@ def fetch_and_cache_wikimedia_media(
     hit = search_wikimedia_image(query, timeout=timeout)
     if not hit:
         return None
+    download_url = str(hit.get("download_url") or "").strip()
+    if not _is_allowed_wikimedia_upload_url(download_url):
+        return None
     try:
-        resp = requests.get(
-            hit["download_url"],
-            headers={"User-Agent": USER_AGENT},
-            timeout=timeout,
-            stream=True,
-        )
-        if resp.status_code != 200:
-            return None
-        chunks: list[bytes] = []
-        total = 0
-        for chunk in resp.iter_content(chunk_size=65536):
-            if not chunk:
+        resp: requests.Response | None = None
+        current_url = download_url
+        for _ in range(3):
+            resp = requests.get(
+                current_url,
+                headers={"User-Agent": USER_AGENT},
+                timeout=timeout,
+                stream=True,
+                allow_redirects=False,
+            )
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                location = (resp.headers.get("location") or "").strip()
+                resp.close()
+                if not location:
+                    return None
+                next_url = urljoin(current_url, location)
+                if not _is_allowed_wikimedia_upload_url(next_url):
+                    logger.warning("Blocked Wikimedia redirect to untrusted host: %s", next_url)
+                    return None
+                current_url = next_url
                 continue
-            total += len(chunk)
-            if total > MAX_IMAGE_BYTES:
-                return None
-            chunks.append(chunk)
-        content = b"".join(chunks)
+            break
+        if resp is None or resp.status_code != 200:
+            if resp is not None:
+                resp.close()
+            return None
+        try:
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total += len(chunk)
+                if total > MAX_IMAGE_BYTES:
+                    return None
+                chunks.append(chunk)
+            content = b"".join(chunks)
+        finally:
+            resp.close()
         if len(content) < 512:
             return None
     except requests.RequestException as exc:

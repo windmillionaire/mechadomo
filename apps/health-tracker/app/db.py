@@ -2410,9 +2410,17 @@ class Database:
                 )
                 vitals_count += 1
 
-            # Blood Pressure (driven by yesterday's walk & sodium)
-            prev_walk = ((day_idx - 1) < 24 and (day_idx - 1) % 3 == 0) or ((day_idx - 1) >= 24 and (day_idx - 1) % 5 != 0)
-            prev_sodium = (day_idx - 1) % 3 == 1
+            # Blood Pressure & morning Sleep (driven by yesterday's walk, sodium, caffeine, alcohol, late dinner)
+            prev_idx = day_idx - 1
+            prev_walk = prev_idx >= 0 and ((prev_idx < 24 and prev_idx % 3 == 0) or (prev_idx >= 24 and prev_idx % 5 != 0))
+            prev_sodium = prev_idx >= 0 and (prev_idx % 3 == 1)
+            prev_late_caffeine = prev_idx >= 0 and (
+                (prev_idx <= 12 and prev_idx % 2 == 0)
+                or (prev_idx in {19, 25})
+                or (prev_idx >= 29 and prev_idx % 2 == 1)
+            )
+            prev_had_alcohol = prev_idx >= 0 and (prev_idx % 4 == 3)
+            prev_late_dinner = prev_had_alcohol
             sys_bp = int(round(127 - (5 if prev_walk else 0) + (4 if prev_sodium else 0) + ((day_idx % 3) - 1)))
             dia_bp = int(round(81 - (3 if prev_walk else 0) + (2 if prev_sodium else 0)))
             self.create_vital(
@@ -2431,16 +2439,30 @@ class Database:
             )
             vitals_count += 1
 
-            # Sleep (affected strongly by late caffeine & alcohol, modestly improved by walk)
+            # Sleep (recorded in morning on day ds -> reflects previous day's caffeine/alcohol/walk/late-dinner)
             sleep_h = round(
                 7.6
-                - (0.85 if late_caffeine else 0.0)
-                - (0.55 if had_alcohol else 0.0)
-                + (0.25 if did_walk else 0.0)
+                - (0.85 if prev_late_caffeine else 0.0)
+                - (0.45 if prev_had_alcohol else 0.0)
+                - (0.15 if prev_late_dinner else 0.0)
+                + (0.25 if prev_walk else 0.0)
                 + (((day_idx % 5) - 2) * 0.08),
                 2,
             )
-            sleep_q = max(1, min(5, int(round(4 - (1 if late_caffeine else 0) - (1 if had_alcohol else 0) + (0.4 if did_walk else 0)))))
+            sleep_q = max(
+                1,
+                min(
+                    5,
+                    int(
+                        round(
+                            4
+                            - (1 if prev_late_caffeine else 0)
+                            - (1 if prev_had_alcohol else 0)
+                            + (0.4 if prev_walk else 0)
+                        )
+                    ),
+                ),
+            )
             self.create_vital(
                 user_id,
                 {
@@ -2449,10 +2471,10 @@ class Database:
                     "recorded_at": f"{ds}T07:05",
                     "sleep_hours": sleep_h,
                     "sleep_quality": sleep_q,
-                    "bedtime": "22:45" if not had_alcohol else "23:30",
+                    "bedtime": "22:45" if not prev_had_alcohol else "23:30",
                     "wake_time": "06:30",
-                    "awakenings": 2 if late_caffeine else 0,
-                    "resting_hr": 58 + (4 if had_alcohol else 0),
+                    "awakenings": 2 if prev_late_caffeine else 0,
+                    "resting_hr": 58 + (4 if prev_had_alcohol else 0),
                     "source": "sample",
                     "is_sample": True,
                 },

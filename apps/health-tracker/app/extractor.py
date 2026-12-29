@@ -11,7 +11,7 @@ from toolbox_core.gemini_extract import (
     DEFAULT_MAX_MEDIA_BYTES,
     EXT_TO_MIME,
     ExtractionError,
-    extract_structured_json,
+    extract_structured_json_with_usage,
     resolve_media_mime,
 )
 
@@ -601,7 +601,7 @@ class GeminiMedExtractor:
         filename: str = "",
         snippet_text: str = "",
         empty_message: str = "Provide text or an image/PDF to extract.",
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], dict[str, int]]:
         api_key = self.settings.gemini_api_key.strip()
         if not api_key:
             raise MedExtractionError(
@@ -615,7 +615,7 @@ class GeminiMedExtractor:
 
         resolved_mime = resolve_media_mime(mime_type, filename) if raw_bytes else ""
         try:
-            return extract_structured_json(
+            return extract_structured_json_with_usage(
                 api_key=api_key,
                 system_prompt=system_prompt,
                 response_schema=response_schema,
@@ -638,7 +638,7 @@ class GeminiMedExtractor:
         filename: str = "",
         snippet_text: str = "",
     ) -> dict[str, Any]:
-        parsed = self._run_extract(
+        parsed, usage = self._run_extract(
             system_prompt=_build_med_extraction_prompt(),
             response_schema=MED_RESPONSE_SCHEMA,
             raw_bytes=raw_bytes,
@@ -651,7 +651,7 @@ class GeminiMedExtractor:
         return {
             "extracted": normalized,
             "model": self.model,
-            "usage": {},
+            "usage": usage,
         }
 
     def extract_lab(
@@ -662,7 +662,7 @@ class GeminiMedExtractor:
         filename: str = "",
         snippet_text: str = "",
     ) -> dict[str, Any]:
-        parsed = self._run_extract(
+        parsed, usage = self._run_extract(
             system_prompt=_build_lab_extraction_prompt(),
             response_schema=LAB_RESPONSE_SCHEMA,
             raw_bytes=raw_bytes,
@@ -676,7 +676,7 @@ class GeminiMedExtractor:
             "extracted": primary,
             "items": items,
             "model": self.model,
-            "usage": {},
+            "usage": usage,
         }
 
     def extract_intervention(
@@ -687,7 +687,7 @@ class GeminiMedExtractor:
         filename: str = "",
         snippet_text: str = "",
     ) -> dict[str, Any]:
-        parsed = self._run_extract(
+        parsed, usage = self._run_extract(
             system_prompt=_build_intervention_extraction_prompt(),
             response_schema=INTERVENTION_RESPONSE_SCHEMA,
             raw_bytes=raw_bytes,
@@ -700,7 +700,7 @@ class GeminiMedExtractor:
         return {
             "extracted": normalized,
             "model": self.model,
-            "usage": {},
+            "usage": usage,
         }
 
     def extract_protocol(
@@ -711,7 +711,7 @@ class GeminiMedExtractor:
         filename: str = "",
         snippet_text: str = "",
     ) -> dict[str, Any]:
-        parsed = self._run_extract(
+        parsed, usage = self._run_extract(
             system_prompt=_build_protocol_extraction_prompt(),
             response_schema=PROTOCOL_RESPONSE_SCHEMA,
             raw_bytes=raw_bytes,
@@ -724,7 +724,7 @@ class GeminiMedExtractor:
         return {
             "extracted": normalized,
             "model": self.model,
-            "usage": {},
+            "usage": usage,
         }
 
 

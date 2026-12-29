@@ -44,3 +44,15 @@ jobs:
         run: |
           APPS=$(.venv/bin/python -c 'import json; print(" ".join(f"--app {k}" for k in json.load(open("catalog.json"))["apps"]))')
           ./setup.sh test $APPS
+
+      - name: Verify shell scripts
+        run: |
+          sh -n setup.sh
+          bash -n host/setup-firewall.sh host/devbox-idle-shutdown
+
+      - name: Typecheck, lint, and test Cloudflare Worker
+        working-directory: worker
+        run: |
+          npm ci
+          npm run check
+          npm test

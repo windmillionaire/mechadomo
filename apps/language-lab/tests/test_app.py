@@ -309,7 +309,7 @@ def test_streaming_proposal_sanitizer_zero_leak() -> None:
 
 # ── End-to-End FastAPI Integration Tests ──
 
-def test_auth_suite_switcher_and_barcelona_starter_seeding(tmp_path: Path) -> None:
+def test_auth_suite_switcher_and_starter_seeding_with_opt_in_presets(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
     anon = TestClient(create_language_app(settings))
     for auth_path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
@@ -320,21 +320,47 @@ def test_auth_suite_switcher_and_barcelona_starter_seeding(tmp_path: Path) -> No
     client, _, _ = _signed_in_client(tmp_path)
     assert client.get("/healthz").json()["ok"] is True
 
+    # Default first-login profile is neutral General Travel Spanish (no personal bio)
     me = client.get("/api/auth/me").json()
     assert me["authenticated"] is True
-    assert me["profile"]["preset_key"] == "barcelona_from_mx"
+    assert me["profile"]["preset_key"] == "spanish_travel"
     assert me["profile"]["spoken_dialect"] == "es-MX"
-    assert me["profile"]["listening_dialect"] == "es-ES"
-    assert me["profile"]["secondary_lang"] == "ca"
+    assert me["profile"]["listening_dialect"] == "es-MX"
+    assert me["profile"]["secondary_lang"] == ""
+    assert "california" not in (me["profile"]["notes"] or "").lower()
 
     suite_keys = [a["key"] for a in me["suite"]["suite_apps"]]
     assert "language" in suite_keys
     assert "study" in suite_keys
 
     q = client.get("/api/review/queue").json()
-    assert q["total_cards"] >= 30
+    assert q["total_cards"] >= 15
     deck_names = {d["deck"] for d in q["decks"]}
-    assert {"Ordering & Tapas", "Spain Ear & Vocab Swaps", "Catalan Signs & Greetings"}.issubset(deck_names)
+    assert {"Cafés & Dining", "Transit & Directions", "Shopping & Everyday"}.issubset(deck_names)
+
+    # Opt-in Barcelona preset still seeds Spain/Catalan decks cleanly
+    bcn_resp = client.post("/api/profiles", json={"preset_key": "barcelona_from_mx"})
+    assert bcn_resp.status_code == 200
+    bcn = bcn_resp.json()["profile"]
+    assert bcn["preset_key"] == "barcelona_from_mx"
+    assert bcn["spoken_dialect"] == "es-MX"
+    assert bcn["listening_dialect"] == "es-ES"
+    assert bcn["secondary_lang"] == "ca"
+    assert "california" not in (bcn["notes"] or "").lower()
+    bcn_q = client.get("/api/review/queue").json()
+    assert bcn_q["total_cards"] >= 30
+    bcn_decks = {d["deck"] for d in bcn_q["decks"]}
+    assert {"Ordering & Tapas", "Spain Ear & Vocab Swaps", "Catalan Signs & Greetings"}.issubset(bcn_decks)
+
+    # French and Japanese presets seed balanced decks (>=10 cards and >=3 drills each)
+    for preset_key, expected_lang in (("french_travel", "fr"), ("japanese_travel", "ja")):
+        pr = client.post("/api/profiles", json={"preset_key": preset_key})
+        assert pr.status_code == 200
+        assert pr.json()["profile"]["target_lang"] == expected_lang
+        pq = client.get("/api/review/queue").json()
+        assert pq["total_cards"] >= 10
+        drills = client.get("/api/speak/drills").json()["drills"]
+        assert len(drills) >= 3
 
 
 def test_fsrs_review_and_offline_sync_dedup(tmp_path: Path) -> None:
@@ -774,7 +800,6 @@ def test_multimodal_cards_and_drills_extract_endpoints(tmp_path: Path, monkeypat
     assert "café con hielo" in body_single["back"]
     assert len(body_single["cards"]) == 1
     assert "es-MX" in captured_calls[-1]["system_prompt"]
-    assert "es-ES" in captured_calls[-1]["system_prompt"]
 
     # 2. Create a second profile (French) and pass explicit profile_id with menu photo upload
     fr_prof = client.post(
@@ -936,7 +961,7 @@ def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> 
         body = r.json()
         assert body["authenticated"] is True
         assert body["user"]["email"] == "learner@example.com"
-        assert body["profile"]["preset_key"] == "barcelona_from_mx"
+        assert body["profile"]["preset_key"] == "spanish_travel"
         assert "suite" in body
 
 
@@ -1091,6 +1116,36 @@ def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) 
     time.sleep(0.05)
     expired_undo = exp_client.post(f"/api/tutor/proposals/{upd_prop['id']}/undo")
     assert expired_undo.status_code == 409
+
+
+def test_recording_path_traversal_and_audio_coach_thread_safety(tmp_path: Path) -> None:
+    import threading
+
+    client, _, _ = _signed_in_client(tmp_path)
+    # Path traversal attempts on recording endpoint are rejected
+    assert client.get("/api/speak/recording/..%2Fsecret.wav").status_code in {400, 404}
+    assert client.get("/api/speak/recording/foo..bar.wav").status_code == 400
+
+    # Thread-local sessions in GeminiAudioCoach and GeminiTTSClient yield distinct Session objects per thread
+    settings = _make_settings(tmp_path)
+    coach = GeminiAudioCoach(settings)
+    tts = GeminiTTSClient(settings)
+    coach_ids: list[int] = []
+    tts_ids: list[int] = []
+
+    def _worker() -> None:
+        coach_ids.append(id(coach._get_session()))
+        tts_ids.append(id(tts._get_session()))
+
+    t1 = threading.Thread(target=_worker)
+    t2 = threading.Thread(target=_worker)
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+    assert len(set(coach_ids)) == 2
+    assert len(set(tts_ids)) == 2
+
 
 
 

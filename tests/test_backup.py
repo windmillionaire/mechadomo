@@ -765,3 +765,177 @@ def test_local_app_source_code_backed_up_sanitized_and_restored_on_fresh_vm(
     tampered.write_text("# corrupted!\n", encoding="utf-8")
     with pytest.raises(ValueError, match="SHA-256 mismatch for local app meals/app/main.py"):
         run_restore(fresh_root, source=str(dest), apps=["meals"], dry_run=True, manage_systemd=False)
+
+
+def test_single_app_backup_preserves_siblings_and_destination_change_forces_backup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest1 = tmp_path / "dest1"
+    dest2 = tmp_path / "dest2"
+
+    # 1. Full suite backup to dest1
+    r_full = run_backup(root, backend="local", target=str(dest1))
+    assert r_full["status"] == "ok"
+    latest1 = dest1 / "latest"
+    assert (latest1 / "apps" / "spending" / "spending.db").is_file()
+    assert (latest1 / "apps" / "health" / "health.db").is_file()
+    assert (latest1 / "apps" / "language" / "language.db").is_file()
+    assert (latest1 / "apps" / "giving" / "giving.db").is_file()
+
+    # 2. Single-app backup of spending to dest1 must NOT wipe sibling apps or drop them from manifest.json
+    r_single = run_backup(root, backend="local", target=str(dest1), apps=["spending"], if_changed=True)
+    assert r_single["status"] == "ok"
+    assert (latest1 / "apps" / "spending" / "spending.db").is_file()
+    assert (latest1 / "apps" / "health" / "health.db").is_file()
+    assert (latest1 / "apps" / "language" / "language.db").is_file()
+    assert (latest1 / "apps" / "giving" / "giving.db").is_file()
+    manifest1 = json.loads((latest1 / "manifest.json").read_text(encoding="utf-8"))
+    assert {"spending", "health", "language", "giving"}.issubset(manifest1["apps"].keys())
+
+    # Full-suite and single-app --if-changed against dest1 both stay unchanged
+    assert run_backup(root, backend="local", target=str(dest1), if_changed=True)["status"] == "unchanged"
+    assert (
+        run_backup(root, backend="local", target=str(dest1), apps=["spending"], if_changed=True)["status"]
+        == "unchanged"
+    )
+
+    # Restoring a sibling app (health) from dest1 still succeeds cleanly
+    dry_health = run_restore(root, source=str(dest1), apps=["health"], dry_run=True, manage_systemd=False)
+    assert dry_health["ok"] is True
+
+    # 3. Switching destination target to dest2 must NOT falsely skip as unchanged
+    r_dest2 = run_backup(root, backend="local", target=str(dest2), if_changed=True)
+    assert r_dest2["status"] == "ok"
+    assert (dest2 / "latest" / "manifest.json").is_file()
+    # Second run to dest2 skips cleanly
+    assert run_backup(root, backend="local", target=str(dest2), if_changed=True)["status"] == "unchanged"
+
+    # 4. rclone:// prefix is stripped cleanly and subset sync only touches latest/apps/<key>
+    rclone_cmds: list[list[str]] = []
+    monkeypatch.setattr("suite.backup.shutil.which", lambda name: f"/usr/bin/{name}")
+
+    def _fake_rclone(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        rclone_cmds.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_rclone)
+    r_rc = run_backup(root, backend="rclone", target="rclone://gdrive:toolbox-backups", apps=["spending"])
+    assert r_rc["ok"] is True
+    assert rclone_cmds
+    assert rclone_cmds[0][:2] == ["rclone", "sync"]
+    assert rclone_cmds[0][-1] == "gdrive:toolbox-backups/latest/apps/spending"
+    assert "rclone://" not in rclone_cmds[0][-1]
+
+
+def test_restore_rejects_path_traversal_and_takes_wal_safe_pre_restore_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "backup_dest"
+    run_backup(root, backend="local", target=str(dest), apps=["spending"])
+
+    latest = dest / "latest"
+    manifest_path = latest / "manifest.json"
+    orig_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # 1. Path traversal in entry["files"] rejected
+    bad_files_manifest = json.loads(json.dumps(orig_manifest))
+    bad_files_manifest["apps"]["spending"]["files"]["../../evil.txt"] = {
+        "bytes": 4,
+        "sha256": "0" * 64,
+    }
+    manifest_path.write_text(json.dumps(bad_files_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsafe file path"):
+        run_restore(root, source=str(dest), apps=["spending"], dry_run=True, manage_systemd=False)
+
+    # 2. Path traversal in db["filename"] rejected
+    bad_db_manifest = json.loads(json.dumps(orig_manifest))
+    bad_db_manifest["apps"]["spending"]["db"]["filename"] = "../escape.db"
+    manifest_path.write_text(json.dumps(bad_db_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Unsafe DB filename"):
+        run_restore(root, source=str(dest), apps=["spending"], dry_run=True, manage_systemd=False)
+
+    # Restore valid manifest
+    manifest_path.write_text(json.dumps(orig_manifest), encoding="utf-8")
+
+    # 3. Pre-restore snapshot captures uncheckpointed WAL row before unlinking -wal/-shm
+    live_db = root / "apps" / "spending-tracker" / "data" / "spending.db"
+    conn = sqlite3.connect(live_db)
+    try:
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA wal_autocheckpoint = 0;")
+        conn.execute("INSERT INTO tx (note) VALUES ('pre-restore-wal-only');")
+        conn.commit()
+        wal_path = live_db.with_name(live_db.name + "-wal")
+        assert wal_path.is_file() and wal_path.stat().st_size > 0
+
+        res = run_restore(root, source=str(dest), apps=["spending"], manage_systemd=False)
+        assert res["ok"] is True
+    finally:
+        conn.close()
+    pre_snaps = list((root / "apps" / "spending-tracker" / "data").glob("spending.db.pre-restore-*"))
+    assert len(pre_snaps) == 1
+    with contextlib.closing(sqlite3.connect(pre_snaps[0])) as snap_conn:
+        snap_notes = [r[0] for r in snap_conn.execute("SELECT note FROM tx ORDER BY id").fetchall()]
+    assert "pre-restore-wal-only" in snap_notes
+    with contextlib.closing(sqlite3.connect(live_db)) as restored_conn:
+        restored_notes = [r[0] for r in restored_conn.execute("SELECT note FROM tx ORDER BY id").fetchall()]
+    assert "pre-restore-wal-only" not in restored_notes
+
+
+def test_restore_stops_and_restarts_local_pid_apps_and_preserves_user_retry_flags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "backup_dest"
+    run_backup(root, backend="local", target=str(dest), apps=["spending"])
+
+    # 1. Local PID-tracked app is stopped before restore and restarted after when manage_systemd=True
+    events: list[str] = []
+    monkeypatch.setattr("suite.backup.shutil.which", lambda name: None)
+    monkeypatch.setattr("suite.backup._read_live_pid", lambda p: 99999 if p.name == "spending.pid" else None)
+
+    def _fake_stop(r: Path, spec: Any, **kw: Any) -> dict[str, Any]:
+        events.append(f"stop:{spec.key}")
+        return {"ok": True, "scope": "local", "status": "stopped", "pid": 99999}
+
+    def _fake_start(r: Path, spec: Any, env_map: dict[str, str]) -> dict[str, Any]:
+        events.append(f"start:{spec.key}")
+        return {"ok": True, "scope": "local", "status": "started", "pid": 100000}
+
+    monkeypatch.setattr("suite.backup._stop_local_app", _fake_stop)
+    monkeypatch.setattr("suite.backup._start_local_app", _fake_start)
+
+    res_managed = run_restore(root, source=str(dest), apps=["spending"], manage_systemd=True)
+    assert res_managed["ok"] is True
+    assert events == ["stop:spending", "start:spending"]
+
+    # When manage_systemd=False, local PID apps are untouched
+    events.clear()
+    res_unmanaged = run_restore(root, source=str(dest), apps=["spending"], manage_systemd=False)
+    assert res_unmanaged["ok"] is True
+    assert events == []
+
+    # 2. stop_user_services failure retry command preserves --app and --restore-overlay
+    monkeypatch.setattr("suite.backup.shutil.which", lambda name: f"/usr/bin/{name}")
+
+    def _fake_user_fail(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd == ["systemctl", "--user", "is-active", "spending-tracker.service"]:
+            return subprocess.CompletedProcess(cmd, 0, "active\n", "")
+        if cmd == ["systemctl", "--user", "stop", "spending-tracker.service"]:
+            return subprocess.CompletedProcess(cmd, 1, "", "Failed to connect to bus")
+        return subprocess.CompletedProcess(cmd, 3, "", "inactive")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_user_fail)
+    res_fail = run_restore(
+        root,
+        source=str(dest),
+        apps=["spending"],
+        manage_systemd=True,
+        restore_overlay=True,
+    )
+    assert res_fail["ok"] is False
+    assert res_fail["action"] == "stop_user_services"
+    assert "--app spending" in res_fail["command"]
+    assert "--restore-overlay" in res_fail["command"]

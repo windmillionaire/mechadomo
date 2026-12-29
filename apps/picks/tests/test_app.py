@@ -1009,3 +1009,198 @@ def test_advisor_chat_sse_stream_persists_canonical_proposals_and_dismiss(tmp_pa
     reloaded = client.get(f"/api/advisor/threads/{thr['id']}").json()["thread"]
     reloaded_msg = [m for m in reloaded["messages"] if m["role"] == "assistant"][0]
     assert reloaded_msg["proposals"][0]["status"] == "dismissed"
+
+
+def test_usage_recording_admin_endpoint_and_quota_enforcement(tmp_path: Path) -> None:
+    from app.db import PicksDB
+
+    settings = _make_settings(
+        tmp_path,
+        dev_bypass_email="admin@example.com",
+        member_emails=frozenset({"member@example.com"}),
+        member_monthly_token_limit=500,
+        app_monthly_token_limit=2000,
+        gemini_api_key="test-key",
+    )
+    app = create_app(settings=settings)
+    admin_client = TestClient(app)
+
+    fake_deal = {
+        "trail_title": "Nordic Noir",
+        "picks": [
+            {
+                "title": title,
+                "creator": "Peter Høeg",
+                "translator": "",
+                "release_year": 1992,
+                "genres": ["Thriller"],
+                "subgenre": "Nordic mystery",
+                "description": "A glaciologist investigates a boy's death in Copenhagen.",
+                "why_it_fits": "Sharp atmospheric procedural.",
+                "vibe_tags": ["Wintry", "Taut"],
+                "runtime_or_pages": "~450 pp.",
+            }
+            for title in (
+                "Smilla's Sense of Snow",
+                "Faceless Killers",
+                "Jar City",
+                "The Snowman",
+            )
+        ],
+        "pivot_chips": ["Bleaker"],
+    }
+    usage_payload = {"input_tokens": 300, "output_tokens": 120, "cached_tokens": 0, "total_tokens": 420}
+
+    with patch("app.picks_ai.call_agy_json", return_value=(fake_deal, usage_payload, "gemini-helium-medium")):
+        res = admin_client.post(
+            "/api/explore/start",
+            json={"medium": "book", "genre": "Thriller", "verify_external": False},
+        )
+        assert res.status_code == 200
+
+    # Admin can view /api/usage and sees recorded tokens
+    usage_res = admin_client.get("/api/usage")
+    assert usage_res.status_code == 200
+    body = usage_res.json()
+    assert body["app"]["total_tokens"] == 420
+    assert body["app"]["calls"] == 1
+    assert body["users"][0]["user_email"] == "admin@example.com"
+
+    # Member is denied /api/usage (403) and capped by member_monthly_token_limit across AI endpoints (429)
+    member_settings = _make_settings(
+        tmp_path,
+        dev_bypass_email="member@example.com",
+        member_emails=frozenset({"member@example.com"}),
+        member_monthly_token_limit=500,
+        app_monthly_token_limit=2000,
+        gemini_api_key="test-key",
+    )
+    member_app = create_app(settings=member_settings)
+    member_client = TestClient(member_app)
+    assert member_client.get("/api/usage").status_code == 403
+
+    db = PicksDB(member_settings.db_path)
+    db.record_usage(
+        "member@example.com",
+        workflow="explore_start",
+        model="gemini-helium",
+        usage={"input_tokens": 400, "output_tokens": 200, "total_tokens": 600},
+        auth_mode="api_key",
+    )
+    thr = member_client.post("/api/advisor/threads", json={"medium": "book"}).json()["thread"]
+
+    assert (
+        member_client.post(
+            "/api/explore/start", json={"medium": "book", "verify_external": False}
+        ).status_code
+        == 429
+    )
+    assert (
+        member_client.post(
+            "/api/explore/refine", json={"trail_id": "trl_any", "verify_external": False}
+        ).status_code
+        == 429
+    )
+    assert (
+        member_client.post(
+            "/api/explore/deep-look", json={"medium": "book", "title": "Dune"}
+        ).status_code
+        == 429
+    )
+    assert (
+        member_client.post(
+            "/api/library/quick-add", json={"medium": "book", "title": "Dune", "verify_external": False}
+        ).status_code
+        == 429
+    )
+    assert (
+        member_client.post(
+            "/api/library/research-preview", data={"medium": "book", "query": "Dune", "verify_external": "false"}
+        ).status_code
+        == 429
+    )
+    assert (
+        member_client.post(
+            f"/api/advisor/threads/{thr['id']}/chat", json={"message": "Hi", "medium": "book"}
+        ).status_code
+        == 429
+    )
+
+    # App-wide monthly cap also enforces 429 on admin
+    db.record_usage(
+        "admin@example.com",
+        workflow="explore_start",
+        model="gemini-helium",
+        usage={"input_tokens": 1200, "output_tokens": 400, "total_tokens": 1600},
+        auth_mode="api_key",
+    )
+    assert (
+        admin_client.post(
+            "/api/explore/start", json={"medium": "book", "verify_external": False}
+        ).status_code
+        == 429
+    )
+
+
+def test_javascript_and_invalid_urls_rejected_and_stripped(tmp_path: Path) -> None:
+    from app.db import PicksDB
+
+    settings = _make_settings(tmp_path, dev_bypass_email="admin@example.com")
+    client = TestClient(create_app(settings=settings))
+
+    # API rejects javascript: and non-http(s) URLs with 400
+    r_bad_cover = client.post(
+        "/api/library",
+        json={"medium": "book", "title": "Bad Cover", "cover_url": "javascript:alert(1)"},
+    )
+    assert r_bad_cover.status_code == 400
+
+    r_bad_trailer = client.post(
+        "/api/library",
+        json={"medium": "movie", "title": "Bad Trailer", "trailer_url": "javascript:alert(2)"},
+    )
+    assert r_bad_trailer.status_code == 400
+
+    # Valid https URL succeeds, then PATCH with javascript: fails with 400
+    ok = client.post(
+        "/api/library",
+        json={
+            "medium": "movie",
+            "title": "Good Movie",
+            "cover_url": "https://image.tmdb.org/t/p/w342/abc.jpg",
+            "trailer_url": "https://www.youtube.com/watch?v=bpXfcTF6iVk",
+        },
+    )
+    assert ok.status_code == 200
+    item_id = ok.json()["item"]["id"]
+
+    bad_patch = client.patch(
+        f"/api/library/{item_id}",
+        json={"trailer_url": "data:text/html,<script>alert(1)</script>"},
+    )
+    assert bad_patch.status_code == 400
+
+    # CSV import strips javascript: trailer URLs safely instead of storing them
+    csv_text = (
+        "Name,Director,Release Year,Trailer,Watched\n"
+        "Evil Link Film,Someone,2020,javascript:alert(9),false\n"
+    )
+    imp = client.post("/api/library/import-csv", json={"medium": "movie", "csv_text": csv_text})
+    assert imp.status_code == 200
+    movies = client.get("/api/library?medium=movie").json()["items"]
+    imported = next(m for m in movies if m["title"] == "Evil Link Film")
+    assert imported["trailer_url"] == ""
+
+    # DB layer defense-in-depth also strips non-http(s) external_url
+    db = PicksDB(settings.db_path)
+    db.update_item_sync_state(
+        "admin@example.com",
+        imported["id"],
+        status="synced",
+        external_id="ext_1",
+        external_url="javascript:evil()",
+    )
+    fetched = db.get_item("admin@example.com", imported["id"])
+    assert fetched is not None
+    assert fetched["external_url"] == ""
+

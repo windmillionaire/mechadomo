@@ -670,7 +670,13 @@ function renderOverview() {
       const row = document.createElement("div");
       row.className = "holding-row";
       const left = document.createElement("div");
-      left.innerHTML = `<span class="strong">${escapeHtml(h.symbol)}</span> <span class="muted">${escapeHtml(h.description || "")}</span>`;
+      const symSp = document.createElement("span");
+      symSp.className = "strong";
+      symSp.textContent = h.symbol || "";
+      const descSp = document.createElement("span");
+      descSp.className = "muted";
+      descSp.textContent = h.description || "";
+      left.append(symSp, " ", descSp);
       const right = document.createElement("div");
       right.className = "num strong";
       right.textContent = fmtExactUsd(h.market_value_usd);
@@ -835,7 +841,10 @@ function renderOrgsTable() {
       wrap.append(sw, sp);
       tdCause.append(wrap);
     } else {
-      tdCause.innerHTML = `<span class="muted">Unassigned</span>`;
+      const un = document.createElement("span");
+      un.className = "muted";
+      un.textContent = "Unassigned";
+      tdCause.append(un);
     }
 
     // Trailing 12M
@@ -853,7 +862,12 @@ function renderOrgsTable() {
     // Cadence
     const tdCad = document.createElement("td");
     tdCad.dataset.label = "Cadence";
-    tdCad.innerHTML = `<div>${escapeHtml(o.cadence_label || "—")}</div><div class="meta-inline num">${o.last_grant_date ? `Last ${escapeHtml(o.last_grant_date)}` : "No grants yet"}</div>`;
+    const cadMain = document.createElement("div");
+    cadMain.textContent = o.cadence_label || "—";
+    const cadSub = document.createElement("div");
+    cadSub.className = "meta-inline num";
+    cadSub.textContent = o.last_grant_date ? `Last ${o.last_grant_date}` : "No grants yet";
+    tdCad.append(cadMain, cadSub);
 
     // 990 Snapshot
     const td990 = document.createElement("td");
@@ -956,7 +970,11 @@ function renderLedgerTables() {
 
   if (!filteredGrants.length) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="6" class="muted">No grants recorded yet. Drop your Schwab Grant History CSV above or click "+ Grant".</td>`;
+    const tdEmpty = document.createElement("td");
+    tdEmpty.colSpan = 6;
+    tdEmpty.className = "muted";
+    tdEmpty.textContent = 'No grants recorded yet. Drop your Schwab Grant History CSV above or click "+ Grant".';
+    tr.append(tdEmpty);
     gBody.append(tr);
   } else {
     for (const g of filteredGrants.slice(0, 250)) {
@@ -984,7 +1002,13 @@ function renderLedgerTables() {
       tdCh.dataset.label = "Channel";
       const chLbl = { daf: "DAF", direct: "Direct", employer_match: "Match" }[g.channel] || g.channel;
       const stLbl = g.status ? g.status.charAt(0).toUpperCase() + g.status.slice(1) : "Approved";
-      tdCh.innerHTML = `<span class="badge">${escapeHtml(chLbl)}</span> <span class="meta-inline">${escapeHtml(stLbl)}</span>`;
+      const chBadge = document.createElement("span");
+      chBadge.className = "badge";
+      chBadge.textContent = chLbl || "";
+      const stSpan = document.createElement("span");
+      stSpan.className = "meta-inline";
+      stSpan.textContent = stLbl;
+      tdCh.append(chBadge, " ", stSpan);
 
       const tdAmt = document.createElement("td");
       tdAmt.dataset.label = "Amount";
@@ -1039,7 +1063,11 @@ function renderLedgerTables() {
 
   if (!filteredContribs.length) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="6" class="muted">No DAF contributions logged yet. Drop your Schwab Contribution History CSV above or click "+ DAF Transfer".</td>`;
+    const tdEmpty = document.createElement("td");
+    tdEmpty.colSpan = 6;
+    tdEmpty.className = "muted";
+    tdEmpty.textContent = 'No DAF contributions logged yet. Drop your Schwab Contribution History CSV above or click "+ DAF Transfer".';
+    tr.append(tdEmpty);
     cBody.append(tr);
   } else {
     for (const c of filteredContribs) {
@@ -1078,7 +1106,13 @@ function renderLedgerTables() {
       const tdAsset = document.createElement("td");
       tdAsset.dataset.label = "Asset";
       const sym = c.symbol || (c.asset_kind === "cash" ? "CASH" : "Security");
-      tdAsset.innerHTML = `<div class="strong">${escapeHtml(sym)}</div><div class="meta-inline">${escapeHtml(c.asset_description || c.asset_source || c.asset_kind)}</div>`;
+      const symDiv = document.createElement("div");
+      symDiv.className = "strong";
+      symDiv.textContent = sym;
+      const descDiv = document.createElement("div");
+      descDiv.className = "meta-inline";
+      descDiv.textContent = c.asset_description || c.asset_source || c.asset_kind || "";
+      tdAsset.append(symDiv, descDiv);
 
       const tdSh = document.createElement("td");
       tdSh.dataset.label = "Shares";
@@ -1094,9 +1128,17 @@ function renderLedgerTables() {
       tdBasis.dataset.label = "Basis / Gain";
       tdBasis.className = "num";
       if (c.cost_basis_usd !== null && c.cost_basis_usd !== undefined) {
-        tdBasis.innerHTML = `<div>${fmtUsd(c.cost_basis_usd)} basis</div><div class="meta-inline text-ok">+${fmtUsd(c.avoided_gain_usd)} avoided</div>`;
+        const bDiv = document.createElement("div");
+        bDiv.textContent = `${fmtUsd(c.cost_basis_usd)} basis`;
+        const gDiv = document.createElement("div");
+        gDiv.className = "meta-inline text-ok";
+        gDiv.textContent = `+${fmtUsd(c.avoided_gain_usd)} avoided`;
+        tdBasis.append(bDiv, gDiv);
       } else {
-        tdBasis.innerHTML = `<span class="muted">Basis not set</span>`;
+        const noBasis = document.createElement("span");
+        noBasis.className = "muted";
+        noBasis.textContent = "Basis not set";
+        tdBasis.append(noBasis);
       }
 
       const tdAct = document.createElement("td");
@@ -1143,7 +1185,11 @@ function renderLedgerTables() {
   const ckpts = state.overview?.checkpoints || [];
   if (!ckpts.length) {
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td colspan="5" class="muted">No balance snapshots yet. Drop a Schwab DAF Positions CSV or click "+ Balance".</td>`;
+    const tdEmpty = document.createElement("td");
+    tdEmpty.colSpan = 5;
+    tdEmpty.className = "muted";
+    tdEmpty.textContent = 'No balance snapshots yet. Drop a Schwab DAF Positions CSV or click "+ Balance".';
+    tr.append(tdEmpty);
     ckBody.append(tr);
   } else {
     for (const ck of ckpts) {
@@ -1155,7 +1201,10 @@ function renderLedgerTables() {
 
       const tdSrc = document.createElement("td");
       tdSrc.dataset.label = "Source";
-      tdSrc.innerHTML = `<span class="badge">${ck.source === "csv" ? "Positions CSV" : "Manual"}</span>`;
+      const srcBadge = document.createElement("span");
+      srcBadge.className = "badge";
+      srcBadge.textContent = ck.source === "csv" ? "Positions CSV" : "Manual";
+      tdSrc.append(srcBadge);
 
       const tdNote = document.createElement("td");
       tdNote.dataset.label = "Holdings";
@@ -1199,7 +1248,10 @@ function renderSlates() {
   if (!slates.length) {
     const div = document.createElement("div");
     div.className = "card";
-    div.innerHTML = `<p class="muted">No Grant Slates yet. Click "+ New Grant Slate" or ask the AI Giving Advisor to draft a balanced DAF grant batch.</p>`;
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = 'No Grant Slates yet. Click "+ New Grant Slate" or ask the AI Giving Advisor to draft a balanced DAF grant batch.';
+    div.append(p);
     host.append(div);
     return;
   }
@@ -1211,14 +1263,24 @@ function renderSlates() {
     const head = document.createElement("div");
     head.className = "card-head";
     const left = document.createElement("div");
-    left.innerHTML = `
-      <div class="row-inline">
-        <strong>${escapeHtml(s.title)}</strong>
-        <span class="pill ${s.status === "executed" ? "pill-ok" : "pill-accent"}">${s.status === "executed" ? "Executed" : "Draft"}</span>
-        <span class="pill pill-muted num">${fmtUsd(s.total_planned_usd)} planned${s.target_budget_usd ? ` / ${fmtUsd(s.target_budget_usd)} budget` : ""}</span>
-      </div>
-      ${s.notes ? `<div class="meta-inline">${escapeHtml(s.notes)}</div>` : ""}
-    `;
+    const titleRow = document.createElement("div");
+    titleRow.className = "row-inline";
+    const titleStrong = document.createElement("strong");
+    titleStrong.textContent = s.title || "";
+    const statusPill = document.createElement("span");
+    statusPill.className = `pill ${s.status === "executed" ? "pill-ok" : "pill-accent"}`;
+    statusPill.textContent = s.status === "executed" ? "Executed" : "Draft";
+    const amtPill = document.createElement("span");
+    amtPill.className = "pill pill-muted num";
+    amtPill.textContent = `${fmtUsd(s.total_planned_usd)} planned${s.target_budget_usd ? ` / ${fmtUsd(s.target_budget_usd)} budget` : ""}`;
+    titleRow.append(titleStrong, statusPill, amtPill);
+    left.append(titleRow);
+    if (s.notes) {
+      const notesDiv = document.createElement("div");
+      notesDiv.className = "meta-inline";
+      notesDiv.textContent = s.notes;
+      left.append(notesDiv);
+    }
     const acts = document.createElement("div");
     acts.className = "row-inline";
     if (s.status !== "executed") {
@@ -1453,7 +1515,10 @@ async function previewCsvFiles(fileList, columnMap = null) {
 
   const host = $("import-preview-host");
   host.hidden = false;
-  host.innerHTML = `<p class="muted">Inspecting ${files.length} CSV file(s) locally…</p>`;
+  const inspectingP = document.createElement("p");
+  inspectingP.className = "muted";
+  inspectingP.textContent = `Inspecting ${files.length} CSV file(s) locally…`;
+  host.replaceChildren(inspectingP);
   try {
     const res = await apiFetch("/api/import/preview", { method: "POST", body: fd });
     if (seq !== _importPreviewSeq) return;
@@ -1462,7 +1527,10 @@ async function previewCsvFiles(fileList, columnMap = null) {
   } catch (err) {
     if (seq !== _importPreviewSeq) return;
     state.pendingImportPreviews = [];
-    host.innerHTML = `<p class="text-danger">${escapeHtml(err.message)}</p>`;
+    const errP = document.createElement("p");
+    errP.className = "text-danger";
+    errP.textContent = err.message || "Failed to inspect CSV files.";
+    host.replaceChildren(errP);
   }
 }
 
@@ -1486,12 +1554,17 @@ function renderImportPreview() {
     card.className = "preview-file-card";
 
     if (p.error) {
-      card.innerHTML = `<div class="strong">${escapeHtml(p.filename)}</div><div class="text-danger">${escapeHtml(p.error)}</div>`;
+      const fnDiv = document.createElement("div");
+      fnDiv.className = "strong";
+      fnDiv.textContent = p.filename || "";
+      const errDiv = document.createElement("div");
+      errDiv.className = "text-danger";
+      errDiv.textContent = p.error || "";
+      card.append(fnDiv, errDiv);
       stack.append(card);
       return;
     }
 
-    const fmtBadge = `<span class="pill pill-accent">${escapeHtml(p.detected_format)}</span>`;
     const stats = [];
     if (p.new_grants_count || p.duplicate_grants_count) {
       stats.push(`${p.new_grants_count} new grant(s) (${p.duplicate_grants_count} dup skipped)`);
@@ -1513,7 +1586,15 @@ function renderImportPreview() {
 
     const header = document.createElement("div");
     header.className = "row-inline";
-    header.innerHTML = `<strong>${escapeHtml(p.filename)}</strong> ${fmtBadge} <span class="meta-inline">${escapeHtml(stats.join(" · ") || "No new rows detected")}</span>`;
+    const fnStrong = document.createElement("strong");
+    fnStrong.textContent = p.filename || "";
+    const fmtPill = document.createElement("span");
+    fmtPill.className = "pill pill-accent";
+    fmtPill.textContent = p.detected_format || "";
+    const statsSpan = document.createElement("span");
+    statsSpan.className = "meta-inline";
+    statsSpan.textContent = stats.join(" · ") || "No new rows detected";
+    header.append(fnStrong, " ", fmtPill, " ", statsSpan);
     card.append(header);
 
     if (p.discovered_orgs?.length) {
@@ -1903,18 +1984,24 @@ function renderOrg990Table(container, filings) {
   wrap.setAttribute("aria-label", "IRS Form 990 yearly filings");
 
   const table = document.createElement("table");
-  table.innerHTML = `
-    <thead>
-      <tr>
-        <th scope="col">Tax Year</th>
-        <th scope="col" class="num">Revenue</th>
-        <th scope="col" class="num">Expenses</th>
-        <th scope="col" class="num">Net Assets</th>
-        <th scope="col" class="num">Reserves</th>
-        <th scope="col" class="num">Filing</th>
-      </tr>
-    </thead>
-  `;
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const [label, isNum] of [
+    ["Tax Year", false],
+    ["Revenue", true],
+    ["Expenses", true],
+    ["Net Assets", true],
+    ["Reserves", true],
+    ["Filing", true],
+  ]) {
+    const thCol = document.createElement("th");
+    thCol.scope = "col";
+    if (isNum) thCol.className = "num";
+    thCol.textContent = label;
+    headRow.append(thCol);
+  }
+  thead.append(headRow);
+  table.append(thead);
   const tbody = document.createElement("tbody");
 
   for (const f of rows) {
@@ -1975,7 +2062,10 @@ function renderOrg990Table(container, filings) {
       a.setAttribute("aria-label", `Open FY${f.tax_year} Form 990 PDF`);
       tdPdf.append(a);
     } else {
-      tdPdf.innerHTML = `<span class="muted">—</span>`;
+      const dash = document.createElement("span");
+      dash.className = "muted";
+      dash.textContent = "—";
+      tdPdf.append(dash);
     }
 
     tr.append(th, tdRev, tdExp, tdNet, tdRes, tdPdf);
@@ -2005,16 +2095,22 @@ function renderOrgGrantsTable(container, org) {
   wrap.setAttribute("aria-label", `Grants to ${org.name}`);
 
   const table = document.createElement("table");
-  table.innerHTML = `
-    <thead>
-      <tr>
-        <th scope="col">Date</th>
-        <th scope="col">Channel &amp; Notes</th>
-        <th scope="col" class="num">Amount</th>
-        <th scope="col" class="num">Edit</th>
-      </tr>
-    </thead>
-  `;
+  const thead = document.createElement("thead");
+  const headRow = document.createElement("tr");
+  for (const [label, isNum] of [
+    ["Date", false],
+    ["Channel & Notes", false],
+    ["Amount", true],
+    ["Edit", true],
+  ]) {
+    const thCol = document.createElement("th");
+    thCol.scope = "col";
+    if (isNum) thCol.className = "num";
+    thCol.textContent = label;
+    headRow.append(thCol);
+  }
+  thead.append(headRow);
+  table.append(thead);
   const tbody = document.createElement("tbody");
 
   for (const g of grants) {
@@ -2335,7 +2431,12 @@ function renderOrgDossier(org) {
     const callout = document.createElement("div");
     callout.className = "audit-empty-callout";
     const msg = document.createElement("div");
-    msg.innerHTML = `<strong>Ready to evaluate ${escapeHtml(merged.name)}?</strong><div class="meta-inline">Run an AI Giving Advisor audit (990 reserves + GiveWell/GWWC/independent reviews) or enter your own 5-axis scorecard.</div>`;
+    const msgTitle = document.createElement("strong");
+    msgTitle.textContent = `Ready to evaluate ${merged.name}?`;
+    const msgSub = document.createElement("div");
+    msgSub.className = "meta-inline";
+    msgSub.textContent = "Run an AI Giving Advisor audit (990 reserves + GiveWell/GWWC/independent reviews) or enter your own 5-axis scorecard.";
+    msg.append(msgTitle, msgSub);
     const acts = document.createElement("div");
     acts.className = "row-inline";
     const aiBtn = document.createElement("button");
@@ -2551,7 +2652,12 @@ function populateOrgModal(org) {
     const empty = document.createElement("div");
     empty.className = "audit-empty-callout";
     const msg = document.createElement("div");
-    msg.innerHTML = `<strong>No audits recorded yet</strong><div class="meta-inline">Run an AI audit or switch to Record Audit to enter a 5-axis scorecard.</div>`;
+    const msgTitle = document.createElement("strong");
+    msgTitle.textContent = "No audits recorded yet";
+    const msgSub = document.createElement("div");
+    msgSub.className = "meta-inline";
+    msgSub.textContent = "Run an AI audit or switch to Record Audit to enter a 5-axis scorecard.";
+    msg.append(msgTitle, msgSub);
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn btn-sm";
@@ -2635,7 +2741,14 @@ function renderProPublicaPicker(candidates, orgId) {
     const row = document.createElement("div");
     row.className = "holding-row";
     const info = document.createElement("div");
-    info.innerHTML = `<div class="strong">${escapeHtml(c.name)}</div><div class="meta-inline num">EIN ${escapeHtml(c.ein_formatted)} · ${escapeHtml([c.city, c.state].filter(Boolean).join(", "))}${c.ntee_code ? ` · NTEE ${escapeHtml(c.ntee_code)}` : ""}</div>`;
+    const nameDiv = document.createElement("div");
+    nameDiv.className = "strong";
+    nameDiv.textContent = c.name || "";
+    const metaDiv = document.createElement("div");
+    metaDiv.className = "meta-inline num";
+    const loc = [c.city, c.state].filter(Boolean).join(", ");
+    metaDiv.textContent = `EIN ${c.ein_formatted || ""} · ${loc}${c.ntee_code ? ` · NTEE ${c.ntee_code}` : ""}`;
+    info.append(nameDiv, metaDiv);
     const pickBtn = document.createElement("button");
     pickBtn.type = "button";
     pickBtn.className = "btn btn-primary btn-sm";
@@ -3364,14 +3477,6 @@ async function sendAdvisorMessage(messageText, extraCtx = {}) {
     $("chat-cancel-btn").hidden = true;
     $("advisor-status").textContent = "";
   }
-}
-
-function escapeHtml(s) {
-  return String(s ?? "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
 }
 
 // ── Event Wiring & Bootstrap ─────────────────────────────────────────────────
@@ -4104,7 +4209,7 @@ function wireEvents() {
       confirmLabel: "Clear All Data",
     });
     if (!ok) return;
-    await apiFetch("/api/sample/clear", { method: "POST" });
+    await apiFetch("/api/sample/clear?force=true", { method: "POST" });
     showToast({ message: "All workspace data cleared." });
     await refreshAll();
   });

@@ -70,6 +70,9 @@ def _run_check(
 
     combined = (proc.stdout or "") + (("\n" + proc.stderr) if proc.stderr else "")
     tail = "\n".join(combined.strip().splitlines()[-20:])
+    if proc.returncode != 0 and name == "pytest" and "no module named pytest" in combined.lower():
+        hint = "Hint: pytest is not installed in this environment. Run: uv pip install -e '.[dev]'"
+        tail = f"{tail}\n{hint}" if tail else hint
     return {
         "name": name,
         "ok": proc.returncode == 0,
@@ -143,7 +146,7 @@ def run_suite_tests(
     if include_root:
         root_checks: list[dict[str, Any]] = []
         ruff_cmd = _find_ruff_cmd(root, root_python)
-        lint_dirs = [d for d in ("suite", "portal", "tests") if (root / d).is_dir()]
+        lint_dirs = [d for d in ("suite", "portal", "host", "tests") if (root / d).is_dir()]
         if ruff_cmd and lint_dirs:
             root_checks.append(_run_check("ruff", [*ruff_cmd, "check", *lint_dirs], cwd=root))
         portal_js = sorted((root / "portal" / "static").glob("*.js")) if (root / "portal" / "static").is_dir() else []
@@ -318,6 +321,25 @@ def run_dev_server(
         spec.activity_env: str(activity_path),
         "APP_SECRET_KEY": secrets.token_hex(32),
     }
+    used_ports = {chosen_port}
+    extra_ports_out: dict[str, int] = {}
+    extra_origins_out: dict[str, str] = {}
+    for extra_key in dict.fromkeys(
+        [*spec.extra_ports.keys(), *spec.extra_port_envs.keys(), *spec.extra_origin_envs.keys()]
+    ):
+        ep = _pick_free_loopback_port()
+        while ep in used_ports:
+            ep = _pick_free_loopback_port()
+        used_ports.add(ep)
+        extra_origin = f"http://127.0.0.1:{ep}"
+        extra_ports_out[extra_key] = ep
+        extra_origins_out[extra_key] = extra_origin
+        port_env_name = spec.extra_port_envs.get(extra_key, "")
+        if port_env_name:
+            env_overrides[port_env_name] = str(ep)
+        origin_env_name = spec.extra_origin_envs.get(extra_key, "")
+        if origin_env_name:
+            env_overrides[origin_env_name] = extra_origin
     if ephemeral:
         env_overrides.update(
             {
@@ -345,6 +367,9 @@ def run_dev_server(
         "command": cmd,
         "env_keys_set": sorted(env_overrides.keys()),
     }
+    if extra_ports_out:
+        info["extra_ports"] = extra_ports_out
+        info["extra_origins"] = extra_origins_out
 
     if dry_run:
         if tmp_dir is not None:
@@ -398,7 +423,13 @@ def run_ui_lab(
 
     factory = app_factory
     if factory is None:
-        from toolbox_core.ui import create_lab_app
+        try:
+            from toolbox_core.ui import create_lab_app
+        except ModuleNotFoundError as exc:
+            raise RuntimeError(
+                f"Missing dependency ({exc.name}) for ui-lab. "
+                "Install dev dependencies with: uv pip install -e '.[dev]'"
+            ) from exc
 
         factory = create_lab_app
 
@@ -431,7 +462,13 @@ def run_ui_lab(
         if uvicorn_runner is not None:
             uvicorn_runner(app, host="127.0.0.1", port=chosen_port)
         else:
-            import uvicorn
+            try:
+                import uvicorn
+            except ModuleNotFoundError as exc:
+                raise RuntimeError(
+                    "uvicorn is not installed in this environment. "
+                    "Install dev dependencies with: uv pip install -e '.[dev]'"
+                ) from exc
 
             uvicorn.run(app, host="127.0.0.1", port=chosen_port)
     except KeyboardInterrupt:
@@ -671,8 +708,8 @@ def run_wake_setup(
         ),
         "portal_deploy": portal_deploy,
         "host_sync_env_install": (
-            f"sudo install -d -m 0750 /etc/wake-hub && "
-            f"sudo install -m 0600 {quoted_env} /etc/wake-hub/sync.env"
+            'sudo install -d -m 0750 -g "$(id -gn)" /etc/wake-hub && '
+            f'sudo install -m 0640 -g "$(id -gn)" {quoted_env} /etc/wake-hub/sync.env'
         ),
         "worker_deploy": format_worker_deploy_command(
             root,

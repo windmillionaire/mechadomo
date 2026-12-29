@@ -2080,7 +2080,7 @@ function openProfileDialog(mode = "edit") {
     const p = state.profile || {};
     $("profile-name-input").value = p.name || "";
     $("profile-spoken-input").value = p.spoken_dialect || "es-MX";
-    $("profile-listening-input").value = p.listening_dialect || "es-ES";
+    $("profile-listening-input").value = p.listening_dialect || p.spoken_dialect || "es-MX";
     $("profile-secondary-input").value = p.secondary_lang || "";
     $("profile-cefr-input").value = p.cefr_level || "A2";
     $("profile-goal-title-input").value = p.goal_title || "";
@@ -2096,7 +2096,7 @@ function fillProfileFieldsFromPreset(presetKey) {
   const p = found?.profile || {
     name: "New Language",
     spoken_dialect: "es-MX",
-    listening_dialect: "es-ES",
+    listening_dialect: "es-MX",
     secondary_lang: "",
     cefr_level: "A2",
     goal_title: "",

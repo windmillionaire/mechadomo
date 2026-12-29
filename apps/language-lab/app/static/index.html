@@ -95,9 +95,9 @@
 
         <div id="advisor-prompts" class="advisor-prompts tb-chip-bar">
           <button type="button" class="tb-chip" data-quick-prompt="Look at my Accent Trouble Log and recent speaking attempts. Propose a targeted 4-phrase minimal-pair or scenario speaking drill plus 5 flashcards to fix my #1 recurring sound issue."><span>Drill trouble spots</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Create 6 practical Barcelona tapas bar &amp; café flashcards that respect my Mexican Spanish speaking style while preparing my ear for Spain Spanish phrases and Catalan menu words."><span>Tapas &amp; café deck</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Let's do a quick live-text Barcelona tapas bar roleplay! Play a friendly waiter in El Born using natural Spain Spanish (including occasional vosotros). Start with one short opening line and wait for my reply."><span>Barcelona roleplay</span></button>
-          <button type="button" class="tb-chip" data-quick-prompt="Quiz me on the top 5 Mexico-to-Spain vocabulary swaps and Catalan survival signs I'll actually see walking around Barcelona, one question at a time."><span>Spain/Catalan quiz</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="Create 6 practical café, dining, and shopping flashcards tailored to my active language profile, level, and spoken/listening dialect."><span>Café &amp; dining deck</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="Let's do a quick live-text café or restaurant roleplay in my target language! Play a friendly local using natural everyday speech for my listening dialect. Start with one short opening line and wait for my reply."><span>Live roleplay</span></button>
+          <button type="button" class="tb-chip" data-quick-prompt="Quiz me on 5 high-frequency everyday expressions, polite requests, and local signs/menu words for my active language profile, one question at a time."><span>Everyday vocab quiz</span></button>
         </div>
 
         <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Ask AI Language Tutor">
@@ -113,7 +113,7 @@
             data-lpignore="true"
             data-bwignore="true"
             data-form-type="other"
-            placeholder="Ask for cards, Barcelona drills, grammar tips, or roleplay... (Enter to send)"
+            placeholder="Ask for cards, speaking drills, grammar tips, or roleplay... (Enter to send)"
           ></textarea>
           <div class="row-between">
             <span id="advisor-status" class="muted tiny" role="status" aria-live="polite">Ready</span>
@@ -193,7 +193,7 @@
 
             <div id="review-empty" class="empty-state" hidden>
               <h2>All caught up for now</h2>
-              <p class="muted">You've cleared every due card in this deck. Ready for a 5-minute Barcelona clip or a live speaking drill?</p>
+              <p class="muted">You've cleared every due card in this deck. Ready for a 5-minute immersion clip or a live speaking drill?</p>
               <div class="row-inline wrap-center">
                 <button type="button" class="btn btn-primary" data-jump-tab="watch"><span>Open Watch Immersion</span></button>
                 <button type="button" class="btn btn-secondary" data-jump-tab="speak"><span>Practice Speaking</span></button>
@@ -244,7 +244,7 @@
                     id="video-search-input"
                     class="tb-input"
                     type="text"
-                    placeholder="Custom YouTube topic (e.g. Barcelona tapas vlog español)..."
+                    placeholder="Custom YouTube topic (e.g. everyday street food vlog)..."
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -350,7 +350,7 @@
                     id="free-target-input"
                     class="tb-input"
                     type="text"
-                    placeholder="e.g. ¿Me pones un café con hielo para llevar, por favor?"
+                    placeholder="e.g. A phrase you want to practice out loud..."
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -536,7 +536,7 @@
               class="tb-textarea"
               rows="3"
               data-autofill-text="true"
-              placeholder="e.g. &quot;¿Me pones un cortado?&quot; or paste notes from a textbook, menu, or sign..."
+              placeholder="e.g. Paste a phrase, vocab list, or notes from a textbook, menu, or sign..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -569,7 +569,7 @@
           <div class="form-grid-2">
             <label class="tb-field" for="card-deck-input">
               <span>Deck</span>
-              <input id="card-deck-input" class="tb-input" type="text" value="Ordering &amp; Tapas" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="card-deck-input" class="tb-input" type="text" value="Everyday Phrases" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
             <label class="tb-field" for="card-type-input">
               <span>Card Type</span>
@@ -598,8 +598,8 @@
             <label class="tb-field" for="card-voice-input">
               <span>TTS Voice Dialect</span>
               <select id="card-voice-input" class="tb-select">
-                <option value="es-MX">Mexican / Neutral Spanish (es-MX)</option>
-                <option value="es-ES">Spain / Barcelona Spanish (es-ES)</option>
+                <option value="es-MX">Latin American Spanish (es-MX)</option>
+                <option value="es-ES">Spain Spanish (es-ES)</option>
                 <option value="ca">Catalan (ca)</option>
                 <option value="fr-FR">French (fr-FR)</option>
                 <option value="ja-JP">Japanese (ja-JP)</option>
@@ -654,13 +654,13 @@
           </label>
           <label class="tb-field" for="profile-listening-input">
             <span>Listening Dialect (Destination Ear)</span>
-            <input id="profile-listening-input" class="tb-input" type="text" placeholder="es-ES" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="profile-listening-input" class="tb-input" type="text" placeholder="es-MX" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
         </div>
         <div class="form-grid-2">
           <label class="tb-field" for="profile-secondary-input">
             <span>Secondary Survival Lang (optional)</span>
-            <input id="profile-secondary-input" class="tb-input" type="text" placeholder="ca (Catalan)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="profile-secondary-input" class="tb-input" type="text" placeholder="e.g. ca (optional)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="tb-field" for="profile-cefr-input">
             <span>CEFR Level</span>
@@ -676,7 +676,7 @@
         <div class="form-grid-2">
           <label class="tb-field" for="profile-goal-title-input">
             <span>Trip / Goal Label</span>
-            <input id="profile-goal-title-input" class="tb-input" type="text" placeholder="Barcelona Trip" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="profile-goal-title-input" class="tb-input" type="text" placeholder="e.g. Summer Trip" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <label class="tb-field" for="profile-goal-date-input">
             <span>Target Date</span>
@@ -728,7 +728,7 @@
               class="tb-textarea"
               rows="3"
               data-autofill-text="true"
-              placeholder="e.g. Ordering vermut and olives in Gràcia, or practicing rolled r vs single-tap r..."
+              placeholder="e.g. Ordering at a neighborhood café, or practicing tricky minimal pairs..."
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -760,7 +760,7 @@
         <div id="drill-manual-fields" class="tb-modal-pane" data-pane="manual" hidden>
           <label class="tb-field" for="drill-title-input">
             <span>Title</span>
-            <input id="drill-title-input" class="tb-input" type="text" required placeholder="e.g. Ordering Vermut in Gràcia" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="drill-title-input" class="tb-input" type="text" required placeholder="e.g. Morning Café Order" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
           <div class="form-grid-2">
             <label class="tb-field" for="drill-category-input">

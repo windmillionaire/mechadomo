@@ -14,7 +14,7 @@ Follow [`docs/INSTALL_WITH_AI.md`](../../../docs/INSTALL_WITH_AI.md) and keep th
 
 ## Hard Safety Rules
 
-1. **Zero secrets in chat or workspace files:** NEVER ask the user to paste `GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID` JSON, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `APP_SECRET_KEY`, `SYNC_TOKEN`, or Sentry DSNs into chat. NEVER write secrets into `.setup/answers.json`, shell flags, or tracked files. NEVER print `.env` contents.
+1. **Zero secrets in chat or workspace files:** NEVER ask the user to paste `GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID` JSON, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `TMDB_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `APP_SECRET_KEY`, `SYNC_TOKEN`, or Sentry DSNs into chat. NEVER write secrets into `.setup/answers.json`, shell flags, or tracked files. NEVER print `.env` contents.
 2. **Always use the one-shot browser vault & secret-safe helpers:**
    - `./setup.sh install --agent` automatically reuses existing sibling app credentials when adding apps, or launches a temporary `127.0.0.1:<port>/vault/<token>` page for any missing credentials, validates the Gemini API key live, writes directly to each selected app's `.env` (`chmod 600`), and shuts down immediately.
    - On SSH/headless hosts, prefer the detached vault (`./setup.sh secrets start --port 0 --no-browser --json` + `./setup.sh secrets status --json`) so tool calls never block while the user opens the forwarded URL.
@@ -42,7 +42,7 @@ Follow [`docs/INSTALL_WITH_AI.md`](../../../docs/INSTALL_WITH_AI.md) and keep th
    - On exit code `3` (`needs_input`), ask for `missing_fields`, update `.setup/answers.json`, and rerun.
    - On exit code `3` (`needs_action`), guide the user through the exact host step in `instructions` — system-level host tasks (sandbox firewall, optional `suite-backup.timer`, optional GCE wake/idle units, or legacy `system` units) are consolidated into one flat, user-auditable `sudo ops/generated/apply-host.sh` — then rerun `resume_command` (live host state is checked automatically).
    - When the browser vault prints its `127.0.0.1` URL, explain what they'll enter and remind them to copy **every listed Authorized JavaScript origin** into Google Auth Platform (**External** audience → **Web application** client — no redirect URI or Google verification review needed for basic Google Identity Services ID-token sign-in). Note `ssh -L <PORT>:127.0.0.1:<PORT> <user>@<host>` on remote SSH installs.
-5. **Offer immediate customization:** If `spending`, `portfolio`, `giving`, `health`, `focus`, or `language` were enabled, transition smoothly to the `toolbox-customize` skill (*"Which banks, credit cards, brokerages, or DAFs do you use? Want me to tailor them right now?"*).
+5. **Offer immediate customization:** If `spending`, `portfolio`, `giving`, `health`, `focus`, `language`, `decisions`, `schedule`, `learn`, or `picks` were enabled, transition smoothly to the `toolbox-customize` skill (*"Which banks, credit cards, brokerages, or DAFs do you use? Want me to tailor them right now?"*).
 6. **Verify & hand off:** Run `./setup.sh doctor --json` and `./setup.sh status --json`, confirm `"ok": true`, and share URLs plus day-to-day commands:
    - Lifecycle: `status`, `start|stop|restart|reload [--app <key>]`, `logs <app>`, `remove --app <key> [--delete-data]`
    - Users & Secrets: `users list|add|remove|promote|demote`, `secrets [run|start|status]`

@@ -4,7 +4,13 @@
  * Create a scoped IndexedDB offline mutation queue for resilient PWA capture
  * while offline or while the host devbox is asleep behind Wake Portal.
  */
-export function createOfflineQueue(dbName = "toolbox-offline-v1", storeName = "pending_actions") {
+export function createOfflineQueue(
+  dbName = "toolbox-offline-v1",
+  storeName = "pending_actions",
+  { userScope = "" } = {},
+) {
+  let activeScope = String(userScope || "").trim().toLowerCase();
+
   function openDb() {
     return new Promise((resolve, reject) => {
       if (typeof window === "undefined" || !("indexedDB" in window)) {
@@ -18,41 +24,68 @@ export function createOfflineQueue(dbName = "toolbox-offline-v1", storeName = "p
           db.createObjectStore(storeName, { keyPath: "client_id" });
         }
       };
-      req.onsuccess = () => resolve(req.result);
+      req.onsuccess = () => {
+        const db = req.result;
+        db.onversionchange = () => db.close();
+        resolve(db);
+      };
       req.onerror = () => reject(req.error);
     });
   }
 
-  async function enqueue(kind, payload = {}, clientId = "") {
+  async function withDb(fn) {
     const db = await openDb();
+    try {
+      return await fn(db);
+    } finally {
+      try {
+        db.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
+  function setUserScope(nextScope) {
+    activeScope = String(nextScope || "").trim().toLowerCase();
+  }
+
+  async function enqueue(kind, payload = {}, clientId = "") {
     const record = {
       client_id: clientId || `tbq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       kind: String(kind),
       payload: payload || {},
+      user_scope: activeScope,
       created_at: new Date().toISOString(),
     };
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(storeName, "readwrite");
-      tx.objectStore(storeName).put(record);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    await withDb(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, "readwrite");
+          tx.objectStore(storeName).put(record);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        }),
+    );
     return record;
   }
 
   async function list() {
     try {
-      const db = await openDb();
-      return await new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, "readonly");
-        const req = tx.objectStore(storeName).getAll();
-        req.onsuccess = () => {
-          const items = req.result || [];
-          items.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
-          resolve(items);
-        };
-        req.onerror = () => reject(req.error);
-      });
+      const items = await withDb(
+        (db) =>
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, "readonly");
+            const req = tx.objectStore(storeName).getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => reject(req.error);
+          }),
+      );
+      const filtered = activeScope
+        ? items.filter((item) => !item.user_scope || item.user_scope === activeScope)
+        : items;
+      filtered.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+      return filtered;
     } catch {
       return [];
     }
@@ -60,25 +93,29 @@ export function createOfflineQueue(dbName = "toolbox-offline-v1", storeName = "p
 
   async function remove(clientIds) {
     if (!clientIds || !clientIds.length) return;
-    const db = await openDb();
-    await new Promise((resolve, reject) => {
-      const tx = db.transaction(storeName, "readwrite");
-      const store = tx.objectStore(storeName);
-      for (const id of clientIds) store.delete(id);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => reject(tx.error);
-    });
+    await withDb(
+      (db) =>
+        new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, "readwrite");
+          const store = tx.objectStore(storeName);
+          for (const id of clientIds) store.delete(id);
+          tx.oncomplete = () => resolve();
+          tx.onerror = () => reject(tx.error);
+        }),
+    );
   }
 
   async function clear() {
     try {
-      const db = await openDb();
-      await new Promise((resolve, reject) => {
-        const tx = db.transaction(storeName, "readwrite");
-        tx.objectStore(storeName).clear();
-        tx.oncomplete = () => resolve();
-        tx.onerror = () => reject(tx.error);
-      });
+      await withDb(
+        (db) =>
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, "readwrite");
+            tx.objectStore(storeName).clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          }),
+      );
     } catch {
       // ignore when IndexedDB unavailable
     }
@@ -89,7 +126,7 @@ export function createOfflineQueue(dbName = "toolbox-offline-v1", storeName = "p
     return items.length;
   }
 
-  return { enqueue, list, remove, clear, count };
+  return { enqueue, list, remove, clear, count, setUserScope };
 }
 
 /** Probe /healthz with redirect:"manual" so Wake Portal 302/530 responses read cleanly as asleep. */

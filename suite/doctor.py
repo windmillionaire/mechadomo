@@ -454,26 +454,28 @@ def run_doctor(
         try:
             bcfg = json.loads(backup_cfg_path.read_text(encoding="utf-8"))
             backend = str(bcfg.get("backend") or "local")
-            if last_backup_path.is_file():
-                last = json.loads(last_backup_path.read_text(encoding="utf-8"))
-                ts = str(last.get("timestamp") or "")
-                age_warn = False
-                if ts:
-                    try:
-                        dt = datetime.fromisoformat(ts)
-                        age_hours = (datetime.now(UTC) - dt).total_seconds() / 3600.0
-                        age_warn = age_hours > 72
-                    except ValueError:
-                        pass
-                status = "warn" if (not last.get("ok") or age_warn) else "ok"
-                detail = f"backend={backend}, last={ts or 'unknown'}, ok={bool(last.get('ok'))}"
-                shared_checks.append(_check("backups", status, detail))
-            else:
-                shared_checks.append(
-                    _check("backups", "warn", f"Configured (backend={backend}) but no backup run recorded yet")
-                )
+            backup_enabled = bool(bcfg.get("enabled", True))
+            if backup_enabled:
+                if last_backup_path.is_file():
+                    last = json.loads(last_backup_path.read_text(encoding="utf-8"))
+                    ts = str(last.get("timestamp") or "")
+                    age_warn = False
+                    if ts:
+                        try:
+                            dt = datetime.fromisoformat(ts)
+                            age_hours = (datetime.now(UTC) - dt).total_seconds() / 3600.0
+                            age_warn = age_hours > 72
+                        except ValueError:
+                            pass
+                    status = "warn" if (not last.get("ok") or age_warn) else "ok"
+                    detail = f"backend={backend}, last={ts or 'unknown'}, ok={bool(last.get('ok'))}"
+                    shared_checks.append(_check("backups", status, detail))
+                else:
+                    shared_checks.append(
+                        _check("backups", "warn", f"Configured (backend={backend}) but no backup run recorded yet")
+                    )
 
-            if bcfg.get("enabled", True) and is_linux:
+            if backup_enabled and is_linux:
                 shared_checks.append(
                     _check_system_unit(
                         "backup_timer",

@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
-import threading
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from toolbox_core.agent_runner import format_sse_event
+from toolbox_core.agent_runner import (
+    ToolboxAgentRunner,
+    format_recovery_transcript,
+    format_sse_event,
+)
 from toolbox_core.auth import (
     AuthError,
     TokenSigner,
@@ -36,7 +38,9 @@ from toolbox_core.proposals import (
 )
 from toolbox_core.runtime import detect_git_release, init_sentry
 from toolbox_core.ui import (
+    _get_dir_version_hash,
     get_ui_version_hash,
+    mount_app_static,
     mount_toolbox_ui,
     sw_response,
     toolbox_ui_head_tags,
@@ -45,7 +49,7 @@ from toolbox_core.ui import (
 from app.agent_runner import PicksAgentRunner
 from app.config import Settings, load_settings
 from app.csv_io import export_csv_text, import_csv_text
-from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, PicksDB
+from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, PicksDB, sanitize_http_url
 from app.picks_ai import (
     deal_recommendations,
     explain_pick_deep_look,
@@ -57,60 +61,12 @@ from app.proposals import PicksProposalContext, build_proposal_registry
 from app.sync_hooks import ExternalSyncManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
-
-_STATIC_MIME_TYPES: dict[str, str] = {
-    ".css": "text/css; charset=utf-8",
-    ".js": "application/javascript; charset=utf-8",
-    ".mjs": "application/javascript; charset=utf-8",
-    ".svg": "image/svg+xml",
-    ".json": "application/json; charset=utf-8",
-    ".html": "text/html; charset=utf-8",
-    ".png": "image/png",
-    ".ico": "image/x-icon",
-    ".webmanifest": "application/manifest+json; charset=utf-8",
-}
-
-_STATIC_HASH_LOCK = threading.Lock()
-_STATIC_HASH_CACHE: tuple[tuple[tuple[str, int, int], ...], str] | None = None
-
-
-def _static_dir_snapshot() -> tuple[tuple[str, int, int], ...]:
-    if not STATIC_DIR.is_dir():
-        return ()
-    entries: list[tuple[str, int, int]] = []
-    for path in sorted(STATIC_DIR.rglob("*")):
-        if not path.is_file():
-            continue
-        try:
-            st = path.stat()
-        except OSError:
-            continue
-        entries.append((path.relative_to(STATIC_DIR).as_posix(), st.st_mtime_ns, st.st_size))
-    return tuple(entries)
+_MAX_PROPOSAL_CACHE = 256
 
 
 def get_app_static_hash() -> str:
     """Deterministic 12-char SHA-256 content hash over ``apps/picks/app/static/`` (zero manual ?v=N)."""
-    global _STATIC_HASH_CACHE
-    snapshot = _static_dir_snapshot()
-    with _STATIC_HASH_LOCK:
-        if _STATIC_HASH_CACHE is not None and _STATIC_HASH_CACHE[0] == snapshot:
-            return _STATIC_HASH_CACHE[1]
-
-    hasher = hashlib.sha256()
-    for rel, _, _ in snapshot:
-        path = STATIC_DIR / rel
-        hasher.update(rel.encode())
-        hasher.update(b"\0")
-        try:
-            hasher.update(path.read_bytes())
-        except OSError:
-            continue
-        hasher.update(b"\0")
-    digest = hasher.hexdigest()[:12]
-    with _STATIC_HASH_LOCK:
-        _STATIC_HASH_CACHE = (snapshot, digest)
-    return digest
+    return _get_dir_version_hash(STATIC_DIR)
 
 
 def _parse_bool_flag(raw: Any, default: bool = True) -> bool:
@@ -348,7 +304,7 @@ def create_app(
     sync_mgr = ExternalSyncManager(cfg.data_dir, db, debounce_seconds=sync_debounce_seconds)
     proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
     runner = agent_runner or PicksAgentRunner(cfg, proposal_registry=proposal_registry)
-    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
+    applied_proposals_cache: OrderedDict[tuple[str, str], dict[str, Any]] = OrderedDict()
 
     if cfg.sentry_backend_dsn:
         init_sentry(
@@ -366,6 +322,7 @@ def create_app(
 
     app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None)
     mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR, "/static")
 
     install_origin_csrf_middleware(
         app,
@@ -402,6 +359,45 @@ def create_app(
 
         raise HTTPException(status_code=401, detail="Sign in required.")
 
+    def _check_usage_limits(user: dict[str, str]) -> None:
+        limits = cfg.effective_limits()
+        app_tok_lim = int(limits.get("app_monthly_token_limit") or 0)
+        app_usd_lim = float(limits.get("app_monthly_usd_limit") or 0.0)
+        if app_tok_lim > 0 or app_usd_lim > 0:
+            app_u = db.monthly_usage(None)
+            if app_tok_lim > 0 and app_u["total_tokens"] >= app_tok_lim:
+                raise HTTPException(status_code=429, detail="Monthly app AI token limit reached.")
+            if app_usd_lim > 0 and app_u["est_usd"] >= app_usd_lim:
+                raise HTTPException(status_code=429, detail="Monthly app AI budget reached.")
+        if user.get("role") != "admin":
+            mem_tok_lim = int(limits.get("member_monthly_token_limit") or 0)
+            mem_usd_lim = float(limits.get("member_monthly_usd_limit") or 0.0)
+            if mem_tok_lim > 0 or mem_usd_lim > 0:
+                mu = db.monthly_usage(user["email"])
+                if mem_tok_lim > 0 and mu["total_tokens"] >= mem_tok_lim:
+                    raise HTTPException(status_code=429, detail="Monthly member AI token limit reached.")
+                if mem_usd_lim > 0 and mu["est_usd"] >= mem_usd_lim:
+                    raise HTTPException(status_code=429, detail="Monthly member AI budget reached.")
+
+    def _record_ai_usage(
+        user_email: str,
+        *,
+        workflow: str,
+        model: str,
+        usage: dict[str, Any] | None,
+        auth_mode: str,
+    ) -> None:
+        clean_mode = (auth_mode or "api_key").strip().lower()
+        if clean_mode == "fallback" and not (usage and any(usage.values())):
+            return
+        db.record_usage(
+            user_email,
+            workflow=workflow,
+            model=model,
+            usage=usage,
+            auth_mode=clean_mode,
+        )
+
     # ── Shared Bootstrap & Auth Boundaries (/api/bootstrap, /api/me, /api/auth/me) ──
 
     register_bootstrap_routes(
@@ -423,41 +419,9 @@ def create_app(
     def healthz() -> JSONResponse:
         return healthz_response(cfg.app_key, cfg.wake_origin)
 
-    @app.get("/static/v/{version}/{path:path}", include_in_schema=False)
-    def static_versioned_asset(version: str, path: str, request: Request) -> Response:
-        raw = str(path or "")
-        if not raw or raw.startswith("/") or "\\" in raw or "\x00" in raw:
-            return Response(status_code=400)
-        posix = PurePosixPath(raw)
-        if any(part in {"..", "."} for part in posix.parts):
-            return Response(status_code=400)
-        root = STATIC_DIR.resolve()
-        candidate = (root / raw).resolve()
-        if not candidate.is_relative_to(root):
-            return Response(status_code=400)
-        if not candidate.is_file():
-            return Response(status_code=404)
-
-        data = candidate.read_bytes()
-        etag = f'W/"{hashlib.sha256(data).hexdigest()[:16]}"'
-        is_current = version == get_app_static_hash()
-        headers = {
-            "ETag": etag,
-            "Cache-Control": "public, max-age=31536000, immutable" if is_current else "no-cache",
-            "X-Content-Type-Options": "nosniff",
-        }
-        inm = request.headers.get("if-none-match") or ""
-        if any(tok.strip().removeprefix("W/") == etag.removeprefix("W/") or tok.strip() == "*" for tok in inm.split(",")):
-            return Response(status_code=304, headers=headers)
-        media_type = _STATIC_MIME_TYPES.get(candidate.suffix.lower(), "application/octet-stream")
-        return Response(content=data, media_type=media_type, headers=headers)
-
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-
     @app.get("/")
     def index_page() -> HTMLResponse:
         ui_hash = get_ui_version_hash()
-        app_hash = get_app_static_hash()
         ui_base = f"/_toolbox/ui/v/{ui_hash}"
         head_tags = toolbox_ui_head_tags(cfg.app_key, include_advisor=True)
         import_map = json.dumps(
@@ -472,8 +436,8 @@ def create_app(
         head_block = f'{head_tags}\n  <script type="importmap">{import_map}</script>'
         raw_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_block)
-        rendered = rendered.replace('href="/static/styles.css"', f'href="/static/v/{app_hash}/styles.css"')
-        rendered = rendered.replace('src="/static/app.js"', f'src="/static/v/{app_hash}/app.js"')
+        rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        rendered = rendered.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
         return HTMLResponse(
             content=rendered,
             headers={"Cache-Control": "no-store"},
@@ -489,7 +453,6 @@ def create_app(
 
     @app.get("/sw.js")
     def service_worker_file() -> Response:
-        app_hash = get_app_static_hash()
         return sw_response(
             cfg.app_key,
             app_static_dir=STATIC_DIR,
@@ -497,8 +460,8 @@ def create_app(
                 "/",
                 "/manifest.json",
                 "/static/icon.svg",
-                f"/static/v/{app_hash}/styles.css",
-                f"/static/v/{app_hash}/app.js",
+                static_url("styles.css"),
+                static_url("app.js"),
             ],
             extra_routes_js='self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/taste", "/api/library", "/api/trails"];',
         )
@@ -593,6 +556,11 @@ def create_app(
             raise HTTPException(status_code=400, detail="Invalid status.")
         if body.rating and body.rating not in VALID_RATINGS:
             raise HTTPException(status_code=400, detail="Rating must be Great, Good, Meh, or Bad.")
+        try:
+            clean_cover = sanitize_http_url(body.cover_url, strict=True, field_name="cover_url")
+            clean_trailer = sanitize_http_url(body.trailer_url, strict=True, field_name="trailer_url")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         hook_active = sync_mgr.hook_path.is_file()
         queue_writeback = hook_active and body.status == "consumed"
         try:
@@ -606,8 +574,8 @@ def create_app(
                 genres=body.genres,
                 subgenre=body.subgenre,
                 description=body.description,
-                cover_url=body.cover_url,
-                trailer_url=body.trailer_url,
+                cover_url=clean_cover,
+                trailer_url=clean_trailer,
                 runtime_or_pages=body.runtime_or_pages,
                 status=body.status,
                 rating=body.rating,
@@ -629,6 +597,7 @@ def create_app(
         body: QuickAddPayload,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
+        _check_usage_limits(user)
         if body.medium not in VALID_MEDIA:
             raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
         clean_title = " ".join(body.title.split())
@@ -648,6 +617,13 @@ def create_app(
             use_admin_subscription=use_admin_sub,
             user_id=user["email"],
             verify_external=body.verify_external,
+        )
+        _record_ai_usage(
+            user["email"],
+            workflow="quick_add",
+            model=str(researched.get("model_used") or ""),
+            usage=researched.get("usage"),
+            auth_mode=str(researched.get("auth_mode") or "api_key"),
         )
 
         hook_active = sync_mgr.hook_path.is_file()
@@ -690,6 +666,7 @@ def create_app(
         request: Request,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
+        _check_usage_limits(user)
         raw_medium, combined_query, verify_external, media_bytes, mime_type, filename = (
             await _parse_research_preview_request(request)
         )
@@ -719,6 +696,13 @@ def create_app(
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        _record_ai_usage(
+            user["email"],
+            workflow="research_preview",
+            model=str(researched.get("model_used") or ""),
+            usage=researched.get("usage"),
+            auth_mode=str(researched.get("auth_mode") or "api_key"),
+        )
 
         resolved_medium = researched.get("medium") or ("movie" if raw_medium == "movie" else "book")
         return {
@@ -750,6 +734,14 @@ def create_app(
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
         updates = body.model_dump(exclude_unset=True)
+        for url_field in ("cover_url", "trailer_url"):
+            if url_field in updates:
+                try:
+                    updates[url_field] = sanitize_http_url(
+                        updates[url_field], strict=True, field_name=url_field
+                    )
+                except ValueError as exc:
+                    raise HTTPException(status_code=400, detail=str(exc)) from exc
         existing = db.get_item(user["email"], item_id)
         if not existing:
             raise HTTPException(status_code=404, detail="Item not found.")
@@ -882,6 +874,7 @@ def create_app(
         body: ExploreStartPayload,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
+        _check_usage_limits(user)
         if body.medium not in VALID_MEDIA:
             raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
         query = body.query.strip()
@@ -903,6 +896,13 @@ def create_app(
             verify_external=body.verify_external,
             use_admin_subscription=use_admin_sub,
             user_id=user["email"],
+        )
+        _record_ai_usage(
+            user["email"],
+            workflow="explore_start",
+            model=str(deal.get("model_used") or ""),
+            usage=deal.get("usage"),
+            auth_mode=str(deal.get("auth_mode") or "api_key"),
         )
         trail = db.create_trail(
             user["email"],
@@ -933,6 +933,7 @@ def create_app(
         body: ExploreRefinePayload,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
+        _check_usage_limits(user)
         trail = db.get_trail(user["email"], body.trail_id)
         if not trail:
             raise HTTPException(status_code=404, detail="Trail not found.")
@@ -984,6 +985,13 @@ def create_app(
             use_admin_subscription=use_admin_sub,
             user_id=user["email"],
         )
+        _record_ai_usage(
+            user["email"],
+            workflow="explore_refine",
+            model=str(deal.get("model_used") or ""),
+            usage=deal.get("usage"),
+            auth_mode=str(deal.get("auth_mode") or "api_key"),
+        )
 
         if body.reroll and parent:
             parent_id = parent.get("parent_step_id", "")
@@ -1021,6 +1029,7 @@ def create_app(
         body: DeepLookPayload,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
+        _check_usage_limits(user)
         if body.medium not in VALID_MEDIA:
             raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
         use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
@@ -1036,6 +1045,13 @@ def create_app(
             description=body.description,
             use_admin_subscription=use_admin_sub,
             user_id=user["email"],
+        )
+        _record_ai_usage(
+            user["email"],
+            workflow="deep_look",
+            model=str(info.get("model_used") or ""),
+            usage=info.get("usage"),
+            auth_mode=str(info.get("auth_mode") or "api_key"),
         )
         return {"deep_look": info}
 
@@ -1111,6 +1127,7 @@ def create_app(
         body: AdvisorChatPayload,
         user: dict[str, str] = Depends(current_user),
     ) -> StreamingResponse:
+        _check_usage_limits(user)
         thread = db.get_advisor_thread(user["email"], thread_id)
         if not thread:
             raise HTTPException(status_code=404, detail="Thread not found.")
@@ -1138,19 +1155,28 @@ def create_app(
         model = cfg.resolve_auto_model(role, "chat")
         effort = cfg.admin_default_effort if role == "admin" else cfg.member_default_effort
 
+        prior_msgs = list(thread.get("messages") or [])
+
+        def _build_recovery_prompt() -> str:
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{msg_text}" if transcript else msg_text
+
         async def event_stream() -> AsyncIterator[str]:
             try:
-                async for ev in runner.stream_turn(
-                    user_id=user["email"],
-                    user_role=role,
-                    scope_id=thread_id,
-                    workspace_dir=workspace_dir,
-                    prompt=msg_text,
-                    conversation_id=str(thread.get("conversation_id") or ""),
-                    model=model,
-                    effort=effort,
-                    active_tab=body.active_tab or "explore",
-                ):
+                stream_kwargs: dict[str, Any] = {
+                    "user_id": user["email"],
+                    "user_role": role,
+                    "scope_id": thread_id,
+                    "workspace_dir": workspace_dir,
+                    "prompt": msg_text,
+                    "conversation_id": str(thread.get("conversation_id") or ""),
+                    "model": model,
+                    "effort": effort,
+                    "active_tab": body.active_tab or "explore",
+                }
+                if isinstance(runner, ToolboxAgentRunner):
+                    stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                async for ev in runner.stream_turn(**stream_kwargs):
                     if ev.get("type") == "done":
                         if ev.get("conversation_id"):
                             db.update_advisor_thread(
@@ -1165,6 +1191,20 @@ def create_app(
                             proposals=list(ev.get("proposals") or []),
                             steps=list(ev.get("steps") or []),
                             model_used=str(ev.get("model") or model),
+                        )
+                        _record_ai_usage(
+                            user["email"],
+                            workflow="advisor_chat",
+                            model=str(ev.get("model") or model),
+                            usage=ev.get("usage") if isinstance(ev.get("usage"), dict) else {},
+                            auth_mode=str(
+                                ev.get("auth_mode")
+                                or (
+                                    "subscription"
+                                    if (role == "admin" and cfg.admin_auth_mode != "api_key")
+                                    else "api_key"
+                                )
+                            ),
                         )
                         yield format_sse_event({**ev, "message": saved_msg})
                     else:
@@ -1183,10 +1223,11 @@ def create_app(
         if not pid:
             return
         db.replace_advisor_proposal(user_email, pid, proposal)
-        applied_proposals_cache[(user_email, pid)] = dict(proposal)
-        if len(applied_proposals_cache) > 400:
-            oldest_key = next(iter(applied_proposals_cache))
-            applied_proposals_cache.pop(oldest_key, None)
+        cache_key = (user_email, pid)
+        applied_proposals_cache[cache_key] = dict(proposal)
+        applied_proposals_cache.move_to_end(cache_key)
+        while len(applied_proposals_cache) > _MAX_PROPOSAL_CACHE:
+            applied_proposals_cache.popitem(last=False)
 
     def _load_proposal_for_user(user_email: str, proposal_id: str) -> dict[str, Any] | None:
         pid = (proposal_id or "").strip()
@@ -1195,8 +1236,12 @@ def create_app(
         found = db.find_advisor_proposal(user_email, pid)
         if found is not None:
             return found[1]
-        cached = applied_proposals_cache.get((user_email, pid))
-        return dict(cached) if cached is not None else None
+        cache_key = (user_email, pid)
+        cached = applied_proposals_cache.get(cache_key)
+        if cached is not None:
+            applied_proposals_cache.move_to_end(cache_key)
+            return dict(cached)
+        return None
 
     @app.post("/api/advisor/apply-proposal")
     def apply_proposal(
@@ -1328,6 +1373,23 @@ def create_app(
             "summary": res.get("summary", ""),
             "refresh_hints": list(res.get("refresh_hints") or []),
             "data": dict(res.get("data") or {}),
+        }
+
+    # ── Admin Usage Summary ───────────────────────────────────────────────────
+
+    @app.get("/api/usage")
+    def get_usage(
+        month: str = Query(default=""),
+        user: dict[str, str] = Depends(current_user),
+    ) -> dict[str, Any]:
+        if user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Admin access required.")
+        app_summary = db.monthly_usage(None, month=month)
+        return {
+            "month": app_summary["month"],
+            "app": app_summary,
+            "users": db.monthly_usage_by_user(month=month),
+            "limits": cfg.effective_limits(),
         }
 
     return app

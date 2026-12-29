@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from pathlib import Path
@@ -66,11 +67,20 @@ def _pick_accent(
     return _JEWEL_PALETTE[0]
 
 
+def _py_docstring(text: str) -> str:
+    """Render a valid single-line triple-quoted Python docstring literal for arbitrary text."""
+    clean = " ".join(text.replace("\\", "\\\\").replace('"""', r'\"\"\"').splitlines())
+    if clean.endswith('"'):
+        clean = clean[:-1] + r'\"'
+    return f'"""{clean}"""'
+
+
 def _render_pyproject(key: str, name: str) -> str:
+    desc_literal = json.dumps(f"{name} — Personal Toolbox app", ensure_ascii=False)
     return (
         '[build-system]\nrequires = ["setuptools>=68"]\nbuild-backend = "setuptools.build_meta"\n\n'
         f'[project]\nname = "toolbox-{key}"\nversion = "0.1.0"\n'
-        f'description = "{name} — Personal Toolbox app"\nrequires-python = ">=3.12"\n'
+        f'description = {desc_literal}\nrequires-python = ">=3.12"\n'
         'dependencies = [\n'
         '    "fastapi>=0.115.0,<1.0", "uvicorn[standard]>=0.30.0,<1.0",\n'
         '    "python-dotenv>=1.0.1,<2.0", "itsdangerous>=2.2.0,<3.0",\n'
@@ -96,6 +106,9 @@ def _render_env_example(key: str, env_prefix: str, port: int, *, include_ai: boo
         "APP_SECRET_KEY=replace-with-64-hex-chars\n"
         f"GOOGLE_OAUTH_CLIENT_ID=\n{ai_line}"
         "ADMIN_EMAILS=admin@example.com\nMEMBER_EMAILS=\nALLOWLIST_FILE=\n"
+        "ADMIN_AUTH_MODE=api_key\nADMIN_GEMINI_DIR=\n"
+        f"{env_prefix}_AGENT_IMAGE=study-agent:latest\n"
+        f"{env_prefix}_SANDBOX_NETWORK=study_sandbox_net\n"
         f"WAKE_ORIGIN=\nBASE_DOMAIN=\n{env_prefix}_DEV_BYPASS_EMAIL=\n{env_prefix}_ACTIVITY_FILE=\n"
     )
 
@@ -103,9 +116,10 @@ def _render_env_example(key: str, env_prefix: str, port: int, *, include_ai: boo
 def _render_config_py(
     key: str, name: str, tagline: str, env_prefix: str, port: int, *, include_ai: bool
 ) -> str:
+    doc = _py_docstring(f"Configuration loader for {name} (backed by toolbox_core).")
     ai_field = '    gemini_api_key: str = ""\n' if include_ai else ""
     ai_arg = '        gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),\n' if include_ai else ""
-    return f'''"""Configuration loader for {name} (backed by toolbox_core)."""
+    return f'''{doc}
 
 from __future__ import annotations
 
@@ -141,6 +155,11 @@ class Settings:
     data_dir: Path
     db_path: Path
     activity_file: Path
+    admin_auth_mode: str = "api_key"
+    admin_gemini_dir: Path | None = None
+    agent_image: str = "study-agent:latest"
+    sandbox_network: str = "study_sandbox_net"
+    users_dir: Path | None = None
 {ai_field}
     @property
     def secure_cookies(self) -> bool:
@@ -169,6 +188,7 @@ def load_settings(app_dir: Path | None = None) -> Settings:
     data_dir = Path(os.environ.get(f"{{ENV_PREFIX}}_DATA_DIR") or os.environ.get("DATA_DIR") or str(base / "data")).expanduser()
     db_path = Path(os.environ.get(f"{{ENV_PREFIX}}_DB_PATH") or os.environ.get("DB_PATH") or str(data_dir / f"{{APP_KEY}}.db")).expanduser()
     al_raw, act_raw = os.environ.get("ALLOWLIST_FILE", "").strip(), os.environ.get(f"{{ENV_PREFIX}}_ACTIVITY_FILE", "").strip()
+    admin_gemini_raw = os.environ.get("ADMIN_GEMINI_DIR", "").strip()
     return Settings(
         app_key=APP_KEY, app_name=APP_NAME, tagline=APP_TAGLINE, port=port,
         origin=os.environ.get(f"{{ENV_PREFIX}}_ORIGIN", f"http://127.0.0.1:{{port}}").strip().rstrip("/"),
@@ -181,12 +201,19 @@ def load_settings(app_dir: Path | None = None) -> Settings:
         dev_bypass_email=(os.environ.get(f"{{ENV_PREFIX}}_DEV_BYPASS_EMAIL") or os.environ.get("DEV_BYPASS_EMAIL") or "").strip().lower(),
         data_dir=data_dir, db_path=db_path,
         activity_file=Path(act_raw).expanduser() if act_raw else default_activity_file(APP_KEY),
+        admin_auth_mode=os.environ.get("ADMIN_AUTH_MODE", "api_key").strip().lower() or "api_key",
+        admin_gemini_dir=Path(admin_gemini_raw).expanduser() if admin_gemini_raw else None,
+        agent_image=os.environ.get(f"{{ENV_PREFIX}}_AGENT_IMAGE", "study-agent:latest").strip() or "study-agent:latest",
+        sandbox_network=os.environ.get(f"{{ENV_PREFIX}}_SANDBOX_NETWORK", "study_sandbox_net").strip() or "study_sandbox_net",
+        users_dir=data_dir / "users",
 {ai_arg}    )
 '''
 
 
 def _render_prompts_py(key: str, name: str) -> str:
-    return f'''"""Canonical ProposalRegistry and prompt builder for {name}."""
+    doc = _py_docstring(f"Canonical ProposalRegistry and prompt builder for {name}.")
+    advisor_intro = f"You are the {name} AI Advisor. Help the user manage their entries clearly and propose structured changes when helpful."
+    return f'''{doc}
 
 from __future__ import annotations
 
@@ -229,16 +256,18 @@ def build_proposal_registry(db_path: Path) -> ProposalRegistry:
     return registry
 
 
-def build_system_prompt(registry: ProposalRegistry) -> str:
-    return "You are the {name} AI Advisor.\\n\\n" + registry.render_prompt_instructions(FENCE_TAG)
+def build_system_prompt() -> str:
+    return {advisor_intro!r}
 '''
 
 
 def _render_main_py(key: str, name: str, template: str) -> str:
+    doc = _py_docstring(f"FastAPI entrypoint for {name} ({template} template powered by toolbox_core).")
     is_advisor = template == "advisor"
     is_studio = template == "studio"
     include_advisor_css = is_advisor or is_studio
 
+    hashlib_import = "import hashlib\n" if is_advisor else ""
     abc_import = "AsyncIterator, Callable" if (is_advisor or is_studio) else "Callable"
     resp_import = (
         "FileResponse, HTMLResponse, JSONResponse, StreamingResponse"
@@ -357,16 +386,27 @@ def _render_main_py(key: str, name: str, template: str) -> str:
 
     @app.post("/api/advisor/stream")
     async def stream_advisor(body: AdvisorPromptPayload, user: dict[str, str] = Depends(current_user)) -> StreamingResponse:
-        prompt = f"{build_system_prompt(registry)}\\n\\nUser: {body.message.strip()}"
+        prompt = f"{build_system_prompt()}\\n\\nUser: {body.message.strip()}"
+        ws_slug = hashlib.sha256(user["email"].encode("utf-8")).hexdigest()[:16]
+        ws_dir = cfg.data_dir / "advisor-workspaces" / ws_slug
+        ws_dir.mkdir(parents=True, exist_ok=True)
 
         async def _events() -> AsyncIterator[str]:
             async for ev in runner.stream_turn(
-                prompt=prompt, scope_id=f"{user['email']}:advisor",
-                user_email=user["email"], user_role=user["role"], model=body.model,
+                prompt=prompt,
+                scope_id=f"{user['email']}:advisor",
+                user_id=user["email"],
+                user_role=user["role"],
+                workspace_dir=ws_dir,
+                model=body.model,
             ):
                 yield format_sse_event(ev)
 
-        return StreamingResponse(_events(), media_type="text/event-stream")
+        return StreamingResponse(
+            _events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/advisor/cancel")
     async def cancel_advisor(user: dict[str, str] = Depends(current_user)) -> dict[str, bool]:
@@ -374,27 +414,51 @@ def _render_main_py(key: str, name: str, template: str) -> str:
 '''
     elif is_studio:
         ai_routes = '''
+    def _require_workspace(workspace_id: int, user_email: str) -> dict[str, Any]:
+        with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute(
+                "SELECT id, title, created_at FROM workspaces WHERE id = ? AND user_email = ?",
+                (workspace_id, user_email),
+            ).fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Workspace not found.")
+        return dict(row)
+
     @app.post("/api/workspaces/{workspace_id}/turns")
     async def stream_turn(workspace_id: int, body: StudioTurnPayload, user: dict[str, str] = Depends(current_user)) -> StreamingResponse:
+        _require_workspace(workspace_id, user["email"])
         ws_dir = cfg.data_dir / "workspaces" / str(workspace_id)
         ws_dir.mkdir(parents=True, exist_ok=True)
 
         async def _events() -> AsyncIterator[str]:
             async for ev in runner.stream_turn(
-                prompt=body.message.strip(), workspace_dir=ws_dir,
+                prompt=body.message.strip(),
+                workspace_dir=ws_dir,
                 scope_id=f"{user['email']}:ws:{workspace_id}",
-                user_email=user["email"], user_role=user["role"], model=body.model,
+                user_id=user["email"],
+                user_role=user["role"],
+                model=body.model,
             ):
                 yield format_sse_event(ev)
 
-        return StreamingResponse(_events(), media_type="text/event-stream")
+        return StreamingResponse(
+            _events(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    @app.post("/api/workspaces/{workspace_id}/cancel")
+    async def cancel_turn(workspace_id: int, user: dict[str, str] = Depends(current_user)) -> dict[str, bool]:
+        _require_workspace(workspace_id, user["email"])
+        return {"ok": True, "cancelled": await runner.cancel(f"{user['email']}:ws:{workspace_id}")}
 '''
 
-    return f'''"""FastAPI entrypoint for {name} ({template} template powered by toolbox_core)."""
+    return f'''{doc}
 
 from __future__ import annotations
 
-import sqlite3
+{hashlib_import}import sqlite3
 from collections.abc import {abc_import}
 from datetime import UTC, datetime
 from pathlib import Path
@@ -536,7 +600,8 @@ app = create_app()
 
 
 def _render_run_server_py(name: str) -> str:
-    return f'''"""Loopback uvicorn launcher for {name}."""
+    doc = _py_docstring(f"Loopback uvicorn launcher for {name}.")
+    return f'''{doc}
 
 from __future__ import annotations
 
@@ -570,7 +635,8 @@ def _render_manifest_json(name: str, tagline: str) -> str:
 
 
 def _render_index_html_minimal(name: str, tagline: str) -> str:
-    subtitle = tagline or f"Private {name} workspace"
+    safe_name = html.escape(name)
+    safe_subtitle = html.escape(tagline or f"Private {name} workspace")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -579,7 +645,7 @@ def _render_index_html_minimal(name: str, tagline: str) -> str:
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
-  <title>{name}</title>
+  <title>{safe_name}</title>
   <link rel="manifest" href="/manifest.json">
   <!-- toolbox:ui-head -->
   <link rel="stylesheet" href="/static/styles.css">
@@ -589,15 +655,15 @@ def _render_index_html_minimal(name: str, tagline: str) -> str:
 <body>
   <div id="auth-gate" class="auth-gate" hidden>
     <main class="auth-card">
-      <h1 id="auth-title">{name}</h1>
-      <p class="muted">{subtitle}</p>
+      <h1 id="auth-title">{safe_name}</h1>
+      <p class="muted">{safe_subtitle}</p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="auth-error" class="banner banner-error" role="alert" hidden></div>
     </main>
   </div>
   <div id="app-shell" class="app-shell" hidden>
     <header class="topbar">
-      <div class="topbar-left"><h1 class="brand-name">{name}</h1></div>
+      <div class="topbar-left"><h1 class="brand-name">{safe_name}</h1></div>
       <div class="topbar-right"><tb-suite-menu id="suite-menu"></tb-suite-menu></div>
     </header>
     <main class="minimal-main">
@@ -619,7 +685,8 @@ def _render_index_html_minimal(name: str, tagline: str) -> str:
 
 
 def _render_index_html_advisor(name: str, tagline: str) -> str:
-    subtitle = tagline or f"Private {name} workspace"
+    safe_name = html.escape(name)
+    safe_subtitle = html.escape(tagline or f"Private {name} workspace")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -628,7 +695,7 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
-  <title>{name}</title>
+  <title>{safe_name}</title>
   <link rel="manifest" href="/manifest.json">
   <!-- toolbox:ui-head -->
   <link rel="stylesheet" href="/static/styles.css">
@@ -638,8 +705,8 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
 <body>
   <div id="auth-gate" class="auth-gate" hidden>
     <main class="auth-card">
-      <h1 id="auth-title">{name}</h1>
-      <p class="muted">{subtitle}</p>
+      <h1 id="auth-title">{safe_name}</h1>
+      <p class="muted">{safe_subtitle}</p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="auth-error" class="banner banner-error" role="alert" hidden></div>
     </main>
@@ -651,7 +718,7 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
                 aria-expanded="true" aria-label="Toggle AI Advisor" title="AI Advisor (Ctrl/Cmd+.)">
           <tb-icon name="robot" size="18"></tb-icon>
         </button>
-        <h1 class="brand-name">{name}</h1>
+        <h1 class="brand-name">{safe_name}</h1>
       </div>
       <div class="topbar-right">
         <button id="add-item-btn" type="button" class="btn-icon" aria-label="Add entry with Autofill" title="Add entry">
@@ -673,6 +740,7 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
           <textarea id="advisor-input" class="chat-input" rows="2" placeholder="Ask AI Advisor…"
                     autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
           <button id="advisor-send-btn" type="submit" class="btn btn-primary btn-sm"><span>Send</span></button>
+          <button id="advisor-stop-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Stop</span></button>
         </form>
       </aside>
       <div id="advisor-resizer" class="pane-resizer" role="separator" aria-orientation="vertical" tabindex="0"></div>
@@ -706,7 +774,8 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
 
 
 def _render_index_html_studio(name: str, tagline: str) -> str:
-    subtitle = tagline or f"Private {name} Studio"
+    safe_name = html.escape(name)
+    safe_subtitle = html.escape(tagline or f"Private {name} Studio")
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -715,7 +784,7 @@ def _render_index_html_studio(name: str, tagline: str) -> str:
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
-  <title>{name}</title>
+  <title>{safe_name}</title>
   <link rel="manifest" href="/manifest.json">
   <!-- toolbox:ui-head -->
   <link rel="stylesheet" href="/static/styles.css">
@@ -725,8 +794,8 @@ def _render_index_html_studio(name: str, tagline: str) -> str:
 <body>
   <div id="auth-gate" class="auth-gate" hidden>
     <main class="auth-card">
-      <h1 id="auth-title">{name}</h1>
-      <p class="muted">{subtitle}</p>
+      <h1 id="auth-title">{safe_name}</h1>
+      <p class="muted">{safe_subtitle}</p>
       <div id="google-signin-slot" class="google-slot"></div>
       <div id="auth-error" class="banner banner-error" role="alert" hidden></div>
     </main>
@@ -738,7 +807,7 @@ def _render_index_html_studio(name: str, tagline: str) -> str:
                 aria-label="Toggle workspaces sidebar" title="Toggle sidebar (Ctrl/Cmd+B)">
           <tb-icon name="sidebar"></tb-icon>
         </button>
-        <h1 class="brand-name">{name}</h1>
+        <h1 class="brand-name">{safe_name}</h1>
       </div>
       <div class="topbar-right"><tb-suite-menu id="suite-menu"></tb-suite-menu></div>
     </header>
@@ -757,6 +826,7 @@ def _render_index_html_studio(name: str, tagline: str) -> str:
           <textarea id="studio-input" class="chat-input" rows="2" placeholder="Ask Studio…"
                     autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
           <button id="studio-send-btn" type="submit" class="btn btn-primary btn-sm"><span>Send</span></button>
+          <button id="studio-stop-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Stop</span></button>
         </form>
       </section>
       <div id="pane-resizer" class="pane-resizer" role="separator" aria-orientation="vertical" tabindex="0"></div>
@@ -776,10 +846,13 @@ def _render_styles_css(accent_light: str, accent_dark: str, accent_dark_fg: str,
         "  .studio-sidebar { padding: 0.75rem; background: var(--surface); border-right: 1px solid var(--border); overflow-y: auto; }\n"
         "  .studio-chat-pane { display: flex; flex-direction: column; min-block-size: 0; background: var(--bg); }\n"
         "  .studio-right-pane { padding: 1rem; overflow-y: auto; background: var(--surface); }\n"
+        '  .workspace-select-btn { flex: 1; justify-content: flex-start; text-align: left; }\n'
+        '  .workspace-select-btn[aria-current="true"] { font-weight: 600; color: var(--accent); }\n'
         if template == "studio"
         else "  .minimal-main, .main-card { max-inline-size: 760px; inline-size: 100%; margin: 1.5rem auto; padding-inline: 1rem; }\n"
         "  .advisor-head { display: flex; align-items: center; justify-content: space-between; padding: 0.65rem 0.85rem; border-bottom: 1px solid var(--border); }\n"
         "  .advisor-title { display: inline-flex; align-items: center; gap: 0.4rem; font-weight: 600; }\n"
+        "  .chat-proposals { display: flex; flex-direction: column; gap: 0.5rem; margin-top: 0.5rem; }\n"
     )
     return f"""/* App-specific styles layered cleanly over @layer toolbox.* */
 @layer app {{
@@ -791,91 +864,225 @@ def _render_styles_css(accent_light: str, accent_dark: str, accent_dark_fg: str,
 """
 
 
-def _render_app_js(key: str, template: str) -> str:
-    if template == "studio":
-        return """const uiBase = document.querySelector('meta[name="toolbox-ui-base"]')?.content || "/_toolbox/ui";
-const $ = (id) => document.getElementById(id);
-
-async function boot() {
-  const ui = await import(`${uiBase}/ui.js`);
-  let publicConfig = null;
-  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-
-  ui.initPaneResizer?.({ resizer: $("pane-resizer"), container: $("studio-workspace"), mode: "percent", cssVar: "--chat-pane-pct" });
-  $("sidebar-toggle-btn")?.addEventListener("click", () => {
-    const collapsed = $("studio-workspace").classList.toggle("sidebar-collapsed");
-    $("sidebar-toggle-btn").setAttribute("aria-expanded", String(!collapsed));
-  });
-
-  const showAuthGate = () => {
-    $("app-shell").hidden = true;
-    $("auth-gate").hidden = false;
-    ui.initGoogleSignIn({
-      slot: $("google-signin-slot"),
-      clientId: publicConfig?.google_oauth_client_id || "",
-      onCredential: async (credential) => {
-        $("auth-error").hidden = true;
-        const r = await fetch("/api/auth/google", {
-          method: "POST", credentials: "same-origin",
-          headers: { "Content-Type": "application/json" }, body: JSON.stringify({ credential }),
-        });
-        if (!r.ok) { $("auth-error").textContent = (await r.json().catch(() => ({}))).detail || "Sign-in failed."; $("auth-error").hidden = false; return; }
-        await enterApp(await r.json());
-      },
-    });
-  };
-
-  const loadWorkspaces = async () => {
-    const r = await fetch("/api/workspaces", { credentials: "same-origin", cache: "no-store" });
-    if (!r.ok) return;
-    $("workspace-list").textContent = "";
-    for (const ws of (await r.json()).workspaces || []) {
-      const li = document.createElement("li");
-      li.textContent = ws.title;
-      $("workspace-list").append(li);
+_SSE_READER_JS = """async function readSSEStream(response, onEvent) {
+  const reader = response.body?.getReader();
+  if (!reader) return;
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let eventName = "";
+  let dataLines = [];
+  const dispatch = () => {
+    if (!dataLines.length) { eventName = ""; return; }
+    const raw = dataLines.join("\\n");
+    dataLines = [];
+    const typeHint = eventName;
+    eventName = "";
+    try {
+      const parsed = JSON.parse(raw);
+      onEvent(parsed.type || typeHint || "message", parsed);
+    } catch {
+      onEvent(typeHint || "message", { text: raw });
     }
   };
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split(/\\r?\\n/);
+    buffer = lines.pop() ?? "";
+    for (const line of lines) {
+      if (line === "") dispatch();
+      else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    }
+  }
+  if (buffer.trim() && buffer.startsWith("data:")) dataLines.push(buffer.slice(5).trimStart());
+  dispatch();
+}
+"""
 
-  const enterApp = async (payload) => {
+
+def _render_app_js(key: str, template: str) -> str:
+    if template == "studio":
+        return f"""const uiBase = document.querySelector('meta[name="toolbox-ui-base"]')?.content || "/_toolbox/ui";
+const $ = (id) => document.getElementById(id);
+
+{_SSE_READER_JS}
+async function boot() {{
+  const ui = await import(`${{uiBase}}/ui.js`);
+  let publicConfig = null;
+  let activeWorkspaceId = null;
+  let studioStreaming = false;
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {{}});
+
+  ui.initPaneResizer?.({{ resizer: $("pane-resizer"), container: $("studio-workspace"), mode: "percent", cssVar: "--chat-pane-pct" }});
+  $("sidebar-toggle-btn")?.addEventListener("click", () => {{
+    const collapsed = $("studio-workspace").classList.toggle("sidebar-collapsed");
+    $("sidebar-toggle-btn").setAttribute("aria-expanded", String(!collapsed));
+  }});
+
+  const showAuthGate = () => {{
+    $("app-shell").hidden = true;
+    $("auth-gate").hidden = false;
+    ui.initGoogleSignIn({{
+      slot: $("google-signin-slot"),
+      clientId: publicConfig?.google_oauth_client_id || "",
+      onCredential: async (credential) => {{
+        $("auth-error").hidden = true;
+        const r = await fetch("/api/auth/google", {{
+          method: "POST", credentials: "same-origin",
+          headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ credential }}),
+        }});
+        if (!r.ok) {{ $("auth-error").textContent = (await r.json().catch(() => ({{}}))).detail || "Sign-in failed."; $("auth-error").hidden = false; return; }}
+        await enterApp(await r.json());
+      }},
+    }});
+  }};
+
+  const loadWorkspaces = async () => {{
+    const r = await fetch("/api/workspaces", {{ credentials: "same-origin", cache: "no-store" }});
+    if (!r.ok) return;
+    const workspaces = (await r.json()).workspaces || [];
+    if (!workspaces.some((w) => w.id === activeWorkspaceId)) {{
+      activeWorkspaceId = workspaces.length ? workspaces[0].id : null;
+    }}
+    $("workspace-list").textContent = "";
+    for (const ws of workspaces) {{
+      const li = document.createElement("li");
+      const selBtn = document.createElement("button");
+      selBtn.type = "button";
+      selBtn.className = "btn btn-ghost btn-sm workspace-select-btn";
+      selBtn.textContent = ws.title;
+      if (ws.id === activeWorkspaceId) selBtn.setAttribute("aria-current", "true");
+      selBtn.addEventListener("click", () => {{
+        activeWorkspaceId = ws.id;
+        $("studio-messages").textContent = "";
+        for (const btn of $("workspace-list").querySelectorAll(".workspace-select-btn")) {{
+          btn.removeAttribute("aria-current");
+        }}
+        selBtn.setAttribute("aria-current", "true");
+      }});
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn-icon btn-icon-ghost btn-icon-danger";
+      del.setAttribute("aria-label", `Delete ${{ws.title}}`);
+      del.append(ui.tbIcon("close"));
+      del.addEventListener("click", () => {{
+        li.remove();
+        if (activeWorkspaceId === ws.id) activeWorkspaceId = null;
+        ui.showUndoToast("Workspace removed", {{
+          onUndo: () => loadWorkspaces(),
+          onCommit: () => fetch(`/api/workspaces/${{ws.id}}`, {{ method: "DELETE", credentials: "same-origin", keepalive: true }}),
+        }});
+      }});
+      li.append(selBtn, del);
+      $("workspace-list").append(li);
+    }}
+  }};
+
+  const enterApp = async (payload) => {{
     $("suite-menu")?.setSuite?.(payload.suite, payload.user);
     $("auth-gate").hidden = true;
     $("app-shell").hidden = false;
     await loadWorkspaces();
-  };
+  }};
 
-  $("suite-menu")?.addEventListener("tb-logout", async () => {
-    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+  $("suite-menu")?.addEventListener("tb-logout", async () => {{
+    await fetch("/api/auth/logout", {{ method: "POST", credentials: "same-origin" }}).catch(() => {{}});
     showAuthGate();
-  });
-  $("workspace-form").addEventListener("submit", async (e) => {
+  }});
+  $("workspace-form").addEventListener("submit", async (e) => {{
     e.preventDefault();
     const title = $("workspace-title-input").value.trim();
     if (!title) return;
-    const r = await fetch("/api/workspaces", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title }) });
-    if (r.ok) { $("workspace-title-input").value = ""; ui.showToast("Workspace created", { tone: "ok" }); await loadWorkspaces(); }
-  });
-  $("studio-form").addEventListener("submit", (e) => {
+    const r = await fetch("/api/workspaces", {{ method: "POST", credentials: "same-origin", headers: {{ "Content-Type": "application/json" }}, body: JSON.stringify({{ title }}) }});
+    if (r.ok) {{
+      const created = await r.json();
+      if (created?.workspace?.id) activeWorkspaceId = created.workspace.id;
+      $("workspace-title-input").value = "";
+      ui.showToast("Workspace created", {{ tone: "ok" }});
+      await loadWorkspaces();
+    }}
+  }});
+  $("studio-stop-btn").addEventListener("click", async () => {{
+    if (!activeWorkspaceId) return;
+    await fetch(`/api/workspaces/${{activeWorkspaceId}}/cancel`, {{ method: "POST", credentials: "same-origin" }}).catch(() => {{}});
+  }});
+  $("studio-form").addEventListener("submit", async (e) => {{
     e.preventDefault();
+    if (studioStreaming) return;
     const msg = $("studio-input").value.trim();
     if (!msg) return;
-    const b = document.createElement("div");
-    b.className = "chat-msg chat-msg-user";
-    b.textContent = msg;
-    $("studio-messages").append(b);
+    if (!activeWorkspaceId) {{
+      ui.showToast("Create or select a workspace first.", {{ tone: "warn" }});
+      return;
+    }}
+    const userBubble = document.createElement("div");
+    userBubble.className = "chat-msg chat-msg-user";
+    userBubble.textContent = msg;
+    const assistantBubble = document.createElement("div");
+    assistantBubble.className = "chat-msg chat-msg-assistant";
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "chat-body";
+    assistantBubble.append(bodyEl);
+    $("studio-messages").append(userBubble, assistantBubble);
     $("studio-input").value = "";
-  });
 
-  const cfgResp = await fetch("/api/public-config", { cache: "no-store" }).catch(() => null);
-  if (cfgResp?.ok) { publicConfig = await cfgResp.json(); document.title = publicConfig.app_name; $("auth-title").textContent = publicConfig.app_name; }
+    studioStreaming = true;
+    $("studio-send-btn").disabled = true;
+    $("studio-stop-btn").hidden = false;
+    let fullText = "";
+    try {{
+      const resp = await fetch(`/api/workspaces/${{activeWorkspaceId}}/turns`, {{
+        method: "POST",
+        credentials: "same-origin",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ message: msg }}),
+      }});
+      if (!resp.ok) {{
+        const detail = (await resp.json().catch(() => ({{}}))).detail || "Studio turn failed.";
+        bodyEl.textContent = detail;
+        ui.showToast(detail, {{ tone: "danger" }});
+        return;
+      }}
+      await readSSEStream(resp, (evType, ev) => {{
+        if (evType === "text_delta") {{
+          fullText += String(ev.text || "");
+          ui.renderMarkdown(bodyEl, fullText);
+        }} else if (evType === "done") {{
+          const finalTxt = ev.clean_text ?? ev.content ?? fullText;
+          if (finalTxt) ui.renderMarkdown(bodyEl, finalTxt);
+        }} else if (evType === "error") {{
+          const errMsg = ev.message || ev.error || "Studio turn failed.";
+          bodyEl.textContent = errMsg;
+          ui.showToast(errMsg, {{ tone: "danger" }});
+        }} else if (evType === "status" && ev.status === "cancelled" && !fullText) {{
+          bodyEl.textContent = "Stopped.";
+        }}
+      }});
+    }} catch {{
+      bodyEl.textContent = "Connection error while streaming.";
+      ui.showToast("Connection error while streaming.", {{ tone: "danger" }});
+    }} finally {{
+      studioStreaming = false;
+      $("studio-send-btn").disabled = false;
+      $("studio-stop-btn").hidden = true;
+    }}
+  }});
+
+  const cfgResp = await fetch("/api/public-config", {{ cache: "no-store" }}).catch(() => null);
+  if (cfgResp?.ok) {{ publicConfig = await cfgResp.json(); document.title = publicConfig.app_name; $("auth-title").textContent = publicConfig.app_name; }}
   const bootPayload = await ui.fetchBootstrap();
   if (bootPayload?.authenticated) await enterApp(bootPayload);
   else showAuthGate();
-}
+}}
 boot();
 """
 
+    sse_helper = f"\n{_SSE_READER_JS}" if template == "advisor" else ""
     advisor_wire = (
-        f"""  ui.initAdvisorDrawer?.({{
+        f"""  let advisorStreaming = false;
+  ui.initAdvisorDrawer?.({{
     layout: $("workspace-layout"), pane: $("advisor-pane"), scrim: $("advisor-scrim"),
     toggleBtn: $("toggle-advisor-btn"), closeBtn: $("advisor-close-btn"),
     appShell: $("app-shell"), storageKeyOpen: "{key}.advisorOpen",
@@ -903,15 +1110,117 @@ boot();
     if (r.ok) {{ inp.value = ""; $("item-modal").close(); ui.showToast("Saved", {{ tone: "ok" }}); await loadItems(); }}
   }});
   $("suite-menu")?.addEventListener("tb-shortcuts", () => shortcutsCtrl?.open?.());
-  $("advisor-form")?.addEventListener("submit", (e) => {{
+  $("advisor-stop-btn")?.addEventListener("click", async () => {{
+    await fetch("/api/advisor/cancel", {{ method: "POST", credentials: "same-origin" }}).catch(() => {{}});
+  }});
+  $("advisor-form")?.addEventListener("submit", async (e) => {{
     e.preventDefault();
+    if (advisorStreaming) return;
     const msg = $("advisor-input").value.trim();
     if (!msg) return;
-    const b = document.createElement("div");
-    b.className = "chat-msg chat-msg-user";
-    b.textContent = msg;
-    $("advisor-messages").append(b);
+    const userBubble = document.createElement("div");
+    userBubble.className = "chat-msg chat-msg-user";
+    userBubble.textContent = msg;
+    const assistantBubble = document.createElement("div");
+    assistantBubble.className = "chat-msg chat-msg-assistant";
+    const bodyEl = document.createElement("div");
+    bodyEl.className = "chat-body";
+    const proposalsEl = document.createElement("div");
+    proposalsEl.className = "chat-proposals";
+    assistantBubble.append(bodyEl, proposalsEl);
+    $("advisor-messages").append(userBubble, assistantBubble);
     $("advisor-input").value = "";
+
+    advisorStreaming = true;
+    $("advisor-send-btn").disabled = true;
+    $("advisor-stop-btn").hidden = false;
+    let fullText = "";
+    let buildingCard = null;
+    try {{
+      const resp = await fetch("/api/advisor/stream", {{
+        method: "POST",
+        credentials: "same-origin",
+        headers: {{ "Content-Type": "application/json" }},
+        body: JSON.stringify({{ message: msg }}),
+      }});
+      if (!resp.ok) {{
+        const detail = (await resp.json().catch(() => ({{}}))).detail || "Advisor request failed.";
+        bodyEl.textContent = detail;
+        ui.showToast(detail, {{ tone: "danger" }});
+        return;
+      }}
+      await readSSEStream(resp, (evType, ev) => {{
+        if (evType === "text_delta") {{
+          fullText += String(ev.text || "");
+          ui.renderMarkdown(bodyEl, fullText);
+        }} else if (evType === "proposal_building") {{
+          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
+          if (ev.building) {{
+            buildingCard = ui.renderProposalCard({{ state: "building", title: (ev.titles || [])[0] || "" }});
+            proposalsEl.append(buildingCard);
+          }}
+        }} else if (evType === "proposals") {{
+          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
+          for (const prop of ev.items || []) {{
+            const card = ui.renderProposalCard(prop, {{
+              onApply: async (p) => {{
+                const r = await fetch("/api/advisor/proposals/apply", {{
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: {{ "Content-Type": "application/json" }},
+                  body: JSON.stringify({{ proposal: p }}),
+                }});
+                const data = await r.json().catch(() => ({{}}));
+                if (!r.ok) {{
+                  ui.showToast(data.detail || "Apply failed", {{ tone: "danger" }});
+                  throw new Error(data.detail || "Apply failed");
+                }}
+                if (data.proposal) Object.assign(p, data.proposal);
+                ui.showToast(data.summary || "Applied", {{ tone: "ok" }});
+                await loadItems();
+              }},
+              onUndo: async (p) => {{
+                const r = await fetch("/api/advisor/proposals/undo", {{
+                  method: "POST",
+                  credentials: "same-origin",
+                  headers: {{ "Content-Type": "application/json" }},
+                  body: JSON.stringify({{ proposal: p }}),
+                }});
+                const data = await r.json().catch(() => ({{}}));
+                if (!r.ok) {{
+                  ui.showToast(data.detail || "Undo failed", {{ tone: "danger" }});
+                  throw new Error(data.detail || "Undo failed");
+                }}
+                ui.showToast(data.summary || "Reverted", {{ tone: "ok" }});
+                await loadItems();
+              }},
+            }});
+            proposalsEl.append(card);
+          }}
+          for (const rawBad of ev.malformed || []) {{
+            proposalsEl.append(ui.renderProposalCard({{ state: "malformed", malformedRaw: rawBad }}));
+          }}
+        }} else if (evType === "done") {{
+          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
+          const finalTxt = ev.clean_text ?? ev.content ?? fullText;
+          if (finalTxt) ui.renderMarkdown(bodyEl, finalTxt);
+        }} else if (evType === "error") {{
+          if (buildingCard) {{ buildingCard.remove(); buildingCard = null; }}
+          const errMsg = ev.message || ev.error || "Advisor request failed.";
+          bodyEl.textContent = errMsg;
+          ui.showToast(errMsg, {{ tone: "danger" }});
+        }} else if (evType === "status" && ev.status === "cancelled" && !fullText) {{
+          bodyEl.textContent = "Stopped.";
+        }}
+      }});
+    }} catch {{
+      bodyEl.textContent = "Connection error while streaming.";
+      ui.showToast("Connection error while streaming.", {{ tone: "danger" }});
+    }} finally {{
+      advisorStreaming = false;
+      $("advisor-send-btn").disabled = false;
+      $("advisor-stop-btn").hidden = true;
+    }}
   }});
 """
         if template == "advisor"
@@ -920,7 +1229,7 @@ boot();
 
     return f"""const uiBase = document.querySelector('meta[name="toolbox-ui-base"]')?.content || "/_toolbox/ui";
 const $ = (id) => document.getElementById(id);
-
+{sse_helper}
 async function boot() {{
   const ui = await import(`${{uiBase}}/ui.js`);
   let publicConfig = null;
@@ -999,7 +1308,10 @@ boot();
 
 
 def _render_test_app_py(key: str, name: str, port: int, template: str) -> str:
+    doc = _py_docstring(f"Starter contract and endpoint tests for {name}.")
     require_ai = template in {"advisor", "studio"}
+    extra_stdlib_top = "from collections.abc import AsyncIterator\n" if require_ai else ""
+    extra_stdlib_bot = "from typing import Any\n" if require_ai else ""
     crud = (
         '    r = client.post("/api/workspaces", json={"title": "Starter"})\n'
         '    assert r.status_code == 200 and len(client.get("/api/workspaces").json()["workspaces"]) == 1\n'
@@ -1008,22 +1320,68 @@ def _render_test_app_py(key: str, name: str, port: int, template: str) -> str:
         '    assert r.status_code == 200 and len(client.get("/api/items").json()["items"]) == 1\n'
         '    assert client.delete(f"/api/items/{r.json()[\'item\'][\'id\']}").status_code == 200\n'
     )
-    prop_test = (
-        '\ndef test_proposal_apply_and_10s_undo(tmp_path: Path) -> None:\n'
-        '    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))\n'
-        '    res = client.post("/api/advisor/proposals/apply", json={"proposal": {"title": "Save", "action": "add_item", "payload": {"text": "AI"}}}).json()\n'
-        '    assert res["ok"] is True and res["undoable"] is True and len(client.get("/api/items").json()["items"]) == 1\n'
-        '    assert client.post("/api/advisor/proposals/undo", json={"proposal": res["proposal"]}).json()["ok"] is True\n'
-        '    assert client.get("/api/items").json()["items"] == []\n'
-        if template == "advisor"
-        else ""
-    )
-    return f'''"""Starter contract and endpoint tests for {name}."""
+    extra_tests = ""
+    if template == "advisor":
+        extra_tests = (
+            '\n\ndef test_proposal_apply_and_10s_undo(tmp_path: Path) -> None:\n'
+            '    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))\n'
+            '    res = client.post("/api/advisor/proposals/apply", json={"proposal": {"title": "Save", "action": "add_item", "payload": {"text": "AI"}}}).json()\n'
+            '    assert res["ok"] is True and res["undoable"] is True and len(client.get("/api/items").json()["items"]) == 1\n'
+            '    assert client.post("/api/advisor/proposals/undo", json={"proposal": res["proposal"]}).json()["ok"] is True\n'
+            '    assert client.get("/api/items").json()["items"] == []\n'
+            '\n\ndef test_advisor_stream_and_cancel(tmp_path: Path) -> None:\n'
+            '    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))\n'
+            '    seen: dict[str, Any] = {}\n'
+            '\n'
+            '    async def _fake_stream_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:\n'
+            '        seen.update(kwargs)\n'
+            '        yield {"type": "text_delta", "text": "Hello"}\n'
+            '        yield {"type": "done", "clean_text": "Hello", "proposals": []}\n'
+            '\n'
+            '    app.state.runner.stream_turn = _fake_stream_turn\n'
+            '    client = TestClient(app)\n'
+            '    resp = client.post("/api/advisor/stream", json={"message": "Plan my day"})\n'
+            '    assert resp.status_code == 200\n'
+            '    assert "event: text_delta" in resp.text and "event: done" in resp.text\n'
+            '    assert seen["user_id"] == "admin@example.com" and seen["user_role"] == "admin"\n'
+            '    assert seen["workspace_dir"] is not None\n'
+            '    assert "user_email" not in seen\n'
+            '    assert client.post("/api/advisor/cancel").json() == {"ok": True, "cancelled": False}\n'
+        )
+    elif template == "studio":
+        extra_tests = (
+            '\n\ndef test_studio_stream_cancel_and_cross_user_ownership(tmp_path: Path) -> None:\n'
+            '    shared_admins = frozenset({"admin@example.com", "other@example.com"})\n'
+            '    app_owner = create_app(settings=_make_settings(tmp_path, admin_emails=shared_admins, dev_bypass_email="admin@example.com"))\n'
+            '    seen: dict[str, Any] = {}\n'
+            '\n'
+            '    async def _fake_stream_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:\n'
+            '        seen.update(kwargs)\n'
+            '        yield {"type": "text_delta", "text": "Studio reply"}\n'
+            '        yield {"type": "done", "clean_text": "Studio reply", "proposals": []}\n'
+            '\n'
+            '    app_owner.state.runner.stream_turn = _fake_stream_turn\n'
+            '    owner_client = TestClient(app_owner)\n'
+            '    ws_id = owner_client.post("/api/workspaces", json={"title": "Private WS"}).json()["workspace"]["id"]\n'
+            '    turn_resp = owner_client.post(f"/api/workspaces/{ws_id}/turns", json={"message": "Build tool"})\n'
+            '    assert turn_resp.status_code == 200\n'
+            '    assert "event: text_delta" in turn_resp.text and "event: done" in turn_resp.text\n'
+            '    assert seen["user_id"] == "admin@example.com" and seen["user_role"] == "admin"\n'
+            '    assert seen["workspace_dir"] is not None\n'
+            '    assert "user_email" not in seen\n'
+            '    assert owner_client.post(f"/api/workspaces/{ws_id}/cancel").json() == {"ok": True, "cancelled": False}\n'
+            '\n'
+            '    other_app = create_app(settings=_make_settings(tmp_path, admin_emails=shared_admins, dev_bypass_email="other@example.com"))\n'
+            '    other_client = TestClient(other_app)\n'
+            '    assert other_client.post(f"/api/workspaces/{ws_id}/turns", json={"message": "Hijack"}).status_code == 404\n'
+            '    assert other_client.post(f"/api/workspaces/{ws_id}/cancel").status_code == 404\n'
+        )
+    return f'''{doc}
 
 from __future__ import annotations
 
-from pathlib import Path
-
+{extra_stdlib_top}from pathlib import Path
+{extra_stdlib_bot}
 from fastapi.testclient import TestClient
 from toolbox_core.testing import assert_toolbox_app_contract, assert_ux_and_autofill_hygiene
 
@@ -1069,7 +1427,7 @@ def test_dev_bypass_bootstrap_and_crud(tmp_path: Path) -> None:
     client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
     boot = client.get("/api/bootstrap").json()
     assert boot["authenticated"] is True and boot["user"]["email"] == "admin@example.com" and "suite_apps" in boot["suite"]
-{crud}{prop_test}'''
+{crud}{extra_tests}'''
 
 
 _APPS_LOCAL_GITIGNORE = """# Local private Toolbox apps (safe to `git init` this folder as a private repo)
@@ -1191,7 +1549,7 @@ def scaffold_app(
     files_to_write: dict[Path, str] = {
         app_dir / "pyproject.toml": _render_pyproject(norm_key, clean_name),
         app_dir / ".env.example": _render_env_example(norm_key, env_prefix, chosen_port, include_ai=include_ai),
-        app_dir / "app" / "__init__.py": f'"""{clean_name} package."""\n',
+        app_dir / "app" / "__init__.py": f"{_py_docstring(f'{clean_name} package.')}\n",
         app_dir / "app" / "config.py": _render_config_py(
             norm_key, clean_name, clean_tagline, env_prefix, chosen_port, include_ai=include_ai
         ),

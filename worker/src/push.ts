@@ -1,7 +1,8 @@
 // Multi-app Web Push subscription registry & cron scheduler for Personal Toolbox apps
 // Works seamlessly across health, focus, and any future Toolbox app even while the VM sleeps.
 
-import { sendWebPush } from "./webpush.ts";
+import type { WebPushSendResult } from "./webpush.ts";
+import { base64UrlDecode, sendWebPush } from "./webpush.ts";
 
 export interface PushEnv {
 	PUSH_KV?: KVNamespace;
@@ -9,6 +10,7 @@ export interface PushEnv {
 	VAPID_PUBLIC_KEY?: string;
 	VAPID_PRIVATE_KEY?: string;
 	VAPID_SUBJECT?: string;
+	PUSH_ALLOWED_HOSTS?: string;
 }
 
 export interface PushReminderRule {
@@ -117,6 +119,113 @@ const TIME_RE = /^([01]\d|2[0-3]):([0-5]\d)$/;
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const EPHEMERAL_TTL_SECONDS = 48 * 3600;
 const DUE_WINDOW_MINUTES = 30;
+const MAX_DST_WINDOW_MINUTES = 180;
+
+const DEFAULT_ALLOWED_PUSH_EXACT_HOSTS = new Set([
+	"fcm.googleapis.com",
+	"android.googleapis.com",
+	"web.push.apple.com",
+	"updates.push.services.mozilla.com",
+]);
+const DEFAULT_ALLOWED_PUSH_SUFFIXES = [
+	".push.apple.com",
+	".push.services.mozilla.com",
+	".notify.windows.com",
+];
+
+function matchesAllowedHostPattern(hostname: string, pattern: string): boolean {
+	const clean = pattern.trim().toLowerCase();
+	if (!clean) {
+		return false;
+	}
+	if (clean.startsWith("*.")) {
+		const suffix = clean.slice(1);
+		return (
+			suffix.length > 2 &&
+			!suffix.startsWith("..") &&
+			hostname.endsWith(suffix) &&
+			hostname.length > suffix.length
+		);
+	}
+	return hostname === clean;
+}
+
+export function isAllowedPushEndpoint(endpoint: string, extraAllowedHosts?: string): boolean {
+	if (!endpoint || endpoint.length > 2048) {
+		return false;
+	}
+	let parsed: URL;
+	try {
+		parsed = new URL(endpoint);
+	} catch {
+		return false;
+	}
+	if (parsed.protocol !== "https:") {
+		return false;
+	}
+	if (parsed.username || parsed.password || parsed.port) {
+		return false;
+	}
+	const hostname = parsed.hostname.toLowerCase();
+	if (!hostname || hostname.endsWith(".")) {
+		return false;
+	}
+	if (DEFAULT_ALLOWED_PUSH_EXACT_HOSTS.has(hostname)) {
+		return true;
+	}
+	for (const suffix of DEFAULT_ALLOWED_PUSH_SUFFIXES) {
+		if (hostname.endsWith(suffix) && hostname.length > suffix.length) {
+			return true;
+		}
+	}
+	if (extraAllowedHosts) {
+		for (const rawPattern of extraAllowedHosts.split(",")) {
+			if (matchesAllowedHostPattern(hostname, rawPattern)) {
+				return true;
+			}
+		}
+	}
+	return false;
+}
+
+function validatePushKeys(p256dh: string, auth: string): string | null {
+	if (!p256dh || !auth) {
+		return "Missing p256dh or auth encryption keys.";
+	}
+	try {
+		const pub = base64UrlDecode(p256dh);
+		if (pub.length !== 65 || pub[0] !== 0x04) {
+			return "Invalid p256dh key (expected 65-byte uncompressed P-256 point).";
+		}
+	} catch {
+		return "Invalid p256dh key encoding.";
+	}
+	try {
+		const authBytes = base64UrlDecode(auth);
+		if (authBytes.length !== 16) {
+			return "Invalid auth secret (expected 16 bytes).";
+		}
+	} catch {
+		return "Invalid auth secret encoding.";
+	}
+	return null;
+}
+
+function resolveScopedAppKey(
+	suppliedRaw: unknown,
+	appKeyFromHost: string | null,
+): { appKey: string; error?: undefined } | { appKey?: undefined; error: Response } {
+	const hostKey = appKeyFromHost ? appKeyFromHost.trim().toLowerCase() : "";
+	const supplied = typeof suppliedRaw === "string" ? suppliedRaw.trim().toLowerCase() : "";
+	if (hostKey && supplied && supplied !== hostKey) {
+		return { error: jsonResponse({ error: "app_key does not match request host." }, 403) };
+	}
+	const appKey = hostKey || supplied;
+	if (!APP_KEY_RE.test(appKey)) {
+		return { error: jsonResponse({ error: "Valid app_key is required." }, 400) };
+	}
+	return { appKey };
+}
 
 const WEEKDAY_MAP: Record<string, number> = {
 	Sun: 0,
@@ -188,6 +297,21 @@ export interface LocalClockInfo {
 	minutesOfDay: number; // 0..1439
 	weekday: number; // 0=Sun..6=Sat
 	prevWeekday: number; // 0=Sun..6=Sat
+	dueWindowMinutes?: number; // normally 30; expanded across spring-forward DST gaps
+}
+
+function extractWallParts(
+	d: Date,
+	fmt: Intl.DateTimeFormat,
+): { year: number; month: number; day: number; minutesOfDay: number; weekday: number } {
+	const parts = Object.fromEntries(fmt.formatToParts(d).map((p) => [p.type, p.value]));
+	const year = Number(parts.year);
+	const month = Number(parts.month);
+	const day = Number(parts.day);
+	const hour = Number(parts.hour) % 24;
+	const minute = Number(parts.minute);
+	const weekday = WEEKDAY_MAP[parts.weekday || "Sun"] ?? 0;
+	return { year, month, day, minutesOfDay: hour * 60 + minute, weekday };
 }
 
 export function getLocalClock(now: Date, timeZone: string): LocalClockInfo {
@@ -202,30 +326,40 @@ export function getLocalClock(now: Date, timeZone: string): LocalClockInfo {
 		weekday: "short",
 		hourCycle: "h23",
 	});
-	const parts = Object.fromEntries(fmt.formatToParts(now).map((p) => [p.type, p.value]));
-	const year = Number(parts.year);
-	const month = Number(parts.month);
-	const day = Number(parts.day);
-	const hour = Number(parts.hour) % 24;
-	const minute = Number(parts.minute);
-	const localDate = `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+	const cur = extractWallParts(now, fmt);
+	const localDate = `${String(cur.year).padStart(4, "0")}-${String(cur.month).padStart(2, "0")}-${String(cur.day).padStart(2, "0")}`;
 
-	const prevUtc = new Date(Date.UTC(year, month - 1, day - 1));
+	const prevUtc = new Date(Date.UTC(cur.year, cur.month - 1, cur.day - 1));
 	const prevLocalDate = `${prevUtc.getUTCFullYear()}-${String(prevUtc.getUTCMonth() + 1).padStart(2, "0")}-${String(prevUtc.getUTCDate()).padStart(2, "0")}`;
-	const weekday = WEEKDAY_MAP[parts.weekday || "Sun"] ?? 0;
-	const prevWeekday = (weekday + 6) % 7;
+	const prevWeekday = (cur.weekday + 6) % 7;
+
+	// Detect spring-forward DST jumps inside the last DUE_WINDOW_MINUTES of real time
+	// so reminders scheduled in a skipped local hour (e.g. 02:15 when 02:00->03:00) still fire cleanly.
+	const windowStart = new Date(now.getTime() - DUE_WINDOW_MINUTES * 60_000);
+	const start = extractWallParts(windowStart, fmt);
+	const dayDiff = Math.round(
+		(Date.UTC(cur.year, cur.month - 1, cur.day) -
+			Date.UTC(start.year, start.month - 1, start.day)) /
+			86_400_000,
+	);
+	const wallElapsed = dayDiff * 1440 + (cur.minutesOfDay - start.minutesOfDay);
+	const dueWindowMinutes =
+		wallElapsed > DUE_WINDOW_MINUTES && wallElapsed <= MAX_DST_WINDOW_MINUTES
+			? wallElapsed
+			: DUE_WINDOW_MINUTES;
 
 	return {
 		localDate,
 		prevLocalDate,
-		minutesOfDay: hour * 60 + minute,
-		weekday,
+		minutesOfDay: cur.minutesOfDay,
+		weekday: cur.weekday,
 		prevWeekday,
+		dueWindowMinutes,
 	};
 }
 
 /**
- * Evaluates whether a reminder rule is currently inside its 30-minute firing window.
+ * Evaluates whether a reminder rule is currently inside its firing window.
  * Returns the effective local date (YYYY-MM-DD) for deduplication / mark-done checks, or null.
  */
 export function matchReminderDueDate(rule: PushReminderRule, clock: LocalClockInfo): string | null {
@@ -237,10 +371,11 @@ export function matchReminderDueDate(rule: PushReminderRule, clock: LocalClockIn
 		return null;
 	}
 	const targetMin = Number(m[1]) * 60 + Number(m[2]);
+	const windowMinutes = Math.max(DUE_WINDOW_MINUTES, clock.dueWindowMinutes ?? DUE_WINDOW_MINUTES);
 
-	// Normal same-day window: [targetMin, targetMin + DUE_WINDOW_MINUTES)
+	// Normal same-day window: [targetMin, targetMin + windowMinutes)
 	const sameDayElapsed = clock.minutesOfDay - targetMin;
-	if (sameDayElapsed >= 0 && sameDayElapsed < DUE_WINDOW_MINUTES) {
+	if (sameDayElapsed >= 0 && sameDayElapsed < windowMinutes) {
 		if (
 			Array.isArray(rule.days_of_week) &&
 			rule.days_of_week.length > 0 &&
@@ -253,7 +388,7 @@ export function matchReminderDueDate(rule: PushReminderRule, clock: LocalClockIn
 
 	// Midnight wraparound window (e.g., scheduled for 23:50, cron ticks at 00:00)
 	const wrapElapsed = clock.minutesOfDay + 1440 - targetMin;
-	if (wrapElapsed >= 0 && wrapElapsed < DUE_WINDOW_MINUTES) {
+	if (wrapElapsed >= 0 && wrapElapsed < windowMinutes) {
 		if (
 			Array.isArray(rule.days_of_week) &&
 			rule.days_of_week.length > 0 &&
@@ -267,7 +402,7 @@ export function matchReminderDueDate(rule: PushReminderRule, clock: LocalClockIn
 	return null;
 }
 
-function sanitizeSafePathOrUrl(raw: unknown): string | undefined {
+export function sanitizeSafePathOrUrl(raw: unknown): string | undefined {
 	if (typeof raw !== "string") {
 		return undefined;
 	}
@@ -275,7 +410,23 @@ function sanitizeSafePathOrUrl(raw: unknown): string | undefined {
 	if (!val) {
 		return undefined;
 	}
-	return val.startsWith("/") || val.startsWith("https://") ? val : undefined;
+	if (val.startsWith("/")) {
+		if (val.startsWith("//") || val.startsWith("/\\")) {
+			return undefined;
+		}
+		return val;
+	}
+	if (val.startsWith("https://")) {
+		try {
+			const parsed = new URL(val);
+			if (parsed.protocol === "https:" && parsed.hostname) {
+				return val;
+			}
+		} catch {
+			return undefined;
+		}
+	}
+	return undefined;
 }
 
 function sanitizeReminders(raw: Array<RawReminderInput> | undefined): Array<PushReminderRule> {
@@ -445,9 +596,13 @@ export async function handlePushRequest(
 
 	// GET /_toolbox/push/subscriptions?app_key=...&user_key=...
 	if (request.method === "GET" && subPath === "subscriptions") {
-		const appKey = (url.searchParams.get("app_key") || appKeyFromHost || "").trim().toLowerCase();
+		const scoped = resolveScopedAppKey(url.searchParams.get("app_key"), appKeyFromHost);
+		if (scoped.error) {
+			return scoped.error;
+		}
+		const appKey = scoped.appKey;
 		const userKey = (url.searchParams.get("user_key") || "").trim();
-		if (!APP_KEY_RE.test(appKey) || !USER_KEY_RE.test(userKey)) {
+		if (!USER_KEY_RE.test(userKey)) {
 			return jsonResponse({ error: "Valid app_key and user_key are required." }, 400);
 		}
 		const all = await listAllSubscriptions(env.PUSH_KV, `sub:${appKey}:`);
@@ -464,11 +619,22 @@ export async function handlePushRequest(
 		}
 
 		if (request.method === "DELETE") {
-			const appKey = (url.searchParams.get("app_key") || appKeyFromHost || "").trim().toLowerCase();
-			if (!APP_KEY_RE.test(appKey)) {
-				return jsonResponse({ error: "Valid app_key is required." }, 400);
+			const scoped = resolveScopedAppKey(url.searchParams.get("app_key"), appKeyFromHost);
+			if (scoped.error) {
+				return scoped.error;
 			}
-			await env.PUSH_KV.delete(subKvKey(appKey, subId));
+			const appKey = scoped.appKey;
+			const userKey = (url.searchParams.get("user_key") || "").trim();
+			const key = subKvKey(appKey, subId);
+			if (userKey) {
+				const stored = validateStoredSubscription(
+					await env.PUSH_KV.get<StoredPushSubscription>(key, "json"),
+				);
+				if (stored && stored.user_key !== userKey) {
+					return jsonResponse({ error: "Subscription does not belong to user_key." }, 403);
+				}
+			}
+			await env.PUSH_KV.delete(key);
 			return jsonResponse({ ok: true, deleted: true, sub_id: subId });
 		}
 
@@ -479,25 +645,25 @@ export async function handlePushRequest(
 			} catch {
 				return jsonResponse({ error: "Invalid JSON body." }, 400);
 			}
-			const appKey = String(body.app_key || appKeyFromHost || "")
-				.trim()
-				.toLowerCase();
+			const scoped = resolveScopedAppKey(body.app_key, appKeyFromHost);
+			if (scoped.error) {
+				return scoped.error;
+			}
+			const appKey = scoped.appKey;
 			const userKey = String(body.user_key || "").trim();
 			const endpoint = String(body.endpoint || "").trim();
 			const p256dh = String(body.p256dh || "").trim();
 			const auth = String(body.auth || "").trim();
 
-			if (!APP_KEY_RE.test(appKey)) {
-				return jsonResponse({ error: "Invalid app_key." }, 400);
-			}
 			if (!USER_KEY_RE.test(userKey)) {
 				return jsonResponse({ error: "Invalid user_key." }, 400);
 			}
-			if (!endpoint.startsWith("https://") || endpoint.length > 2048) {
-				return jsonResponse({ error: "Invalid push endpoint URL." }, 400);
+			if (!isAllowedPushEndpoint(endpoint, env.PUSH_ALLOWED_HOSTS)) {
+				return jsonResponse({ error: "Invalid or disallowed push endpoint URL." }, 400);
 			}
-			if (!p256dh || !auth) {
-				return jsonResponse({ error: "Missing p256dh or auth encryption keys." }, 400);
+			const keyErr = validatePushKeys(p256dh, auth);
+			if (keyErr) {
+				return jsonResponse({ error: keyErr }, 400);
 			}
 
 			const record: StoredPushSubscription = {
@@ -534,20 +700,17 @@ export async function handlePushRequest(
 		} catch {
 			return jsonResponse({ error: "Invalid JSON body." }, 400);
 		}
-		const appKey = String(body.app_key || appKeyFromHost || "")
-			.trim()
-			.toLowerCase();
+		const scoped = resolveScopedAppKey(body.app_key, appKeyFromHost);
+		if (scoped.error) {
+			return scoped.error;
+		}
+		const appKey = scoped.appKey;
 		const userKey = String(body.user_key || "").trim();
 		const slot = String(body.slot || "")
 			.trim()
 			.toLowerCase();
 		const localDate = String(body.local_date || "").trim();
-		if (
-			!APP_KEY_RE.test(appKey) ||
-			!USER_KEY_RE.test(userKey) ||
-			!SLOT_RE.test(slot) ||
-			!ISO_DATE_RE.test(localDate)
-		) {
+		if (!USER_KEY_RE.test(userKey) || !SLOT_RE.test(slot) || !ISO_DATE_RE.test(localDate)) {
 			return jsonResponse({ error: "Invalid mark-done payload." }, 400);
 		}
 		await env.PUSH_KV.put(doneKvKey(appKey, userKey, slot, localDate), "1", {
@@ -564,9 +727,11 @@ export async function handlePushRequest(
 		} catch {
 			return jsonResponse({ error: "Invalid JSON body." }, 400);
 		}
-		const appKey = String(body.app_key || appKeyFromHost || "")
-			.trim()
-			.toLowerCase();
+		const scoped = resolveScopedAppKey(body.app_key, appKeyFromHost);
+		if (scoped.error) {
+			return scoped.error;
+		}
+		const appKey = scoped.appKey;
 		const userKey = String(body.user_key || "").trim();
 		const slot = String(body.slot || "")
 			.trim()
@@ -579,7 +744,6 @@ export async function handlePushRequest(
 			.trim()
 			.slice(0, 120);
 		if (
-			!APP_KEY_RE.test(appKey) ||
 			!USER_KEY_RE.test(userKey) ||
 			!SLOT_RE.test(slot) ||
 			!ISO_DATE_RE.test(localDate) ||
@@ -609,9 +773,11 @@ export async function handlePushRequest(
 		} catch {
 			return jsonResponse({ error: "Invalid JSON body." }, 400);
 		}
-		const appKey = String(body.app_key || appKeyFromHost || "")
-			.trim()
-			.toLowerCase();
+		const scoped = resolveScopedAppKey(body.app_key, appKeyFromHost);
+		if (scoped.error) {
+			return scoped.error;
+		}
+		const appKey = scoped.appKey;
 		const userKey = String(body.user_key || "").trim();
 		const subId = String(body.sub_id || "").trim();
 		const title = String(body.title || "Test Notification")
@@ -628,10 +794,6 @@ export async function handlePushRequest(
 		const icon = sanitizeSafePathOrUrl(body.icon);
 		const badge = sanitizeSafePathOrUrl(body.badge);
 
-		if (!APP_KEY_RE.test(appKey)) {
-			return jsonResponse({ error: "Invalid app_key." }, 400);
-		}
-
 		const targets: Array<{ key: string; sub: StoredPushSubscription }> = [];
 		if (subId && SUB_ID_RE.test(subId)) {
 			const key = subKvKey(appKey, subId);
@@ -639,6 +801,9 @@ export async function handlePushRequest(
 				await env.PUSH_KV.get<StoredPushSubscription>(key, "json"),
 			);
 			if (parsed) {
+				if (userKey && parsed.user_key !== userKey) {
+					return jsonResponse({ error: "Subscription does not belong to user_key." }, 403);
+				}
 				targets.push({ key, sub: parsed });
 			}
 		} else if (USER_KEY_RE.test(userKey)) {
@@ -669,26 +834,41 @@ export async function handlePushRequest(
 		let sent = 0;
 
 		for (const { key, sub } of targets) {
-			const res = await sendWebPush({
-				endpoint: sub.endpoint,
-				p256dh: sub.p256dh,
-				auth: sub.auth,
-				payload: {
-					title,
-					body: msgBody,
-					url: targetUrl,
-					tag,
-					app_key: appKey,
-					rule_id: "test",
-					...(icon ? { icon } : null),
-					...(badge ? { badge } : null),
-				},
-				vapidPublicKey: vapid.publicKey,
-				vapidPrivateKey: vapid.privateKey,
-				vapidSubject: vapid.subject,
-				ttlSeconds: 300,
-				urgency: "high",
-			});
+			let res: WebPushSendResult;
+			if (!isAllowedPushEndpoint(sub.endpoint, env.PUSH_ALLOWED_HOSTS)) {
+				res = { ok: false, status: 0, expired: false, error: "Disallowed push endpoint." };
+			} else {
+				try {
+					res = await sendWebPush({
+						endpoint: sub.endpoint,
+						p256dh: sub.p256dh,
+						auth: sub.auth,
+						payload: {
+							title,
+							body: msgBody,
+							url: targetUrl,
+							tag,
+							app_key: appKey,
+							rule_id: "test",
+							...(icon ? { icon } : null),
+							...(badge ? { badge } : null),
+						},
+						vapidPublicKey: vapid.publicKey,
+						vapidPrivateKey: vapid.privateKey,
+						vapidSubject: vapid.subject,
+						ttlSeconds: 300,
+						urgency: "high",
+					});
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					res = {
+						ok: false,
+						status: 0,
+						expired: false,
+						error: (message || "Web Push delivery failed.").slice(0, 200),
+					};
+				}
+			}
 			if (res.expired) {
 				await env.PUSH_KV.delete(key);
 			}
@@ -776,27 +956,42 @@ export async function runScheduledPushCheck(
 				}
 			}
 
-			const res = await sendWebPush({
-				endpoint: sub.endpoint,
-				p256dh: sub.p256dh,
-				auth: sub.auth,
-				payload: {
-					title: effectiveTitle,
-					body: effectiveBody,
-					url: rule.url || "/",
-					tag: rule.tag || `${sub.app_key}-${rule.id}`,
-					app_key: sub.app_key,
-					rule_id: rule.id,
-					...(rule.icon ? { icon: rule.icon } : null),
-					...(rule.badge ? { badge: rule.badge } : null),
-				},
-				vapidPublicKey: vapid.publicKey,
-				vapidPrivateKey: vapid.privateKey,
-				vapidSubject: vapid.subject,
-				ttlSeconds: 3600,
-				urgency: "high",
-				topic: `${sub.app_key}-${rule.id}`,
-			});
+			let res: WebPushSendResult;
+			if (!isAllowedPushEndpoint(sub.endpoint, env.PUSH_ALLOWED_HOSTS)) {
+				res = { ok: false, status: 0, expired: false, error: "Disallowed push endpoint." };
+			} else {
+				try {
+					res = await sendWebPush({
+						endpoint: sub.endpoint,
+						p256dh: sub.p256dh,
+						auth: sub.auth,
+						payload: {
+							title: effectiveTitle,
+							body: effectiveBody,
+							url: rule.url || "/",
+							tag: rule.tag || `${sub.app_key}-${rule.id}`,
+							app_key: sub.app_key,
+							rule_id: rule.id,
+							...(rule.icon ? { icon: rule.icon } : null),
+							...(rule.badge ? { badge: rule.badge } : null),
+						},
+						vapidPublicKey: vapid.publicKey,
+						vapidPrivateKey: vapid.privateKey,
+						vapidSubject: vapid.subject,
+						ttlSeconds: 3600,
+						urgency: "high",
+						topic: `${sub.app_key}-${rule.id}`,
+					});
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					res = {
+						ok: false,
+						status: 0,
+						expired: false,
+						error: (message || "Web Push delivery failed.").slice(0, 200),
+					};
+				}
+			}
 
 			if (res.expired) {
 				await env.PUSH_KV.delete(key);

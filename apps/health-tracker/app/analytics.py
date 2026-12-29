@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from collections import Counter, defaultdict
 from datetime import date, timedelta
 from statistics import mean
@@ -331,7 +332,7 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             "outcome_key": "sleep_hours",
             "outcome_label": "Sleep Duration",
             "unit": "hrs",
-            "lag": 0,
+            "lag": 1,
             "good_dir": "higher",
             "predicate": lambda d: bool(d["late_caffeine_13"]),
             "yes_label": "Days w/ afternoon caffeine",
@@ -344,7 +345,7 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             "outcome_key": "sleep_hours",
             "outcome_label": "Sleep Duration",
             "unit": "hrs",
-            "lag": 0,
+            "lag": 1,
             "good_dir": "higher",
             "predicate": lambda d: bool(d["had_alcohol"]),
             "yes_label": "Nights w/ alcohol",
@@ -383,7 +384,7 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             "outcome_key": "sleep_hours",
             "outcome_label": "Sleep Duration",
             "unit": "hrs",
-            "lag": 0,
+            "lag": 1,
             "good_dir": "higher",
             "predicate": lambda d: (d["active_min"] or 0) >= 25,
             "yes_label": "Active days",
@@ -396,7 +397,7 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             "outcome_key": "sleep_hours",
             "outcome_label": "Sleep Duration",
             "unit": "hrs",
-            "lag": 0,
+            "lag": 1,
             "good_dir": "higher",
             "predicate": lambda d: bool(d["late_dinner"]),
             "yes_label": "Late dinner nights",
@@ -450,8 +451,18 @@ def compute_correlations(series: list[dict[str, Any]], *, min_group_n: int = 4) 
             continue
 
         favorable = (delta > 0) if spec["good_dir"] == "higher" else (delta < 0)
-        total_n = len(yes_vals) + len(no_vals)
-        conf = "strong" if (len(yes_vals) >= 8 and len(no_vals) >= 8) else ("moderate" if total_n >= 14 else "emerging")
+        n1, n2 = len(yes_vals), len(no_vals)
+        total_n = n1 + n2
+        var1 = sum((x - avg_yes) ** 2 for x in yes_vals) / (n1 - 1) if n1 > 1 else 0.0
+        var2 = sum((x - avg_no) ** 2 for x in no_vals) / (n2 - 1) if n2 > 1 else 0.0
+        se = math.sqrt((var1 / n1) + (var2 / n2))
+        t_stat = float("inf") if se == 0.0 else abs(delta) / se
+        if n1 >= 8 and n2 >= 8 and t_stat >= 1.96:
+            conf = "strong"
+        elif total_n >= 14 and t_stat >= 1.0:
+            conf = "moderate"
+        else:
+            conf = "emerging"
         sign = "+" if delta > 0 else ""
         digits = 1 if spec["unit"] == "mmHg" else 2
 

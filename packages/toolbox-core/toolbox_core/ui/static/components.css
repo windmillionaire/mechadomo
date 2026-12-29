@@ -1193,19 +1193,33 @@
     transition-behavior: allow-discrete;
   }
 
-  .suite-popover:not(:popover-open):not(.\:popover-open),
-  .tb-suite-popover:not(:popover-open):not(.\:popover-open) {
+  .suite-popover:not(.\:popover-open),
+  .tb-suite-popover:not(.\:popover-open) {
     display: none;
   }
 
-  .suite-popover:is(:popover-open, .\:popover-open),
-  .tb-suite-popover:is(:popover-open, .\:popover-open) {
+  @supports selector(:popover-open) {
+    .suite-popover:not(:popover-open):not(.\:popover-open),
+    .tb-suite-popover:not(:popover-open):not(.\:popover-open) {
+      display: none;
+    }
+
+    .suite-popover:popover-open,
+    .tb-suite-popover:popover-open {
+      display: flex;
+      flex-direction: column;
+      opacity: 1;
+      @starting-style {
+        opacity: 0;
+      }
+    }
+  }
+
+  .suite-popover.\:popover-open,
+  .tb-suite-popover.\:popover-open {
     display: flex;
     flex-direction: column;
     opacity: 1;
-    @starting-style {
-      opacity: 0;
-    }
   }
 
   @media (prefers-reduced-motion: no-preference) {
@@ -1700,8 +1714,18 @@
     z-index: var(--z-toast);
   }
 
-  .tb-toast-host:not(:popover-open):not(.\:popover-open) {
+  .tb-toast-host:not(.\:popover-open) {
     display: none;
+  }
+
+  @supports selector(:popover-open) {
+    .tb-toast-host:not(:popover-open):not(.\:popover-open) {
+      display: none;
+    }
+
+    .tb-toast-host:popover-open {
+      display: flex;
+    }
   }
 
   .tb-toast {

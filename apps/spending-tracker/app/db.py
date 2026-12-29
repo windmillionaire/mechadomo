@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from app.parsers import validate_safe_regex
+
 DEFAULT_CATEGORIES: list[dict[str, Any]] = [
     # Personal (~12 broad buckets)
     {"slug": "housing", "name": "Housing & Utilities", "entity_scope": "personal", "color": "#2563eb"},
@@ -199,6 +201,7 @@ CREATE TABLE IF NOT EXISTS usage_logs (
     output_tokens INTEGER NOT NULL DEFAULT 0,
     cached_tokens INTEGER NOT NULL DEFAULT 0,
     total_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0.0,
     duration_seconds REAL NOT NULL DEFAULT 0.0,
     created_at TEXT NOT NULL
 );
@@ -293,6 +296,9 @@ class Database:
                 conn.execute("ALTER TABLE chat_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
             if "meta_json" not in pcols:
                 conn.execute("ALTER TABLE chat_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
+            ucols = {r["name"] for r in conn.execute("PRAGMA table_info(usage_logs)").fetchall()}
+            if "cost_usd" not in ucols:
+                conn.execute("ALTER TABLE usage_logs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0.0")
 
     # ── Users & Defaults ──────────────────────────────────────────────────────
 
@@ -627,6 +633,8 @@ class Database:
         now = utc_now()
         clean_pat = pattern.strip()
         mtype = match_type if match_type in {"contains", "exact", "regex"} else "contains"
+        if mtype == "regex":
+            validate_safe_regex(clean_pat)
         ascope = account_scope if account_scope in {"any", "personal", "llc"} else "any"
         fkind = flow_kind if flow_kind in {"", "expense", "tax", "transfer", "income", "refund"} else ""
         escope = entity_scope if entity_scope in {"", "personal", "llc"} else ""
@@ -719,6 +727,8 @@ class Database:
         now = utc_now()
         clean_pat = pattern.strip()
         mtype = match_type if match_type in {"contains", "exact", "regex"} else "contains"
+        if mtype == "regex":
+            validate_safe_regex(clean_pat)
         ascope = account_scope if account_scope in {"any", "personal", "llc"} else "any"
         fkind = flow_kind if flow_kind in {"", "expense", "tax", "transfer", "income", "refund"} else ""
         escope = entity_scope if entity_scope in {"", "personal", "llc"} else ""
@@ -792,6 +802,8 @@ class Database:
     ) -> dict[str, Any] | None:
         clean_pat = pattern.strip()
         mtype = match_type if match_type in {"contains", "exact", "regex"} else "contains"
+        if mtype == "regex":
+            validate_safe_regex(clean_pat)
         ascope = account_scope if account_scope in {"any", "personal", "llc"} else "any"
         with self._conn() as conn:
             row = conn.execute(
@@ -2139,6 +2151,17 @@ class Database:
             )
         return self.get_chat_proposal(user_id, proposal_id)
 
+    @staticmethod
+    def _estimate_cost_usd(input_tokens: int, output_tokens: int, cached_tokens: int, model: str) -> float:
+        inp = max(0, int(input_tokens))
+        out = max(0, int(output_tokens))
+        cached = max(0, int(cached_tokens))
+        uncached = max(0, inp - cached)
+        low_m = (model or "").lower()
+        if "neon" in low_m or "pro" in low_m:
+            return round((uncached * 1.25 + cached * 0.3125 + out * 10.0) / 1_000_000.0, 6)
+        return round((uncached * 0.30 + cached * 0.075 + out * 2.50) / 1_000_000.0, 6)
+
     def record_usage(
         self,
         *,
@@ -2152,16 +2175,22 @@ class Database:
         output_tokens: int,
         cached_tokens: int,
         duration_seconds: float,
+        cost_usd: float | None = None,
     ) -> None:
         now = utc_now()
         total = max(0, int(input_tokens)) + max(0, int(output_tokens))
+        est_cost = (
+            float(cost_usd)
+            if cost_usd is not None
+            else self._estimate_cost_usd(input_tokens, output_tokens, cached_tokens, model)
+        )
         with self._conn() as conn:
             conn.execute(
                 """
                 INSERT INTO usage_logs (
                     id, user_id, email, user_role, auth_mode, workflow, model,
-                    input_tokens, output_tokens, cached_tokens, total_tokens, duration_seconds, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    input_tokens, output_tokens, cached_tokens, total_tokens, cost_usd, duration_seconds, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     new_id("usg"),
@@ -2175,16 +2204,37 @@ class Database:
                     int(output_tokens),
                     int(cached_tokens),
                     total,
+                    round(max(0.0, est_cost), 6),
                     round(float(duration_seconds), 2),
                     now,
                 ),
             )
 
-    def monthly_token_usage(self, user_id: str) -> int:
+    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
         prefix = datetime.now(UTC).strftime("%Y-%m")
         with self._conn() as conn:
-            row = conn.execute(
-                "SELECT COALESCE(SUM(total_tokens), 0) AS s FROM usage_logs WHERE user_id = ? AND created_at LIKE ?",
-                (user_id, f"{prefix}%"),
-            ).fetchone()
-            return int(row["s"] or 0)
+            if user_id:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
+                    FROM usage_logs WHERE user_id = ? AND created_at LIKE ?
+                    """,
+                    (user_id, f"{prefix}%"),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                           COALESCE(SUM(cost_usd), 0.0) AS total_cost_usd
+                    FROM usage_logs WHERE created_at LIKE ?
+                    """,
+                    (f"{prefix}%",),
+                ).fetchone()
+            return {
+                "total_tokens": int(row["total_tokens"] or 0),
+                "total_cost_usd": round(float(row["total_cost_usd"] or 0.0), 6),
+            }
+
+    def monthly_token_usage(self, user_id: str) -> int:
+        return int(self.monthly_usage(user_id)["total_tokens"])

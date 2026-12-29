@@ -5,7 +5,9 @@ import csv
 import io
 import json
 import logging
+import os
 import re
+import shutil
 import time
 import uuid
 from collections.abc import AsyncIterator
@@ -39,6 +41,7 @@ from app.auth import (
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, format_ein, normalize_ein, normalize_org_key
 from app.extractor import (
+    GEMINI_MODEL,
     MAX_EXTRACT_BYTES,
     ExtractionError,
     extract_donation_receipt,
@@ -53,11 +56,16 @@ from app.prompts import (
 )
 from app.proposals import GivingProposalContext, build_proposal_registry
 from app.propublica import ProPublicaError, fetch_org_990, search_nonprofits
-from toolbox_core.agent_runner import format_sse_event
-from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.agent_runner import (
+    ToolboxAgentRunner,
+    format_recovery_transcript,
+    format_sse_event,
+)
+from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
 from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
 from toolbox_core.bridges import verify_internal_bridge_request
 from toolbox_core.config import touch_activity
+from toolbox_core.csv_safe import sanitize_csv_row
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
 from toolbox_core.ui import (
     manifest_response,
@@ -70,6 +78,9 @@ from toolbox_core.ui import (
 logger = logging.getLogger("giving_planner.main")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+ALLOWED_ORG_DOC_EXTENSIONS: frozenset[str] = frozenset(
+    {".pdf", ".png", ".jpg", ".jpeg", ".webp", ".txt", ".csv"}
+)
 
 _GIVING_SW_ROUTES_JS = r"""
 self.__TOOLBOX_SW__.cacheableApiPaths = [
@@ -563,11 +574,27 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         )
         return overview, p_ctx
 
+    def _check_usage_limits(user: dict[str, Any], *, auth_mode: str) -> None:
+        if auth_mode != "api_key":
+            return
+        limits = cfg.effective_limits()
+        u_usage = db.get_monthly_usage(user["id"])
+        a_usage = db.get_monthly_usage(None)
+        if user["role"] != "admin":
+            if limits["member_monthly_token_limit"] > 0 and u_usage["total_tokens"] >= limits["member_monthly_token_limit"]:
+                raise HTTPException(status_code=429, detail="Monthly member AI token limit reached.")
+            if limits["member_monthly_usd_limit"] > 0 and u_usage["total_cost_usd"] >= limits["member_monthly_usd_limit"]:
+                raise HTTPException(status_code=429, detail="Monthly member AI budget limit reached.")
+        if limits["app_monthly_token_limit"] > 0 and a_usage["total_tokens"] >= limits["app_monthly_token_limit"]:
+            raise HTTPException(status_code=429, detail="Monthly app AI token limit reached.")
+        if limits["app_monthly_usd_limit"] > 0 and a_usage["total_cost_usd"] >= limits["app_monthly_usd_limit"]:
+            raise HTTPException(status_code=429, detail="Monthly app AI budget limit reached.")
+
     # ── Static, Health & PWA Shell ───────────────────────────────────────────
 
     @app.get("/healthz")
-    def healthz() -> dict[str, bool]:
-        return {"ok": True}
+    def healthz() -> Response:
+        return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/favicon.ico")
     def favicon() -> FileResponse:
@@ -608,8 +635,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             html_src.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
             .replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
             .replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
-            .replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
-            .replace('src="/static/icon.svg"', f'src="{static_url("icon.svg")}"')
+            .replace('"/static/icon.svg"', f'"{static_url("icon.svg")}"')
             .replace("__BOOT_CONFIG_JSON__", boot_json)
         )
         return HTMLResponse(content=rendered, headers={"Cache-Control": "no-store"})
@@ -778,8 +804,42 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         return db.seed_sample_data(user["id"])
 
     @app.post("/api/sample/clear")
-    def api_clear_sample(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    async def api_clear_sample(
+        request: Request,
+        force: bool = Query(default=False),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        eff_force = bool(force)
+        if not eff_force:
+            ctype = (request.headers.get("content-type") or "").lower()
+            if "application/json" in ctype:
+                raw_body = await request.body()
+                if raw_body:
+                    try:
+                        parsed = json.loads(raw_body.decode("utf-8"))
+                        if isinstance(parsed, dict) and parsed.get("force") is True:
+                            eff_force = True
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+
+        user_settings = db.get_user_settings(user["id"])
+        if not eff_force and not user_settings.get("is_sample_data") and db.has_user_data(user["id"]):
+            raise HTTPException(
+                status_code=409,
+                detail="Workspace contains non-sample giving data. Pass force=true to clear all workspace data.",
+            )
+
         db.clear_all_user_data(user["id"])
+        docs_dir = cfg.user_org_docs_dir(user["id"])
+        if docs_dir.is_dir():
+            for entry in docs_dir.iterdir():
+                try:
+                    if entry.is_dir() and not entry.is_symlink():
+                        shutil.rmtree(entry, ignore_errors=True)
+                    else:
+                        entry.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return {"cleared": True}
 
     @app.get("/api/export")
@@ -788,6 +848,10 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         user: dict[str, Any] = Depends(get_current_user),
     ) -> Response:
         fmt = format.strip().lower()
+        base_headers = {
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
         if fmt == "csv":
             grants = db.list_grants(user["id"])
             buf = io.StringIO()
@@ -797,27 +861,35 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             )
             for g in grants:
                 w.writerow(
-                    [
-                        g["grant_date"],
-                        g["org_name"],
-                        g.get("org_ein_formatted", ""),
-                        g.get("cause_name") or "",
-                        f"{float(g['amount_usd']):.2f}",
-                        g["channel"],
-                        g["status"],
-                        g.get("designation", ""),
-                        g.get("memo", ""),
-                    ]
+                    sanitize_csv_row(
+                        [
+                            g["grant_date"],
+                            g["org_name"],
+                            g.get("org_ein_formatted", ""),
+                            g.get("cause_name") or "",
+                            f"{float(g['amount_usd']):.2f}",
+                            g["channel"],
+                            g["status"],
+                            g.get("designation", ""),
+                            g.get("memo", ""),
+                        ]
+                    )
                 )
             return Response(
                 content=buf.getvalue(),
-                media_type="text/csv",
-                headers={"Content-Disposition": 'attachment; filename="giving-grants-export.csv"'},
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    **base_headers,
+                    "Content-Disposition": 'attachment; filename="giving-grants-export.csv"',
+                },
             )
         payload = db.export_all_user_data(user["id"])
         return JSONResponse(
             content=payload,
-            headers={"Content-Disposition": 'attachment; filename="giving-planner-export.json"'},
+            headers={
+                **base_headers,
+                "Content-Disposition": 'attachment; filename="giving-planner-export.json"',
+            },
         )
 
     # ── Causes ───────────────────────────────────────────────────────────────
@@ -879,6 +951,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _check_usage_limits(user, auth_mode="api_key")
         fields, uploaded_files = await _parse_form_and_files(request)
         clean_text = (fields.get("text") or "").strip()[:16000]
         lookup_propublica = _parse_bool_flag(fields.get("lookup_propublica"), default=True)
@@ -902,6 +975,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             )
 
         causes = db.list_causes(user["id"])
+        usage: dict[str, int] = {}
         try:
             extracted = await asyncio.to_thread(
                 extract_org_profile,
@@ -911,9 +985,21 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 mime_type=mime_type,
                 filename=filename,
                 causes=causes,
+                usage_out=usage,
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if usage.get("input_tokens") or usage.get("output_tokens"):
+            db.record_usage(
+                user["id"],
+                model=GEMINI_MODEL,
+                auth_mode="api_key",
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+                cached_tokens=int(usage.get("cached_tokens") or 0),
+                cost_usd=_estimate_cost_usd(usage, GEMINI_MODEL),
+            )
 
         propublica_info: dict[str, Any] | None = None
         if lookup_propublica:
@@ -1144,15 +1230,25 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=413, detail="Document exceeds 20 MiB limit.")
 
         orig_name = Path(raw_fname or "report.pdf").name
-        safe_name = _SAFE_FILENAME_RE.sub("_", orig_name)[:120] or "report.pdf"
+        ext = Path(orig_name).suffix.lower()
+        if ext not in ALLOWED_ORG_DOC_EXTENSIONS:
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    f"Unsupported document file extension '{ext or 'none'}'. "
+                    f"Allowed types: {', '.join(sorted(ALLOWED_ORG_DOC_EXTENSIONS))}."
+                ),
+            )
+        safe_name = _SAFE_FILENAME_RE.sub("_", orig_name)[:120] or f"report{ext}"
         docs_dir = cfg.user_org_docs_dir(user["id"])
         stored = docs_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
         stored.write_bytes(raw)
+        os.chmod(stored, 0o600)
 
         mime = (raw_mime or "application/pdf").split(";")[0].strip().lower()
-        if mime == "application/pdf" or safe_name.lower().endswith(".pdf"):
+        if mime == "application/pdf" or ext == ".pdf":
             extracted = extract_pdf_text_local(raw)
-        elif mime.startswith("text/") or safe_name.lower().endswith((".txt", ".md")):
+        elif mime.startswith("text/") or ext in {".txt", ".csv"}:
             extracted = raw.decode("utf-8", errors="replace")[:100_000]
         else:
             extracted = ""
@@ -1180,8 +1276,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         doc_id: str,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, bool]:
-        deleted = db.delete_org_document(user["id"], doc_id)
-        if not deleted or deleted["org_id"] != org_id:
+        deleted = db.delete_org_document(user["id"], doc_id, org_id=org_id)
+        if not deleted:
             raise HTTPException(status_code=404, detail="Document not found.")
         try:
             Path(deleted["stored_path"]).unlink(missing_ok=True)
@@ -1484,6 +1580,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _check_usage_limits(user, auth_mode="api_key")
         fields, uploaded_files = await _parse_form_and_files(request)
         clean_text = (fields.get("text") or "").strip()[:16000]
         entry_kind = (fields.get("entry_kind") or "").strip().lower()
@@ -1506,8 +1603,9 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 detail="Provide receipt text or upload an image/PDF to extract.",
             )
 
+        usage: dict[str, int] = {}
         try:
-            return await asyncio.to_thread(
+            extracted = await asyncio.to_thread(
                 extract_donation_receipt,
                 cfg,
                 raw,
@@ -1515,9 +1613,22 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 mime_type=mime_type,
                 filename=filename,
                 default_entry_kind=entry_kind,
+                usage_out=usage,
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        if usage.get("input_tokens") or usage.get("output_tokens"):
+            db.record_usage(
+                user["id"],
+                model=GEMINI_MODEL,
+                auth_mode="api_key",
+                input_tokens=int(usage.get("input_tokens") or 0),
+                output_tokens=int(usage.get("output_tokens") or 0),
+                cached_tokens=int(usage.get("cached_tokens") or 0),
+                cost_usd=_estimate_cost_usd(usage, GEMINI_MODEL),
+            )
+        return extracted
 
     # ── Grants, Contributions & DAF Checkpoints CRUD ─────────────────────────
 
@@ -1953,20 +2064,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=400, detail="Message cannot be empty.")
 
         # Enforce monthly token/USD limits for non-admin API-key users (or global app caps)
-        limits = cfg.effective_limits()
         auth_mode = runner.auth_mode_for_role(user["role"])
-        if auth_mode == "api_key":
-            u_usage = db.get_monthly_usage(uid)
-            a_usage = db.get_monthly_usage(None)
-            if user["role"] != "admin":
-                if limits["member_monthly_token_limit"] > 0 and u_usage["total_tokens"] >= limits["member_monthly_token_limit"]:
-                    raise HTTPException(status_code=429, detail="Monthly member AI token limit reached.")
-                if limits["member_monthly_usd_limit"] > 0 and u_usage["total_cost_usd"] >= limits["member_monthly_usd_limit"]:
-                    raise HTTPException(status_code=429, detail="Monthly member AI budget limit reached.")
-            if limits["app_monthly_token_limit"] > 0 and a_usage["total_tokens"] >= limits["app_monthly_token_limit"]:
-                raise HTTPException(status_code=429, detail="Monthly app AI token limit reached.")
-            if limits["app_monthly_usd_limit"] > 0 and a_usage["total_cost_usd"] >= limits["app_monthly_usd_limit"]:
-                raise HTTPException(status_code=429, detail="Monthly app AI budget limit reached.")
+        _check_usage_limits(user, auth_mode=auth_mode)
 
         # Auto-title new thread from first user prompt
         if not thread.get("messages"):
@@ -2012,21 +2111,30 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         active_tab = str((body.client_context or {}).get("active_tab") or "")
         bridges_manifest = bridge_hub.manifest_summary({"portfolio": p_ctx} if p_ctx else None)
 
+        prior_msgs = list(thread.get("messages") or [])
+
+        def _build_recovery_prompt() -> str:
+            transcript = format_recovery_transcript(prior_msgs)
+            return f"{transcript}\n\n{prompt}" if transcript else prompt
+
         async def _stream() -> AsyncIterator[str]:
             try:
-                async for ev in runner.stream_turn(
-                    prompt=prompt,
-                    scope_id=uid,
-                    turn_id=turn_id,
-                    user_id=uid,
-                    user_role=user["role"],
-                    workspace_dir=ws_dir,
-                    conversation_id=thread.get("conversation_id") or "",
-                    model=model,
-                    effort=effort,
-                    active_tab=active_tab,
-                    bridges_status=bridges_manifest,
-                ):
+                stream_kwargs: dict[str, Any] = {
+                    "prompt": prompt,
+                    "scope_id": uid,
+                    "turn_id": turn_id,
+                    "user_id": uid,
+                    "user_role": user["role"],
+                    "workspace_dir": ws_dir,
+                    "conversation_id": thread.get("conversation_id") or "",
+                    "model": model,
+                    "effort": effort,
+                    "active_tab": active_tab,
+                    "bridges_status": bridges_manifest,
+                }
+                if isinstance(runner, ToolboxAgentRunner):
+                    stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                async for ev in runner.stream_turn(**stream_kwargs):
                     if ev.get("type") == "done":
                         raw_props = list(ev.get("proposals") or [])
                         valid_props: list[dict[str, Any]] = []

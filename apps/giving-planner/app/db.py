@@ -1105,8 +1105,26 @@ class Database:
             ).fetchall()
             return [dict(r) for r in rows]
 
-    def delete_org_document(self, user_id: str, doc_id: str) -> dict[str, Any] | None:
+    def delete_org_document(
+        self,
+        user_id: str,
+        doc_id: str,
+        *,
+        org_id: str | None = None,
+    ) -> dict[str, Any] | None:
         with self._conn() as conn:
+            if org_id is not None:
+                row = conn.execute(
+                    "SELECT * FROM org_documents WHERE id = ? AND user_id = ? AND org_id = ?",
+                    (doc_id, user_id, org_id),
+                ).fetchone()
+                if not row:
+                    return None
+                conn.execute(
+                    "DELETE FROM org_documents WHERE id = ? AND user_id = ? AND org_id = ?",
+                    (doc_id, user_id, org_id),
+                )
+                return dict(row)
             row = conn.execute(
                 "SELECT * FROM org_documents WHERE id = ? AND user_id = ?", (doc_id, user_id)
             ).fetchone()
@@ -2063,6 +2081,23 @@ class Database:
             }
 
     # ── Sample Data & Full Reset ─────────────────────────────────────────────
+
+    def has_user_data(self, user_id: str) -> bool:
+        with self._conn() as conn:
+            for tbl in (
+                "grant_slates",
+                "grants",
+                "contributions",
+                "daf_checkpoints",
+                "import_batches",
+                "org_documents",
+                "org_audits",
+                "organizations",
+            ):
+                row = conn.execute(f"SELECT 1 FROM {tbl} WHERE user_id = ? LIMIT 1", (user_id,)).fetchone()
+                if row is not None:
+                    return True
+        return False
 
     def clear_all_user_data(self, user_id: str) -> None:
         with self._conn() as conn:

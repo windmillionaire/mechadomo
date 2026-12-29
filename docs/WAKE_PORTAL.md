@@ -6,9 +6,9 @@ If you host Toolbox on an **on-demand GCE VM** that auto-stops after idle inacti
 
 - **`portal/` (Cloud Run):** Always-on FastAPI service behind `https://wake.example.com` providing Google Sign-In, a user-filtered app chooser with live `/healthz` probes, zero-friction auto-wake (`/?next=<app>`), super-admin allowlist editor (`/admin` backed by versioned GCS `apps.json`), AI improvement feedback inbox (`/feedback`, backed by optional `GCS_FEEDBACK_OBJECT` or `LOCAL_FEEDBACK_FILE`), and pull-only `/internal/allowlists` (`ETag` + `SYNC_TOKEN`). App names and light/dark jewel accents are loaded **dynamically from `catalog.json`** (plus optional `catalog.local.json`) via CSS custom properties — no Portal CSS/JS edits or Cloud Run redeploys are needed when you add new apps!
 - **`worker/` (Cloudflare Worker):** Routes all app hostnames in `APP_ROUTES`, passes traffic straight through when awake, redirects HTTP `530` HTML `GET` requests to `WAKE_URL?next=<appKey>` when asleep, and optionally hosts the multi-app edge Web Push reminder hub (`/_toolbox/push/*` + scheduled Cron Trigger).
-- **`host/` (GCE VM glue):**
-  - `host/allowlist_sync.py` + `wake-hub-sync.{service,timer}`: Pulls `/internal/allowlists` on boot and every 30s, atomically writing `/var/lib/wake-hub/allowlists/<app>.json` (`0600`).
-  - `host/devbox-idle-shutdown` + `devbox-idle-shutdown.{service,timer}`: Powers off after 45 min idle (watching `/run/*/last-active`, sandbox Docker containers, SSH, active backups, and load) with an optional pre-shutdown `--if-changed` backup hook.
+- **`host/` (GCE VM glue + generated `ops/generated/*.{service,timer}` units):**
+  - `host/allowlist_sync.py` + generated `wake-hub-sync.{service,timer}`: Pulls `/internal/allowlists` on boot and every 30s, atomically writing `/var/lib/wake-hub/allowlists/<app>.json` (`0600`).
+  - `host/devbox-idle-shutdown` + generated `devbox-idle-shutdown.{service,timer}`: Powers off after 45 min idle (watching `/run/*/last-active`, `/run/user/*/*/last-active`, sandbox Docker containers, SSH, active backups, active coding/CLI tools, and load) with an optional pre-shutdown `--if-changed` backup hook.
 
 ---
 
@@ -105,11 +105,10 @@ Run the `worker_deploy` command emitted by `./setup.sh wake-setup --json`, or ex
 
 ## 4. Install Allowlist Sync & Idle Auto-Shutdown on the GCE VM
 
-1. Install `/etc/wake-hub/sync.env` (`chmod 0600`) using the `host_sync_env_install` command from `./setup.sh wake-setup --json`:
+1. Install `/etc/wake-hub/sync.env` using the `host_sync_env_install` command from `./setup.sh wake-setup --json` (group-readable by your local user so non-root `./setup.sh feedback` can read `SYNC_TOKEN` cleanly):
    ```bash
-   sudo install -d -m 0750 /etc/wake-hub
-   sudo install -m 0600 .setup/wake-sync.env /etc/wake-hub/sync.env
-   sudo chown "$(id -un):$(id -gn)" /etc/wake-hub/sync.env
+   sudo install -d -m 0750 -g "$(id -gn)" /etc/wake-hub
+   sudo install -m 0640 -g "$(id -gn)" .setup/wake-sync.env /etc/wake-hub/sync.env
    rm -f .setup/wake-sync.env
    ```
 2. With `"wake_mode": "gce"` in `.setup/answers.json`, `./setup.sh install --agent` renders `wake-hub-sync.{service,timer}`, `devbox-idle-shutdown.{service,timer}`, and `ops/generated/apply-host.sh`. Audit and apply them in one command:

@@ -450,14 +450,28 @@ export function renderMonthlyFlowChart(container, monthlyTrend, opts = {}) {
     }
   });
 
+  const makeLegendItem = (bg, label, opacity = "") => {
+    const wrap = document.createElement("span");
+    wrap.className = "swatch-label";
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = bg;
+    if (opacity) sw.style.opacity = opacity;
+    const sp = document.createElement("span");
+    sp.textContent = label;
+    wrap.append(sw, sp);
+    return wrap;
+  };
   const legend = document.createElement("div");
   legend.className = "chart-legend";
-  legend.innerHTML = hasDatedContribs
-    ? `
-      <span class="swatch-label"><span class="swatch" style="background:var(--accent)"></span><span>Grants Out</span></span>
-      <span class="swatch-label"><span class="swatch" style="background:var(--muted);opacity:0.55"></span><span>DAF Contributions In</span></span>
-    `
-    : `<span class="swatch-label"><span class="swatch" style="background:var(--accent)"></span><span>Grants Out (Dated)</span></span>`;
+  if (hasDatedContribs) {
+    legend.append(
+      makeLegendItem("var(--accent)", "Grants Out"),
+      makeLegendItem("var(--muted)", "DAF Contributions In", "0.55"),
+    );
+  } else {
+    legend.append(makeLegendItem("var(--accent)", "Grants Out (Dated)"));
+  }
 
   if (rows.length) {
     container.append(svg, legend);
@@ -471,7 +485,18 @@ export function renderMonthlyFlowChart(container, monthlyTrend, opts = {}) {
     const left = document.createElement("div");
     left.className = "meta-inline";
     left.style.marginTop = "0";
-    left.innerHTML = `<span class="pill pill-warn" style="margin-right:0.4rem;">Undated Schwab Rows</span> ${undatedCount} contribution(s) (${fmtUsd(undatedUsd)}) had Schwab's <code>01/01/2001</code> placeholder date — counted in KPIs above, omitted from monthly bars until dated (drop a Schwab Brokerage CSV or pick dates inline).`;
+    const pill = document.createElement("span");
+    pill.className = "pill pill-warn";
+    pill.style.marginRight = "0.4rem";
+    pill.textContent = "Undated Schwab Rows";
+    const codeEl = document.createElement("code");
+    codeEl.textContent = "01/01/2001";
+    left.append(
+      pill,
+      ` ${undatedCount} contribution(s) (${fmtUsd(undatedUsd)}) had Schwab's `,
+      codeEl,
+      " placeholder date — counted in KPIs above, omitted from monthly bars until dated (drop a Schwab Brokerage CSV or pick dates inline).",
+    );
     note.append(left);
     if (typeof onFixDates === "function") {
       const btn = document.createElement("button");
@@ -573,11 +598,22 @@ export function renderOrg990MiniChart(container, filings) {
 
   const legend = document.createElement("div");
   legend.className = "chart-legend";
-  legend.innerHTML = `
-    <span class="swatch-label"><span class="swatch" style="background:var(--accent)"></span><span>Revenue</span></span>
-    <span class="swatch-label"><span class="swatch" style="background:var(--muted);opacity:0.6"></span><span>Expenses</span></span>
-    <span class="swatch-label"><span class="swatch" style="background:var(--warm)"></span><span>Net Assets</span></span>
-  `;
+  for (const [bg, label, opacity] of [
+    ["var(--accent)", "Revenue", ""],
+    ["var(--muted)", "Expenses", "0.6"],
+    ["var(--warm)", "Net Assets", ""],
+  ]) {
+    const wrap = document.createElement("span");
+    wrap.className = "swatch-label";
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = bg;
+    if (opacity) sw.style.opacity = opacity;
+    const sp = document.createElement("span");
+    sp.textContent = label;
+    wrap.append(sw, sp);
+    legend.append(wrap);
+  }
 
   container.append(svg, legend);
   attachChartTooltip(container, triggers);

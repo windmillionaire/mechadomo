@@ -16,6 +16,7 @@ from app.practice_tests import (
 )
 
 ALLOWED_TOP_DIRS = frozenset({"artifacts", "uploads"})
+_PRACTICE_TEST_PRIVATE_FILES = frozenset({"test.json", "submission.json", "results.json"})
 _EMBEDDABLE_IMAGE_EXTS = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif"})
 _BODY_CLOSE_RE = re.compile(r"</body\s*>", re.IGNORECASE)
 _ARTIFACT_PRINT_BRIDGE = (
@@ -58,16 +59,14 @@ def _inject_print_bridge(html: str) -> str:
 def create_artifact_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="Study Studio Artifact Preview", docs_url=None, redoc_url=None)
     signer = TokenSigner(settings.app_secret_key)
-    frame_ancestors = " ".join(
-        dict.fromkeys([
-            settings.study_origin,
-            "http://127.0.0.1:8080",
-            "http://localhost:8080",
-        ])
-    )
+    ancestors = [settings.study_origin]
+    if not settings.study_origin.lower().startswith("https://"):
+        ancestors.extend(["http://127.0.0.1:8080", "http://localhost:8080"])
+    frame_ancestors = " ".join(dict.fromkeys(a for a in ancestors if a))
     csp = (
         "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: "
         "https://cdn.jsdelivr.net https://unpkg.com; "
+        "form-action 'none'; base-uri 'self'; "
         f"frame-ancestors {frame_ancestors};"
     )
 
@@ -91,30 +90,58 @@ def create_artifact_app(settings: Settings) -> FastAPI:
             raise HTTPException(status_code=403, detail="Hidden files are not served.")
 
         topic_root = (settings.users_dir / user_id / "topics" / topic_id).resolve()
+        allowed_root = (topic_root / rel.parts[0]).resolve()
+        try:
+            allowed_root.relative_to(topic_root)
+        except ValueError as exc:
+            raise HTTPException(status_code=403, detail="Path escapes topic workspace.") from exc
+
         candidate = (topic_root / rel).resolve()
         try:
             candidate.relative_to(topic_root)
+            candidate.relative_to(allowed_root)
         except ValueError as exc:
             raise HTTPException(status_code=403, detail="Path escapes topic workspace.") from exc
 
         if candidate.is_dir():
-            candidate = candidate / "index.html"
+            candidate = (candidate / "index.html").resolve()
+            try:
+                candidate.relative_to(topic_root)
+                candidate.relative_to(allowed_root)
+            except ValueError as exc:
+                raise HTTPException(status_code=403, detail="Path escapes topic workspace.") from exc
+
+        resolved_rel = candidate.relative_to(topic_root)
+        if any(part.startswith(".") for part in resolved_rel.parts):
+            raise HTTPException(status_code=403, detail="Hidden files are not served.")
+
+        if (
+            len(resolved_rel.parts) >= 3
+            and resolved_rel.parts[0] == "artifacts"
+            and is_valid_practice_test_slug(resolved_rel.parts[1])
+            and resolved_rel.parts[-1].lower() in _PRACTICE_TEST_PRIVATE_FILES
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Practice test data files are not directly accessible.",
+            )
+
         if not candidate.is_file():
             raise HTTPException(status_code=404, detail="Artifact file not found.")
 
         response: Response
         if (
-            rel.parts[0] == "artifacts"
-            and len(rel.parts) >= 2
+            resolved_rel.parts[0] == "artifacts"
+            and len(resolved_rel.parts) >= 2
             and candidate.name == "index.html"
-            and is_valid_practice_test_slug(rel.parts[1])
+            and is_valid_practice_test_slug(resolved_rel.parts[1])
         ):
-            live_html = render_existing_practice_test_html(candidate.parent, rel.parts[1])
+            live_html = render_existing_practice_test_html(candidate.parent, resolved_rel.parts[1])
             response = HTMLResponse(live_html) if live_html is not None else FileResponse(candidate)
-        elif rel.parts[0] == "artifacts" and candidate.suffix.lower() == ".html":
+        elif resolved_rel.parts[0] == "artifacts" and candidate.suffix.lower() == ".html":
             raw_html = candidate.read_text(encoding="utf-8", errors="replace")
             response = HTMLResponse(_inject_print_bridge(raw_html))
-        elif embed and rel.parts[0] == "uploads" and candidate.suffix.lower() in _EMBEDDABLE_IMAGE_EXTS:
+        elif embed and resolved_rel.parts[0] == "uploads" and candidate.suffix.lower() in _EMBEDDABLE_IMAGE_EXTS:
             response = HTMLResponse(_render_embedded_image_html(candidate.name))
         else:
             response = FileResponse(candidate)
