@@ -100,19 +100,22 @@ class PortfolioAgentRunner(ToolboxAgentRunner):
     async def run_turn(
         self,
         *,
-        scope_key: str,
-        turn_id: str,
-        user_id: str,
-        user_role: str,
-        workspace_dir: Path,
-        prompt: str,
+        scope_key: str = "",
+        turn_id: str = "",
+        user_id: str = "",
+        user_role: str = "",
+        workspace_dir: Path | None = None,
+        prompt: str = "",
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
         fallback_prompt: str | Callable[[], str] | None = None,
+        **_extra: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """Execute a turn via ToolboxAgentRunner.stream_turn and adapt events for portfolio endpoints."""
+        if workspace_dir is None:
+            raise ValueError("workspace_dir is required.")
         ephemeral_oauth_dir: Path | None = None
         isolate_dir: Path | None = None
         if scope_key.startswith("parse:") and self.auth_mode_for_role(user_role) == "subscription":

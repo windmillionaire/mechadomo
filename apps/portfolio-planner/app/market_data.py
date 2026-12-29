@@ -13,7 +13,7 @@ from typing import Any
 
 from app.db import Database, utc_now
 from app.privacy import is_cusip_symbol
-from app.tz import today_in_tz
+from toolbox_core.tz import today_in_tz
 
 try:
     import numpy as np

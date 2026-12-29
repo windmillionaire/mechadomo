@@ -4,42 +4,27 @@ import json
 import re
 from pathlib import Path
 
+from conftest import APP_DIR, login, make_settings
 from fastapi.testclient import TestClient
 
 from app.config import Settings
 from app.main import create_portfolio_app
 from toolbox_core.testing import assert_toolbox_app_contract
 
-APP_DIR = Path(__file__).resolve().parents[1]
-
 
 def _make_settings(tmp_path: Path) -> Settings:
-    return Settings(
+    return make_settings(
+        tmp_path,
         root_dir=APP_DIR,
-        data_dir=tmp_path / "data",
-        portfolio_origin="http://testserver",
         wake_origin="https://hub.example.test",
-        google_oauth_client_id="",
         app_secret_key="test-secret-portfolio-contract",
-        admin_emails=frozenset({"alice@example.com"}),
-        member_emails=frozenset({"bob@example.com"}),
-        gemini_api_key="",
-        member_default_model="gemini-4-neon-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-high",
-        admin_default_effort="high",
-        member_monthly_token_limit=0,
         admin_gemini_dir=tmp_path / "admin-gemini",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "last_activity",
-        dev_bypass_email="alice@example.com",
+        activity_file=tmp_path / "last_activity",
     )
 
 
 def _login(client: TestClient, email: str = "alice@example.com") -> None:
-    resp = client.post("/api/auth/dev-login", json={"email": email})
-    assert resp.status_code == 200
+    login(client, email)
 
 
 def test_portfolio_full_13_point_toolbox_contract() -> None:
@@ -94,6 +79,25 @@ def test_shared_ui_chassis_pwa_and_bootstrap_401(tmp_path: Path) -> None:
     assert "sw-runtime.js" in sw.text
     assert "portfolio" in sw.text
     assert sw.headers.get("service-worker-allowed") == "/"
+    for mod_path in (
+        "app.js",
+        "charts.js",
+        "js/state.js",
+        "js/dom.js",
+        "js/api.js",
+        "js/auth.js",
+        "js/advisor.js",
+        "js/quick_paste.js",
+        "js/modals/holdings_modals.js",
+        "js/views/overview.js",
+        "js/views/tax_income.js",
+        "js/views/imports.js",
+        "js/views/holdings.js",
+        "js/views/targets.js",
+        "js/views/rebalance.js",
+        "js/views/whatif.js",
+    ):
+        assert mod_path in sw.text, f"Expected /sw.js to precache {mod_path}"
 
     # Strict 401 unauthenticated on /api/bootstrap, /api/me, and /api/auth/me
     assert client.get("/api/bootstrap").status_code == 401

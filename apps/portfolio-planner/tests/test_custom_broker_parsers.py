@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from conftest import make_settings
 from fastapi.testclient import TestClient
 
 from app.config import Settings
@@ -12,27 +13,7 @@ from app.privacy import get_custom_hook_errors, parse_csv_statement
 
 
 def _make_settings(tmp_path: Path) -> Settings:
-    return Settings(
-        root_dir=tmp_path,
-        data_dir=tmp_path / "data",
-        portfolio_origin="http://testserver",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="",
-        app_secret_key="test-secret-key-1234567890abcdef",
-        admin_emails=frozenset({"alice@example.com"}),
-        member_emails=frozenset(),
-        gemini_api_key="",
-        member_default_model="gemini-4-neon-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-high",
-        admin_default_effort="high",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "gemini-admin",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "last-active",
-        dev_bypass_email="alice@example.com",
-    )
+    return make_settings(tmp_path, member_emails=frozenset())
 
 
 def test_custom_broker_parser_hook_normalizes_legacy_aliases_and_pii(tmp_path: Path, monkeypatch) -> None:

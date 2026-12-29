@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from app.tz import validate_tz
+from toolbox_core.tz import validate_tz
 
 CADENCE_META: dict[str, dict[str, Any]] = {
     "quarterly": {"label": "Quarterly", "days": 90, "rrule": "FREQ=MONTHLY;INTERVAL=3"},

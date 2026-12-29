@@ -447,7 +447,7 @@ def compute_portfolio_overview(
     # Sector Exposure: Core (ex-Legacy when carved out) AND True Total Net Worth (incl. Legacy)
     sector_map_for_core = core_sector_usd if legacy_mode == "carve_out" else total_sector_usd
     sector_denom_for_core = allocation_base_usd if allocation_base_usd > 0 else total_value_usd
-    sector_exposure = [
+    sector_exposure: list[dict[str, Any]] = [
         {
             "sector": sec,
             "value_usd": round(val, 2),
@@ -456,7 +456,7 @@ def compute_portfolio_overview(
         for sec, val in sorted(sector_map_for_core.items(), key=lambda kv: kv[1], reverse=True)
         if val > 0
     ]
-    total_sector_exposure = [
+    total_sector_exposure: list[dict[str, Any]] = [
         {
             "sector": sec,
             "value_usd": round(val, 2),
@@ -480,21 +480,22 @@ def compute_portfolio_overview(
         reverse=True,
     )
 
+    legacy_rows: list[dict[str, Any]] = [
+        {
+            "ticker": rec["ticker"],
+            "name": rec["name"],
+            "value_usd": round(rec["value_usd"], 2),
+            "pct_of_total": round((rec["value_usd"] / total_value_usd * 100.0), 2) if total_value_usd > 0 else 0.0,
+            "cost_basis_usd": round(rec["cost_basis_usd"], 2) if rec["has_cost_basis"] else None,
+            "unrealized_gain_usd": round(rec["unrealized_gain_usd"], 2) if rec["has_cost_basis"] else None,
+            "daf_priority": rec["daf_priority"],
+            "accounts": rec["accounts"],
+        }
+        for rec in legacy_totals_by_sym.values()
+    ]
     legacy_holdings_summary = sorted(
-        [
-            {
-                "ticker": rec["ticker"],
-                "name": rec["name"],
-                "value_usd": round(rec["value_usd"], 2),
-                "pct_of_total": round((rec["value_usd"] / total_value_usd * 100.0), 2) if total_value_usd > 0 else 0.0,
-                "cost_basis_usd": round(rec["cost_basis_usd"], 2) if rec["has_cost_basis"] else None,
-                "unrealized_gain_usd": round(rec["unrealized_gain_usd"], 2) if rec["has_cost_basis"] else None,
-                "daf_priority": rec["daf_priority"],
-                "accounts": rec["accounts"],
-            }
-            for rec in legacy_totals_by_sym.values()
-        ],
-        key=lambda x: x["value_usd"],
+        legacy_rows,
+        key=lambda x: float(x["value_usd"]),
         reverse=True,
     )
 
@@ -739,9 +740,9 @@ def _apply_interim(db: Database, user_id: str, plan_id: str, *, today: date | No
         entry = latest_by_acct.get(acc_id)
         if not entry:
             raise ValueError("A completed trade is linked to an unavailable or archived account.")
-        holdings_copy = [
+        holdings_copy: list[dict[str, Any]] = [
             {
-                "ticker": h["ticker"],
+                "ticker": str(h["ticker"] or ""),
                 "name": h["name"],
                 "shares": h["shares"],
                 "price_usd": h["price_usd"],
@@ -1011,7 +1012,8 @@ def analyze_whatif_scenario(
     if whatif_basis not in {"core", "total"}:
         whatif_basis = "core"
     total_net_worth = float(overview["total_value_usd"] or 0.0)
-    core_value = float(overview.get("core_value_usd") if overview.get("core_value_usd") is not None else total_net_worth)
+    raw_core = overview.get("core_value_usd")
+    core_value = float(raw_core) if raw_core is not None else total_net_worth
     legacy_value = float(overview.get("legacy_value_usd") or 0.0)
     use_core_basis = (whatif_basis == "core") and (core_value > 0)
     current_total = core_value if use_core_basis else total_net_worth
