@@ -306,9 +306,12 @@ def load_catalog_suite_apps(root_dir: Path | str | None = None) -> list[dict[str
     for key, entry in apps_raw.items():
         if not _APP_KEY_RE.match(key):
             continue
-        accent = entry.get("accent") if isinstance(entry.get("accent"), dict) else {}
-        ports = entry.get("ports") if isinstance(entry.get("ports"), dict) else {}
-        subdomains = entry.get("subdomains") if isinstance(entry.get("subdomains"), dict) else {}
+        raw_accent = entry.get("accent")
+        accent: dict[str, Any] = raw_accent if isinstance(raw_accent, dict) else {}
+        raw_ports = entry.get("ports")
+        ports: dict[str, Any] = raw_ports if isinstance(raw_ports, dict) else {}
+        raw_subdomains = entry.get("subdomains")
+        subdomains: dict[str, Any] = raw_subdomains if isinstance(raw_subdomains, dict) else {}
         env_prefix = str(entry.get("env_prefix") or key.upper().replace("-", "_")).strip()
         service_name = str(entry.get("service_name") or key).strip()
         runtime_dir = str(entry.get("runtime_dir") or service_name).strip()

@@ -139,8 +139,9 @@ def prepare_media_part(
 
     if resolved_mime in HEIC_MIMES:
         try:
-            import pillow_heif  # type: ignore[import-not-found]
-            from PIL import Image, ImageOps  # type: ignore[import-not-found]
+            pillow_heif: Any = __import__("pillow_heif")
+            pil_mod: Any = __import__("PIL", fromlist=("Image", "ImageOps"))
+            Image, ImageOps = pil_mod.Image, pil_mod.ImageOps
 
             pillow_heif.register_heif_opener()
         except ImportError as exc:
@@ -175,7 +176,8 @@ def prepare_media_part(
 
     elif resolved_mime in _RESIZABLE_IMAGE_MIMES and max_image_dim > 0:
         try:
-            from PIL import Image, ImageOps  # type: ignore[import-not-found]
+            pil_mod: Any = __import__("PIL", fromlist=("Image", "ImageOps"))
+            Image, ImageOps = pil_mod.Image, pil_mod.ImageOps
 
             prev_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None)
             Image.MAX_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
@@ -559,9 +561,13 @@ async def _parse_multipart_stdlib(request: Request, *, max_bytes: int = DEFAULT_
     filename = ""
     if msg.is_multipart():
         for part in msg.iter_parts():
-            disp_name = (part.get_param("name", header="content-disposition") or "").strip().lower()
+            raw_disp_name = part.get_param("name", header="content-disposition")
+            if isinstance(raw_disp_name, tuple):
+                raw_disp_name = raw_disp_name[2]
+            disp_name = raw_disp_name.strip().lower() if isinstance(raw_disp_name, str) else ""
             part_filename = part.get_filename() or ""
-            payload = part.get_payload(decode=True) or b""
+            raw_payload = part.get_payload(decode=True)
+            payload = raw_payload if isinstance(raw_payload, bytes) else b""
             if part_filename or disp_name in {"file", "image", "media"}:
                 if media_bytes is None and payload:
                     media_bytes = payload

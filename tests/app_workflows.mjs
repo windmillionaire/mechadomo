@@ -1,17 +1,39 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+
+function readJsSources(dir) {
+  const sources = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
+    if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
+    const fullPath = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      sources.push(...readJsSources(fullPath));
+    } else if (entry.isFile() && entry.name.endsWith(".js")) {
+      sources.push(readFileSync(fullPath, "utf8"));
+    }
+  }
+  return sources;
+}
 
 // Load top-level handlers without running each app's DOM/bootstrap code.
 function handlers(app, names, globals) {
-  const source = readFileSync(new URL(`../apps/${app}/app/static/app.js`, import.meta.url), "utf8");
+  const staticDir = fileURLToPath(new URL(`../apps/${app}/app/static`, import.meta.url));
+  const sources = readJsSources(staticDir);
   const functions = names.map((name) => {
-    const start = source.search(new RegExp(`^(?:async )?function ${name}\\(`, "m"));
-    assert.notEqual(start, -1, name);
-    const end = source.slice(start).search(/^}$/m);
-    assert.notEqual(end, -1, name);
-    return source.slice(start, start + end + 1);
+    const pattern = new RegExp(`^(?:export\\s+(?:default\\s+)?)?((?:async\\s+)?function\\s+${name}\\()`, "m");
+    for (const source of sources) {
+      const match = pattern.exec(source);
+      if (!match) continue;
+      const start = match.index + match[0].length - match[1].length;
+      const end = source.slice(start).search(/^}$/m);
+      assert.notEqual(end, -1, name);
+      return source.slice(start, start + end + 1);
+    }
+    assert.fail(`Handler function not found: ${name}`);
   });
   return vm.runInNewContext(functions.join("\n") + `\n({${names.join(",")}})`, globals);
 }

@@ -35,7 +35,7 @@ def init_sentry(
         return False
 
     try:
-        import sentry_sdk
+        sentry_sdk: Any = __import__("sentry_sdk")
     except ImportError:
         logger.warning("sentry-sdk is not installed; skipping Sentry initialization.")
         return False

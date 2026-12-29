@@ -782,7 +782,10 @@ class ToolboxAgentRunner:
                             break
                         if not raw_line:
                             continue
-                        line = raw_line.strip()
+                        if isinstance(raw_line, bytes):
+                            line = raw_line.decode("utf-8", errors="replace").strip()
+                        else:
+                            line = raw_line.strip()
                         if line.startswith("data:"):
                             line = line[5:].strip()
                         if line == "[DONE]":

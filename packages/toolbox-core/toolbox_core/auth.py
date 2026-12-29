@@ -223,7 +223,10 @@ def install_origin_csrf_middleware(
     """Install HTTP middleware blocking cross-origin mutating requests via Sec-Fetch-Site/Origin/Referer."""
 
     def _resolve_allowed() -> set[tuple[str, str]]:
-        raw_origins = get_allowed_origins() if callable(get_allowed_origins) else get_allowed_origins
+        if isinstance(get_allowed_origins, Iterable):
+            raw_origins = get_allowed_origins
+        else:
+            raw_origins = get_allowed_origins()
         pairs: set[tuple[str, str]] = set()
         for item in raw_origins or ():
             pair = _normalize_origin_pair(str(item))

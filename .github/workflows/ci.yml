@@ -47,8 +47,9 @@ jobs:
           npm run check
           npm test
 
-      - name: Run ruff, node --check, oxlint, and pytest across suite, core, and all bundled apps
+      - name: Run ruff, ty, node --check, oxlint, and pytest across suite, core, and all bundled apps
         run: |
+          .venv/bin/ty --version
           APPS=$(.venv/bin/python -c 'import json; print(" ".join(f"--app {k}" for k in json.load(open("catalog.json"))["apps"]))')
           ./setup.sh test $APPS
 

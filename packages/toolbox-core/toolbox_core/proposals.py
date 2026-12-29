@@ -19,6 +19,14 @@ VALID_PROPOSAL_STATUSES = frozenset({"pending", "applied", "dismissed", "undone"
 LEGACY_ACTION_KEYS = ("proposal_type", "action_type", "kind", "type")
 
 ProposalStatus = Literal["pending", "applied", "dismissed", "undone", "failed"]
+_PROPOSAL_STATUS_MAP: dict[str, ProposalStatus] = {
+    "pending": "pending",
+    "applied": "applied",
+    "dismissed": "dismissed",
+    "undone": "undone",
+    "failed": "failed",
+    "reverted": "undone",
+}
 
 _ENVELOPE_KNOWN_KEYS = frozenset(
     {
@@ -184,9 +192,8 @@ def normalize_proposal(raw: Mapping[str, Any] | ProposalEnvelope) -> dict[str, A
     prop_id = str(raw_id).strip() if isinstance(raw_id, str) and raw_id.strip() else f"prop_{secrets.token_hex(8)}"
 
     raw_status = str(data.get("status") or "pending").strip().lower()
-    if raw_status == "reverted":
-        raw_status = "undone"
-    if raw_status not in VALID_PROPOSAL_STATUSES:
+    status = _PROPOSAL_STATUS_MAP.get(raw_status)
+    if status is None:
         raise ProposalError(
             f"Invalid proposal status {raw_status!r} (valid: {', '.join(sorted(VALID_PROPOSAL_STATUSES))})."
         )
@@ -216,7 +223,7 @@ def normalize_proposal(raw: Mapping[str, Any] | ProposalEnvelope) -> dict[str, A
             summary=summary,
             payload=payload,
             undo_payload=undo_payload,
-            status=raw_status,  # type: ignore[arg-type]
+            status=status,
             applied_at=applied_at,
             meta=meta,
         )

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
@@ -39,7 +39,7 @@ def sqlite_connection(
     busy_timeout_ms: int = DEFAULT_BUSY_TIMEOUT_MS,
     check_same_thread: bool = False,
     foreign_keys: bool = True,
-) -> Iterator[sqlite3.Connection]:
+) -> Generator[sqlite3.Connection, None, None]:
     """Open a SQLite connection, commit/rollback atomically, and always close the handle."""
     conn = sqlite3.connect(db_path, timeout=timeout, check_same_thread=check_same_thread)
     conn.row_factory = sqlite3.Row
@@ -68,7 +68,7 @@ class SQLiteDatabase:
         init_wal_mode(db_path)
 
     @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
+    def _connect(self) -> Generator[sqlite3.Connection, None, None]:
         current = getattr(self._local, "connection", None)
         if current is not None:
             yield current
@@ -77,7 +77,7 @@ class SQLiteDatabase:
                 yield conn
 
     @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
+    def transaction(self) -> Generator[sqlite3.Connection, None, None]:
         """Acquire the write lock before reading. Never hold this context across an await."""
         with self._connect() as conn:
             if conn.in_transaction:

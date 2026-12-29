@@ -48,6 +48,43 @@ def _find_ruff_cmd(root: Path, python_exe: str) -> list[str] | None:
     return None
 
 
+def _find_ty_cmd(root: Path, python_exe: str) -> list[str] | None:
+    for cand in (
+        root / ".venv" / "bin" / "ty",
+        Path(python_exe).parent / "ty",
+    ):
+        if cand.is_file():
+            return [str(cand)]
+    which = shutil.which("ty")
+    if which:
+        return [which]
+    uvx = shutil.which("uvx")
+    if uvx:
+        return [uvx, "ty"]
+    return None
+
+
+def _run_ty_check(
+    targets: Sequence[Path | str],
+    *,
+    root: Path,
+    python_exe: str,
+    extra_search_paths: Sequence[Path],
+    cwd: Path,
+) -> dict[str, Any] | None:
+    if not targets:
+        return None
+    ty_cmd = _find_ty_cmd(root, python_exe)
+    if not ty_cmd:
+        return {"name": "ty", "ok": True, "skipped": True, "reason": "ty not installed"}
+    cmd = [*ty_cmd, "check", "--python", python_exe]
+    for search_path in extra_search_paths:
+        if search_path.is_dir():
+            cmd.extend(["--extra-search-path", str(search_path)])
+    cmd.extend(str(t) for t in targets)
+    return _run_check("ty", cmd, cwd=cwd)
+
+
 def _run_check(
     name: str,
     cmd: list[str],
@@ -182,7 +219,7 @@ def run_suite_tests(
     include_core: bool = True,
     max_workers: int | None = None,
 ) -> dict[str, Any]:
-    """Run ruff check, node --check, oxlint, and pytest in parallel across root, toolbox-core, and selected/all apps."""
+    """Run ruff check, ty check, node --check, oxlint, and pytest in parallel across root, toolbox-core, and selected/all apps."""
     root = root_dir.resolve()
     cat = load_catalog(root)
 
@@ -211,6 +248,16 @@ def run_suite_tests(
         lint_dirs = [d for d in ("suite", "portal", "host", "tests") if (root / d).is_dir()]
         if ruff_cmd and lint_dirs:
             root_checks.append(_run_check("ruff", [*ruff_cmd, "check", *lint_dirs], cwd=root))
+        ty_dirs = [d for d in ("suite", "portal", "host") if (root / d).is_dir()]
+        ty_res = _run_ty_check(
+            ty_dirs,
+            root=root,
+            python_exe=root_python,
+            extra_search_paths=[root, core_dir],
+            cwd=root,
+        )
+        if ty_res:
+            root_checks.append(ty_res)
         portal_js = _iter_js_files(root / "portal" / "static")
         js_res = _check_js_files(portal_js, cwd=root)
         if js_res:
@@ -239,6 +286,17 @@ def run_suite_tests(
                 ruff_args.extend(["--config", str(ruff_config)])
             ruff_args.append(str(core_dir))
             core_checks.append(_run_check("ruff", ruff_args, cwd=core_dir))
+        core_pkg = core_dir / "toolbox_core"
+        if core_pkg.is_dir():
+            ty_res = _run_ty_check(
+                [core_pkg],
+                root=root,
+                python_exe=root_python,
+                extra_search_paths=[core_dir],
+                cwd=core_dir,
+            )
+            if ty_res:
+                core_checks.append(ty_res)
         core_ui_static = core_dir / "toolbox_core" / "ui" / "static"
         core_js = _iter_js_files(core_ui_static)
         core_js_res = _check_js_files(core_js, cwd=core_dir)
@@ -287,6 +345,23 @@ def run_suite_tests(
         app_lint_dirs = [d for d in ("app", "tests") if (app_dir / d).is_dir()]
         if ruff_cmd and app_lint_dirs:
             app_checks.append(_run_check("ruff", [*ruff_cmd, "check", *app_lint_dirs], cwd=app_dir))
+
+        app_pkg = app_dir / "app"
+        if app_pkg.is_dir():
+            if venv_py.is_file() or explicit_apps:
+                ty_res = _run_ty_check(
+                    [app_pkg],
+                    root=root,
+                    python_exe=app_py,
+                    extra_search_paths=[app_dir, core_dir],
+                    cwd=app_dir,
+                )
+                if ty_res:
+                    app_checks.append(ty_res)
+            else:
+                app_checks.append(
+                    {"name": "ty", "ok": True, "skipped": True, "reason": "app .venv not installed"}
+                )
 
         static_js = _iter_js_files(app_dir / "app" / "static")
         js_res = _check_js_files(static_js, cwd=app_dir)

@@ -15,7 +15,16 @@ def test_offline_queue() -> None:
 @pytest.mark.parametrize("app", ["focus-lab", "health-tracker", "language-lab", "schedule", "learn", "spending-tracker"])
 def test_queue_session_integration(app: str) -> None:
     directory = Path(__file__).resolve().parents[1] / "apps" / app / "app"
-    script = (directory / "static/app.js").read_text()
-    assert ".setUserScope(state.user?.id)" in script
-    assert '"X-Toolbox-Queue-Owner"' in script
-    assert 'check_queue_owner(request, user["id"])' in (directory / "main.py").read_text()
+    scripts = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted((directory / "static").rglob("*.js"))
+        if path.is_file()
+    )
+    python_sources = "\n".join(
+        path.read_text(encoding="utf-8")
+        for path in sorted(directory.rglob("*.py"))
+        if path.is_file()
+    )
+    assert ".setUserScope(state.user?.id)" in scripts
+    assert '"X-Toolbox-Queue-Owner"' in scripts
+    assert 'check_queue_owner(request, user["id"])' in python_sources

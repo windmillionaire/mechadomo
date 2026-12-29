@@ -9,7 +9,7 @@ import secrets
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,7 +25,7 @@ logger = logging.getLogger("wake_hub.feedback_store")
 
 
 @contextmanager
-def _local_file_lock(target: Path) -> Iterator[None]:
+def _local_file_lock(target: Path) -> Generator[None, None, None]:
     target.parent.mkdir(parents=True, exist_ok=True)
     lock_path = target.parent / f".{target.name}.lock"
     lock_fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)

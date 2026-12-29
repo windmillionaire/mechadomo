@@ -537,17 +537,21 @@ def emit_agent_result(payload: Mapping[str, object], *, json_output: bool) -> No
     message = str(payload.get("message", ""))
     if message:
         print(f"[{status.upper()}] {message}")
-    if payload.get("missing_fields"):
+    missing_fields = payload.get("missing_fields")
+    if isinstance(missing_fields, Sequence) and not isinstance(missing_fields, (str, bytes)) and missing_fields:
         print("Missing choices:")
-        for item in payload["missing_fields"]:  # type: ignore[index]
-            print(f"  - {item['field']}: {item['question']}")
-    if payload.get("instructions"):
+        for item in missing_fields:
+            if isinstance(item, Mapping):
+                print(f"  - {item.get('field', '')}: {item.get('question', '')}")
+    instructions = payload.get("instructions")
+    next_steps = payload.get("next_steps")
+    if isinstance(instructions, Sequence) and not isinstance(instructions, (str, bytes)) and instructions:
         print("Next steps:")
-        for idx, step in enumerate(payload["instructions"], start=1):  # type: ignore[arg-type]
+        for idx, step in enumerate(instructions, start=1):
             print(f"  {idx}. {step}")
-    elif payload.get("next_steps"):
+    elif isinstance(next_steps, Sequence) and not isinstance(next_steps, (str, bytes)) and next_steps:
         print("Next steps:")
-        for idx, step in enumerate(payload["next_steps"], start=1):  # type: ignore[arg-type]
+        for idx, step in enumerate(next_steps, start=1):
             print(f"  {idx}. {step}")
 
 

@@ -846,17 +846,23 @@ def run_secret_vault(
             self.end_headers()
             self.wfile.write(encoded)
 
+        def _bound_port(self) -> int:
+            addr = self.server.server_address
+            if isinstance(addr, tuple) and len(addr) >= 2 and isinstance(addr[1], int):
+                return addr[1]
+            return int(getattr(self.server, "server_port", port))
+
         def _valid_host(self) -> bool:
             return is_valid_vault_host(
                 self.headers.get("Host") or "",
-                self.server.server_address[1],
+                self._bound_port(),
             )
 
         def _valid_origin(self) -> bool:
             return is_valid_vault_origin(
                 self.headers.get("Origin") or "",
                 self.headers.get("Host") or "",
-                self.server.server_address[1],
+                self._bound_port(),
             )
 
         def do_GET(self) -> None:

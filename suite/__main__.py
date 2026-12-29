@@ -814,7 +814,7 @@ def _build_parser() -> _JSONArgumentParser:
     p_test = subparsers.add_parser(
         "test",
         parents=[json_parent, app_parent],
-        help="Run ruff, node --check, and pytest across root, toolbox-core, and selected/all apps.",
+        help="Run ruff, ty, node --check, oxlint, and pytest across root, toolbox-core, and selected/all apps.",
     )
     p_test.add_argument(
         "--skip-root",

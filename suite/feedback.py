@@ -19,7 +19,7 @@ import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterator
+from collections.abc import Generator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -265,7 +265,7 @@ def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
 
 
 @contextlib.contextmanager
-def _store_lock(store_path: Path) -> Iterator[None]:
+def _store_lock(store_path: Path) -> Generator[None, None, None]:
     store_path.parent.mkdir(parents=True, exist_ok=True)
     with contextlib.suppress(OSError):
         os.chmod(store_path.parent, 0o700)

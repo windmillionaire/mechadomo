@@ -16,7 +16,7 @@ import sqlite3
 import subprocess
 import tarfile
 import tempfile
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Sequence
 from datetime import UTC, datetime
 from fnmatch import fnmatch
 from pathlib import Path
@@ -194,7 +194,7 @@ def resolve_allowlist_dir(root_dir: Path, catalog: Catalog | None = None) -> Pat
 
 
 @contextlib.contextmanager
-def _backup_lock(root_dir: Path, *, blocking: bool = False) -> Iterator[Path]:
+def _backup_lock(root_dir: Path, *, blocking: bool = False) -> Generator[Path, None, None]:
     """Acquire an atomic fcntl.flock on a persistent lock file.
 
     Never unlinks the lock file (avoiding POSIX flock inode races). While the lock
@@ -1367,11 +1367,13 @@ def _inspect_overlay_contents(backup_root: Path) -> dict[str, Any]:
         else []
     )
     meta = _load_overlay_meta_quiet(overlay_dir)
-    raw_local_apps = meta.get("local_apps") if isinstance(meta.get("local_apps"), dict) else {}
+    maybe_local_apps = meta.get("local_apps")
+    raw_local_apps: dict[str, Any] = maybe_local_apps if isinstance(maybe_local_apps, dict) else {}
     local_apps_summary: dict[str, dict[str, Any]] = {}
     for key, info in raw_local_apps.items():
         if isinstance(info, dict):
-            files_map = info.get("files") if isinstance(info.get("files"), dict) else {}
+            maybe_files = info.get("files")
+            files_map: dict[str, Any] = maybe_files if isinstance(maybe_files, dict) else {}
             local_apps_summary[str(key)] = {
                 "path": str(info.get("path") or ""),
                 "file_count": len(files_map),

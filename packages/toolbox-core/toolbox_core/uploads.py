@@ -8,6 +8,7 @@ import re
 from collections.abc import Collection
 from io import BytesIO
 from pathlib import Path
+from typing import Any
 
 _HEIF_REGISTERED = False
 
@@ -54,7 +55,7 @@ def _ensure_heif_registered() -> None:
     global _HEIF_REGISTERED
     if _HEIF_REGISTERED:
         return
-    import pillow_heif  # type: ignore[import-not-found]
+    pillow_heif: Any = __import__("pillow_heif")
 
     pillow_heif.register_heif_opener()
     _HEIF_REGISTERED = True
@@ -82,7 +83,8 @@ def process_image_bytes(
     max_pixels: int = MAX_IMAGE_PIXELS,
 ) -> tuple[bytes, str, str]:
     try:
-        from PIL import Image, ImageOps  # type: ignore[import-not-found]
+        pil_mod: Any = __import__("PIL", fromlist=("Image", "ImageOps"))
+        Image, ImageOps = pil_mod.Image, pil_mod.ImageOps
     except ImportError as exc:
         if ext in CONVERT_TO_JPEG:
             raise UploadError(

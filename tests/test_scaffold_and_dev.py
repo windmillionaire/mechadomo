@@ -92,11 +92,13 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     )
     assert proc.returncode == 0, f"Generated app tests failed:\n{proc.stdout}\n{proc.stderr}"
 
-    # Verify suite.dev_tools.run_suite_tests runs ruff + node --check + oxlint + pytest cleanly on it
+    # Verify suite.dev_tools.run_suite_tests runs ruff + ty + node --check + oxlint + pytest cleanly on it
     suite_res = run_suite_tests(root, app_keys=["meals"], include_root=False, include_core=False)
     assert suite_res["ok"] is True, json.dumps(suite_res, indent=2)
     checks = {c["name"]: c for c in suite_res["targets"]["apps"]["meals"]["checks"]}
     assert checks["pytest"]["ok"] is True
+    assert checks["ty"]["ok"] is True
+    assert not checks["ty"].get("skipped")
     assert checks["node --check"]["ok"] is True
     assert checks["node --check"]["files_checked"] >= 4
     assert checks["oxlint"]["ok"] is True
@@ -407,6 +409,8 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
     checks = {c["name"]: c for c in suite_res["targets"]["apps"][key]["checks"]}
     assert checks["pytest"]["ok"] is True
     assert checks["ruff"]["ok"] is True
+    assert checks["ty"]["ok"] is True
+    assert not checks["ty"].get("skipped")
     assert checks["node --check"]["ok"] is True
     assert checks["oxlint"]["ok"] is True
 
@@ -504,6 +508,8 @@ def test_scaffold_special_characters_escape_cleanly_and_stream_tests_pass(
     checks = {c["name"]: c for c in suite_res["targets"]["apps"][key]["checks"]}
     assert checks["pytest"]["ok"] is True
     assert checks["ruff"]["ok"] is True
+    assert checks["ty"]["ok"] is True
+    assert not checks["ty"].get("skipped")
     assert checks["node --check"]["ok"] is True
     assert checks["oxlint"]["ok"] is True
 
@@ -541,3 +547,150 @@ def test_dev_server_overrides_extra_ports_and_wake_setup_grants_group_read(tmp_p
     assert "0750" in install_cmd
     assert "0640" in install_cmd
     assert " -g " in install_cmd
+
+
+def test_ty_check_discovery_command_layout_and_error_detection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import suite.dev_tools as dev_tools
+
+    # 1. Discovery priority: root .venv/bin/ty > python_exe sibling > PATH ty > uvx ty > None
+    fake_root = tmp_path / "fake_root"
+    fake_root.mkdir()
+    fake_py_dir = tmp_path / "alt_venv" / "bin"
+    fake_py_dir.mkdir(parents=True)
+    fake_py = str(fake_py_dir / "python")
+
+    monkeypatch.setattr(dev_tools.shutil, "which", lambda _name: None)
+    assert dev_tools._find_ty_cmd(fake_root, fake_py) is None
+    skipped = dev_tools._run_ty_check(
+        ["suite"],
+        root=fake_root,
+        python_exe=fake_py,
+        extra_search_paths=[fake_root],
+        cwd=fake_root,
+    )
+    assert skipped == {"name": "ty", "ok": True, "skipped": True, "reason": "ty not installed"}
+
+    monkeypatch.setattr(
+        dev_tools.shutil,
+        "which",
+        lambda name: "/usr/local/bin/uvx" if name == "uvx" else None,
+    )
+    assert dev_tools._find_ty_cmd(fake_root, fake_py) == ["/usr/local/bin/uvx", "ty"]
+
+    monkeypatch.setattr(
+        dev_tools.shutil,
+        "which",
+        lambda name: "/usr/bin/ty" if name == "ty" else "/usr/local/bin/uvx",
+    )
+    assert dev_tools._find_ty_cmd(fake_root, fake_py) == ["/usr/bin/ty"]
+
+    sibling_ty = fake_py_dir / "ty"
+    sibling_ty.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert dev_tools._find_ty_cmd(fake_root, fake_py) == [str(sibling_ty)]
+
+    root_ty = fake_root / ".venv" / "bin" / "ty"
+    root_ty.parent.mkdir(parents=True)
+    root_ty.write_text("#!/bin/sh\n", encoding="utf-8")
+    assert dev_tools._find_ty_cmd(fake_root, fake_py) == [str(root_ty)]
+
+    # 2. Verify exact ty command layout across root, toolbox-core, and per-app targets
+    monkeypatch.undo()
+    layout_base = tmp_path / "layout"
+    layout_base.mkdir()
+    layout_root = _make_scaffold_repo(layout_base)
+    for pkg in ("suite", "portal", "host"):
+        (layout_root / pkg).mkdir()
+    scaffold_app(layout_root, "notes", "Notes", template="minimal")
+    notes_dir = layout_root / "apps-local" / "notes"
+    app_venv_py = notes_dir / ".venv" / "bin" / "python"
+    app_venv_py.parent.mkdir(parents=True)
+    app_venv_py.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    app_venv_py.chmod(0o755)
+    scaffold_app(layout_root, "uninstalled", "Uninstalled", template="minimal")
+
+    captured_ty_cmds: list[tuple[Path, list[str]]] = []
+    real_run_check = dev_tools._run_check
+
+    def _recording_run_check(
+        name: str,
+        cmd: list[str],
+        *,
+        cwd: Path,
+        env: dict[str, str] | None = None,
+        timeout: int = 180,
+    ) -> dict[str, Any]:
+        if name == "ty":
+            captured_ty_cmds.append((cwd, list(cmd)))
+        return {"name": name, "ok": True, "returncode": 0, "output": ""}
+
+    monkeypatch.setattr(dev_tools, "_find_ruff_cmd", lambda _r, _p: ["/fake/ruff"])
+    monkeypatch.setattr(dev_tools, "_find_ty_cmd", lambda _r, _p: ["/fake/ty"])
+    monkeypatch.setattr(dev_tools, "_run_check", _recording_run_check)
+
+    res = run_suite_tests(layout_root, include_root=True, include_core=True, max_workers=1)
+    assert res["ok"] is True
+
+    core_dir = layout_root / "packages" / "toolbox-core"
+    by_cwd = {cwd: cmd for cwd, cmd in captured_ty_cmds}
+    assert by_cwd[layout_root] == [
+        "/fake/ty",
+        "check",
+        "--python",
+        sys.executable,
+        "--extra-search-path",
+        str(layout_root),
+        "--extra-search-path",
+        str(core_dir),
+        "suite",
+        "portal",
+        "host",
+    ]
+    assert by_cwd[core_dir] == [
+        "/fake/ty",
+        "check",
+        "--python",
+        sys.executable,
+        "--extra-search-path",
+        str(core_dir),
+        str(core_dir / "toolbox_core"),
+    ]
+    assert by_cwd[notes_dir] == [
+        "/fake/ty",
+        "check",
+        "--python",
+        str(app_venv_py),
+        "--extra-search-path",
+        str(notes_dir),
+        "--extra-search-path",
+        str(core_dir),
+        str(notes_dir / "app"),
+    ]
+    uninstalled_checks = {
+        c["name"]: c for c in res["targets"]["apps"]["uninstalled"]["checks"]
+    }
+    assert uninstalled_checks["ty"]["skipped"] is True
+
+    # 3. End-to-end real ty failure detection on a broken scaffolded app
+    monkeypatch.undo()
+    broken_base = tmp_path / "broken"
+    broken_base.mkdir()
+    broken_root = _make_scaffold_repo(broken_base)
+    scaffold_app(broken_root, "broken", "Broken", template="minimal")
+    broken_main = broken_root / "apps-local" / "broken" / "app" / "main.py"
+    broken_main.write_text(
+        broken_main.read_text(encoding="utf-8") + '\n_bad_int: int = "not-an-int"\n',
+        encoding="utf-8",
+    )
+    assert real_run_check is dev_tools._run_check
+    fail_res = run_suite_tests(
+        broken_root,
+        app_keys=["broken"],
+        include_root=False,
+        include_core=False,
+    )
+    assert fail_res["ok"] is False
+    fail_checks = {c["name"]: c for c in fail_res["targets"]["apps"]["broken"]["checks"]}
+    assert fail_checks["ty"]["ok"] is False
+    assert "invalid-assignment" in fail_checks["ty"]["output"]

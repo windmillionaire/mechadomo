@@ -155,7 +155,7 @@ def _read_live_pid(pid_path: Path) -> int | None:
             if isinstance(record, int):
                 _record_pid(pid_path, pid, start, command)
                 return pid
-            if record.get("start") == start and record.get("command") == command:
+            if isinstance(record, dict) and record.get("start") == start and record.get("command") == command:
                 return pid
     pid_path.unlink(missing_ok=True)
     return None
