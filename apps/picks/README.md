@@ -6,15 +6,15 @@ Interactive, taste-driven Book & Movie discovery PWA with verified covers, trail
 
 ## Highlights
 
-- **Interactive Suggestion Trails:** Start from a genre, mood prompt, `Great` anchor favorite, or "Surprise Me" for 4 tailored picks (balancing core matches with 1–2 surprising wildcards), then steer with context-aware refinement chips, custom prompts, and `More like this` breadcrumb trails.
-- **Taste Profile & Deterministic Deduplication:** Distills your `Great`/`Good` anchors, `Meh`/`Bad` anti-anchors, favorite creators, and personal taste notes — deterministically excluding titles already read, watched, passed on, or sitting in your library (with an optional toggle to resurface unread/unwatched shelf items).
+- **Interactive Suggestion Trails:** Start from a genre, mood prompt, `Great` anchor favorite, or "Surprise Me" for 4 tailored picks (balancing core matches with 1–2 surprising wildcards), then steer with upfront refiners, `Reroll 4`, context-aware refinement chips, custom prompts, and `More like this` breadcrumb trails.
+- **Taste Profile, Multimodal Autofill & Deterministic Deduplication:** Add titles from a title, URL, blurb, or dropped/pasted cover/screenshot/PDF via **Autofill**; Picks distills your `Great`/`Good` anchors, `Meh`/`Bad` anti-anchors, favorite creators, and taste notes while deterministically excluding titles already read, watched, passed on, or sitting in your library (with an optional toggle to resurface unread/unwatched shelf items).
 - **Verified Metadata & Trailers:** Books verified via Open Library (free, no key needed); movies verified via optional `TMDB_API_KEY` (posters, directors, runtimes, official YouTube trailers) with a zero-key Wikipedia/YouTube fallback.
-- **AI Curator Drawer:** Collapsible split-pane advisor with 1-click Apply/Undo proposal cards to save picks, log ratings, or branch new discovery trails.
-- **Import, Export & Upgrade-Safe External Sync:** Built-in Goodreads/Letterboxd/generic CSV import and JSON/CSV export, plus optional gitignored `data/custom_sync_hook.py` support for debounced write-back when marking titles Read/Watched.
+- **AI Curator Drawer:** Collapsible split-pane advisor with 1-click Apply proposal cards to save picks, log ratings (with 10s Undo for library/rating changes), or branch new discovery trails.
+- **Import, Export & Upgrade-Safe Two-Way Sync:** Built-in Goodreads/Letterboxd/generic CSV import and JSON/CSV export, plus optional gitignored `data/custom_sync_hook.py` support for two-way sync (`Pull Updates`, background `Full Backfill`, `Push Pending Now`, and debounced write-back on Read/Watched).
 
 ## Details
 
 - **Catalog key / port:** `picks` (`127.0.0.1:8200`)
-- **Optional secrets:** `TMDB_API_KEY` (rich movie posters/trailers), `YOUTUBE_API_KEY` (trailer lookup).
+- **Optional secrets:** `TMDB_API_KEY` (rich movie posters/trailers), `YOUTUBE_API_KEY` (optional trailer fallback when `TMDB_API_KEY` is unset).
 - **Customization:** `data/custom_prompt.md` and gitignored external connectors under `data/custom_<slug>/` or `data/custom_sync_hook.py`.
 - **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app picks --json`).

@@ -6,14 +6,14 @@ Low-cognitive-load decision workbench designed to break mental loops and ease wo
 
 ## Highlights
 
-- **Brain Dump → Structured Draft:** Unload circling thoughts in one box and let the AI Adviser untangle them into options, criteria, and parked worries via 1-click Apply/Undo proposal cards.
-- **Quick Mode (3 steps) & Deep Mode (5 steps):** Match effort to reversibility (Two-Way Door vs. One-Way Door), with guided mode as default and one-click promotion from Quick to Deep.
+- **6-Step AI-Led Guided Mode (Default) + Manual Quick & Deep Flows:** Start with the default **Guided** 6-step flow (`Frame → Options → Priorities → Rank → Compare → Decide`) featuring tap-to-answer clarifying questions and head-to-head decisive calls, or switch to manual **Quick (3-step)** and **Deep (5-step)** boards matched to 3-tier reversibility (`Easy / Costly / Hard to undo`), with one-click upgrade from Quick to Deep.
+- **Brain Dump, Multimodal Autofill & 6 Starter Templates:** Unload circling thoughts in text, paste emails/offers/screenshots/PDFs into **Autofill**, or start from 6 built-in templates — letting the AI Adviser draft options, priorities, and per-option `+ Upside` and `+ Downside / worry` chips via 1-click Apply/Undo proposal cards.
 - **One Focused Step at a Time:** Clean step rail presenting a single cognitive task beneath a pinned 1-line decision question.
-- **Pairwise Priority Check & One-Criterion Scoring:** Compare criteria two at a time ("Which matters more right now?") to derive clean `1–5` weights without inventing percentages, then score shortlisted options along one dimension at a time with dealbreaker flags, sensitivity drivers, and gut-check flips.
-- **Worries Jar & Calibration Journal:** Park recurring "what ifs" out of working memory, commit with a 1-sentence reason, first small action, and pivot trigger, and track over time how often predicted worries actually materialize.
+- **Pairwise Priority Check, One-Criterion Scoring & Stress-Tests:** Compare priorities two at a time to derive clean `1–5` weights without inventing percentages, then score shortlisted options one criterion at a time with dealbreaker flags, key-driver hints, **Gut-Check Flip**, and collapsible Deep-mode **Optional Stress-Tests** (`Premortem`, `10/10/10`, `15-min Info Check`).
+- **Commit Memo & Calibration Journal:** Commit with a 1–2 sentence Future-Me Memo, one tiny first step, and optional pivot trigger, then log 30-second follow-up check-ins asking *"Did your main worry actually happen?"* to track calibration over time.
 
 ## Details
 
 - **Catalog key / port:** `decisions` (`127.0.0.1:8170`)
-- **Customization:** Decision templates (`./setup.sh customize`) and `data/custom_prompt.md`.
+- **Customization:** 6 built-in decision templates, plus `data/custom_prompt.md`.
 - **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app decisions --json`).

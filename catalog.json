@@ -226,7 +226,7 @@
     },
     "focus": {
       "name": "Focus Lab",
-      "tagline": "Timestamped focus/mood/energy/meds notebook, 7-day habit experiments deck, and AI Coach sidebar",
+      "tagline": "Timestamped focus/mood/energy/meds notebook, 7-day habit experiments deck, and AI Advisor sidebar",
       "category": "wellbeing",
       "path": "apps/focus-lab",
       "group": "advisor",
@@ -262,7 +262,7 @@
     },
     "language": {
       "name": "Language Lab",
-      "tagline": "Mobile-first AI language PWA with FSRS flashcards, Gemini Neon accent coaching, curated YouTube shadowing, and an AI Tutor",
+      "tagline": "Mobile-first AI language PWA with FSRS flashcards, two-pass Gemini accent coaching, curated YouTube shadowing, and an AI Tutor",
       "category": "learning",
       "path": "apps/language-lab",
       "group": "advisor",
@@ -404,7 +404,7 @@
     },
     "decisions": {
       "name": "Decisions",
-      "tagline": "Low-cognitive-load decision workbench with Quick & Deep guided flows, pairwise priority check, worries jar, calibration journal, and AI Adviser",
+      "tagline": "Low-cognitive-load decision workbench with 6-step AI-led Guided mode, Quick & Deep flows, pairwise priority check, calibration journal, and AI Adviser",
       "category": "wellbeing",
       "path": "apps/decisions",
       "group": "advisor",
@@ -476,7 +476,7 @@
     },
     "learn": {
       "name": "Learn",
-      "tagline": "Mobile-first curiosity & rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, Atlas trail maps, and verified book & YouTube picks",
+      "tagline": "Mobile-first curiosity & rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, searchable Atlas & Reading/Watch Shelf, and an AI Guide",
       "category": "learning",
       "path": "apps/learn",
       "group": "advisor",
@@ -523,7 +523,7 @@
     },
     "picks": {
       "name": "Picks",
-      "tagline": "Interactive taste-driven book & movie suggestions with verified covers, trailers, personal library filtering, and optional external sync",
+      "tagline": "Interactive taste-driven book & movie suggestions with verified covers, trailers, personal library filtering, AI Curator drawer, and optional external sync",
       "category": "personal",
       "path": "apps/picks",
       "group": "advisor",

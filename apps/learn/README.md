@@ -2,19 +2,19 @@
 
 # Learn
 
-Mobile-first curiosity and rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, Atlas trail maps, and interactive visuals in the [Personal Toolbox](../../README.md) suite.
+Mobile-first curiosity and rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, searchable Atlas & Reading/Watch Shelf, and an AI Guide in the [Personal Toolbox](../../README.md) suite.
 
 ## Highlights
 
 - **Serendipitous Discovery Loop:** Randomized broad domains, Shuffle, "Surprise Me" instant start, and custom topic prompts — dealing 3–4 fresh topic ideas at a time while automatically avoiding topics you have already explored.
-- **Structured Editorial Reader:** Topic-adaptive college-level lessons with a Fast/Deep mode toggle, KaTeX math support, a **+ More in depth** deepener, and cross-user copy-on-open lesson sharing with trail cloning.
-- **Two-Gear Rabbit Holes:** Expand focused inline **More on this** deep-dives right beneath any section, or branch clickable thread chips into linked child lessons with breadcrumb navigation.
-- **Reference Visuals & Origin-Isolated Interactive Artifacts:** Cached Wikimedia Commons reference images with attribution, sanitized inline SVG diagrams, on-demand Gemini illustrations, and interactive HTML visuals served on the shared isolated `artifacts.<domain>/learn` origin.
-- **FSRS-4.5 Flashcards, Quick Quiz & Atlas:** One-tap AI-drafted **"Save as card"** capture on any section or quiz item with offline PWA review queuing, collapsible Quick Quiz cards, a flat Atlas with interactive SVG Trail Map, and verified Open Library book & YouTube picks.
+- **Structured Editorial Reader & Two-Gear Rabbit Holes:** Topic-adaptive college-level lessons with KaTeX math, a **Go Deeper** lesson expander, inline **Expand on this** section continuations, structured **Related** / **More to explore** rows that branch into linked child lessons with breadcrumbs, and cross-user copy-on-open sharing with trail cloning.
+- **Illustration Studio, Reference Visuals & Isolated Interactive Artifacts:** Cached Wikimedia Commons reference images with attribution, sanitized inline SVG diagrams, a promptable **Illustration Studio** (`Diagram`, `Drawing`, `Painting`, `Photorealistic`), and interactive HTML visuals served on the shared isolated `artifacts.<domain>/learn` origin.
+- **AI Guide Split-Pane Drawer:** Collapsible sandboxed AI Guide with 1-click Apply proposal cards (with 10s Undo for cards, shelf items, child lesson branches, and new illustrations) plus interactive HTML artifact generation.
+- **FSRS-4.5 Flashcards, Quick Quiz, Atlas & Reading/Watch Shelf:** Draft 3–5 selectable cards via lesson-level **Generate Cards**, tap **Remember** on Quick Quiz items, or use multimodal **Autofill** with offline PWA review queuing — paired with a searchable **Atlas** of explored topic trails and a **Reading & Watch Shelf** stocked with verified Open Library book & YouTube picks.
 
 ## Details
 
 - **Catalog key / ports:** `learn` (`127.0.0.1:8190` main app, `127.0.0.1:8191` isolated artifact preview server)
-- **Optional secrets:** `YOUTUBE_API_KEY` (for verified YouTube recommendations).
-- **Customization:** Domain catalog (`./setup.sh customize`) and `data/custom_prompt.md`.
+- **Optional secrets:** `YOUTUBE_API_KEY` (for verified YouTube recommendations; zero-key fallback included).
+- **Customization:** In-app Customize Domains modal, optional gitignored `data/custom_domains.json`, `data/custom_prompt.md`, and workspace notes below `<!-- toolbox:user-notes -->` in `AGENTS.md`.
 - **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app learn --json`).
