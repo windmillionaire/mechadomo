@@ -1,0 +1,103 @@
+import {
+  attachBackdropDismiss,
+  confirmDialog,
+  initShortcutsDialog,
+  showToast as tbShowToast,
+  tbIcon,
+} from "toolbox-ui";
+
+export const $ = (id) => document.getElementById(id);
+
+export function setCountPill(el, count) {
+  if (!el) return;
+  const span = el.querySelector("span");
+  if (span) span.textContent = String(count);
+  else el.textContent = String(count);
+}
+
+export function setBtnLabel(btn, text, { icon = "" } = {}) {
+  if (!btn) return;
+  const span = document.createElement("span");
+  span.textContent = String(text);
+  if (icon) {
+    btn.replaceChildren(tbIcon(icon, "sm"), span);
+  } else {
+    btn.replaceChildren(span);
+  }
+}
+
+export function isTypingTarget(el) {
+  if (!el || !(el instanceof HTMLElement)) return false;
+  return Boolean(el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
+}
+
+export function showToast(message, opts = {}) {
+  const mapped = { ...opts };
+  if (mapped.tone === "info") mapped.tone = "accent";
+  if (typeof mapped.onUndo === "function" && !mapped.undoLabel) {
+    mapped.undoLabel = "Undo";
+  }
+  return tbShowToast(message, mapped);
+}
+
+export function wireDialogs() {
+  for (const dialog of document.querySelectorAll("dialog.tb-dialog")) {
+    attachBackdropDismiss(dialog);
+  }
+}
+
+export function confirmAction({
+  title = "Confirm action",
+  body = "",
+  confirmLabel = "Confirm",
+  cancelLabel = "Cancel",
+  danger = false,
+} = {}) {
+  return confirmDialog({
+    title,
+    message: body,
+    confirmLabel,
+    cancelLabel,
+    danger,
+  });
+}
+
+export function syncSuiteMenu(suite = null, user = null) {
+  const menu = $("suite-menu");
+  if (menu && typeof menu.setSuite === "function") {
+    menu.setSuite(suite, user);
+  }
+}
+
+export function wireFocusShortcuts({ onTabIndex, focusSearch }) {
+  const shortcutsCtl = initShortcutsDialog({
+    appShell: $("app-shell"),
+    title: "Keyboard Shortcuts",
+    shortcuts: [
+      { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Advisor (or A)" },
+      { keys: ["1", "–", "5"], description: "Switch sections" },
+      { keys: ["/"], description: "Add note / focus chat" },
+      { keys: ["?"], description: "Show keyboard shortcuts" },
+      { keys: ["Esc"], description: "Close drawer or dialog" },
+    ],
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if ($("app-shell")?.hidden) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    if (isTypingTarget(e.target)) return;
+    if (document.querySelector("dialog:modal")) return;
+
+    if (e.key === "/" && typeof focusSearch === "function") {
+      e.preventDefault();
+      focusSearch();
+      return;
+    }
+    if (/^[1-5]$/.test(e.key) && typeof onTabIndex === "function") {
+      e.preventDefault();
+      onTabIndex(Number(e.key) - 1);
+    }
+  });
+
+  return shortcutsCtl;
+}

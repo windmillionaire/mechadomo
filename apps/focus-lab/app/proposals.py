@@ -157,7 +157,8 @@ def _apply_add_context_tag(
 ) -> ProposalApplyResult:
     uid = ctx.user_id
     raw = payload.model_dump()
-    raw_list = raw.get("tags") if isinstance(raw.get("tags"), list) else [raw]
+    raw_tags = raw.get("tags")
+    raw_list: list[Any] = raw_tags if isinstance(raw_tags, list) else [raw]
     snapshot = ctx.db.snapshot_tags_state(uid, include_entries=False)
     added_tags: list[dict[str, Any]] = []
     for item in raw_list:

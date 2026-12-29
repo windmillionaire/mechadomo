@@ -1,0 +1,70 @@
+"""SQLite persistence layer for Focus Lab (re-exports FocusDB and all schema helpers)."""
+
+from __future__ import annotations
+
+from app.db.advisor import AdvisorUsageMixin
+from app.db.base import FocusDBBase
+from app.db.experiments import ExperimentsMixin
+from app.db.logs import LogsPulsesMixin
+from app.db.schema import (
+    DEFAULT_FACETS,
+    DEFAULT_USER_TAGS,
+    FACET_SLOTS,
+    MED_TYPE_LABELS,
+    SCHEMA_SQL,
+    VALID_CHECKIN_STATUS,
+    VALID_EFFORT,
+    VALID_EXP_STATUS,
+    VALID_GOALS,
+    VALID_HELPED,
+    VALID_LIFTS,
+    VALID_MED_EVENTS,
+    VALID_MED_SLOTS,
+    VALID_MED_STATUS,
+    VALID_MED_TYPES,
+    VALID_SCALES,
+    VALID_TAG_CATEGORIES,
+    default_facet_config,
+    new_id,
+    slugify_tag,
+    utc_now_iso,
+)
+from app.db.tags_meds import TagsMedsMixin
+from app.db.users import UsersProfileMixin
+
+
+class FocusDB(
+    UsersProfileMixin,
+    LogsPulsesMixin,
+    TagsMedsMixin,
+    ExperimentsMixin,
+    AdvisorUsageMixin,
+    FocusDBBase,
+):
+    """Cohesive SQLite datastore for Focus Lab."""
+
+
+__all__ = [
+    "DEFAULT_FACETS",
+    "DEFAULT_USER_TAGS",
+    "FACET_SLOTS",
+    "MED_TYPE_LABELS",
+    "SCHEMA_SQL",
+    "VALID_CHECKIN_STATUS",
+    "VALID_EFFORT",
+    "VALID_EXP_STATUS",
+    "VALID_GOALS",
+    "VALID_HELPED",
+    "VALID_LIFTS",
+    "VALID_MED_EVENTS",
+    "VALID_MED_SLOTS",
+    "VALID_MED_STATUS",
+    "VALID_MED_TYPES",
+    "VALID_SCALES",
+    "VALID_TAG_CATEGORIES",
+    "FocusDB",
+    "default_facet_config",
+    "new_id",
+    "slugify_tag",
+    "utc_now_iso",
+]

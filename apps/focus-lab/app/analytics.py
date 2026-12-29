@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 
 from app.catalog import EFFORTS, GOALS, normalize_effort
 from app.db import FACET_SLOTS, MED_TYPE_LABELS, default_facet_config, slugify_tag
-from app.tz import validate_tz
+from toolbox_core.tz import validate_tz
 
 _POSITIVE_MED_EVENTS = frozenset({"took_med", "kicking_in", "peaking", "wearing_off", "crash"})
 

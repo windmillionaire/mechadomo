@@ -1,0 +1,633 @@
+import { attachAutofillPane, closeDialog, focusIfFinePointer, openDialog } from "toolbox-ui";
+import { apiJson, buildTzMultipart } from "../api.js";
+import { $, setBtnLabel, showToast } from "../dom.js";
+import {
+  FACET_SLOTS,
+  buildMedPayloadFromDraft,
+  buildOccurredAtIso,
+  fmtScore,
+  localDateIso,
+  medDisplayName,
+  normalizeMedTypeForSelect,
+  pulseMedEventsList,
+} from "../format.js";
+import {
+  actions,
+  activeMedications,
+  facetSpec,
+  facetSpecAt,
+  refs,
+  shouldShowMedsOnLog,
+  state,
+} from "../state.js";
+import { renderMedControls } from "../views/med_controls.js";
+
+// ── Edit Logged Pulse Modal ──────────────────────────────────────────────────
+
+function renderEditPulseTagsRow() {
+  const box = $("edit-pulse-tags-row");
+  box.replaceChildren();
+  for (const tag of state.userTags || []) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "chip-btn";
+    b.dataset.value = tag.slug;
+    b.setAttribute("aria-pressed", String(state.editPulseDraft.tags.includes(tag.slug)));
+    b.textContent = tag.label;
+    b.addEventListener("click", () => {
+      const idx = state.editPulseDraft.tags.indexOf(tag.slug);
+      if (idx >= 0) state.editPulseDraft.tags.splice(idx, 1);
+      else state.editPulseDraft.tags.push(tag.slug);
+      syncEditPulseUi();
+    });
+    box.append(b);
+  }
+}
+
+function editPulseMedsList() {
+  return [...activeMedications(), ...(state.editPulseDraft.extraMeds || [])];
+}
+
+function renderEditPulseMedControls() {
+  renderMedControls({
+    fallbackEl: $("edit-pulse-med-fallback"),
+    rowsEl: $("edit-pulse-med-rows"),
+    legendLabelEl: $("edit-pulse-med-legend-label"),
+    hintEl: $("edit-active-med-hint"),
+    medsList: editPulseMedsList(),
+    draft: state.editPulseDraft,
+    onChange: syncEditPulseUi,
+    loggedStatusMap: null,
+    isToday: false,
+    idPrefix: "edit-pulse",
+  });
+}
+
+function syncEditPulseUi() {
+  for (const row of document.querySelectorAll("#edit-pulse-form [data-epfield]")) {
+    const field = row.dataset.epfield;
+    if (field === "med_event") continue;
+    const cur = state.editPulseDraft[field];
+    for (const btn of row.querySelectorAll("button")) {
+      btn.setAttribute("aria-pressed", String(Number(btn.dataset.value) === cur));
+    }
+  }
+  for (const btn of document.querySelectorAll("#edit-pulse-tags-row .chip-btn")) {
+    btn.setAttribute("aria-pressed", String(state.editPulseDraft.tags.includes(btn.dataset.value)));
+  }
+  renderEditPulseMedControls();
+}
+
+export function openEditPulseDialog(item) {
+  state.editPulseId = item.id;
+  const actives = activeMedications();
+  const allMeds = state.medications || [];
+  const medEventsMap = {};
+  const extraMeds = [];
+  let fallbackMedEvent = "";
+
+  const existingEvents = pulseMedEventsList(item);
+  if (!actives.length && existingEvents.length === 1 && !existingEvents[0].med_id && !existingEvents[0].med_name) {
+    fallbackMedEvent = existingEvents[0].event;
+  } else {
+    existingEvents.forEach((ev, idx) => {
+      let targetMed =
+        (ev.med_id && actives.find((m) => m.id === ev.med_id)) ||
+        (ev.med_name && actives.find((m) => medDisplayName(m).toLowerCase() === ev.med_name.toLowerCase()));
+      if (!targetMed && !ev.med_id && !ev.med_name && actives.length === 1) {
+        targetMed = actives[0];
+      }
+      if (targetMed) {
+        medEventsMap[targetMed.id] = ev.event;
+        return;
+      }
+      const pausedMed =
+        (ev.med_id && allMeds.find((m) => m.id === ev.med_id)) ||
+        (ev.med_name && allMeds.find((m) => medDisplayName(m).toLowerCase() === ev.med_name.toLowerCase()));
+      if (pausedMed) {
+        if (!extraMeds.some((m) => m.id === pausedMed.id)) {
+          extraMeds.push({ ...pausedMed, _paused: true });
+        }
+        medEventsMap[pausedMed.id] = ev.event;
+        return;
+      }
+      const syntheticId = `__legacy__:${idx}`;
+      const inferredType =
+        ev.med_type || (ev.event === "wearing_off" || ev.event === "crash" ? "stimulant" : "other");
+      extraMeds.push({
+        id: syntheticId,
+        name: ev.med_name || "Medication",
+        dose: "",
+        med_type: inferredType,
+        _historical: true,
+        _unspecified: !ev.med_name,
+      });
+      medEventsMap[syntheticId] = ev.event;
+    });
+  }
+
+  state.editPulseDraft = {
+    focus: item.focus ?? null,
+    mood: item.mood ?? null,
+    energy: item.energy ?? null,
+    med_event: fallbackMedEvent,
+    med_events: medEventsMap,
+    extraMeds,
+    tags: [...(item.tags || [])],
+  };
+  state.editPulseOriginal = {
+    local_date: item.local_date || "",
+    time_label: item.time_label || "",
+    occurred_at: item.occurred_at || "",
+  };
+  $("edit-pulse-date").value = item.local_date || state.selectedDate || localDateIso();
+  $("edit-pulse-time").value = item.time_label || "";
+  const actRow = $("edit-pulse-activity-row");
+  const hasExistingActivity = Boolean(String(item.activity || "").trim());
+  if (actRow) actRow.hidden = !hasExistingActivity;
+  $("edit-pulse-activity").value = item.activity || "";
+  $("edit-pulse-note").value = item.note || "";
+  $("edit-pulse-med-rows").dataset.renderSig = "";
+
+  const occAt = item.occurred_at || "";
+  for (const slot of FACET_SLOTS) {
+    const sp = facetSpecAt(slot, occAt);
+    const grp = $(`edit-facet-group-${slot}`);
+    const leg = $(`edit-facet-legend-${slot}`);
+    if (grp) grp.hidden = !sp.enabled && item[slot] == null;
+    if (leg) leg.textContent = sp.label;
+    const row = document.querySelector(`#edit-pulse-form [data-epfield="${slot}"]`);
+    if (row) {
+      for (const btn of row.querySelectorAll(".seg-btn")) {
+        btn.textContent = sp.options?.[btn.dataset.value] || btn.dataset.value;
+      }
+    }
+  }
+  const editMedFieldset = $("edit-pulse-med-fieldset");
+  if (editMedFieldset) {
+    editMedFieldset.hidden = !shouldShowMedsOnLog() && !existingEvents.length;
+  }
+
+  renderEditPulseTagsRow();
+  syncEditPulseUi();
+  openDialog($("edit-pulse-dialog"));
+}
+
+async function submitEditPulse(e) {
+  e.preventDefault();
+  if (!state.editPulseId) return;
+  const localDate = $("edit-pulse-date").value || state.selectedDate;
+  const timeLabel = $("edit-pulse-time").value || "";
+  const orig = state.editPulseOriginal || {};
+  const timingChanged = localDate !== (orig.local_date || "") || timeLabel !== (orig.time_label || "");
+  const medPayload = buildMedPayloadFromDraft(state.editPulseDraft, editPulseMedsList());
+  const body = {
+    local_date: localDate,
+    time_label: timeLabel,
+    focus: state.editPulseDraft.focus,
+    mood: state.editPulseDraft.mood,
+    energy: state.editPulseDraft.energy,
+    med_event: medPayload.med_event,
+    med_id: medPayload.med_id,
+    med_name: medPayload.med_name,
+    med_events: medPayload.med_events,
+    tags: [...state.editPulseDraft.tags],
+    activity: $("edit-pulse-activity").value.trim(),
+    note: $("edit-pulse-note").value.trim(),
+  };
+  if (timingChanged) {
+    body.occurred_at = buildOccurredAtIso(localDate, timeLabel || "12:00");
+  }
+  $("edit-pulse-save-btn").disabled = true;
+  try {
+    await apiJson(`/api/pulses/${state.editPulseId}`, {
+      method: "PATCH",
+      body: JSON.stringify(body),
+    });
+    closeDialog($("edit-pulse-dialog"), "");
+    state.selectedDate = localDate;
+    state.timelineRangePulses = null;
+    showToast("Entry updated", { tone: "ok" });
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message, { tone: "danger" });
+  } finally {
+    $("edit-pulse-save-btn").disabled = false;
+  }
+}
+
+// ── Create / Edit Experiment & Habit Modal ───────────────────────────────────
+
+export function openCreateExperimentDialog() {
+  state.editExpId = "";
+  state.createAsHabit = false;
+  $("custom-exp-title").textContent = "Custom experiment";
+  $("custom-exp-form").reset();
+  $("custom-exp-days").value = "7";
+  $("custom-exp-days-row").hidden = false;
+  $("save-idea-only-btn").hidden = false;
+  setBtnLabel($("custom-exp-submit-btn"), "Start 7-day test");
+  refs.entryAutofillControllers.exp?.reset();
+  refs.entryAutofillControllers.exp?.open({ mode: "autofill" });
+  focusIfFinePointer($("exp-autofill-text"));
+}
+
+export function openCreateHabitDialog() {
+  state.editExpId = "";
+  state.createAsHabit = true;
+  $("custom-exp-title").textContent = "Add habit";
+  $("custom-exp-form").reset();
+  $("custom-exp-days").value = "7";
+  $("custom-exp-days-row").hidden = true;
+  $("save-idea-only-btn").hidden = true;
+  setBtnLabel($("custom-exp-submit-btn"), "Save habit");
+  refs.entryAutofillControllers.exp?.reset();
+  refs.entryAutofillControllers.exp?.open({ mode: "autofill" });
+  focusIfFinePointer($("exp-autofill-text"));
+}
+
+export function openEditExperimentDialog(exp) {
+  state.editExpId = exp.id;
+  state.createAsHabit = exp.status === "playbook";
+  $("custom-exp-title").textContent = exp.status === "playbook" ? "Edit habit" : "Edit experiment";
+  $("custom-exp-name").value = exp.title || "";
+  $("custom-exp-rule").value = exp.rule_text || "";
+  $("custom-exp-goal").value = exp.goal || "custom";
+  $("custom-exp-effort").value = exp.effort || exp.lift || "low";
+  const td = String(exp.target_days || 7);
+  $("custom-exp-days").value = [...$("custom-exp-days").options].some((o) => o.value === td) ? td : "7";
+  $("custom-exp-days-row").hidden = exp.status === "playbook";
+  $("save-idea-only-btn").hidden = true;
+  setBtnLabel($("custom-exp-submit-btn"), "Save changes");
+  refs.entryAutofillControllers.exp?.reset();
+  refs.entryAutofillControllers.exp?.open({ mode: "manual" });
+  focusIfFinePointer($("custom-exp-name"));
+}
+
+// ── Experiment Review Modal ──────────────────────────────────────────────────
+
+export function openVerdictDialog(exp) {
+  state.verdictExpId = exp.id;
+  state.verdictDraft = {
+    helped: exp.verdict_helped || "",
+    effort: exp.verdict_effort || "",
+    status: exp.status === "shelved" || exp.status === "archived" ? exp.status : "playbook",
+  };
+  $("verdict-exp-name").textContent = exp.title;
+  $("verdict-note").value = exp.verdict_note || "";
+
+  const statsBox = $("verdict-stats-box");
+  statsBox.replaceChildren();
+  const line1 = document.createElement("div");
+  line1.className = "tiny num";
+  const doneN = Number(exp.cycle_done) || 0;
+  const elapsedN = Number(exp.elapsed_days) || 1;
+  line1.textContent = `${doneN} done ${doneN === 1 ? "day" : "days"} across ${elapsedN} ${elapsedN === 1 ? "day" : "days"} of trial.`;
+  statsBox.append(line1);
+  if (exp.impact?.sufficient) {
+    const line2 = document.createElement("div");
+    line2.className = "tiny muted num";
+    const fLbl = facetSpec("focus").label;
+    const mLbl = facetSpec("mood").label;
+    line2.textContent = `Done days vs. other days — ${fLbl}: ${fmtScore(exp.impact.focus_on)} vs ${fmtScore(exp.impact.focus_off)} · ${mLbl}: ${fmtScore(exp.impact.mood_on)} vs ${fmtScore(exp.impact.mood_off)}.`;
+    statsBox.append(line2);
+  }
+
+  syncVerdictUi();
+  openDialog($("verdict-dialog"));
+}
+
+function syncVerdictUi() {
+  for (const row of document.querySelectorAll("#verdict-form [data-vfield]")) {
+    const field = row.dataset.vfield;
+    const cur = state.verdictDraft[field];
+    for (const btn of row.querySelectorAll(".seg-btn")) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.value === cur));
+    }
+  }
+}
+
+async function submitVerdict(e) {
+  e.preventDefault();
+  if (!state.verdictExpId) return;
+  try {
+    await apiJson(`/api/experiments/${state.verdictExpId}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        status: state.verdictDraft.status,
+        verdict_helped: state.verdictDraft.helped,
+        verdict_effort: state.verdictDraft.effort,
+        verdict_note: $("verdict-note").value.trim(),
+      }),
+    });
+    closeDialog($("verdict-dialog"));
+    showToast("Saved");
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message);
+  }
+}
+
+// ── Add / Edit Medication Modal ──────────────────────────────────────────────
+
+export function openAddMedDialog() {
+  state.editMedId = "";
+  $("med-form").reset();
+  $("med-dialog-title").textContent = "Add medication or supplement";
+  setBtnLabel($("med-submit-btn"), "Add medication");
+  refs.entryAutofillControllers.med?.reset();
+  refs.entryAutofillControllers.med?.open({ mode: "autofill" });
+  focusIfFinePointer($("med-autofill-text"));
+}
+
+export function openEditMedDialog(med) {
+  state.editMedId = med.id;
+  $("med-dialog-title").textContent = "Edit medication";
+  setBtnLabel($("med-submit-btn"), "Save");
+  $("med-name").value = med.name || "";
+  $("med-dose").value = med.dose || "";
+  $("med-type").value = normalizeMedTypeForSelect(med.med_type);
+  $("med-notes").value = med.notes || "";
+  refs.entryAutofillControllers.med?.reset();
+  refs.entryAutofillControllers.med?.open({ mode: "manual" });
+  focusIfFinePointer($("med-name"));
+}
+
+async function submitMedForm(e) {
+  e.preventDefault();
+  const name = $("med-name").value.trim();
+  if (!name) return;
+  const payload = {
+    name,
+    dose: $("med-dose").value.trim(),
+    med_type: $("med-type").value,
+    notes: $("med-notes").value.trim(),
+  };
+  try {
+    if (state.editMedId) {
+      await apiJson(`/api/medications/${state.editMedId}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      closeDialog($("med-dialog"));
+      state.editMedId = "";
+      showToast(`Updated "${name}"`, { tone: "ok" });
+    } else {
+      await apiJson("/api/medications", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      $("med-form").reset();
+      closeDialog($("med-dialog"));
+      showToast(`Added "${name}"`, { tone: "ok" });
+    }
+    await actions.loadDashboard();
+  } catch (err) {
+    showToast(err.message, { tone: "danger" });
+  }
+}
+
+export function wireModalEvents() {
+  // Quick add tag from Log tab
+  $("quick-tag-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const label = $("quick-tag-label").value.trim();
+    if (!label) return;
+    try {
+      const res = await apiJson("/api/tags", {
+        method: "POST",
+        body: JSON.stringify({ label, category: "context" }),
+      });
+      const createdSlug = res.tag?.slug;
+      closeDialog($("quick-tag-dialog"), "");
+      if (createdSlug && !state.pulseDraft.tags.includes(createdSlug)) {
+        state.pulseDraft.tags.push(createdSlug);
+      }
+      await actions.loadDashboard();
+      actions.syncPulseFormUi();
+      showToast(`Added "${label}"`, { tone: "ok" });
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+
+  // Rename tag from Settings
+  $("rename-tag-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const label = $("rename-tag-label").value.trim();
+    if (!label || !state.renameTagSlug) return;
+    try {
+      await apiJson(`/api/tags/${encodeURIComponent(state.renameTagSlug)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ label }),
+      });
+      closeDialog($("rename-tag-dialog"), "");
+      state.renameTagSlug = "";
+      showToast(`Renamed to "${label}"`, { tone: "ok" });
+      await actions.loadDashboard();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+
+  // Edit logged pulse modal taps
+  for (const row of document.querySelectorAll("#edit-pulse-form [data-epfield]")) {
+    const field = row.dataset.epfield;
+    for (const btn of row.querySelectorAll("button")) {
+      btn.addEventListener("click", () => {
+        if (field === "med_event") {
+          const v = btn.dataset.value;
+          state.editPulseDraft.med_event = state.editPulseDraft.med_event === v ? "" : v;
+        } else {
+          const v = Number(btn.dataset.value);
+          state.editPulseDraft[field] = state.editPulseDraft[field] === v ? null : v;
+        }
+        syncEditPulseUi();
+      });
+    }
+  }
+  $("edit-pulse-form").addEventListener("submit", submitEditPulse);
+
+  // Unified Add / Edit medication modal
+  $("med-form").addEventListener("submit", submitMedForm);
+  $("med-dialog").addEventListener("close", () => {
+    state.editMedId = "";
+  });
+
+  refs.entryAutofillControllers.med = attachAutofillPane($("med-dialog"), {
+    endpoint: "/api/medications/extract",
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) => buildTzMultipart({ text, file, signal }),
+    onExtracted: (res, { setStatus }) => {
+      const fields = res?.extracted;
+      if (!fields || typeof fields !== "object") return [];
+      const touched = [];
+      if (fields.name) {
+        $("med-name").value = fields.name;
+        touched.push($("med-name"));
+      }
+      if (fields.dose) {
+        $("med-dose").value = fields.dose;
+        touched.push($("med-dose"));
+      }
+      if (fields.med_type) {
+        $("med-type").value = normalizeMedTypeForSelect(fields.med_type);
+        touched.push($("med-type"));
+      }
+      if (fields.notes) {
+        $("med-notes").value = fields.notes;
+        touched.push($("med-notes"));
+      }
+      if (touched.length) {
+        setStatus(
+          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review and save.`,
+          { tone: "ok" },
+        );
+      }
+      return touched;
+    },
+  });
+
+  refs.entryAutofillControllers.exp = attachAutofillPane($("custom-exp-dialog"), {
+    endpoint: "/api/experiments/extract",
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) =>
+      buildTzMultipart({
+        text,
+        file,
+        signal,
+        extra: { mode: state.createAsHabit ? "habit" : "experiment" },
+      }),
+    onExtracted: (res, { setStatus }) => {
+      const ex = res?.extracted;
+      if (!ex || typeof ex !== "object") return [];
+      const touched = [];
+      if (ex.name) {
+        $("custom-exp-name").value = ex.name;
+        touched.push($("custom-exp-name"));
+      }
+      if (ex.rule) {
+        $("custom-exp-rule").value = ex.rule;
+        touched.push($("custom-exp-rule"));
+      }
+      if (ex.area && $("custom-exp-goal").querySelector(`option[value="${ex.area}"]`)) {
+        $("custom-exp-goal").value = ex.area;
+        touched.push($("custom-exp-goal"));
+      }
+      if (ex.effort && $("custom-exp-effort").querySelector(`option[value="${ex.effort}"]`)) {
+        $("custom-exp-effort").value = ex.effort;
+        touched.push($("custom-exp-effort"));
+      }
+      if (ex.trial_days && !$("custom-exp-days-row").hidden) {
+        const td = String(ex.trial_days);
+        if ([...$("custom-exp-days").options].some((o) => o.value === td)) {
+          $("custom-exp-days").value = td;
+          touched.push($("custom-exp-days"));
+          if (!state.editExpId && !state.createAsHabit) {
+            setBtnLabel($("custom-exp-submit-btn"), `Start ${td}-day test`);
+          }
+        }
+      }
+      if (touched.length) {
+        setStatus(
+          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review and save.`,
+          { tone: "ok" },
+        );
+      }
+      return touched;
+    },
+  });
+
+  $("custom-exp-dialog").addEventListener("close", () => {
+    state.editExpId = "";
+    state.createAsHabit = false;
+  });
+  $("custom-exp-days").addEventListener("change", () => {
+    if (!state.editExpId && !state.createAsHabit) {
+      const days = Number($("custom-exp-days").value) || 7;
+      setBtnLabel($("custom-exp-submit-btn"), `Start ${days}-day test`);
+    }
+  });
+  $("save-idea-only-btn").addEventListener("click", async () => {
+    const title = $("custom-exp-name").value.trim();
+    if (!title) {
+      $("custom-exp-name").focus();
+      return;
+    }
+    try {
+      await apiJson("/api/catalog/ideas", {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          rule_text: $("custom-exp-rule").value.trim() || title,
+          goal: $("custom-exp-goal").value,
+          effort: $("custom-exp-effort").value,
+          target_days: Number($("custom-exp-days").value) || 7,
+        }),
+      });
+      closeDialog($("custom-exp-dialog"), "");
+      state.fullCatalogLoaded = false;
+      showToast(`Saved "${title}"`, { tone: "ok" });
+      await actions.dealLabCards(false);
+      if ($("full-catalog-details").open) await actions.loadFullCatalog();
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+  $("custom-exp-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("custom-exp-name").value.trim();
+    if (!title) return;
+    const targetDays = Number($("custom-exp-days").value) || 7;
+    try {
+      if (state.editExpId) {
+        await apiJson(`/api/experiments/${state.editExpId}`, {
+          method: "PATCH",
+          body: JSON.stringify({
+            title,
+            rule_text: $("custom-exp-rule").value.trim() || title,
+            goal: $("custom-exp-goal").value,
+            effort: $("custom-exp-effort").value,
+            target_days: targetDays,
+          }),
+        });
+        closeDialog($("custom-exp-dialog"), "");
+        state.editExpId = "";
+        showToast(`Updated "${title}"`, { tone: "ok" });
+        await actions.loadDashboard();
+        return;
+      }
+      const creatingHabit = state.createAsHabit;
+      await apiJson("/api/experiments", {
+        method: "POST",
+        body: JSON.stringify({
+          title,
+          rule_text: $("custom-exp-rule").value.trim() || title,
+          goal: $("custom-exp-goal").value,
+          effort: $("custom-exp-effort").value,
+          status: creatingHabit ? "playbook" : "active",
+          start_date: localDateIso(),
+          target_days: targetDays,
+        }),
+      });
+      closeDialog($("custom-exp-dialog"), "");
+      showToast(creatingHabit ? `Added habit "${title}"` : `Started "${title}"`, { tone: "ok" });
+      await actions.loadDashboard();
+      actions.switchTab(creatingHabit ? "habits" : "log");
+    } catch (err) {
+      showToast(err.message, { tone: "danger" });
+    }
+  });
+
+  // Review modal taps
+  for (const row of document.querySelectorAll("#verdict-form [data-vfield]")) {
+    const field = row.dataset.vfield;
+    for (const btn of row.querySelectorAll(".seg-btn")) {
+      btn.addEventListener("click", () => {
+        state.verdictDraft[field] = btn.dataset.value;
+        syncVerdictUi();
+      });
+    }
+  }
+  $("verdict-form").addEventListener("submit", submitVerdict);
+}
