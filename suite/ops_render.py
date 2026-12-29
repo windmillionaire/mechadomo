@@ -57,6 +57,15 @@ def default_system_systemd_dir() -> Path:
     return Path("/etc/systemd/system")
 
 
+def is_portal_allowlist_dir(directory: Path) -> bool:
+    """Recognize standard and custom Wake Hub sync directories, including legacy ones."""
+    return (
+        directory.is_relative_to("/var/lib/wake-hub")
+        or (directory / ".wake-hub").is_file()
+        or (directory / ".etag").is_file()
+    )
+
+
 def consumed_bridges(spec: AppSpec) -> tuple[Any, ...]:
     """Return consumed bridges compatibly across unified and legacy AppSpec layouts."""
     if hasattr(spec, "all_consumed_bridges"):

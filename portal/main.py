@@ -514,11 +514,12 @@ def create_app(
     ) -> dict[str, Any]:
         if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
             raise HTTPException(status_code=401, detail="Invalid sync token.")
+        rejections: list[dict[str, Any]] = []
         try:
-            counts = fb_store.ingest_batch(body.events)
+            counts = fb_store.ingest_batch(body.events, rejections=rejections)
         except FeedbackValidationError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"ok": True, **counts}
+        return {"ok": True, **counts, **({"rejections": rejections} if rejections else {})}
 
     @app.get("/internal/feedback")
     def internal_list_feedback(

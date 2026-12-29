@@ -501,6 +501,16 @@ def _resolve_allowlist_dir(allowlist_dir: Path | str | None) -> Path | None:
     return p
 
 
+def _portal_managed_dir(directory: Path) -> bool:
+    # The systemd service uses the standard path. Custom sync directories
+    # carry a durable marker, or just the validator on pre-marker installs.
+    return (
+        directory.is_relative_to("/var/lib/wake-hub")
+        or (directory / ".wake-hub").is_file()
+        or (directory / ".etag").is_file()
+    )
+
+
 def get_suite_apps_for_user(
     email: str,
     current_app_key: str,
@@ -539,7 +549,7 @@ def get_suite_apps_for_user(
 
     results: list[tuple[tuple[int, str], dict[str, Any]]] = []
 
-    if allowlist_files:
+    if allowlist_files or (al_dir is not None and _portal_managed_dir(al_dir)):
         for path in allowlist_files:
             key = path.stem.lower()
             if not _APP_KEY_RE.match(key):
@@ -759,6 +769,9 @@ class AllowlistPolicyCache:
         self._cached: AllowlistPolicy | None = None
 
     def _fallback_policy(self) -> AllowlistPolicy:
+        if self.allowlist_file is not None and _portal_managed_dir(self.allowlist_file.parent):
+            # Missing or unreadable portal policy must not revive installer roles.
+            return AllowlistPolicy(frozenset(), frozenset(), {}, {}, {})
         return AllowlistPolicy(
             admins=self.fallback_admins,
             members=self.fallback_members,
@@ -775,7 +788,7 @@ class AllowlistPolicyCache:
             try:
                 st = self.allowlist_file.stat()
             except FileNotFoundError:
-                logger.warning("Allowlist file %s removed; reverting to fallback policy.", self.allowlist_file)
+                logger.warning("Allowlist file %s missing.", self.allowlist_file)
                 self._cached = None
                 self._mtime_ns = None
                 self._size = None

@@ -128,6 +128,12 @@ def sync_allowlists(
     payload = json.loads(raw.decode("utf-8"))
     updated_at, apps = _validate_payload(payload)
 
+    # A directory remains portal-managed even if its final app is pruned, or
+    # the portal doesn't send an ETag. Publish this before removing any file.
+    marker = output_dir / ".wake-hub"
+    if not marker.is_file():
+        _atomic_write(marker, b"managed\n", file_mode)
+
     written: list[str] = []
     for key, roles in apps.items():
         target = output_dir / f"{key}.json"
@@ -243,15 +249,40 @@ def flush_feedback_outbox(
     except urllib.error.URLError as exc:
         raise RuntimeError(f"Feedback flush network error: {exc.reason}") from exc
 
-    for path in batch_files:
-        try:
-            path.unlink(missing_ok=True)
-        except OSError:
-            pass
-
-    summary["sent"] = len(batch_files)
+    if not isinstance(resp_data, dict) or resp_data.get("ok") is not True:
+        raise RuntimeError("Feedback batch not acknowledged; retaining queued events.")
     for key in ("accepted", "merged", "deduped", "rejected"):
-        summary[key] = int(resp_data.get(key) or 0)
+        value = resp_data.get(key)
+        if type(value) is not int or value < 0:
+            raise RuntimeError("Invalid feedback acknowledgement; retaining queued events.")
+        summary[key] = value
+    if sum(summary[key] for key in ("accepted", "merged", "deduped", "rejected")) != len(batch_files):
+        raise RuntimeError("Incomplete feedback acknowledgement; retaining queued events.")
+
+    reasons: dict[int, str] = {}
+    rejections = resp_data.get("rejections", [])
+    if not isinstance(rejections, list):
+        raise RuntimeError("Invalid feedback rejection list; retaining queued events.")
+    for entry in rejections:
+        index = entry.get("index") if isinstance(entry, dict) else None
+        if type(index) is not int or index in reasons or not 0 <= index < len(batch_files):
+            raise RuntimeError("Invalid feedback rejection index; retaining queued events.")
+        reasons[index] = str(entry.get("reason") or "Rejected by Wake Hub")[:200]
+    if len(reasons) != summary["rejected"]:
+        # Older portals report aggregate counts only. Isolate the batch so
+        # operators can retry it without blocking newer events in the outbox.
+        reasons = dict.fromkeys(range(len(batch_files)), "Wake Hub did not identify individual rejected events.")
+
+    for index, path in enumerate(batch_files):
+        if index in reasons:
+            rejected_dir = outbox_dir / ".rejected"
+            rejected_dir.mkdir(mode=0o700, exist_ok=True)
+            _atomic_write(rejected_dir / f"{path.name}.reason.txt", (reasons[index] + "\n").encode(), 0o600)
+            path.replace(rejected_dir / path.name)
+            summary["quarantined"] += 1
+        else:
+            path.unlink(missing_ok=True)
+    summary["sent"] = len(batch_files)
     return summary
 
 

@@ -11,6 +11,9 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import pytest
+
+import suite.process_ctl as pc
 from suite.envfile import parse_env_file
 from suite.process_ctl import (
     logs_app,
@@ -108,7 +111,13 @@ def test_local_start_status_logs_restart_reload_stop_lifecycle(tmp_path: Path) -
         assert start_res["ok"] is True
         pid1 = start_res["apps"]["focus"]["pid"]
         assert isinstance(pid1, int) and pid1 > 0
-        assert (root / ".setup" / "pids" / "focus.pid").is_file()
+        pid_file = root / ".setup" / "pids" / "focus.pid"
+        record = json.loads(pid_file.read_text())
+        assert record["pid"] == pid1 and record["start"]
+        assert record["command"][-2:] == ["-m", "app.run_server"]
+        pid_file.write_text(str(pid1))  # Compatibility with a live pre-upgrade PID file.
+        assert pc._read_live_pid(pid_file) == pid1
+        assert json.loads(pid_file.read_text()) == record
 
         # Reload verifies healthz polling succeeds on the effective port and swaps PID
         reload_res = reload_apps(
@@ -148,7 +157,6 @@ def test_local_start_status_logs_restart_reload_stop_lifecycle(tmp_path: Path) -
 def test_reload_apps_blocks_broken_custom_hook_and_retries_healthz(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    import suite.process_ctl as pc
 
     monkeypatch.setattr(pc.sys, "platform", "linux")
     root = _make_mini_toolbox(tmp_path / "repo")
@@ -212,7 +220,6 @@ def test_reload_apps_blocks_broken_custom_hook_and_retries_healthz(
 
 
 def test_user_and_system_scope_dispatch(tmp_path: Path, monkeypatch: Any) -> None:
-    import suite.process_ctl as pc
 
     monkeypatch.setattr(pc.sys, "platform", "linux")
     root = _make_mini_toolbox(tmp_path / "repo")
@@ -256,7 +263,6 @@ def test_user_and_system_scope_dispatch(tmp_path: Path, monkeypatch: Any) -> Non
 def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    import suite.process_ctl as pc
 
     monkeypatch.setattr(pc.sys, "platform", "linux")
     root = _make_mini_toolbox(tmp_path / "repo")
@@ -364,7 +370,9 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
         encoding="utf-8",
     )
 
-    monkeypatch.setattr(pc, "_run_cmd", lambda cmd, timeout=15.0: (0, "", ""))
+    monkeypatch.setattr(
+        pc, "_run_cmd", lambda cmd, timeout=15.0: (3, "inactive", "") if "is-active" in cmd else (0, "", "")
+    )
 
     # 1. Remove portfolio with delete_data=False (default) -> MUST preserve portfolio.db!
     res = remove_apps(
@@ -397,6 +405,7 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
 
     # ops/generated/ re-rendered across remaining apps, stale unit pruned, Tunnel UUID preserved
     assert not (out_dir / "portfolio-planner.service").exists()
+    assert subprocess.run(["bash", "-n", str(out_dir / "apply-host.sh")], check=False).returncode == 0
     cf = (out_dir / "cloudflared-config.yml").read_text(encoding="utf-8")
     assert "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in cf
     assert "portfolio.example.com" not in cf
@@ -422,7 +431,6 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
 def test_remove_apps_system_scope_emits_apply_step_when_sudo_needed(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
-    import suite.process_ctl as pc
 
     monkeypatch.setattr(pc.sys, "platform", "linux")
     root = _make_mini_toolbox(tmp_path / "repo")
@@ -447,4 +455,91 @@ def test_remove_apps_system_scope_emits_apply_step_when_sudo_needed(
     assert len(res["apply_steps"]) == 1
     assert "sudo systemctl disable --now focus.service" in res["apply_steps"][0]
     assert "sudo systemctl daemon-reload" in res["apply_steps"][0]
-    assert subprocess.run(["bash", "-n", str(root / "ops" / "generated" / "apply-host.sh")], check=False).returncode == 0
+    assert not res["removed_apps"] and not res["generated_ops"]
+    assert (root / "apps" / "focus-lab" / ".env").is_file()
+
+
+@pytest.mark.parametrize("scope", ["local", "user", "system"])
+@pytest.mark.parametrize("delete_data", [False, True])
+def test_remove_preserves_app_when_service_stop_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, scope: str, delete_data: bool
+) -> None:
+    root = _make_mini_toolbox(tmp_path / "repo")
+    monkeypatch.setattr(pc.sys, "platform", "linux")
+    user_sd = tmp_path / "user"
+    sys_sd = tmp_path / "system"
+    source = root / "apps" / "portfolio-planner"
+    consumer = root / "apps" / "spending-tracker"
+    records = {
+        source / ".env": f"ALLOWLIST_FILE={tmp_path / 'portfolio.json'}\n",
+        source / "data" / "portfolio.db": "live",
+        source / "data" / "portfolio.db-wal": "uncheckpointed",
+        consumer / ".env": "PORTFOLIO_BRIDGE_URL=http://127.0.0.1:8100/internal/context\n",
+        tmp_path / "portfolio.json": "{}",
+        root / "ops" / "generated" / "portfolio-planner.service": "[Unit]",
+    }
+    if scope != "local":
+        records[tmp_path / scope / "portfolio-planner.service"] = "[Unit]"
+    for path, value in records.items():
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_text(value)
+    calls: list[list[str]] = []
+
+    def command(cmd: list[str]) -> tuple[int, str, str]:
+        calls.append(cmd)
+        return 1, "", "failed"
+
+    monkeypatch.setattr(pc, "_run_cmd", command)
+    monkeypatch.setattr(pc, "_stop_local_app", lambda *_: {"ok": False, "detail": "failed"})
+    result = remove_apps(
+        root, ["portfolio"], delete_data=delete_data, user_systemd_dir=user_sd, system_systemd_dir=sys_sd
+    )
+    assert not result["ok"]
+    assert not result["removed_apps"]
+    assert "portfolio" in result["remaining_apps"]
+    assert not result["apps"]["portfolio"]["ok"]
+    assert not result["bridges_cleaned"]
+    assert all("rm" not in cmd for cmd in calls)
+    assert all(path.read_text() == value for path, value in records.items())
+
+
+def test_disable_waits_for_inactive_service(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = tmp_path / "focus.service"
+    path.write_text("[Unit]")
+    monkeypatch.setattr(pc, "_run_cmd", lambda cmd: (0, "active", ""))
+    assert not pc._disable_service("user", path.name, path)["ok"]
+    assert path.exists()
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_reused_pid_is_never_signaled(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, legacy: bool
+) -> None:
+    root = _make_mini_toolbox(tmp_path / "repo")
+    spec = pc.load_catalog(root).get("focus")
+    path = pc._pid_file(root, spec.key)
+    path.parent.mkdir(parents=True)
+    if legacy:
+        path.write_text("1234")
+    else:
+        pc._record_pid(path, 1234, "previous-launch", pc._local_command(root, spec))
+    monkeypatch.setattr(pc, "_pid_is_alive", lambda pid: True)
+    monkeypatch.setattr(pc, "_process_start", lambda *_: None if legacy else "other-launch")
+    monkeypatch.setattr(pc.os, "kill", lambda *_: pytest.fail("must not signal unrelated process"))
+    monkeypatch.setattr(pc.os, "pidfd_open", lambda *_: pytest.fail("unexpected pidfd"), raising=False)
+    assert pc._stop_local_app(root, spec)["status"] == "not_running"
+    assert not path.exists()
+
+
+def test_stop_keeps_pid_file_for_surviving_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _make_mini_toolbox(tmp_path / "repo")
+    spec = pc.load_catalog(root).get("focus")
+    path = pc._pid_file(root, spec.key)
+    path.parent.mkdir(parents=True)
+    pc._record_pid(path, 1234, "active", pc._local_command(root, spec))
+    monkeypatch.setattr(pc, "_pid_is_alive", lambda pid: True)
+    monkeypatch.setattr(pc, "_process_start", lambda *_: "active")
+    monkeypatch.delattr(pc.os, "pidfd_open", raising=False)
+    monkeypatch.setattr(pc.os, "kill", lambda *_: None)
+    assert not pc._stop_local_app(root, spec, stop_timeout=0)["ok"]
+    assert path.exists()

@@ -23,11 +23,14 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from suite.catalog import Catalog, discover_configured_apps, load_catalog
+from suite.catalog import Catalog, discover_configured_apps, load_catalog, probe_local_healthz
 from suite.envfile import parse_env_file
+from suite.ops_render import is_portal_allowlist_dir, resolve_effective_all_ports
 from suite.process_ctl import (
     _pid_file,
+    _poll_ports_healthy,
     _read_live_pid,
+    _run_cmd,
     _start_local_app,
     _stop_local_app,
 )
@@ -296,14 +299,17 @@ def _is_secret_data_file(rel_posix: str, filename: str) -> bool:
     return False
 
 
+def _sqlite_files(db: Path) -> set[Path]:
+    return {db, *(Path(f"{db}{suffix}") for suffix in ("-wal", "-shm", "-journal"))}
+
+
 def _collect_app_files(
-    app_dir: Path,
+    data_dir: Path,
     include_globs: Sequence[str],
     exclude_globs: Sequence[str],
 ) -> list[Path]:
     if not include_globs:
         return []
-    data_dir = app_dir / "data"
     if not data_dir.is_dir():
         return []
     always_exclude = ("*.db-wal", "*.db-shm", "**/.env", ".env")
@@ -311,7 +317,9 @@ def _collect_app_files(
     for path in sorted(data_dir.rglob("*")):
         if not path.is_file():
             continue
-        rel_path = path.relative_to(app_dir)
+        if path.is_symlink():
+            continue
+        rel_path = Path("data") / path.relative_to(data_dir)
         if any(part in _CACHE_DIR_PARTS for part in rel_path.parts):
             continue
         rel = rel_path.as_posix()
@@ -456,6 +464,9 @@ def _capture_toolbox_overlay(
         if al_hashes:
             meta["allowlist_dir"] = str(effective_al)
             meta["allowlists"] = al_hashes
+            if is_portal_allowlist_dir(effective_al):
+                # Sync markers are host-specific and are never copied into the backup.
+                meta["allowlists_managed_by"] = "wake_portal"
 
     # 4b. Sanitized source code for local-only apps (declared in catalog.local.json, not catalog.json)
     eff_cat: Catalog | None = catalog
@@ -480,9 +491,13 @@ def _capture_toolbox_overlay(
                 continue
             rel_app_path = app_dir.relative_to(root).as_posix()
             src_files = _collect_local_app_source_files(app_dir)
+            data_dir, db = spec.storage_paths(root)
+            private = _sqlite_files(db)
             file_hashes: dict[str, str] = {}
             app_dst_root = local_apps_dst_root / key
             for src_file in src_files:
+                if src_file.is_relative_to(data_dir) or src_file in private:
+                    continue
                 rel = src_file.relative_to(app_dir).as_posix()
                 dst_file = app_dst_root / rel
                 dst_file.parent.mkdir(parents=True, exist_ok=True)
@@ -552,6 +567,18 @@ def _capture_toolbox_overlay(
     return meta
 
 
+def _content_digest(apps: dict[str, Any], overlay: dict[str, Any]) -> str:
+    # Include the key set even for empty apps. A new digest format also forces
+    # one fresh publication for caches created before subset manifests merged.
+    parts = ["apps:" + json.dumps(sorted(apps)), "overlay:" + json.dumps(overlay, sort_keys=True)]
+    for key, entry in apps.items():
+        if entry.get("db"):
+            parts.append(f"{key}:db:{entry['db']['sha256']}")
+        for rel, info in entry.get("files", {}).items():
+            parts.append(f"{key}:file:{rel}:{info['sha256']}")
+    return hashlib.sha256("\n".join(sorted(parts)).encode()).hexdigest()
+
+
 def stage_backup(
     root_dir: Path,
     staging_dir: Path,
@@ -570,37 +597,34 @@ def stage_backup(
     os.chmod(staging_dir, 0o700)
 
     apps_manifest: dict[str, Any] = {}
-    digest_inputs: list[str] = []
 
     for key in target_keys:
         spec = cat.get(key)
-        app_dir = spec.app_dir(root)
+        data_dir, src_db = spec.storage_paths(root)
         app_stage = staging_dir / "apps" / key
         app_entry: dict[str, Any] = {"name": spec.name, "db": None, "files": {}}
 
-        src_db = spec.db_path(root)
         if src_db.is_file():
             dst_db = app_stage / src_db.name
             db_info = _wal_safe_sqlite_snapshot(src_db, dst_db)
             app_entry["db"] = {"filename": src_db.name, **db_info}
-            digest_inputs.append(f"{key}:db:{db_info['sha256']}")
 
-        files = _collect_app_files(app_dir, spec.backup.include_globs, spec.backup.exclude_globs)
+        files = _collect_app_files(data_dir, spec.backup.include_globs, spec.backup.exclude_globs)
+        private = _sqlite_files(src_db)
         for src_file in files:
-            rel = src_file.relative_to(app_dir).as_posix()
+            if src_file in private:
+                continue
+            rel = (Path("data") / src_file.relative_to(data_dir)).as_posix()
             dst_file = app_stage / "files" / rel
             dst_file.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src_file, dst_file)
             sha = _sha256_file(dst_file)
             app_entry["files"][rel] = {"bytes": dst_file.stat().st_size, "sha256": sha}
-            digest_inputs.append(f"{key}:file:{rel}:{sha}")
 
         apps_manifest[key] = app_entry
 
     overlay_meta = _capture_toolbox_overlay(root, staging_dir / "toolbox-git-overlay", catalog=cat)
-    digest_inputs.append("overlay:" + json.dumps(overlay_meta, sort_keys=True))
-
-    content_digest = hashlib.sha256("\n".join(sorted(digest_inputs)).encode("utf-8")).hexdigest()
+    content_digest = _content_digest(apps_manifest, overlay_meta)
     manifest = {
         "schema_version": 1,
         "timestamp": _utc_now_iso(),
@@ -638,7 +662,16 @@ def _encrypt_staging_age(staging_dir: Path, age_recipient: str, out_dir: Path) -
         tar_path.unlink(missing_ok=True)
 
 
-def _swap_dir_atomically(src_dir: Path, dst_dir: Path) -> None:
+def _link_or_copy(src: str, dst: str) -> None:
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
+def _swap_dir_atomically(
+    src_dir: Path, dst_dir: Path, *, preserve_apps: dict[str, Any] | None = None
+) -> None:
     """Copy `src_dir` to a sibling temp directory and swap it into `dst_dir` without pre-deleting `dst_dir`."""
     dst_dir.parent.mkdir(parents=True, exist_ok=True)
     suffix = f"{_utc_now_slug()}-{os.getpid()}"
@@ -651,6 +684,17 @@ def _swap_dir_atomically(src_dir: Path, dst_dir: Path) -> None:
 
     try:
         shutil.copytree(src_dir, tmp_dir)
+        # Carry the previously published siblings into the new local tree
+        # before swapping. Hard links avoid a second full copy on large sites.
+        for key, entry in (preserve_apps or {}).items():
+            if not _is_safe_rel_subpath(key) or "/" in key:
+                raise ValueError(f"Unsafe sibling app key: {key!r}")
+            relative = _slot(Path("."), entry.get("alternate", False)) / "apps" / key
+            previous = dst_dir / relative
+            if not previous.resolve().is_relative_to(dst_dir.resolve()) or previous.is_symlink():
+                raise ValueError(f"Unsafe sibling app path: {key!r}")
+            if previous.is_dir() or entry.get("db") or entry.get("files"):
+                shutil.copytree(previous, tmp_dir / relative, symlinks=True, copy_function=_link_or_copy)
     except Exception:
         shutil.rmtree(tmp_dir, ignore_errors=True)
         raise
@@ -672,30 +716,96 @@ def _swap_dir_atomically(src_dir: Path, dst_dir: Path) -> None:
             shutil.rmtree(prev_dir, ignore_errors=True)
 
 
-def _merge_local_subset_manifest(
-    src_manifest_path: Path,
-    dst_manifest_path: Path,
-    subset_keys: Sequence[str],
-) -> None:
-    new_doc = json.loads(src_manifest_path.read_text(encoding="utf-8"))
-    existing_doc: dict[str, Any] = {}
-    if dst_manifest_path.is_file():
-        with contextlib.suppress(OSError, ValueError):
-            parsed = json.loads(dst_manifest_path.read_text(encoding="utf-8"))
-            if isinstance(parsed, dict):
-                existing_doc = parsed
+def _slot(root: Path, alternate: bool) -> Path:
+    return root / "alternate" if alternate else root
 
-    merged_apps: dict[str, Any] = {}
-    if isinstance(existing_doc.get("apps"), dict):
-        merged_apps.update(existing_doc["apps"])
-    new_apps = new_doc.get("apps") if isinstance(new_doc.get("apps"), dict) else {}
-    for key in subset_keys:
-        if key in new_apps:
-            merged_apps[key] = new_apps[key]
 
-    merged_doc = dict(new_doc)
-    merged_doc["apps"] = merged_apps
-    _atomic_write_json_0600(dst_manifest_path, merged_doc)
+def _publish_subset(
+    staging: Path, backend: str, target: str, account: str
+) -> dict[str, Any]:
+    """Upload only selected trees, publishing the merged manifest last.
+
+    Remote stores lack directory swaps. Alternate between two locations per
+    changed tree so a failed upload cannot corrupt the published generation.
+    """
+    latest = target.rstrip("/") + "/latest"
+    if backend == "local":
+        latest = str(Path(target).expanduser().resolve() / "latest")
+    elif backend == "rclone":
+        latest = latest.removeprefix("rclone://")
+    cli = {"rsync": "rsync", "gcs": "gcloud", "rclone": "rclone"}.get(backend)
+    if cli and shutil.which(cli) is None:
+        raise RuntimeError(f"{cli} not found in PATH.")
+    acct = [f"--account={account.strip()}"] if account.strip() else []
+
+    def transfer(src: str, dst: str, *, tree: bool = False, reading: bool = False) -> None:
+        if backend == "gcs":
+            action = ["rsync", "-r", "--checksums-only", "--delete-unmatched-destination-objects"] if tree else ["cp"]
+            cmd = ["gcloud", *acct, "storage", *action, src, dst]
+        elif backend == "rclone":
+            cmd = ["rclone", "sync" if tree else "copyto", "--ignore-times", src, dst]
+        elif backend == "rsync":
+            cmd = ["rsync", "-azc"]
+            if tree:
+                cmd.extend(["--mkpath", "--delete"])
+                src += "/"
+                dst += "/"
+            cmd.extend([src, dst])
+        else:
+            raise ValueError(f"Unsupported backup backend: {backend!r}")
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        if proc.returncode:
+            error = (proc.stderr or proc.stdout).strip()
+            # Only an explicitly absent manifest means a first backup. Never
+            # replace an unknown generation on a permissions or transport error.
+            if reading and (
+                (backend == "rsync" and proc.returncode == 23 and ("manifest.json" in error or "/latest\"" in error)
+                 and "No such file or directory" in error)
+                or (backend == "rclone" and proc.returncode in {3, 4}
+                    and any(msg in error.lower() for msg in ("object not found", "directory not found", "file not found")))
+                or (backend == "gcs" and any(msg in error.lower() for msg in ("matched no objects", "no urls matched")))
+            ):
+                Path(dst).unlink(missing_ok=True)
+                return
+            raise RuntimeError(f"{backend} sync failed: {error[:400]}")
+        if reading and not Path(dst).is_file():
+            raise RuntimeError("Backup manifest download did not produce a file.")
+
+    previous_path = staging.parent / "previous.json"
+    if backend == "local":
+        previous_path = Path(latest) / "manifest.json"
+    else:
+        transfer(f"{latest}/manifest.json", str(previous_path), reading=True)
+    existing = json.loads(previous_path.read_text()) if previous_path.is_file() else {"apps": {}}
+    if not isinstance(existing, dict) or not isinstance(existing.get("apps"), dict):
+        raise ValueError("Invalid previous backup manifest.")
+    manifest_path = staging / "manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    merged = existing["apps"]
+    siblings = {key: entry for key, entry in merged.items() if key not in manifest["apps"]}
+    for key, entry in manifest["apps"].items():
+        alternate = backend != "local" and key in merged and not merged[key].get("alternate")
+        if alternate:
+            entry["alternate"] = True
+        src = staging / "apps" / key
+        if backend != "local" and src.is_dir():
+            dest = _slot(Path("."), alternate) / "apps" / key
+            transfer(str(src), f"{latest}/{dest}", tree=True)
+        merged[key] = entry
+    alternate = backend != "local" and previous_path.exists() and not existing.get("alternate_overlay")
+    if alternate:
+        manifest["alternate_overlay"] = True
+    dest = _slot(Path("."), alternate) / "toolbox-git-overlay"
+    if backend != "local":
+        transfer(str(staging / "toolbox-git-overlay"), f"{latest}/{dest}", tree=True)
+    manifest["apps"] = merged
+    manifest["content_digest"] = _content_digest(merged, manifest["toolbox_overlay"])
+    _atomic_write_json_0600(manifest_path, manifest)
+    if backend == "local":
+        _swap_dir_atomically(staging, Path(latest), preserve_apps=siblings)
+    else:
+        transfer(str(manifest_path), f"{latest}/manifest.json")
+    return {"backend": backend, "destination": latest, "manifest": manifest}
 
 
 def _sync_to_backend(
@@ -711,11 +821,8 @@ def _sync_to_backend(
     if not target.strip():
         raise ValueError("Backup target is required.")
 
-    subset_keys = (
-        [str(k).strip().lower() for k in subset_apps if str(k).strip()]
-        if subset_apps is not None
-        else None
-    )
+    if subset_apps is not None and not is_archive:
+        return _publish_subset(src_path, backend_norm, target, gcloud_account)
 
     if backend_norm == "local":
         dst = Path(target).expanduser().resolve()
@@ -726,20 +833,6 @@ def _sync_to_backend(
             os.chmod(final, 0o600)
             return {"backend": "local", "destination": str(final)}
         latest = dst / "latest"
-        if subset_keys is not None:
-            latest.mkdir(parents=True, exist_ok=True)
-            for key in subset_keys:
-                src_app = src_path / "apps" / key
-                dst_app = latest / "apps" / key
-                if src_app.is_dir():
-                    _swap_dir_atomically(src_app, dst_app)
-            src_overlay = src_path / "toolbox-git-overlay"
-            if src_overlay.is_dir():
-                _swap_dir_atomically(src_overlay, latest / "toolbox-git-overlay")
-            src_manifest = src_path / "manifest.json"
-            if src_manifest.is_file():
-                _merge_local_subset_manifest(src_manifest, latest / "manifest.json", subset_keys)
-            return {"backend": "local", "destination": str(latest)}
         _swap_dir_atomically(src_path, latest)
         return {"backend": "local", "destination": str(latest)}
 
@@ -755,27 +848,6 @@ def _sync_to_backend(
             if proc.returncode != 0:
                 raise RuntimeError(f"GCS sync failed: {(proc.stderr or proc.stdout).strip()[:400]}")
             return {"backend": "gcs", "destination": dest_uri}
-        if subset_keys is not None:
-            dest_uri = f"{bucket_base}/latest/apps"
-            for key in subset_keys:
-                src_app = src_path / "apps" / key
-                if not src_app.is_dir():
-                    continue
-                app_dest = f"{bucket_base}/latest/apps/{key}"
-                cmd = [
-                    "gcloud",
-                    *acct_args,
-                    "storage",
-                    "rsync",
-                    "-r",
-                    "--delete-unmatched-destination-objects",
-                    str(src_app),
-                    app_dest,
-                ]
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-                if proc.returncode != 0:
-                    raise RuntimeError(f"GCS sync failed: {(proc.stderr or proc.stdout).strip()[:400]}")
-            return {"backend": "gcs", "destination": dest_uri}
         dest_uri = f"{bucket_base}/latest"
         cmd = [
             "gcloud",
@@ -783,6 +855,7 @@ def _sync_to_backend(
             "storage",
             "rsync",
             "-r",
+            "--checksums-only",
             "--delete-unmatched-destination-objects",
             str(src_path),
             dest_uri,
@@ -801,18 +874,7 @@ def _sync_to_backend(
             if proc.returncode != 0:
                 raise RuntimeError(f"rsync failed: {(proc.stderr or proc.stdout).strip()[:400]}")
             return {"backend": "rsync", "destination": target}
-        if subset_keys is not None:
-            base_dest = target.rstrip("/")
-            for key in subset_keys:
-                src_app = src_path / "apps" / key
-                if not src_app.is_dir():
-                    continue
-                cmd = ["rsync", "-az", "--delete", str(src_app) + "/", f"{base_dest}/latest/apps/{key}/"]
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-                if proc.returncode != 0:
-                    raise RuntimeError(f"rsync failed: {(proc.stderr or proc.stdout).strip()[:400]}")
-            return {"backend": "rsync", "destination": f"{base_dest}/latest/apps"}
-        cmd = ["rsync", "-az", "--delete", str(src_path) + "/", target.rstrip("/") + "/latest/"]
+        cmd = ["rsync", "-azc", "--delete", str(src_path) + "/", target.rstrip("/") + "/latest/"]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"rsync failed: {(proc.stderr or proc.stdout).strip()[:400]}")
@@ -829,19 +891,8 @@ def _sync_to_backend(
             if proc.returncode != 0:
                 raise RuntimeError(f"rclone failed: {(proc.stderr or proc.stdout).strip()[:400]}")
             return {"backend": "rclone", "destination": dest_uri}
-        if subset_keys is not None:
-            dest_uri = f"{rclone_base}/latest/apps"
-            for key in subset_keys:
-                src_app = src_path / "apps" / key
-                if not src_app.is_dir():
-                    continue
-                cmd = ["rclone", "sync", str(src_app), f"{rclone_base}/latest/apps/{key}"]
-                proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-                if proc.returncode != 0:
-                    raise RuntimeError(f"rclone failed: {(proc.stderr or proc.stdout).strip()[:400]}")
-            return {"backend": "rclone", "destination": dest_uri}
         dest_uri = f"{rclone_base}/latest"
-        cmd = ["rclone", "sync", str(src_path), dest_uri]
+        cmd = ["rclone", "sync", "--checksum", str(src_path), dest_uri]
         proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"rclone failed: {(proc.stderr or proc.stdout).strip()[:400]}")
@@ -1001,6 +1052,17 @@ def run_backup(
             else:
                 raise ValueError(f"Unsupported encrypt mode: {eff_encrypt!r} (use 'none' or 'age')")
 
+        if eff_encrypt == "none" and not dry_run:
+            published = sync_info.get("manifest", manifest)
+            entries = published["apps"]
+            for scope in list(digests_by_scope):
+                keys = entries if scope == "all" else scope.split(",")
+                if all(key in entries for key in keys):
+                    digests_by_scope[scope] = _content_digest(
+                        {key: entries[key] for key in keys}, published["toolbox_overlay"]
+                    )
+                else:
+                    del digests_by_scope[scope]
         digests_by_scope[scope_key] = manifest["content_digest"]
         digests_by_destination[dest_fp] = digests_by_scope
         record = {
@@ -1051,6 +1113,53 @@ def get_backup_status(root_dir: Path) -> dict[str, Any]:
     }
 
 
+def _verify_overlay(overlay: Path, meta: dict[str, Any]) -> None:
+    """Verify the complete installable tree, including files discovered by glob."""
+    if overlay.is_symlink() or overlay.parent.is_symlink():
+        raise ValueError("Unsafe overlay path")
+    expected: dict[str, str] = {}
+    for name in ("answers.json", "backup.json", "deploy.json", "catalog.local.json"):
+        if name in meta:
+            expected[name] = meta[name]
+    for field, name in (
+        ("apps_local_gitignore", "apps-local.gitignore"),
+        ("uncommitted_patch_sha256", "local-uncommitted.patch"),
+        ("unpushed_bundle_sha256", "unpushed-commits.bundle"),
+    ):
+        if field in meta:
+            expected[name] = meta[field]
+    for field, folder in (("ops_generated", "ops-generated"), ("allowlists", "local-allowlists")):
+        for rel, digest in meta.get(field, {}).items():
+            if not _is_safe_rel_subpath(rel):
+                raise ValueError(f"Unsafe overlay path: {rel!r}")
+            expected[f"{folder}/{rel}"] = digest
+    for key, info in meta.get("local_apps", {}).items():
+        if not _is_safe_rel_subpath(key) or "/" in key or not _is_safe_rel_subpath(info.get("path", "")):
+            raise ValueError(f"Unsafe local_apps path for {key!r}")
+        for rel, digest in info["files"].items():
+            if not _is_safe_rel_subpath(rel):
+                raise ValueError(f"Unsafe local_apps file path for {key!r}: {rel!r}")
+            expected[f"local-apps/{key}/{rel}"] = digest
+    for file in overlay.rglob("*"):
+        if file.is_symlink():
+            raise ValueError("Unexpected symlink in backup overlay")
+        if file.is_dir():
+            continue
+        rel = file.relative_to(overlay).as_posix()
+        if rel == "overlay-meta.json":
+            continue
+        if rel not in expected:
+            raise ValueError(f"Unexpected backup overlay file: {rel}")
+        if _sha256_file(file) != expected.pop(rel):
+            label = rel.replace("local-apps/", "local app ", 1)
+            raise ValueError(f"SHA-256 mismatch for {label}")
+    if expected:
+        raise ValueError(f"Missing backup overlay file: {next(iter(expected))}")
+    metadata = overlay / "overlay-meta.json"
+    if not metadata.is_file() or json.loads(metadata.read_text()) != meta:
+        raise ValueError("Backup overlay metadata differs from manifest")
+
+
 def _verify_staged_manifest(source_dir: Path, target_apps: Sequence[str] | None = None) -> dict[str, Any]:
     manifest_path = source_dir / "manifest.json"
     if not manifest_path.is_file():
@@ -1066,13 +1175,16 @@ def _verify_staged_manifest(source_dir: Path, target_apps: Sequence[str] | None 
         if not _is_safe_rel_subpath(str(key)) or "/" in str(key):
             raise ValueError(f"Unsafe app key in backup manifest: {key!r}")
         entry = apps_section[key]
-        app_stage_root = (source_dir / "apps" / key).resolve()
+        app_root = _slot(source_dir, entry.get("alternate", False)) / "apps" / key
+        app_stage_root = app_root.resolve()
+        if app_root.is_symlink() or not app_stage_root.is_relative_to(source_dir.resolve()):
+            raise ValueError(f"Unsafe app root in backup for {key!r}")
         db_meta = entry.get("db")
         if db_meta:
             db_filename = str(db_meta.get("filename") or "")
             if not _is_safe_rel_subpath(db_filename) or "/" in db_filename:
                 raise ValueError(f"Unsafe DB filename in backup manifest for {key!r}: {db_filename!r}")
-            db_file = source_dir / "apps" / key / db_filename
+            db_file = app_root / db_filename
             if db_file.is_symlink() or not db_file.resolve().is_relative_to(app_stage_root):
                 raise ValueError(f"Refusing symlink or escaped DB path in backup for {key!r}: {db_filename!r}")
             if not db_file.is_file():
@@ -1084,12 +1196,12 @@ def _verify_staged_manifest(source_dir: Path, target_apps: Sequence[str] | None 
                 res = conn.execute("PRAGMA integrity_check").fetchone()[0]
                 if str(res).lower() != "ok":
                     raise ValueError(f"SQLite integrity check failed for {key}: {res}")
-        files_root = (source_dir / "apps" / key / "files").resolve()
+        files_root = (app_root / "files").resolve()
         for rel, fmeta in (entry.get("files") or {}).items():
             rel_str = str(rel)
-            if not _is_safe_rel_subpath(rel_str):
+            if not _is_safe_rel_subpath(rel_str) or not rel_str.startswith("data/"):
                 raise ValueError(f"Unsafe file path in backup manifest for {key!r}: {rel_str!r}")
-            fpath = source_dir / "apps" / key / "files" / rel_str
+            fpath = app_root / "files" / rel_str
             if fpath.is_symlink() or not fpath.resolve().is_relative_to(files_root):
                 raise ValueError(f"Refusing symlink or escaped file path in backup for {key!r}: {rel_str!r}")
             if not fpath.is_file():
@@ -1098,36 +1210,10 @@ def _verify_staged_manifest(source_dir: Path, target_apps: Sequence[str] | None 
                 raise ValueError(f"SHA-256 mismatch for {key}/{rel_str}")
         verified[key] = {"db_verified": bool(db_meta), "files_verified": len(entry.get("files") or {})}
 
-    overlay_local_apps = (manifest.get("toolbox_overlay") or {}).get("local_apps")
-    if isinstance(overlay_local_apps, dict):
-        local_keys = (
-            [k for k in target_apps if k in overlay_local_apps]
-            if target_apps
-            else list(overlay_local_apps.keys())
-        )
-        for key in local_keys:
-            lentry = overlay_local_apps.get(key)
-            if not isinstance(lentry, dict):
-                raise ValueError(f"Invalid local_apps overlay entry for {key!r}")
-            target_path = str(lentry.get("path") or "")
-            if not _is_safe_rel_subpath(target_path):
-                raise ValueError(f"Unsafe local_apps path for {key!r}: {target_path!r}")
-            files_map = lentry.get("files") or {}
-            if not isinstance(files_map, dict):
-                raise ValueError(f"Invalid local_apps files map for {key!r}")
-            local_app_stage = (source_dir / "toolbox-git-overlay" / "local-apps" / key).resolve()
-            for rel, expected_sha in files_map.items():
-                rel_str = str(rel)
-                if not _is_safe_rel_subpath(rel_str):
-                    raise ValueError(f"Unsafe local_apps file path for {key!r}: {rel!r}")
-                fpath = source_dir / "toolbox-git-overlay" / "local-apps" / key / rel_str
-                if fpath.is_symlink() or not fpath.resolve().is_relative_to(local_app_stage):
-                    raise ValueError(f"Refusing symlink or escaped local_apps file path for {key!r}: {rel_str!r}")
-                if not fpath.is_file():
-                    raise FileNotFoundError(f"Missing local app source file in backup: {fpath}")
-                if _sha256_file(fpath) != str(expected_sha):
-                    raise ValueError(f"SHA-256 mismatch for local app {key}/{rel_str}")
-
+    overlay_parent = _slot(source_dir, manifest.get("alternate_overlay", False))
+    overlay = overlay_parent / "toolbox-git-overlay"
+    if "toolbox_overlay" in manifest or overlay.exists():
+        _verify_overlay(overlay, manifest.get("toolbox_overlay", {}))
     return {"manifest": manifest, "verified_apps": verified}
 
 
@@ -1352,9 +1438,19 @@ def _restore_toolbox_overlay(
         with contextlib.suppress(OSError, ValueError, TypeError):
             effective_catalog = load_catalog(root)
 
+    meta = _load_overlay_meta_quiet(overlay_dir)
     src_al_dir = overlay_dir / "local-allowlists"
-    if src_al_dir.is_dir():
-        target_al_dir = resolve_allowlist_dir(root, effective_catalog)
+    target_al_dir = resolve_allowlist_dir(root, effective_catalog)
+    if src_al_dir.is_dir() and (
+        meta.get("allowlists_managed_by") == "wake_portal"
+        or Path(str(meta.get("allowlist_dir") or "")).is_relative_to("/var/lib/wake-hub")
+        or is_portal_allowlist_dir(target_al_dir)
+        or str(_load_answers_quiet(root).get("wake_mode") or "").strip().lower() == "gce"
+    ):
+        # Only the Wake Portal can issue these policies. Replacing the local
+        # copy while retaining the current ETag would bypass future syncs.
+        result["allowlists_skipped"] = "managed_by_wake_portal"
+    elif src_al_dir.is_dir():
         target_al_dir.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(target_al_dir, 0o700)
@@ -1375,7 +1471,6 @@ def _restore_toolbox_overlay(
         dst_gi.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(src_apps_local_gi, dst_gi)
 
-    meta = _load_overlay_meta_quiet(overlay_dir)
     raw_local_apps = meta.get("local_apps") if isinstance(meta.get("local_apps"), dict) else {}
     if raw_local_apps:
         target_set = {str(a).strip().lower() for a in target_apps} if target_apps else None
@@ -1416,6 +1511,39 @@ def _restore_toolbox_overlay(
         result["local_apps"] = restored_local_apps
 
     return result
+
+
+def _recover_services(
+    root: Path, catalog: Catalog, stopped: dict[str, tuple[str, str]]
+) -> dict[str, dict[str, Any]]:
+    """Recover every stopped app, including when a previous start or health probe failed."""
+    outcomes: dict[str, dict[str, Any]] = {}
+    for key, (scope, svc) in reversed(stopped.items()):
+        result: dict[str, Any] = {"ok": False, "scope": scope, "started": False, "healthy": False}
+        outcomes[key] = result
+        try:
+            if scope == "local":
+                spec = catalog.get(key)
+                started = _start_local_app(root, spec, parse_env_file(spec.env_path(root)))
+                if not started.get("ok"):
+                    result["detail"] = started.get("detail") or "Failed to start local app."
+                    continue
+            else:
+                ctl = ["systemctl", "--user"] if scope == "user" else ["sudo", "-n", "systemctl"]
+                rc, out, err = _run_cmd([*ctl, "start", svc])
+                if rc:
+                    result["detail"] = err or out or f"Failed to start {svc}."
+                    continue
+            result["started"] = True
+            spec = catalog.get(key)
+            ports = resolve_effective_all_ports(spec, parse_env_file(spec.env_path(root)))
+            healthy, checks, _ = _poll_ports_healthy(ports, health_prober=probe_local_healthz)
+            result.update(ok=healthy, healthy=healthy, ports=checks)
+            if not healthy:
+                result["detail"] = f"Health check failed on port(s) {ports} after restore."
+        except (OSError, KeyError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            result["detail"] = str(exc)
+    return outcomes
 
 
 def run_restore(
@@ -1469,23 +1597,24 @@ def run_restore(
         else:
             backup_root = src_path
 
-        checked = _verify_staged_manifest(backup_root, apps)
-        if dry_run:
-            dry_result: dict[str, Any] = {
-                "ok": True,
-                "status": "verified_dry_run",
-                "backend": eff_backend,
-                "timestamp": checked["manifest"].get("timestamp"),
-                "verified_apps": checked["verified_apps"],
-            }
-            if restore_overlay:
-                dry_result["overlay_available"] = _inspect_overlay_contents(backup_root)
-            return dry_result
-
         with _backup_lock(root):
+            checked = _verify_staged_manifest(backup_root, apps)
+            overlay_parent = _slot(backup_root, checked["manifest"].get("alternate_overlay", False))
+            if dry_run:
+                dry_result: dict[str, Any] = {
+                    "ok": True,
+                    "status": "verified_dry_run",
+                    "backend": eff_backend,
+                    "timestamp": checked["manifest"].get("timestamp"),
+                    "verified_apps": checked["verified_apps"],
+                }
+                if restore_overlay:
+                    dry_result["overlay_available"] = _inspect_overlay_contents(overlay_parent)
+                return dry_result
+
             # Pre-flight: detect and stop all active systemd services BEFORE touching any DB files.
             backup_local_apps_raw: dict[str, Any] = {}
-            bkp_cat_local = backup_root / "toolbox-git-overlay" / "catalog.local.json"
+            bkp_cat_local = overlay_parent / "toolbox-git-overlay" / "catalog.local.json"
             if bkp_cat_local.is_file():
                 with contextlib.suppress(OSError, ValueError):
                     parsed_bkp_cat = json.loads(bkp_cat_local.read_text(encoding="utf-8"))
@@ -1506,6 +1635,7 @@ def run_restore(
             active_user_svcs: list[str] = []
             active_system_svcs: list[str] = []
             active_local_apps: list[str] = []
+            service_keys: dict[str, str] = {}
             if manage_systemd:
                 has_systemctl = bool(shutil.which("systemctl"))
                 for key in checked["verified_apps"]:
@@ -1517,6 +1647,7 @@ def run_restore(
                             svc_name = str((backup_local_apps_raw.get(key) or {}).get("service_name") or "").strip()
                         if svc_name:
                             svc = f"{svc_name}.service"
+                            service_keys[svc] = key
                             scope = _detect_active_systemd_scope(svc)
                             if scope == "user":
                                 active_user_svcs.append(svc)
@@ -1525,9 +1656,7 @@ def run_restore(
                     if scope is None and key in cat.apps and _read_live_pid(_pid_file(root, key)) is not None:
                         active_local_apps.append(key)
 
-            stopped_system_svcs: list[str] = []
-            stopped_user_svcs: list[str] = []
-            stopped_local_apps: list[str] = []
+            stopped: dict[str, tuple[str, str]] = {}
             app_flags = "".join(f" --app {shlex.quote(a)}" for a in (apps or ()))
             overlay_flag = " --restore-overlay" if restore_overlay else ""
             restore_cmd = f"./setup.sh restore --from {shlex.quote(source)}{app_flags}{overlay_flag}"
@@ -1540,19 +1669,13 @@ def run_restore(
                     check=False,
                 )
                 if proc.returncode != 0:
-                    # Roll back any already-stopped system services before aborting cleanly
-                    for prev_svc in stopped_system_svcs:
-                        subprocess.run(
-                            ["sudo", "-n", "systemctl", "start", prev_svc],
-                            capture_output=True,
-                            check=False,
-                        )
                     stop_cmd = "sudo systemctl stop " + " ".join(active_system_svcs)
                     start_cmd = "sudo systemctl start " + " ".join(active_system_svcs)
                     return {
                         "ok": False,
                         "status": "needs_action",
                         "action": "stop_system_services",
+                        "service_recovery": _recover_services(root, cat, stopped),
                         "message": (
                             f"Cannot stop active system systemd service(s) ({', '.join(active_system_svcs)}) "
                             "non-interactively via `sudo -n`. Aborted restore before modifying any databases."
@@ -1563,7 +1686,7 @@ def run_restore(
                         "start_command": start_cmd,
                         "detail": (proc.stderr or proc.stdout).strip()[:300],
                     }
-                stopped_system_svcs.append(svc)
+                stopped[service_keys[svc]] = ("system", svc)
 
             for svc in active_user_svcs:
                 proc = subprocess.run(
@@ -1573,24 +1696,13 @@ def run_restore(
                     check=False,
                 )
                 if proc.returncode != 0:
-                    for prev_svc in stopped_user_svcs:
-                        subprocess.run(
-                            ["systemctl", "--user", "start", prev_svc],
-                            capture_output=True,
-                            check=False,
-                        )
-                    for prev_svc in stopped_system_svcs:
-                        subprocess.run(
-                            ["sudo", "-n", "systemctl", "start", prev_svc],
-                            capture_output=True,
-                            check=False,
-                        )
                     stop_cmd = "systemctl --user stop " + " ".join(active_user_svcs)
                     start_cmd = "systemctl --user start " + " ".join(active_user_svcs)
                     return {
                         "ok": False,
                         "status": "needs_action",
                         "action": "stop_user_services",
+                        "service_recovery": _recover_services(root, cat, stopped),
                         "message": (
                             f"Failed stopping active user systemd service(s) ({', '.join(active_user_svcs)}). "
                             "Aborted restore before modifying any databases."
@@ -1601,30 +1713,16 @@ def run_restore(
                         "start_command": start_cmd,
                         "detail": (proc.stderr or proc.stdout).strip()[:300],
                     }
-                stopped_user_svcs.append(svc)
+                stopped[service_keys[svc]] = ("user", svc)
 
             for key in active_local_apps:
                 stop_res = _stop_local_app(root, cat.get(key))
                 if not stop_res.get("ok"):
-                    for prev_key in stopped_local_apps:
-                        prev_spec = cat.get(prev_key)
-                        _start_local_app(root, prev_spec, parse_env_file(prev_spec.env_path(root)))
-                    for prev_svc in stopped_user_svcs:
-                        subprocess.run(
-                            ["systemctl", "--user", "start", prev_svc],
-                            capture_output=True,
-                            check=False,
-                        )
-                    for prev_svc in stopped_system_svcs:
-                        subprocess.run(
-                            ["sudo", "-n", "systemctl", "start", prev_svc],
-                            capture_output=True,
-                            check=False,
-                        )
                     return {
                         "ok": False,
                         "status": "needs_action",
                         "action": "stop_local_apps",
+                        "service_recovery": _recover_services(root, cat, stopped),
                         "message": (
                             f"Failed stopping running local app(s) ({key}). "
                             "Aborted restore before modifying any databases."
@@ -1633,7 +1731,7 @@ def run_restore(
                         "command": f"./setup.sh stop --app {shlex.quote(key)} && {restore_cmd} && ./setup.sh start --app {shlex.quote(key)}",
                         "detail": str(stop_res.get("detail") or ""),
                     }
-                stopped_local_apps.append(key)
+                stopped[key] = ("local", "")
 
             restored: list[str] = []
             ts_slug = _utc_now_slug()
@@ -1642,7 +1740,7 @@ def run_restore(
                 if restore_overlay:
                     overlay_restored = _restore_toolbox_overlay(
                         root,
-                        backup_root,
+                        overlay_parent,
                         ts_slug=ts_slug,
                         catalog=cat,
                         target_apps=apps,
@@ -1652,20 +1750,19 @@ def run_restore(
 
                 for key in checked["verified_apps"]:
                     spec = cat.get(key)
-                    app_dir = spec.app_dir(root)
-                    app_dir_resolved = app_dir.resolve()
+                    data_dir, live_db = spec.storage_paths(root)
                     entry = checked["manifest"]["apps"][key]
+                    app_root = _slot(backup_root, entry.get("alternate", False)) / "apps" / key
                     db_meta = entry.get("db")
                     if db_meta:
                         db_filename = str(db_meta.get("filename") or "")
                         if not _is_safe_rel_subpath(db_filename) or "/" in db_filename:
                             raise ValueError(f"Unsafe DB filename in backup manifest for {key!r}: {db_filename!r}")
-                        src_db_file = backup_root / "apps" / key / db_filename
+                        src_db_file = app_root / db_filename
                         if src_db_file.is_symlink() or not src_db_file.resolve().is_relative_to(
-                            (backup_root / "apps" / key).resolve()
+                            app_root.resolve()
                         ):
                             raise ValueError(f"Refusing symlink or escaped DB path in backup for {key!r}")
-                        live_db = spec.db_path(root)
                         live_db.parent.mkdir(parents=True, exist_ok=True)
                         if live_db.is_file():
                             pre_restore_db = live_db.with_name(f"{live_db.name}.pre-restore-{ts_slug}")
@@ -1674,7 +1771,7 @@ def run_restore(
                             except (sqlite3.Error, RuntimeError):
                                 shutil.copy2(live_db, pre_restore_db)
                                 os.chmod(pre_restore_db, 0o600)
-                        for suffix in ("-wal", "-shm"):
+                        for suffix in ("-wal", "-shm", "-journal"):
                             wal_file = live_db.with_name(live_db.name + suffix)
                             wal_file.unlink(missing_ok=True)
                         tmp_restore = live_db.with_name(f".{live_db.name}.restore-{ts_slug}.tmp")
@@ -1682,39 +1779,42 @@ def run_restore(
                         os.chmod(tmp_restore, 0o600)
                         os.replace(tmp_restore, live_db)
 
-                    files_root = (backup_root / "apps" / key / "files").resolve()
+                    files_root = (app_root / "files").resolve()
                     for rel in (entry.get("files") or {}):
                         rel_str = str(rel)
                         if not _is_safe_rel_subpath(rel_str):
                             raise ValueError(f"Unsafe restore file path for {key!r}: {rel_str!r}")
-                        src_f = backup_root / "apps" / key / "files" / rel_str
+                        src_f = app_root / "files" / rel_str
                         if src_f.is_symlink() or not src_f.resolve().is_relative_to(files_root):
                             raise ValueError(f"Refusing symlink or escaped backup file for {key!r}: {rel_str!r}")
-                        dst_f = app_dir / rel_str
+                        dst_f = data_dir / Path(rel_str).relative_to("data")
+                        if dst_f.resolve() in _sqlite_files(live_db):
+                            continue  # Never reinstall raw database files from legacy uploads.
                         if dst_f.is_symlink():
                             raise ValueError(f"Refusing to overwrite symlink during restore: {key}/{rel_str}")
-                        dst_f.parent.mkdir(parents=True, exist_ok=True)
-                        if not dst_f.parent.resolve().is_relative_to(app_dir_resolved):
+                        if not dst_f.parent.resolve().is_relative_to(data_dir):
                             raise ValueError(f"Refusing symlink-escaped restore target: {key}/{rel_str}")
+                        dst_f.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(src_f, dst_f)
                     restored.append(key)
             finally:
-                for key in stopped_local_apps:
-                    if key in cat.apps:
-                        spec = cat.get(key)
-                        _start_local_app(root, spec, parse_env_file(spec.env_path(root)))
-                for svc in stopped_user_svcs:
-                    subprocess.run(["systemctl", "--user", "start", svc], capture_output=True, check=False)
-                for svc in stopped_system_svcs:
-                    subprocess.run(["sudo", "-n", "systemctl", "start", svc], capture_output=True, check=False)
+                recovery = _recover_services(root, cat, stopped)
 
+            failed = [key for key, result in recovery.items() if not result["ok"]]
             out: dict[str, Any] = {
-                "ok": True,
-                "status": "restored",
+                "ok": not failed,
+                "status": "needs_action" if failed else "restored",
                 "backend": eff_backend,
                 "timestamp": checked["manifest"].get("timestamp"),
                 "restored_apps": restored,
+                "service_recovery": recovery,
             }
+            if failed:
+                out.update(
+                    action="recover_services",
+                    message=f"Data restored. Failed to restart or verify: {', '.join(failed)}.",
+                    command="./setup.sh reload" + "".join(f" --app {shlex.quote(key)}" for key in failed),
+                )
             if restore_overlay and overlay_restored is not None:
                 out["restored_overlay"] = overlay_restored
             return out

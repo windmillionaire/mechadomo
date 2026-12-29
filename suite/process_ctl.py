@@ -13,7 +13,6 @@ import json
 import os
 import secrets
 import shlex
-import shutil
 import signal
 import subprocess
 import sys
@@ -36,6 +35,7 @@ from suite.ops_render import (
     consumed_bridges,
     default_system_systemd_dir,
     default_user_systemd_dir,
+    is_portal_allowlist_dir,
     render_ops_files,
     resolve_effective_all_ports,
 )
@@ -97,19 +97,68 @@ def _pid_is_alive(pid: int) -> bool:
     return True
 
 
-def _read_live_pid(pid_path: Path) -> int | None:
-    if not pid_path.is_file():
+def _local_command(root: Path, spec: AppSpec) -> list[str]:
+    return [str(spec.app_dir(root) / ".venv" / "bin" / "python"), "-m", spec.run_module]
+
+
+def _process_start(pid: int, command: list[str]) -> str | None:
+    """Identify a particular launch of the expected app, including across host reboots."""
+    if sys.platform.startswith("linux"):
+        proc_dir = Path("/proc") / str(pid)
+        try:
+            # Field 22 is starttime. The command in parentheses can contain spaces and ')'.
+            stat = (proc_dir / "stat").read_bytes().rsplit(b")", 1)[-1].split()
+            argv = (proc_dir / "cmdline").read_bytes().rstrip(b"\0").split(b"\0")
+            if len(stat) < 20 or stat[0] == b"Z" or argv != [os.fsencode(arg) for arg in command]:
+                return None
+            boot_id = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+            return f"{boot_id}:{int(stat[19])}"
+        except (FileNotFoundError, ProcessLookupError):
+            return None
+
+    # macOS has no procfs. Ask ps for the full, untruncated command and start date.
+    rc, out, err = _run_cmd(["ps", "-ww", "-p", str(pid), "-o", "lstart=", "-o", "command="])
+    if rc and _pid_is_alive(pid):
+        raise RuntimeError(f"Cannot verify the start time for PID {pid}: {err}")
+    fields = out.split(maxsplit=5)
+    if len(fields) != 6 or fields[5] != " ".join(command):
         return None
+    return " ".join(fields[:5])
+
+
+def _record_pid(pid_path: Path, pid: int, start: str, command: list[str]) -> None:
+    record = {"pid": pid, "start": start, "command": command}
+    tmp = pid_path.with_suffix(f".{secrets.token_hex(6)}.tmp")
     try:
-        raw = pid_path.read_text(encoding="utf-8").strip()
-        pid = int(raw)
-    except (OSError, ValueError):
-        pid_path.unlink(missing_ok=True)
+        tmp.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        tmp.replace(pid_path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
+def _read_live_pid(pid_path: Path) -> int | None:
+    try:
+        record = json.loads(pid_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return None
-    if not _pid_is_alive(pid):
-        pid_path.unlink(missing_ok=True)
-        return None
-    return pid
+    except ValueError:
+        record = None
+    # Numeric files from older installs can be upgraded only after matching
+    # the exact app-specific interpreter path and module against the catalog.
+    pid = record.get("pid") if isinstance(record, dict) else record
+    if type(pid) is int and 1 < pid < 2**31 and _pid_is_alive(pid):
+        root = pid_path.parents[2]
+        spec = load_catalog(root).get(pid_path.stem)
+        command = _local_command(root, spec)
+        start = _process_start(pid, command)
+        if start:
+            if isinstance(record, int):
+                _record_pid(pid_path, pid, start, command)
+                return pid
+            if record.get("start") == start and record.get("command") == command:
+                return pid
+    pid_path.unlink(missing_ok=True)
+    return None
 
 
 def detect_app_scope(
@@ -192,9 +241,10 @@ def _start_local_app(root: Path, spec: AppSpec, env_map: dict[str, str]) -> dict
         os.chmod(pid_path.parent, 0o700)
         os.chmod(log_path.parent, 0o700)
 
+    command = _local_command(root, spec)
     with log_path.open("ab") as log_fh:
         proc = subprocess.Popen(
-            [str(venv_py), "-m", spec.run_module],
+            command,
             cwd=str(app_dir),
             stdin=subprocess.DEVNULL,
             stdout=log_fh,
@@ -202,7 +252,21 @@ def _start_local_app(root: Path, spec: AppSpec, env_map: dict[str, str]) -> dict
             start_new_session=True,
             close_fds=True,
         )
-    pid_path.write_text(f"{proc.pid}\n", encoding="utf-8")
+    try:
+        start = _process_start(proc.pid, command)
+        # /proc/<pid>/cmdline can still be empty as Popen returns from exec.
+        deadline = time.monotonic() + 0.5
+        while not start and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+            start = _process_start(proc.pid, command)
+        if not start:
+            raise RuntimeError("Could not verify the newly started process.")
+        _record_pid(pid_path, proc.pid, start, command)
+    except (OSError, RuntimeError) as exc:
+        # Don't leave an untracked server behind if launch bookkeeping failed.
+        proc.kill()
+        proc.wait()
+        return {"ok": False, "scope": "local", "status": "error", "detail": str(exc)}
     return {
         "ok": True,
         "scope": "local",
@@ -220,30 +284,34 @@ def _stop_local_app(root: Path, spec: AppSpec, *, stop_timeout: float = 3.0) -> 
         pid_path.unlink(missing_ok=True)
         return {"ok": True, "scope": "local", "status": "not_running", "pid": None}
 
+    pidfd = None
+    forced = False
     try:
-        os.kill(pid, signal.SIGTERM)
+        if hasattr(os, "pidfd_open") and hasattr(signal, "pidfd_send_signal"):
+            with contextlib.suppress(OSError):
+                pidfd = os.pidfd_open(pid)
+        for sig, timeout in ((signal.SIGTERM, stop_timeout), (signal.SIGKILL, 1.0)):
+            # Check again after opening the pidfd and before escalating.
+            if _read_live_pid(pid_path) != pid:
+                break
+            if pidfd is not None:
+                signal.pidfd_send_signal(pidfd, sig)
+            else:
+                os.kill(pid, sig)
+            forced = sig == signal.SIGKILL
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline and _pid_is_alive(pid):
+                time.sleep(0.05)
+        if _read_live_pid(pid_path) == pid:
+            raise RuntimeError("Process is still running after SIGKILL.")
     except ProcessLookupError:
         pid_path.unlink(missing_ok=True)
-        return {"ok": True, "scope": "local", "status": "stopped", "pid": pid}
-    except PermissionError as exc:
+    except (OSError, RuntimeError) as exc:
         return {"ok": False, "scope": "local", "status": "error", "pid": pid, "detail": str(exc)}
+    finally:
+        if pidfd is not None:
+            os.close(pidfd)
 
-    deadline = time.monotonic() + stop_timeout
-    while time.monotonic() < deadline:
-        if not _pid_is_alive(pid):
-            break
-        time.sleep(0.05)
-
-    forced = False
-    if _pid_is_alive(pid):
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGKILL)
-            forced = True
-        kill_deadline = time.monotonic() + 1.0
-        while time.monotonic() < kill_deadline and _pid_is_alive(pid):
-            time.sleep(0.05)
-
-    pid_path.unlink(missing_ok=True)
     return {
         "ok": True,
         "scope": "local",
@@ -755,7 +823,7 @@ def _infer_suite_render_settings(
                         base_domain = host[len(prefix) :]
         wo = env_map.get("WAKE_ORIGIN", "").strip().rstrip("/")
         al_raw = env_map.get("ALLOWLIST_FILE", "").strip()
-        if wo or al_raw.startswith("/var/lib/wake-hub/"):
+        if wo or (al_raw and is_portal_allowlist_dir(Path(al_raw).expanduser().parent)):
             wake_mode = "gce"
             if wo and not wake_origin:
                 wake_origin = wo
@@ -792,6 +860,29 @@ def _infer_suite_render_settings(
     }
 
 
+def _disable_service(scope: str, svc: str, unit_path: Path) -> dict[str, Any]:
+    """Keep the unit and app files when shutdown cannot be confirmed."""
+    ctl = ["systemctl", "--user"] if scope == "user" else ["sudo", "-n", "systemctl"]
+    result: dict[str, Any] = {"ok": False, "service": svc, "unit_removed": False}
+    rc, out, err = _run_cmd([*ctl, "disable", "--now", svc])
+    if rc:
+        return {**result, "detail": err or out or f"Could not disable {svc}."}
+    rc, out, err = _run_cmd([*ctl, "is-active", svc])
+    if rc not in {3, 4} or out not in {"inactive", "failed", "unknown"}:
+        return {**result, "detail": err or f"Could not verify shutdown of {svc} ({out or 'unknown status'})."}
+    if scope == "user":
+        try:
+            unit_path.unlink(missing_ok=True)
+        except OSError as exc:
+            return {**result, "detail": str(exc)}
+    else:
+        rc, out, err = _run_cmd(["sudo", "-n", "rm", "-f", str(unit_path)])
+        if rc:
+            return {**result, "detail": err or out or f"Could not remove {unit_path}."}
+    rc, out, err = _run_cmd([*ctl, "daemon-reload"])
+    return {"ok": rc == 0, "service": svc, "unit_removed": True, "detail": err or out}
+
+
 def remove_apps(
     root_dir: Path,
     app_keys: Sequence[str],
@@ -819,7 +910,7 @@ def remove_apps(
     apply_steps: list[str] = []
     allowlists_removed: list[str] = []
     bridges_cleaned: dict[str, list[str]] = {}
-    user_daemon_reload_needed = False
+    removed_apps: list[str] = []
 
     for key in keys:
         spec = cat.get(key)
@@ -829,49 +920,33 @@ def remove_apps(
         svc = f"{spec.service_name}.service"
         app_info: dict[str, Any] = {"scope": scope}
 
-        # 1. Stop & disable service + remove unit file
+        # 1. Stop and verify before deleting any app data or configuration.
         if scope == "local":
-            app_info["service_stop"] = _stop_local_app(root, spec)
-        elif scope == "user":
-            rc_dis, out_dis, err_dis = _run_cmd(["systemctl", "--user", "disable", "--now", svc])
-            unit_path = u_dir / svc
-            unit_removed = False
-            if unit_path.is_file():
-                unit_path.unlink(missing_ok=True)
-                unit_removed = True
-            user_daemon_reload_needed = True
-            app_info["service_stop"] = {
-                "ok": rc_dis == 0 or not shutil.which("systemctl"),
-                "service": svc,
-                "unit_removed": unit_removed,
-                "detail": err_dis or out_dis or "disabled and removed user unit",
-            }
+            stop = _stop_local_app(root, spec)
         else:
-            unit_path = s_dir / svc
-            rc_dis, _, _ = _run_cmd(["sudo", "-n", "systemctl", "disable", "--now", svc])
-            rc_rm, _, _ = _run_cmd(["sudo", "-n", "rm", "-f", str(unit_path)])
-            rc_rel, _, _ = _run_cmd(["sudo", "-n", "systemctl", "daemon-reload"])
-            if rc_dis == 0 and rc_rm == 0 and rc_rel == 0:
-                app_info["service_stop"] = {
-                    "ok": True,
-                    "service": svc,
-                    "unit_removed": True,
-                    "detail": "disabled and removed system unit",
-                }
-            else:
+            stop = _disable_service(scope, svc, (u_dir if scope == "user" else s_dir) / svc)
+        app_info["service_stop"] = stop
+        if not stop.get("ok"):
+            if scope == "system":
                 step = (
                     f"sudo systemctl disable --now {svc} && "
-                    f"sudo rm -f {shlex.quote(str(unit_path))} && "
-                    "sudo systemctl daemon-reload"
+                    f"sudo rm -f {shlex.quote(str(s_dir / svc))} && sudo systemctl daemon-reload"
                 )
+                stop.update(status="needs_action", apply_step=step)
                 apply_steps.append(step)
-                app_info["service_stop"] = {
-                    "ok": False,
-                    "status": "needs_action",
-                    "service": svc,
-                    "apply_step": step,
-                }
+            per_app[key] = {
+                **app_info,
+                "ok": False,
+                "status": stop.get("status", "error"),
+                "detail": stop.get("detail") or f"Failed to disable {key}.",
+                "env_removed": False,
+                "data_deleted": [],
+                "data_preserved": spec.db_path(root).is_file(),
+                "allowlists_removed": [],
+            }
+            continue
 
+        db_path = spec.db_path(root)
         # 2. Remove <app>.json from allowlist_dir so Suite Switcher has no dead links
         al_raw = env_map.get("ALLOWLIST_FILE", "").strip()
         al_candidates: list[Path] = []
@@ -885,7 +960,7 @@ def remove_apps(
         for al_path in al_candidates:
             if not al_path.is_file():
                 continue
-            if str(al_path).startswith("/var/lib/wake-hub/"):
+            if is_portal_allowlist_dir(al_path.parent):
                 apply_steps.append(
                     f"Remove '{key}' from your Wake Portal /admin page so synced allowlist {al_path} is cleaned up."
                 )
@@ -923,7 +998,6 @@ def remove_apps(
         app_info["env_removed"] = env_removed
 
         # 5. Preserve SQLite DB by default; delete ONLY when delete_data=True
-        db_path = spec.db_path(root)
         deleted_files: list[str] = []
         if delete_data:
             for sidecar in (
@@ -941,46 +1015,47 @@ def remove_apps(
             app_info["data_deleted"] = []
             app_info["data_preserved"] = db_path.is_file()
 
-        per_app[key] = app_info
-
-    if user_daemon_reload_needed and shutil.which("systemctl"):
-        _run_cmd(["systemctl", "--user", "daemon-reload"])
+        removed_apps.append(key)
+        per_app[key] = {**app_info, "ok": True, "status": "removed"}
 
     # 6. Re-render ops/generated/ across remaining configured apps
     remaining_apps = [
         k
         for k in discover_configured_apps(root, cat)
-        if k not in target_set and cat.get(k).env_path(root).is_file()
+        if k not in removed_apps and cat.get(k).env_path(root).is_file()
     ]
-    render_cfg = _infer_suite_render_settings(
-        root,
-        cat,
-        remaining_apps,
-        user_systemd_dir=u_dir,
-        system_systemd_dir=s_dir,
-    )
-    generated_ops = render_ops_files(
-        root,
-        cat,
-        selected_apps=remaining_apps,
-        hosting_mode=render_cfg["hosting_mode"],
-        base_domain=render_cfg["base_domain"],
-        wake_mode=render_cfg["wake_mode"],
-        wake_origin=render_cfg["wake_origin"],
-        backup_cfg=render_cfg["backup_cfg"],
-        service_scope=render_cfg["service_scope"],
-        exclude_apps=keys,
-        cloudflared_system_config=cloudflared_system_config,
-    )
-    if not remaining_apps:
-        out_dir = root / "ops" / "generated"
-        for leftover in ("cloudflared-config.yml", "worker-deploy.sh", "apps.json"):
-            (out_dir / leftover).unlink(missing_ok=True)
+    generated_ops: list[str] = []
+    if removed_apps:
+        render_cfg = _infer_suite_render_settings(
+            root,
+            cat,
+            remaining_apps,
+            user_systemd_dir=u_dir,
+            system_systemd_dir=s_dir,
+        )
+        generated_ops = render_ops_files(
+            root,
+            cat,
+            selected_apps=remaining_apps,
+            hosting_mode=render_cfg["hosting_mode"],
+            base_domain=render_cfg["base_domain"],
+            wake_mode=render_cfg["wake_mode"],
+            wake_origin=render_cfg["wake_origin"],
+            backup_cfg=render_cfg["backup_cfg"],
+            service_scope=render_cfg["service_scope"],
+            exclude_apps=removed_apps,
+            cloudflared_system_config=cloudflared_system_config,
+        )
+        if not remaining_apps:
+            out_dir = root / "ops" / "generated"
+            for leftover in ("cloudflared-config.yml", "worker-deploy.sh", "apps.json"):
+                (out_dir / leftover).unlink(missing_ok=True)
 
+    all_removed = len(removed_apps) == len(keys)
     return {
-        "ok": not apply_steps,
-        "status": "needs_action" if apply_steps else "ok",
-        "removed_apps": keys,
+        "ok": all_removed and not apply_steps,
+        "status": "needs_action" if apply_steps else ("ok" if all_removed else "issues"),
+        "removed_apps": removed_apps,
         "remaining_apps": remaining_apps,
         "allowlists_removed": allowlists_removed,
         "bridges_cleaned": {k: sorted(set(v)) for k, v in bridges_cleaned.items()},

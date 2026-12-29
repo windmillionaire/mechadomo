@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -10,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import requests
+from dotenv import dotenv_values
 
 from suite.envfile import parse_env_file
 
@@ -114,8 +116,30 @@ class AppSpec:
     def env_path(self, root: Path) -> Path:
         return self.app_dir(root) / ".env"
 
+    def storage_paths(self, root: Path) -> tuple[Path, Path]:
+        """Resolve paths as the app would with its own working directory and .env."""
+        app = self.app_dir(root)
+        env = {**dotenv_values(self.env_path(root)), **os.environ}
+        # Both tracked and local scaffolds use generic overrides. The original
+        # eight apps only read their own prefixed data directory.
+        prefixed_only = self.key in {
+            "study", "travel", "portfolio", "spending", "health", "focus", "language", "giving"
+        }
+        data = env.get(f"{self.env_prefix}_DATA_DIR")
+        if not prefixed_only:
+            data = data or env.get("DATA_DIR")
+        data_dir = (app / Path(data or "data").expanduser()).resolve()
+        if not prefixed_only and self.key not in {"learn", "schedule", "decisions"}:
+            override = env.get(f"{self.env_prefix}_DB_PATH") or env.get("DB_PATH")
+            if override:
+                return data_dir, (app / Path(override).expanduser()).resolve()
+        db = Path(self.backup.sqlite_db)
+        if db.is_relative_to("data"):
+            return data_dir, data_dir / db.relative_to("data")
+        return data_dir, app / db
+
     def db_path(self, root: Path) -> Path:
-        return self.app_dir(root) / self.backup.sqlite_db
+        return self.storage_paths(root)[1]
 
     def local_origin(self) -> str:
         return f"http://127.0.0.1:{self.main_port}"

@@ -369,6 +369,7 @@ def test_scoped_digests_do_not_clobber_full_suite_digest(
 def test_restore_sudo_n_failure_aborts_before_overwriting_db_and_supports_user_systemd(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("suite.backup.probe_local_healthz", lambda port: True)
     root = _setup_backup_fixture(tmp_path, monkeypatch)
     dest = tmp_path / "backup_dest"
     run_backup(root, backend="local", target=str(dest), apps=["spending"])
@@ -471,6 +472,8 @@ def test_restore_dispatches_rsync_and_rclone_sources(
 
     def _fake_rclone(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         rclone_cmds.append(list(cmd))
+        if cmd[-2].endswith("/latest/manifest.json"):
+            return subprocess.CompletedProcess(cmd, 4, "", "object not found")
         assert cmd[0] == "rclone"
         dst = Path(cmd[-1])
         shutil.copytree(seeded_latest, dst, dirs_exist_ok=True)
@@ -811,21 +814,24 @@ def test_single_app_backup_preserves_siblings_and_destination_change_forces_back
     # Second run to dest2 skips cleanly
     assert run_backup(root, backend="local", target=str(dest2), if_changed=True)["status"] == "unchanged"
 
-    # 4. rclone:// prefix is stripped cleanly and subset sync only touches latest/apps/<key>
+    # 4. rclone:// prefix is stripped cleanly and the merged manifest is published last
     rclone_cmds: list[list[str]] = []
     monkeypatch.setattr("suite.backup.shutil.which", lambda name: f"/usr/bin/{name}")
 
     def _fake_rclone(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
         rclone_cmds.append(list(cmd))
+        if cmd[-2].endswith("/latest/manifest.json"):
+            return subprocess.CompletedProcess(cmd, 4, "", "object not found")
         return subprocess.CompletedProcess(cmd, 0, "", "")
 
     monkeypatch.setattr("suite.backup.subprocess.run", _fake_rclone)
     r_rc = run_backup(root, backend="rclone", target="rclone://gdrive:toolbox-backups", apps=["spending"])
     assert r_rc["ok"] is True
     assert rclone_cmds
-    assert rclone_cmds[0][:2] == ["rclone", "sync"]
-    assert rclone_cmds[0][-1] == "gdrive:toolbox-backups/latest/apps/spending"
-    assert "rclone://" not in rclone_cmds[0][-1]
+    assert rclone_cmds[0][:2] == ["rclone", "copyto"]
+    assert rclone_cmds[1][-1] == "gdrive:toolbox-backups/latest/apps/spending"
+    assert rclone_cmds[2][-1] == "gdrive:toolbox-backups/latest/toolbox-git-overlay"
+    assert rclone_cmds[3][-1] == "gdrive:toolbox-backups/latest/manifest.json"
 
 
 def test_restore_rejects_path_traversal_and_takes_wal_safe_pre_restore_snapshot(
@@ -887,6 +893,7 @@ def test_restore_rejects_path_traversal_and_takes_wal_safe_pre_restore_snapshot(
 def test_restore_stops_and_restarts_local_pid_apps_and_preserves_user_retry_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr("suite.backup.probe_local_healthz", lambda port: True)
     root = _setup_backup_fixture(tmp_path, monkeypatch)
     dest = tmp_path / "backup_dest"
     run_backup(root, backend="local", target=str(dest), apps=["spending"])
@@ -939,3 +946,200 @@ def test_restore_stops_and_restarts_local_pid_apps_and_preserves_user_retry_flag
     assert res_fail["action"] == "stop_user_services"
     assert "--app spending" in res_fail["command"]
     assert "--restore-overlay" in res_fail["command"]
+
+
+@pytest.mark.parametrize("backend", ["rsync", "gcs", "rclone"])
+def test_remote_subset_generations(tmp_path, monkeypatch, backend):
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "remote"
+    dest.mkdir()
+    if backend == "rsync" and not shutil.which("rsync"):
+        pytest.skip("requires rsync")
+    if backend != "rsync":
+        monkeypatch.setattr("suite.backup.shutil.which", lambda name: name)
+
+        def store(cmd, **kwargs):
+            src, dst = map(Path, cmd[-2:])
+            if not src.exists():
+                error = "matched no objects" if backend == "gcs" else "object not found"
+                return subprocess.CompletedProcess(cmd, 4, "", error)
+            if src.is_dir():
+                assert "sync" in cmd or "rsync" in cmd
+                if dst.exists():
+                    shutil.rmtree(dst)
+                shutil.copytree(src, dst)
+            else:
+                assert "copyto" in cmd or "cp" in cmd
+                shutil.copy2(src, dst)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        monkeypatch.setattr("suite.backup.subprocess.run", store)
+
+    def verify():
+        return run_restore(root, source=str(dest), dry_run=True, manage_systemd=False)["verified_apps"]
+
+    run_backup(root, backend=backend, target=str(dest), apps=["health"])
+    assert set(verify()) == {"health"}
+    run_backup(root, backend=backend, target=str(dest))
+    db = root / "apps/spending-tracker/data/spending.db"
+    for n in range(2):
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            conn.execute("INSERT INTO tx (note) VALUES (?)", (f"new {n}",))
+            conn.commit()
+        (root / ".setup/answers.json").write_text(json.dumps({"revision": n}))
+        run_backup(root, backend=backend, target=str(dest), apps=["spending"])
+        assert {"health", "spending"} <= set(verify())
+        manifest = json.loads((dest / "latest/manifest.json").read_text())
+        assert manifest["toolbox_overlay"]["answers.json"]
+        db.unlink()
+        run_restore(root, source=str(dest), apps=["spending"], manage_systemd=False)
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            assert conn.execute("SELECT note FROM tx ORDER BY id DESC").fetchone()[0] == f"new {n}"
+
+
+@pytest.mark.parametrize("first,second", [(None, ["spending"]), (["spending"], None)])
+@pytest.mark.parametrize("overlay", [True, False])
+def test_overlapping_scope_reversion(tmp_path, monkeypatch, first, second, overlay):
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "backups"
+    file = root / (".setup/answers.json" if overlay else "apps/spending-tracker/data/custom_parsers.py")
+    file.parent.mkdir(exist_ok=True)
+    for revision, apps in [(1, first), (2, second), (1, first)]:
+        file.write_text(json.dumps({"revision": revision}))
+        assert run_backup(root, backend="local", target=str(dest), apps=apps, if_changed=True)["status"] == "ok"
+    assert run_backup(root, backend="local", target=str(dest), apps=first, if_changed=True)["status"] == "unchanged"
+
+
+@pytest.mark.parametrize("name", ["answers.json", "catalog.local.json", "local-allowlists/learn.json",
+                                  "overlay-meta.json", "ops-generated/example.service", "extra.json"])
+def test_restore_rejects_unverified_overlay(tmp_path, monkeypatch, name):
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    (root / ".setup").mkdir()
+    roles = tmp_path / "roles"
+    roles.mkdir()
+    (roles / "learn.json").write_text("{}")
+    (root / ".setup/answers.json").write_text(json.dumps({"allowlist_dir": str(roles)}))
+    (root / "catalog.local.json").write_text('{"apps":{}}')
+    (root / "ops/generated").mkdir(parents=True)
+    (root / "ops/generated/example.service").write_text("example")
+    dest = tmp_path / "backup"
+    run_backup(root, backend="local", target=str(dest))
+    file = dest / "latest/toolbox-git-overlay" / name
+    file.write_text('{"tampered": true}')
+    for dry in (True, False):
+        with pytest.raises(ValueError, match="overlay|SHA-256"):
+            run_restore(root, source=str(dest), restore_overlay=True, dry_run=dry, manage_systemd=False)
+    if name != "extra.json":
+        file.unlink()
+        with pytest.raises(ValueError):
+            run_restore(root, source=str(dest), restore_overlay=True, dry_run=True)
+
+
+def test_overridden_storage_round_trip_and_snapshot(tmp_path, monkeypatch):
+    from suite.catalog import load_catalog
+    from suite.update import _create_local_pre_update_snapshot
+
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    live = tmp_path / "live"
+    lesson = live / "users/u/lessons/one.txt"
+    lesson.parent.mkdir(parents=True)
+    lesson.write_text("current")
+    dbs = {"learn": live / "learn.db", "picks": live / "different.sqlite"}
+    for key, db in dbs.items():
+        app = root / "apps" / key
+        (app / "data").mkdir(parents=True)
+        _init_wal_db(app / "data" / f"{key}.db", "items", ["stale"])
+        _init_wal_db(db, "items", ["current"])
+        (app / ".env").write_text(f"LEARN_DATA_DIR={live}" if key == "learn" else f"PICKS_DB_PATH={db}")
+    snap = _create_local_pre_update_snapshot(root, load_catalog(root), list(dbs))
+    dest = tmp_path / "backup"
+    run_backup(root, backend="local", target=str(dest), apps=list(dbs))
+    lesson.unlink()
+    for db in dbs.values():
+        db.unlink()
+    run_restore(root, source=str(dest), manage_systemd=False)
+    assert lesson.read_text() == "current"
+    for key, db in dbs.items():
+        for copy in [db, Path(snap["path"]) / key / db.name]:
+            with contextlib.closing(sqlite3.connect(copy)) as conn:
+                assert conn.execute("SELECT note FROM items").fetchone()[0] == "current"
+
+
+def test_nonstandard_sqlite_sidecars_excluded_from_custom_files(tmp_path, monkeypatch):
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    app = root / "apps/picks"
+    db = app / "data/custom_storage/library.sqlite"
+    db.parent.mkdir(parents=True)
+    (app / ".env").write_text("PICKS_DB_PATH=data/custom_storage/library.sqlite")
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("CREATE TABLE sample (value TEXT)")
+        conn.commit()
+        assert Path(f"{db}-wal").exists()
+        result = stage_backup(root, tmp_path / "staged", apps=["picks"])
+        assert result["apps"]["picks"]["files"] == {}
+        assert result["apps"]["picks"]["db"]["integrity"] == "ok"
+
+
+@pytest.mark.parametrize("backend", ["local", "rsync"])
+def test_interrupted_subset_leaves_published_generation_intact(tmp_path, monkeypatch, backend):
+    if backend == "rsync" and not shutil.which("rsync"):
+        pytest.skip("requires rsync")
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "backup"
+    dest.mkdir()
+    run_backup(root, backend=backend, target=str(dest))
+    manifest = (dest / "latest/manifest.json").read_bytes()
+    (root / "apps/spending-tracker/data/custom_parsers.py").write_text("changed")
+    replace, run = os.replace, subprocess.run
+
+    def fail_swap(src, dst):
+        if dst == dest / "latest" and ".tmp-" in str(src):
+            raise OSError("simulated swap failure")
+        return replace(src, dst)
+
+    def fail_upload(cmd, **kw):
+        if cmd[-1] == str(dest / "latest/manifest.json"):
+            return subprocess.CompletedProcess(cmd, 1, "", "simulated upload failure")
+        return run(cmd, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr("suite.backup.os.replace", fail_swap)
+        patch.setattr("suite.backup.subprocess.run", fail_upload)
+        with pytest.raises((OSError, RuntimeError), match="simulated"):
+            run_backup(root, backend=backend, target=str(dest), apps=["spending"])
+    assert (dest / "latest/manifest.json").read_bytes() == manifest
+    assert run_restore(root, source=str(dest), dry_run=True)["ok"]
+
+
+def test_tracked_scaffold_storage_paths(tmp_path, monkeypatch):
+    from suite.scaffold import scaffold_app
+
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    scaffold_app(root, "demo", "Demo", tracked=True)
+    demo = root / "apps/demo"
+    (demo / ".env").write_text("DEMO_DB_PATH=records.db\nDATA_DIR=files")
+    (demo / "files").mkdir(exist_ok=True)
+    (demo / "files/custom_prompt.md").write_text("prompt")
+    _init_wal_db(demo / "records.db", "sample", ["new"])
+    entry = stage_backup(root, tmp_path / "stage", apps=["demo"])["apps"]["demo"]
+    assert entry["db"]["filename"] == "records.db"
+    assert "data/custom_prompt.md" in entry["files"]
+
+
+def test_live_restore_verifies_under_backup_lock(tmp_path, monkeypatch):
+    from suite import backup
+
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    dest = tmp_path / "backup"
+    run_backup(root, backend="local", target=str(dest))
+    verify = backup._verify_staged_manifest
+
+    def interleave(*args):
+        checked = verify(*args)
+        with pytest.raises(RuntimeError, match="already running"):
+            run_backup(root, backend="local", target=str(dest))
+        return checked
+
+    monkeypatch.setattr(backup, "_verify_staged_manifest", interleave)
+    assert run_restore(root, source=str(dest), manage_systemd=False)["ok"]

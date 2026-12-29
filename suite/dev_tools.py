@@ -303,8 +303,7 @@ def run_dev_server(
         db_path = data_dir / db_filename
         activity_path = data_dir / ".last-active"
     else:
-        data_dir = app_dir / "data"
-        db_path = spec.db_path(root)
+        data_dir, db_path = spec.storage_paths(root)
         activity_path = data_dir / ".last-active"
 
     core_dir = root / "packages" / "toolbox-core"

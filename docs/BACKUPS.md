@@ -96,6 +96,12 @@ All four backends support **both** `./setup.sh backup` and `./setup.sh restore` 
 - **`rsync`** (SSH NAS / second Linux box): `"backend": "rsync"`, `"target": "backup@nas.local:/volume1/toolbox-backups"` (restore via `--from backup@nas.local:/volume1/toolbox-backups` or `--from rsync://...`, optional `--backend rsync`)
 - **`local`** (attached USB drive / local snapshot dir): `"backend": "local"`, `"target": "/mnt/backup/toolbox"`
 
+### Single-app backups and restore compatibility
+
+Plaintext backups share a manifest across apps. A single-app run updates the selected data and the suite overlay, preserves the other apps, and recalculates change detection for previously backed-up scopes. Local backups swap the completed tree into place. Remote single-app backups alternate between two locations under `latest/` and publish `manifest.json` last. This can temporarily retain a second copy of changed files. Use a current Toolbox restore command to select the locations recorded in the manifest. A full backup consolidates the tree again.
+
+Backup, restore and pre-update snapshots use the data directory and SQLite path configured for each app. On a new host, configure any custom paths before restoring. The backup does not include the app's `.env`. Use `--dry-run --restore-overlay` to verify the database, uploads and overlay. Restore reinstalls local allowlists only. Portal-managed access stays under the current Wake Portal policy.
+
 ---
 
 ## Automated Scheduling & Automatic Pre-Update Snapshots
@@ -130,7 +136,7 @@ All four backends support **both** `./setup.sh backup` and `./setup.sh restore` 
 ./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --app spending --json
 
 # Restore apps AND toolbox overlay (.setup/{answers,backup,deploy}.json, catalog.local.json,
-# local-only app source code under apps-local/, and effective allowlist JSONs — saving .pre-restore-<ts> copies)
+# local-only app source code under apps-local/, and locally managed allowlist JSONs — saving .pre-restore-<ts> copies)
 ./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --restore-overlay --json
 
 # Restore an age-encrypted archive from any backend

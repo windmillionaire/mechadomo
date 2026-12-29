@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from host.allowlist_sync import sync_allowlists
+from toolbox_core.config import AllowlistPolicyCache, get_suite_apps_for_user
 
 
 class _MockHubState:
@@ -151,3 +152,97 @@ def test_sync_preserves_limits_and_model_defaults(tmp_path: Path) -> None:
     finally:
         server.shutdown()
         server.server_close()
+
+
+def test_pruned_portal_roles_stay_revoked_after_restart(tmp_path: Path) -> None:
+    state = _MockHubState()
+    server, url = _start_mock_server(state)
+    directory = tmp_path / "allowlists"
+    user = "kid@example.com"
+    policy_path = directory / "study.json"
+    cache = AllowlistPolicyCache(policy_path, fallback_members=[user])
+
+    def sync() -> None:
+        sync_allowlists(hub_url=url, sync_token=state.token, output_dir=directory)
+
+    try:
+        sync()
+        assert cache.role_for_email(user) == "member"
+        state.etag = '"revoked"'
+        state.payload["apps"]["study"]["members"] = []
+        sync()
+        assert cache.role_for_email(user) is None
+        state.etag = '"pruned"'
+        state.payload["apps"] = {}
+        sync()
+        assert not policy_path.exists()
+        assert cache.role_for_email(user) is None
+        (directory / ".etag").unlink()
+        restarted = AllowlistPolicyCache(policy_path, fallback_admins=[user])
+        assert restarted.role_for_email(user) is None
+        assert AllowlistPolicyCache(tmp_path / "local.json", fallback_members=[user]).role_for_email(user) == "member"
+        app = tmp_path / "apps" / "study-studio"
+        app.mkdir(parents=True)
+        (app / ".env").write_text(f"MEMBER_EMAILS={user}\n")
+        assert get_suite_apps_for_user(user, "study", allowlist_dir=directory, root_dir=tmp_path) == []
+        state.payload["apps"]["study"] = {"admins": [user]}
+        sync()
+        assert restarted.role_for_email(user) == "admin"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_overlay_restore_preserves_authoritative_policy_and_etag(tmp_path: Path) -> None:
+    from suite.backup import _restore_toolbox_overlay
+    from suite.catalog import load_catalog
+
+    directory = tmp_path / "allowlists"
+    directory.mkdir()
+    root = tmp_path / "toolbox"
+    (root / ".setup").mkdir(parents=True)
+    (root / "catalog.json").write_bytes((Path(__file__).resolve().parents[1] / "catalog.json").read_bytes())
+    (root / ".setup" / "answers.json").write_text(json.dumps({"allowlist_dir": str(directory)}))
+    backup = tmp_path / "backup"
+    source = backup / "toolbox-git-overlay" / "local-allowlists"
+    source.mkdir(parents=True)
+    user = "revoked@example.com"
+    (source / "study.json").write_text(json.dumps({"members": [user]}))
+    (source / "removed.json").write_text(json.dumps({"members": [user]}))
+    (directory / ".etag").write_text('"current"')
+    (directory / "study.json").write_text(json.dumps({"admins": [], "members": []}))
+
+    result = _restore_toolbox_overlay(root, backup, ts_slug="test", catalog=load_catalog(root))
+    assert result["allowlists_skipped"] == "managed_by_wake_portal"
+    assert not result["allowlists"]
+    assert (directory / ".etag").read_text() == '"current"'
+    assert not (directory / "removed.json").exists()
+    assert AllowlistPolicyCache(directory / "study.json", fallback_members=[user]).role_for_email(user) is None
+
+
+@pytest.mark.parametrize("marker", [".wake-hub", ".etag"])
+def test_portal_overlay_never_imports_old_roles_on_a_fresh_host(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: str
+) -> None:
+    from suite.backup import run_backup, run_restore
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    source, fresh = tmp_path / "source", tmp_path / "fresh"
+    directory = tmp_path / "custom-sync"
+    directory.mkdir()
+    (directory / marker).write_text("managed\n")
+    (directory / "study.json").write_text(json.dumps({"members": ["revoked@example.com"]}))
+    for root in (source, fresh):
+        (root / "apps/study-studio").mkdir(parents=True)
+        (root / "catalog.json").write_bytes((Path(__file__).resolve().parents[1] / "catalog.json").read_bytes())
+    (source / "apps/study-studio/.env").write_text(f"ALLOWLIST_FILE={directory / 'study.json'}\n")
+    backup = tmp_path / "backup"
+    run_backup(source, backend="local", target=str(backup), apps=["study"])
+    (directory / marker).unlink()
+    destination = tmp_path / "fresh-policies/study.json"
+    (fresh / "apps/study-studio/.env").write_text(f"ALLOWLIST_FILE={destination}\n")
+
+    result = run_restore(fresh, source=str(backup), restore_overlay=True, manage_systemd=False)
+    assert result["ok"]
+    assert result["restored_overlay"]["allowlists_skipped"] == "managed_by_wake_portal"
+    assert not destination.exists()

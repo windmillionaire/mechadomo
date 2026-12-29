@@ -44,6 +44,7 @@ from suite.ops_render import (
     consumed_bridges,
     default_system_systemd_dir,
     default_user_systemd_dir,
+    is_portal_allowlist_dir,
     plan_ops_files,
     render_ops_files,
     resolve_effective_extra_ports,
@@ -1052,16 +1053,30 @@ def _resolve_selected_apps(raw_apps: Any, catalog: Catalog) -> list[str]:
     return deduped
 
 
-def _read_existing_allowlist(al_file: Path, env_map: Mapping[str, str]) -> tuple[list[str], list[str]]:
-    if al_file.is_file():
-        with contextlib.suppress(OSError, ValueError, AttributeError):
+def _read_existing_allowlist(al_file: Path | None, env_map: Mapping[str, str]) -> dict[str, Any]:
+    """Retain the full policy when changing roles. Never overwrite unreadable policies."""
+    if al_file is not None:
+        try:
             doc = json.loads(al_file.read_text(encoding="utf-8"))
-            admins = [str(e).strip().lower() for e in doc.get("admins", []) if str(e).strip()]
-            members = [str(e).strip().lower() for e in doc.get("members", []) if str(e).strip()]
-            return list(dict.fromkeys(admins)), list(dict.fromkeys(members))
-    admins = [e.strip().lower() for e in env_map.get("ADMIN_EMAILS", "").split(",") if e.strip()]
-    members = [e.strip().lower() for e in env_map.get("MEMBER_EMAILS", "").split(",") if e.strip()]
-    return list(dict.fromkeys(admins)), list(dict.fromkeys(members))
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError) as exc:
+            raise SetupError(f"Cannot read allowlist {al_file}: {exc}") from exc
+        else:
+            if not isinstance(doc, dict) or any(
+                not isinstance(doc.get(field, {}), dict) for field in ("limits", "model_defaults", "models")
+            ):
+                raise SetupError(f"Invalid allowlist policy in {al_file}.")
+            for role in ("admins", "members"):
+                raw = doc.get(role, [])
+                if not isinstance(raw, list) or not all(isinstance(email, str) for email in raw):
+                    raise SetupError(f"Expected a list of emails for {role} in {al_file}.")
+                doc[role] = _parse_emails(raw, role)
+            return doc
+    return {
+        "admins": _parse_emails(env_map.get("ADMIN_EMAILS"), "ADMIN_EMAILS"),
+        "members": _parse_emails(env_map.get("MEMBER_EMAILS"), "MEMBER_EMAILS"),
+    }
 
 
 def _resolve_activity_file_path(
@@ -1331,16 +1346,22 @@ def run_agent_install(
             inherited_dir: Path | None = None
             for sib_key in configured_existing:
                 raw_al = pre_existing_envs.get(sib_key, {}).get("ALLOWLIST_FILE", "").strip()
-                if raw_al and not raw_al.startswith("/var/lib/wake-hub/"):
+                if raw_al and not is_portal_allowlist_dir(Path(raw_al).expanduser().parent):
                     inherited_dir = Path(raw_al).expanduser().resolve().parent
                     break
             allowlist_dir = inherited_dir or (Path.home() / ".config" / "toolbox" / "allowlists").resolve()
+
+        if wake_mode == "none" and is_portal_allowlist_dir(allowlist_dir):
+            raise AgentAnswersError(
+                f"Wake Portal manages {allowlist_dir}. Choose a separate allowlist_dir for local policies."
+            )
 
         # Resolve per-app allowlists, preserving existing allowlist members/admins on re-run
         raw_access = answers.get("app_access") or {}
         if not isinstance(raw_access, dict):
             raise AgentAnswersError("Field 'app_access' must be a JSON object keyed by app key.")
         per_app_access: dict[str, dict[str, list[str]]] = {}
+        existing_policies: dict[str, dict[str, Any]] = {}
         for key in selected_apps:
             ov = raw_access.get(key) or {}
             if not isinstance(ov, dict):
@@ -1356,9 +1377,11 @@ def run_agent_install(
                 else list(member_emails)
             )
             al_file = allowlist_dir / f"{key}.json"
-            existing_admins, existing_members = _read_existing_allowlist(
+            existing_policies[key] = _read_existing_allowlist(
                 al_file, pre_existing_envs.get(key, {})
             )
+            existing_admins = existing_policies[key]["admins"]
+            existing_members = existing_policies[key]["members"]
             merged_admins = list(dict.fromkeys([*existing_admins, *desired_admins]))
             admin_set = set(merged_admins)
             merged_members = [
@@ -1436,8 +1459,8 @@ def run_agent_install(
                 _atomic_write_json(
                     al_file,
                     {
-                        "admins": per_app_access[key]["admins"],
-                        "members": per_app_access[key]["members"],
+                        **existing_policies[key],
+                        **per_app_access[key],
                         "updated_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
                     },
                     mode=0o600,
@@ -2187,8 +2210,8 @@ def run_agent_users(
         al_raw = env_map.get("ALLOWLIST_FILE", "").strip()
         al_path = Path(al_raw).expanduser() if al_raw else None
 
-        # Detect externally managed /var/lib/wake-hub allowlist
-        if al_path and str(al_path).startswith("/var/lib/wake-hub/"):
+        # Detect Wake Portal policies, including custom sync directories.
+        if al_path and is_portal_allowlist_dir(al_path.parent):
             if not is_mutating:
                 data = json.loads(al_path.read_text(encoding="utf-8")) if al_path.is_file() else {}
                 result_apps[key] = {
@@ -2206,10 +2229,11 @@ def run_agent_users(
                 ),
             }
 
-        admins, members = _read_existing_allowlist(al_path, env_map) if al_path else (
-            [e.strip().lower() for e in env_map.get("ADMIN_EMAILS", "").split(",") if e.strip()],
-            [e.strip().lower() for e in env_map.get("MEMBER_EMAILS", "").split(",") if e.strip()],
-        )
+        try:
+            policy = _read_existing_allowlist(al_path, env_map)
+        except SetupError as exc:
+            return EXIT_ERROR, {"status": "error", "message": str(exc)}
+        admins, members = policy["admins"], policy["members"]
 
         if action_norm in {"add", "demote", "promote"}:
             for email in parsed_emails:
@@ -2243,6 +2267,7 @@ def run_agent_users(
                 "key": key,
                 "env_path": env_path,
                 "al_path": al_path,
+                "policy": policy,
                 "admins": sorted_admins,
                 "members": sorted_members,
             }
@@ -2261,6 +2286,7 @@ def run_agent_users(
                 _atomic_write_json(
                     al_path,
                     {
+                        **item["policy"],
                         "admins": sorted_admins,
                         "members": sorted_members,
                         "updated_at": now_iso,

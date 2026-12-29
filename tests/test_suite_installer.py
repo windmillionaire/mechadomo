@@ -1141,6 +1141,30 @@ def test_docker_build_redirects_stdout_to_stderr_and_skip_image_build(
     assert payload["image_built"] is False
 
 
+def test_local_install_refuses_explicit_portal_allowlist_dir(tmp_path: Path) -> None:
+    root = _make_mini_toolbox(tmp_path / "repo")
+    directory = tmp_path / "custom-sync"
+    directory.mkdir()
+    (directory / ".wake-hub").write_text("managed\n")
+    policy = directory / "study.json"
+    original = json.dumps({"admins": [], "members": []})
+    policy.write_text(original)
+    answers = tmp_path / "answers.json"
+    answers.write_text(json.dumps({
+        "apps": ["study"],
+        "hosting_mode": "local",
+        "wake_mode": "none",
+        "allowlist_dir": str(directory),
+        "admin_emails": ["new@example.com"],
+        "local_dev_bypass": True,
+    }))
+    code, result = run_agent_install(root, answers_path=answers, check_docker=False, bootstrap_venvs=False)
+    assert code == EXIT_INVALID_ANSWERS
+    assert "Wake Portal" in result["message"]
+    assert policy.read_text() == original
+    assert not (root / "apps/study-studio/.env").exists()
+
+
 def test_users_atomic_validation_demotion_and_install_preserves_members(tmp_path: Path) -> None:
     from suite.agent_mode import EXIT_ERROR
 
@@ -1194,7 +1218,20 @@ def test_users_atomic_validation_demotion_and_install_preserves_members(tmp_path
     assert res_demote["apps"]["study"]["admins"] == ["alice@example.com"]
     assert res_demote["apps"]["study"]["members"] == ["bob@example.com"]
 
-    # 3. Add carol via users add, then re-run install with original answers.json -> carol MUST be preserved!
+    # 3. Membership changes and reinstall both preserve unrelated policy fields.
+    spending_path = allowlist_dir / "spending.json"
+    settings = {
+        "name": "Shared Ledger",
+        "limits": {"member_monthly_token_limit": 500},
+        "models": {"member_default_effort": "low"},
+        "model_defaults": {"admin_chat": "test-model"},
+    }
+    spending_path.write_text(json.dumps({**json.loads(spending_path.read_text()), **settings}))
+    for action in ("add", "promote", "demote", "remove"):
+        rc, _ = run_agent_users(root, action=action, emails=["carol@example.com"], apps=["spending"])
+        assert rc == EXIT_OK
+        assert settings.items() <= json.loads(spending_path.read_text()).items()
+
     rc_add, _ = run_agent_users(root, action="add", emails=["carol@example.com"], apps=["spending"], role="member")
     assert rc_add == EXIT_OK
 
@@ -1208,6 +1245,13 @@ def test_users_atomic_validation_demotion_and_install_preserves_members(tmp_path
     assert code_rerun == EXIT_OK
     spending_al = json.loads((allowlist_dir / "spending.json").read_text(encoding="utf-8"))
     assert "carol@example.com" in spending_al["members"]
+    assert settings.items() <= spending_al.items()
+
+    # A malformed policy must survive a failed command for manual repair.
+    spending_path.write_text('{"admins": "malformed"}')
+    rc, _ = run_agent_users(root, action="add", emails=["carol@example.com"], apps=["spending"])
+    assert rc == EXIT_ERROR
+    assert spending_path.read_text() == '{"admins": "malformed"}'
 
 
 def test_doctor_effective_ports_scopes_hooks_cloudflared_backup_and_wake_timers(

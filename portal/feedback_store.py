@@ -512,7 +512,9 @@ class FeedbackStore:
             items = items[:limit]
         return [_public_item(it) for it in items], snap.detailed_counts()
 
-    def ingest_batch(self, raw_events: list[Any]) -> dict[str, int]:
+    def ingest_batch(
+        self, raw_events: list[Any], *, rejections: list[dict[str, Any]] | None = None
+    ) -> dict[str, int]:
         if not isinstance(raw_events, list):
             raise FeedbackValidationError("'events' must be a list.")
         if len(raw_events) > 100:
@@ -520,12 +522,14 @@ class FeedbackStore:
 
         normalized: list[dict[str, Any]] = []
         rejected = 0
-        for raw in raw_events:
+        for index, raw in enumerate(raw_events):
             try:
                 normalized.append(_normalize_incoming_event(raw))
             except FeedbackValidationError as exc:
                 logger.warning("Rejected invalid feedback event: %s", exc)
                 rejected += 1
+                if rejections is not None:
+                    rejections.append({"index": index, "reason": scrub_text(str(exc), max_len=200)})
 
         if not normalized:
             return {"accepted": 0, "merged": 0, "deduped": 0, "rejected": rejected}

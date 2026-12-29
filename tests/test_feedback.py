@@ -843,3 +843,31 @@ def test_ingest_turn_feedback_rejects_symlinks_and_caps_oversized_files(tmp_path
     )
     (fb_big / "events.jsonl").write_text(valid_line + ("x" * (200 * 1024)), encoding="utf-8")
     assert ingest_turn_feedback(fb_big, app_key="spending", outbox_dir=outbox) == 1
+
+
+def test_partial_feedback_rejection_quarantines_only_rejected_event(tmp_path: Path, monkeypatch: Any) -> None:
+    import io
+
+    client, _ = _make_portal_client(tmp_path)
+    outbox = tmp_path / "outbox"
+    outbox.mkdir()
+    accepted = {"app_key": "study", "category": "missing_tool", "title": "File issue", "detail": "Testing"}
+    rejected = {**accepted, "detail": ""}
+    (outbox / "first.json").write_text(json.dumps(accepted))
+    (outbox / "second.json").write_text(json.dumps(rejected))
+
+    def send(req: Any, **kwargs: Any) -> io.BytesIO:
+        response = client.post(
+            "/internal/feedback", json=json.loads(req.data), headers={"Authorization": req.get_header("Authorization")}
+        )
+        assert response.status_code == 200
+        return io.BytesIO(response.content)
+
+    monkeypatch.setattr("host.allowlist_sync.urllib.request.urlopen", send)
+    counts = flush_feedback_outbox(hub_url="https://example.com", sync_token="sync-secret-123", outbox_dir=outbox)
+    assert counts["accepted"] == counts["rejected"] == counts["quarantined"] == 1
+    assert not list(outbox.glob("*.json"))
+    quarantine = outbox / ".rejected"
+    assert not (quarantine / "first.json").exists()
+    assert json.loads((quarantine / "second.json").read_text()) == rejected
+    assert "detail" in (quarantine / "second.json.reason.txt").read_text()
