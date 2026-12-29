@@ -1,0 +1,385 @@
+"""Logging routine baseline, Omni-Log gentle nudges, and evening push rundown formatter."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from app.analytics.series import _hour_of
+
+
+def compute_routine_and_nudges(
+    *,
+    profile: dict[str, Any],
+    full_series: list[dict[str, Any]],
+    entries: list[dict[str, Any]],
+    vitals: list[dict[str, Any]],
+    med_stacks: list[dict[str, Any]],
+    eval_interventions: list[dict[str, Any]],
+    today_str: str,
+    local_hour: int = 12,
+    checkin_thread: dict[str, Any] | None = None,
+    checkin_thread_msg_count: int = 0,
+) -> dict[str, Any]:
+    """
+    Compute:
+    1. Your 14-day logging rhythm (excluding today) so AI & nudges only care about what YOU track.
+    2. Today's exact logged snapshot (used by both the Evening Check-In prompt & Omni-Log nudges).
+    3. Up to 4 quiet, actionable gentle nudges for the Omni-Log card.
+    """
+    # Prior 14 days (exclude today so today's gaps don't distort baseline)
+    prior14 = [r for r in full_series if r["date"] < today_str][-14:]
+    today_rec = full_series[-1] if (full_series and full_series[-1]["date"] == today_str) else {}
+
+    def _cnt(pred) -> int:
+        return sum(1 for r in prior14 if pred(r))
+
+    routine_baseline = {
+        "window_days": len(prior14),
+        "logged_days": _cnt(lambda r: bool(r.get("has_any_log"))),
+        "bp_days": _cnt(lambda r: r.get("bp_systolic") is not None),
+        "bp_am_days": _cnt(lambda r: r.get("bp_sys_am") is not None),
+        "bp_pm_days": _cnt(lambda r: r.get("bp_sys_pm") is not None),
+        "weight_days": _cnt(lambda r: r.get("weight_lb") is not None),
+        "sleep_days": _cnt(lambda r: r.get("sleep_hours") is not None),
+        "meal_days": _cnt(lambda r: (r.get("meal_count") or 0) > 0),
+        "activity_days": _cnt(lambda r: (r.get("active_min") or 0) > 0),
+        "checkin_days": _cnt(lambda r: r.get("energy") is not None),
+    }
+
+    today_entries = [e for e in entries if str(e.get("local_date") or "")[:10] == today_str]
+    today_vitals = [v for v in vitals if str(v.get("local_date") or "")[:10] == today_str]
+
+    has_bp_am = today_rec.get("bp_sys_am") is not None
+    has_bp_pm = today_rec.get("bp_sys_pm") is not None
+    has_bp_any = today_rec.get("bp_systolic") is not None
+    has_weight = today_rec.get("weight_lb") is not None
+    has_sleep = today_rec.get("sleep_hours") is not None
+    has_dinner = any(
+        e.get("entry_type") == "meal"
+        and (e.get("meal_slot") == "dinner" or _hour_of(str(e.get("occurred_at") or "")) >= 17)
+        for e in today_entries
+    )
+    checkin_complete = today_rec.get("energy") is not None
+    checkin_any = today_rec.get("energy") is not None
+
+    due_med_stacks = [
+        st
+        for st in med_stacks
+        if (st.get("due_today") or st.get("overdue"))
+        and int(st.get("taken_count") or 0) < int(st.get("total_count") or 0)
+    ]
+    pending_habits = [
+        iv
+        for iv in eval_interventions
+        if iv.get("status") in {"playbook", "testing"}
+        and iv.get("today_status") in {"pending", "none", None}
+    ]
+
+    evening_checkin_completed = bool(
+        checkin_thread and str(checkin_thread.get("checkin_completed_at") or "").strip()
+    )
+    is_evening = local_hour >= 18
+
+    meds_taken_today = [
+        f"{m['name']} {m.get('dose') or ''}".strip()
+        for st in med_stacks
+        for m in (st.get("meds") or [])
+        if m.get("taken")
+    ]
+
+    today_summary = {
+        "date": today_str,
+        "local_hour": local_hour,
+        "has_bp_am": has_bp_am,
+        "has_bp_pm": has_bp_pm,
+        "has_bp_any": has_bp_any,
+        "bp_systolic": today_rec.get("bp_systolic"),
+        "bp_diastolic": today_rec.get("bp_diastolic"),
+        "has_weight": has_weight,
+        "weight_lb": today_rec.get("weight_lb"),
+        "has_sleep": has_sleep,
+        "sleep_hours": today_rec.get("sleep_hours"),
+        "energy": today_rec.get("energy"),
+        "meal_count": int(today_rec.get("meal_count") or 0),
+        "kcal_est": int(round(today_rec.get("kcal_est") or 0)),
+        "protein_g": round(float(today_rec.get("protein_g") or 0), 1),
+        "fiber_g": round(float(today_rec.get("fiber_g") or 0), 1),
+        "sodium_mg": int(round(today_rec.get("sodium_mg") or 0)),
+        "has_dinner": has_dinner,
+        "active_min": int(today_rec.get("active_min") or 0),
+        "walk_min": int(today_rec.get("walk_min") or 0),
+        "caffeine_mg": int(today_rec.get("caffeine_mg") or 0),
+        "std_drinks": float(today_rec.get("std_drinks") or 0),
+        "meds_taken": meds_taken_today,
+        "checkin_complete": checkin_complete,
+        "checkin_any": checkin_any,
+        "entries_logged": [
+            {
+                "type": e.get("entry_type"),
+                "title": e.get("title"),
+                "meal_slot": e.get("meal_slot") or "",
+                "time": str(e.get("occurred_at") or "")[11:16],
+            }
+            for e in today_entries[:20]
+        ],
+        "vitals_logged": [
+            {
+                "type": v.get("vital_type"),
+                "time": str(v.get("recorded_at") or "")[11:16],
+                "time_of_day": v.get("time_of_day") or "",
+                "weight_lb": v.get("weight_lb"),
+                "systolic": v.get("systolic"),
+                "diastolic": v.get("diastolic"),
+                "sleep_hours": v.get("sleep_hours"),
+                "energy": v.get("energy"),
+                "mood": v.get("mood"),
+                "stress": v.get("stress"),
+            }
+            for v in today_vitals[:20]
+        ],
+        "due_med_stacks": [
+            {
+                "slot": st["slot"],
+                "schedule_day": st.get("schedule_day") or "",
+                "label": st["label"],
+                "remaining": int(st["total_count"]) - int(st["taken_count"]),
+            }
+            for st in due_med_stacks
+        ],
+        "pending_habits": [
+            {"id": iv["id"], "title": iv["title"], "status": iv["status"], "rule_text": iv.get("rule_text") or ""}
+            for iv in pending_habits[:10]
+        ],
+    }
+
+    # Build up to 4 quiet, personalized Omni-Log nudges
+    nudges: list[dict[str, Any]] = []
+
+    def _add_nudge(item: dict[str, Any]) -> None:
+        if len(nudges) >= 4:
+            return
+        if any(n["id"] == item["id"] for n in nudges):
+            return
+        nudges.append(item)
+
+    # 1. Non-expired AI-authored / custom nudges (max 2)
+    raw_custom = profile.get("nudge_notes") or []
+    custom_added = 0
+    for note in raw_custom:
+        if custom_added >= 2:
+            break
+        if not isinstance(note, dict):
+            continue
+        exp = str(note.get("expires_on") or "").strip()[:10]
+        if exp and exp < today_str:
+            continue
+        txt = str(note.get("text") or "").strip()
+        if not txt:
+            continue
+        prefill = str(note.get("prefill") or "").strip()
+        _add_nudge(
+            {
+                "id": f"custom:{note.get('id') or custom_added}",
+                "nudge_note_id": str(note.get("id") or ""),
+                "label": txt,
+                "action": "prefill_omni" if prefill else "open_checkin",
+                "prefill_text": prefill,
+                "tone": "accent",
+                "source": "advisor",
+                "dismiss_key": f"custom:{note.get('id') or txt[:24]}",
+            }
+        )
+        custom_added += 1
+
+    # 2. Evening Check-In nudge after 6 PM if not yet completed
+    if is_evening and not evening_checkin_completed:
+        _add_nudge(
+            {
+                "id": "evening_checkin",
+                "label": "Ready for Evening Check-In?",
+                "action": "open_checkin",
+                "tone": "accent",
+                "source": "routine",
+                "dismiss_key": f"{today_str}:evening_checkin",
+            }
+        )
+
+    # 3. Time-matched untaken scheduled med stacks
+    for st in due_med_stacks:
+        slot = st["slot"]
+        is_relevant_slot = (
+            (slot == "morning" and local_hour < 16)
+            or (slot == "with_meals" and local_hour >= 11)
+            or (slot in {"evening", "bedtime"} and local_hour >= 17)
+            or (slot == "weekly")
+        )
+        if is_relevant_slot:
+            short_lbl = st["label"].replace(" Medications", " meds")
+            _add_nudge(
+                {
+                    "id": f"med:{slot}:{st.get('schedule_day') or ''}",
+                    "label": f"{short_lbl} due",
+                    "action": "log_med_stack",
+                    "med_slot": slot,
+                    "med_schedule_day": st.get("schedule_day") or "",
+                    "tone": "warm" if st.get("overdue") else "neutral",
+                    "source": "routine",
+                    "dismiss_key": f"{today_str}:med:{slot}",
+                }
+            )
+            break
+
+    # 4. Blood pressure nudge (only if user tracks BP regularly or has a BP target & logged BP before)
+    tracks_bp = routine_baseline["bp_days"] >= 3
+    if tracks_bp:
+        if local_hour < 14 and not has_bp_am and not has_bp_any:
+            _add_nudge(
+                {
+                    "id": "bp_am",
+                    "label": "Taken BP yet?",
+                    "action": "prefill_omni",
+                    "prefill_text": "BP ",
+                    "tone": "neutral",
+                    "source": "routine",
+                    "dismiss_key": f"{today_str}:bp_am",
+                }
+            )
+        elif local_hour >= 17 and not has_bp_pm and (routine_baseline["bp_pm_days"] >= 3 or not has_bp_any):
+            _add_nudge(
+                {
+                    "id": "bp_pm",
+                    "label": "Evening BP?",
+                    "action": "prefill_omni",
+                    "prefill_text": "BP ",
+                    "tone": "neutral",
+                    "source": "routine",
+                    "dismiss_key": f"{today_str}:bp_pm",
+                }
+            )
+
+    # 5. Morning weigh-in or sleep (only if regularly tracked)
+    if local_hour < 12 and routine_baseline["weight_days"] >= 4 and not has_weight:
+        _add_nudge(
+            {
+                "id": "weight_am",
+                "label": "Morning weigh-in?",
+                "action": "prefill_omni",
+                "prefill_text": "Weight ",
+                "tone": "neutral",
+                "source": "routine",
+                "dismiss_key": f"{today_str}:weight_am",
+            }
+        )
+    if local_hour < 14 and routine_baseline["sleep_days"] >= 4 and not has_sleep:
+        _add_nudge(
+            {
+                "id": "sleep_am",
+                "label": "How did you sleep?",
+                "action": "prefill_omni",
+                "prefill_text": "Slept ",
+                "tone": "neutral",
+                "source": "routine",
+                "dismiss_key": f"{today_str}:sleep_am",
+            }
+        )
+
+    # 6. Active movement experiment/habit in afternoon/evening
+    if local_hour >= 14 and int(today_rec.get("active_min") or 0) < 25:
+        walk_iv = next(
+            (
+                iv
+                for iv in pending_habits
+                if iv.get("auto_detect_rule") in {"walk_30m", "activity_30m"}
+            ),
+            None,
+        )
+        if walk_iv:
+            _add_nudge(
+                {
+                    "id": "walk_habit",
+                    "label": "Get a walk in today?",
+                    "action": "prefill_omni",
+                    "prefill_text": "30m walk",
+                    "tone": "neutral",
+                    "source": "routine",
+                    "dismiss_key": f"{today_str}:walk_habit",
+                }
+            )
+
+    return {
+        "routine_baseline": routine_baseline,
+        "today_summary": today_summary,
+        "nudges": nudges,
+        "evening_checkin": {
+            "date": today_str,
+            "local_hour": local_hour,
+            "is_evening": is_evening,
+            "completed": evening_checkin_completed,
+            "thread_id": checkin_thread["id"] if checkin_thread else "",
+            "has_messages": checkin_thread_msg_count > 0,
+        },
+    }
+
+def build_evening_push_rundown(dashboard: dict[str, Any]) -> str:
+    """Build a compact (<=250 char) evening push notification body with today's rundown & wrap-up questions."""
+    ts = dashboard.get("today_summary") or {}
+    rb = dashboard.get("routine_baseline") or {}
+    parts: list[str] = []
+
+    meals = int(ts.get("meal_count") or 0)
+    kcal = int(ts.get("kcal_est") or 0)
+    if meals > 0:
+        meal_lbl = f"{meals} meal" if meals == 1 else f"{meals} meals"
+        parts.append(f"{meal_lbl} (~{kcal:,} kcal)" if kcal > 0 else meal_lbl)
+
+    active_min = int(ts.get("active_min") or 0)
+    if active_min > 0:
+        parts.append(f"{active_min}m active")
+
+    if ts.get("bp_systolic") is not None and ts.get("bp_diastolic") is not None:
+        parts.append(f"BP {round(float(ts['bp_systolic']))}/{round(float(ts['bp_diastolic']))}")
+
+    if ts.get("sleep_hours") is not None:
+        sh = round(float(ts["sleep_hours"]), 1)
+        parts.append(f"{sh:g}h sleep")
+
+    if ts.get("weight_lb") is not None:
+        parts.append(f"{round(float(ts['weight_lb']), 1):g} lb")
+
+    std_drinks = float(ts.get("std_drinks") or 0)
+    if std_drinks > 0:
+        drk = f"{std_drinks:g}"
+        parts.append(f"{drk} {'drink' if std_drinks == 1 else 'drinks'}")
+
+    rundown = f"Today: {', '.join(parts)}." if parts else "Nothing logged yet today."
+
+    asks: list[str] = []
+    due_meds = ts.get("due_med_stacks") or []
+    evening_meds = [m for m in due_meds if m.get("slot") in {"evening", "bedtime", "weekly"}]
+    if evening_meds:
+        asks.append(evening_meds[0]["label"].replace(" Medications", " meds").lower())
+    if meals > 0 and not ts.get("has_dinner"):
+        asks.append("dinner")
+    if int(rb.get("bp_pm_days") or 0) >= 3 and not ts.get("has_bp_pm"):
+        asks.append("evening BP")
+
+    needs_energy = ts.get("energy") is None
+    if needs_energy and asks:
+        question = f"Any {' / '.join(asks[:2])}? How was your energy (1–5)?"
+    elif needs_energy:
+        question = "How was your energy today (1–5)? Tap to wrap up."
+    elif asks:
+        question = f"Still open: {', '.join(asks[:2])}. Tap to wrap up."
+    else:
+        question = "Tap for your full rundown & evening wrap-up."
+
+    full = f"{rundown} {question}".strip()
+    if len(full) <= 250:
+        return full
+    # Trim rundown items from the end while keeping the question intact
+    while len(parts) > 1:
+        parts.pop()
+        candidate = f"Today: {', '.join(parts)}. {question}".strip()
+        if len(candidate) <= 250:
+            return candidate
+    return full[:249].rstrip() + "…"

@@ -6,7 +6,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from app import tz as _tz_mod
+from toolbox_core import tz as _tz_mod
 
 _JSON_OBJ_FENCE_RE = re.compile(r"```(?:json)?\s*\n(\{.*?\})\n```", re.DOTALL)
 

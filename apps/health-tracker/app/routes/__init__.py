@@ -1,0 +1,41 @@
+"""Domain-grouped FastAPI routers for Health Tracker."""
+
+from __future__ import annotations
+
+from app.routes.advisor import router as advisor_router
+from app.routes.auth import router as auth_router
+from app.routes.entries import router as entries_router
+from app.routes.interventions import router as interventions_router
+from app.routes.labs import router as labs_router
+from app.routes.meds import router as meds_router
+from app.routes.omni import router as omni_router
+from app.routes.profile import router as profile_router
+from app.routes.push import router as push_router
+from app.routes.vitals import router as vitals_router
+
+ALL_ROUTERS = (
+    auth_router,
+    profile_router,
+    omni_router,
+    entries_router,
+    vitals_router,
+    meds_router,
+    labs_router,
+    interventions_router,
+    advisor_router,
+    push_router,
+)
+
+__all__ = [
+    "ALL_ROUTERS",
+    "advisor_router",
+    "auth_router",
+    "entries_router",
+    "interventions_router",
+    "labs_router",
+    "meds_router",
+    "omni_router",
+    "profile_router",
+    "push_router",
+    "vitals_router",
+]

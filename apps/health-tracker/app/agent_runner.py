@@ -108,33 +108,12 @@ class HealthAgentRunner(ToolboxAgentRunner):
             feedback_dir=feedback_dir,
         )
 
-    async def run_turn(
-        self,
-        *,
-        scope_key: str,
-        turn_id: str,
-        user_id: str,
-        user_role: str,
-        workspace_dir: Path,
-        prompt: str,
-        conversation_id: str = "",
-        model: str = "",
-        effort: str = "high",
-        active_tab: str = "",
-    ) -> AsyncIterator[dict[str, Any]]:
+    async def run_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         """Backwards-compatible alias forwarding to ToolboxAgentRunner.stream_turn."""
-        async for ev in self.stream_turn(
-            prompt=prompt,
-            scope_id=scope_key,
-            turn_id=turn_id,
-            user_id=user_id,
-            user_role=user_role,
-            workspace_dir=workspace_dir,
-            conversation_id=conversation_id,
-            model=model,
-            effort=effort,
-            active_tab=active_tab,
-        ):
+        stream_kwargs = dict(kwargs)
+        if "scope_key" in stream_kwargs and "scope_id" not in stream_kwargs:
+            stream_kwargs["scope_id"] = stream_kwargs.pop("scope_key")
+        async for ev in self.stream_turn(**stream_kwargs):
             yield ev
 
     async def run_omni_parse(

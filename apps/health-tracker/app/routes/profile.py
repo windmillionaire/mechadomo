@@ -1,0 +1,300 @@
+"""Profile, sample data, dashboard, doctor summary, export, and nudges routes."""
+
+from __future__ import annotations
+
+import csv
+import io
+import threading
+from datetime import UTC, datetime
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
+
+from app.analytics import build_doctor_summary, compute_dashboard
+from app.parsers import now_in_tz
+from app.push_client import PushClientError
+from app.routes.deps import get_current_user, get_db, get_push, user_tz
+from app.routes.schemas import ProfileUpdateRequest
+from toolbox_core.csv_safe import sanitize_csv_dict
+from toolbox_core.tz import today_in_tz, today_iso_in_tz, validate_tz
+
+router = APIRouter()
+
+
+@router.get("/api/profile")
+def get_profile(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    db = get_db(request)
+    prof = db.get_profile(user["id"])
+    return {**prof, "effective_timezone": user_tz(request, db, user["id"], prof)}
+
+
+@router.put("/api/profile")
+def update_profile(
+    request: Request,
+    req: ProfileUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    push = get_push(request)
+    updates = req.model_dump(exclude_none=True)
+    if "timezone" in updates:
+        raw_tz = str(updates["timezone"]).strip()
+        if raw_tz == "" or raw_tz.lower() == "auto":
+            updates["timezone"] = ""
+        else:
+            valid_tz = validate_tz(raw_tz)
+            if not valid_tz:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Invalid IANA timezone: {raw_tz!r} (leave blank for Auto).",
+                )
+            updates["timezone"] = valid_tz
+    prof = db.update_profile(user["id"], updates)
+    eff_tz = user_tz(request, db, user["id"], prof)
+    if "timezone" in updates and push.configured:
+        subs = db.list_push_subscriptions(user["id"])
+        if subs:
+            prefs = db.get_push_preferences(user["id"])
+
+            def _resync_tz() -> None:
+                for sub in subs:
+                    try:
+                        push.sync_subscription(
+                            user_id=user["id"], sub=sub, prefs=prefs, timezone=eff_tz
+                        )
+                    except PushClientError:
+                        pass
+
+            threading.Thread(target=_resync_tz, daemon=True).start()
+    return {**prof, "effective_timezone": eff_tz}
+
+
+@router.post("/api/sample/seed")
+def seed_sample(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    db = get_db(request)
+    tz = user_tz(request, db, user["id"])
+    counts = db.seed_sample_data(user["id"], today=today_in_tz(tz))
+    return {"ok": True, **counts}
+
+
+@router.post("/api/sample/clear")
+def clear_sample(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    db = get_db(request)
+    removed = db.clear_sample_data(user["id"])
+    return {"ok": True, "removed": removed}
+
+
+@router.get("/api/dashboard")
+def get_dashboard(
+    request: Request,
+    days: int = Query(default=30, ge=7, le=365),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    uid = user["id"]
+    profile = db.get_profile(uid)
+    tz = user_tz(request, db, uid, profile)
+    entries = db.list_entries(uid, limit=1500)
+    vitals = db.list_vitals(uid, limit=2000)
+    meds = db.list_meds(uid)
+    med_events = db.list_med_events(uid, limit=1500)
+    labs = db.list_labs(uid, limit=300)
+    interventions = db.list_interventions(uid)
+    checkins = db.list_intervention_checkins(uid)
+    now_local = now_in_tz(tz)
+    ref_today = now_local.date()
+    checkin_thread = db.get_checkin_thread(uid, ref_today.isoformat())
+    checkin_msg_cnt = len(db.list_messages(uid, checkin_thread["id"])) if checkin_thread else 0
+    dash = compute_dashboard(
+        profile=profile,
+        entries=entries,
+        vitals=vitals,
+        meds=meds,
+        med_events=med_events,
+        labs=labs,
+        interventions=interventions,
+        checkins=checkins,
+        days=days,
+        today=ref_today,
+        local_hour=now_local.hour,
+        checkin_thread=checkin_thread,
+        checkin_thread_msg_count=checkin_msg_cnt,
+    )
+    dash["profile"] = {**profile, "effective_timezone": tz}
+    dash["effective_timezone"] = tz
+    dash["protocols"] = db.list_protocols(uid)
+    return dash
+
+
+@router.get("/api/doctor-summary")
+def get_doctor_summary(
+    request: Request,
+    days: int = Query(default=90, ge=14, le=365),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    uid = user["id"]
+    profile = db.get_profile(uid)
+    tz = user_tz(request, db, uid, profile)
+    return build_doctor_summary(
+        profile=profile,
+        entries=db.list_entries(uid, limit=1500),
+        vitals=db.list_vitals(uid, limit=2000),
+        meds=db.list_meds(uid),
+        med_events=db.list_med_events(uid, limit=1500),
+        labs=db.list_labs(uid, limit=300),
+        interventions=db.list_interventions(uid),
+        checkins=db.list_intervention_checkins(uid),
+        days=days,
+        today=today_in_tz(tz),
+    )
+
+
+@router.get("/api/export")
+def export_user_data(
+    request: Request,
+    format: str = Query(default="json"),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    fmt = (format or "json").strip().lower()
+    if fmt not in {"json", "csv"}:
+        raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json' or 'csv'.")
+    db = get_db(request)
+    uid = user["id"]
+    tz = user_tz(request, db, uid)
+    now_utc = datetime.now(UTC).replace(microsecond=0)
+    today_str = today_iso_in_tz(tz)
+    exported_at = now_utc.isoformat().replace("+00:00", "Z")
+    headers = {
+        "Content-Disposition": f'attachment; filename="health-export-{today_str}.{fmt}"',
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
+
+    entries = db.list_entries(uid, limit=2000)
+    vitals = db.list_vitals(uid, limit=3000)
+
+    if fmt == "json":
+        payload = {
+            "schema_version": 1,
+            "app": "health",
+            "exported_at": exported_at,
+            "user": {"id": uid, "email": user["email"]},
+            "data": {
+                "profile": db.get_profile(uid),
+                "entries": entries,
+                "vitals": vitals,
+                "meds": db.list_meds(uid),
+                "med_events": db.list_med_events(uid, limit=2000),
+                "labs": db.list_labs(uid, limit=1000),
+                "interventions": db.list_interventions(uid),
+                "intervention_checkins": db.list_intervention_checkins(uid),
+                "protocols": db.list_protocols(uid),
+                "weekly_reviews": db.list_weekly_reviews(uid, limit=100),
+            },
+        }
+        return JSONResponse(content=payload, headers=headers)
+
+    # Tabular CSV combining user entries & vitals (newest first)
+    csv_fields = [
+        "record_kind",
+        "id",
+        "local_date",
+        "timestamp",
+        "type",
+        "title",
+        "tags",
+        "kcal",
+        "protein_g",
+        "fiber_g",
+        "sodium_mg",
+        "duration_min",
+        "caffeine_mg",
+        "std_drinks",
+        "weight_lb",
+        "systolic",
+        "diastolic",
+        "pulse",
+        "sleep_hours",
+        "sleep_quality",
+        "energy",
+        "mood",
+        "stress",
+        "notes",
+    ]
+    rows: list[dict[str, Any]] = []
+    for e in entries:
+        m = e.get("metrics") or {}
+        rows.append(
+            {
+                "record_kind": "entry",
+                "id": e["id"],
+                "local_date": e["local_date"],
+                "timestamp": e.get("occurred_at") or e["local_date"],
+                "type": e["entry_type"],
+                "title": e["title"],
+                "tags": ",".join(e.get("tags") or []),
+                "kcal": m.get("kcal", ""),
+                "protein_g": m.get("protein_g", ""),
+                "fiber_g": m.get("fiber_g", ""),
+                "sodium_mg": m.get("sodium_mg", ""),
+                "duration_min": m.get("duration_min", ""),
+                "caffeine_mg": m.get("caffeine_mg", ""),
+                "std_drinks": m.get("std_drinks", ""),
+                "weight_lb": "",
+                "systolic": "",
+                "diastolic": "",
+                "pulse": "",
+                "sleep_hours": "",
+                "sleep_quality": "",
+                "energy": "",
+                "mood": "",
+                "stress": "",
+                "notes": e.get("notes", ""),
+            }
+        )
+    for v in vitals:
+        rows.append(
+            {
+                "record_kind": "vital",
+                "id": v["id"],
+                "local_date": v["local_date"],
+                "timestamp": v.get("recorded_at") or v["local_date"],
+                "type": v["vital_type"],
+                "title": "",
+                "tags": "",
+                "kcal": "",
+                "protein_g": "",
+                "fiber_g": "",
+                "sodium_mg": "",
+                "duration_min": "",
+                "caffeine_mg": "",
+                "std_drinks": "",
+                "weight_lb": "" if v.get("weight_lb") is None else v["weight_lb"],
+                "systolic": "" if v.get("systolic") is None else v["systolic"],
+                "diastolic": "" if v.get("diastolic") is None else v["diastolic"],
+                "pulse": "" if v.get("pulse") is None else v["pulse"],
+                "sleep_hours": "" if v.get("sleep_hours") is None else v["sleep_hours"],
+                "sleep_quality": "" if v.get("sleep_quality") is None else v["sleep_quality"],
+                "energy": "" if v.get("energy") is None else v["energy"],
+                "mood": "" if v.get("mood") is None else v["mood"],
+                "stress": "" if v.get("stress") is None else v["stress"],
+                "notes": v.get("notes", ""),
+            }
+        )
+    rows.sort(key=lambda r: str(r["timestamp"]), reverse=True)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=csv_fields)
+    writer.writeheader()
+    writer.writerows(sanitize_csv_dict(r) for r in rows)
+    return Response(content=buf.getvalue(), media_type="text/csv; charset=utf-8", headers=headers)
+
+
+@router.delete("/api/nudges/{nudge_id}")
+def delete_nudge(
+    request: Request, nudge_id: str, user: dict[str, Any] = Depends(get_current_user)
+) -> dict[str, bool]:
+    if not get_db(request).delete_nudge_note(user["id"], nudge_id):
+        raise HTTPException(status_code=404, detail="Nudge not found.")
+    return {"ok": True}

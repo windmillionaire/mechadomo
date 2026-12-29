@@ -397,7 +397,8 @@ def _apply_log_checkin_items(payload: dict[str, Any], ctx: HealthProposalContext
             )
 
     logged_stack_events: list[dict[str, Any]] = []
-    raw_stacks = payload.get("med_stacks") if isinstance(payload.get("med_stacks"), list) else []
+    raw_stacks_val = payload.get("med_stacks")
+    raw_stacks: list[Any] = raw_stacks_val if isinstance(raw_stacks_val, list) else []
     for slot_item in raw_stacks:
         if isinstance(slot_item, dict):
             slot_name = str(slot_item.get("schedule_slot") or slot_item.get("slot") or "").strip().lower()

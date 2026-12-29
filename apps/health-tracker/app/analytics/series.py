@@ -1,0 +1,364 @@
+"""Daily health time-series aggregation, BP classification, and habit auto-detection."""
+
+from __future__ import annotations
+
+from datetime import date, timedelta
+from statistics import mean
+from typing import Any
+
+METRIC_META: dict[str, dict[str, Any]] = {
+    "sleep_hours": {"label": "Sleep Duration", "unit": "hrs", "good_dir": "higher", "digits": 2},
+    "sleep_quality": {"label": "Sleep Quality", "unit": "/5", "good_dir": "higher", "digits": 2},
+    "bp_systolic": {"label": "Systolic BP", "unit": "mmHg", "good_dir": "lower", "digits": 1},
+    "bp_diastolic": {"label": "Diastolic BP", "unit": "mmHg", "good_dir": "lower", "digits": 1},
+    "weight_lb": {"label": "Weight", "unit": "lb", "good_dir": "lower", "digits": 1},
+    "energy": {"label": "Energy", "unit": "/5", "good_dir": "higher", "digits": 2},
+    "mood": {"label": "Mood", "unit": "/5", "good_dir": "higher", "digits": 2},
+    "stress": {"label": "Stress", "unit": "/5", "good_dir": "lower", "digits": 2},
+    "active_min": {"label": "Active Minutes", "unit": "min", "good_dir": "higher", "digits": 0},
+    "glucose_mg_dl": {"label": "Blood Glucose", "unit": "mg/dL", "good_dir": "lower", "digits": 0},
+}
+
+def _avg(vals: list[float]) -> float | None:
+    clean = [float(v) for v in vals if v is not None]
+    return mean(clean) if clean else None
+
+def _round_avg(vals: list[float], ndigits: int = 1) -> float | None:
+    avg = _avg(vals)
+    return round(avg, ndigits) if avg is not None else None
+
+def _hour_of(ts: str) -> int:
+    if not ts or "T" not in ts:
+        return 12
+    try:
+        return int(ts.split("T", 1)[1][:2])
+    except (ValueError, IndexError):
+        return 12
+
+def _minutes_of(ts: str) -> int:
+    if not ts or "T" not in ts:
+        return 12 * 60
+    try:
+        tpart = ts.split("T", 1)[1]
+        return int(tpart[:2]) * 60 + int(tpart[3:5])
+    except (ValueError, IndexError):
+        return 12 * 60
+
+def build_daily_series(
+    entries: list[dict[str, Any]],
+    vitals: list[dict[str, Any]],
+    med_events: list[dict[str, Any]],
+    *,
+    days: int = 90,
+    end_date: date | None = None,
+) -> list[dict[str, Any]]:
+    """Aggregate raw entries & vitals into a clean sorted list of per-day records."""
+    end_dt = end_date or date.today()
+    start_dt = end_dt - timedelta(days=max(1, days - 1))
+
+    by_day: dict[str, dict[str, Any]] = {}
+    cur = start_dt
+    while cur <= end_dt:
+        ds = cur.isoformat()
+        by_day[ds] = {
+            "date": ds,
+            "weight_vals": [],
+            "bp_sys_vals": [],
+            "bp_dia_vals": [],
+            "bp_sys_am": [],
+            "bp_dia_am": [],
+            "bp_sys_pm": [],
+            "bp_dia_pm": [],
+            "pulse_vals": [],
+            "sleep_hours_vals": [],
+            "sleep_quality_vals": [],
+            "awakenings_vals": [],
+            "hrv_vals": [],
+            "resting_hr_vals": [],
+            "energy_vals": [],
+            "mood_vals": [],
+            "stress_vals": [],
+            "kcal_est": 0.0,
+            "protein_g": 0.0,
+            "fiber_g": 0.0,
+            "sodium_mg": 0.0,
+            "caffeine_mg": 0.0,
+            "late_caffeine_13": False,
+            "late_caffeine_14": False,
+            "std_drinks": 0.0,
+            "had_alcohol": False,
+            "late_dinner": False,
+            "dinner_after_1930": False,
+            "high_sodium_tag": False,
+            "high_sodium_meal_count": 0,
+            "active_min": 0.0,
+            "walk_min": 0.0,
+            "meal_count": 0,
+            "symptom_count": 0,
+            "med_taken_count": 0,
+            "has_any_log": False,
+        }
+        cur += timedelta(days=1)
+
+    for v in vitals:
+        ds = str(v.get("local_date") or "")[:10]
+        rec = by_day.get(ds)
+        if not rec:
+            continue
+        rec["has_any_log"] = True
+        vt = v.get("vital_type")
+        if vt == "weight" and v.get("weight_lb") is not None:
+            rec["weight_vals"].append(float(v["weight_lb"]))
+        elif vt == "bp" and v.get("systolic") is not None and v.get("diastolic") is not None:
+            s = float(v["systolic"])
+            d = float(v["diastolic"])
+            rec["bp_sys_vals"].append(s)
+            rec["bp_dia_vals"].append(d)
+            if v.get("time_of_day") == "am" or _hour_of(str(v.get("recorded_at") or "")) < 12:
+                rec["bp_sys_am"].append(s)
+                rec["bp_dia_am"].append(d)
+            else:
+                rec["bp_sys_pm"].append(s)
+                rec["bp_dia_pm"].append(d)
+            if v.get("pulse") is not None:
+                rec["pulse_vals"].append(float(v["pulse"]))
+        elif vt == "sleep":
+            if v.get("sleep_hours") is not None:
+                rec["sleep_hours_vals"].append(float(v["sleep_hours"]))
+            if v.get("sleep_quality") is not None:
+                rec["sleep_quality_vals"].append(float(v["sleep_quality"]))
+            if v.get("awakenings") is not None:
+                rec["awakenings_vals"].append(float(v["awakenings"]))
+            if v.get("hrv_ms") is not None:
+                rec["hrv_vals"].append(float(v["hrv_ms"]))
+            if v.get("resting_hr") is not None:
+                rec["resting_hr_vals"].append(float(v["resting_hr"]))
+        elif vt == "checkin":
+            if v.get("energy") is not None:
+                rec["energy_vals"].append(float(v["energy"]))
+            if v.get("mood") is not None:
+                rec["mood_vals"].append(float(v["mood"]))
+            if v.get("stress") is not None:
+                rec["stress_vals"].append(float(v["stress"]))
+
+    for e in entries:
+        ds = str(e.get("local_date") or "")[:10]
+        rec = by_day.get(ds)
+        if not rec:
+            continue
+        rec["has_any_log"] = True
+        et = e.get("entry_type")
+        m = e.get("metrics") or {}
+        tags = {str(t).lower() for t in (e.get("tags") or [])}
+        occ = str(e.get("occurred_at") or "")
+        mins_of_day = _minutes_of(occ)
+
+        if et == "meal":
+            rec["meal_count"] += 1
+            rec["kcal_est"] += float(m.get("kcal") or 0)
+            rec["protein_g"] += float(m.get("protein_g") or 0)
+            rec["fiber_g"] += float(m.get("fiber_g") or 0)
+            rec["sodium_mg"] += float(m.get("sodium_mg") or 0)
+            if "high_sodium" in tags:
+                rec["high_sodium_tag"] = True
+                rec["high_sodium_meal_count"] += 1
+            if e.get("meal_slot") == "dinner" or mins_of_day >= 18 * 60:
+                if mins_of_day >= 20 * 60:
+                    rec["late_dinner"] = True
+                if mins_of_day > 19 * 60 + 30:
+                    rec["dinner_after_1930"] = True
+        elif et == "activity":
+            dur = float(m.get("duration_min") or 0)
+            rec["active_min"] += dur
+            title_low = str(e.get("title") or "").lower()
+            if "walk" in title_low or "walking" in tags or "walk" in tags:
+                rec["walk_min"] += dur
+        elif et == "caffeine":
+            rec["caffeine_mg"] += float(m.get("caffeine_mg") or 95)
+            rec["kcal_est"] += float(m.get("kcal") or 0)
+            if mins_of_day >= 13 * 60:
+                rec["late_caffeine_13"] = True
+            if mins_of_day >= 14 * 60:
+                rec["late_caffeine_14"] = True
+        elif et == "alcohol":
+            drinks = float(m.get("std_drinks") or 1.0)
+            rec["std_drinks"] += drinks
+            rec["kcal_est"] += float(m.get("kcal") or 0)
+            if drinks > 0:
+                rec["had_alcohol"] = True
+        elif et == "symptom":
+            rec["symptom_count"] += 1
+
+    for me in med_events:
+        ds = str(me.get("local_date") or "")[:10]
+        rec = by_day.get(ds)
+        if rec and me.get("status") == "taken":
+            rec["med_taken_count"] += 1
+            rec["has_any_log"] = True
+
+    series: list[dict[str, Any]] = []
+    weight_window: list[float] = []
+    for ds in sorted(by_day.keys()):
+        r = by_day[ds]
+        w = _avg(r["weight_vals"])
+        if w is not None:
+            weight_window.append(w)
+            if len(weight_window) > 7:
+                weight_window.pop(0)
+        w_ma7 = round(mean(weight_window), 2) if weight_window else None
+
+        series.append(
+            {
+                "date": ds,
+                "weight_lb": round(w, 1) if w is not None else None,
+                "weight_ma7": w_ma7,
+                "bp_systolic": _round_avg(r["bp_sys_vals"], 1),
+                "bp_diastolic": _round_avg(r["bp_dia_vals"], 1),
+                "bp_sys_am": _round_avg(r["bp_sys_am"], 1),
+                "bp_dia_am": _round_avg(r["bp_dia_am"], 1),
+                "bp_sys_pm": _round_avg(r["bp_sys_pm"], 1),
+                "bp_dia_pm": _round_avg(r["bp_dia_pm"], 1),
+                "pulse": _round_avg(r["pulse_vals"], 1),
+                "sleep_hours": _round_avg(r["sleep_hours_vals"], 2),
+                "sleep_quality": _round_avg(r["sleep_quality_vals"], 2),
+                "awakenings": _round_avg(r["awakenings_vals"], 1),
+                "hrv_ms": _round_avg(r["hrv_vals"], 1),
+                "resting_hr": _round_avg(r["resting_hr_vals"], 1),
+                "energy": _round_avg(r["energy_vals"], 2),
+                "mood": _round_avg(r["mood_vals"], 2),
+                "stress": _round_avg(r["stress_vals"], 2),
+                "kcal_est": round(r["kcal_est"]),
+                "protein_g": round(r["protein_g"], 1),
+                "fiber_g": round(r["fiber_g"], 1),
+                "sodium_mg": round(r["sodium_mg"]),
+                "has_high_sodium_meal": bool(r["high_sodium_tag"]),
+                "high_sodium_meal_count": int(r["high_sodium_meal_count"]),
+                "high_sodium_day": bool(r["sodium_mg"] >= 2300 or (r["sodium_mg"] == 0 and r["high_sodium_tag"])),
+                "caffeine_mg": round(r["caffeine_mg"]),
+                "late_caffeine_13": r["late_caffeine_13"],
+                "late_caffeine_14": r["late_caffeine_14"],
+                "std_drinks": round(r["std_drinks"], 1),
+                "had_alcohol": r["had_alcohol"],
+                "late_dinner": r["late_dinner"],
+                "dinner_after_1930": r["dinner_after_1930"],
+                "active_min": round(r["active_min"]),
+                "walk_min": round(r["walk_min"]),
+                "meal_count": r["meal_count"],
+                "symptom_count": r["symptom_count"],
+                "med_taken_count": r["med_taken_count"],
+                "has_any_log": r["has_any_log"],
+            }
+        )
+    return series
+
+ABSENCE_AUTO_RULES = frozenset(
+    {
+        "no_alcohol",
+        "no_caffeine_after_13",
+        "no_caffeine_after_14",
+        "dinner_before_1930",
+        "sodium_under_2300",
+    }
+)
+
+def auto_detect_intervention_status(
+    rule: str, day_rec: dict[str, Any] | None, *, is_today: bool = False
+) -> str | None:
+    """Infer daily adherence ('done' / 'on_track' / 'missed' / None) from Omni-Log & vitals."""
+    if not rule or not day_rec:
+        return None
+    has_log = bool(day_rec.get("has_any_log"))
+    if not has_log and not (is_today and rule in ABSENCE_AUTO_RULES):
+        return None
+    if rule == "no_caffeine_after_13":
+        if day_rec.get("late_caffeine_13"):
+            return "missed"
+        return "on_track" if is_today else "done"
+    if rule == "no_caffeine_after_14":
+        if day_rec.get("late_caffeine_14"):
+            return "missed"
+        return "on_track" if is_today else "done"
+    if rule == "no_alcohol":
+        if day_rec.get("had_alcohol"):
+            return "missed"
+        return "on_track" if is_today else "done"
+    if rule == "walk_30m":
+        if (day_rec.get("walk_min") or 0) >= 25:
+            return "done"
+        return None if is_today else "missed"
+    if rule == "activity_30m":
+        if (day_rec.get("active_min") or 0) >= 25:
+            return "done"
+        return None if is_today else "missed"
+    if rule == "dinner_before_1930":
+        if day_rec.get("dinner_after_1930"):
+            return "missed"
+        if is_today:
+            return "on_track"
+        if day_rec.get("meal_count", 0) == 0:
+            return None
+        return "done"
+    if rule == "protein_100g":
+        if (day_rec.get("protein_g") or 0) >= 100:
+            return "done"
+        if is_today or day_rec.get("meal_count", 0) == 0:
+            return None
+        return "missed"
+    if rule == "sodium_under_2300":
+        if day_rec.get("high_sodium_day"):
+            return "missed"
+        if is_today:
+            return "on_track"
+        if day_rec.get("meal_count", 0) == 0:
+            return None
+        return "done"
+    if rule == "sleep_7h":
+        sh = day_rec.get("sleep_hours")
+        if sh is None:
+            return None
+        return "done" if sh >= 7.0 else "missed"
+    return None
+
+def classify_bp_aha(sys_val: float | None, dia_val: float | None) -> dict[str, str] | None:
+    """Classify average adult blood pressure into AHA/ACC clinical categories."""
+    if sys_val is None or dia_val is None:
+        return None
+    s = float(sys_val)
+    d = float(dia_val)
+    if s >= 180 or d >= 120:
+        return {"stage": "Crisis", "tone": "danger"}
+    if s >= 140 or d >= 90:
+        return {"stage": "Stage 2", "tone": "danger"}
+    if s >= 130 or d >= 80:
+        return {"stage": "Stage 1", "tone": "warn"}
+    if s >= 120 and d < 80:
+        return {"stage": "Elevated", "tone": "warn"}
+    return {"stage": "Normal", "tone": "ok"}
+
+def find_urgent_bp_alert(vitals: list[dict[str, Any]], *, days: int = 7, today: date | None = None) -> dict[str, Any] | None:
+    """Flag hypertensive crisis range readings (>=180 systolic OR >=120 diastolic) in recent days."""
+    ref = today or date.today()
+    cutoff = (ref - timedelta(days=days)).isoformat()
+    for v in vitals:
+        if v.get("vital_type") != "bp":
+            continue
+        if str(v.get("local_date") or "") < cutoff:
+            continue
+        sys_v = v.get("systolic")
+        dia_v = v.get("diastolic")
+        if (sys_v is not None and sys_v >= 180) or (dia_v is not None and dia_v >= 120):
+            sys_disp = sys_v if sys_v is not None else "—"
+            dia_disp = dia_v if dia_v is not None else "—"
+            return {
+                "date": v["local_date"],
+                "recorded_at": v.get("recorded_at", ""),
+                "systolic": sys_v,
+                "diastolic": dia_v,
+                "message": (
+                    f"Urgent BP reading logged ({sys_disp}/{dia_disp} mmHg on {v['local_date']}). "
+                    "Readings ≥180/120 mmHg warrant prompt medical evaluation — recheck after 5 minutes of rest "
+                    "and contact a clinician urgently (or seek emergency care if experiencing chest pain, "
+                    "shortness of breath, vision changes, or neurological symptoms)."
+                ),
+            }
+    return None

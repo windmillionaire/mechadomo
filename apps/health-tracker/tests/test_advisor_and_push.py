@@ -1,0 +1,643 @@
+"""AI Advisor streaming, proposals, daily check-in, custom prompts, and Web Push tests."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from conftest import FakePushClient, FakeRunner, _login, make_settings, read_all_static_js
+from fastapi.testclient import TestClient
+
+from app.main import create_health_app
+
+
+def test_advisor_streaming_and_one_click_proposal_apply(tmp_path: Path) -> None:
+    advisor_reply = (
+        "Based on your logs, cutting late dinners looks promising.\n\n"
+        "```health-proposal\n"
+        '{"action":"start_experiment","title":"Try finishing dinner before 7:30 PM",'
+        '"summary":"14-day sleep experiment",'
+        '"payload":{"title":"Dinner before 7:30 PM","rule_text":"Finish dinner by 7:30 PM",'
+        '"target_metric":"sleep_hours","target_direction":"higher",'
+        '"auto_detect_rule":"dinner_before_1930","duration_days":14}}\n'
+        "```\n"
+        "```health-proposal\n"
+        '{"action":"add_doctor_question","title":"Ask about ApoB lab",'
+        '"summary":"Follow up on LDL 128 mg/dL",'
+        '"payload":{"question":"Should we check ApoB alongside my next lipid panel?"}}\n'
+        "```"
+    )
+    runner = FakeRunner(advisor_text=advisor_reply)
+    app = create_health_app(make_settings(tmp_path), runner=runner)
+    client = TestClient(app)
+    _login(client)
+
+    th = client.post("/api/advisor/threads", json={"title": "Sleep chat"}).json()
+    resp = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "How can I sleep better?"})
+    assert resp.status_code == 200
+    assert "data:" in resp.text
+
+    detail = client.get(f"/api/advisor/threads/{th['id']}").json()
+    assert len(detail["proposals"]) == 2
+    assert "health-proposal" not in detail["messages"][-1]["content"]
+
+    # Apply both 1-click proposals
+    for p in detail["proposals"]:
+        ap = client.post(f"/api/advisor/proposals/{p['id']}/apply")
+        assert ap.status_code == 200
+        assert ap.json()["proposal"]["status"] == "applied"
+
+    # Verify both took effect
+    ints = client.get("/api/interventions").json()["interventions"]
+    assert any(i["title"] == "Dinner before 7:30 PM" for i in ints)
+    prof = client.get("/api/profile").json()
+    assert any("ApoB" in q for q in prof["doctor_questions"])
+
+
+def test_streaming_proposal_sanitizer_and_zero_leak_sse(tmp_path: Path) -> None:
+    from app.prompts import StreamingProposalSanitizer
+
+    # 1. Unit tests: incremental chunk & cumulative snapshot zero-flicker + non-proposal preservation
+    inc = StreamingProposalSanitizer("health-proposal")
+    sample_stream = [
+        "Great progress! ",
+        "```py",
+        "thon\nprint(1)\n```\n",
+        "Try this next:\n",
+        "`",
+        "``",
+        "health-p",
+        "roposal\n",
+        '{"action":"start_experiment","title":"Earlier dinner","summary":"Before 7:30 PM","payload":{}}\n',
+        "```",
+        "\nLet me know!",
+    ]
+    out_chunks: list[str] = []
+    prop_events: list[dict[str, Any]] = []
+    for piece in sample_stream:
+        delta, pev = inc.feed_chunk(piece)
+        out_chunks.append(delta)
+        if pev:
+            prop_events.append(pev)
+        # Never expose partial opening fence or raw proposal JSON in incremental deltas
+        assert "health-proposal" not in delta
+        assert "start_experiment" not in delta
+    out_chunks.append(inc.flush_chunk())
+    full_safe = "".join(out_chunks)
+    assert "```python\nprint(1)\n```" in full_safe
+    assert "Great progress!" in full_safe
+    assert "Let me know!" in full_safe
+    assert "health-proposal" not in full_safe
+    assert any("Earlier dinner" in (ev.get("titles") or []) for ev in prop_events)
+
+    # Cumulative snapshot mode
+    snap = StreamingProposalSanitizer("health-proposal")
+    s1, p1 = snap.feed_snapshot("Hello `")
+    assert s1 == "Hello "
+    assert p1 is None
+    s2, p2 = snap.feed_snapshot("Hello ```health-p")
+    assert s2 == "Hello "
+    assert p2 is not None and p2["building"] is True
+    s3, p3 = snap.feed_snapshot('Hello ```health-proposal\n{"title":"Cut late coffee","action":"start_experiment"}')
+    assert s3 == "Hello "
+    assert p3 is not None and p3["titles"] == ["Cut late coffee"]
+
+    # False-positive partial prefix (```health-plan) flips building back to False cleanly
+    snap_fp = StreamingProposalSanitizer("health-proposal")
+    _, fp1 = snap_fp.feed_snapshot("Note ```health-p")
+    assert fp1 is not None and fp1["building"] is True
+    fp_text, fp2 = snap_fp.feed_snapshot("Note ```health-plan\nwalk daily\n```")
+    assert "```health-plan" in fp_text
+    assert fp2 is not None and fp2["building"] is False and fp2["count"] == 0
+
+    # Verify collapsed desktop grid uses single minmax(0, 1fr) track (never 0px 0px collapse bug) via shared chassis
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+    assert ".workspace-layout.advisor-collapsed {\n    grid-template-columns: minmax(0, 1fr);\n  }" in advisor_css
+    index_html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "<!-- TOOLBOX_UI_HEAD -->" in index_html
+
+    # 2. Integration SSE zero-leak on BOTH Advisor Chat AND Weekly Review
+    class ChunkedFakeRunner(FakeRunner):
+        async def run_turn(self, **kwargs: Any):
+            self.turn_calls.append(kwargs)
+            parts = [
+                "Sleep looks better on walk days.\n\n",
+                "`",
+                "``health-pro",
+                "posal\n",
+                '{"action":"start_experiment","title":"Evening 20m walk","summary":"Walk after dinner",',
+                '"payload":{"title":"Evening 20m walk","rule_text":"Walk 20 min","target_metric":"sleep_hours","target_direction":"higher","duration_days":14}}\n',
+                "```",
+            ]
+            acc = ""
+            for p in parts:
+                acc += p
+                yield {"type": "delta", "content": acc}
+            yield {
+                "type": "done",
+                "content": acc,
+                "conversation_id": "conv_chunked_1",
+                "usage": {"input_tokens": 100, "output_tokens": 50, "cached_tokens": 0},
+                "steps": [],
+                "model": "gemini-4-neon-medium",
+                "auth_mode": "subscription",
+                "duration_seconds": 0.9,
+            }
+
+    app = create_health_app(make_settings(tmp_path), runner=ChunkedFakeRunner())
+    client = TestClient(app)
+    _login(client)
+
+    def _parse_sse(raw_text: str) -> list[dict[str, Any]]:
+        events = []
+        for frame in raw_text.split("\n\n"):
+            frame = frame.strip()
+            if frame.startswith("data:"):
+                events.append(json.loads(frame[5:].strip()))
+        return events
+
+    # Advisor chat SSE
+    th = client.post("/api/advisor/threads", json={"title": "Zero leak test"}).json()
+    chat_resp = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Sleep tips?"})
+    assert chat_resp.status_code == 200
+    chat_events = _parse_sse(chat_resp.text)
+    chat_deltas = [e for e in chat_events if e.get("type") == "delta"]
+    assert chat_deltas
+    for d in chat_deltas:
+        assert "health-proposal" not in d["content"]
+        assert "start_experiment" not in d["content"]
+        assert not d["content"].endswith("`")
+    chat_building = [e for e in chat_events if e.get("type") == "proposal_building"]
+    assert any("Evening 20m walk" in (e.get("titles") or []) for e in chat_building)
+    chat_done = next(e for e in chat_events if e.get("type") == "done")
+    assert len(chat_done["proposals"]) == 1
+    assert "health-proposal" not in chat_done["message"]["content"]
+
+    # Weekly review SSE
+    rev_resp = client.post("/api/weekly-reviews/generate")
+    assert rev_resp.status_code == 200
+    rev_events = _parse_sse(rev_resp.text)
+    rev_deltas = [e for e in rev_events if e.get("type") == "delta"]
+    assert rev_deltas
+    for d in rev_deltas:
+        assert "health-proposal" not in d["content"]
+        assert "start_experiment" not in d["content"]
+        assert not d["content"].endswith("`")
+    assert any(e.get("type") == "proposal_building" for e in rev_events)
+    rev_done = next(e for e in rev_events if e.get("type") == "done")
+    assert "health-proposal" not in rev_done["review"]["content"]
+    assert len(rev_done["proposals"]) == 1
+    assert rev_done["proposal_thread_id"]
+    rev_thread = client.get(f"/api/advisor/threads/{rev_done['proposal_thread_id']}").json()
+    assert len(rev_thread["proposals"]) == 1
+
+
+def test_daily_checkin_log_proposal_nudges_and_mark_done(tmp_path: Path, monkeypatch) -> None:
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import toolbox_core.tz as tz_mod
+
+    # 8:15 PM Pacific on 2026-12-24 -> evening mode
+    fixed_utc = datetime(2026, 12, 25, 4, 15, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    checkin_greeting = (
+        "Nice work logging your morning walk! A couple quick wrap-up questions for tonight:\n"
+        "1. Did you take an evening BP reading?\n"
+        "2. What did you have for dinner and how were energy/mood/stress?"
+    )
+    checkin_reply = (
+        "Got it — here's your 1-click Evening Check-In card:\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "log_checkin_items",
+                "title": "Save Evening Check-In",
+                "summary": "Log PM BP 122/78, dinner, bedtime meds, habit check-off, and ratings.",
+                "payload": {
+                    "local_date": "2026-12-24",
+                    "entries": [
+                        {
+                            "entry_type": "meal",
+                            "title": "Grilled salmon & broccoli",
+                            "meal_slot": "dinner",
+                            "occurred_at": "2026-12-24T18:45",
+                            "tags": ["high_protein", "vegetables"],
+                            "metrics": {"kcal": 620, "protein_g": 45, "fiber_g": 8, "sodium_mg": 520},
+                        }
+                    ],
+                    "vitals": [
+                        {
+                            "vital_type": "bp",
+                            "systolic": 122,
+                            "diastolic": 78,
+                            "pulse": 64,
+                            "time_of_day": "pm",
+                        }
+                    ],
+                    "checkin": {"energy": 4, "mood": 5, "stress": 2, "notes": "Felt steady"},
+                    "med_stacks": ["bedtime"],
+                    "intervention_checkins": [
+                        {"title": "30-min evening walk", "status": "done", "notes": "Walked after dinner"}
+                    ],
+                },
+            }
+        )
+        + "\n```\n\n"
+        "```health-proposal\n"
+        + json.dumps(
+            {
+                "action": "set_nudge",
+                "title": "Add BP timing reminder",
+                "summary": "Note pre/post coffee for BP readings this week.",
+                "payload": {"text": "Note if BP was pre-coffee", "prefill": "BP ", "days": 7},
+            }
+        )
+        + "\n```"
+    )
+
+    class CheckinRunner(FakeRunner):
+        async def run_turn(self, **kwargs: Any):
+            self.turn_calls.append(kwargs)
+            reply = checkin_greeting if len(self.turn_calls) == 1 else checkin_reply
+            yield {"type": "delta", "content": reply}
+            yield {
+                "type": "done",
+                "content": reply,
+                "conversation_id": "conv_chk_1",
+                "usage": {"input_tokens": 200, "output_tokens": 100, "cached_tokens": 0},
+                "steps": [],
+                "model": "gemini-4-neon-medium",
+                "auth_mode": "subscription",
+                "duration_seconds": 0.9,
+            }
+
+    runner = CheckinRunner()
+    fake_push = FakePushClient(configured=True)
+    app = create_health_app(make_settings(tmp_path), runner=runner, push_client=fake_push)
+    client = TestClient(app)
+    _login(client)
+    hdrs = {"X-Timezone": "America/Los_Angeles"}
+
+    # Seed sample data (gives 14-day routine baseline!) + add bedtime med & habit
+    assert client.post("/api/sample/seed", headers=hdrs).status_code == 200
+    client.post(
+        "/api/interventions",
+        headers=hdrs,
+        json={
+            "title": "30-min evening walk",
+            "rule_text": "Walk 30 min",
+            "status": "testing",
+            "target_metric": "bp_systolic",
+            "target_direction": "lower",
+        },
+    )
+
+    # Dashboard at 8:15 PM surfaces evening check-in nudge + routine baseline
+    dash = client.get("/api/dashboard?days=30", headers=hdrs).json()
+    assert dash["evening_checkin"]["is_evening"] is True
+    assert dash["evening_checkin"]["completed"] is False
+    nudge_ids = [n["id"] for n in dash["nudges"]]
+    assert "evening_checkin" in nudge_ids
+    assert dash["routine_baseline"]["bp_days"] >= 3
+
+    # 1. Start Daily Check-In -> streams greeting and creates daily_checkin thread
+    res1 = client.post("/api/advisor/daily-checkin", headers=hdrs, json={})
+    assert res1.status_code == 200
+    events1 = [
+        json.loads(line[6:]) for line in res1.text.splitlines() if line.startswith("data: ")
+    ]
+    assert any(e.get("type") == "done" for e in events1)
+    assert len(runner.turn_calls) == 1
+    checkin_prompt = runner.turn_calls[0]["prompt"]
+    assert "My 14-Day Usual Logging Rhythm" in checkin_prompt
+    assert "Today's Rundown" in checkin_prompt
+    assert "Today's Energy" in checkin_prompt
+    assert "not** ask for Mood or Stress" in checkin_prompt
+    assert "subjective_checkin" not in nudge_ids
+    thread_id = next(e["thread"]["id"] for e in events1 if e.get("type") == "thread")
+
+    # 2. Second click on same day reuses existing check-in thread without new LLM turn
+    res2 = client.post("/api/advisor/daily-checkin", headers=hdrs, json={})
+    events2 = [
+        json.loads(line[6:]) for line in res2.text.splitlines() if line.startswith("data: ")
+    ]
+    assert any(e.get("type") == "reused" for e in events2)
+    assert len(runner.turn_calls) == 1
+
+    # 3. User replies in check-in thread -> advisor emits log_checkin_items + set_nudge proposals
+    res3 = client.post(
+        f"/api/advisor/threads/{thread_id}/chat",
+        headers=hdrs,
+        json={"message": "BP 122/78, salmon & broccoli at 6:45, bedtime meds, energy 4 mood 5 stress 2"},
+    )
+    assert res3.status_code == 200
+    detail = client.get(f"/api/advisor/threads/{thread_id}", headers=hdrs).json()
+    props = {p["action"]: p for p in detail["proposals"]}
+    assert "log_checkin_items" in props
+    assert "set_nudge" in props
+
+    # 4. Apply log_checkin_items -> logs meal, PM BP, checkin, bedtime med, habit & marks evening done
+    ap = client.post(f"/api/advisor/proposals/{props['log_checkin_items']['id']}/apply", headers=hdrs)
+    assert ap.status_code == 200, ap.text
+    logged = ap.json()["result"]["logged"]
+    assert len(logged["entries"]) == 1
+    assert logged["entries"][0]["title"] == "Grilled salmon & broccoli"
+    assert len(logged["vitals"]) == 1
+    assert logged["vitals"][0]["systolic"] == 122
+    assert logged["checkin"]["mood"] == 5
+    assert len(logged["med_stack_events"]) >= 1
+    assert len(logged["intervention_checkins"]) == 1
+
+    # Apply set_nudge -> shows up in dashboard nudges and can be deleted via DELETE /api/nudges/{id}
+    ap_nudge = client.post(f"/api/advisor/proposals/{props['set_nudge']['id']}/apply", headers=hdrs)
+    assert ap_nudge.status_code == 200
+    nudge_id = ap_nudge.json()["result"]["nudge"]["id"]
+
+    dash_after = client.get("/api/dashboard?days=30", headers=hdrs).json()
+    assert dash_after["evening_checkin"]["completed"] is True
+    assert any(n.get("nudge_note_id") == nudge_id for n in dash_after["nudges"])
+    assert "evening_checkin" not in [n["id"] for n in dash_after["nudges"]]
+
+    del_resp = client.delete(f"/api/nudges/{nudge_id}", headers=hdrs)
+    assert del_resp.status_code == 200
+    dash_clean = client.get("/api/dashboard?days=30", headers=hdrs).json()
+    assert not any(n.get("nudge_note_id") == nudge_id for n in dash_clean["nudges"])
+
+
+def test_push_endpoints_and_keygen(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from app.push_keygen import generate_push_credentials
+
+    creds = generate_push_credentials()
+    assert len(creds["PUSH_API_TOKEN"]) == 64
+    assert len(creds["VAPID_PUBLIC_KEY"]) >= 80
+    assert len(creds["VAPID_PRIVATE_KEY"]) >= 40
+
+    base_cfg = replace(
+        make_settings(tmp_path),
+        push_worker_url="https://health.example.com",
+        push_api_token=creds["PUSH_API_TOKEN"],
+        vapid_public_key=creds["VAPID_PUBLIC_KEY"],
+    )
+    fake_push = FakePushClient(configured=True)
+    app = create_health_app(base_cfg, runner=FakeRunner(), push_client=fake_push)
+    client = TestClient(app)
+    _login(client)
+    hdrs = {"X-Timezone": "America/Los_Angeles"}
+
+    cfg_resp = client.get("/api/push/settings", headers=hdrs).json()
+    assert cfg_resp["configured"] is True
+    assert cfg_resp["vapid_public_key"] == creds["VAPID_PUBLIC_KEY"]
+    assert cfg_resp["subscriptions_count"] == 0
+
+    # Subscribe a device -> stored in SQLite and synced to Worker
+    sub_resp = client.post(
+        "/api/push/subscribe",
+        headers=hdrs,
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/device-token-abc",
+            "p256dh": "BTestP256dhKeyValue1234567890",
+            "auth": "TestAuthSecret123",
+            "device_label": "Android PWA",
+        },
+    )
+    assert sub_resp.status_code == 200
+    sub_id = sub_resp.json()["sub_id"]
+    assert sub_resp.json()["synced"] is True
+    assert len(fake_push.synced) == 1
+
+    # Update reminder preferences -> re-syncs subscribed device
+    pref_resp = client.put(
+        "/api/push/preferences",
+        headers=hdrs,
+        json={
+            "evening_enabled": True,
+            "evening_time": "21:00",
+            "morning_enabled": True,
+            "morning_time": "08:00",
+            "skip_if_done": True,
+        },
+    )
+    assert pref_resp.status_code == 200
+    assert pref_resp.json()["synced_count"] == 1
+    assert pref_resp.json()["preferences"]["evening_time"] == "21:00"
+    assert pref_resp.json()["preferences"]["morning_enabled"] is True
+
+    # Send test notification -> includes live daily rundown + energy prompt
+    test_resp = client.post("/api/push/test", headers=hdrs, json={})
+    assert test_resp.status_code == 200
+    assert test_resp.json()["sent"] == 1
+    assert len(fake_push.test_calls) == 1
+    assert "energy" in str(fake_push.test_calls[0]["body"] or "").lower()
+
+    # Reconcile KV-pruned expired subscription on GET /api/push/settings
+    fake_push.active_sub_ids = set()
+    reconciled = client.get("/api/push/settings", headers=hdrs).json()
+    assert reconciled["pruned_expired"] == 1
+    assert reconciled["subscriptions_count"] == 0
+
+    # Re-subscribe & unsubscribe cleanly
+    sub2 = client.post(
+        "/api/push/subscribe",
+        headers=hdrs,
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/device-token-fresh",
+            "p256dh": "BTestP256dhKeyValue1234567890",
+            "auth": "TestAuthSecret123",
+            "device_label": "Android PWA",
+        },
+    )
+    assert sub2.status_code == 200
+    sub_id = sub2.json()["sub_id"]
+    unsub = client.delete(f"/api/push/subscribe?sub_id={sub_id}", headers=hdrs)
+    assert unsub.status_code == 200
+    assert unsub.json()["removed"] == 1
+    assert sub_id in fake_push.deleted
+
+
+def test_push_keygen_cli_write_env_and_secret_safety(tmp_path: Path, capsys) -> None:
+    import stat
+
+    from app.push_keygen import main as keygen_main
+
+    # 1. Default invocation without flags warns and refuses to print secrets
+    rc_default = keygen_main([])
+    captured_default = capsys.readouterr()
+    assert rc_default == 2
+    assert "VAPID_PRIVATE_KEY=" not in captured_default.out
+    assert "PUSH_API_TOKEN=" not in captured_default.out
+    assert "--write-env" in captured_default.err
+
+    # 2. --write-env writes 0600 file and prints ONLY VAPID_PUBLIC_KEY + confirmation (never private key or token!)
+    env_file = tmp_path / "push-secrets.env"
+    rc_write = keygen_main(["--write-env", str(env_file)])
+    captured_write = capsys.readouterr()
+    assert rc_write == 0
+    assert env_file.is_file()
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+    kv = {}
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        if "=" in line and not line.strip().startswith("#"):
+            k, v = line.split("=", 1)
+            kv[k.strip()] = v.strip()
+    assert set(kv.keys()) == {"VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUSH_API_TOKEN"}
+    assert len(kv["PUSH_API_TOKEN"]) == 64
+    assert kv["VAPID_PUBLIC_KEY"] in captured_write.out
+    assert str(env_file) in captured_write.out
+    assert kv["VAPID_PRIVATE_KEY"] not in captured_write.out
+    assert kv["VAPID_PRIVATE_KEY"] not in captured_write.err
+    assert kv["PUSH_API_TOKEN"] not in captured_write.out
+    assert kv["PUSH_API_TOKEN"] not in captured_write.err
+
+    # 3. Re-running --write-env preserves unrelated lines in an existing file and keeps 0600
+    env_file.write_text("# Keep comment\nEXISTING_VAR=hello\n" + env_file.read_text(encoding="utf-8"), encoding="utf-8")
+    assert keygen_main(["--write-env", str(env_file)]) == 0
+    _ = capsys.readouterr()
+    updated_text = env_file.read_text(encoding="utf-8")
+    assert "# Keep comment" in updated_text
+    assert "EXISTING_VAR=hello" in updated_text
+    assert stat.S_IMODE(env_file.stat().st_mode) == 0o600
+
+    # 4. --print-secrets prints full credentials with stderr warning
+    rc_print = keygen_main(["--print-secrets"])
+    captured_print = capsys.readouterr()
+    assert rc_print == 0
+    assert "VAPID_PUBLIC_KEY=" in captured_print.out
+    assert "VAPID_PRIVATE_KEY=" in captured_print.out
+    assert "PUSH_API_TOKEN=" in captured_print.out
+    assert "Warning:" in captured_print.err
+
+
+def test_custom_prompt_override_and_sandbox_isolation(tmp_path: Path, monkeypatch) -> None:
+    from app.agent_runner import DockerAgyRunner
+
+    settings = make_settings(tmp_path)
+    (settings.data_dir / "custom_prompt.md").write_text(
+        "Always emphasize Zone 2 cardio and potassium intake.",
+        encoding="utf-8",
+    )
+    runner = FakeRunner(advisor_text="All set.")
+    app = create_health_app(settings, runner=runner)
+    client = TestClient(app)
+    _login(client)
+
+    th = client.post("/api/advisor/threads", json={"title": "Custom prompt test"}).json()
+    resp = client.post(
+        f"/api/advisor/threads/{th['id']}/chat",
+        json={"message": "What should I focus on?", "active_tab": "trends"},
+    )
+    assert resp.status_code == 200
+    assert runner.turn_calls
+    assert "Always emphasize Zone 2 cardio and potassium intake." in runner.turn_calls[-1]["prompt"]
+    assert runner.turn_calls[-1]["active_tab"] == "trends"
+
+    # Verify DockerAgyRunner isolates admin OAuth dir and applies sandbox resource overrides
+    src_admin = settings.admin_gemini_dir
+    (src_admin / "antigravity-cli").mkdir(parents=True)
+    (src_admin / "antigravity-cli" / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    (src_admin / "conversation_summaries.db").write_text("do-not-copy", encoding="utf-8")
+
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "3g")
+    real_runner = DockerAgyRunner(settings)
+    ws = settings.user_workspace_dir("usr_1")
+    cmd, env_file, auth_mode = real_runner._build_docker_cmd(
+        container_name="app-run-health-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=ws,
+        prompt="hi",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert env_file is None
+    assert auth_mode == "subscription"
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=3g" in cmd
+    iso_dir = settings.users_dir / "usr_1" / "gemini-state" / "admin"
+    assert f"{iso_dir}:/home/student/.gemini" in cmd
+    assert f"{src_admin}:/home/student/.gemini" not in cmd
+    assert (iso_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (iso_dir / "conversation_summaries.db").exists()
+
+
+def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None:
+    from app.analytics import build_evening_push_rundown
+    from app.prompts import build_daily_checkin_prompt
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    prompt_no_energy = build_daily_checkin_prompt(
+        profile={"goals_text": "Stay steady", "health_notes": ""},
+        dashboard={
+            "today": "2026-12-26",
+            "kpis": {},
+            "today_summary": {"meal_count": 2, "kcal_est": 1400, "energy": None},
+            "routine_baseline": {"window_days": 14, "logged_days": 5},
+        },
+        current_time_str="20:30",
+    )
+    assert "Today's Rundown" in prompt_no_energy
+    assert "Always ask for today's Energy level (1–5)" in prompt_no_energy
+    assert "not** ask for Mood or Stress" in prompt_no_energy
+
+    empty_msg = build_evening_push_rundown({"today_summary": {}, "routine_baseline": {}})
+    assert "Nothing logged yet today." in empty_msg
+    assert "energy" in empty_msg.lower()
+    assert len(empty_msg) <= 250
+
+    busy_msg = build_evening_push_rundown(
+        {
+            "today_summary": {
+                "meal_count": 2,
+                "kcal_est": 1340,
+                "active_min": 35,
+                "bp_systolic": 124.0,
+                "bp_diastolic": 79.0,
+                "sleep_hours": 7.4,
+                "weight_lb": 200.2,
+                "has_dinner": False,
+                "energy": None,
+                "due_med_stacks": [{"slot": "evening", "label": "Evening Medications", "remaining": 1}],
+            },
+            "routine_baseline": {"bp_pm_days": 5},
+        }
+    )
+    assert "2 meals (~1,340 kcal)" in busy_msg
+    assert "35m active" in busy_msg
+    assert "BP 124/79" in busy_msg
+    assert "7.4h sleep" in busy_msg
+    assert "energy (1–5)" in busy_msg.lower()
+    assert len(busy_msg) <= 250
+
+    done_energy_msg = build_evening_push_rundown(
+        {
+            "today_summary": {
+                "meal_count": 3,
+                "kcal_est": 1900,
+                "has_dinner": True,
+                "energy": 4,
+            },
+            "routine_baseline": {},
+        }
+    )
+    assert "How was your energy" not in done_energy_msg
+    assert "3 meals" in done_energy_msg
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    sw_js = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner())).get("/sw.js").text
+    sw_runtime = (UI_STATIC_DIR / "sw-runtime.js").read_text(encoding="utf-8")
+    app_js = read_all_static_js(static_dir)
+    assert 'addEventListener("pushsubscriptionchange"' in sw_runtime
+    assert "onPushSubscriptionChange" in sw_js
+    assert "subscribeFreshPushEndpoint" in app_js
+    assert "subIdForEndpoint" in app_js

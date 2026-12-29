@@ -1,0 +1,486 @@
+"""Static HTML/CSS/JS editorial UI and frontend contract tests."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from conftest import FakeRunner, make_settings, read_all_static_js
+from fastapi.testclient import TestClient
+
+from app.main import create_health_app
+
+
+def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) -> None:
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = read_all_static_js(static_dir)
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    shared_components_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+
+    # Zero manual ?v= strings; content-hashed /static/v/ and /_toolbox/ui/v/ via dynamic index + /sw.js
+    assert "<!-- TOOLBOX_UI_HEAD -->" in html
+    assert "?v=" not in html
+    assert "?v=" not in app_js
+    assert not (static_dir / "sw.js").exists()
+    assert not (static_dir / "markdown.js").exists()
+    assert 'from "../../charts.js"' in app_js
+    assert 'from "./offline_queue.js"' in app_js
+
+    client = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner()))
+    rendered_html = client.get("/").text
+    assert "/_toolbox/ui/v/" in rendered_html
+    assert "/static/v/" in rendered_html
+    sw_js = client.get("/sw.js").text
+    assert "sw-runtime.js" in sw_js
+    for asset in (
+        "styles.css",
+        "offline_queue.js",
+        "charts.js",
+        "app.js",
+        "js/state.js",
+        "js/dom.js",
+        "js/format.js",
+        "js/api.js",
+        "js/omni.js",
+        "js/push.js",
+        "js/advisor.js",
+        "js/events.js",
+        "js/modals/editors.js",
+        "js/modals/forms.js",
+        "js/views/today.js",
+        "js/views/today_meds.js",
+        "js/views/timeline.js",
+        "js/views/playbook.js",
+        "js/views/trends.js",
+        "js/views/meds_labs.js",
+        '"/static/icon-192.png"',
+        '"/static/badge-96.png"',
+    ):
+        assert asset in sw_js
+
+    # Dedicated Settings tab puts Push Reminders at top (before Profile) and hides in print
+    assert 'id="tab-settings"' in html
+    assert 'id="panel-settings"' in html
+    settings_html = html[html.index('id="panel-settings"') :]
+    assert settings_html.index('id="push-card"') < settings_html.index('id="profile-form"')
+    assert "#panel-settings" in css
+    assert '"settings"' in app_js
+    # Chromium text-box-trim anonymous-flex-item guard for text-only buttons in shared chassis
+    assert ".btn:not(.btn-icon)" in shared_components_css
+    assert "align-content: center;" in shared_components_css
+
+    # Canonical single-row topbar (left robot AI toggle + right <tb-suite-menu>), timeframe in Trends tab
+    assert 'id="shortcuts-dialog"' in html
+    assert 'id="suite-advisor-btn"' not in html
+    topbar_html = html[html.index('<header class="topbar') : html.index("</header>")]
+    assert "brand-mark" not in topbar_html
+    assert 'id="toggle-advisor-btn"' in topbar_html
+    assert "<tb-suite-menu" in topbar_html
+    assert 'id="user-pill"' not in topbar_html
+    assert 'id="logout-btn"' not in topbar_html
+    assert 'id="days-select"' not in topbar_html
+    trends_html = html[html.index('id="panel-trends"') : html.index('id="panel-meds"')]
+    assert 'id="days-select"' in trends_html
+
+    # Multi-file Omni-Log, canonical [ Autofill | Manual ] modal toggles, glucose option, inline marker legend
+    assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
+    for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"', 'id="if-mode-toggle"', 'id="pf-mode-toggle"'):
+        assert toggle_id in html
+    assert 'id="med-quickfill-box"' not in html
+    assert 'id="if-quickfill-box"' not in html
+    assert 'value="glucose_mg_dl"' in html
+    assert 'id="trends-marker-legend"' in html
+
+    # Interactive touch/keyboard chart tooltips (no <title>-only hover, pixel-clamped bounds)
+    assert "chart-tooltip" in charts_js
+    assert "chart-hit-col" in charts_js
+    assert 'svgEl("title"' not in charts_js
+    assert "stage.clientWidth" in charts_js and "tooltip.offsetWidth" in charts_js
+    assert "translateX(-50%)" not in css[css.index(".chart-tooltip") : css.index(".chart-tooltip") + 450]
+    assert ".tb-autofilled" in shared_components_css
+    assert "htmlTableToMarkdown" in app_js
+
+
+def test_main_pane_tabs_bar_flex_shrink_guard() -> None:
+    import re
+
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    styles_css = (Path(__file__).resolve().parents[1] / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    comp_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+
+    # D5-A: single sticky .tabs-bar-wrap (no double-sticky .tabs-bar) + flex-shrink guard in shared chassis
+    wrap_match = re.search(r"(?m)^\s*\.tabs-bar-wrap,\s*\.tb-tabs-wrap\s*\{([^}]*)\}", comp_css)
+    assert wrap_match, ".tabs-bar-wrap rule missing in shared components.css"
+    for decl in ("position: sticky;", "top: 0;", "flex-shrink: 0;"):
+        assert decl in wrap_match.group(1), f"Missing {decl!r} in .tabs-bar-wrap"
+
+    tabs_match = re.search(r"(?m)^\s*\.tabs-bar,\s*\.tb-tabs\s*\{([^}]*)\}", comp_css)
+    assert tabs_match, ".tabs-bar rule missing in shared components.css"
+    tabs_block = tabs_match.group(1)
+    assert "position: sticky;" not in tabs_block
+    for decl in ("flex-shrink: 0;", "overflow-x: auto;", "scroll-snap-type: inline proximity;"):
+        assert decl in tabs_block, f"Missing {decl!r} in .tabs-bar"
+
+    tab_btn_match = re.search(r'(?m)\.tabs-bar \[role="tab"\][^{]*\{([^}]*)\}', comp_css)
+    assert tab_btn_match, '.tabs-bar [role="tab"] rule missing in shared components.css'
+    assert "flex: none;" in tab_btn_match.group(1)
+
+    main_children_match = re.search(r"(?m)^\s*\.workspace-main > \*,\s*\.main-pane > \*\s*\{([^}]*)\}", advisor_css)
+    assert main_children_match, ".workspace-main > *, .main-pane > * rule missing in shared advisor.css"
+    assert "flex-shrink: 0;" in main_children_match.group(1)
+
+    banner_match = re.search(r"(?m)^\s*\.alert-banner,\s*\.sample-banner\s*\{([^}]*)\}", styles_css)
+    assert banner_match, ".alert-banner, .sample-banner rule missing in styles.css"
+    assert "flex-shrink: 0;" in banner_match.group(1)
+
+
+def test_timeline_editorial_badges_muted_tags_and_sleep_pluralization() -> None:
+    import re
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    app_js = read_all_static_js(static_dir)
+    styles_css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # Unified editorial badge helpers & muted dot-separated tags in renderTimeline
+    assert "const TIMELINE_TYPE_LABELS = Object.freeze({" in app_js
+    assert 'createTimelineTypeBadge(e.entry_type, "entry")' in app_js
+    assert 'createTimelineTypeBadge(v.vital_type, "vital")' in app_js
+    assert "formatTimelineTags(e.tags, e.entry_type)" in app_js
+
+    timeline_js = (static_dir / "js" / "views" / "timeline.js").read_text(encoding="utf-8")
+    rt_body = timeline_js[timeline_js.index("export function renderTimeline()") :]
+    assert "vital_type.toUpperCase()" not in rt_body
+    assert "pill-ok" not in rt_body
+    assert "tag-chip" not in rt_body
+    assert 'tagsEl.className = "timeline-tags"' in rt_body
+    assert 'cleanTags.join(" · ")' in rt_body
+
+    # CSS contract for uniform compact editorial badges & muted tags
+    badge_match = re.search(r"(?m)^\s*\.tl-type-badge\s*\{([^}]*)\}", styles_css)
+    assert badge_match, ".tl-type-badge rule missing in styles.css"
+    badge_block = badge_match.group(1)
+    for decl in (
+        "border-radius: 6px;",
+        "background: var(--surface-2);",
+        "border: 1px solid var(--border);",
+        "min-height: auto;",
+    ):
+        assert decl in badge_block, f"Missing {decl!r} in .tl-type-badge"
+    assert ".tl-type-dot {" in styles_css
+    assert ".timeline-tags {" in styles_css
+
+    # Execute actual JS helpers in Node to verify Title Case mapping, tag dedupe, and singular/plural wakeups
+    format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
+    node_check = f"""
+import assert from "node:assert/strict";
+import {{
+  formatTimelineTypeLabel,
+  formatTimelineTags,
+  formatSleepSummary,
+}} from {format_uri!r};
+assert.equal(formatTimelineTypeLabel("bp"), "BP");
+assert.equal(formatTimelineTypeLabel("sleep"), "Sleep");
+assert.equal(formatTimelineTypeLabel("weight"), "Weight");
+assert.equal(formatTimelineTypeLabel("checkin"), "Check-in");
+assert.equal(formatTimelineTypeLabel("meal"), "Meal");
+assert.equal(formatTimelineTypeLabel("activity"), "Activity");
+assert.equal(formatTimelineTypeLabel("caffeine"), "Caffeine");
+assert.equal(formatTimelineTypeLabel("alcohol"), "Alcohol");
+assert.equal(formatTimelineTypeLabel("symptom"), "Symptom");
+assert.equal(formatTimelineTypeLabel("water"), "Water");
+assert.equal(formatTimelineTypeLabel("note"), "Note");
+assert.equal(formatTimelineTypeLabel("stretching"), "Stretching");
+assert.deepEqual(formatTimelineTags(["walking", "cardio"], "activity"), ["walking", "cardio"]);
+assert.deepEqual(formatTimelineTags(["coffee", "caffeine"], "caffeine"), ["coffee"]);
+assert.deepEqual(formatTimelineTags(["high_sodium", "High Sodium", "meal"], "meal"), ["high sodium"]);
+assert.equal(formatSleepSummary({{ sleep_hours: 6, awakenings: 1 }}), "6 hrs · 1 wakeup");
+assert.equal(formatSleepSummary({{ sleep_hours: 7.5, awakenings: 2 }}), "7.5 hrs · 2 wakeups");
+assert.equal(formatSleepSummary({{ sleep_hours: 1, awakenings: 0 }}), "1 hr");
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node helper check failed: {res.stderr}"
+
+
+def test_h1_to_h7_static_contract_and_ui_wiring() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    app_js = read_all_static_js(static_dir)
+    charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    for dom_id in (
+        'id="frequent-chips-wrap"',
+        'id="frequent-chips"',
+        'id="daily-guardrails"',
+        'id="bp-chart-mode"',
+        'id="sleep-chart-mode"',
+        'id="chart-checkin"',
+        'id="labs-latest-toggle"',
+    ):
+        assert dom_id in html, f"Missing {dom_id} in index.html"
+
+    # Charts module exports renderMiniSparkline and guards touch focus
+    assert "export function renderMiniSparkline(" in charts_js
+    assert 'if (lastPointerType === "touch") return;' in charts_js
+    assert "renderMiniSparkline" in app_js
+
+    # Zero native popup regressions & zero font: inherit on inputs (iOS anti-zoom via shared base.css)
+    from toolbox_core.testing import audit_ios_antizoom_css
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    for bad in ("window.confirm(", "window.prompt(", "window.alert("):
+        assert bad not in app_js
+    assert audit_ios_antizoom_css(static_dir) == []
+    base_css = (UI_STATIC_DIR / "base.css").read_text(encoding="utf-8")
+    input_rule = base_css[base_css.index("/* Universal iOS Safari Anti-Zoom Guard") : base_css.index("@media (pointer: fine)")]
+    assert "font: inherit;" not in input_rule
+    assert "font-family: inherit;" in input_rule
+
+    # Modern Web Guidance <progress> separate vendor pseudo-elements (never grouped)
+    assert ".busy-progress-bar::-webkit-progress-value" in css
+    assert ".busy-progress-bar::-moz-progress-bar" in css
+    assert "::-webkit-progress-value,\n.busy-progress-bar::-moz-progress-bar" not in css
+    # Guardrail bars use shared compositor-only scaleX .tb-progress-fill
+    assert ".guardrail-progress-fill" in css
+    assert "tb-progress-fill" in app_js
+
+
+def test_meds_and_checkin_editorial_polish() -> None:
+    import re
+    import subprocess
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+
+    # Medications card in index.html (inline 1-5 Energy/Mood/Stress block removed — Energy tracked in Evening Check-In)
+    assert 'id="meds-checkin-card"' in html
+    assert "<h3>Medications</h3>" in html
+    for field in ("energy", "mood", "stress"):
+        assert f'data-checkin-field="{field}"' not in html
+    assert "<h3>Daily Energy (1–5)</h3>" in html
+
+    # renderMedStacks uses compact .tl-type-badge schedule badges, single-line 1-med rows,
+    # rectangular toggle chips, and zero giant oval status pills or redundant "Every Friday" copy
+    today_meds_js = (static_dir / "js" / "views" / "today_meds.js").read_text(encoding="utf-8")
+    ms_body = today_meds_js[today_meds_js.index("export function renderMedStacks(") :]
+    assert "createMedScheduleBadge(" in ms_body
+    assert "med-stack-single" in ms_body
+    assert "med-prn-row" in ms_body
+    assert "pill pill-ok" not in ms_body
+    assert "pill pill-warn" not in ms_body
+    assert "Every " not in ms_body
+    assert "Done this week" not in ms_body
+
+    # CSS contract: rectangular 6px chips, 6px check-in buttons, 44px coarse targets, dot status colors
+    chip_match = re.search(r"(?m)^\s*\.med-chip\s*\{([^}]*)\}", css)
+    assert chip_match, ".med-chip rule missing in styles.css"
+    chip_block = chip_match.group(1)
+    assert "border-radius: 6px;" in chip_block
+    assert "border-radius: 999px;" not in chip_block
+    assert "padding: 0.25rem 0.6rem;" in chip_block
+    assert "font-size: 0.82rem;" in chip_block
+
+    rating_match = re.search(r"(?m)^\s*\.rating-pills button\s*\{([^}]*)\}", css)
+    assert rating_match, ".rating-pills button rule missing in styles.css"
+    assert "border-radius: 6px;" in rating_match.group(1)
+    assert "border-radius: 50%;" not in rating_match.group(1)
+
+    assert '.tl-type-badge[data-med-status="taken"] .tl-type-dot' in css
+    assert '.tl-type-badge[data-med-status="due"] .tl-type-dot' in css
+    assert re.search(r"\.med-chip,\s*\.med-action-btn\s*\{\s*min-block-size:\s*44px;\s*\}", css)
+
+    # Execute actual JS helpers in Node to verify clean non-redundant labels & status text
+    format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
+    node_check = f"""
+import assert from "node:assert/strict";
+import {{
+  formatMedScheduleLabel,
+  getMedScheduleStatus,
+  formatMedSingleStatus,
+  formatMedStackProgress,
+}} from {format_uri!r};
+assert.equal(formatMedScheduleLabel("morning"), "Morning");
+assert.equal(formatMedScheduleLabel("evening"), "Evening");
+assert.equal(formatMedScheduleLabel("bedtime"), "Bedtime");
+assert.equal(formatMedScheduleLabel("with_meals"), "With Meals");
+assert.equal(formatMedScheduleLabel("weekly", "friday"), "Weekly · Fri");
+assert.equal(formatMedScheduleLabel("weekly", "Monday"), "Weekly · Mon");
+assert.equal(formatMedScheduleLabel("prn"), "As Needed");
+
+assert.equal(getMedScheduleStatus({{ total_count: 1, taken_count: 1, due_today: true }}), "taken");
+assert.equal(getMedScheduleStatus({{ total_count: 1, taken_count: 0, due_today: true }}), "due");
+assert.equal(getMedScheduleStatus({{ total_count: 1, taken_count: 0, due_today: false, overdue: true }}), "due");
+assert.equal(getMedScheduleStatus({{ total_count: 1, taken_count: 0, due_today: false, overdue: false }}), "upcoming");
+
+assert.equal(formatMedSingleStatus({{ slot: "morning", total_count: 1, taken_count: 1, due_today: true }}).text, "Taken");
+assert.equal(formatMedSingleStatus({{ slot: "weekly", total_count: 1, taken_count: 0, due_today: false, overdue: false }}).text, "");
+assert.equal(formatMedSingleStatus({{ slot: "weekly", total_count: 1, taken_count: 0, due_today: true, overdue: false }}).text, "Due today");
+assert.equal(formatMedSingleStatus({{ slot: "weekly", total_count: 1, taken_count: 0, due_today: false, overdue: true }}).text, "Overdue");
+
+assert.deepEqual(formatMedStackProgress({{ slot: "morning", total_count: 2, taken_count: 1, due_today: true }}), {{ text: "1 of 2 taken", tone: "muted" }});
+assert.deepEqual(formatMedStackProgress({{ slot: "morning", total_count: 2, taken_count: 2, due_today: true }}), {{ text: "2 of 2 taken", tone: "ok" }});
+assert.deepEqual(formatMedStackProgress({{ slot: "weekly", total_count: 2, taken_count: 0, due_today: true }}), {{ text: "0 of 2 taken · Due today", tone: "warm" }});
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node med helper check failed: {res.stderr}"
+
+
+def test_editorial_badge_pill_system_and_lab_actions_nowrap() -> None:
+    import re
+    import subprocess
+
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    app_js = read_all_static_js(static_dir)
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    comp_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    tokens_css = (UI_STATIC_DIR / "tokens.css").read_text(encoding="utf-8")
+
+    # 1. Type A / B compact 6px editorial badges (via shared toolbox-ui chassis)
+    assert "padding-block: 0.42rem;" not in css
+    pill_match = re.search(r"(?m)\.badge,\s*\.tb-badge,\s*\.pill\s*\{([^}]*)\}", comp_css)
+    assert pill_match, ".pill rule missing in shared components.css"
+    pill_block = pill_match.group(1)
+    for decl in (
+        "border-radius: var(--radius-xs);",
+        "font-size: 0.75rem;",
+        "font-weight: 600;",
+        "line-height: 1.2;",
+        "padding: 0.2rem 0.5rem;",
+        "white-space: nowrap;",
+    ):
+        assert decl in pill_block, f"Missing {decl!r} in shared .pill"
+    assert "border-radius: 999px;" not in pill_block
+    assert "--radius-xs: 6px;" in tokens_css
+    assert "color-mix(in oklab, var(--ok) 12%, var(--surface))" in tokens_css
+    assert "color-mix(in oklab, var(--warm) 12%, var(--surface))" in tokens_css
+    assert "color-mix(in oklab, var(--danger) 12%, var(--surface))" in tokens_css
+
+    for cls in (".pill-ok", ".pill-warn", ".pill-danger", ".pill-accent"):
+        assert cls in comp_css, f"{cls} missing in shared components.css"
+
+    # Interactive chips use crisp 6px radius (not 999px)
+    for sel in (".step-chip", ".frequent-chip"):
+        m = re.search(rf"(?m)^\s*{re.escape(sel)}\s*\{{([^}}]*)\}}", css)
+        assert m, f"{sel} missing in styles.css"
+        assert "border-radius: 6px;" in m.group(1), f"{sel} must use border-radius: 6px"
+        assert "border-radius: 999px;" not in m.group(1), f"{sel} must not use 999px"
+
+    # Type C optically dead-center numeric counter in shared components.css
+    count_match = re.search(r"(?m)\.tb-count,\s*\.tab-badge,\s*\.count-pill\s*\{([^}]*)\}", comp_css)
+    assert count_match, ".tb-count / .tab-badge rule missing in shared components.css"
+    for decl in ("display: inline-grid;", "place-items: center;", "border-radius: 999px;"):
+        assert decl in count_match.group(1)
+
+    # Optical trim rules inside @supports (text-box: trim-both cap alphabetic)
+    assert "padding-block: 0.28rem;" in comp_css
+    assert ".pill:has(*) > span:not(.truncate)" in comp_css
+    assert ".tl-type-label" in css
+
+    # 2. Labs table action cell never wraps vertically
+    assert 'tdAct.className = "lab-actions";' in app_js
+    assert 'actWrap.className = "lab-actions-group";' in app_js
+    act_group = re.search(r"(?m)^\s*\.lab-actions-group\s*\{([^}]*)\}", css)
+    assert act_group, ".lab-actions-group missing in styles.css"
+    for decl in (
+        "display: flex;",
+        "align-items: center;",
+        "justify-content: flex-end;",
+        "gap: 0.35rem;",
+        "flex-wrap: nowrap;",
+        "white-space: nowrap;",
+    ):
+        assert decl in act_group.group(1), f"Missing {decl!r} in .lab-actions-group"
+
+    # 3. Lab flag Title Case formatting & tone mapping via Node
+    format_uri = (static_dir / "js" / "format.js").resolve().as_uri()
+    node_check = f"""
+import assert from "node:assert/strict";
+import {{
+  formatLabFlagLabel,
+  getLabFlagToneClass,
+  formatStatusLabel,
+}} from {format_uri!r};
+assert.equal(formatLabFlagLabel("normal"), "Normal");
+assert.equal(formatLabFlagLabel(""), "Normal");
+assert.equal(formatLabFlagLabel("high"), "High");
+assert.equal(formatLabFlagLabel("low"), "Low");
+assert.equal(formatLabFlagLabel("critical"), "Critical");
+assert.equal(formatLabFlagLabel("borderline"), "Borderline");
+assert.equal(formatLabFlagLabel("abnormal"), "Abnormal");
+assert.equal(getLabFlagToneClass("normal"), "pill-ok");
+assert.equal(getLabFlagToneClass("high"), "pill-warn");
+assert.equal(getLabFlagToneClass("low"), "pill-warn");
+assert.equal(getLabFlagToneClass("borderline"), "pill-warn");
+assert.equal(getLabFlagToneClass("abnormal"), "pill-danger");
+assert.equal(getLabFlagToneClass("critical"), "pill-danger");
+assert.equal(formatStatusLabel("paused"), "Paused");
+assert.equal(formatStatusLabel("archived"), "Archived");
+assert.equal(formatStatusLabel("playbook"), "Habit");
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", node_check], capture_output=True, text=True, check=False)
+    assert res.returncode == 0, f"Node badge helper check failed: {res.stderr}"
+
+
+def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    app_js = read_all_static_js(static_dir)
+
+    # Visible 'Gentle Nudges' and 'Quick Repeat' headings removed while retaining accessible group labels
+    assert "Gentle Nudges" not in html
+    assert "Quick Repeat" not in html
+    assert "frequent-chips-label" not in html
+    assert ".frequent-chips-label" not in css
+    assert 'id="omni-nudges" class="omni-nudges h-scroll-fade" role="group" aria-label="Gentle daily reminders"' in html
+    assert 'id="frequent-chips" class="frequent-chips h-scroll-fade" role="group" aria-label="Frequent quick-repeat entries"' in html
+
+    # Busy feedback markup: topbar activity bar, Omni-Log progress bar, busy pill + elapsed timer, submit button spinner
+    for dom_id in (
+        'id="app-busy-bar"',
+        'id="omni-card"',
+        'id="omni-progress"',
+        'id="omni-feedback-slot"',
+        'id="omni-busy-pill"',
+        'id="omni-busy-text"',
+        'id="omni-busy-elapsed"',
+        'id="omni-submit-label"',
+    ):
+        assert dom_id in html, f"Missing {dom_id} in index.html"
+
+    # Modern Web Guidance <progress> spinner + slim bar CSS contracts
+    assert "progress.loading-spinner:indeterminate" in css
+    assert "@supports (background-clip: border-area)" in css
+    assert "@supports not (background-clip: border-area)" in css
+    assert ".busy-progress-bar::-webkit-progress-value" in css
+    assert ".busy-progress-bar::-moz-progress-bar" in css
+    assert ".busy-progress-bar:dir(rtl)" in css
+    assert "--_used-spinner-duration: 6s;" in css
+    assert "--progress-bar-indeterminate-animation-duration: 10s;" in css
+    assert "forced-color-adjust: none;" in css
+
+    # JS wiring: re-entry guard, Omni-Log busy lifecycle, global busy bar, button & chip busy helpers
+    for sym in (
+        "function setOmniBusy(",
+        "function updateOmniBusy(",
+        "function setOmniStatus(",
+        "function beginAppBusy(",
+        "function endAppBusy(",
+        "function setButtonBusy(",
+        "function setChipBusy(",
+        "if (_omniBusy) return;",
+    ):
+        assert sym in app_js, f"Missing {sym} in app.js"
+
+    # Offline queue sync feedback uses a calm auto-dismissing toast rather than persistent Omni-Log text
+    assert 'showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 })' in app_js
+    assert 'Synced ${synced} queued log${synced > 1 ? "s" : ""}!' not in app_js

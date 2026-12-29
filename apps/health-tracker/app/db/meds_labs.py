@@ -1,0 +1,336 @@
+"""Medications, medication events, and lab results persistence."""
+
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from app.db.schema import BaseDatabase, new_id, utc_now
+
+
+class MedsLabsMixin(BaseDatabase):
+    # ── Medications & Supplements ─────────────────────────────────────────────
+
+    def create_med(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now()
+        mid = data.get("id") or new_id("med")
+        slot = str(data.get("schedule_slot") or "morning").strip().lower()
+        sched_day = str(data.get("schedule_day") or "").strip().lower() if slot == "weekly" else ""
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO med_regimen (
+                    id, user_id, name, kind, dose, schedule_slot, schedule_day, active,
+                    started_on, ended_on, change_note, notes, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    mid,
+                    user_id,
+                    str(data.get("name") or "").strip()[:120],
+                    str(data.get("kind") or "medication"),
+                    str(data.get("dose") or "").strip()[:80],
+                    slot,
+                    sched_day[:16],
+                    1 if data.get("active", True) else 0,
+                    str(data.get("started_on") or date.today().isoformat())[:10],
+                    str(data.get("ended_on") or "")[:10],
+                    str(data.get("change_note") or "")[:300],
+                    str(data.get("notes") or "")[:1000],
+                    1 if data.get("is_sample") else 0,
+                    now,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM med_regimen WHERE id = ? AND user_id = ?", (mid, user_id)).fetchone()
+            d = dict(row)
+            d["active"] = bool(d["active"])
+            return d
+
+    def list_meds(self, user_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM med_regimen WHERE user_id = ? ORDER BY active DESC, schedule_slot ASC, name ASC",
+                (user_id,),
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                d["active"] = bool(d["active"])
+                out.append(d)
+            return out
+
+    def update_med(self, user_id: str, med_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {
+            "name",
+            "kind",
+            "dose",
+            "schedule_slot",
+            "schedule_day",
+            "active",
+            "started_on",
+            "ended_on",
+            "change_note",
+            "notes",
+        }
+        cols: list[str] = []
+        vals: list[Any] = []
+        for k, v in updates.items():
+            if k not in allowed:
+                continue
+            if k == "active":
+                cols.append("active = ?")
+                vals.append(1 if v else 0)
+            else:
+                cols.append(f"{k} = ?")
+                vals.append(v)
+        if not cols:
+            return None
+        cols.append("updated_at = ?")
+        vals.append(utc_now())
+        vals.extend([med_id, user_id])
+        with self.connect() as conn:
+            cur = conn.execute(f"UPDATE med_regimen SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals)
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM med_regimen WHERE id = ? AND user_id = ?", (med_id, user_id)).fetchone()
+            d = dict(row)
+            d["active"] = bool(d["active"])
+            return d
+
+    def delete_med(self, user_id: str, med_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM med_regimen WHERE id = ? AND user_id = ?", (med_id, user_id))
+            return cur.rowcount > 0
+
+    def log_med_event(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now()
+        ev_id = data.get("id") or new_id("mev")
+        local_date = str(data.get("local_date") or date.today().isoformat())[:10]
+        taken_at = str(data.get("taken_at") or f"{local_date}T08:00")
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO med_events (
+                    id, user_id, regimen_id, med_name, dose, schedule_slot,
+                    local_date, taken_at, status, notes, is_sample, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev_id,
+                    user_id,
+                    data.get("regimen_id"),
+                    str(data.get("med_name") or "").strip()[:120],
+                    str(data.get("dose") or "").strip()[:80],
+                    str(data.get("schedule_slot") or "prn"),
+                    local_date,
+                    taken_at,
+                    str(data.get("status") or "taken"),
+                    str(data.get("notes") or "")[:500],
+                    1 if data.get("is_sample") else 0,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM med_events WHERE id = ? AND user_id = ?", (ev_id, user_id)).fetchone()
+            return dict(row)
+
+    def log_med_stack(
+        self,
+        user_id: str,
+        *,
+        schedule_slot: str,
+        local_date: str,
+        taken_at: str,
+        schedule_day: str = "",
+    ) -> list[dict[str, Any]]:
+        now = utc_now()
+        created: list[dict[str, Any]] = []
+        with self.connect() as conn:
+            if schedule_slot == "weekly" and schedule_day:
+                meds = conn.execute(
+                    "SELECT * FROM med_regimen WHERE user_id = ? AND active = 1 "
+                    "AND schedule_slot = 'weekly' AND lower(schedule_day) = ?",
+                    (user_id, schedule_day.strip().lower()),
+                ).fetchall()
+            else:
+                meds = conn.execute(
+                    "SELECT * FROM med_regimen WHERE user_id = ? AND active = 1 AND schedule_slot = ?",
+                    (user_id, schedule_slot),
+                ).fetchall()
+            for m in meds:
+                exists = conn.execute(
+                    "SELECT * FROM med_events WHERE user_id = ? AND regimen_id = ? AND local_date = ?",
+                    (user_id, m["id"], local_date),
+                ).fetchone()
+                if exists:
+                    created.append(dict(exists))
+                    continue
+                ev_id = new_id("mev")
+                conn.execute(
+                    """
+                    INSERT INTO med_events (
+                        id, user_id, regimen_id, med_name, dose, schedule_slot,
+                        local_date, taken_at, status, notes, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'taken', '', ?)
+                    """,
+                    (ev_id, user_id, m["id"], m["name"], m["dose"], schedule_slot, local_date, taken_at, now),
+                )
+                row = conn.execute("SELECT * FROM med_events WHERE id = ?", (ev_id,)).fetchone()
+                created.append(dict(row))
+        return created
+
+    def list_med_events(
+        self,
+        user_id: str,
+        *,
+        start_date: str | None = None,
+        end_date: str | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        clauses = ["user_id = ?"]
+        params: list[Any] = [user_id]
+        if start_date:
+            clauses.append("local_date >= ?")
+            params.append(start_date)
+        if end_date:
+            clauses.append("local_date <= ?")
+            params.append(end_date)
+        params.append(max(1, min(limit, 2000)))
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM med_events WHERE {' AND '.join(clauses)} "
+                "ORDER BY local_date DESC, taken_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def delete_med_event(self, user_id: str, event_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM med_events WHERE id = ? AND user_id = ?", (event_id, user_id))
+            return cur.rowcount > 0
+
+    # ── Labs ──────────────────────────────────────────────────────────────────
+
+    def create_lab(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now()
+        lid = data.get("id") or new_id("lab")
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO lab_results (
+                    id, user_id, test_date, panel_name, biomarker, value_num, value_text,
+                    unit, ref_low, ref_high, flag, attachment_name, notes, is_sample, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    lid,
+                    user_id,
+                    str(data.get("test_date") or date.today().isoformat())[:10],
+                    str(data.get("panel_name") or "General")[:100],
+                    str(data.get("biomarker") or "").strip()[:120],
+                    data.get("value_num"),
+                    str(data.get("value_text") or "")[:80],
+                    str(data.get("unit") or "")[:40],
+                    data.get("ref_low"),
+                    data.get("ref_high"),
+                    str(data.get("flag") or "normal"),
+                    str(data.get("attachment_name") or "")[:200],
+                    str(data.get("notes") or "")[:500],
+                    1 if data.get("is_sample") else 0,
+                    now,
+                ),
+            )
+            row = conn.execute("SELECT * FROM lab_results WHERE id = ? AND user_id = ?", (lid, user_id)).fetchone()
+            return dict(row)
+
+    def list_labs(self, user_id: str, limit: int = 300) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM lab_results WHERE user_id = ? ORDER BY test_date DESC, panel_name ASC, biomarker ASC LIMIT ?",
+                (user_id, max(1, min(limit, 1000))),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    def update_lab(self, user_id: str, lab_id: str, updates: dict[str, Any]) -> dict[str, Any] | None:
+        allowed = {
+            "test_date",
+            "panel_name",
+            "biomarker",
+            "value_num",
+            "value_text",
+            "unit",
+            "ref_low",
+            "ref_high",
+            "flag",
+            "attachment_name",
+            "notes",
+        }
+        cols: list[str] = []
+        vals: list[Any] = []
+        for k, v in updates.items():
+            if k not in allowed:
+                continue
+            cols.append(f"{k} = ?")
+            vals.append(v)
+        if not cols:
+            return None
+        vals.extend([lab_id, user_id])
+        with self.connect() as conn:
+            cur = conn.execute(f"UPDATE lab_results SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals)
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM lab_results WHERE id = ? AND user_id = ?", (lab_id, user_id)).fetchone()
+            return dict(row) if row else None
+
+    def upsert_parsed_lab(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
+        """Insert a parsed lab result, updating in place if the exact (date, panel, biomarker) already exists."""
+        test_date = str(data.get("test_date") or date.today().isoformat())[:10]
+        panel_name = str(data.get("panel_name") or "General").strip()[:100]
+        biomarker = str(data.get("biomarker") or "").strip()[:120]
+        with self.connect() as conn:
+            existing = conn.execute(
+                """
+                SELECT id FROM lab_results
+                WHERE user_id = ? AND test_date = ? AND lower(biomarker) = lower(?)
+                  AND (lower(panel_name) = lower(?) OR value_text = '')
+                ORDER BY created_at DESC LIMIT 1
+                """,
+                (user_id, test_date, biomarker, panel_name),
+            ).fetchone()
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE lab_results
+                    SET panel_name = ?, biomarker = ?, value_num = ?, value_text = ?,
+                        unit = ?, ref_low = ?, ref_high = ?, flag = ?,
+                        attachment_name = CASE WHEN ? != '' THEN ? ELSE attachment_name END,
+                        notes = ?, is_sample = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        panel_name,
+                        biomarker,
+                        data.get("value_num"),
+                        str(data.get("value_text") or "")[:80],
+                        str(data.get("unit") or "")[:40],
+                        data.get("ref_low"),
+                        data.get("ref_high"),
+                        str(data.get("flag") or "normal"),
+                        str(data.get("attachment_name") or "")[:200],
+                        str(data.get("attachment_name") or "")[:200],
+                        str(data.get("notes") or "")[:500],
+                        1 if data.get("is_sample") else 0,
+                        existing["id"],
+                        user_id,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM lab_results WHERE id = ? AND user_id = ?", (existing["id"], user_id)
+                ).fetchone()
+                return dict(row)
+        return self.create_lab(user_id, data)
+
+    def delete_lab(self, user_id: str, lab_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute("DELETE FROM lab_results WHERE id = ? AND user_id = ?", (lab_id, user_id))
+            return cur.rowcount > 0

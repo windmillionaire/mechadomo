@@ -4,14 +4,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+from conftest import APP_DIR, make_settings
 from fastapi.testclient import TestClient
 
-from app.config import Settings
 from app.main import create_health_app
 from toolbox_core.testing import assert_toolbox_app_contract
 from toolbox_core.ui import UI_STATIC_DIR, get_ui_version_hash
-
-APP_DIR = Path(__file__).resolve().parents[1]
 
 
 class _ContractFakeRunner:
@@ -41,30 +39,8 @@ class _ContractFakeRunner:
         }
 
 
-def _make_contract_settings(tmp_path: Path) -> Settings:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return Settings(
-        root_dir=tmp_path,
-        data_dir=data_dir,
-        health_origin="http://127.0.0.1:8120",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="fake-client",
-        app_secret_key="test-secret-key-very-long-123456",
-        admin_emails=frozenset({"admin@example.com"}),
-        member_emails=frozenset({"member@example.com"}),
-        gemini_api_key="fake-key",
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-high",
-        admin_default_effort="high",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "admin-gemini",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "last-active",
-        dev_bypass_email="admin@example.com",
-    )
+def _make_contract_settings(tmp_path: Path):
+    return make_settings(tmp_path)
 
 
 def test_health_full_13_point_toolbox_contract() -> None:
