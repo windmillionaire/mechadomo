@@ -1,23 +1,23 @@
 # Personal Toolbox
 
-A private, self-hosted personal software platform and suite of **13 AI-powered web apps** for individuals and households — built on a single shared backend, UI kit, and sandboxed AI agent chassis.
+A private, self-hosted personal software platform and suite of **12 AI-powered web apps** for individuals and households — built on a single shared backend, UI kit, and sandboxed AI agent chassis.
 
-Install one app, run all 13, or ask your coding agent to scaffold a brand-new app of your own in minutes without wiring up auth, theming, dark mode, AI streaming, routing, or backups from scratch.
+Install one app, run all 12, or ask your coding agent to scaffold a brand-new app of your own in minutes without wiring up auth, theming, dark mode, AI streaming, routing, or backups from scratch.
 
 ---
 
 ## Why It's Built This Way
 
-- **One shared chassis, zero app boilerplate (`packages/toolbox-core`):** Every app plugs into the same Python backend library, zero-build Editorial Jewel UI kit (`toolbox_core.ui`), and shared sandboxed AI agent kernel (`ToolboxAgentRunner`), with `ProposalRegistry` 1-click Apply/10s Undo proposal cards across all 11 Advisor apps (and the 3-pane Studio workspace pattern in Study Studio & Travel Planner). Google Sign-In, allowlists, CSRF protection, automatic light/dark mode, a unified topbar with the `⊞` Suite Switcher, Docker sandboxing, and reusable offline PWA queue/service-worker helpers (`createOfflineQueue` / `sw_response()`) come built in.
-- **Easy to extend without fighting plumbing:** Run `./setup.sh scaffold <key> --name "..."` (or ask your AI coding agent using the bundled `.agents/skills/`) to create a new local app registered in gitignored `catalog.local.json` — inheriting the design system immediately so `./setup.sh install` wires its `systemd --user` unit, Cloudflare Tunnel config, Wake Portal catalog accent, and WAL-safe backups with zero `git pull` merge conflicts. Custom bank CSV parsers, AI prompt overrides (`data/custom_prompt.md`), and personal connectors follow the same upgrade-safe pattern.
+- **One shared chassis, zero app boilerplate (`packages/toolbox-core`):** Every app plugs into the same Python backend library, zero-build Editorial Jewel UI kit (`toolbox_core.ui`), and shared sandboxed AI agent kernel (`ToolboxAgentRunner`), with `ProposalRegistry` 1-click Apply/10s Undo proposal cards across all 10 Advisor apps (and the 3-pane Studio workspace pattern in Study Studio & Travel Planner). Google Sign-In, allowlists, CSRF protection, automatic light/dark mode, a unified topbar with the `⊞` Suite Switcher, Docker sandboxing, and reusable offline PWA queue/service-worker helpers (`createOfflineQueue` / `sw_response()`) come built in.
+- **Easy to extend without fighting plumbing:** Run `./setup.sh scaffold <key> --name "..."` (or ask your AI coding agent using the bundled `.agents/skills/`) to create a new personal app under gitignored `apps-local/<key>/` registered in `catalog.local.json` — inheriting the design system immediately so `./setup.sh install` wires its `systemd --user` unit, Cloudflare Tunnel config, Wake Portal catalog accent, and WAL-safe backups (including local-app source code) with zero `./setup.sh update` / `git pull` merge conflicts. Custom bank CSV parsers, AI prompt overrides (`data/custom_prompt.md`), and personal connectors follow the same upgrade-safe pattern.
 - **Secret-safe, AI-assisted self-hosting:** Paste one prompt into any local coding agent (Antigravity, Claude Code, Codex, Cursor, Copilot, or Gemini CLI) to install or extend the repo. Non-secret settings stay in `.setup/answers.json`, while API keys and OAuth IDs go through a temporary `127.0.0.1` browser vault (`./setup.sh secrets`) — never into chat transcripts or tracked files. Runs rootless on Linux via `systemd --user`, from a `$0/mo` spare mini PC up to an auto-sleeping GCE VM (`~$2–$8/mo`) behind the optional Cloud Run Wake Portal.
-- **13 opinionated default apps that share context:** Each app runs on its own localhost port(s) with its own isolated SQLite database and distinct jewel accent, and sibling apps can exchange read-only context over localhost bridges (`portfolio` → `spending` & `giving`; `portfolio` + `giving` + `spending` → `tax`).
+- **12 opinionated default apps that share context:** Each app runs on its own localhost port(s) with its own isolated SQLite database and distinct jewel accent, and sibling or local apps can exchange read-only context over localhost bridges (`portfolio` → `spending` & `giving`; `portfolio`, `spending`, and `giving` also expose `/internal/context` for your own `apps-local/` apps).
 
 ---
 
 ## A Quick Look
 
-All 13 apps share the same zero-build UI chassis, automatic OS light/dark theme, and `⊞` Suite Switcher — pairing 1-click Apply/10s Undo AI Advisors (11 apps) or 3-pane Studios (Study Studio & Travel Planner) with each app's own Editorial Jewel accent. *(Screenshots below use 100% synthetic data.)*
+All 12 apps share the same zero-build UI chassis, automatic OS light/dark theme, and `⊞` Suite Switcher — pairing 1-click Apply/10s Undo AI Advisors (10 apps) or 3-pane Studios (Study Studio & Travel Planner) with each app's own Editorial Jewel accent. *(Screenshots below use 100% synthetic data.)*
 
 <table>
   <tr>
@@ -43,7 +43,7 @@ All 13 apps share the same zero-build UI chassis, automatic OS light/dark theme,
 
 ---
 
-## The 13 Included Apps
+## The 12 Included Apps
 
 Click any app for features, bridges, and details — or run `./setup.sh catalog --json` to inspect [`catalog.json`](catalog.json) (+ optional local `catalog.local.json`).
 
@@ -51,10 +51,9 @@ Click any app for features, bridges, and details — or run `./setup.sh catalog 
 
 | | App | What It Does |
 | :---: | :--- | :--- |
-| <img src="apps/portfolio-planner/app/static/icon.svg" width="24" height="24" alt="" /> | [**Portfolio Planner**](apps/portfolio-planner/README.md) | Privacy-first asset allocation, tax-aware trade checklists & TLH/DAF opportunities, What-If/flyer sizing, optional Tiingo/yfinance quotes, and AI Portfolio Advisor. *(Bridges to Spending, Giving & Tax.)* |
-| <img src="apps/spending-tracker/app/static/icon.svg" width="24" height="24" alt="" /> | [**Spending Tracker**](apps/spending-tracker/README.md) | Local CSV personal & business spending ledger, parallel AI merchant categorizer, 2-stage duplicate detector, drop-in custom bank parser hooks, and AI Finance Advisor. *(Bridges to Tax.)* |
-| <img src="apps/giving-planner/app/static/icon.svg" width="24" height="24" alt="" /> | [**Giving Planner**](apps/giving-planner/README.md) | DAF & charitable giving portfolio, Schwab CSV history import + custom DAF hooks, keyless IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor. *(Bridges to Tax.)* |
-| <img src="apps/tax-checkup/app/static/icon.svg" width="24" height="24" alt="" /> | [**Tax Checkup**](apps/tax-checkup/README.md) | Deterministic Federal + CA/NY/NYC 1040 workbench, itemizer & DAF bunching lab, CA→NYC move planner, hobby LLC shield, prior-year return importer, PII-scrubbed digital PDF intake, and AI Tax Advisor. |
+| <img src="apps/portfolio-planner/app/static/icon.svg" width="24" height="24" alt="" /> | [**Portfolio Planner**](apps/portfolio-planner/README.md) | Privacy-first asset allocation, tax-aware trade checklists & TLH/DAF opportunities, What-If/flyer sizing, optional Tiingo/yfinance quotes, and AI Portfolio Advisor. *(Bridges to Spending, Giving & local apps.)* |
+| <img src="apps/spending-tracker/app/static/icon.svg" width="24" height="24" alt="" /> | [**Spending Tracker**](apps/spending-tracker/README.md) | Local CSV personal & business spending ledger, parallel AI merchant categorizer, 2-stage duplicate detector, drop-in custom bank parser hooks, and AI Finance Advisor. *(Exposes `/internal/context` bridge.)* |
+| <img src="apps/giving-planner/app/static/icon.svg" width="24" height="24" alt="" /> | [**Giving Planner**](apps/giving-planner/README.md) | DAF & charitable giving portfolio, Schwab CSV history import + custom DAF hooks, keyless IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor. *(Exposes `/internal/context` bridge.)* |
 
 ### Learning & Discovery
 
@@ -141,9 +140,9 @@ All apps run without a GPU on any Linux machine with **4 GB+ RAM** and Docker (P
 ./setup.sh reload --app <key>                    # Safely reload a running app service
 ./setup.sh users add family@gmail.com            # Live-reload local allowlist user management
 ./setup.sh secrets                               # One-shot 127.0.0.1 browser credential vault
-./setup.sh scaffold notes --name "Notes"         # Scaffold a new local app into catalog.local.json
+./setup.sh scaffold notes --name "Notes"         # Scaffold a private app in apps-local/ + catalog.local.json
 ./setup.sh deploy --json                         # Print exact Cloud Run / Worker / Tunnel deploy commands
-./setup.sh backup                                # WAL-safe SQLite + uploads + overlay backup
+./setup.sh backup                                # WAL-safe SQLite + uploads + local-app source + overlay backup
 ./setup.sh restore --from <src> --dry-run        # Preview a backup restore without modifying data
 ./setup.sh update                                # Pre-update snapshot -> git pull -> deps/tests -> restart systemd
 ./setup.sh test [--app <key>] --json             # Run ruff, node --check, and pytest

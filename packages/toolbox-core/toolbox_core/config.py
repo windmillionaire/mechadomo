@@ -125,15 +125,6 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
         "port": 8150,
         "order": 8,
     },
-    "tax": {
-        "name": "Tax Checkup",
-        "group": "advisor",
-        "accent_light": "#96233a",
-        "accent_dark": "#f08da0",
-        "subdomain": "tax",
-        "port": 8160,
-        "order": 9,
-    },
     "decisions": {
         "name": "Decisions",
         "group": "advisor",

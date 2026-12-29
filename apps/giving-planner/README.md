@@ -15,6 +15,6 @@ Donor-Advised Fund (DAF) and charitable giving portfolio, keyless IRS Form 990 l
 ## Details
 
 - **Catalog key / port:** `giving` (`127.0.0.1:8150`)
-- **Cross-app bridges:** Consumes **Portfolio Planner**; provides read-only context (`/internal/context`) to **Tax Checkup**.
+- **Cross-app bridges:** Consumes **Portfolio Planner**; exposes read-only context (`/internal/context`) for sibling or local `apps-local/` apps.
 - **Customization:** Drop-in DAF CSV parser hooks (`./setup.sh customize`), `data/custom_prompt.md`, and cause buckets / giving thesis (`apply-config`).
 - **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app giving --json`).

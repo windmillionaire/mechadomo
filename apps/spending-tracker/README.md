@@ -15,6 +15,6 @@ Privacy-first personal & business (LLC) spending ledger, parallel AI merchant ca
 ## Details
 
 - **Catalog key / port:** `spending` (`127.0.0.1:8110`)
-- **Cross-app bridges:** Consumes **Portfolio Planner**; provides read-only context (`/internal/context`) to **Tax Checkup**.
+- **Cross-app bridges:** Consumes **Portfolio Planner**; exposes read-only context (`/internal/context`) for sibling or local `apps-local/` apps.
 - **Customization:** Privacy-safe bank CSV parser scaffolding (`./setup.sh customize inspect-csv|scaffold|dry-run`), `data/custom_prompt.md`, and category/business config (`apply-config`).
 - **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app spending --json`).

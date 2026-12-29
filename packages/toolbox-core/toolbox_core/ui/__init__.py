@@ -127,14 +127,6 @@ _CURATED_APP_ACCENTS: dict[str, dict[str, str]] = {
         "fg_light": "#ffffff",
         "fg_dark": "#142104",
     },
-    "tax": {
-        "name": "Tax Checkup",
-        "hue": "Garnet Crimson",
-        "light": "#96233a",
-        "dark": "#f08da0",
-        "fg_light": "#ffffff",
-        "fg_dark": "#290910",
-    },
     "decisions": {
         "name": "Decisions",
         "hue": "Cerulean Cyan",

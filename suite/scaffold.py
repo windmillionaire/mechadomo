@@ -15,7 +15,7 @@ _RESERVED_APP_KEYS = frozenset(
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 VALID_TEMPLATES: tuple[str, ...] = ("advisor", "studio", "minimal")
 
-# Fresh Editorial Jewel palette — 100% unused by all 13 built-in catalog.json apps;
+# Fresh Editorial Jewel palette — 100% unused by all 12 built-in catalog.json apps;
 # every pair verified >= 6.5:1 WCAG AA/AAA on #ffffff, #f8f7f4, #1b1e23, and dark_fg.
 _JEWEL_PALETTE: tuple[tuple[str, str, str, str], ...] = (
     ("Slate Teal", "#2b5b6c", "#84c5db", "#0a1e26"),
@@ -1072,6 +1072,42 @@ def test_dev_bypass_bootstrap_and_crud(tmp_path: Path) -> None:
 {crud}{prop_test}'''
 
 
+_APPS_LOCAL_GITIGNORE = """# Local private Toolbox apps (safe to `git init` this folder as a private repo)
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+.env
+.env.*
+!.env.example
+.setup/
+data/
+ops/generated/
+*/.venv/
+*/.env
+*/.env.*
+!*/.env.example
+*/.setup/
+*/data/
+*/ops/generated/
+*/.pytest_cache/
+*/.ruff_cache/
+*/*.egg-info/
+.DS_Store
+"""
+
+
+def _ensure_apps_local_gitignore(root: Path) -> None:
+    """Create a secret-safe `.gitignore` inside `apps-local/` if absent (for optional private Git repos)."""
+    apps_local_dir = root / "apps-local"
+    apps_local_dir.mkdir(parents=True, exist_ok=True)
+    gi_path = apps_local_dir / ".gitignore"
+    if not gi_path.exists():
+        gi_path.write_text(_APPS_LOCAL_GITIGNORE, encoding="utf-8")
+
+
 def scaffold_app(
     root_dir: Path,
     key: str,
@@ -1085,8 +1121,9 @@ def scaffold_app(
     accent_name: str | None = None,
     register_local: bool = True,
     template: str = "advisor",
+    tracked: bool = False,
 ) -> dict[str, Any]:
-    """Scaffold a new toolbox_core-backed app under apps/<key>/ and register in catalog.local.json."""
+    """Scaffold a new toolbox_core-backed app under `apps-local/<key>/` (or `apps/<key>/` if `tracked=True`) and register in `catalog.local.json`."""
     root = root_dir.resolve()
     norm_key = key.strip().lower()
     if not APP_KEY_RE.match(norm_key) or norm_key in _RESERVED_APP_KEYS:
@@ -1105,9 +1142,13 @@ def scaffold_app(
     if norm_key in cat.apps:
         raise ValueError(f"App key {norm_key!r} already exists in the catalog.")
 
-    app_dir = root / "apps" / norm_key
+    base_folder = "apps" if tracked else "apps-local"
+    rel_app_path = f"{base_folder}/{norm_key}"
+    app_dir = root / base_folder / norm_key
     if app_dir.exists():
         raise ValueError(f"App directory already exists: {app_dir}")
+    if not tracked:
+        _ensure_apps_local_gitignore(root)
 
     used_ports: set[int] = set()
     used_lights: set[str] = set()
@@ -1175,7 +1216,7 @@ def scaffold_app(
         "name": clean_name,
         "tagline": clean_tagline,
         "category": clean_category,
-        "path": f"apps/{norm_key}",
+        "path": rel_app_path,
         "group": "studio" if norm_template == "studio" else "advisor",
         "accent": {"name": chosen_accent_name, "light": chosen_light, "dark": chosen_dark},
         "ports": {"main": chosen_port},
@@ -1220,7 +1261,8 @@ def scaffold_app(
         "key": norm_key,
         "name": clean_name,
         "template": norm_template,
-        "path": f"apps/{norm_key}",
+        "tracked": tracked,
+        "path": rel_app_path,
         "port": chosen_port,
         "accent": {"name": chosen_accent_name, "light": chosen_light, "dark": chosen_dark},
         "registered_in": str(local_catalog_path) if registered else "",

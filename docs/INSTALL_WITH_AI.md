@@ -74,7 +74,7 @@ Follow these safety rules strictly and keep the conversation friendly and paced 
    - `"status": "needs_input"` → ask for `missing_fields`, update `.setup/answers.json`, and rerun.
    - `"status": "needs_action"` → walk the user through the exact command(s) in `instructions` (for example, auditing and running `sudo ops/generated/apply-host.sh` once), then rerun `resume_command` (live host state is re-checked automatically).
 7. **Guide the one-shot localhost browser vault:** When credentials are needed, the vault prints its `http://127.0.0.1:<port>/vault/<token>` URL. Explain the sections shown, remind the user to copy **every listed Authorized JavaScript origin** into Google Auth Platform (**External** audience → **Web application** client — no redirect URI or Google verification review needed for basic Google Identity Services ID-token sign-in), and note SSH port-forwarding (`ssh -L <PORT>:127.0.0.1:<PORT> <user>@<host>`) if installing remotely without Remote-SSH auto-forwarding.
-8. **Offer immediate app customization:** Once `./setup.sh doctor --json` reports `"ok": true`, if the user enabled `spending`, `portfolio`, or `giving` (or wants custom prompts/tax rules), offer to tailor them right away following [CUSTOMIZATION.md](CUSTOMIZATION.md)!
+8. **Offer immediate app customization:** Once `./setup.sh doctor --json` reports `"ok": true`, if the user enabled `spending`, `portfolio`, or `giving` (or wants custom prompts or local apps), offer to tailor them right away following [CUSTOMIZATION.md](CUSTOMIZATION.md)!
 
 ## Non-Secret `.setup/answers.json` Reference
 

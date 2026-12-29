@@ -38,7 +38,6 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "focus-lab",
         "language-lab",
         "giving-planner",
-        "tax-checkup",
         "decisions",
         "schedule",
         "learn",
@@ -294,23 +293,74 @@ def test_multiple_consumers_share_same_portfolio_bridge_token(tmp_path: Path) ->
     assert g_env["PORTFOLIO_BRIDGE_URL"] == "http://127.0.0.1:8100/internal/context"
 
 
-def test_tax_checkup_multi_bridge_wiring_and_weak_secret_replacement(tmp_path: Path) -> None:
+def test_local_app_multi_bridge_wiring_and_weak_secret_replacement(tmp_path: Path) -> None:
     assert "dev-only-giving-secret" in WEAK_APP_SECRETS
     assert "dev-only-tax-secret" in WEAK_APP_SECRETS
     assert is_configured_value("dev-only-giving-secret") is False
     assert is_configured_value("dev-only-tax-secret") is False
 
     root = _make_mini_toolbox(tmp_path)
+    (root / "apps-local" / "ledger").mkdir(parents=True)
+    (root / "catalog.local.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "ledger": {
+                        "name": "Ledger Summary",
+                        "tagline": "Local multi-bridge summary",
+                        "category": "finance",
+                        "path": "apps-local/ledger",
+                        "group": "advisor",
+                        "accent": {"name": "Garnet Crimson", "light": "#96233a", "dark": "#f08da0"},
+                        "ports": {"main": 8160},
+                        "subdomains": {"main": "ledger"},
+                        "env_prefix": "LEDGER",
+                        "origin_env": "LEDGER_ORIGIN",
+                        "port_env": "LEDGER_PORT",
+                        "run_module": "app.run_server",
+                        "service_name": "ledger",
+                        "runtime_dir": "ledger",
+                        "activity_env": "LEDGER_ACTIVITY_FILE",
+                        "dev_bypass_env": "LEDGER_DEV_BYPASS_EMAIL",
+                        "agent_image_env": "LEDGER_AGENT_IMAGE",
+                        "sandbox_network_env": "LEDGER_SANDBOX_NETWORK",
+                        "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+                        "optional_secrets": [],
+                        "consumes_bridges": [
+                            {
+                                "from_app": "portfolio",
+                                "url_env": "PORTFOLIO_BRIDGE_URL",
+                                "token_env": "PORTFOLIO_BRIDGE_TOKEN",
+                            },
+                            {
+                                "from_app": "giving",
+                                "url_env": "GIVING_BRIDGE_URL",
+                                "token_env": "GIVING_BRIDGE_TOKEN",
+                            },
+                            {
+                                "from_app": "spending",
+                                "url_env": "SPENDING_BRIDGE_URL",
+                                "token_env": "SPENDING_BRIDGE_TOKEN",
+                            },
+                        ],
+                        "backup": {"sqlite_db": "data/ledger.db", "include_globs": ["data/custom_*"], "exclude_globs": []},
+                        "customization_hooks": [],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
     # Seed weak defaults to verify installer rotates them automatically
     (root / "apps" / "giving-planner" / ".env").write_text("APP_SECRET_KEY=dev-only-giving-secret\n", encoding="utf-8")
-    (root / "apps" / "tax-checkup" / ".env").write_text("APP_SECRET_KEY=dev-only-tax-secret\n", encoding="utf-8")
+    (root / "apps-local" / "ledger" / ".env").write_text("APP_SECRET_KEY=dev-only-tax-secret\n", encoding="utf-8")
 
     allowlist_dir = tmp_path / "allowlists"
     answers_path = tmp_path / "answers.json"
     answers_path.write_text(
         json.dumps(
             {
-                "apps": ["portfolio", "spending", "giving", "tax"],
+                "apps": ["portfolio", "spending", "giving", "ledger"],
                 "hosting_mode": "domain",
                 "base_domain": "example.com",
                 "wake_mode": "none",
@@ -347,28 +397,28 @@ def test_tax_checkup_multi_bridge_wiring_and_weak_secret_replacement(tmp_path: P
     assert payload["bridges_wired"] == [
         "portfolio->spending",
         "portfolio->giving",
-        "portfolio->tax",
-        "giving->tax",
-        "spending->tax",
+        "portfolio->ledger",
+        "giving->ledger",
+        "spending->ledger",
     ]
 
     p_env = parse_env_file(root / "apps" / "portfolio-planner" / ".env")
     s_env = parse_env_file(root / "apps" / "spending-tracker" / ".env")
     g_env = parse_env_file(root / "apps" / "giving-planner" / ".env")
-    t_env = parse_env_file(root / "apps" / "tax-checkup" / ".env")
+    l_env = parse_env_file(root / "apps-local" / "ledger" / ".env")
 
     # Weak defaults replaced with unique 64-hex secrets
     assert len(g_env["APP_SECRET_KEY"]) == 64
-    assert len(t_env["APP_SECRET_KEY"]) == 64
-    assert g_env["APP_SECRET_KEY"] != t_env["APP_SECRET_KEY"]
+    assert len(l_env["APP_SECRET_KEY"]) == 64
+    assert g_env["APP_SECRET_KEY"] != l_env["APP_SECRET_KEY"]
 
-    # Tax Checkup wired to all three upstream bridges with matching tokens & URLs
-    assert t_env["PORTFOLIO_BRIDGE_URL"] == "http://127.0.0.1:8100/internal/context"
-    assert t_env["PORTFOLIO_BRIDGE_TOKEN"] == p_env["INTERNAL_CONTEXT_TOKEN"]
-    assert t_env["GIVING_BRIDGE_URL"] == "http://127.0.0.1:8150/internal/context"
-    assert t_env["GIVING_BRIDGE_TOKEN"] == g_env["INTERNAL_CONTEXT_TOKEN"]
-    assert t_env["SPENDING_BRIDGE_URL"] == "http://127.0.0.1:8110/internal/context"
-    assert t_env["SPENDING_BRIDGE_TOKEN"] == s_env["INTERNAL_CONTEXT_TOKEN"]
+    # Local app wired to all three upstream bridges with matching tokens & URLs
+    assert l_env["PORTFOLIO_BRIDGE_URL"] == "http://127.0.0.1:8100/internal/context"
+    assert l_env["PORTFOLIO_BRIDGE_TOKEN"] == p_env["INTERNAL_CONTEXT_TOKEN"]
+    assert l_env["GIVING_BRIDGE_URL"] == "http://127.0.0.1:8150/internal/context"
+    assert l_env["GIVING_BRIDGE_TOKEN"] == g_env["INTERNAL_CONTEXT_TOKEN"]
+    assert l_env["SPENDING_BRIDGE_URL"] == "http://127.0.0.1:8110/internal/context"
+    assert l_env["SPENDING_BRIDGE_TOKEN"] == s_env["INTERNAL_CONTEXT_TOKEN"]
 
 
 def test_switching_local_to_domain_clears_dev_bypass_even_when_omitted(tmp_path: Path) -> None:
@@ -378,7 +428,7 @@ def test_switching_local_to_domain_clears_dev_bypass_even_when_omitted(tmp_path:
     answers_local.write_text(
         json.dumps(
             {
-                "apps": ["study", "tax"],
+                "apps": ["study", "giving"],
                 "hosting_mode": "local",
                 "allowlist_dir": str(allowlist_dir),
                 "admin_emails": ["alice@example.com"],
@@ -411,14 +461,14 @@ def test_switching_local_to_domain_clears_dev_bypass_even_when_omitted(tmp_path:
     )
     assert code1 == EXIT_OK
     assert parse_env_file(root / "apps" / "study-studio" / ".env")["STUDY_DEV_BYPASS_EMAIL"] == "alice@example.com"
-    assert parse_env_file(root / "apps" / "tax-checkup" / ".env")["TAX_DEV_BYPASS_EMAIL"] == "alice@example.com"
+    assert parse_env_file(root / "apps" / "giving-planner" / ".env")["GIVING_DEV_BYPASS_EMAIL"] == "alice@example.com"
 
     # Switch to domain mode with local_dev_bypass omitted from answers.json
     answers_domain = tmp_path / "answers-domain.json"
     answers_domain.write_text(
         json.dumps(
             {
-                "apps": ["study", "tax"],
+                "apps": ["study", "giving"],
                 "hosting_mode": "domain",
                 "base_domain": "example.com",
                 "wake_mode": "none",
@@ -444,12 +494,12 @@ def test_switching_local_to_domain_clears_dev_bypass_even_when_omitted(tmp_path:
     )
     assert code2 == EXIT_OK
     study_env = parse_env_file(root / "apps" / "study-studio" / ".env")
-    tax_env = parse_env_file(root / "apps" / "tax-checkup" / ".env")
+    giving_env = parse_env_file(root / "apps" / "giving-planner" / ".env")
     assert study_env.get("STUDY_DEV_BYPASS_EMAIL", "") == ""
-    assert tax_env.get("TAX_DEV_BYPASS_EMAIL", "") == ""
+    assert giving_env.get("GIVING_DEV_BYPASS_EMAIL", "") == ""
 
-    doc = run_doctor(root, apps=["study", "tax"], check_runtime=False)
-    for app_key in ("study", "tax"):
+    doc = run_doctor(root, apps=["study", "giving"], check_runtime=False)
+    for app_key in ("study", "giving"):
         bypass_checks = [c for c in doc["apps"][app_key]["checks"] if c["name"] == "dev_bypass"]
         assert bypass_checks == []
 
@@ -1274,7 +1324,7 @@ def test_host_scripts_and_cloudflared_example() -> None:
 
     cf_example = (REPO_ROOT / "host" / "cloudflared-config.example.yml").read_text(encoding="utf-8")
     assert "app2" not in cf_example
-    for host in ("study.example.com", "artifacts.example.com", "portfolio.example.com", "spending.example.com", "tax.example.com"):
+    for host in ("study.example.com", "artifacts.example.com", "portfolio.example.com", "spending.example.com", "giving.example.com", "picks.example.com"):
         assert host in cf_example
 
 

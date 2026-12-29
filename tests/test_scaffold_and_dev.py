@@ -47,8 +47,10 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     res1 = scaffold_app(root, "meals", "Meal Planner", tagline="Family meal prep & recipes")
     assert res1["ok"] is True
     assert res1["port"] == 8210
-    assert res1["path"] == "apps/meals"
+    assert res1["path"] == "apps-local/meals"
+    assert res1["tracked"] is False
     assert (root / "catalog.local.json").is_file()
+    assert (root / "apps-local" / ".gitignore").is_file()
     # Root catalog.json is never mutated so git pull never conflicts
     assert (root / "catalog.json").read_text(encoding="utf-8") == orig_catalog
 
@@ -56,15 +58,24 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     cat = load_catalog(root)
     assert "meals" in cat.apps
     assert cat.get("meals").main_port == 8210
+    assert cat.get("meals").path == "apps-local/meals"
 
     # A second scaffolded app gets the next unused port (8220) and distinct jewel accent
     res2 = scaffold_app(root, "books", "Book Club", tagline="Reading list")
     assert res2["ok"] is True
     assert res2["port"] == 8220
+    assert res2["path"] == "apps-local/books"
     assert res2["accent"]["light"] != res1["accent"]["light"]
 
+    # Explicit tracked=True scaffolds under apps/<key>
+    res_tracked = scaffold_app(root, "recipes", "Recipes", tracked=True)
+    assert res_tracked["ok"] is True
+    assert res_tracked["tracked"] is True
+    assert res_tracked["path"] == "apps/recipes"
+    assert (root / "apps" / "recipes" / "app" / "main.py").is_file()
+
     # Actually run the generated test_app.py (including assert_ux_and_autofill_hygiene!)
-    meals_dir = root / "apps" / "meals"
+    meals_dir = root / "apps-local" / "meals"
     meals_pyproject = (meals_dir / "pyproject.toml").read_text(encoding="utf-8")
     assert '"personal-toolbox-core>=0.1.0"' in meals_pyproject
     assert "[tool.uv.sources]" in meals_pyproject
@@ -92,7 +103,7 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
 def test_run_dev_server_isolates_ephemeral_data_and_never_leaks_secret(tmp_path: Path) -> None:
     root = _make_scaffold_repo(tmp_path)
     scaffold_app(root, "meals", "Meal Planner")
-    meals_dir = root / "apps" / "meals"
+    meals_dir = root / "apps-local" / "meals"
     prod_env = meals_dir / ".env"
     prod_env.write_text("MEALS_PORT=8200\nAPP_SECRET_KEY=prod-secret-untouched\n", encoding="utf-8")
 
@@ -372,7 +383,7 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
     cat = load_catalog(root)
     assert cat.get(key).group == ("studio" if template == "studio" else "advisor")
 
-    app_dir = root / "apps" / key
+    app_dir = root / "apps-local" / key
     assert (app_dir / "app" / "static" / "manifest.json").is_file()
     if template == "advisor":
         assert (app_dir / "app" / "prompts.py").is_file()

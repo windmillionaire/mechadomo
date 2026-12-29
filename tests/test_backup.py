@@ -24,7 +24,7 @@ from suite.backup import (
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
-ALL_NINE_APP_DIRS = (
+ALL_CORE_APP_DIRS = (
     "study-studio",
     "travel-planner",
     "portfolio-planner",
@@ -33,7 +33,6 @@ ALL_NINE_APP_DIRS = (
     "focus-lab",
     "language-lab",
     "giving-planner",
-    "tax-checkup",
 )
 
 
@@ -58,7 +57,7 @@ def _setup_backup_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None
     root = tmp_path / "toolbox"
     root.mkdir()
     shutil.copy2(REPO_ROOT / "catalog.json", root / "catalog.json")
-    for app_dir in ALL_NINE_APP_DIRS:
+    for app_dir in ALL_CORE_APP_DIRS:
         (root / "apps" / app_dir / "data").mkdir(parents=True)
 
     # Spending Tracker: WAL DB with uncheckpointed write + custom_parsers + ephemeral workspace + .env
@@ -121,17 +120,6 @@ def _setup_backup_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch | None
     give_ws.mkdir(parents=True)
     (give_ws / "scratch.txt").write_text("ephemeral\n", encoding="utf-8")
 
-    # Tax Checkup: WAL DB + excluded workspace + .env
-    _init_wal_db(
-        root / "apps" / "tax-checkup" / "data" / "tax.db",
-        "returns",
-        ["2026-draft"],
-    )
-    (root / "apps" / "tax-checkup" / ".env").write_text("APP_SECRET_KEY=tax-secret\n", encoding="utf-8")
-    tax_ws = root / "apps" / "tax-checkup" / "data" / "users" / "u1" / "workspace"
-    tax_ws.mkdir(parents=True)
-    (tax_ws / "temp.csv").write_text("ephemeral\n", encoding="utf-8")
-
     return root
 
 
@@ -144,8 +132,8 @@ def test_wal_safe_backup_excludes_ephemeral_and_secrets_and_restores_cleanly(
     res = run_backup(root, backend="local", target=str(dest))
     assert res["ok"] is True
     assert res["status"] == "ok"
-    assert set(res["apps"].keys()) == {"spending", "health", "language", "giving", "tax"}
-    for app_key in ("spending", "health", "language", "giving", "tax"):
+    assert set(res["apps"].keys()) == {"spending", "health", "language", "giving"}
+    for app_key in ("spending", "health", "language", "giving"):
         assert res["apps"][app_key]["integrity"] == "ok"
 
     latest = dest / "latest"
@@ -671,3 +659,109 @@ def test_custom_connector_dir_backed_up_while_excluding_secrets_and_caches(
     assert (custom_dir / "manifest.json").is_file()
     assert (custom_dir / "state.db").is_file()
     assert not (custom_dir / "api_key").exists()
+
+
+def test_local_app_source_code_backed_up_sanitized_and_restored_on_fresh_vm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from suite.scaffold import scaffold_app
+
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    sc = scaffold_app(root, "meals", "Meal Planner", tagline="Weekly menus")
+    assert sc["path"] == "apps-local/meals"
+
+    meals_dir = root / "apps-local" / "meals"
+    (meals_dir / "data").mkdir(parents=True, exist_ok=True)
+    # Populate DB, custom prompt, plus things that MUST be excluded from source backup
+    _init_wal_db(meals_dir / "data" / "meals.db", "recipes", ["pasta", "tacos"], leave_wal=True)
+    (meals_dir / "data" / "custom_prompt.md").write_text("Prefer 30-min recipes.\n", encoding="utf-8")
+    (meals_dir / ".env").write_text("APP_SECRET_KEY=super-secret-never-backup\n", encoding="utf-8")
+    (meals_dir / ".env.local").write_text("GEMINI_API_KEY=nope\n", encoding="utf-8")
+    (meals_dir / "api_key.txt").write_text("sk-nope\n", encoding="utf-8")
+    (meals_dir / "private.pem").write_text("PRIVATE\n", encoding="utf-8")
+    (meals_dir / ".venv" / "bin").mkdir(parents=True)
+    (meals_dir / ".venv" / "bin" / "python").write_text("#!/bin/sh\n", encoding="utf-8")
+    (meals_dir / ".git" / "objects").mkdir(parents=True)
+    (meals_dir / ".git" / "config").write_text("[core]\n", encoding="utf-8")
+    (meals_dir / "app" / "__pycache__").mkdir(parents=True)
+    (meals_dir / "app" / "__pycache__" / "main.cpython-312.pyc").write_bytes(b"\x00pyc")
+    (meals_dir / "meals.egg-info").mkdir()
+    (meals_dir / "meals.egg-info" / "PKG-INFO").write_text("Name: meals\n", encoding="utf-8")
+    (meals_dir / ".gitignore").write_text(".env\ndata/\n", encoding="utf-8")
+
+    dest = tmp_path / "backup_dest"
+    res = run_backup(root, backend="local", target=str(dest))
+    assert res["ok"] is True
+    assert "meals" in res["apps"]
+    assert res["local_apps"] == ["meals"]
+
+    latest = dest / "latest"
+    manifest = json.loads((latest / "manifest.json").read_text(encoding="utf-8"))
+    local_meta = manifest["toolbox_overlay"]["local_apps"]["meals"]
+    assert local_meta["path"] == "apps-local/meals"
+    backed_src = local_meta["files"]
+    assert "app/main.py" in backed_src
+    assert "pyproject.toml" in backed_src
+    assert ".env.example" in backed_src
+    assert ".gitignore" in backed_src
+    # Secrets, venvs, git dirs, caches, egg-info, and data/ must NEVER appear in local source backup
+    for forbidden in (".env", ".env.local", "api_key.txt", "private.pem", ".venv/", ".git/", "__pycache__", "egg-info", "data/"):
+        assert not any(
+            (k == forbidden or k.startswith(forbidden) or f"/{forbidden}" in k)
+            and k != ".env.example"
+            for k in backed_src
+        ), f"Unexpected forbidden file in local_apps backup: {forbidden} in {sorted(backed_src)}"
+
+    # Second run with --if-changed skips cleanly when nothing changed
+    res_same = run_backup(root, backend="local", target=str(dest), if_changed=True)
+    assert res_same["status"] == "unchanged"
+
+    # Editing a source file inside apps-local/meals changes content_digest so --if-changed captures it
+    main_py = meals_dir / "app" / "main.py"
+    main_py.write_text(main_py.read_text(encoding="utf-8") + "\n# edited local app\n", encoding="utf-8")
+    res_changed = run_backup(root, backend="local", target=str(dest), if_changed=True)
+    assert res_changed["status"] == "ok"
+    assert res_changed["content_digest"] != res["content_digest"]
+
+    # Disaster recovery onto a brand-new clone (only catalog.json present; no catalog.local.json or apps-local/)
+    fresh_root = tmp_path / "fresh_vm"
+    fresh_root.mkdir()
+    shutil.copy2(REPO_ROOT / "catalog.json", fresh_root / "catalog.json")
+
+    # Dry-run with restore_overlay=True reports local_apps without writing to disk
+    dry = run_restore(fresh_root, source=str(dest), dry_run=True, manage_systemd=False, restore_overlay=True)
+    assert dry["ok"] is True
+    assert dry["overlay_available"]["local_apps"]["meals"]["path"] == "apps-local/meals"
+    assert dry["overlay_available"]["local_apps"]["meals"]["file_count"] == len(backed_src)
+    assert not (fresh_root / "apps-local").exists()
+
+    # Without --restore-overlay, restoring an unknown local app gives a helpful KeyError hint
+    with pytest.raises(KeyError, match="--restore-overlay"):
+        run_restore(fresh_root, source=str(dest), apps=["meals"], manage_systemd=False, restore_overlay=False)
+
+    # Full one-pass restore with --restore-overlay recreates catalog.local.json, source code, DB, and data/custom_*
+    restored = run_restore(
+        fresh_root, source=str(dest), apps=["meals"], manage_systemd=False, restore_overlay=True
+    )
+    assert restored["ok"] is True
+    assert restored["restored_apps"] == ["meals"]
+    assert restored["restored_overlay"]["catalog_local_json"] is True
+    assert restored["restored_overlay"]["local_apps"]["meals"]["path"] == "apps-local/meals"
+    assert (fresh_root / "apps-local" / ".gitignore").is_file()
+    restored_main = fresh_root / "apps-local" / "meals" / "app" / "main.py"
+    assert restored_main.is_file()
+    assert "# edited local app" in restored_main.read_text(encoding="utf-8")
+    assert (fresh_root / "apps-local" / "meals" / ".env.example").is_file()
+    assert not (fresh_root / "apps-local" / "meals" / ".env").exists()
+    assert (fresh_root / "apps-local" / "meals" / "data" / "custom_prompt.md").read_text(
+        encoding="utf-8"
+    ) == "Prefer 30-min recipes.\n"
+    with contextlib.closing(sqlite3.connect(fresh_root / "apps-local" / "meals" / "data" / "meals.db")) as conn:
+        rows = [r[0] for r in conn.execute("SELECT note FROM recipes ORDER BY id").fetchall()]
+    assert rows == ["pasta", "tacos"]
+
+    # Tampering with a backed-up local-app source file is caught by SHA-256 verification
+    tampered = latest / "toolbox-git-overlay" / "local-apps" / "meals" / "app" / "main.py"
+    tampered.write_text("# corrupted!\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch for local app meals/app/main.py"):
+        run_restore(fresh_root, source=str(dest), apps=["meals"], dry_run=True, manage_systemd=False)

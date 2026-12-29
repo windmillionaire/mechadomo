@@ -3,11 +3,11 @@ name: toolbox-customize
 description: >-
   On-the-fly agent customization and extension skill for Personal Toolbox apps:
   privacy-safe bank/credit-card/brokerage/DAF CSV parser loop, structured DB
-  config (`apply-config`), per-app `custom_prompt.md` and `custom_tax_rules.json`
-  overrides, personal external connectors (`data/custom_<slug>/`),
-  marker-preserving `AGENTS.md` notes, Docker sandbox extensions,
-  AI-captured feedback (`./setup.sh feedback`), and scaffolding new
-  `toolbox-core` apps into `catalog.local.json`.
+  config (`apply-config`), per-app `custom_prompt.md` overrides, personal
+  external connectors (`data/custom_<slug>/`), marker-preserving `AGENTS.md`
+  notes, Docker sandbox extensions, AI-captured feedback (`./setup.sh feedback`),
+  and scaffolding private `toolbox-core` apps into gitignored `apps-local/` +
+  `catalog.local.json`.
 ---
 
 # Personal Toolbox — On-the-Fly Customization Skill
@@ -49,10 +49,9 @@ Supported sections:
 - `focus`: `profile`, `tags`, `medications`, `ideas` / `custom_ideas`, `user_email`
 - `giving`: `settings`, `causes`, `user_email`
 
-### 3. AI Prompt Overrides, Workspace Notes, Tax Rules & Personal External Connectors
-- **Per-app AI prompt override:** Create gitignored `apps/<app>/data/custom_prompt.md` in any bundled app (`toolbox_core.overrides.load_custom_prompt()`, mtime-cached hot reload, backed up via `data/custom_*`).
+### 3. AI Prompt Overrides, Workspace Notes & Personal External Connectors
+- **Per-app AI prompt override:** Create gitignored `apps/<app>/data/custom_prompt.md` (or `apps-local/<app>/data/custom_prompt.md`) in any app (`toolbox_core.overrides.load_custom_prompt()`, mtime-cached hot reload, backed up via `data/custom_*`).
 - **Marker-preserving workspace notes (`study` & `travel`):** Add personal instructions below `<!-- toolbox:user-notes -->` in workspace `AGENTS.md` files (`toolbox_core.overrides.merge_managed_markdown()` preserves everything below the marker across regenerations).
-- **Tax Checkup rules overlay:** Create gitignored `apps/tax-checkup/data/custom_tax_rules.json` (mtime-cached & validated by `tax_engine.py`, backed up via `data/custom_*`) to add/override `federal`, `ca`, `ny`, or `nyc` / `nyc_resident_brackets` tables by 4-digit year.
 - **Personal external connectors & sync scripts (`apps/<app>/data/custom_<slug>/`):** When the user asks to connect a Toolbox app to a personal external service/API/MCP, **never** commit the connector script, example manifest, or tests into tracked `apps/<app>/scripts/` or `apps/<app>/tests/` unless the user explicitly asks for a general public Toolbox feature. Instead:
   - Put the connector script, non-secret `manifest.json`, local state DB (use `PRAGMA journal_mode = DELETE;` so file copies never drop uncheckpointed WAL rows), and optional local tests inside gitignored **`apps/<app>/data/custom_<slug>/`** — automatically backed up and restored via `data/custom_*` in `catalog.json` (while `suite/backup.py` excludes secrets and `__pycache__`).
   - Keep API keys/tokens **outside backups** in **`~/.config/toolbox/secrets/<slug>.key`** (`chmod 700` dir, `chmod 600` file).
@@ -80,5 +79,5 @@ Sandboxed AI advisors across all bundled apps can invoke `toolbox-feedback` to l
   ./setup.sh dev <key> --ephemeral
   ./setup.sh test --app <key> --json
   ```
-  `scaffold` builds a `packages/toolbox-core`-backed app under `apps/<key>/` and registers it in gitignored **`catalog.local.json`** (picking the next unused `:8170+` port and unused jewel accent automatically). Because the `⊞` Suite Switcher and Wake Portal accents are catalog-driven, **no edits to sibling `config.py` files or `portal/static/*` are required**!
+  `scaffold` builds a `packages/toolbox-core`-backed app under gitignored **`apps-local/<key>/`** (also seeding a secret-safe `apps-local/.gitignore` so you can optionally `git init` `apps-local/` as your own private repo) and registers it in gitignored **`catalog.local.json`** (picking the next unused `:8170+` port and unused jewel accent automatically; pass `--tracked` only if building a bundled app under `apps/<key>/`). `./setup.sh backup` automatically snapshots local-only app source code (stripping `.env*`, `.venv`, `.git`, `data/`, and caches) alongside databases and restores both in one pass via `--restore-overlay`, while `./setup.sh update` pulls upstream platform/scaffolding improvements cleanly with zero merge conflicts! Because the `⊞` Suite Switcher and Wake Portal accents are catalog-driven, **no edits to sibling `config.py` files or `portal/static/*` are required**.
 - **Source edits to existing apps:** Create a clean local branch (`git checkout -b custom/my-setup`) — `./setup.sh backup` automatically bundles unpushed local commits (using `origin/main` fallback when no upstream is tracked) in `toolbox-git-overlay/`. Follow root `ruff.toml` and `.python-version` (`3.12`), and verify with `./setup.sh test --app <key> --json`.

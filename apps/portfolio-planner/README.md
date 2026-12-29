@@ -15,7 +15,7 @@ Privacy-first asset allocation, tax-aware rebalancing, What-If / flyer sizing, a
 ## Details
 
 - **Catalog key / port:** `portfolio` (`127.0.0.1:8100`)
-- **Cross-app bridges:** Provides read-only context (`/internal/context`) to **Spending Tracker**, **Giving Planner**, and **Tax Checkup**.
+- **Cross-app bridges:** Provides read-only context (`/internal/context`) to **Spending Tracker**, **Giving Planner**, and any local `apps-local/` consumers.
 - **Optional secrets:** `TIINGO_API_KEY` (delayed quotes fall back to `yfinance` when unset).
 - **Customization:** Drop-in brokerage CSV parsers (`./setup.sh customize` → `data/custom_broker_parsers.py`), in-app Targets & Policy settings, and `data/custom_prompt.md`.
 - **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app portfolio --json`).

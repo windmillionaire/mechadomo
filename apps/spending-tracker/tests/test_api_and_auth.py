@@ -499,7 +499,7 @@ def test_timezone_awareness_on_overview_receipt_and_export(tmp_path: Path, monke
     assert "Today's date: 2026-12-24" in prompt
 
 
-def test_internal_context_bridge_for_tax_checkup(tmp_path: Path) -> None:
+def test_internal_context_bridge_for_sibling_apps(tmp_path: Path) -> None:
     from dataclasses import replace
 
     cfg = replace(_make_settings(tmp_path), internal_context_token="bridge-secret-xyz")

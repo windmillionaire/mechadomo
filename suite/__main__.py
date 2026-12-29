@@ -780,6 +780,12 @@ def _build_parser() -> _JSONArgumentParser:
     p_scaffold.add_argument("--accent-dark", default=None, help="Dark-mode jewel accent hex (#RRGGBB).")
     p_scaffold.add_argument("--accent-name", default=None, help="Display name for the jewel accent.")
     p_scaffold.add_argument(
+        "--tracked",
+        action="store_true",
+        default=False,
+        help="Scaffold under tracked apps/<key>/ instead of gitignored apps-local/<key>/.",
+    )
+    p_scaffold.add_argument(
         "--no-register",
         action="store_true",
         default=False,
@@ -1772,6 +1778,7 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             accent_name=args.accent_name,
             register_local=not args.no_register,
             template=args.template,
+            tracked=args.tracked,
         )
         return _status_to_exit_code(payload), payload, False
 

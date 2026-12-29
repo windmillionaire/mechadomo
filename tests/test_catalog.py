@@ -100,8 +100,7 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     for key, entry in raw["apps"].items():
         assert "consumes_bridge" not in entry, f"{key} should use unified consumes_bridges list"
 
-    cat = load_catalog(ROOT)
-    assert set(cat.apps.keys()) == {
+    bundled_keys = {
         "study",
         "travel",
         "portfolio",
@@ -110,13 +109,17 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
         "focus",
         "language",
         "giving",
-        "tax",
         "decisions",
         "schedule",
         "learn",
         "picks",
     }
-    for key, spec in cat.apps.items():
+    assert set(raw["apps"].keys()) == bundled_keys
+
+    cat = load_catalog(ROOT)
+    assert bundled_keys.issubset(set(cat.apps.keys()))
+    for key in bundled_keys:
+        spec = cat.get(key)
         assert spec.app_dir(ROOT).is_dir(), f"Missing app dir for {key}: {spec.path}"
         assert (spec.app_dir(ROOT) / "pyproject.toml").is_file()
         assert (spec.app_dir(ROOT) / "tests" / "test_autofill_hygiene.py").is_file()
@@ -177,19 +180,18 @@ def test_catalog_accent_keys_match_portal_static_assets() -> None:
         assert portal_catalog[key]["accent_dark"] == spec.accent_dark
 
 
-def test_catalog_report_lists_modules_and_bridges() -> None:
-    report = build_catalog_report(ROOT, check_runtime=False)
+def test_catalog_report_lists_modules_and_bridges(tmp_path: Path) -> None:
+    shutil.copy2(ROOT / "catalog.json", tmp_path / "catalog.json")
+    report = build_catalog_report(tmp_path, check_runtime=False)
     assert catalog_summary is build_catalog_report
     assert report["status"] == "ok"
-    assert len(report["apps"]) == 13
+    assert len(report["apps"]) == 12
     spending = next(a for a in report["apps"] if a["key"] == "spending")
     assert spending["optional_bridges_from"] == ["portfolio"]
     assert "optional_bridge_from" not in spending
     giving = next(a for a in report["apps"] if a["key"] == "giving")
     assert giving["optional_bridges_from"] == ["portfolio"]
     assert "optional_bridge_from" not in giving
-    tax = next(a for a in report["apps"] if a["key"] == "tax")
-    assert tax["optional_bridges_from"] == ["portfolio", "giving", "spending"]
     health = next(a for a in report["apps"] if a["key"] == "health")
     assert "PUSH_API_TOKEN" in health["optional_secrets"]
     assert "VAPID_PUBLIC_KEY" in health["optional_envs"]

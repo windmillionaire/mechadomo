@@ -73,12 +73,6 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
         "accent_dark": "#6cb2eb",
         "tagline": "Private family & student AI tutor",
     },
-    "tax": {
-        "name": "Tax Checkup",
-        "accent_light": "#96233a",
-        "accent_dark": "#f08da0",
-        "tagline": "1040 workbench and AI Tax Advisor",
-    },
     "travel": {
         "name": "Travel Planner",
         "accent_light": "#a84624",

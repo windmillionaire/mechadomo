@@ -27,7 +27,6 @@ ALL_APP_DIRS = (
     "focus-lab",
     "language-lab",
     "giving-planner",
-    "tax-checkup",
 )
 
 
@@ -79,7 +78,7 @@ def test_schema_and_catalog_json_before_or_after_subcommand(
     cat_payload, _ = _parse_json_stdout(capsys)
     assert cat_payload["ok"] is True
     assert cat_payload["status"] == "ok"
-    assert len(cat_payload["apps"]) == 13
+    assert len(cat_payload["apps"]) == 12
     assert any(a["key"] == "spending" for a in cat_payload["apps"])
 
     captured_rt: list[bool] = []
@@ -791,7 +790,8 @@ def test_phase2_cli_commands_scaffold_test_dev_wake_push_and_customize_loop(
     assert sc_out["ok"] is True
     assert sc_out["key"] == "meals"
     assert sc_out["port"] == 8210
-    assert (root / "apps" / "meals" / "app" / "main.py").is_file()
+    assert sc_out["path"] == "apps-local/meals"
+    assert (root / "apps-local" / "meals" / "app" / "main.py").is_file()
     assert (root / "catalog.local.json").is_file()
 
     # 2. dev <app> --dry-run --json

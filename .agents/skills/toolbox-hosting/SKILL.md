@@ -44,8 +44,8 @@ Conventions and procedures for hosting multi-user Personal Toolbox web apps on a
     - `host/allowlist_sync.py` (`wake-hub-sync.timer`, every 30s) pulls `/internal/allowlists` (`ETag` + `SYNC_TOKEN`) into `/var/lib/wake-hub/allowlists/<app_key>.json` (`0600`).
     - `host/devbox-idle-shutdown` (`devbox-idle-shutdown.timer`, every 5 min) powers off after 45 min idle unless `/run/*/last-active` was touched recently, a Docker container has label `wake-hub.keep-awake=true` or matches `^(study-run-|app-run-)`, SSH is active, `/run/suite-backup/active.lock` is active, `agy`/`gcloud`/`pytest`/`make` is running, or 5-min load > 0.30.
 - **Automated Backups & Safe Updates (`suite/backup.py`, `suite/update.py`):**
-  - WAL-safe `sqlite3.Connection.backup()` + `PRAGMA integrity_check` + persistent uploads + `data/custom_*` + `toolbox-git-overlay/` (`.setup/{answers,backup,deploy}.json`, `catalog.local.json`, non-secret `ops/generated/`, effective `allowlist_dir`, `local-uncommitted.patch`, and `unpushed-commits.bundle` with `origin/main` fallback for local `custom/*` branches).
-  - Full backup & **restore** parity across `gcs`, `rclone`, `rsync`, and `local` (with optional `age` encryption and `--restore-overlay`).
+  - WAL-safe `sqlite3.Connection.backup()` + `PRAGMA integrity_check` + persistent uploads + `data/custom_*` + `toolbox-git-overlay/` (`.setup/{answers,backup,deploy}.json`, `catalog.local.json`, sanitized source trees for local-only apps under `local-apps/<key>/`, non-secret `ops/generated/`, effective `allowlist_dir`, `local-uncommitted.patch`, and `unpushed-commits.bundle` with `origin/main` fallback for local `custom/*` branches).
+  - Full backup & **restore** parity across `gcs`, `rclone`, `rsync`, and `local` (with optional `age` encryption and one-pass `--restore-overlay` that restores `catalog.local.json` and local-app source code before restoring app DBs).
   - `./setup.sh update` takes a pre-update backup (or automatic local WAL-safe SQLite snapshots under `.setup/pre-update-snapshots/<ts>/` retaining 3 snapshots when no remote backup target is configured) before `git pull --ff-only`, `.venv` refresh, pytest, hook validation, `docker/` drift check, and active service restarts.
 
 ## Allocated Local Ports
@@ -62,11 +62,11 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 | `127.0.0.1:8130` | `focus.*` | `focus` | `apps/focus-lab` (`focus.service`) |
 | `127.0.0.1:8140` | `language.*` | `language` | `apps/language-lab` (`language-lab.service`) |
 | `127.0.0.1:8150` | `giving.*` | `giving` | `apps/giving-planner` (`giving-planner.service`) |
-| `127.0.0.1:8160` | `tax.*` | `tax` | `apps/tax-checkup` (`tax-checkup.service`) |
 | `127.0.0.1:8170` | `decisions.*` | `decisions` | `apps/decisions` (`decisions.service`) |
 | `127.0.0.1:8180` | `schedule.*` | `schedule` | `apps/schedule` (`schedule.service`) |
 | `127.0.0.1:8190` / `:8191` | `learn.*` / `artifacts.*/learn` | `learn` | `apps/learn` (`learn.service`) |
-| `127.0.0.1:8200+` | `<app>.*` | New app | Auto-assigned by `./setup.sh scaffold` (step by 10) in gitignored `catalog.local.json` |
+| `127.0.0.1:8200` | `picks.*` | `picks` | `apps/picks` (`picks.service`) |
+| `127.0.0.1:8210+` | `<app>.*` | Local app | Auto-assigned by `./setup.sh scaffold` (step by 10) under gitignored `apps-local/<key>/` + `catalog.local.json` |
 
 ## Standard Contract for Every Toolbox App
 
@@ -81,15 +81,15 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 5. **Activity & idle shutdown:**
    - Touch `<activity_file>` (`%t/<runtime_dir>/last-active` in `user` scope or `/run/<runtime_dir>/last-active` in `system` scope) via `toolbox_core.config.touch_activity()` on authenticated activity.
    - Launch ephemeral sandbox containers via `toolbox_core.sandbox.build_docker_sandbox_args()` (automatically attaches `--label wake-hub.keep-awake=true` and mounts `~/.config/toolbox/sandbox-bin:ro` when present).
-6. **Public-repo hygiene:** Keep all personal domains, emails, GCP project IDs, tunnel UUIDs, and secrets strictly in gitignored `.env`, `.setup/`, `catalog.local.json`, `ops/generated/`, `data/`, or `/etc/` — never in committed files.
+6. **Public-repo hygiene:** Keep all personal domains, emails, GCP project IDs, tunnel UUIDs, personal one-off apps (`apps-local/`), and secrets strictly in gitignored `.env`, `.setup/`, `catalog.local.json`, `apps-local/`, `ops/generated/`, `data/`, or `/etc/` — never in committed files.
 
 ## Onboarding Checklist for Adding a New App (`<app_key>`)
 
-1. **Scaffold with `toolbox-core` & register in gitignored `catalog.local.json`** (zero `git pull` conflicts; zero edits to sibling `config.py` files or `portal/static/*` needed!):
+1. **Scaffold with `toolbox-core` into gitignored `apps-local/<app_key>/` & register in `catalog.local.json`** (zero `git pull` / `./setup.sh update` conflicts; zero edits to sibling `config.py` files or `portal/static/*` needed!):
    ```bash
    ./setup.sh scaffold <app_key> --name "Display Name" --tagline "..." --json
    ```
-   *(Assigns the next unused `:8170+` port and unused Editorial Jewel accent automatically, creates `apps/<app_key>/` with `pyproject.toml`, `.env.example`, `tests/test_autofill_hygiene.py`, and writes the overlay entry into gitignored `catalog.local.json`.)*
+   *(Assigns the next unused `:8170+` port and unused Editorial Jewel accent automatically, creates `apps-local/<app_key>/` with `pyproject.toml`, `.env.example`, `tests/test_app.py`, seeds a secret-safe `apps-local/.gitignore` for an optional nested private Git repo, and writes the overlay entry into gitignored `catalog.local.json`. Pass `--tracked` only when creating a bundled app under `apps/<app_key>/`.)*
 2. **Develop & verify locally:**
    ```bash
    ./setup.sh dev <app_key> --ephemeral

@@ -1,6 +1,6 @@
 # Backup, Restore & Safe Update Guide (WAL-Safe SQLite + Uploads + Overlay)
 
-All Personal Toolbox apps (see [`catalog.json`](../catalog.json) + optional gitignored `catalog.local.json`) store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`, `org-docs/`) and any local drop-in customizations (`data/custom_*`, including `custom_prompt.md`, `custom_parsers.py`, `custom_broker_parsers.py`, and `custom_tax_rules.json`).
+All Personal Toolbox apps (see [`catalog.json`](../catalog.json) + optional gitignored `catalog.local.json`) store structured state in **SQLite using WAL mode** (`PRAGMA journal_mode = WAL`) plus persistent uploaded files (`lab-files/`, `statements/`, `topics/`, `trips/`, `org-docs/`, `lessons/`) and any local drop-in customizations (`data/custom_*`, including `custom_prompt.md`, `custom_parsers.py`, and `custom_broker_parsers.py`).
 
 Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt database if a write happens mid-copy. `./setup.sh backup` solves this safely with zero downtime, atomic `fcntl.flock` locking (`.setup/backup.lock` + `/run/suite-backup/active.lock` so idle auto-shutdown never interrupts a backup), and per-scope content digests (`digests_by_scope`) so `--if-changed` works accurately for both full-suite and single-app runs.
 
@@ -8,12 +8,13 @@ Copying live SQLite WAL files with raw `rsync` can produce a torn or corrupt dat
 
 1. **Every enabled app's SQLite database (WAL-safe):** Snapshotted online via Python's `sqlite3.Connection.backup()`, verified with `PRAGMA integrity_check`, and hashed with SHA-256.
 2. **Persistent user files & local drop-in overrides** (driven by each app's `backup.include_globs` in `catalog.json` / `catalog.local.json`):
-   - Every bundled app automatically includes `data/custom_*` (preserving `custom_prompt.md`, custom CSV parsers, `custom_tax_rules.json`, and personal external connector directories like `data/custom_<slug>/` while automatically excluding secret filenames such as `.env`, `*.key`, `*api_key*`, `*secret*`, `*token*`, `*credential*`, and `__pycache__`).
-   - App-specific uploads include `study` (`data/users/*/topics/**`), `travel` (`data/trips/**`), `portfolio` (`data/users/*/statements/**`), `health` (`data/users/*/lab-files/**`), and `giving` (`data/users/*/org-docs/**`).
+   - Every bundled and local app automatically includes `data/custom_*` (preserving `custom_prompt.md`, custom CSV parsers, and personal external connector directories like `data/custom_<slug>/` while automatically excluding secret filenames such as `.env`, `*.key`, `*api_key*`, `*secret*`, `*token*`, `*credential*`, and `__pycache__`).
+   - App-specific uploads include `study` (`data/users/*/topics/**`), `travel` (`data/trips/**`), `portfolio` (`data/users/*/statements/**`), `health` (`data/users/*/lab-files/**`), `giving` (`data/users/*/org-docs/**`), and `learn` (`data/users/*/lessons/**`).
    - Ephemeral directories and WAL sidecars (`workspace/`, `parse-jobs/`, `categorize-jobs/`, `gemini-state/`, `tts/`, `recordings/`, `*.db-wal`, `*.db-shm`) are excluded automatically.
-3. **Toolbox configuration, rendered ops & local repo overlay (`toolbox-git-overlay/`):**
+3. **Toolbox configuration, local-app source code, rendered ops & repo overlay (`toolbox-git-overlay/`):**
    - Non-secret `.setup/` files (`answers.json`, `backup.json`, `deploy.json`).
    - Optional gitignored **`catalog.local.json`** (custom local apps & port/metadata overrides).
+   - **Sanitized source code for local-only apps (`local-apps/<key>/`):** Any app registered in `catalog.local.json` (not in tracked `catalog.json`) — such as personal apps under `apps-local/<key>/` — has its source tree snapshotted and SHA-256 verified automatically (preserving `.env.example` and `.gitignore` while automatically stripping `.env*`, `.venv/`, `.git/`, `data/`, caches, `*.egg-info/`, and secret filenames). Code edits update `content_digest` so `--if-changed` captures them automatically, and `--restore-overlay` restores `catalog.local.json` and local-app source **before** restoring DBs for one-pass disaster recovery onto a fresh machine.
    - Non-secret rendered **`ops/generated/`** files (systemd units, `cloudflared-config.yml`, `apply-host.sh`, `worker-deploy.sh`, `apps.json` — automatically filtering out any `.env`, `*.env`, `*.key`, `*.pem`, `*.p12`, `*.age`, `*secret*`, `*token*`, or `*credential*` files).
    - Allowlist JSON files from the **effective `allowlist_dir`** (resolved in order: `allowlist_dir` in `.setup/answers.json` → parent of `ALLOWLIST_FILE` in configured app `.env` files → `/var/lib/wake-hub/allowlists` when `wake_mode == "gce"` → `~/.config/toolbox/allowlists`).
    - Git state: `overlay-meta.json` (HEAD SHA, branch, dirty flag), `local-uncommitted.patch` when tracked files have uncommitted edits, and `unpushed-commits.bundle` containing unpushed local commits ahead of upstream `@{u}` — or, for local branches such as `custom/*` without an upstream tracking branch, automatically falling back to `git merge-base HEAD origin/main` (or `origin/master`).
@@ -129,7 +130,7 @@ All four backends support **both** `./setup.sh backup` and `./setup.sh restore` 
 ./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --app spending --json
 
 # Restore apps AND toolbox overlay (.setup/{answers,backup,deploy}.json, catalog.local.json,
-# and effective allowlist JSONs — saving .pre-restore-<ts> copies of existing files)
+# local-only app source code under apps-local/, and effective allowlist JSONs — saving .pre-restore-<ts> copies)
 ./setup.sh restore --from gs://YOUR_GCP_PROJECT-toolbox-backups --restore-overlay --json
 
 # Restore an age-encrypted archive from any backend

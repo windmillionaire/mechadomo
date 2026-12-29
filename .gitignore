@@ -9,6 +9,7 @@ __pycache__/
 !.env.example
 .setup/
 catalog.local.json
+apps-local/
 data/
 docker/agent.local.Dockerfile
 ops/generated/

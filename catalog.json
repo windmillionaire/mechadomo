@@ -349,59 +349,6 @@
       },
       "customization_hooks": ["daf_csv_parsers", "cause_buckets_and_thesis"]
     },
-    "tax": {
-      "name": "Tax Checkup",
-      "tagline": "Federal + CA/NY/NYC 1040 workbench, 2026+ itemizer & DAF bunching lab, CA-to-NYC move planner, hobby LLC shield, and AI Tax Advisor",
-      "category": "finance",
-      "path": "apps/tax-checkup",
-      "group": "advisor",
-      "accent": {
-        "name": "Garnet Crimson",
-        "light": "#96233a",
-        "dark": "#f08da0"
-      },
-      "ports": {
-        "main": 8160
-      },
-      "subdomains": {
-        "main": "tax"
-      },
-      "env_prefix": "TAX",
-      "origin_env": "TAX_ORIGIN",
-      "port_env": "TAX_PORT",
-      "run_module": "app.run_server",
-      "service_name": "tax-checkup",
-      "runtime_dir": "tax-checkup",
-      "activity_env": "TAX_ACTIVITY_FILE",
-      "dev_bypass_env": "TAX_DEV_BYPASS_EMAIL",
-      "agent_image_env": "TAX_AGENT_IMAGE",
-      "sandbox_network_env": "TAX_SANDBOX_NETWORK",
-      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
-      "optional_secrets": [],
-      "consumes_bridges": [
-        {
-          "from_app": "portfolio",
-          "url_env": "PORTFOLIO_BRIDGE_URL",
-          "token_env": "PORTFOLIO_BRIDGE_TOKEN"
-        },
-        {
-          "from_app": "giving",
-          "url_env": "GIVING_BRIDGE_URL",
-          "token_env": "GIVING_BRIDGE_TOKEN"
-        },
-        {
-          "from_app": "spending",
-          "url_env": "SPENDING_BRIDGE_URL",
-          "token_env": "SPENDING_BRIDGE_TOKEN"
-        }
-      ],
-      "backup": {
-        "sqlite_db": "data/tax.db",
-        "include_globs": ["data/custom_*"],
-        "exclude_globs": ["data/users/*/workspace/**", "data/users/*/gemini-state/**"]
-      },
-      "customization_hooks": ["tax_year_rules", "move_checklist"]
-    },
     "decisions": {
       "name": "Decisions",
       "tagline": "Low-cognitive-load decision workbench with 6-step AI-led Guided mode, Quick & Deep flows, pairwise priority check, calibration journal, and AI Adviser",

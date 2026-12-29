@@ -800,7 +800,7 @@ def create_spending_app(
         email: str = Query(..., min_length=3, max_length=254),
         tax_year: int | None = Query(default=None),
     ) -> dict[str, Any]:
-        """Read-only localhost tax/LLC cashflow bridge for sibling apps (e.g., Tax Checkup)."""
+        """Read-only localhost tax/LLC cashflow bridge for sibling or local apps."""
         verify_internal_bridge_request(request, cfg.internal_context_token)
 
         norm_email = email.strip().lower()

@@ -12,7 +12,7 @@ description: >-
 
 # Personal Toolbox UI/UX Contract (14/14 Locked Spec)
 
-Machine-readable source of truth: [`packages/toolbox-core/toolbox_core/ui/static/manifest.json`](../../../packages/toolbox-core/toolbox_core/ui/static/manifest.json) (served at `/_toolbox/ui/manifest.json`). Inspect live primitives across Light/Dark × 13 accents × Mobile/Desktop with `./setup.sh ui-lab` (`/_toolbox/lab`). Companion to `toolbox-hosting`.
+Machine-readable source of truth: [`packages/toolbox-core/toolbox_core/ui/static/manifest.json`](../../../packages/toolbox-core/toolbox_core/ui/static/manifest.json) (served at `/_toolbox/ui/manifest.json`). Inspect live primitives across Light/Dark × 12 accents × Mobile/Desktop with `./setup.sh ui-lab` (`/_toolbox/lab`). Companion to `toolbox-hosting`.
 
 ## 1. Delivery, Cascade Layers & Flat Hairline Surfaces (D1-A, D11, D12)
 - **Zero-build battery:** Call `mount_toolbox_ui(app)` + `toolbox_ui_head_tags(app_key)` + `sw_response(app_key)` from `toolbox_core.ui`. Assets serve immutably at `/_toolbox/ui/v/<hash>/...` (zero manual `?v=N` bumps; never collides with `/_toolbox/push/*`).
@@ -37,9 +37,9 @@ Machine-readable source of truth: [`packages/toolbox-core/toolbox_core/ui/static
 - **Tables, iOS Anti-Zoom & PWA (D10):** `.tb-table-wrapper.stackable` (`thead th` only, reset `tbody th` in `@container`), `1rem` default inputs with `0.9375rem` strictly inside `@media (pointer: fine)` (never `font: inherit`), semantic `aria-busy` skeletons, and shared Wake-Portal-aware `sw-runtime.js` (`530`/`opaqueredirect`; bypass `/_toolbox/push/` only, never `/_toolbox/`).
 
 ## 5. Editorial Jewel Registry & Mandatory Verification (D14)
-Live registry: `catalog.json` + `catalog.local.json` (`./setup.sh catalog --json`). Bundled 13 apps:
-- **Advisor (11):** `decisions` Cerulean `#0e6478`/`#67d4ec`, `focus` Indigo `#4a3b96`/`#a89cf2`, `giving` Olive `#4a6318`/`#add468`, `health` Pine Teal `#11645c`/`#5cd3c5`, `language` Ochre `#8f510c`/`#f0b35c`, `learn` Orchid `#7c2d8f`/`#df9bf0`, `picks` **Warm Umber** `#7a4424`/`#e8a57d`, `portfolio` Forest `#1e663b`/`#6ed494`, `schedule` Cobalt `#1d4ed8`/`#8ab4ff`, `spending` Plum `#7d2e5c`/`#e38ec0`, `tax` Garnet `#96233a`/`#f08da0`.
+Live registry: `catalog.json` + `catalog.local.json` (`./setup.sh catalog --json`). Bundled 12 apps:
+- **Advisor (10):** `decisions` Cerulean `#0e6478`/`#67d4ec`, `focus` Indigo `#4a3b96`/`#a89cf2`, `giving` Olive `#4a6318`/`#add468`, `health` Pine Teal `#11645c`/`#5cd3c5`, `language` Ochre `#8f510c`/`#f0b35c`, `learn` Orchid `#7c2d8f`/`#df9bf0`, `picks` **Warm Umber** `#7a4424`/`#e8a57d`, `portfolio` Forest `#1e663b`/`#6ed494`, `schedule` Cobalt `#1d4ed8`/`#8ab4ff`, `spending` Plum `#7d2e5c`/`#e38ec0`.
 - **Studio (2):** `study` Steel Navy `#1e4e79`/`#6cb2eb`, `travel` Terracotta `#a84624`/`#f09471`.
-- **New apps:** `./setup.sh scaffold <key> --name "..." --template advisor|studio|minimal` (auto-picks fresh WCAG AA jewel hue + `catalog.local.json`).
+- **New apps:** `./setup.sh scaffold <key> --name "..." --template advisor|studio|minimal` (auto-picks fresh WCAG AA jewel hue under gitignored `apps-local/<key>/` + `catalog.local.json`).
 - **Global hygiene:** Non-auth `<form autocomplete="off">`, inputs/textareas with `autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"`; dark-mode GIS iframe (`color-scheme: light; background: transparent;`, live `filled_black`/`outline`); zero personal domains/emails/secrets in tracked files.
 - **Verify:** Enforce `assert_toolbox_app_contract()` (13-point suite) and run `./setup.sh test --app <key> --json`. Do not ask users to run `./setup.sh dev`; offer `./setup.sh reload --app <key> --json` once green.

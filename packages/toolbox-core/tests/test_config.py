@@ -145,7 +145,20 @@ def test_load_catalog_suite_apps_real_repo() -> None:
     assert root is not None
     apps = load_catalog_suite_apps(root)
     keys = [a["key"] for a in apps]
-    for required in ("study", "travel", "portfolio", "spending", "health", "focus", "language", "giving", "tax"):
+    for required in (
+        "study",
+        "travel",
+        "portfolio",
+        "spending",
+        "health",
+        "focus",
+        "language",
+        "giving",
+        "decisions",
+        "schedule",
+        "learn",
+        "picks",
+    ):
         assert required in keys
 
 

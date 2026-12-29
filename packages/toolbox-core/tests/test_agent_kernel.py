@@ -784,11 +784,52 @@ def test_bridge_hub_catalog_discovery_concurrent_fetch_and_secret_free_manifest(
         spending_bridge_url="",
         spending_bridge_token="",
     )
-    hub = BridgeHub("tax", settings=settings, env={})
+    # Seed an isolated repo root with a synthetic local multi-bridge app in catalog.local.json
+    repo_root = find_monorepo_root(Path(__file__))
+    assert repo_root is not None
+    fake_root = tmp_path / "repo"
+    fake_root.mkdir()
+    (fake_root / "catalog.json").write_text((repo_root / "catalog.json").read_text(encoding="utf-8"), encoding="utf-8")
+    (fake_root / "catalog.local.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "ledger": {
+                        "name": "Ledger Summary",
+                        "group": "advisor",
+                        "path": "apps-local/ledger",
+                        "ports": {"main": 8260},
+                        "subdomains": {"main": "ledger"},
+                        "accent": {"light": "#96233a", "dark": "#f08da0"},
+                        "consumes_bridges": [
+                            {
+                                "from_app": "portfolio",
+                                "url_env": "PORTFOLIO_BRIDGE_URL",
+                                "token_env": "PORTFOLIO_BRIDGE_TOKEN",
+                            },
+                            {
+                                "from_app": "giving",
+                                "url_env": "GIVING_BRIDGE_URL",
+                                "token_env": "GIVING_BRIDGE_TOKEN",
+                            },
+                            {
+                                "from_app": "spending",
+                                "url_env": "SPENDING_BRIDGE_URL",
+                                "token_env": "SPENDING_BRIDGE_TOKEN",
+                            },
+                        ],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    hub = BridgeHub("ledger", settings=settings, env={}, root_dir=fake_root)
     assert set(hub.specs.keys()) == {"portfolio", "giving", "spending"}
     assert set(hub.configured_apps()) == {"portfolio", "giving"}
 
-    fetched = hub.fetch_all(email="user@example.com", common_params={"tax_year": 2026})
+    fetched = hub.fetch_all(email="user@example.com", common_params={"year": 2026})
     assert fetched["portfolio"]["connected"] is True
     assert fetched["portfolio"]["found"] is True
     assert fetched["giving"]["configured"] is True
@@ -797,11 +838,11 @@ def test_bridge_hub_catalog_discovery_concurrent_fetch_and_secret_free_manifest(
 
     ws_dir = tmp_path / "ws"
     ws_dir.mkdir()
-    (ws_dir / "tax_state.json").write_text("{}", encoding="utf-8")
+    (ws_dir / "ledger_state.json").write_text("{}", encoding="utf-8")
 
     manifest_path = write_workspace_manifest(
         ws_dir,
-        app_key="tax",
+        app_key="ledger",
         capabilities={
             "autofill": True,
             "gemini_api_key": "AIzaSuperSecretValue123456789012345",
@@ -813,7 +854,7 @@ def test_bridge_hub_catalog_discovery_concurrent_fetch_and_secret_free_manifest(
             "user_email": "private@example.com",
         },
         proposal_actions=[{"action": "add_income", "undoable": True}],
-        active_overrides=["custom_tax_rules.json"],
+        active_overrides=["custom_rules.json"],
         extra={"note": "Bearer supersecrettokenvalue12345 and test@example.com"},
     )
 
@@ -832,14 +873,14 @@ def test_bridge_hub_catalog_discovery_concurrent_fetch_and_secret_free_manifest(
         assert forbidden not in raw_text, f"Secret/PII leaked into manifest: {forbidden}"
 
     doc = json.loads(raw_text)
-    assert doc["app"]["key"] == "tax"
+    assert doc["app"]["key"] == "ledger"
     assert doc["capabilities"] == {"autofill": True}
     assert doc["bridges"]["portfolio"]["status"] == "connected"
     assert doc["bridges"]["giving"]["status"] == "unreachable"
     assert doc["bridges"]["spending"]["status"] == "not_configured"
     assert doc["proposal_actions"] == [{"action": "add_income", "undoable": True}]
-    assert doc["workspace_files"] == ["tax_state.json"]
-    assert doc["active_overrides"] == ["custom_tax_rules.json"]
+    assert doc["workspace_files"] == ["ledger_state.json"]
+    assert doc["active_overrides"] == ["custom_rules.json"]
 
 
 # ---------------------------------------------------------------------------
@@ -959,14 +1000,14 @@ def test_register_extract_endpoint_json_multipart_and_errors(
 # ---------------------------------------------------------------------------
 
 
-def test_fallback_app_meta_matches_catalog_json_all_13_apps() -> None:
+def test_fallback_app_meta_matches_catalog_json_all_12_apps() -> None:
     root = find_monorepo_root(Path(__file__))
     assert root is not None
     catalog = json.loads((root / "catalog.json").read_text(encoding="utf-8"))
     catalog_apps = catalog["apps"]
 
     assert set(catalog_apps.keys()) == set(_FALLBACK_APP_META.keys())
-    assert len(_FALLBACK_APP_META) == 13
+    assert len(_FALLBACK_APP_META) == 12
 
     for key, entry in catalog_apps.items():
         fb = _FALLBACK_APP_META[key]

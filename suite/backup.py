@@ -55,6 +55,31 @@ _GLOBAL_DATA_SECRET_PATTERNS = (
     "*apikey*",
 )
 _CACHE_DIR_PARTS = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache"})
+_LOCAL_SOURCE_EXCLUDE_DIRS = frozenset(
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "__pycache__",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".setup",
+        "dist",
+        "build",
+    }
+)
+_LOCAL_SOURCE_EXCLUDE_FILES = (
+    "*.pyc",
+    "*.pyo",
+    "*.db",
+    "*.db-wal",
+    "*.db-shm",
+    "*.sqlite",
+    "*.sqlite3",
+    ".DS_Store",
+)
 _REMOTE_COLON_RE = re.compile(r"^[A-Za-z0-9_.-]+(?:@[A-Za-z0-9_.-]+)?:")
 
 
@@ -124,13 +149,14 @@ def resolve_allowlist_dir(root_dir: Path, catalog: Catalog | None = None) -> Pat
             if al_file:
                 return Path(al_file).expanduser().parent.resolve()
     else:
-        apps_dir = root / "apps"
-        if apps_dir.is_dir():
-            for env_path in sorted(apps_dir.glob("*/.env")):
-                env_map = parse_env_file(env_path)
-                al_file = env_map.get("ALLOWLIST_FILE", "").strip()
-                if al_file:
-                    return Path(al_file).expanduser().parent.resolve()
+        for base_name in ("apps", "apps-local"):
+            apps_dir = root / base_name
+            if apps_dir.is_dir():
+                for env_path in sorted(apps_dir.glob("*/.env")):
+                    env_map = parse_env_file(env_path)
+                    al_file = env_map.get("ALLOWLIST_FILE", "").strip()
+                    if al_file:
+                        return Path(al_file).expanduser().parent.resolve()
 
     if str(answers.get("wake_mode") or "").strip().lower() == "gce":
         wake_al = Path("/var/lib/wake-hub/allowlists")
@@ -284,13 +310,78 @@ def _is_safe_ops_file(rel_path: Path) -> bool:
     return not any(fnmatch(low_name, pat) for pat in _SECRET_OPS_PATTERNS)
 
 
+def _load_base_catalog_keys(root: Path) -> set[str]:
+    """Return app keys declared in tracked root catalog.json (excluding catalog.local.json)."""
+    cat_path = root / "catalog.json"
+    if not cat_path.is_file():
+        return set()
+    try:
+        raw = json.loads(cat_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    apps = raw.get("apps") if isinstance(raw, dict) else None
+    if not isinstance(apps, dict):
+        return set()
+    return {str(k).strip().lower() for k in apps}
+
+
+def _is_safe_rel_subpath(rel: str) -> bool:
+    if not rel or rel.startswith("/") or "\\" in rel:
+        return False
+    parts = Path(rel).parts
+    return bool(parts) and all(p not in {"", ".", ".."} for p in parts)
+
+
+def _is_safe_local_source_file(rel_path: Path) -> bool:
+    """Return True if a file inside a local-only app tree is non-secret source code safe to back up."""
+    parts = rel_path.parts
+    if not parts:
+        return False
+    if parts[0] == "data":
+        return False
+    for parent_part in parts[:-1]:
+        if parent_part in _LOCAL_SOURCE_EXCLUDE_DIRS or parent_part.endswith(".egg-info"):
+            return False
+    low_name = rel_path.name.lower()
+    if low_name == ".env.example":
+        return True
+    if any(fnmatch(low_name, pat) for pat in _LOCAL_SOURCE_EXCLUDE_FILES):
+        return False
+    return not any(fnmatch(low_name, pat) for pat in _SECRET_OPS_PATTERNS)
+
+
+def _collect_local_app_source_files(app_dir: Path) -> list[Path]:
+    """Collect sanitized source files from a local-only app tree, pruning venvs, .git, data/, and caches."""
+    matched: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(app_dir, followlinks=False):
+        cur = Path(dirpath)
+        rel_dir = cur.relative_to(app_dir)
+        is_app_root = rel_dir == Path(".")
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if not (cur / d).is_symlink()
+            and d not in _LOCAL_SOURCE_EXCLUDE_DIRS
+            and not d.endswith(".egg-info")
+            and not (is_app_root and d == "data")
+        )
+        for fname in sorted(filenames):
+            fpath = cur / fname
+            if fpath.is_symlink() or not fpath.is_file():
+                continue
+            rel_path = fpath.relative_to(app_dir)
+            if _is_safe_local_source_file(rel_path):
+                matched.append(fpath)
+    return matched
+
+
 def _capture_toolbox_overlay(
     root: Path,
     dst_overlay: Path,
     *,
     catalog: Catalog | None = None,
 ) -> dict[str, Any]:
-    """Capture non-secret Toolbox state, ops/generated/, local allowlists, catalog.local.json, and git overlay."""
+    """Capture non-secret Toolbox state, ops/generated/, allowlists, catalog.local.json, local app source, and git overlay."""
     dst_overlay.mkdir(parents=True, exist_ok=True)
     meta: dict[str, Any] = {}
 
@@ -340,6 +431,45 @@ def _capture_toolbox_overlay(
         if al_hashes:
             meta["allowlist_dir"] = str(effective_al)
             meta["allowlists"] = al_hashes
+
+    # 4b. Sanitized source code for local-only apps (declared in catalog.local.json, not catalog.json)
+    eff_cat: Catalog | None = catalog
+    if eff_cat is None:
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            eff_cat = load_catalog(root)
+
+    apps_local_gi = root / "apps-local" / ".gitignore"
+    if apps_local_gi.is_file() and not apps_local_gi.is_symlink():
+        shutil.copy2(apps_local_gi, dst_overlay / "apps-local.gitignore")
+        meta["apps_local_gitignore"] = _sha256_file(dst_overlay / "apps-local.gitignore")
+
+    if eff_cat is not None:
+        base_keys = _load_base_catalog_keys(root)
+        local_apps_meta: dict[str, Any] = {}
+        local_apps_dst_root = dst_overlay / "local-apps"
+        for key, spec in eff_cat.apps.items():
+            if key in base_keys:
+                continue
+            app_dir = spec.app_dir(root)
+            if not app_dir.is_dir() or app_dir == root or not app_dir.is_relative_to(root):
+                continue
+            rel_app_path = app_dir.relative_to(root).as_posix()
+            src_files = _collect_local_app_source_files(app_dir)
+            file_hashes: dict[str, str] = {}
+            app_dst_root = local_apps_dst_root / key
+            for src_file in src_files:
+                rel = src_file.relative_to(app_dir).as_posix()
+                dst_file = app_dst_root / rel
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dst_file)
+                file_hashes[rel] = _sha256_file(dst_file)
+            if file_hashes:
+                local_apps_meta[key] = {
+                    "path": rel_app_path,
+                    "files": file_hashes,
+                }
+        if local_apps_meta:
+            meta["local_apps"] = local_apps_meta
 
     # 5. Git overlay (HEAD SHA, branch, diff patch, and bundle of unpushed commits if any)
     git_dir = root / ".git"
@@ -684,6 +814,9 @@ def run_backup(
                 }
                 for k, v in manifest["apps"].items()
             },
+            "local_apps": sorted(
+                ((manifest.get("toolbox_overlay") or {}).get("local_apps") or {}).keys()
+            ),
         }
         if not dry_run:
             last_record_path.parent.mkdir(parents=True, exist_ok=True)
@@ -741,6 +874,33 @@ def _verify_staged_manifest(source_dir: Path, target_apps: Sequence[str] | None 
             if _sha256_file(fpath) != fmeta["sha256"]:
                 raise ValueError(f"SHA-256 mismatch for {key}/{rel}")
         verified[key] = {"db_verified": bool(db_meta), "files_verified": len(entry.get("files") or {})}
+
+    overlay_local_apps = (manifest.get("toolbox_overlay") or {}).get("local_apps")
+    if isinstance(overlay_local_apps, dict):
+        local_keys = (
+            [k for k in target_apps if k in overlay_local_apps]
+            if target_apps
+            else list(overlay_local_apps.keys())
+        )
+        for key in local_keys:
+            lentry = overlay_local_apps.get(key)
+            if not isinstance(lentry, dict):
+                raise ValueError(f"Invalid local_apps overlay entry for {key!r}")
+            target_path = str(lentry.get("path") or "")
+            if not _is_safe_rel_subpath(target_path):
+                raise ValueError(f"Unsafe local_apps path for {key!r}: {target_path!r}")
+            files_map = lentry.get("files") or {}
+            if not isinstance(files_map, dict):
+                raise ValueError(f"Invalid local_apps files map for {key!r}")
+            for rel, expected_sha in files_map.items():
+                if not _is_safe_rel_subpath(str(rel)):
+                    raise ValueError(f"Unsafe local_apps file path for {key!r}: {rel!r}")
+                fpath = source_dir / "toolbox-git-overlay" / "local-apps" / key / str(rel)
+                if not fpath.is_file():
+                    raise FileNotFoundError(f"Missing local app source file in backup: {fpath}")
+                if _sha256_file(fpath) != str(expected_sha):
+                    raise ValueError(f"SHA-256 mismatch for local app {key}/{rel}")
+
     return {"manifest": manifest, "verified_apps": verified}
 
 
@@ -864,6 +1024,17 @@ def _detect_active_systemd_scope(svc: str) -> str | None:
     return None
 
 
+def _load_overlay_meta_quiet(overlay_dir: Path) -> dict[str, Any]:
+    meta_path = overlay_dir / "overlay-meta.json"
+    if not meta_path.is_file():
+        return {}
+    try:
+        parsed = json.loads(meta_path.read_text(encoding="utf-8"))
+        return parsed if isinstance(parsed, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def _inspect_overlay_contents(backup_root: Path) -> dict[str, Any]:
     overlay_dir = backup_root / "toolbox-git-overlay"
     if not overlay_dir.is_dir():
@@ -874,6 +1045,7 @@ def _inspect_overlay_contents(backup_root: Path) -> dict[str, Any]:
             "deploy_json": False,
             "catalog_local_json": False,
             "allowlists": [],
+            "local_apps": {},
         }
     al_dir = overlay_dir / "local-allowlists"
     allowlists = (
@@ -881,6 +1053,16 @@ def _inspect_overlay_contents(backup_root: Path) -> dict[str, Any]:
         if al_dir.is_dir()
         else []
     )
+    meta = _load_overlay_meta_quiet(overlay_dir)
+    raw_local_apps = meta.get("local_apps") if isinstance(meta.get("local_apps"), dict) else {}
+    local_apps_summary: dict[str, dict[str, Any]] = {}
+    for key, info in raw_local_apps.items():
+        if isinstance(info, dict):
+            files_map = info.get("files") if isinstance(info.get("files"), dict) else {}
+            local_apps_summary[str(key)] = {
+                "path": str(info.get("path") or ""),
+                "file_count": len(files_map),
+            }
     return {
         "present": True,
         "answers_json": (overlay_dir / "answers.json").is_file(),
@@ -888,6 +1070,7 @@ def _inspect_overlay_contents(backup_root: Path) -> dict[str, Any]:
         "deploy_json": (overlay_dir / "deploy.json").is_file(),
         "catalog_local_json": (overlay_dir / "catalog.local.json").is_file(),
         "allowlists": allowlists,
+        "local_apps": local_apps_summary,
     }
 
 
@@ -897,6 +1080,7 @@ def _restore_toolbox_overlay(
     *,
     ts_slug: str,
     catalog: Catalog,
+    target_apps: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     overlay_dir = backup_root / "toolbox-git-overlay"
     result: dict[str, Any] = {
@@ -907,6 +1091,7 @@ def _restore_toolbox_overlay(
         "catalog_local_json": False,
         "allowlists": [],
         "allowlist_dir": "",
+        "local_apps": {},
     }
     if not overlay_dir.is_dir():
         return result
@@ -935,9 +1120,14 @@ def _restore_toolbox_overlay(
         shutil.copy2(src_cat_local, dst_cat_local)
         result["catalog_local_json"] = True
 
+    effective_catalog = catalog
+    if result["catalog_local_json"]:
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            effective_catalog = load_catalog(root)
+
     src_al_dir = overlay_dir / "local-allowlists"
     if src_al_dir.is_dir():
-        target_al_dir = resolve_allowlist_dir(root, catalog)
+        target_al_dir = resolve_allowlist_dir(root, effective_catalog)
         target_al_dir.mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(OSError):
             os.chmod(target_al_dir, 0o700)
@@ -951,6 +1141,52 @@ def _restore_toolbox_overlay(
             restored_al.append(jf.name)
         result["allowlists"] = restored_al
         result["allowlist_dir"] = str(target_al_dir)
+
+    src_apps_local_gi = overlay_dir / "apps-local.gitignore"
+    if src_apps_local_gi.is_file():
+        dst_gi = root / "apps-local" / ".gitignore"
+        dst_gi.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_apps_local_gi, dst_gi)
+
+    meta = _load_overlay_meta_quiet(overlay_dir)
+    raw_local_apps = meta.get("local_apps") if isinstance(meta.get("local_apps"), dict) else {}
+    if raw_local_apps:
+        target_set = {str(a).strip().lower() for a in target_apps} if target_apps else None
+        restored_local_apps: dict[str, dict[str, Any]] = {}
+        for key, info in raw_local_apps.items():
+            norm_key = str(key).strip().lower()
+            if target_set is not None and norm_key not in target_set:
+                continue
+            if not isinstance(info, dict):
+                continue
+            rel_app_path = str(info.get("path") or "")
+            if not _is_safe_rel_subpath(rel_app_path):
+                raise ValueError(f"Refusing unsafe local app restore path for {key!r}: {rel_app_path!r}")
+            dst_app_dir = (root / rel_app_path).resolve()
+            if dst_app_dir == root or not dst_app_dir.is_relative_to(root):
+                raise ValueError(f"Refusing local app restore outside repo root for {key!r}: {rel_app_path!r}")
+            files_map = info.get("files") if isinstance(info.get("files"), dict) else {}
+            src_app_root = overlay_dir / "local-apps" / str(key)
+            restored_count = 0
+            for rel in sorted(files_map.keys()):
+                rel_str = str(rel)
+                rel_path = Path(rel_str)
+                if not _is_safe_rel_subpath(rel_str) or not _is_safe_local_source_file(rel_path):
+                    continue
+                src_f = src_app_root / rel_path
+                if not src_f.is_file():
+                    continue
+                dst_f = dst_app_dir / rel_path
+                dst_f.parent.mkdir(parents=True, exist_ok=True)
+                if not dst_f.parent.resolve().is_relative_to(dst_app_dir):
+                    raise ValueError(f"Refusing symlink-escaped local app restore file: {key}/{rel_str}")
+                shutil.copy2(src_f, dst_f)
+                restored_count += 1
+            restored_local_apps[str(key)] = {
+                "path": rel_app_path,
+                "files_restored": restored_count,
+            }
+        result["local_apps"] = restored_local_apps
 
     return result
 
@@ -1021,12 +1257,36 @@ def run_restore(
 
         with _backup_lock(root):
             # Pre-flight: detect and stop all active systemd services BEFORE touching any DB files.
+            backup_local_apps_raw: dict[str, Any] = {}
+            bkp_cat_local = backup_root / "toolbox-git-overlay" / "catalog.local.json"
+            if bkp_cat_local.is_file():
+                with contextlib.suppress(OSError, ValueError):
+                    parsed_bkp_cat = json.loads(bkp_cat_local.read_text(encoding="utf-8"))
+                    if isinstance(parsed_bkp_cat, dict) and isinstance(parsed_bkp_cat.get("apps"), dict):
+                        backup_local_apps_raw = parsed_bkp_cat["apps"]
+
+            for key in checked["verified_apps"]:
+                if key not in cat.apps and not (restore_overlay and key in backup_local_apps_raw):
+                    hint = (
+                        " Pass --restore-overlay to restore catalog.local.json and local app source first."
+                        if key in backup_local_apps_raw
+                        else ""
+                    )
+                    raise KeyError(
+                        f"Unknown Toolbox app key during restore: {key!r}.{hint}"
+                    )
+
             active_user_svcs: list[str] = []
             active_system_svcs: list[str] = []
             if manage_systemd and shutil.which("systemctl"):
                 for key in checked["verified_apps"]:
-                    spec = cat.get(key)
-                    svc = f"{spec.service_name}.service"
+                    if key in cat.apps:
+                        svc_name = cat.get(key).service_name
+                    else:
+                        svc_name = str((backup_local_apps_raw.get(key) or {}).get("service_name") or "").strip()
+                    if not svc_name:
+                        continue
+                    svc = f"{svc_name}.service"
                     scope = _detect_active_systemd_scope(svc)
                     if scope == "user":
                         active_user_svcs.append(svc)
@@ -1116,6 +1376,17 @@ def run_restore(
             ts_slug = _utc_now_slug()
             overlay_restored: dict[str, Any] | None = None
             try:
+                if restore_overlay:
+                    overlay_restored = _restore_toolbox_overlay(
+                        root,
+                        backup_root,
+                        ts_slug=ts_slug,
+                        catalog=cat,
+                        target_apps=apps,
+                    )
+                    if overlay_restored.get("catalog_local_json"):
+                        cat = load_catalog(root)
+
                 for key in checked["verified_apps"]:
                     spec = cat.get(key)
                     app_dir = spec.app_dir(root)
@@ -1140,14 +1411,6 @@ def run_restore(
                         dst_f.parent.mkdir(parents=True, exist_ok=True)
                         shutil.copy2(src_f, dst_f)
                     restored.append(key)
-
-                if restore_overlay:
-                    overlay_restored = _restore_toolbox_overlay(
-                        root,
-                        backup_root,
-                        ts_slug=ts_slug,
-                        catalog=cat,
-                    )
             finally:
                 for svc in stopped_user_svcs:
                     subprocess.run(["systemctl", "--user", "start", svc], capture_output=True, check=False)

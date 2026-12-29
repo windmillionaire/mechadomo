@@ -22,6 +22,12 @@ ingress:
     service: http://127.0.0.1:8140
   - hostname: giving.example.com
     service: http://127.0.0.1:8150
-  - hostname: tax.example.com
-    service: http://127.0.0.1:8160
+  - hostname: decisions.example.com
+    service: http://127.0.0.1:8170
+  - hostname: schedule.example.com
+    service: http://127.0.0.1:8180
+  - hostname: learn.example.com
+    service: http://127.0.0.1:8190
+  - hostname: picks.example.com
+    service: http://127.0.0.1:8200
   - service: http_status:404

@@ -41,7 +41,6 @@ def _make_mini_toolbox(tmp_path: Path) -> Path:
         "focus-lab",
         "language-lab",
         "giving-planner",
-        "tax-checkup",
     ):
         (tmp_path / "apps" / app_dir).mkdir(parents=True)
     return tmp_path
@@ -268,11 +267,59 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
     sys_sd.mkdir()
     al_dir.mkdir()
 
-    # Seed portfolio, spending, tax with DBs, allowlists, bridges, user units, and real Tunnel UUID
-    for key, subdir, svc, env_text in (
+    # Register a local multi-bridge consumer app via catalog.local.json (apps-local/ledger)
+    (root / "apps-local" / "ledger").mkdir(parents=True)
+    (root / "catalog.local.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "ledger": {
+                        "name": "Ledger Summary",
+                        "tagline": "Local multi-bridge summary",
+                        "category": "finance",
+                        "path": "apps-local/ledger",
+                        "group": "advisor",
+                        "accent": {"name": "Garnet Crimson", "light": "#96233a", "dark": "#f08da0"},
+                        "ports": {"main": 8160},
+                        "subdomains": {"main": "ledger"},
+                        "env_prefix": "LEDGER",
+                        "origin_env": "LEDGER_ORIGIN",
+                        "port_env": "LEDGER_PORT",
+                        "run_module": "app.run_server",
+                        "service_name": "ledger",
+                        "runtime_dir": "ledger",
+                        "activity_env": "LEDGER_ACTIVITY_FILE",
+                        "dev_bypass_env": "LEDGER_DEV_BYPASS_EMAIL",
+                        "agent_image_env": "LEDGER_AGENT_IMAGE",
+                        "sandbox_network_env": "LEDGER_SANDBOX_NETWORK",
+                        "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+                        "optional_secrets": [],
+                        "consumes_bridges": [
+                            {
+                                "from_app": "portfolio",
+                                "url_env": "PORTFOLIO_BRIDGE_URL",
+                                "token_env": "PORTFOLIO_BRIDGE_TOKEN",
+                            },
+                            {
+                                "from_app": "spending",
+                                "url_env": "SPENDING_BRIDGE_URL",
+                                "token_env": "SPENDING_BRIDGE_TOKEN",
+                            },
+                        ],
+                        "backup": {"sqlite_db": "data/ledger.db", "include_globs": ["data/custom_*"], "exclude_globs": []},
+                        "customization_hooks": [],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # Seed portfolio, spending, ledger with DBs, allowlists, bridges, user units, and real Tunnel UUID
+    for key, rel_app_dir, svc, env_text in (
         (
             "portfolio",
-            "portfolio-planner",
+            "apps/portfolio-planner",
             "portfolio-planner.service",
             (
                 "PORTFOLIO_ORIGIN=https://portfolio.example.com\nBASE_DOMAIN=example.com\n"
@@ -281,7 +328,7 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
         ),
         (
             "spending",
-            "spending-tracker",
+            "apps/spending-tracker",
             "spending-tracker.service",
             (
                 "SPENDING_ORIGIN=https://spending.example.com\nBASE_DOMAIN=example.com\n"
@@ -290,18 +337,18 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
             ),
         ),
         (
-            "tax",
-            "tax-checkup",
-            "tax-checkup.service",
+            "ledger",
+            "apps-local/ledger",
+            "ledger.service",
             (
-                "TAX_ORIGIN=https://tax.example.com\nBASE_DOMAIN=example.com\n"
-                f"ALLOWLIST_FILE={al_dir / 'tax.json'}\n"
+                "LEDGER_ORIGIN=https://ledger.example.com\nBASE_DOMAIN=example.com\n"
+                f"ALLOWLIST_FILE={al_dir / 'ledger.json'}\n"
                 "PORTFOLIO_BRIDGE_URL=http://127.0.0.1:8100/internal/context\nPORTFOLIO_BRIDGE_TOKEN=ptok123\n"
                 "SPENDING_BRIDGE_URL=http://127.0.0.1:8110/internal/context\nSPENDING_BRIDGE_TOKEN=stok456\n"
             ),
         ),
     ):
-        app_dir = root / "apps" / subdir
+        app_dir = root / rel_app_dir
         (app_dir / ".env").write_text(env_text, encoding="utf-8")
         os.chmod(app_dir / ".env", 0o600)
         (app_dir / "data").mkdir(parents=True, exist_ok=True)
@@ -329,7 +376,7 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
         cloudflared_system_config=tmp_path / "nonexistent_cf.yml",
     )
     assert res["ok"] is True
-    assert res["remaining_apps"] == ["spending", "tax"]
+    assert res["remaining_apps"] == ["spending", "ledger"]
     assert not (user_sd / "portfolio-planner.service").exists()
     assert not (al_dir / "portfolio.json").exists()
     assert (al_dir / "spending.json").is_file()
@@ -337,16 +384,16 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
     assert (root / "apps" / "portfolio-planner" / "data" / "portfolio.db").is_file()
     assert res["apps"]["portfolio"]["data_preserved"] is True
 
-    # Dangling PORTFOLIO_BRIDGE_* stripped from spending & tax, while SPENDING_BRIDGE_* preserved in tax!
+    # Dangling PORTFOLIO_BRIDGE_* stripped from spending & ledger, while SPENDING_BRIDGE_* preserved in ledger!
     s_env = parse_env_file(root / "apps" / "spending-tracker" / ".env")
-    t_env = parse_env_file(root / "apps" / "tax-checkup" / ".env")
+    l_env = parse_env_file(root / "apps-local" / "ledger" / ".env")
     assert "PORTFOLIO_BRIDGE_URL" not in s_env
     assert "PORTFOLIO_BRIDGE_TOKEN" not in s_env
-    assert "PORTFOLIO_BRIDGE_URL" not in t_env
-    assert "PORTFOLIO_BRIDGE_TOKEN" not in t_env
-    assert t_env["SPENDING_BRIDGE_TOKEN"] == "stok456"
+    assert "PORTFOLIO_BRIDGE_URL" not in l_env
+    assert "PORTFOLIO_BRIDGE_TOKEN" not in l_env
+    assert l_env["SPENDING_BRIDGE_TOKEN"] == "stok456"
     assert res["bridges_cleaned"]["spending"] == ["PORTFOLIO_BRIDGE_TOKEN", "PORTFOLIO_BRIDGE_URL"]
-    assert res["bridges_cleaned"]["tax"] == ["PORTFOLIO_BRIDGE_TOKEN", "PORTFOLIO_BRIDGE_URL"]
+    assert res["bridges_cleaned"]["ledger"] == ["PORTFOLIO_BRIDGE_TOKEN", "PORTFOLIO_BRIDGE_URL"]
 
     # ops/generated/ re-rendered across remaining apps, stale unit pruned, Tunnel UUID preserved
     assert not (out_dir / "portfolio-planner.service").exists()
@@ -354,7 +401,7 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
     assert "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" in cf
     assert "portfolio.example.com" not in cf
     assert "spending.example.com" in cf
-    assert "tax.example.com" in cf
+    assert "ledger.example.com" in cf
 
     # 2. Remove spending with delete_data=True -> deletes SQLite DB + sidecars!
     (root / "apps" / "spending-tracker" / "data" / "spending.db-wal").write_bytes(b"wal")
@@ -369,7 +416,7 @@ def test_remove_apps_user_scope_preserves_db_cleans_bridges_allowlists_and_ops(
     assert res2["ok"] is True
     assert not (root / "apps" / "spending-tracker" / "data" / "spending.db").exists()
     assert not (root / "apps" / "spending-tracker" / "data" / "spending.db-wal").exists()
-    assert "SPENDING_BRIDGE_TOKEN" not in parse_env_file(root / "apps" / "tax-checkup" / ".env")
+    assert "SPENDING_BRIDGE_TOKEN" not in parse_env_file(root / "apps-local" / "ledger" / ".env")
 
 
 def test_remove_apps_system_scope_emits_apply_step_when_sudo_needed(

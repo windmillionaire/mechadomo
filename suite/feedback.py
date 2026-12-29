@@ -161,12 +161,13 @@ def resolve_configured_allowlist_dir(root_dir: Path | str | None = None) -> Path
         return Path(raw_al).expanduser()
 
     if root is not None:
-        apps_dir = root / "apps"
-        if apps_dir.is_dir():
-            for env_path in sorted(apps_dir.glob("*/.env")):
-                al_file = _read_env_key_quiet(env_path, "ALLOWLIST_FILE")
-                if al_file:
-                    return Path(al_file).expanduser().parent
+        for base_name in ("apps", "apps-local"):
+            apps_dir = root / base_name
+            if apps_dir.is_dir():
+                for env_path in sorted(apps_dir.glob("*/.env")):
+                    al_file = _read_env_key_quiet(env_path, "ALLOWLIST_FILE")
+                    if al_file:
+                        return Path(al_file).expanduser().parent
 
         wake_mode = str(answers.get("wake_mode") or "").strip().lower()
         if wake_mode == "gce":
