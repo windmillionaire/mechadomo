@@ -407,7 +407,7 @@ def normalize_artifact_payload(
             rtitle = str(item.get("title") or item.get("name") or "").strip()
             if not rtitle:
                 continue
-            legs_out = []
+            legs_out: list[dict[str, Any]] = []
             for leg in item.get("legs") or []:
                 if not isinstance(leg, dict):
                     continue
@@ -426,7 +426,7 @@ def normalize_artifact_payload(
                 })
             total_days = max(
                 0,
-                _clean_int(item.get("total_days"), sum(leg["nights"] for leg in legs_out)),
+                _clean_int(item.get("total_days"), sum(int(leg["nights"]) for leg in legs_out)),
             )
             opts.append({
                 "id": _unique_id(item.get("id"), "route", idx, seen_ids),

@@ -81,20 +81,23 @@ class TravelAgentRunner(ToolboxAgentRunner):
     async def run_turn(
         self,
         *,
-        turn_id: str,
-        user_id: str,
-        user_email: str,
-        user_name: str,
-        user_role: str,
-        trip_id: str,
-        trip_dir: Path,
-        prompt: str,
+        turn_id: str = "",
+        user_id: str = "",
+        user_email: str = "",
+        user_name: str = "",
+        user_role: str = "member",
+        trip_id: str = "",
+        trip_dir: Path | None = None,
+        prompt: str = "",
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
         fallback_prompt: str | Callable[[], str] | None = None,
+        **_extra: Any,
     ) -> AsyncIterator[dict[str, Any]]:
+        if not trip_id or trip_dir is None:
+            raise ValueError("trip_id and trip_dir are required for TravelAgentRunner.run_turn")
         if self.is_running(trip_id):
             yield {"type": "error", "error": "Another turn is already running in this trip."}
             return

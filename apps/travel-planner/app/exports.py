@@ -166,6 +166,7 @@ def resolve_trip_days(
     for item in schedule_items:
         dd = (item.get("day_date") or "").strip()
         di = item.get("day_index")
+        target: dict[str, Any] | None
         if dd:
             target = days_by_date.get(dd)
             if target is None:

@@ -1,0 +1,473 @@
+"""Shared multi-speaker AI chat turns, board generation, and cancellation routes."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from typing import Any
+
+import sentry_sdk
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import StreamingResponse
+
+from app.config import Settings
+from app.db import STAGES, Database
+from app.events import TripEventHub
+from app.prompts import (
+    build_generate_artifact_prompts,
+    build_turn_prompt,
+    ensure_trip_workspace,
+)
+from app.routes.deps import (
+    check_member_budget,
+    get_current_user,
+    get_db,
+    get_event_hub,
+    get_runner,
+    get_settings,
+    require_csrf,
+    require_trip,
+    resolve_model,
+    schedule_bundle,
+    sse_event,
+    touch_app_activity,
+)
+from app.routes.schemas import ArtifactGenerateRequest, TurnCreateRequest
+from app.templates import (
+    TEMPLATE_CATALOG,
+    consume_workspace_plan_updates,
+    next_artifact_slug,
+    snapshot_artifact_mtimes,
+    sync_workspace_artifacts_to_db,
+)
+from app.tz import resolve_request_tz, today_iso_in_tz
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
+from toolbox_core.overrides import load_custom_prompt
+
+router = APIRouter()
+
+
+def _stream_trip_turn(
+    *,
+    cfg: Settings,
+    db: Database,
+    agent_runner: Any,
+    event_hub: TripEventHub,
+    user: dict[str, Any],
+    trip: dict[str, Any],
+    stage_context: str,
+    display_prompt: str,
+    effective_prompt: str,
+    attachments: list[str],
+    model: str,
+    effort: str,
+    preferred_slug: str = "",
+    preferred_leg_id: str = "",
+) -> StreamingResponse:
+    trip_id = trip["id"]
+    trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+    before_mtimes = snapshot_artifact_mtimes(trip_dir)
+    auth_mode = agent_runner.auth_mode_for_role(user["role"])
+
+    session = db.get_agent_session(trip_id, user["id"])
+    existing_conv_id = session["agy_conversation_id"] if session else ""
+
+    turn = db.create_turn(
+        trip_id=trip_id,
+        user_id=user["id"],
+        user_email=user["email"],
+        user_name=user["name"],
+        auth_mode=auth_mode,
+        stage_context=stage_context,
+        user_prompt=display_prompt,
+        attachments=attachments,
+        model=model,
+        effort=effort,
+    )
+
+    async def event_stream() -> AsyncIterator[str]:
+        started_payload = {
+            "turn_id": turn["id"],
+            "seq": turn["seq"],
+            "user_email": user["email"],
+            "user_name": user["name"],
+            "auth_mode": auth_mode,
+            "stage_context": stage_context,
+            "display_prompt": display_prompt,
+            "attachments": attachments,
+            "created_at": turn["created_at"],
+        }
+        yield sse_event("turn_started", started_payload)
+        event_hub.publish(trip_id, "turn_started", started_payload)
+
+        deltas: list[str] = []
+        steps: list[dict[str, Any]] = []
+        conv_id = existing_conv_id
+        final_status = "ERROR"
+        final_response = ""
+        final_error = ""
+        usage_obj: dict[str, Any] = {}
+        duration_s = 0.0
+
+        def _build_recovery_prompt() -> str:
+            prior = [t for t in db.list_turns(trip_id) if t.get("id") != turn["id"]]
+            transcript = format_recovery_transcript(prior)
+            if not transcript:
+                return effective_prompt
+            return f"{transcript}\n\n{effective_prompt}"
+
+        run_kwargs: dict[str, Any] = {
+            "turn_id": turn["id"],
+            "user_id": user["id"],
+            "user_email": user["email"],
+            "user_name": user["name"],
+            "user_role": user["role"],
+            "trip_id": trip_id,
+            "trip_dir": trip_dir,
+            "prompt": effective_prompt,
+            "conversation_id": conv_id,
+            "model": model,
+            "effort": effort,
+            "active_tab": stage_context,
+        }
+        if isinstance(agent_runner, ToolboxAgentRunner):
+            run_kwargs["fallback_prompt"] = _build_recovery_prompt
+
+        try:
+            async for ev in agent_runner.run_turn(**run_kwargs):
+                touch_app_activity(cfg)
+                etype = ev.get("type")
+                if etype == "init":
+                    if ev.get("conversation_id"):
+                        conv_id = ev["conversation_id"]
+                        db.upsert_agent_session(
+                            trip_id,
+                            user["id"],
+                            agy_conversation_id=conv_id,
+                            last_synced_seq=turn["seq"],
+                        )
+                    init_payload = {
+                        "turn_id": turn["id"],
+                        "conversation_id": conv_id,
+                        "model": ev.get("model", model),
+                    }
+                    yield sse_event("init", init_payload)
+                elif etype == "delta":
+                    text = str(ev.get("text") or "")
+                    deltas.append(text)
+                    delta_payload = {"turn_id": turn["id"], "text": text}
+                    yield sse_event("delta", delta_payload)
+                    event_hub.publish(trip_id, "turn_delta", delta_payload)
+                elif etype == "step":
+                    step = ev["step"]
+                    idx = step.get("index")
+                    replaced = False
+                    if idx is not None:
+                        for pos, existing in enumerate(steps):
+                            if existing.get("index") == idx:
+                                steps[pos] = step
+                                replaced = True
+                                break
+                    if not replaced:
+                        steps.append(step)
+                    step_payload = {"turn_id": turn["id"], "step": step}
+                    yield sse_event("step", step_payload)
+                    event_hub.publish(trip_id, "turn_step", step_payload)
+                elif etype == "error":
+                    final_error = str(ev.get("error") or "Agent error.")
+                    final_status = "ERROR"
+                    yield sse_event("error", {"turn_id": turn["id"], "error": final_error})
+                elif etype == "result":
+                    if ev.get("conversation_id"):
+                        conv_id = ev["conversation_id"]
+                        db.upsert_agent_session(
+                            trip_id,
+                            user["id"],
+                            agy_conversation_id=conv_id,
+                            last_synced_seq=turn["seq"],
+                        )
+                    final_status = str(ev.get("status") or "SUCCESS")
+                    final_response = str(ev.get("response") or "".join(deltas))
+                    final_error = str(ev.get("error") or "")
+                    raw_usage = ev.get("usage") or {}
+                    if ev.get("usage_is_cumulative"):
+                        prior = db.session_token_totals(trip_id, user["id"], exclude_turn_id=turn["id"])
+                        usage_obj = {
+                            k: (
+                                int(raw_usage.get(k) or 0) - prior[k]
+                                if int(raw_usage.get(k) or 0) >= prior[k]
+                                else int(raw_usage.get(k) or 0)
+                            )
+                            for k in ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens")
+                        }
+                    else:
+                        usage_obj = raw_usage
+                    duration_s = float(ev.get("duration_seconds") or 0.0)
+        except Exception as exc:  # noqa: BLE001
+            sentry_sdk.capture_exception(exc)
+            final_status = "ERROR"
+            final_error = str(exc)
+            yield sse_event("error", {"turn_id": turn["id"], "error": final_error})
+        finally:
+            db.finish_turn(
+                turn["id"],
+                status=final_status,
+                response_md=final_response or "".join(deltas),
+                steps=steps,
+                error=final_error,
+                input_tokens=int(usage_obj.get("input_tokens") or 0),
+                output_tokens=int(usage_obj.get("output_tokens") or 0),
+                thinking_tokens=int(usage_obj.get("thinking_tokens") or 0),
+                cache_read_tokens=int(usage_obj.get("cache_read_tokens") or 0),
+                duration_seconds=duration_s,
+            )
+            if conv_id:
+                db.upsert_agent_session(
+                    trip_id,
+                    user["id"],
+                    agy_conversation_id=conv_id,
+                    last_synced_seq=turn["seq"],
+                )
+
+        artifacts, open_artifact_id = sync_workspace_artifacts_to_db(
+            db,
+            trip_id,
+            trip_dir,
+            actor_email=user["email"],
+            actor_name=user["name"],
+            before_mtimes=before_mtimes,
+            preferred_slug=preferred_slug,
+            preferred_leg_id=preferred_leg_id,
+        )
+
+        plan_result = consume_workspace_plan_updates(
+            db,
+            trip_id,
+            trip_dir,
+            turn_id=turn["id"],
+            actor_email=user["email"],
+            actor_name=user["name"],
+            actor_role=user["role"],
+        )
+
+        done_payload: dict[str, Any] = {
+            "turn_id": turn["id"],
+            "seq": turn["seq"],
+            "user_email": user["email"],
+            "user_name": user["name"],
+            "auth_mode": auth_mode,
+            "model": model,
+            "status": final_status,
+            "response": final_response or "".join(deltas),
+            "error": final_error,
+            "steps": steps,
+            "usage": usage_obj,
+            "duration_seconds": duration_s,
+            "artifacts": artifacts,
+            "open_artifact_id": open_artifact_id,
+        }
+
+        if plan_result:
+            ensure_trip_workspace(cfg.trips_dir, db, trip_id)
+            if plan_result["mode"] == "applied":
+                bundle = schedule_bundle(db, trip_id)
+                fresh_trip = db.get_trip(trip_id)
+                done_payload["plan_applied"] = plan_result
+                done_payload["schedule_bundle"] = bundle
+                if fresh_trip:
+                    done_payload["trip"] = fresh_trip
+                event_hub.publish(trip_id, "decision_updated", bundle)
+                if fresh_trip and plan_result.get("current_stage"):
+                    event_hub.publish(trip_id, "trip_updated", {"trip": fresh_trip})
+            elif plan_result["mode"] == "pending":
+                pending_list = db.list_pending_plan_updates(trip_id)
+                done_payload["pending_plan_updates"] = pending_list
+                done_payload["pending_update_created"] = plan_result["pending_update"]
+                event_hub.publish(
+                    trip_id,
+                    "pending_updates_changed",
+                    {"pending_plan_updates": pending_list},
+                )
+
+        yield sse_event("done", done_payload)
+        event_hub.publish(trip_id, "turn_done", done_payload)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.post("/api/trips/{trip_id}/turns", dependencies=[Depends(require_csrf)])
+async def create_turn_stream(
+    request: Request,
+    trip_id: str,
+    body: TurnCreateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> StreamingResponse:
+    cfg = get_settings(request)
+    db = get_db(request)
+    agent_runner = get_runner(request)
+    event_hub = get_event_hub(request)
+
+    prompt_text = body.prompt.strip()
+    if not prompt_text:
+        raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
+
+    trip = require_trip(request, trip_id, user)
+    if agent_runner.is_running(trip_id):
+        raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
+
+    check_member_budget(cfg, db, user)
+
+    known_files = {u["filename"] for u in db.list_uploads(trip_id)}
+    attachments = [name for name in body.attachments if name in known_files]
+    stage = body.stage_context if body.stage_context in STAGES else trip["current_stage"]
+    model = resolve_model(cfg, user, body.model, trip["model"], "chat")
+    effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
+
+    session = db.get_agent_session(trip_id, user["id"])
+    last_seq = session["last_synced_seq"] if session else 0
+    intervening = db.turns_after_seq(trip_id, last_seq)
+    viewer_tz = resolve_request_tz(request)
+
+    custom_prompt = load_custom_prompt(cfg.data_dir)
+    effective_prompt = build_turn_prompt(
+        speaker_name=user["name"],
+        speaker_role=user["role"],
+        stage_context=stage,
+        user_prompt=prompt_text,
+        attachments=attachments,
+        viewing_context=body.viewing_context,
+        intervening_turns=intervening,
+        is_first_for_speaker=session is None,
+        viewer_date=today_iso_in_tz(viewer_tz),
+        viewer_tz=viewer_tz,
+        custom_prompt=custom_prompt if session is None else "",
+    )
+
+    return _stream_trip_turn(
+        cfg=cfg,
+        db=db,
+        agent_runner=agent_runner,
+        event_hub=event_hub,
+        user=user,
+        trip=trip,
+        stage_context=stage,
+        display_prompt=prompt_text,
+        effective_prompt=effective_prompt,
+        attachments=attachments,
+        model=model,
+        effort=effort,
+    )
+
+
+@router.post("/api/trips/{trip_id}/artifacts/generate", dependencies=[Depends(require_csrf)])
+async def generate_artifact_stream(
+    request: Request,
+    trip_id: str,
+    body: ArtifactGenerateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> StreamingResponse:
+    cfg = get_settings(request)
+    db = get_db(request)
+    agent_runner = get_runner(request)
+    event_hub = get_event_hub(request)
+
+    trip = require_trip(request, trip_id, user)
+    if agent_runner.is_running(trip_id):
+        raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
+
+    check_member_budget(cfg, db, user)
+
+    existing = db.get_artifact(trip_id, body.artifact_id) if body.artifact_id else None
+    if body.artifact_id and not existing:
+        raise HTTPException(status_code=404, detail="Artifact to refine not found.")
+
+    tpl = existing["template_type"] if existing else body.template_type
+    if tpl not in TEMPLATE_CATALOG:
+        raise HTTPException(status_code=400, detail=f"Unknown template '{tpl}'.")
+
+    stage = body.stage if body.stage in STAGES else (existing["stage"] if existing else TEMPLATE_CATALOG[tpl]["stage"])
+    leg_id = body.leg_id or (existing["leg_id"] if existing else "")
+    leg_name = ""
+    if leg_id:
+        for leg in db.list_legs(trip_id):
+            if leg["id"] == leg_id:
+                leg_name = leg["name"]
+                break
+
+    if existing:
+        slug = existing["slug"]
+    else:
+        existing_slugs = {a["slug"] for a in db.list_artifacts(trip_id)}
+        hint = f"{leg_name}-{tpl.replace('_', '-')}" if leg_name else tpl.replace("_", "-")
+        slug = next_artifact_slug(existing_slugs, tpl, hint)
+
+    option_count = max(2, min(10, int(body.option_count or 4)))
+    display_prompt, gen_instructions = build_generate_artifact_prompts(
+        template_type=tpl,
+        slug=slug,
+        stage=stage,
+        focus=body.focus,
+        option_count=option_count,
+        leg_name=leg_name,
+        existing_artifact=existing,
+    )
+
+    session = db.get_agent_session(trip_id, user["id"])
+    last_seq = session["last_synced_seq"] if session else 0
+    intervening = db.turns_after_seq(trip_id, last_seq)
+    viewer_tz = resolve_request_tz(request)
+
+    custom_prompt = load_custom_prompt(cfg.data_dir)
+    effective_prompt = build_turn_prompt(
+        speaker_name=user["name"],
+        speaker_role=user["role"],
+        stage_context=stage,
+        user_prompt=gen_instructions,
+        attachments=[],
+        intervening_turns=intervening,
+        is_first_for_speaker=session is None,
+        viewer_date=today_iso_in_tz(viewer_tz),
+        viewer_tz=viewer_tz,
+        custom_prompt=custom_prompt if session is None else "",
+    )
+
+    workflow = "board_refine" if existing else ("day_plan" if tpl == "day_plan_proposal" else "board_generate")
+    model = resolve_model(cfg, user, body.model, trip["model"], workflow)
+    effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
+
+    return _stream_trip_turn(
+        cfg=cfg,
+        db=db,
+        agent_runner=agent_runner,
+        event_hub=event_hub,
+        user=user,
+        trip=trip,
+        stage_context=stage,
+        display_prompt=display_prompt,
+        effective_prompt=effective_prompt,
+        attachments=[],
+        model=model,
+        effort=effort,
+        preferred_slug=slug,
+        preferred_leg_id=leg_id,
+    )
+
+
+@router.post("/api/trips/{trip_id}/cancel", dependencies=[Depends(require_csrf)])
+async def cancel_turn(
+    request: Request,
+    trip_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    agent_runner = get_runner(request)
+    require_trip(request, trip_id, user)
+    active = agent_runner.active_turn_info(trip_id)
+    if not active:
+        return {"canceled": False}
+    if user["role"] != "admin" and active.get("user_email") != user["email"]:
+        raise HTTPException(status_code=403, detail="Only the admin or active speaker can cancel this turn.")
+    canceled = await agent_runner.cancel(trip_id)
+    return {"canceled": canceled}
