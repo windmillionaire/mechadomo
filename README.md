@@ -10,7 +10,7 @@ Install one app, run all 13, or ask your coding agent to scaffold a brand-new ap
 
 - **One shared chassis, zero app boilerplate (`packages/toolbox-core`):** Every app plugs into the same Python backend library, zero-build Editorial Jewel UI kit (`toolbox_core.ui`), and shared sandboxed AI agent kernel (`ToolboxAgentRunner` + 1-click Apply/Undo proposal cards). Google Sign-In, allowlists, CSRF protection, automatic light/dark mode, a unified topbar with the `⊞` Suite Switcher, offline PWA queuing, and Docker sandboxing come for free.
 - **Easy to extend without fighting plumbing:** Run `./setup.sh scaffold <key> --name "..."` (or ask your AI coding agent using the bundled `.agents/skills/`) to create a new local app registered in gitignored `catalog.local.json`. It automatically inherits the design system, `systemd --user` unit, Cloudflare Tunnel route, Wake Portal tile, and WAL-safe backups — with zero `git pull` merge conflicts. Custom bank CSV parsers, AI prompt overrides (`data/custom_prompt.md`), and personal connectors follow the same upgrade-safe pattern.
-- **Secret-safe, AI-assisted self-hosting:** Paste one prompt into your local coding agent (Antigravity, Claude Code, Codex, Cursor, Copilot, or Gemini CLI). Non-secret settings stay in `.setup/answers.json`, while API keys and OAuth IDs go through a temporary `127.0.0.1` browser vault (`./setup.sh secrets`) — never into chat transcripts or tracked files. Runs rootless on Linux via `systemd --user`, from a `$0/mo` spare mini PC up to an auto-sleeping GCE VM (`~$2–$8/mo`) behind the optional Cloud Run Wake Portal.
+- **Secret-safe, AI-assisted self-hosting:** Paste one prompt into any local coding agent (Antigravity, Claude Code, Codex, Cursor, Copilot, or Gemini CLI) to install or extend the repo. Non-secret settings stay in `.setup/answers.json`, while API keys and OAuth IDs go through a temporary `127.0.0.1` browser vault (`./setup.sh secrets`) — never into chat transcripts or tracked files. Runs rootless on Linux via `systemd --user`, from a `$0/mo` spare mini PC up to an auto-sleeping GCE VM (`~$2–$8/mo`) behind the optional Cloud Run Wake Portal.
 - **13 opinionated default apps that share context:** Each app runs on its own localhost port with its own isolated SQLite database and distinct jewel accent, and sibling apps can exchange read-only context over localhost bridges (`portfolio` → `spending` & `giving`; `portfolio` + `giving` + `spending` → `tax`).
 
 ---
@@ -85,6 +85,8 @@ Click any app for features, bridges, and details — or run `./setup.sh catalog 
 ## Fastest Path: Install or Extend with an AI Assistant
 
 The repo ships discovery entrypoints for every major local coding agent (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/toolbox.mdc`, `.github/copilot-instructions.md`) and bundled skills in `.agents/skills/` (`toolbox-install`, `toolbox-customize`, `toolbox-ux`, `toolbox-hosting`).
+
+> **Runtime stack note:** Any local coding agent can install, customize, or scaffold apps in this repo, while the running web apps themselves are built on Google's stack (Google Sign-In, the Gemini API, and sandboxed Antigravity `agy` containers). Because the agent runner and extraction layer are centralized in `packages/toolbox-core` and `docker/agent.Dockerfile`, forking to swap in Claude or OpenAI at runtime is straightforward — just not an out-of-the-box config toggle.
 
 **To install and configure Toolbox**, paste this into your local agent on the host machine:
 
