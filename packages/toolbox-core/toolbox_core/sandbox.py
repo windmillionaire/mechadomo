@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from toolbox_core.config import find_monorepo_root
-from toolbox_core.egress_proxy import DEFAULT_RESTRICTED_NETWORK
+from toolbox_core.egress_proxy import DEFAULT_RESTRICTED_NETWORK, proxy_environment
 
 logger = logging.getLogger("toolbox_core.sandbox")
 
@@ -316,6 +316,11 @@ def _mount_target(spec: str) -> str:
     return ""
 
 
+def resolve_egress_mode(egress_mode: str | None) -> str:
+    mode = egress_mode if egress_mode is not None else os.environ.get("TOOLBOX_SANDBOX_EGRESS", "")
+    return mode.strip().lower() or DEFAULT_SANDBOX_EGRESS
+
+
 def build_docker_sandbox_args(
     *,
     container_name: str,
@@ -367,13 +372,7 @@ def build_docker_sandbox_args(
         or (str(tmpfs_size).strip() if tmpfs_size else "")
         or DEFAULT_SANDBOX_TMPFS_SIZE
     )
-    eff_egress = (
-        (egress_mode if egress_mode is not None else os.environ.get("TOOLBOX_SANDBOX_EGRESS", ""))
-        .strip()
-        .lower()
-        or DEFAULT_SANDBOX_EGRESS
-    )
-    is_restricted = eff_egress == "restricted"
+    is_restricted = resolve_egress_mode(egress_mode) == "restricted"
     eff_network = (
         (
             (restricted_network or "").strip()
@@ -444,12 +443,8 @@ def build_docker_sandbox_args(
 
     merged_env: dict[str, str] = dict(env or {})
     if is_restricted and proxy_url:
-        merged_env.setdefault("HTTP_PROXY", proxy_url)
-        merged_env.setdefault("HTTPS_PROXY", proxy_url)
-        merged_env.setdefault("http_proxy", proxy_url)
-        merged_env.setdefault("https_proxy", proxy_url)
-        merged_env.setdefault("NO_PROXY", "localhost,127.0.0.1")
-        merged_env.setdefault("no_proxy", "localhost,127.0.0.1")
+        for key, value in proxy_environment(proxy_url).items():
+            merged_env.setdefault(key, value)
 
     for key, val in merged_env.items():
         cmd.extend(["-e", f"{key}={val}"])

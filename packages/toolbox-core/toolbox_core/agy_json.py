@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import re
@@ -9,13 +10,16 @@ import secrets
 import shutil
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
+from toolbox_core.egress_proxy import SandboxEgressProxy, proxy_environment
 from toolbox_core.sandbox import (
     build_docker_sandbox_args,
     normalize_usage,
     prepare_isolated_oauth_dir,
+    resolve_egress_mode,
 )
 
 logger = logging.getLogger("toolbox_core.agy_json")
@@ -95,6 +99,32 @@ def _force_remove_container(container_name: str) -> None:
         pass
 
 
+def _run_sandbox(cmd: list[str], timeout: int, proxy_env: Path | None) -> subprocess.CompletedProcess[str]:
+    def run() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+
+    if proxy_env is None:
+        return run()
+
+    async def run_with_proxy() -> subprocess.CompletedProcess[str]:
+        async with SandboxEgressProxy.for_sandbox() as proxy:
+            # The private file is outside the mounts and keeps per-call credentials out of argv.
+            with proxy_env.open("x", encoding="utf-8") as handle:
+                proxy_env.chmod(0o600)
+                for key, value in proxy_environment(proxy.proxy_url).items():
+                    handle.write(f"{key}={value}\n")
+            # Keep the loop free to serve CONNECT requests while Docker runs.
+            return await asyncio.to_thread(run)
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(run_with_proxy())
+    # Also support synchronous callers on an event-loop thread.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, run_with_proxy()).result()
+
+
 def call_agy_json(
     *,
     app_key: str,
@@ -145,6 +175,8 @@ def call_agy_json(
         prepare_isolated_oauth_dir(admin_gemini_dir, oauth_dir)
 
         agy_settings = json.dumps({"showThinking": False, "disableSlashCommands": True})
+        egress_mode = resolve_egress_mode(egress_mode)
+        proxy_env = tmp_root / "proxy.env" if egress_mode == "restricted" else None
         cmd = build_docker_sandbox_args(
             container_name=container_name,
             image=agent_image,
@@ -157,6 +189,7 @@ def call_agy_json(
                 (oauth_dir, "/home/student/.gemini"),
             ],
             egress_mode=egress_mode,
+            env_file=proxy_env,
         )
         cmd.extend(
             [
@@ -178,13 +211,8 @@ def call_agy_json(
             ]
         )
 
-        res = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
+        res = _run_sandbox(cmd, timeout, proxy_env)
+        timed_out_or_failed = res.returncode != 0
         accumulated: list[str] = []
         final_response = ""
         usage_out: dict[str, int] = {}
@@ -208,8 +236,12 @@ def call_agy_json(
                 su = ev.get("step_update") or {}
                 if str(su.get("step_type") or "").lower() == "agent_response" and su.get("text_delta"):
                     accumulated.append(str(su["text_delta"]))
+            elif kind == "error":
+                timed_out_or_failed = True
             elif kind == "result":
                 payload = ev.get("result") or {}
+                if payload.get("status") == "ERROR" or payload.get("error"):
+                    timed_out_or_failed = True
                 if isinstance(payload.get("response"), str) and payload["response"]:
                     final_response = payload["response"]
                 raw_usage = payload.get("usage")
@@ -221,6 +253,9 @@ def call_agy_json(
                     )
                     usage_out = norm
 
+        if timed_out_or_failed:
+            logger.warning("agy structured JSON call (%s) failed (rc=%s)", safe_app, res.returncode)
+            return None, usage_out, resolved_model
         text = final_response or "".join(accumulated)
         parsed = extract_json_dict(text)
         if parsed is not None:

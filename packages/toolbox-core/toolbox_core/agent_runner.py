@@ -29,12 +29,7 @@ from typing import Any, Literal
 import requests
 
 from toolbox_core.bridges import BridgeHub, write_workspace_manifest
-from toolbox_core.egress_proxy import (
-    DEFAULT_PROXY_PORT_END,
-    DEFAULT_PROXY_PORT_START,
-    DEFAULT_RESTRICTED_NETWORK,
-    SandboxEgressProxy,
-)
+from toolbox_core.egress_proxy import DEFAULT_RESTRICTED_NETWORK, SandboxEgressProxy, proxy_environment
 from toolbox_core.gemini_extract import DEFAULT_GEMINI_MODEL, GEMINI_API_BASE
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalRegistry, extract_proposals_from_text
@@ -527,16 +522,7 @@ class ToolboxAgentRunner:
             env_lines.append(f"GEMINI_API_KEY={api_key}")
 
         if eff_egress == "restricted" and proxy_url:
-            env_lines.extend(
-                [
-                    f"HTTP_PROXY={proxy_url}",
-                    f"HTTPS_PROXY={proxy_url}",
-                    f"http_proxy={proxy_url}",
-                    f"https_proxy={proxy_url}",
-                    "NO_PROXY=localhost,127.0.0.1",
-                    "no_proxy=localhost,127.0.0.1",
-                ]
-            )
+            env_lines.extend(f"{key}={value}" for key, value in proxy_environment(proxy_url).items())
 
         if env_lines:
             prefix = f"{self.app_key or 'toolbox'}-env-"
@@ -709,9 +695,9 @@ class ToolboxAgentRunner:
                         "conversation_id": str(ev.get("conversation_id") or ""),
                         "response": final_txt,
                         "usage": usage,
-                        "error": "",
+                        "error": str(ev.get("error") or ("Agent returned an error." if ev.get("status") == "ERROR" else "")),
                     }
-                elif ev_type == "error":
+                elif kind == "error" or ev_type == "error":
                     yield {
                         "kind": "error",
                         "error": str(ev.get("message") or ev.get("error") or "Agent error"),
@@ -790,6 +776,7 @@ class ToolboxAgentRunner:
                         )
                         return
 
+                    complete = False
                     for raw_line in resp.iter_lines(decode_unicode=True):
                         if cancel_event.is_set():
                             break
@@ -798,7 +785,10 @@ class ToolboxAgentRunner:
                         line = raw_line.strip()
                         if line.startswith("data:"):
                             line = line[5:].strip()
-                        if not line or line == "[DONE]":
+                        if line == "[DONE]":
+                            complete = True
+                            break
+                        if not line:
                             continue
                         try:
                             chunk_obj = json.loads(line)
@@ -806,6 +796,12 @@ class ToolboxAgentRunner:
                             continue
                         if not isinstance(chunk_obj, dict):
                             continue
+                        if error := chunk_obj.get("error"):
+                            message = error.get("message") if isinstance(error, Mapping) else error
+                            loop.call_soon_threadsafe(
+                                queue.put_nowait, {"kind": "error", "error": str(message or "Gemini stream failed.")},
+                            )
+                            return
 
                         if isinstance(chunk_obj.get("usageMetadata"), Mapping):
                             usage = _normalize_gemini_usage(chunk_obj["usageMetadata"])
@@ -813,6 +809,14 @@ class ToolboxAgentRunner:
                         candidates = chunk_obj.get("candidates") or []
                         if not candidates or not isinstance(candidates[0], Mapping):
                             continue
+                        finish = candidates[0].get("finishReason")
+                        if finish == "STOP":
+                            complete = True
+                        elif finish:
+                            loop.call_soon_threadsafe(
+                                queue.put_nowait, {"kind": "error", "error": f"Gemini response interrupted: {finish}."},
+                            )
+                            return
                         parts = ((candidates[0].get("content") or {}).get("parts") or [])
                         for part in parts:
                             if not isinstance(part, Mapping) or part.get("thought"):
@@ -827,6 +831,13 @@ class ToolboxAgentRunner:
                                 except RuntimeError:
                                     return
 
+                # Legacy streams can end with usage metadata alone. A bare
+                # EOF after text deltas gives no indication of completion.
+                if not (complete or usage or cancel_event.is_set() or loop.is_closed()):
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait, {"kind": "error", "error": "Gemini stream ended before completion."},
+                    )
+                    return
                 if usage and not loop.is_closed():
                     try:
                         loop.call_soon_threadsafe(
@@ -1008,9 +1019,7 @@ class ToolboxAgentRunner:
                 if ws_path is None:
                     raise RuntimeError("workspace_dir is required for Docker sandbox runs.")
                 if self.sandbox_egress == "restricted":
-                    egress_proxy = SandboxEgressProxy(
-                        port_range=(DEFAULT_PROXY_PORT_START, DEFAULT_PROXY_PORT_END),
-                    )
+                    egress_proxy = SandboxEgressProxy.for_sandbox()
                     proxy_url = await egress_proxy.start()
 
             raw_parts: list[str] = []
@@ -1220,23 +1229,11 @@ class ToolboxAgentRunner:
                 }
                 return
 
-            if result_error and not out_text:
+            # Deltas are provisional. A failed turn must not publish actions or a completed answer.
+            if result_error or returncode not in (0, None):
                 turn_completed = True
                 _ingest_feedback_once()
-                yield {
-                    "type": "error",
-                    "error": result_error,
-                    "message": result_error,
-                    "model": resolved_model,
-                    "duration_seconds": elapsed_s,
-                    "elapsed_ms": elapsed_ms,
-                }
-                return
-
-            if returncode not in (0, None) and not out_text:
-                turn_completed = True
-                _ingest_feedback_once()
-                err_msg = stderr_text[-400:] if stderr_text else f"Agent exited with code {returncode}."
+                err_msg = result_error or stderr_text[-400:] or f"Agent exited with code {returncode}."
                 yield {
                     "type": "error",
                     "error": err_msg,

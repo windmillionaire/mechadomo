@@ -41,6 +41,18 @@ _ALLOWED_CONNECT_PORTS = frozenset({443})
 _MAX_HEADER_BYTES = 16 * 1024
 
 
+def proxy_environment(proxy_url: str) -> dict[str, str]:
+    """Environment used by both streaming and one-shot sandboxed clients."""
+    return {
+        "HTTP_PROXY": proxy_url,
+        "HTTPS_PROXY": proxy_url,
+        "http_proxy": proxy_url,
+        "https_proxy": proxy_url,
+        "NO_PROXY": "localhost,127.0.0.1",
+        "no_proxy": "localhost,127.0.0.1",
+    }
+
+
 def resolve_egress_allow_hosts(extra_hosts: Iterable[str] | None = None) -> frozenset[str]:
     """Return normalized allowlisted hostnames from defaults + ``TOOLBOX_EGRESS_ALLOW_HOSTS``."""
     hosts = set(DEFAULT_EGRESS_ALLOW_HOSTS)
@@ -144,6 +156,11 @@ async def _pipe_stream(reader: asyncio.StreamReader, writer: asyncio.StreamWrite
 
 class SandboxEgressProxy:
     """Per-turn or shared stdlib asyncio HTTP CONNECT allowlist proxy."""
+
+    @classmethod
+    def for_sandbox(cls) -> SandboxEgressProxy:
+        """Allocate from the ports permitted by the restricted network's host firewall."""
+        return cls(port_range=(DEFAULT_PROXY_PORT_START, DEFAULT_PROXY_PORT_END))
 
     def __init__(
         self,
@@ -345,6 +362,7 @@ __all__ = [
     "SandboxEgressProxy",
     "is_host_allowed",
     "is_public_ip",
+    "proxy_environment",
     "resolve_egress_allow_hosts",
     "resolve_public_target",
 ]
