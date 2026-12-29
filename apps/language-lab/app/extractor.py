@@ -176,7 +176,8 @@ def extract_cards(
         model=model,
     )
 
-    raw_cards = raw.get("cards") if isinstance(raw.get("cards"), list) else []
+    raw_cards_val = raw.get("cards")
+    raw_cards: list[Any] = raw_cards_val if isinstance(raw_cards_val, list) else []
     if not raw_cards and (raw.get("front") or raw.get("back")):
         raw_cards = [raw]
 

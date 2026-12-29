@@ -4,15 +4,21 @@ import os
 
 from app.config import load_settings
 from app.main import create_language_app
-from app.sentry_setup import init_sentry
-from toolbox_core.runtime import run_uvicorn
+from toolbox_core.runtime import init_sentry, run_uvicorn
 
 
 def main() -> None:
     settings = load_settings()
     settings.validate_runtime()
-    init_sentry(settings)
-    port = int(os.environ.get("LANGUAGE_PORT", "8140"))
+    if settings.sentry_backend_dsn:
+        init_sentry(
+            settings.sentry_backend_dsn,
+            environment=settings.sentry_environment,
+            traces_sample_rate=None,
+            user_info=False,
+            release=settings.sentry_release,
+        )
+    port = int(os.environ.get("LANGUAGE_PORT", str(settings.port)))
     run_uvicorn(create_language_app(settings), port=port)
 
 

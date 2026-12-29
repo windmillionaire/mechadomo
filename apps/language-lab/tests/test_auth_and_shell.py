@@ -1,0 +1,329 @@
+"""Auth, bootstrap, public-config parity, PWA shell/SW precaching, presets, CSRF, and sandbox isolation tests."""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import replace
+from pathlib import Path
+
+from fastapi.routing import APIRoute
+from fastapi.testclient import TestClient
+
+from app.agent_runner import DockerAgyRunner, LanguageAgentRunner
+from app.config import derive_suite_app_url, get_suite_apps_for_user
+from app.main import create_language_app
+from tests.conftest import (
+    FakeAudioCoach,
+    FakeRunner,
+    FakeTTS,
+    FakeYouTube,
+    make_settings,
+    signed_in_client,
+)
+from toolbox_core.agent_runner import ToolboxAgentRunner
+
+
+def test_auth_suite_switcher_and_starter_seeding_with_opt_in_presets(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    anon = TestClient(create_language_app(settings))
+    for auth_path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = anon.get(auth_path)
+        assert resp.status_code == 401
+        assert "suite" not in resp.text
+
+    client, _, _ = signed_in_client(tmp_path)
+    assert client.get("/healthz").json()["ok"] is True
+
+    # Default first-login profile is neutral General Travel Spanish (no personal bio)
+    me = client.get("/api/auth/me").json()
+    assert me["authenticated"] is True
+    assert me["profile"]["preset_key"] == "spanish_travel"
+    assert me["profile"]["spoken_dialect"] == "es-MX"
+    assert me["profile"]["listening_dialect"] == "es-MX"
+    assert me["profile"]["secondary_lang"] == ""
+    assert "california" not in (me["profile"]["notes"] or "").lower()
+
+    suite_keys = [a["key"] for a in me["suite"]["suite_apps"]]
+    assert "language" in suite_keys
+    assert "study" in suite_keys
+
+    q = client.get("/api/review/queue").json()
+    assert q["total_cards"] >= 15
+    deck_names = {d["deck"] for d in q["decks"]}
+    assert {"Cafés & Dining", "Transit & Directions", "Shopping & Everyday"}.issubset(deck_names)
+
+    # Opt-in Barcelona preset still seeds Spain/Catalan decks cleanly
+    bcn_resp = client.post("/api/profiles", json={"preset_key": "barcelona_from_mx"})
+    assert bcn_resp.status_code == 200
+    bcn = bcn_resp.json()["profile"]
+    assert bcn["preset_key"] == "barcelona_from_mx"
+    assert bcn["spoken_dialect"] == "es-MX"
+    assert bcn["listening_dialect"] == "es-ES"
+    assert bcn["secondary_lang"] == "ca"
+    assert "california" not in (bcn["notes"] or "").lower()
+    bcn_q = client.get("/api/review/queue").json()
+    assert bcn_q["total_cards"] >= 30
+    bcn_decks = {d["deck"] for d in bcn_q["decks"]}
+    assert {"Ordering & Tapas", "Spain Ear & Vocab Swaps", "Catalan Signs & Greetings"}.issubset(bcn_decks)
+
+    # French and Japanese presets seed balanced decks (>=10 cards and >=3 drills each)
+    for preset_key, expected_lang in (("french_travel", "fr"), ("japanese_travel", "ja")):
+        pr = client.post("/api/profiles", json={"preset_key": preset_key})
+        assert pr.status_code == 200
+        assert pr.json()["profile"]["target_lang"] == expected_lang
+        pq = client.get("/api/review/queue").json()
+        assert pq["total_cards"] >= 10
+        drills = client.get("/api/speak/drills").json()["drills"]
+        assert len(drills) >= 3
+
+
+def test_public_config_endpoint_dev_login_alias_and_custom_profile_video_queries(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path, youtube_api_key="yt-custom-key")
+    yt = FakeYouTube(settings)
+    app = create_language_app(
+        settings,
+        audio_coach=FakeAudioCoach(settings),
+        tts_client=FakeTTS(settings),
+        youtube_curator=yt,
+        runner=FakeRunner(),  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+
+    # Single deduplicated GET /api/public-config serving full baseline payload
+    pub_routes = [
+        r
+        for r in app.router.routes
+        if isinstance(r, APIRoute) and r.path == "/api/public-config" and "GET" in (r.methods or set())
+    ]
+    assert len(pub_routes) == 1
+
+    # /api/public-config replaces /api/config (Cloudflare WAF compatibility)
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    pub_data = pub.json()
+    assert pub_data["app"] == "language-lab"
+    assert pub_data["app_key"] == "language"
+    assert pub_data["app_name"] == "Language Lab"
+    assert pub_data["dev_bypass_enabled"] is True
+    assert pub_data["dev_bypass_active"] is True
+    for field in (
+        "tagline",
+        "google_oauth_client_id",
+        "sentry_frontend_dsn",
+        "sentry_environment",
+        "sentry_release",
+    ):
+        assert field in pub_data
+    assert client.get("/api/config").status_code == 404
+
+    # Both /api/auth/dev-login and compatibility alias /api/auth/dev work locally
+    assert client.post("/api/auth/dev").status_code == 200
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    # Create a custom German profile (preset_key == "custom")
+    created = client.post(
+        "/api/profiles",
+        json={
+            "preset_key": "custom",
+            "name": "German — Berlin Trip",
+            "target_lang": "de",
+            "spoken_dialect": "de-DE",
+            "listening_dialect": "de-DE",
+            "cefr_level": "B1",
+            "goal_title": "Berlin Trip",
+            "interests": ["bakeries", "train travel"],
+        },
+    )
+    assert created.status_code == 200
+    prof = created.json()["profile"]
+    assert prof["preset_key"] == "custom"
+    assert prof["target_lang"] == "de"
+
+    # /api/videos must NOT fall back to Barcelona Spanish queries
+    vids = client.get("/api/videos").json()
+    queries = vids["suggested_queries"]
+    assert len(queries) >= 2
+    assert all(q["lang"] == "de" and q["region"] == "DE" for q in queries)
+    assert all("barcelona" not in q["query"].lower() and "tapas" not in q["query"].lower() for q in queries)
+    assert any("german" in q["query"].lower() and "berlin trip" in q["query"].lower() for q in queries)
+    assert any("bakeries" in q["query"].lower() for q in queries)
+
+    # /api/videos/curate with empty query uses the custom profile's language, region, and query
+    cur = client.post("/api/videos/curate", json={})
+    assert cur.status_code == 200
+    assert len(yt.search_calls) == 1
+    call = yt.search_calls[0]
+    assert call["relevance_language"] == "de"
+    assert call["region_code"] == "DE"
+    assert "german" in call["query"].lower()
+    assert "barcelona" not in call["query"].lower()
+
+
+def test_custom_prompt_override_suite_modes_csrf_and_sandbox_isolation(tmp_path: Path, monkeypatch) -> None:
+    # 1. Suite switcher works in base_domain (no wake_origin) and local modes
+    assert derive_suite_app_url("", "language", base_domain="example.org") == "https://language.example.org"
+    assert derive_suite_app_url("", "language") == "http://127.0.0.1:8140"
+
+    settings = replace(
+        make_settings(tmp_path),
+        wake_origin="",
+        base_domain="example.org",
+        admin_auth_mode="antigravity",
+    )
+    settings.data_dir.mkdir(parents=True, exist_ok=True)
+    (settings.data_dir / "custom_prompt.md").write_text(
+        "Prefer colloquial Catalan street signs alongside Mexican Spanish.",
+        encoding="utf-8",
+    )
+
+    no_wake = get_suite_apps_for_user(
+        "learner@example.com",
+        settings.allowlist_file,
+        "",
+        "language",
+        base_domain="example.org",
+    )
+    assert no_wake["wake_origin"] == ""
+    assert any(a["url"] == "https://language.example.org" and a["current"] for a in no_wake["suite_apps"])
+
+    runner = FakeRunner()
+    app = create_language_app(
+        settings,
+        audio_coach=FakeAudioCoach(settings),
+        tts_client=FakeTTS(settings),
+        youtube_curator=FakeYouTube(settings),
+        runner=runner,  # type: ignore[arg-type]
+    )
+    client = TestClient(app)
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    # Cross-origin mutation rejected by Origin CSRF middleware
+    bad_csrf = client.post(
+        "/api/cards",
+        json={"front": "Hello", "back": "Hola"},
+        headers={"Origin": "https://evil.example"},
+    )
+    assert bad_csrf.status_code == 403
+
+    # /api/auth/me exposes empty wake_origin with valid domain URLs
+    me = client.get("/api/auth/me").json()
+    assert me["suite"]["wake_origin"] == ""
+    assert any(a["url"] == "https://study.example.org" for a in me["suite"]["suite_apps"])
+
+    # Tutor turn appends data/custom_prompt.md into workspace AGENTS.md & turn prompt, passes active_tab
+    threads = client.get("/api/tutor/threads").json()["threads"]
+    tid = threads[0]["id"]
+    with client.stream(
+        "POST",
+        f"/api/tutor/threads/{tid}/stream",
+        json={"message": "Give me café phrases", "active_tab": "speak"},
+    ) as resp:
+        assert resp.status_code == 200
+        _ = "".join(resp.iter_text())
+
+    assert len(runner.turn_calls) == 1
+    turn_call = runner.turn_calls[0]
+    assert "Prefer colloquial Catalan street signs alongside Mexican Spanish." in turn_call["prompt"]
+    assert turn_call["active_tab"] == "speak"
+    agents_md = (turn_call["workspace_dir"] / "AGENTS.md").read_text(encoding="utf-8")
+    assert "Prefer colloquial Catalan street signs alongside Mexican Spanish." in agents_md
+
+    # 2. DockerAgyRunner isolates admin OAuth dir and respects env resource overrides
+    src_admin = settings.admin_gemini_dir
+    assert src_admin is not None
+    (src_admin / "antigravity-cli").mkdir(parents=True)
+    (src_admin / "antigravity-cli" / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
+    (src_admin / "conversation_summaries.db").write_text("sqlite-lock", encoding="utf-8")
+    monkeypatch.setenv("TOOLBOX_SANDBOX_MEMORY", "3g")
+    real_runner = DockerAgyRunner(settings)
+    cmd, env_file, auth_mode = real_runner._build_docker_cmd(
+        container_name="app-run-language-test",
+        user_id="usr_1",
+        user_role="admin",
+        workspace_dir=settings.user_workspace_dir("usr_1"),
+        prompt="hola",
+        model="gemini-4-neon-medium",
+        effort="medium",
+    )
+    assert env_file is None
+    assert auth_mode == "subscription"
+    assert "wake-hub.keep-awake=true" in cmd
+    assert "--memory=3g" in cmd
+    iso_dir = settings.users_dir / "usr_1" / "gemini-state" / "admin"
+    assert f"{iso_dir}:/home/student/.gemini" in cmd
+    assert f"{src_admin}:/home/student/.gemini" not in cmd
+    assert (iso_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
+    assert not (iso_dir / "conversation_summaries.db").exists()
+
+
+def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    runner = LanguageAgentRunner(settings)
+    assert isinstance(runner, ToolboxAgentRunner)
+    assert runner.enable_feedback is True
+    assert runner.inject_custom_prompt is True
+    assert runner.write_manifest is True
+    assert runner.proposal_fence_tag == "language-proposal"
+
+    client, _, _ = signed_in_client(tmp_path)
+
+    # 1. Index HTML wires /_toolbox/ui/v/<hash>/, importmap, Ochre Bronze accent, and versioned /static/v/
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    html_text = index_resp.text
+    assert "/_toolbox/ui/v/" in html_text
+    assert '<script type="importmap">' in html_text
+    assert '"toolbox-ui"' in html_text
+    assert "#8f510c" in html_text
+    assert "?v=" not in html_text
+
+    ui_match = re.search(r"/_toolbox/ui/v/([0-9a-f]+)/tokens\.css", html_text)
+    assert ui_match is not None
+    ui_hash = ui_match.group(1)
+
+    for asset in ("ui.js", "icons.svg", "tokens.css", "components.css", "advisor.css"):
+        r = client.get(f"/_toolbox/ui/v/{ui_hash}/{asset}")
+        assert r.status_code == 200
+        assert "immutable" in r.headers.get("cache-control", "")
+
+    static_match = re.search(r"/static/v/([0-9a-f]+)/styles\.css", html_text)
+    assert static_match is not None
+    r_css = client.get(static_match.group(0))
+    assert r_css.status_code == 200
+    assert "immutable" in r_css.headers.get("cache-control", "")
+
+    # 2. Service worker imports sw-runtime.js + audio cache + auto-precaches all split static JS/CSS modules
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+    assert "no-cache" in sw.headers.get("cache-control", "")
+    assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in sw.text
+    assert "language-data-audio-v1" in sw.text
+
+    sw_cfg_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw.text)
+    assert sw_cfg_match is not None
+    sw_cfg = json.loads(sw_cfg_match.group(1))
+    precached = sw_cfg["extraPrecache"]
+    assert any(u.endswith("/js/advisor.js") for u in precached)
+    assert any(u.endswith("/js/offline.js") for u in precached)
+    assert any(u.endswith("/js/views/review.js") for u in precached)
+    for asset_url in precached:
+        r_asset = client.get(asset_url)
+        assert r_asset.status_code == 200, f"Precached asset returned {r_asset.status_code}: {asset_url}"
+
+    sw_rt = client.get(f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js")
+    assert sw_rt.status_code == 200
+    assert "530" in sw_rt.text
+    assert "opaqueredirect" in sw_rt.text
+    assert "CLEAR_USER_CACHES" in sw_rt.text
+
+    # 3. Authenticated /api/bootstrap, /api/me, and /api/auth/me all expose canonical envelope + profile
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        r = client.get(path)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["authenticated"] is True
+        assert body["user"]["email"] == "learner@example.com"
+        assert body["profile"]["preset_key"] == "spanish_travel"
+        assert "suite" in body

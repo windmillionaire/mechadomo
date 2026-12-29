@@ -1,0 +1,221 @@
+"""Speaking Lab, two-pass Neon accent evaluation, drills, and trouble spot routes."""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+
+from app.audio_coach import MIME_TO_EXT, AudioCoachError, normalize_audio_mime
+from app.extractor import extract_drill
+from app.routes.deps import (
+    AppRuntime,
+    enforce_usage_caps,
+    get_current_user,
+    get_runtime,
+    parse_form_or_json,
+    prune_old_recordings,
+)
+from toolbox_core.gemini_extract import ExtractionError
+
+router = APIRouter()
+
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
+
+
+class DrillCreatePayload(BaseModel):
+    title: str
+    category: str = "scenario"
+    difficulty: str = "A2"
+    prompt: str
+    target_phrase: str = ""
+    focus_sounds: list[str] = Field(default_factory=list)
+
+
+class TroubleUpdatePayload(BaseModel):
+    resolved: bool
+
+
+@router.post("/api/speak/evaluate")
+async def speak_evaluate(
+    request: Request,
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    enforce_usage_caps(rt, user)
+    fields, files = await parse_form_or_json(request)
+    audio_tuple = files.get("audio") or files.get("file")
+    if audio_tuple is None or not audio_tuple[0]:
+        raise HTTPException(status_code=400, detail="Audio recording is required.")
+    raw_bytes, raw_mime_part, _ = audio_tuple
+    raw_mime = raw_mime_part or "audio/webm"
+
+    prompt_text = fields.get("prompt_text", "")
+    target_text = fields.get("target_text", "")
+    card_id = fields.get("card_id", "")
+    video_id = fields.get("video_id", "")
+    drill_id = fields.get("drill_id", "")
+    try:
+        duration_sec = float(fields.get("duration_sec") or 0.0)
+    except ValueError:
+        duration_sec = 0.0
+    mode = fields.get("mode", "")
+
+    prof = rt.db.get_active_profile(user["id"])
+    eval_mode = mode.strip().lower() or user.get("accent_mode") or "neon"
+
+    try:
+        result = await asyncio.to_thread(
+            rt.coach.evaluate_speech,
+            raw_bytes=raw_bytes,
+            mime_type=raw_mime,
+            profile=prof,
+            prompt_text=prompt_text,
+            target_text=target_text,
+            mode=eval_mode,
+            duration_sec=duration_sec,
+        )
+    except AudioCoachError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+    clean_mime = normalize_audio_mime(raw_mime)
+    ext = MIME_TO_EXT.get(clean_mime, ".webm")
+    rec_dir = rt.cfg.user_recordings_dir(user["id"])
+    prune_old_recordings(rec_dir)
+    rec_name = f"rec_{uuid.uuid4().hex[:12]}{ext}"
+    (rec_dir / rec_name).write_bytes(raw_bytes)
+
+    usage = result.pop("usage", {})
+    rt.db.log_usage(
+        user_id=user["id"],
+        workflow=f"accent_{result['eval_mode']}",
+        model=str(result.get("model_used") or rt.cfg.accent_model),
+        input_tokens=usage.get("input_tokens", 0),
+        output_tokens=usage.get("output_tokens", 0),
+        cached_tokens=usage.get("cached_tokens", 0),
+    )
+    attempt = rt.db.record_speaking_attempt(
+        user["id"],
+        prof["id"],
+        card_id=card_id,
+        video_id=video_id,
+        drill_id=drill_id,
+        prompt_text=prompt_text,
+        target_text=target_text,
+        audio_filename=rec_name,
+        audio_mime=clean_mime,
+        duration_sec=duration_sec,
+        blind_heard=result["blind_heard"],
+        intelligibility=result["intelligibility"],
+        headline=result["headline"],
+        fixes=result["fixes"],
+        natural_alt=result["natural_alt"],
+        trouble_tags=result["trouble_tags"],
+        model_used=result["model_used"],
+        eval_mode=result["eval_mode"],
+    )
+    return {
+        "ok": True,
+        "attempt": attempt,
+        "suggested_fsrs_grade": result["suggested_fsrs_grade"],
+        "passes": result.get("passes", 2),
+        "audio_url": f"/api/speak/recording/{rec_name}",
+    }
+
+
+@router.get("/api/speak/recording/{filename}")
+def get_recording(
+    filename: str,
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> FileResponse:
+    if ".." in filename or "/" in filename or "\\" in filename or not _SAFE_FILENAME_RE.match(filename):
+        raise HTTPException(status_code=400, detail="Invalid filename.")
+    rec_dir = rt.cfg.user_recordings_dir(user["id"]).resolve()
+    path = (rec_dir / filename).resolve()
+    if not path.is_relative_to(rec_dir) or not path.is_file():
+        raise HTTPException(status_code=404, detail="Recording not found.")
+    return FileResponse(path, headers={"Cache-Control": "private, max-age=3600"})
+
+
+@router.get("/api/speak/drills")
+def list_drills(
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    prof = rt.db.get_active_profile(user["id"])
+    return {
+        "profile_id": prof["id"],
+        "drills": rt.db.list_speak_drills(user["id"], prof["id"]),
+        "attempts": rt.db.list_speaking_attempts(user["id"], prof["id"], limit=15),
+        "trouble_spots": rt.db.list_trouble_spots(user["id"], prof["id"]),
+    }
+
+
+@router.post("/api/speak/drills")
+def create_drill(
+    body: DrillCreatePayload,
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    prof = rt.db.get_active_profile(user["id"])
+    drill = rt.db.add_speak_drill(
+        user["id"],
+        prof["id"],
+        title=body.title,
+        category=body.category,
+        difficulty=body.difficulty,
+        prompt=body.prompt,
+        target_phrase=body.target_phrase,
+        focus_sounds=body.focus_sounds,
+        source="manual",
+    )
+    return {"ok": True, "drill": drill}
+
+
+@router.post("/api/drills/extract")
+async def extract_drill_route(
+    request: Request,
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    enforce_usage_caps(rt, user)
+    fields, files = await parse_form_or_json(request)
+    text = fields.get("text", "")
+    pid = fields.get("profile_id", "").strip()
+    prof = (rt.db.get_profile(user["id"], pid) if pid else None) or rt.db.get_active_profile(user["id"])
+    media_tuple = files.get("file") or files.get("image") or files.get("media")
+    media_bytes = media_tuple[0] if media_tuple else None
+    mime_type = media_tuple[1] if media_tuple else ""
+    filename = media_tuple[2] if media_tuple else ""
+    try:
+        extracted = await asyncio.to_thread(
+            extract_drill,
+            api_key=rt.cfg.gemini_api_key,
+            profile=prof,
+            text=text,
+            media_bytes=media_bytes,
+            mime_type=mime_type,
+            filename=filename,
+            model=rt.cfg.fast_accent_model,
+        )
+    except ExtractionError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    return {"ok": True, "profile_id": prof["id"], **extracted}
+
+
+@router.patch("/api/trouble-spots/{trouble_id}")
+def update_trouble_spot(
+    trouble_id: str,
+    body: TroubleUpdatePayload,
+    rt: AppRuntime = Depends(get_runtime),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    if not rt.db.toggle_trouble_spot_resolved(user["id"], trouble_id, body.resolved):
+        raise HTTPException(status_code=404, detail="Trouble spot not found.")
+    return {"ok": True}
