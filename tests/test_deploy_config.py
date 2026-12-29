@@ -375,7 +375,7 @@ def test_build_deploy_commands_custom_service_and_missing_fields(
                         "path": "apps/meals",
                         "group": "advisor",
                         "accent": {"name": "Teal", "light": "#0f766e", "dark": "#5eead4"},
-                        "ports": {"main": 8210},
+                        "ports": {"main": 8220},
                         "subdomains": {"main": "meals"},
                         "env_prefix": "MEALS",
                         "origin_env": "MEALS_ORIGIN",

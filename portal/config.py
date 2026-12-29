@@ -69,6 +69,12 @@ _FALLBACK_CATALOG_APPS: dict[str, dict[str, str]] = {
         "accent_dark": "#6ed494",
         "tagline": "Asset allocation, rebalancing, and AI Portfolio Advisor",
     },
+    "radar": {
+        "name": "Radar",
+        "accent_light": "#9b1c31",
+        "accent_dark": "#f27c8e",
+        "tagline": "Personal places & events radar with neighborhood lookup, Leaflet maps, Google Places verification, and AI Scout discovery",
+    },
     "schedule": {
         "name": "Schedule",
         "accent_light": "#1d4ed8",

@@ -53,7 +53,6 @@ from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, PicksDB, sanitize
 from app.picks_ai import (
     deal_recommendations,
     explain_pick_deep_look,
-    research_library_item,
     research_library_item_preview,
 )
 from app.prompts import write_workspace_context
@@ -82,14 +81,17 @@ def _parse_bool_flag(raw: Any, default: bool = True) -> bool:
     return default
 
 
-async def _parse_research_preview_request(
+async def _parse_media_research_request(
     request: Request,
-) -> tuple[str, str, bool, bytes | None, str, str]:
-    """Parse JSON, form-urlencoded, or multipart research-preview payloads (stdlib fallback if no multipart)."""
+) -> dict[str, Any]:
+    """Parse JSON, form-urlencoded, or multipart research/quick-add payloads (stdlib fallback if no multipart)."""
     content_type = (request.headers.get("content-type") or "").lower()
     medium = ""
+    title = ""
     query = ""
     text = ""
+    status = "want"
+    rating = ""
     verify_external = True
     media_bytes: bytes | None = None
     mime_type = ""
@@ -103,15 +105,21 @@ async def _parse_research_preview_request(
         if not isinstance(body, dict):
             raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
         medium = str(body.get("medium") or "")
+        title = str(body.get("title") or "")
         query = str(body.get("query") or "")
         text = str(body.get("text") or "")
+        status = str(body.get("status") or "want")
+        rating = str(body.get("rating") or "")
         verify_external = _parse_bool_flag(body.get("verify_external"), default=True)
     elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
         try:
             form = await request.form()
             medium = str(form.get("medium") or "")
+            title = str(form.get("title") or "")
             query = str(form.get("query") or "")
             text = str(form.get("text") or "")
+            status = str(form.get("status") or "want")
+            rating = str(form.get("rating") or "")
             verify_external = _parse_bool_flag(form.get("verify_external"), default=True)
             upload = form.get("file") or form.get("image") or form.get("media")
             if upload is not None and hasattr(upload, "read"):
@@ -141,10 +149,16 @@ async def _parse_research_preview_request(
                                 filename = part_filename
                         elif disp_name == "medium":
                             medium = payload.decode("utf-8", errors="replace")
+                        elif disp_name == "title":
+                            title = payload.decode("utf-8", errors="replace")
                         elif disp_name == "query":
                             query = payload.decode("utf-8", errors="replace")
                         elif disp_name == "text":
                             text = payload.decode("utf-8", errors="replace")
+                        elif disp_name == "status":
+                            status = payload.decode("utf-8", errors="replace")
+                        elif disp_name == "rating":
+                            rating = payload.decode("utf-8", errors="replace")
                         elif disp_name == "verify_external":
                             verify_external = _parse_bool_flag(
                                 payload.decode("utf-8", errors="replace"), default=True
@@ -152,8 +166,11 @@ async def _parse_research_preview_request(
             else:
                 parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
                 medium = (parsed.get("medium") or [""])[0]
+                title = (parsed.get("title") or [""])[0]
                 query = (parsed.get("query") or [""])[0]
                 text = (parsed.get("text") or [""])[0]
+                status = (parsed.get("status") or ["want"])[0]
+                rating = (parsed.get("rating") or [""])[0]
                 if "verify_external" in parsed:
                     verify_external = _parse_bool_flag(parsed["verify_external"][0], default=True)
     else:
@@ -162,8 +179,17 @@ async def _parse_research_preview_request(
             detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
         )
 
-    combined_query = " ".join((query or text or "").split())[:2000]
-    return medium.strip().lower(), combined_query, verify_external, media_bytes, mime_type, filename
+    combined_query = " ".join((query or title or text or "").split())[:2000]
+    return {
+        "medium": medium.strip().lower(),
+        "query": combined_query,
+        "status": status.strip().lower(),
+        "rating": rating.strip(),
+        "verify_external": verify_external,
+        "media_bytes": media_bytes,
+        "mime_type": mime_type,
+        "filename": filename,
+    }
 
 
 class GoogleAuthPayload(BaseModel):
@@ -205,14 +231,6 @@ class PatchLibraryPayload(BaseModel):
     rating: str | None = None
     pass_reason: str | None = None
     notes: str | None = None
-
-
-class QuickAddPayload(BaseModel):
-    medium: str = "book"
-    title: str
-    status: str = "want"
-    rating: str = ""
-    verify_external: bool = True
 
 
 class CsvImportPayload(BaseModel):
@@ -594,30 +612,48 @@ def create_app(
 
     @app.post("/api/library/quick-add")
     async def quick_add_library(
-        body: QuickAddPayload,
+        request: Request,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
         _check_usage_limits(user)
-        if body.medium not in VALID_MEDIA:
-            raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
-        clean_title = " ".join(body.title.split())
-        if not clean_title:
-            raise HTTPException(status_code=400, detail="Title is required.")
-        status = body.status if body.status in ("want", "consumed") else "want"
-        rating = body.rating.strip() if status == "consumed" else ""
+        parsed = await _parse_media_research_request(request)
+        raw_medium = parsed["medium"]
+        combined_query = parsed["query"]
+        verify_external = parsed["verify_external"]
+        media_bytes = parsed["media_bytes"]
+        mime_type = parsed["mime_type"]
+        filename = parsed["filename"]
+
+        if raw_medium and raw_medium not in ("book", "movie", "auto"):
+            raise HTTPException(status_code=400, detail="Medium must be 'book', 'movie', or 'auto'.")
+        if media_bytes is not None and not media_bytes and not combined_query:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if not combined_query and not media_bytes:
+            raise HTTPException(
+                status_code=400,
+                detail="Provide a title, URL, text snippet, or cover/poster image.",
+            )
+        status = parsed["status"] if parsed["status"] in ("want", "consumed") else "want"
+        rating = parsed["rating"] if status == "consumed" else ""
         if rating and rating not in VALID_RATINGS:
             raise HTTPException(status_code=400, detail="Rating must be Great, Good, Meh, or Bad.")
 
         use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
-        researched = await asyncio.to_thread(
-            research_library_item,
-            cfg,
-            medium=body.medium,
-            title=clean_title,
-            use_admin_subscription=use_admin_sub,
-            user_id=user["email"],
-            verify_external=body.verify_external,
-        )
+        try:
+            researched = await asyncio.to_thread(
+                research_library_item_preview,
+                cfg,
+                medium="" if raw_medium == "auto" else raw_medium,
+                query=combined_query,
+                media_bytes=media_bytes if media_bytes else None,
+                mime_type=mime_type,
+                filename=filename,
+                use_admin_subscription=use_admin_sub,
+                user_id=user["email"],
+                verify_external=verify_external,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
         _record_ai_usage(
             user["email"],
             workflow="quick_add",
@@ -626,20 +662,28 @@ def create_app(
             auth_mode=str(researched.get("auth_mode") or "api_key"),
         )
 
+        resolved_medium = researched.get("medium") or ("movie" if raw_medium == "movie" else "book")
+        resolved_title = str(researched.get("title") or "").strip()
+        if not resolved_title:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not identify a book or movie from that input.",
+            )
+
         hook_active = sync_mgr.hook_path.is_file()
         try:
             item, created = db.upsert_item(
                 user["email"],
-                medium=body.medium,
-                title=researched["title"],
+                medium=resolved_medium,
+                title=resolved_title,
                 creator=researched.get("creator", ""),
-                translator=researched.get("translator", ""),
+                translator=researched.get("translator", "") if resolved_medium == "book" else "",
                 release_year=researched.get("release_year"),
                 genres=researched.get("genres") or [],
                 subgenre=researched.get("subgenre", ""),
                 description=researched.get("description", ""),
                 cover_url=researched.get("cover_url", ""),
-                trailer_url=researched.get("trailer_url", ""),
+                trailer_url=researched.get("trailer_url", "") if resolved_medium == "movie" else "",
                 runtime_or_pages=researched.get("runtime_or_pages", ""),
                 status=status,
                 rating=rating,
@@ -667,9 +711,13 @@ def create_app(
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
         _check_usage_limits(user)
-        raw_medium, combined_query, verify_external, media_bytes, mime_type, filename = (
-            await _parse_research_preview_request(request)
-        )
+        parsed = await _parse_media_research_request(request)
+        raw_medium = parsed["medium"]
+        combined_query = parsed["query"]
+        verify_external = parsed["verify_external"]
+        media_bytes = parsed["media_bytes"]
+        mime_type = parsed["mime_type"]
+        filename = parsed["filename"]
         if raw_medium and raw_medium not in ("book", "movie", "auto"):
             raise HTTPException(status_code=400, detail="Medium must be 'book', 'movie', or 'auto'.")
         if media_bytes is not None and not media_bytes and not combined_query:

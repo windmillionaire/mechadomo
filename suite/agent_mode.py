@@ -102,6 +102,7 @@ _ALLOWED_NON_SECRET_KEYS = frozenset(
         "tiingo_enabled",
         "youtube_enabled",
         "tmdb_enabled",
+        "google_places_enabled",
         "sentry_enabled",
         "sentry_environment",
         "build_image",
@@ -259,6 +260,11 @@ def get_answers_schema(
             "type": "boolean",
             "default": False,
             "description": "Prompt for optional TMDB API key in the localhost browser vault for Picks.",
+        },
+        "google_places_enabled": {
+            "type": "boolean",
+            "default": False,
+            "description": "Prompt for optional Google Places API (New) key in the localhost browser vault for Radar.",
         },
         "sentry_enabled": {
             "type": "boolean",
@@ -875,6 +881,7 @@ _FALLBACK_OPTIONAL_SECRET_OWNERS: Mapping[str, tuple[str, ...]] = {
     "TIINGO_API_KEY": ("portfolio",),
     "YOUTUBE_API_KEY": ("language", "learn", "picks"),
     "TMDB_API_KEY": ("picks",),
+    "GOOGLE_PLACES_API_KEY": ("radar",),
 }
 
 
@@ -887,6 +894,7 @@ def _collect_shared_vault_credentials(
     need_tiingo_key: bool,
     need_youtube_key: bool = False,
     need_tmdb_key: bool = False,
+    need_google_places_key: bool = False,
     need_sentry_backend: bool = False,
     need_sentry_frontend: bool = False,
     optional_secret_keys: Sequence[str] = (),
@@ -904,6 +912,8 @@ def _collect_shared_vault_credentials(
         requested_optional.append("YOUTUBE_API_KEY")
     if need_tmdb_key:
         requested_optional.append("TMDB_API_KEY")
+    if need_google_places_key:
+        requested_optional.append("GOOGLE_PLACES_API_KEY")
     for raw_opt in optional_secret_keys:
         norm_opt = str(raw_opt).strip().upper()
         if norm_opt and norm_opt not in requested_optional:
@@ -916,6 +926,7 @@ def _collect_shared_vault_credentials(
         need_tiingo_key=need_tiingo_key,
         need_youtube_key=need_youtube_key,
         need_tmdb_key=need_tmdb_key,
+        need_google_places_key=need_google_places_key,
         need_sentry_backend=need_sentry_backend,
         need_sentry_frontend=need_sentry_frontend,
         optional_secret_keys=optional_secret_keys,
@@ -1316,6 +1327,7 @@ def run_agent_install(
         tiingo_enabled = _parse_bool(answers.get("tiingo_enabled"), default=False)
         youtube_enabled = _parse_bool(answers.get("youtube_enabled"), default=False)
         tmdb_enabled = _parse_bool(answers.get("tmdb_enabled"), default=False)
+        google_places_enabled = _parse_bool(answers.get("google_places_enabled"), default=False)
         sentry_enabled = _parse_bool(answers.get("sentry_enabled"), default=False)
         open_browser = _parse_bool(answers.get("open_browser"), default=True)
         rotate_secrets = _parse_bool(answers.get("rotate_secrets"), default=False)
@@ -1638,8 +1650,7 @@ def run_agent_install(
             for app_key, ep in env_paths:
                 reuse_updates: dict[str, str] = {}
                 if (
-                    gemini_required
-                    and not is_configured_value(refreshed_envs[app_key].get("GEMINI_API_KEY"))
+                    not is_configured_value(refreshed_envs[app_key].get("GEMINI_API_KEY"))
                     and reusable_gemini_value
                 ):
                     reuse_updates["GEMINI_API_KEY"] = reusable_gemini_value
@@ -1717,6 +1728,18 @@ def run_agent_install(
                 )
             )
         )
+        places_apps = opt_secret_apps.get("GOOGLE_PLACES_API_KEY", [])
+        need_google_places = (
+            google_places_enabled
+            and bool(places_apps)
+            and (
+                rotate_secrets
+                or any(
+                    not is_configured_value(refreshed_envs[k].get("GOOGLE_PLACES_API_KEY"))
+                    for k in places_apps
+                )
+            )
+        )
         need_sentry_be = sentry_enabled and (
             rotate_secrets or any(not is_configured_value(e.get("SENTRY_BACKEND_DSN")) for e in refreshed_envs.values())
         )
@@ -1736,6 +1759,8 @@ def run_agent_install(
             missing_secret_names.append("YOUTUBE_API_KEY")
         if need_tmdb:
             missing_secret_names.append("TMDB_API_KEY")
+        if need_google_places:
+            missing_secret_names.append("GOOGLE_PLACES_API_KEY")
         if need_sentry_be:
             missing_secret_names.append("SENTRY_BACKEND_DSN")
         if need_sentry_fe:
@@ -1856,6 +1881,7 @@ def run_agent_install(
             need_tiingo_key=need_tiingo,
             need_youtube_key=need_youtube,
             need_tmdb_key=need_tmdb,
+            need_google_places_key=need_google_places,
             need_sentry_backend=need_sentry_be,
             need_sentry_frontend=need_sentry_fe,
             catalog=cat,
@@ -2110,9 +2136,12 @@ def run_agent_secrets(
     apps: Sequence[str] | None = None,
     open_browser: bool = True,
     json_output: bool = False,
+    need_gemini_key: bool = True,
+    need_google_client_id: bool = True,
     include_tiingo: bool = False,
     include_youtube: bool = False,
     include_tmdb: bool = False,
+    include_google_places: bool = False,
     include_sentry: bool = False,
     vault_runner: Callable[..., VaultSubmitResult] = run_secret_vault,
     key_prober: Callable[[str], tuple[bool, str]] = probe_gemini_api_key,
@@ -2138,11 +2167,12 @@ def run_agent_secrets(
         summary = _collect_shared_vault_credentials(
             env_paths=env_paths,
             authorized_origins=origins,
-            need_gemini_key=True,
-            need_google_client_id=True,
+            need_gemini_key=need_gemini_key,
+            need_google_client_id=need_google_client_id,
             need_tiingo_key=include_tiingo and bool(opt_secret_apps.get("TIINGO_API_KEY")),
             need_youtube_key=include_youtube and bool(opt_secret_apps.get("YOUTUBE_API_KEY")),
             need_tmdb_key=include_tmdb and bool(opt_secret_apps.get("TMDB_API_KEY")),
+            need_google_places_key=include_google_places and bool(opt_secret_apps.get("GOOGLE_PLACES_API_KEY")),
             need_sentry_backend=include_sentry,
             need_sentry_frontend=include_sentry,
             catalog=cat,

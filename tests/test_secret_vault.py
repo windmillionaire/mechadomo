@@ -589,3 +589,46 @@ def test_tmdb_optional_secret_push_hint_and_concurrent_submit_serialization(
         ),
     )
     assert _is_our_vault_process(12345) is True
+
+
+def test_google_places_optional_secret_vault_section() -> None:
+    from suite.secret_vault import OPTIONAL_SECRET_SPECS
+
+    assert "GOOGLE_PLACES_API_KEY" in OPTIONAL_SECRET_SPECS
+    cat = load_catalog(REPO_ROOT)
+    secs = build_suite_vault_sections(
+        authorized_origins=[],
+        need_gemini_key=False,
+        need_google_client_id=False,
+        need_google_places_key=True,
+        catalog=cat,
+        app_keys=["radar"],
+    )
+    assert [s.section_id for s in secs] == ["google_places"]
+    assert "Radar" in secs[0].title
+    assert secs[0].fields[0].name == "google_places_api_key"
+
+
+def test_optional_only_vault_flag_skips_gemini_and_oauth(tmp_path: Path) -> None:
+    import suite.__main__ as suite_cli
+
+    root = _make_mini_toolbox(tmp_path)
+    captured: dict[str, Any] = {}
+
+    def _fake_start_detached(root_dir: Path, **kwargs: Any) -> dict[str, Any]:
+        captured.update(kwargs)
+        return {"status": "running", "url": "http://127.0.0.1:8765/vault/tok", "port": 8765}
+
+    from unittest.mock import patch
+
+    with patch.object(suite_cli, "start_detached_vault", side_effect=_fake_start_detached):
+        rc = suite_cli.main(
+            ["secrets", "start", "--app", "radar", "--include-google-places", "--optional-only", "--no-browser", "--json"],
+            root_dir=root,
+        )
+    assert rc == 0
+    assert captured["need_gemini_key"] is False
+    assert captured["need_google_client_id"] is False
+    assert captured["include_google_places"] is True
+
+

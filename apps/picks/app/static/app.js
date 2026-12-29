@@ -1,5 +1,4 @@
 import {
-  attachAutofillPane,
   closeDialog,
   confirmDialog,
   disableAutofill,
@@ -69,16 +68,19 @@ const state = {
   advisorThreadId: "",
   advisorMessages: [],
   advisorStreaming: false,
-  itemDialogMode: "autofill",
 };
 
 let _advisorThreadsInFlight = null;
 let _gsiCtrl = null;
 let _advisorDrawer = null;
 let _chatAutoScroll = null;
-let _itemAutofillCtrl = null;
+let _addItemFile = null;
+let _addItemAbort = null;
 let _shortcutsCtrl = null;
 let _syncPollTimer = null;
+
+const ACCEPTED_ATTACHMENT_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
+const ACCEPTED_ATTACHMENT_MIME_PREFIXES = ["image/", "application/pdf"];
 
 const $ = (id) => document.getElementById(id);
 
@@ -1096,8 +1098,8 @@ function renderShelfList() {
     const card = document.createElement("article");
     card.className = "shelf-item-card";
 
-    const main = document.createElement("div");
-    main.className = "shelf-item-main";
+    const body = document.createElement("div");
+    body.className = "shelf-item-body";
 
     const head = document.createElement("div");
     head.className = "shelf-item-head";
@@ -1136,7 +1138,6 @@ function renderShelfList() {
       eb.textContent = "Sync error";
       head.append(eb);
     }
-    main.append(head);
 
     const metaParts = [
       item.creator,
@@ -1147,13 +1148,13 @@ function renderShelfList() {
     const meta = document.createElement("div");
     meta.className = "muted tiny";
     meta.textContent = metaParts.join(" · ");
-    main.append(meta);
+    body.append(meta);
 
     if (item.notes || item.description) {
       const desc = document.createElement("p");
       desc.className = "tiny";
       desc.textContent = item.notes || item.description;
-      main.append(desc);
+      body.append(desc);
     }
 
     const actions = document.createElement("div");
@@ -1225,7 +1226,7 @@ function renderShelfList() {
     });
 
     actions.append(moreBtn, editBtn, delBtn);
-    card.append(main, actions);
+    card.append(head, actions, body);
     list.append(card);
   }
 }
@@ -1305,163 +1306,335 @@ function buildBarRow(label, count, maxVal) {
   return row;
 }
 
-// ── Add / Edit Modal (Shared attachAutofillPane) ─────────────────────────────
+// ── Add to Library (One-Step AI Research & Add) & Edit Item Modals ──────────
 
-function initItemDialog() {
-  const dlg = $("item-dialog");
-  _itemAutofillCtrl = attachAutofillPane(dlg, {
-    endpoint: "/api/library/research-preview",
-    mode: "autofill",
-    buildRequest: ({ text, file, signal }) => {
+function isAcceptedAttachment(file) {
+  if (!file) return false;
+  const mime = String(file.type || "").toLowerCase();
+  if (ACCEPTED_ATTACHMENT_MIME_PREFIXES.some((p) => mime.startsWith(p))) return true;
+  return ACCEPTED_ATTACHMENT_EXT_RE.test(String(file.name || ""));
+}
+
+function setAddItemStatus(message, { tone = "ok" } = {}) {
+  const el = $("add-item-status");
+  if (!el) return;
+  if (!message) {
+    el.hidden = true;
+    el.textContent = "";
+    return;
+  }
+  el.dataset.tone = tone;
+  el.textContent = String(message);
+  el.hidden = false;
+}
+
+function renderAddItemChip() {
+  const slot = $("add-item-chip-slot");
+  if (!slot) return;
+  slot.replaceChildren();
+  if (!_addItemFile) {
+    slot.hidden = true;
+    return;
+  }
+  const chip = document.createElement("span");
+  chip.className = "autofill-preview-chip";
+  const nameSpan = document.createElement("span");
+  nameSpan.className = "truncate";
+  const kb = Math.max(1, Math.round((_addItemFile.size || 0) / 1024));
+  nameSpan.textContent = `${_addItemFile.name || "attachment"} (${kb} KB)`;
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "btn-chip-close btn-icon-danger";
+  removeBtn.setAttribute("aria-label", `Remove ${_addItemFile.name || "attachment"}`);
+  removeBtn.append(tbIcon("close", "sm"));
+  removeBtn.addEventListener("click", () => clearAddItemAttachment());
+
+  chip.append(nameSpan, removeBtn);
+  slot.append(chip);
+  slot.hidden = false;
+}
+
+function setAddItemAttachment(file) {
+  if (!file) return;
+  if (!isAcceptedAttachment(file)) {
+    setAddItemStatus("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.", { tone: "danger" });
+    return;
+  }
+  _addItemFile = file;
+  renderAddItemChip();
+  setAddItemStatus("");
+}
+
+function clearAddItemAttachment() {
+  _addItemFile = null;
+  const fi = $("add-item-file");
+  if (fi) fi.value = "";
+  renderAddItemChip();
+}
+
+function renderRatingButtons(container, selectedRating, onSelect) {
+  container.replaceChildren();
+  for (const r of RATING_TIERS) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "shelf-rating-chip";
+    btn.dataset.ratingTier = r.tier;
+    btn.setAttribute("aria-pressed", String(selectedRating === r.value));
+    const em = document.createElement("span");
+    em.className = "rating-emoji";
+    em.setAttribute("aria-hidden", "true");
+    em.textContent = r.emoji;
+    const lbl = document.createElement("span");
+    lbl.textContent = r.value;
+    btn.append(em, lbl);
+    btn.addEventListener("click", () => onSelect(selectedRating === r.value ? "" : r.value));
+    container.append(btn);
+  }
+}
+
+function syncAddItemDialogUi() {
+  const mediumHint = $("add-medium-input").value || "auto";
+  const effectiveMedium = mediumHint === "auto" ? state.medium : mediumHint;
+  const status = $("add-status-input").value || "want";
+  const rating = $("add-rating-input").value || "";
+  const isBook = effectiveMedium === "book";
+
+  $("add-status-want-label").textContent = isBook ? "To Read" : "To Watch";
+  $("add-status-consumed-label").textContent = isBook ? "Read" : "Watched";
+
+  document.querySelectorAll("#add-medium-toggle button").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.addMedium === mediumHint));
+  });
+  document.querySelectorAll("#add-status-toggle button").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.addStatus === status));
+  });
+
+  const ratingWrap = $("add-rating-picker");
+  const showRating = status === "consumed";
+  ratingWrap.hidden = !showRating;
+  if (showRating) {
+    renderRatingButtons(ratingWrap, rating, (nextRating) => {
+      $("add-rating-input").value = nextRating;
+      syncAddItemDialogUi();
+    });
+  } else {
+    ratingWrap.replaceChildren();
+  }
+}
+
+function resetAddItemDialog() {
+  if (_addItemAbort) {
+    _addItemAbort.abort();
+    _addItemAbort = null;
+  }
+  $("add-item-text").value = "";
+  clearAddItemAttachment();
+  setAddItemStatus("");
+  setBtnLoading($("add-item-submit"), false);
+}
+
+function openAddItemDialog() {
+  resetAddItemDialog();
+  $("add-medium-input").value = "auto";
+  $("add-status-input").value = "want";
+  $("add-rating-input").value = "";
+  syncAddItemDialogUi();
+  openDialog($("add-item-dialog"));
+  $("add-item-text").focus();
+}
+
+function initAddItemDialog() {
+  const dlg = $("add-item-dialog");
+  const textInput = $("add-item-text");
+
+  $("add-item-browse-btn").addEventListener("click", () => {
+    $("add-item-file").click();
+  });
+
+  $("add-item-file").addEventListener("change", (e) => {
+    const file = e.target.files?.[0];
+    if (file) setAddItemAttachment(file);
+  });
+
+  dlg.addEventListener("paste", (e) => {
+    const items = e.clipboardData?.items;
+    if (!items) return;
+    for (const item of items) {
+      if (item.kind === "file") {
+        const file = item.getAsFile();
+        if (file && isAcceptedAttachment(file)) {
+          e.preventDefault();
+          setAddItemAttachment(file);
+          return;
+        }
+      }
+    }
+  });
+
+  dlg.addEventListener("dragover", (e) => {
+    if (!e.dataTransfer?.types?.includes("Files")) return;
+    e.preventDefault();
+    textInput.classList.add("is-dragover");
+  });
+  dlg.addEventListener("dragleave", (e) => {
+    if (e.relatedTarget && dlg.contains(e.relatedTarget)) return;
+    textInput.classList.remove("is-dragover");
+  });
+  dlg.addEventListener("drop", (e) => {
+    const file = e.dataTransfer?.files?.[0];
+    textInput.classList.remove("is-dragover");
+    if (!file) return;
+    e.preventDefault();
+    setAddItemAttachment(file);
+  });
+
+  $("add-item-text").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey || (!e.shiftKey && !$("add-item-text").value.includes("\n")))) {
+      e.preventDefault();
+      $("add-item-form").requestSubmit();
+    }
+  });
+
+  document.querySelectorAll("#add-medium-toggle button").forEach((btn) => {
+    btn.addEventListener("mousedown", (e) => {
+      if (document.activeElement === textInput) e.preventDefault();
+    });
+    btn.addEventListener("click", (e) => {
+      $("add-medium-input").value = btn.dataset.addMedium;
+      syncAddItemDialogUi();
+      if (e.detail > 0 && document.activeElement !== textInput) {
+        textInput.focus({ preventScroll: true });
+      }
+    });
+  });
+
+  document.querySelectorAll("#add-status-toggle button").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const next = btn.dataset.addStatus;
+      $("add-status-input").value = next;
+      if (next !== "consumed") $("add-rating-input").value = "";
+      syncAddItemDialogUi();
+    });
+  });
+
+  $("add-item-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const rawText = $("add-item-text").value.trim();
+    if (!rawText && !_addItemFile) {
+      setAddItemStatus("Enter a title, URL, details, or attach a cover/poster image first.", { tone: "danger" });
+      $("add-item-text").focus();
+      return;
+    }
+
+    const submitBtn = $("add-item-submit");
+    if (submitBtn.dataset.loading === "true") return;
+    if (_addItemAbort) _addItemAbort.abort();
+    _addItemAbort = new AbortController();
+
+    setBtnLoading(submitBtn, true);
+    setAddItemStatus("");
+
+    try {
+      const status = $("add-status-input").value || "want";
+      const rating = status === "consumed" ? $("add-rating-input").value || "" : "";
       const fd = new FormData();
-      fd.append("medium", $("item-autofill-medium-input").value || "auto");
-      if (text) fd.append("query", text);
-      if (file) fd.append("file", file);
-      return {
+      fd.append("medium", $("add-medium-input").value || "auto");
+      fd.append("status", status);
+      if (rating) fd.append("rating", rating);
+      if (rawText) fd.append("query", rawText);
+      if (_addItemFile) fd.append("file", _addItemFile);
+
+      const resp = await fetch("/api/library/quick-add", {
         method: "POST",
         credentials: "same-origin",
         body: fd,
-        signal,
-      };
-    },
-    onExtracted: (data, { setStatus }) => {
-      const found = data.item || {};
-      const resolvedMedium = found.medium === "movie" ? "movie" : "book";
-      $("item-medium-input").value = resolvedMedium;
-
-      const filled = [];
-      const setField = (id, val) => {
-        const el = $(id);
-        const clean = val === null || val === undefined ? "" : String(val).trim();
-        el.value = clean;
-        if (clean) filled.push(el);
-      };
-
-      setField("item-title-input", found.title || $("item-autofill-text").value.trim());
-      setField("item-creator-input", found.creator || "");
-      setField("item-year-input", found.release_year || "");
-      setField("item-genres-input", Array.isArray(found.genres) ? found.genres.join(", ") : "");
-      setField("item-subgenre-input", found.subgenre || "");
-      setField("item-extra-input", resolvedMedium === "book" ? (found.translator || "") : (found.trailer_url || ""));
-      setField("item-desc-input", found.description || "");
-      $("item-cover-url-input").value = found.cover_url || "";
-      $("item-length-input").value = found.runtime_or_pages || "";
-
-      const coverWrap = $("item-autofilled-cover-wrap");
-      const coverImg = $("item-autofilled-cover");
-      const coverMeta = $("item-autofilled-cover-meta");
-      const extras = [found.runtime_or_pages, found.verified ? "verified" : ""].filter(Boolean).join(" · ");
-      if (found.cover_url) {
-        coverImg.src = found.cover_url;
-        coverMeta.textContent = extras || "Cover matched";
-        coverWrap.hidden = false;
-      } else {
-        coverWrap.hidden = true;
-        coverImg.removeAttribute("src");
+        signal: _addItemAbort.signal,
+      });
+      if (resp.status === 401) {
+        closeDialog(dlg);
+        showAuthGate();
+        return;
+      }
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        throw new Error(data.detail || data.error || `Could not add item (${resp.status})`);
       }
 
-      state.itemDialogMode = "manual";
-      syncItemDialogUi("manual");
-      setStatus(
-        extras ? `Autofilled (${extras}) — review & save.` : "Autofilled — review & save.",
+      closeDialog(dlg);
+      const saved = data.item || {};
+      const detail = [saved.creator, saved.release_year].filter(Boolean).join(", ");
+      const displayTitle = detail ? `"${saved.title || rawText}" (${detail})` : `"${saved.title || rawText}"`;
+      const destLabel =
+        saved.medium && saved.medium !== state.medium
+          ? ` to ${saved.medium === "movie" ? "Movies" : "Books"}`
+          : "";
+      const syncTarget = state.sync?.name || "connector";
+      showToast(
+        data.sync_queued
+          ? `Added ${displayTitle}${destLabel} — syncing to ${syncTarget}.`
+          : `Added ${displayTitle}${destLabel}.`,
         { tone: "ok" },
       );
-      return filled;
-    },
-  });
-
-  // Sync extra Picks dialog labels when user clicks Autofill / Manual tabs
-  $("item-mode-toggle").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-autofill-mode]");
-    if (!btn) return;
-    const next = btn.dataset.autofillMode === "manual" ? "manual" : "autofill";
-    state.itemDialogMode = next;
-    if (next === "manual" && !$("item-title-input").value.trim()) {
-      const draft = $("item-autofill-text").value.trim();
-      if (draft && !/^https?:\/\//i.test(draft) && !draft.includes("\n")) {
-        $("item-title-input").value = draft;
-      }
-    }
-    syncItemDialogUi(next);
-  });
-
-  $("item-autofill-text").addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey || (!e.shiftKey && !$("item-autofill-text").value.includes("\n")))) {
-      e.preventDefault();
-      _itemAutofillCtrl.runExtract();
+      await refreshAllData();
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      setAddItemStatus(err?.message || "Could not research and add item.", { tone: "danger" });
+    } finally {
+      setBtnLoading(submitBtn, false);
     }
   });
 
   dlg.addEventListener("close", () => {
-    _itemAutofillCtrl.reset();
-    $("item-autofilled-cover-wrap").hidden = true;
-    $("item-autofilled-cover").removeAttribute("src");
+    dlg.returnValue = "";
+    resetAddItemDialog();
   });
 }
 
-function openItemDialog(item = null, { defaultStatus = "" } = {}) {
-  const isEdit = Boolean(item?.id);
-  const medium = item?.medium || state.medium;
-  const status = defaultStatus || item?.status || "want";
-  const rating = status === "consumed" ? (item?.rating || "") : "";
+function openItemDialog(item, { defaultStatus = "" } = {}) {
+  if (!item?.id) {
+    openAddItemDialog();
+    return;
+  }
+  const medium = item.medium || state.medium;
+  const status = defaultStatus || item.status || "want";
+  const rating = status === "consumed" ? (item.rating || "") : "";
 
-  _itemAutofillCtrl.reset();
-  $("item-autofilled-cover-wrap").hidden = true;
-  $("item-autofilled-cover").removeAttribute("src");
-  $("item-dialog-title").textContent = isEdit ? `Edit "${item.title}"` : "Add to Library";
-  $("item-edit-id").value = item?.id || "";
+  $("item-dialog-title").textContent = `Edit "${item.title}"`;
+  $("item-edit-id").value = item.id;
   $("item-medium-input").value = medium;
-  $("item-autofill-medium-input").value = "auto";
   $("item-status-input").value = status;
   $("item-rating-input").value = rating;
-  $("item-cover-url-input").value = item?.cover_url || "";
-  $("item-length-input").value = item?.runtime_or_pages || "";
-  $("item-title-input").value = item?.title || "";
-  $("item-creator-input").value = item?.creator || "";
-  $("item-year-input").value = item?.release_year || "";
-  $("item-genres-input").value = (item?.genres || []).join(", ");
-  $("item-subgenre-input").value = item?.subgenre || "";
-  $("item-extra-input").value = medium === "book" ? item?.translator || "" : item?.trailer_url || "";
-  $("item-desc-input").value = item?.description || "";
-  $("item-notes-input").value = item?.notes || "";
-  $("item-mode-toggle").hidden = isEdit;
+  $("item-cover-url-input").value = item.cover_url || "";
+  $("item-length-input").value = item.runtime_or_pages || "";
+  $("item-title-input").value = item.title || "";
+  $("item-creator-input").value = item.creator || "";
+  $("item-year-input").value = item.release_year || "";
+  $("item-genres-input").value = (item.genres || []).join(", ");
+  $("item-subgenre-input").value = item.subgenre || "";
+  $("item-extra-input").value = medium === "book" ? item.translator || "" : item.trailer_url || "";
+  $("item-desc-input").value = item.description || "";
+  $("item-notes-input").value = item.notes || "";
   setBtnLoading($("item-dialog-submit"), false);
 
-  const initialMode = isEdit ? "manual" : "autofill";
-  state.itemDialogMode = initialMode;
-  _itemAutofillCtrl.open({ mode: initialMode });
   syncItemDialogUi();
-
-  if (isEdit) $("item-title-input").focus();
-  else $("item-autofill-text").focus();
+  openDialog($("item-dialog"));
+  $("item-title-input").focus();
 }
 
-function syncItemDialogUi(modeOverride = "") {
-  const mode = modeOverride || (!$("item-autofill-pane").hidden ? "autofill" : "manual");
-  const inAutofill = mode === "autofill";
-  state.itemDialogMode = mode;
-  const autofillMedium = $("item-autofill-medium-input").value || "auto";
+function syncItemDialogUi() {
   const manualMedium = $("item-medium-input").value || "book";
-  const effectiveMedium = inAutofill
-    ? (autofillMedium === "auto" ? state.medium : autofillMedium)
-    : manualMedium;
   const status = $("item-status-input").value || "want";
   const rating = $("item-rating-input").value || "";
-  const isBook = effectiveMedium === "book";
+  const isBook = manualMedium === "book";
 
   $("item-status-want-label").textContent = isBook ? "To Read" : "To Watch";
   $("item-status-consumed-label").textContent = isBook ? "Read" : "Watched";
-  $("item-title-input").placeholder = manualMedium === "book" ? "e.g. The Secret History" : "e.g. The Wailing";
-  $("item-creator-label").textContent = manualMedium === "book" ? "Author" : "Director";
-  $("item-extra-label").textContent = manualMedium === "book" ? "Translator" : "Trailer URL";
-  $("item-research-hint").textContent = isBook
-    ? "Looks up author, year, genres, summary & cover, then flips to Manual to review and save."
-    : "Looks up director, year, genres, summary, cover & trailer, then flips to Manual to review and save.";
+  $("item-title-input").placeholder = isBook ? "e.g. The Secret History" : "e.g. The Wailing";
+  $("item-creator-label").textContent = isBook ? "Author" : "Director";
+  $("item-extra-label").textContent = isBook ? "Translator" : "Trailer URL";
 
-  document.querySelectorAll("#item-autofill-medium-toggle button").forEach((btn) => {
-    btn.setAttribute("aria-pressed", String(btn.dataset.autofillMedium === autofillMedium));
-  });
   document.querySelectorAll("#item-medium-toggle button").forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.itemMedium === manualMedium));
   });
@@ -1472,27 +1645,13 @@ function syncItemDialogUi(modeOverride = "") {
   const ratingWrap = $("item-rating-picker");
   const showRating = status === "consumed";
   ratingWrap.hidden = !showRating;
-  ratingWrap.replaceChildren();
   if (showRating) {
-    for (const r of RATING_TIERS) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "shelf-rating-chip";
-      btn.dataset.ratingTier = r.tier;
-      btn.setAttribute("aria-pressed", String(rating === r.value));
-      const em = document.createElement("span");
-      em.className = "rating-emoji";
-      em.setAttribute("aria-hidden", "true");
-      em.textContent = r.emoji;
-      const lbl = document.createElement("span");
-      lbl.textContent = r.value;
-      btn.append(em, lbl);
-      btn.addEventListener("click", () => {
-        $("item-rating-input").value = rating === r.value ? "" : r.value;
-        syncItemDialogUi();
-      });
-      ratingWrap.append(btn);
-    }
+    renderRatingButtons(ratingWrap, rating, (nextRating) => {
+      $("item-rating-input").value = nextRating;
+      syncItemDialogUi();
+    });
+  } else {
+    ratingWrap.replaceChildren();
   }
 }
 
@@ -2090,7 +2249,7 @@ async function runSyncPull(full) {
 // ── Event Wiring & Bootstrap ─────────────────────────────────────────────────
 
 function wireEvents() {
-  initItemDialog();
+  initAddItemDialog();
 
   _shortcutsCtrl = initShortcutsDialog({
     appShell: $("app-shell"),
@@ -2178,7 +2337,7 @@ function wireEvents() {
   document.querySelectorAll(".medium-btn").forEach((btn) => {
     btn.addEventListener("click", () => setMedium(btn.dataset.medium));
   });
-  $("topbar-add-btn").addEventListener("click", () => openItemDialog());
+  $("topbar-add-btn").addEventListener("click", () => openAddItemDialog());
 
   // Explore Home actions
   $("seed-form").addEventListener("submit", (e) => {
@@ -2320,15 +2479,7 @@ function wireEvents() {
     }
   });
 
-  // Item modal toggles & submit
-  document.querySelectorAll("#item-autofill-medium-toggle button").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const val = btn.dataset.autofillMedium;
-      $("item-autofill-medium-input").value = val;
-      if (val === "book" || val === "movie") $("item-medium-input").value = val;
-      syncItemDialogUi();
-    });
-  });
+  // Edit item modal toggles & submit
   document.querySelectorAll("#item-medium-toggle button").forEach((btn) => {
     btn.addEventListener("click", () => {
       $("item-medium-input").value = btn.dataset.itemMedium;
@@ -2346,10 +2497,6 @@ function wireEvents() {
 
   $("item-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (!$("item-autofill-pane").hidden) {
-      await _itemAutofillCtrl.runExtract();
-      return;
-    }
     const editId = $("item-edit-id").value.trim();
     const medium = $("item-medium-input").value;
     const status = $("item-status-input").value;
@@ -2388,22 +2535,6 @@ function wireEvents() {
         });
         closeDialog($("item-dialog"));
         showToast(`Saved "${title}".`, { tone: "ok" });
-      } else {
-        const res = await apiJson("/api/library", {
-          method: "POST",
-          body: JSON.stringify({ ...payload, source: "manual" }),
-        });
-        closeDialog($("item-dialog"));
-        const saved = res.item || {};
-        const detail = [saved.creator, saved.release_year].filter(Boolean).join(", ");
-        const displayTitle = detail ? `"${saved.title || title}" (${detail})` : `"${saved.title || title}"`;
-        const syncTarget = state.sync?.name || "connector";
-        showToast(
-          res.sync_queued
-            ? `Added ${displayTitle} — syncing to ${syncTarget}.`
-            : `Added ${displayTitle}.`,
-          { tone: "ok" },
-        );
       }
       await refreshAllData();
     } catch (err) {
@@ -2495,7 +2626,7 @@ function wireEvents() {
     else if (e.key === "m") setMedium("movie");
     else if (e.key === "n") {
       e.preventDefault();
-      openItemDialog();
+      openAddItemDialog();
     }
   });
 

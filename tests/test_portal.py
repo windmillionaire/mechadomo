@@ -451,6 +451,8 @@ def test_https_runtime_validation(tmp_path: Path) -> None:
     assert fallback["learn"]["accent_dark"] == "#df9bf0"
     assert fallback["picks"]["accent_light"] == "#7a4424"
     assert fallback["picks"]["accent_dark"] == "#e8a57d"
+    assert fallback["radar"]["accent_light"] == "#9b1c31"
+    assert fallback["radar"]["accent_dark"] == "#f27c8e"
 
 
 def test_limits_and_model_defaults_validation_and_allowlists_sync(tmp_path: Path) -> None:

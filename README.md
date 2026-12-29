@@ -1,23 +1,23 @@
 # Personal Toolbox
 
-A private, self-hosted personal software platform and suite of **12 AI-powered web apps** for individuals and households — built on a single shared backend, UI kit, and sandboxed AI agent chassis.
+A private, self-hosted personal software platform and suite of **13 AI-powered web apps** for individuals and households — built on a single shared backend, UI kit, and sandboxed AI agent chassis.
 
-Install one app, run all 12, or ask your coding agent to scaffold a brand-new app of your own in minutes without wiring up auth, theming, dark mode, AI streaming, routing, or backups from scratch.
+Install one app, run all 13, or ask your coding agent to scaffold a brand-new app of your own in minutes without wiring up auth, theming, dark mode, AI streaming, routing, or backups from scratch.
 
 ---
 
 ## Why It's Built This Way
 
-- **One shared chassis, zero app boilerplate (`packages/toolbox-core`):** Every app plugs into the same Python backend library, zero-build Editorial Jewel UI kit (`toolbox_core.ui`), and shared sandboxed AI agent kernel (`ToolboxAgentRunner`), with `ProposalRegistry` 1-click Apply/10s Undo proposal cards across all 10 Advisor apps (and the 3-pane Studio workspace pattern in Study Studio & Travel Planner). Google Sign-In, allowlists, CSRF protection, automatic light/dark mode, a unified topbar with the `⊞` Suite Switcher, Docker sandboxing, and reusable offline PWA queue/service-worker helpers (`createOfflineQueue` / `sw_response()`) come built in.
+- **One shared chassis, zero app boilerplate (`packages/toolbox-core`):** Every app plugs into the same Python backend library, zero-build Editorial Jewel UI kit (`toolbox_core.ui`), and shared sandboxed AI agent kernel (`ToolboxAgentRunner`), with `ProposalRegistry` 1-click Apply/10s Undo proposal cards across all 11 Advisor apps (and the 3-pane Studio workspace pattern in Study Studio & Travel Planner). Google Sign-In, allowlists, CSRF protection, automatic light/dark mode, a unified topbar with the `⊞` Suite Switcher, Docker sandboxing, and reusable offline PWA queue/service-worker helpers (`createOfflineQueue` / `sw_response()`) come built in.
 - **Easy to extend without fighting plumbing:** Run `./setup.sh scaffold <key> --name "..."` (or ask your AI coding agent using the bundled `.agents/skills/`) to create a new personal app under gitignored `apps-local/<key>/` registered in `catalog.local.json` — inheriting the design system immediately so `./setup.sh install` wires its `systemd --user` unit, Cloudflare Tunnel config, Wake Portal catalog accent, and WAL-safe backups (including local-app source code) with zero `./setup.sh update` / `git pull` merge conflicts. Custom bank CSV parsers, AI prompt overrides (`data/custom_prompt.md`), and personal connectors follow the same upgrade-safe pattern.
 - **Secret-safe, AI-assisted self-hosting:** Paste one prompt into any local coding agent (Antigravity, Claude Code, Codex, Cursor, Copilot, or Gemini CLI) to install or extend the repo. Non-secret settings stay in `.setup/answers.json`, while API keys and OAuth IDs go through a temporary `127.0.0.1` browser vault (`./setup.sh secrets`) — never into chat transcripts or tracked files. Runs rootless on Linux via `systemd --user`, from a `$0/mo` spare mini PC up to an auto-sleeping GCE VM (`~$2–$8/mo`) behind the optional Cloud Run Wake Portal.
-- **12 opinionated default apps that share context:** Each app runs on its own localhost port(s) with its own isolated SQLite database and distinct jewel accent, and sibling or local apps can exchange read-only context over localhost bridges (`portfolio` → `spending` & `giving`; `portfolio`, `spending`, and `giving` also expose `/internal/context` for your own `apps-local/` apps).
+- **13 opinionated default apps that share context:** Each app runs on its own localhost port(s) with its own isolated SQLite database and distinct jewel accent, and sibling or local apps can exchange read-only context over localhost bridges (`portfolio` → `spending` & `giving`; `portfolio`, `spending`, `giving`, and `radar` also expose `/internal/context` for your own `apps-local/` apps).
 
 ---
 
 ## A Quick Look
 
-All 12 apps share the same zero-build UI chassis, automatic OS light/dark theme, and `⊞` Suite Switcher — pairing 1-click Apply/10s Undo AI Advisors (10 apps) or 3-pane Studios (Study Studio & Travel Planner) with each app's own Editorial Jewel accent. *(Screenshots below use 100% synthetic data.)*
+All 13 apps share the same zero-build UI chassis, automatic OS light/dark theme, and `⊞` Suite Switcher — pairing 1-click Apply/10s Undo AI Advisors (11 apps) or 3-pane Studios (Study Studio & Travel Planner) with each app's own Editorial Jewel accent. *(Screenshots below use 100% synthetic data.)*
 
 <table>
   <tr>
@@ -43,7 +43,7 @@ All 12 apps share the same zero-build UI chassis, automatic OS light/dark theme,
 
 ---
 
-## The 12 Included Apps
+## The 13 Included Apps
 
 Click any app for features, bridges, and details — or run `./setup.sh catalog --json` to inspect [`catalog.json`](catalog.json) (+ optional local `catalog.local.json`).
 
@@ -63,6 +63,7 @@ Click any app for features, bridges, and details — or run `./setup.sh catalog 
 | <img src="apps/language-lab/app/static/icon.svg" width="24" height="24" alt="" /> | [**Language Lab**](apps/language-lab/README.md) | Mobile-first AI language PWA with dialect-asymmetric profiles, FSRS flashcards, blind two-pass Gemini accent coaching, YouTube shadowing, and an AI Tutor. |
 | <img src="apps/learn/app/static/icon.svg" width="24" height="24" alt="" /> | [**Learn**](apps/learn/README.md) | Curiosity & rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, searchable Atlas & Reading/Watch Shelf, interactive visuals, and an AI Guide. |
 | <img src="apps/picks/app/static/icon.svg" width="24" height="24" alt="" /> | [**Picks**](apps/picks/README.md) | Interactive taste-driven book & movie discovery PWA with verified covers, trailers, deterministic library deduplication, AI Curator drawer, and optional external sync hooks. |
+| <img src="apps/radar/app/static/icon.svg" width="24" height="24" alt="" /> | [**Radar**](apps/radar/README.md) | Personal places & events radar PWA with neighborhood/Near-Me lookup, Leaflet maps, Google Places verification, Picks-scale ratings & visit logs, `.ics` export, and AI Scout discovery. *(Exposes `/internal/context` bridge.)* |
 
 ### Planning & Decisions
 

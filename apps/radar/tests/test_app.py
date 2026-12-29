@@ -1,0 +1,1012 @@
+"""Comprehensive contract, persistence, Google Places, discovery, proposal & bridge tests for Radar."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+from toolbox_core.testing import assert_toolbox_app_contract, assert_ux_and_autofill_hygiene
+
+from app.config import Settings
+from app.ics_export import generate_event_ics
+from app.main import create_app
+from app.places_verify import (
+    DETAILS_FIELD_MASK,
+    NEARBY_EXCLUDED_PRIMARY_TYPES,
+    NEARBY_VISITABLE_TYPES,
+    SEARCH_FIELD_MASK,
+    autocomplete_places,
+    expand_google_maps_short_links,
+    parse_google_address_components,
+    reverse_geocode_area,
+    search_nearby_visitable_places,
+    verify_place_candidate,
+)
+from app.radar_ai import resolve_grounding_redirect_url
+
+APP_DIR = Path(__file__).resolve().parents[1]
+
+
+def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
+    cfg: dict[str, Any] = {
+        "app_key": "radar",
+        "app_name": "Radar",
+        "tagline": "Test Radar workspace",
+        "origin": "http://127.0.0.1:8210",
+        "port": 8210,
+        "app_secret_key": "a" * 64,
+        "google_oauth_client_id": "test-client.apps.googleusercontent.com",
+        "admin_emails": frozenset({"admin@example.com"}),
+        "member_emails": frozenset({"member@example.com"}),
+        "allowlist_file": None,
+        "wake_origin": "",
+        "base_domain": "",
+        "dev_bypass_email": "",
+        "data_dir": tmp_path / "data",
+        "db_path": tmp_path / "data" / "radar.db",
+        "activity_file": tmp_path / "data" / ".last-active",
+        "gemini_api_key": "fake-gemini-key-for-tests",
+        "google_places_api_key": "",
+        "internal_context_token": "bridge-secret-token-for-tests",
+    }
+    cfg.update(overrides)
+    return Settings(**cfg)
+
+
+class _DummyResp:
+    def __init__(self, payload: Any, *, status_code: int = 200) -> None:
+        self._payload = payload
+        self.status_code = status_code
+        self.ok = 200 <= status_code < 300
+        self.text = json.dumps(payload) if not isinstance(payload, str) else payload
+
+    def json(self) -> Any:
+        return self._payload
+
+
+# ── 13-Point Personal Toolbox Contract ───────────────────────────────────────
+
+
+def test_toolbox_app_contract() -> None:
+    assert_ux_and_autofill_hygiene(APP_DIR)
+    assert_toolbox_app_contract(
+        APP_DIR,
+        app_key="radar",
+        strict_ui_chassis=True,
+        require_advisor=True,
+        require_pwa=True,
+        require_feedback=True,
+        allow_manual_v=False,
+    )
+
+
+# ── Shell, Auth Boundaries, Share Target & Per-User Isolation ────────────────
+
+
+def test_healthz_chassis_pwa_and_auth_boundary(tmp_path: Path) -> None:
+    client = TestClient(create_app(settings=_make_settings(tmp_path)))
+    hz = client.get("/healthz")
+    assert hz.status_code == 200 and hz.json()["ok"] is True and hz.json()["app"] == "radar"
+
+    pub = client.get("/api/public-config").json()
+    assert pub["app_key"] == "radar" and pub["dev_bypass_active"] is False
+
+    for protected in ("/api/bootstrap", "/api/me", "/api/now", "/api/places", "/api/events"):
+        assert client.get(protected).status_code == 401
+
+    html = client.get("/")
+    assert html.status_code == 200
+    assert "/_toolbox/ui/v/" in html.text
+    assert "leaflet@1.9.4" in html.text
+    assert html.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
+
+    manifest = client.get("/manifest.json").json()
+    assert manifest["name"] == "Radar"
+    st = manifest["share_target"]
+    assert st["action"] == "/share-target"
+    assert st["method"] == "POST"
+    assert st["enctype"] == "multipart/form-data"
+    assert st["params"]["url"] == "url"
+    assert st["params"]["files"][0]["name"] == "media"
+
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert 'req.method === "POST" && url.pathname === "/share-target"' in sw.text
+    assert "radar-pending-shares-v1" in sw.text
+    assert "extraKeepCaches = [SHARE_CACHE]" in sw.text
+
+    post_fb = client.post("/share-target", follow_redirects=False)
+    assert post_fb.status_code == 303 and "share_error=sw_not_ready" in post_fb.headers["location"]
+    get_fb = client.get("/share-target", follow_redirects=False)
+    assert get_fb.status_code == 303 and get_fb.headers["location"] == "/"
+
+
+def test_google_auth_and_per_user_isolation(tmp_path: Path) -> None:
+    def _fake_verifier(cred: str, _cid: str) -> dict[str, str]:
+        if cred == "tok-admin":
+            return {"email": "admin@example.com", "name": "Admin"}
+        if cred == "tok-member":
+            return {"email": "member@example.com", "name": "Member"}
+        return {"email": "stranger@example.com", "name": "Stranger"}
+
+    app = create_app(settings=_make_settings(tmp_path), google_verifier=_fake_verifier)
+    c_admin = TestClient(app)
+    c_member = TestClient(app)
+    c_stranger = TestClient(app)
+
+    assert c_stranger.post("/api/auth/google", json={"credential": "tok-stranger"}).status_code == 403
+    assert c_admin.post("/api/auth/google", json={"credential": "tok-admin"}).status_code == 200
+    assert c_member.post("/api/auth/google", json={"credential": "tok-member"}).status_code == 200
+
+    p = c_admin.post(
+        "/api/places",
+        json={"name": "Peppa's Jerk Chicken", "city": "New York", "area": "Brooklyn", "neighborhood": "Flatbush"},
+    ).json()["place"]
+    assert len(c_admin.get("/api/places").json()["places"]) == 1
+    assert c_member.get("/api/places").json()["places"] == []
+    assert c_member.get(f"/api/places/{p['id']}").status_code == 404
+
+
+# ── Places CRUD, 3-Level Geo, Near Me, Ratings & Repeat Visits ───────────────
+
+
+def test_places_geo_near_me_and_visit_log(tmp_path: Path) -> None:
+    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
+
+    # Save Home Metro & Taste preferences
+    pref_res = client.patch(
+        "/api/preferences",
+        json={
+            "home_city": "New York",
+            "home_area": "Brooklyn",
+            "favorite_areas": ["Flatbush", "Prospect Heights"],
+            "taste_notes": "Love no-frills Caribbean spots and indie cinemas.",
+        },
+    ).json()
+    assert pref_res["ok"] is True
+    assert pref_res["preferences"]["home_city"] == "New York"
+
+    # Create two places in Brooklyn + one in Tokyo
+    p1 = client.post(
+        "/api/places",
+        json={
+            "name": "Peppa's Jerk Chicken",
+            "category": "Restaurant",
+            "tags": ["Jamaican", "Casual"],
+            "city": "New York",
+            "area": "Brooklyn",
+            "neighborhood": "Flatbush",
+            "lat": 40.6542,
+            "lng": -73.9595,
+            "price_level": "$",
+            "recommended_by": "Alex",
+        },
+    ).json()["place"]
+
+    p2 = client.post(
+        "/api/places",
+        json={
+            "name": "Olmsted",
+            "category": "Restaurant",
+            "tags": ["Seasonal", "Date night"],
+            "city": "New York",
+            "area": "Brooklyn",
+            "neighborhood": "Prospect Heights",
+            "lat": 40.6771,
+            "lng": -73.9687,
+            "price_level": "$$$",
+        },
+    ).json()["place"]
+
+    client.post(
+        "/api/places",
+        json={
+            "name": "Fuunji",
+            "category": "Restaurant",
+            "tags": ["Ramen"],
+            "city": "Tokyo",
+            "area": "Shinjuku",
+            "neighborhood": "Yoyogi",
+            "lat": 35.6878,
+            "lng": 139.6994,
+        },
+    )
+
+    # 3-level geography filters
+    assert len(client.get("/api/places", params={"city": "New York", "area": "Brooklyn"}).json()["places"]) == 2
+    nb_only = client.get("/api/places", params={"city": "New York", "area": "Brooklyn", "neighborhood": "Flatbush"}).json()["places"]
+    assert [p["name"] for p in nb_only] == ["Peppa's Jerk Chicken"]
+    assert len(client.get("/api/places", params={"tag": "Jamaican"}).json()["places"]) == 1
+
+    # Near Me distance sorting near Prospect Heights (Olmsted should be closer than Peppa's; Tokyo excluded by radius)
+    near = client.get(
+        "/api/places",
+        params={"lat": 40.6775, "lng": -73.9685, "radius_miles": 5.0},
+    ).json()["places"]
+    assert [p["id"] for p in near] == [p2["id"], p1["id"]]
+    assert near[0]["distance_miles"] < near[1]["distance_miles"]
+
+    # Repeat visits + Picks rating
+    v1 = client.post(
+        f"/api/places/{p1['id']}/visits",
+        json={"visited_on": "2026-04-10", "notes": "Jerk chicken + festival", "rating": "Great"},
+    ).json()
+    assert v1["place"]["status"] == "visited"
+    assert v1["place"]["rating"] == "Great"
+    assert v1["place"]["visit_count"] == 1
+
+    v2 = client.post(
+        f"/api/places/{p1['id']}/visits",
+        json={"visited_on": "2026-05-02", "notes": "Oxtail was incredible"},
+    ).json()
+    assert v2["place"]["visit_count"] == 2
+    assert v2["place"]["last_visited_at"] == "2026-05-02"
+    assert len(v2["place"]["visits"]) == 2
+
+    # Delete one visit
+    after_del = client.delete(f"/api/places/{p1['id']}/visits/{v1['visit']['id']}").json()["place"]
+    assert after_del["visit_count"] == 1
+    assert len(after_del["visits"]) == 1
+
+
+# ── Events Lifecycle, Closing Soon, Wrap-Up, Venue Linking & .ics ────────────
+
+
+def test_events_runs_wrapup_venue_linking_and_ics(tmp_path: Path) -> None:
+    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
+
+    # Create a saved Place (Brooklyn Museum)
+    museum = client.post(
+        "/api/places",
+        json={
+            "name": "Brooklyn Museum",
+            "category": "Museum & Art",
+            "city": "New York",
+            "area": "Brooklyn",
+            "neighborhood": "Prospect Heights",
+            "lat": 40.6712,
+            "lng": -73.9636,
+        },
+    ).json()["place"]
+
+    # Multi-day exhibit auto-links to Brooklyn Museum by venue name and flags closing_soon
+    exhibit = client.post(
+        "/api/events",
+        json={
+            "title": "Caribbean Modernism",
+            "category": "Exhibit & Art",
+            "venue_name": "Brooklyn Museum",
+            "city": "New York",
+            "start_date": "2026-03-01",
+            "end_date": "2026-05-10",
+            "cost_note": "$20 suggested",
+        },
+    ).json()["event"]
+    assert exhibit["place_id"] == museum["id"]
+    assert exhibit["linked_place"]["name"] == "Brooklyn Museum"
+
+    # Past event triggers needs_wrapup on /api/now
+    past_ev = client.post(
+        "/api/events",
+        json={
+            "title": "Late Night Jazz Set",
+            "category": "Concert & Music",
+            "venue_name": "Small Basement Club",
+            "city": "New York",
+            "area": "Brooklyn",
+            "neighborhood": "Crown Heights",
+            "start_date": "2026-04-20",
+            "start_time": "21:00",
+        },
+    ).json()["event"]
+    assert past_ev["place_id"] == ""
+
+    # Check Now dashboard as of 2026-05-01
+    now_data = client.get("/api/now", params={"today": "2026-05-01"}).json()
+    assert [e["id"] for e in now_data["closing_soon"]] == [exhibit["id"]]
+    assert [e["id"] for e in now_data["needs_wrapup"]] == [past_ev["id"]]
+
+    # 1-click Save Venue from standalone event
+    with patch("app.main.verify_place_candidate", side_effect=lambda c, **_: {**c, "verified": False}):
+        sv = client.post(f"/api/events/{past_ev['id']}/save-venue").json()
+    assert sv["ok"] is True
+    assert sv["place"]["name"] == "Small Basement Club"
+    assert sv["event"]["place_id"] == sv["place"]["id"]
+
+    # Wrap-up event as Attended + Great removes it from needs_wrapup
+    client.patch(
+        f"/api/events/{past_ev['id']}",
+        json={"status": "attended", "rating": "Great", "wrapup_dismissed": True},
+    )
+    now_after = client.get("/api/now", params={"today": "2026-05-01"}).json()
+    assert now_after["needs_wrapup"] == []
+
+    # RFC 5545 .ics export for both multi-day VALUE=DATE and single-day timed event
+    ics_multi = client.get(f"/api/events/{exhibit['id']}/ics")
+    assert ics_multi.status_code == 200
+    assert "text/calendar" in ics_multi.headers["content-type"]
+    assert "DTSTART;VALUE=DATE:20260301" in ics_multi.text
+    assert "DTEND;VALUE=DATE:20260511" in ics_multi.text  # RFC 5545 exclusive DTEND
+
+    ics_timed = generate_event_ics(past_ev)
+    assert "DTSTART:20260420T210000" in ics_timed
+    assert "DTEND:20260420T230000" in ics_timed
+
+
+# ── Google Places API (New) Field Masks, Address Parsing & OSM Fallback ──────
+
+
+def test_google_places_verification_and_field_masks() -> None:
+    city, area, nb = parse_google_address_components(
+        [
+            {"longText": "Crown Heights", "types": ["neighborhood", "political"]},
+            {"longText": "Brooklyn", "types": ["sublocality_level_1", "sublocality", "political"]},
+            {"longText": "New York", "types": ["locality", "political"]},
+        ]
+    )
+    assert (city, area, nb) == ("New York", "Brooklyn", "Crown Heights")
+
+    captured_headers: dict[str, str] = {}
+
+    class _MockSession:
+        def post(self, url: str, headers: dict[str, str], json: dict[str, Any], timeout: float) -> _DummyResp:
+            captured_headers.update(headers)
+            if "places:autocomplete" in url:
+                return _DummyResp(
+                    {
+                        "suggestions": [
+                            {
+                                "placePrediction": {
+                                    "placeId": "ChIJ123",
+                                    "structuredFormat": {
+                                        "mainText": {"text": "Peppa's Jerk Chicken"},
+                                        "secondaryText": {"text": "Flatbush, Brooklyn, NY"},
+                                    },
+                                }
+                            }
+                        ]
+                    }
+                )
+            return _DummyResp(
+                {
+                    "places": [
+                        {
+                            "id": "ChIJ123",
+                            "displayName": {"text": "Peppa's Jerk Chicken"},
+                            "formattedAddress": "738 Flatbush Ave, Brooklyn, NY 11226",
+                            "addressComponents": [
+                                {"longText": "Flatbush", "types": ["neighborhood"]},
+                                {"longText": "Brooklyn", "types": ["sublocality_level_1"]},
+                                {"longText": "New York", "types": ["locality"]},
+                            ],
+                            "location": {"latitude": 40.6542, "longitude": -73.9595},
+                            "googleMapsUri": "https://maps.google.com/?cid=123",
+                            "businessStatus": "OPERATIONAL",
+                            "priceLevel": "PRICE_LEVEL_INEXPENSIVE",
+                            "primaryTypeDisplayName": {"text": "Caribbean Restaurant"},
+                        }
+                    ]
+                }
+            )
+
+    sess = _MockSession()
+    sug = autocomplete_places("Peppa", api_key="fake-places-key", city_hint="New York", session=sess)
+    assert len(sug) == 1 and sug[0]["google_place_id"] == "ChIJ123"
+
+    verified = verify_place_candidate(
+        {"name": "Peppa's Jerk Chicken", "city": "New York", "area": "Brooklyn"},
+        api_key="fake-places-key",
+        session=sess,
+    )
+    assert verified["verified"] is True
+    assert verified["verification_source"] == "google_places"
+    assert verified["area"] == "Brooklyn"
+    assert verified["neighborhood"] == "Flatbush"
+    assert verified["price_level"] == "$"
+    assert verified["business_status"] == "open"
+    assert captured_headers.get("X-Goog-FieldMask") == SEARCH_FIELD_MASK
+    assert "reviews" not in DETAILS_FIELD_MASK  # Stay strictly in Essentials/Pro tier
+
+
+# ── Discover Places & Saved-First + Grounded Live Web Events ─────────────────
+
+
+def test_discover_places_filters_closed_and_dedupes(tmp_path: Path) -> None:
+    client = TestClient(
+        create_app(
+            settings=_make_settings(
+                tmp_path,
+                dev_bypass_email="admin@example.com",
+                google_places_api_key="fake-places-key",
+            )
+        )
+    )
+    # Already visited spot should be excluded from discovery
+    client.post("/api/places", json={"name": "Already Visited Spot", "city": "New York", "status": "visited", "rating": "Great"})
+
+    fake_gemini = (
+        {
+            "round_title": "Brooklyn Jamaican Counter Spots",
+            "places": [
+                {
+                    "name": "Already Visited Spot",
+                    "category": "Restaurant",
+                    "tags": ["Jamaican"],
+                    "city": "New York",
+                    "area": "Brooklyn",
+                    "neighborhood": "Flatbush",
+                    "description": "Duplicate test",
+                    "why_it_fits": "Duplicate",
+                    "vibe_tags": ["Casual"],
+                },
+                {
+                    "name": "Shuttered Spot",
+                    "category": "Restaurant",
+                    "tags": ["Jamaican"],
+                    "city": "New York",
+                    "area": "Brooklyn",
+                    "neighborhood": "Flatbush",
+                    "description": "Closed test",
+                    "why_it_fits": "Closed",
+                    "vibe_tags": ["Casual"],
+                },
+                {
+                    "name": "Fisherman's Cove",
+                    "category": "Restaurant",
+                    "tags": ["Jamaican", "Takeout"],
+                    "city": "New York",
+                    "area": "Brooklyn",
+                    "neighborhood": "Crown Heights",
+                    "description": "Dependable jerk chicken and patties.",
+                    "why_it_fits": "Matches your Great Caribbean counter anchors.",
+                    "vibe_tags": ["No-frills", "Spicy"],
+                },
+            ],
+            "refinement_chips": ["Sit-down dinner", "Closer to Flatbush"],
+        },
+        {"input_tokens": 100, "output_tokens": 150, "cached_tokens": 0},
+    )
+
+    def _fake_verify_batch(cands: list[dict[str, Any]], **_kwargs: Any) -> list[dict[str, Any]]:
+        out = []
+        for c in cands:
+            if c["name"] == "Shuttered Spot":
+                out.append({**c, "verified": True, "business_status": "permanently_closed"})
+            else:
+                out.append(
+                    {
+                        **c,
+                        "verified": True,
+                        "verification_source": "google_places",
+                        "google_place_id": "gpid_fc",
+                        "business_status": "open",
+                        "lat": 40.669,
+                        "lng": -73.942,
+                    }
+                )
+        return out
+
+    with (
+        patch("app.radar_ai.extract_structured_json_with_usage", return_value=fake_gemini),
+        patch("app.radar_ai.verify_place_candidates_parallel", side_effect=_fake_verify_batch),
+    ):
+        res = client.post(
+            "/api/discover",
+            json={"kind": "place", "query": "Good Jamaican restaurants in Brooklyn", "area": "Brooklyn"},
+        ).json()
+
+    assert res["ok"] is True
+    assert [i["name"] for i in res["items"]] == ["Fisherman's Cove"]
+    assert res["refinement_chips"] == ["Sit-down dinner", "Closer to Flatbush"]
+    assert len(client.get("/api/discover/history", params={"kind": "place"}).json()["history"]) == 1
+
+
+def test_discover_events_saved_first_and_live_web_grounding(tmp_path: Path) -> None:
+    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
+    client.post(
+        "/api/events",
+        json={
+            "title": "Prospect Park Jazz Night",
+            "category": "Concert & Music",
+            "city": "New York",
+            "area": "Brooklyn",
+            "start_date": "2026-06-15",
+        },
+    )
+
+    # Saved-first mode makes zero Gemini web calls
+    saved_only = client.post(
+        "/api/discover",
+        json={"kind": "event", "query": "Jazz", "live_web": False, "today": "2026-06-01"},
+    ).json()
+    assert saved_only["live_web"] is False
+    assert [e["title"] for e in saved_only["saved_matches"]] == ["Prospect Park Jazz Night"]
+    assert saved_only["items"] == []
+
+    # Explicit live web mode uses Gemini Search grounding
+    fake_grounded = (
+        {
+            "round_title": "Brooklyn June Jazz",
+            "events": [
+                {
+                    "title": "Summer Jazz at Fort Greene",
+                    "category": "Concert & Music",
+                    "tags": ["Jazz", "Free"],
+                    "venue_name": "Fort Greene Park",
+                    "city": "New York",
+                    "area": "Brooklyn",
+                    "neighborhood": "Fort Greene",
+                    "start_date": "2026-06-21",
+                    "cost_note": "Free",
+                    "info_url": "https://example.org/jazz",
+                    "description": "Outdoor quartet set.",
+                    "why_it_fits": "Fits your love for outdoor jazz.",
+                }
+            ],
+            "refinement_chips": ["Late night sets"],
+        },
+        [{"title": "Fort Greene Park Events", "url": "https://example.org/jazz"}],
+        {"input_tokens": 120, "output_tokens": 180, "cached_tokens": 0},
+    )
+    with patch("app.radar_ai._call_gemini_search_grounded_json", return_value=fake_grounded):
+        live = client.post(
+            "/api/discover",
+            json={"kind": "event", "query": "Jazz", "location": "Brooklyn", "today": "2026-06-01"},
+        ).json()
+    assert live["live_web"] is True
+    assert len(live["saved_matches"]) == 1
+    assert [e["title"] for e in live["items"]] == ["Summer Jazz at Fort Greene"]
+    assert live["sources"][0]["url"] == "https://example.org/jazz"
+
+    # Grounding redirect resolver unwraps vertex proxy links and drops 404s
+    class _MockGroundingSession:
+        def get(self, url: str, **_kwargs: Any) -> Any:
+            class _R:
+                def __init__(self, status_code: int, loc: str = "") -> None:
+                    self.status_code = status_code
+                    self.headers = {"Location": loc} if loc else {}
+
+            if "good-token" in url:
+                return _R(302, "https://www.alminerech.com/exhibitions/james-turrell")
+            return _R(404)
+
+    resolved_good = resolve_grounding_redirect_url(
+        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/good-token",
+        session=_MockGroundingSession(),
+    )
+    assert resolved_good == "https://www.alminerech.com/exhibitions/james-turrell"
+    resolved_bad = resolve_grounding_redirect_url(
+        "https://vertexaisearch.cloud.google.com/grounding-api-redirect/expired-token",
+        session=_MockGroundingSession(),
+    )
+    assert resolved_bad == ""
+
+
+# ── AI Scout Streaming, Post-Stream Proposal Verification & 10s Undo ─────────
+
+
+def test_advisor_stream_post_verification_apply_and_10s_undo(tmp_path: Path) -> None:
+    app = create_app(
+        settings=_make_settings(
+            tmp_path,
+            dev_bypass_email="admin@example.com",
+            google_places_api_key="fake-places-key",
+        )
+    )
+    seen: dict[str, Any] = {}
+
+    async def _fake_stream_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        yield {"type": "text_delta", "text": "Try Peppa's in Flatbush!"}
+        yield {
+            "type": "done",
+            "clean_text": "Try Peppa's in Flatbush!",
+            "proposals": [
+                {
+                    "id": "prop_peppas",
+                    "title": "Save Peppa's Jerk Chicken",
+                    "action": "save_place",
+                    "summary": "Save Peppa's Jerk Chicken to Want to Go.",
+                    "payload": {
+                        "name": "Peppa's Jerk Chicken",
+                        "category": "Restaurant",
+                        "tags": ["Jamaican"],
+                        "city": "New York",
+                        "area": "Brooklyn",
+                        "neighborhood": "Flatbush",
+                    },
+                }
+            ],
+            "steps": [],
+            "model": "gemini-helium",
+        }
+
+    app.state.runner.stream_turn = _fake_stream_turn
+    client = TestClient(app)
+
+    def _fake_verify(cands: list[dict[str, Any]], **_kwargs: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                **cands[0],
+                "verified": True,
+                "verification_source": "google_places",
+                "google_place_id": "gpid_peppas",
+                "address": "738 Flatbush Ave, Brooklyn, NY",
+                "lat": 40.6542,
+                "lng": -73.9595,
+                "google_maps_url": "https://maps.google.com/?cid=peppas",
+                "business_status": "open",
+            }
+        ]
+
+    with patch("app.proposals.verify_place_candidates_parallel", side_effect=_fake_verify):
+        stream_resp = client.post("/api/advisor/stream", json={"message": "Good Jamaican food in Brooklyn?"})
+
+    assert stream_resp.status_code == 200
+    assert "gpid_peppas" in stream_resp.text
+    assert "Verifying proposed places with Google Places" in stream_resp.text
+    assert seen["user_id"] == "admin@example.com"
+    assert (Path(seen["workspace_dir"]) / "radar_context.json").is_file()
+
+    # Apply the auto-verified proposal
+    applied = client.post("/api/advisor/apply-proposal", json={"proposal_id": "prop_peppas"}).json()
+    assert applied["ok"] is True and applied["undoable"] is True
+    saved_places = client.get("/api/places").json()["places"]
+    assert len(saved_places) == 1
+    assert saved_places[0]["google_place_id"] == "gpid_peppas"
+
+    # Undo within 10s removes it cleanly
+    undone = client.post("/api/advisor/proposals/prop_peppas/undo", json={}).json()
+    assert undone["ok"] is True
+    assert client.get("/api/places").json()["places"] == []
+
+
+# ── Loopback Internal Bridge (/internal/context) ─────────────────────────────
+
+
+def test_internal_context_bridge_security_and_envelope(tmp_path: Path) -> None:
+    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
+    client.post("/api/places", json={"name": "Spot A", "city": "New York", "area": "Brooklyn", "status": "want"})
+    client.post(
+        "/api/events",
+        json={"title": "Show B", "city": "New York", "start_date": "2026-07-04", "status": "ticketed"},
+    )
+
+    # Missing or bad token rejected
+    assert client.get("/internal/context", params={"email": "admin@example.com"}).status_code == 403
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "admin@example.com"},
+            headers={"X-Internal-Context-Token": "wrong"},
+        ).status_code
+        == 403
+    )
+    # Proxied header rejected even with valid token
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "admin@example.com"},
+            headers={"X-Internal-Context-Token": "bridge-secret-token-for-tests", "X-Forwarded-For": "1.2.3.4"},
+        ).status_code
+        == 403
+    )
+
+    # Valid loopback bridge request returns canonical v1 envelope
+    ok_res = client.get(
+        "/internal/context",
+        params={"email": "admin@example.com", "today": "2026-07-01"},
+        headers={"X-Internal-Context-Token": "bridge-secret-token-for-tests"},
+    )
+    assert ok_res.status_code == 200
+    env = ok_res.json()
+    assert env["schema_version"] == 1
+    assert env["app_key"] == "radar"
+    assert env["found"] is True
+    assert len(env["data"]["upcoming_events"]) == 1
+    assert "New York" in env["data"]["places_by_city"]
+
+    # Unknown user returns found=False
+    unknown = client.get(
+        "/internal/context",
+        params={"email": "nobody@example.com"},
+        headers={"X-Internal-Context-Token": "bridge-secret-token-for-tests"},
+    ).json()
+    assert unknown["found"] is False
+
+
+# ── Mobile Precise Nearby Visitable Chooser ──────────────────────────────────
+
+
+def test_nearby_visitable_places_filters_commercial_and_annotates_saved(tmp_path: Path) -> None:
+    captured: dict[str, Any] = {}
+
+    class _MockNearbySession:
+        def post(self, url: str, headers: dict[str, str], json: dict[str, Any], timeout: float) -> _DummyResp:
+            captured["url"] = url
+            captured["headers"] = headers
+            captured["body"] = json
+            return _DummyResp(
+                {
+                    "places": [
+                        {
+                            "id": "gpid_bank",
+                            "displayName": {"text": "Mega Commercial Bank"},
+                            "formattedAddress": "100 Flatbush Ave",
+                            "location": {"latitude": 40.65421, "longitude": -73.95951},
+                            "businessStatus": "OPERATIONAL",
+                            "primaryType": "bank",
+                            "primaryTypeDisplayName": {"text": "Bank"},
+                        },
+                        {
+                            "id": "gpid_closed",
+                            "displayName": {"text": "Closed Cafe"},
+                            "formattedAddress": "102 Flatbush Ave",
+                            "location": {"latitude": 40.65422, "longitude": -73.95952},
+                            "businessStatus": "CLOSED_PERMANENTLY",
+                            "primaryType": "cafe",
+                            "primaryTypeDisplayName": {"text": "Cafe"},
+                        },
+                        {
+                            "id": "gpid_peppas",
+                            "displayName": {"text": "Peppa's Jerk Chicken"},
+                            "formattedAddress": "738 Flatbush Ave, Brooklyn, NY",
+                            "addressComponents": [
+                                {"longText": "Flatbush", "types": ["neighborhood"]},
+                                {"longText": "Brooklyn", "types": ["sublocality_level_1"]},
+                                {"longText": "New York", "types": ["locality"]},
+                            ],
+                            "location": {"latitude": 40.65425, "longitude": -73.95955},
+                            "businessStatus": "OPERATIONAL",
+                            "primaryType": "restaurant",
+                            "primaryTypeDisplayName": {"text": "Caribbean Restaurant"},
+                            "priceLevel": "PRICE_LEVEL_INEXPENSIVE",
+                        },
+                        {
+                            "id": "gpid_park",
+                            "displayName": {"text": "Prospect Park"},
+                            "formattedAddress": "Brooklyn, NY",
+                            "location": {"latitude": 40.6552, "longitude": -73.9610},
+                            "businessStatus": "OPERATIONAL",
+                            "primaryType": "park",
+                            "primaryTypeDisplayName": {"text": "Park"},
+                        },
+                    ]
+                }
+            )
+
+    spots, source = search_nearby_visitable_places(
+        40.6542,
+        -73.9595,
+        radius_m=150,
+        api_key="fake-places-key",
+        session=_MockNearbySession(),
+    )
+    assert source == "google_places"
+    assert "places:searchNearby" in captured["url"]
+    assert captured["body"]["rankPreference"] == "DISTANCE"
+    assert "restaurant" in captured["body"]["includedTypes"]
+    assert "museum" in captured["body"]["includedTypes"]
+    assert "park" in captured["body"]["includedTypes"]
+    assert set(captured["body"]["includedTypes"]) == set(NEARBY_VISITABLE_TYPES)
+    assert set(captured["body"]["excludedPrimaryTypes"]) == set(NEARBY_EXCLUDED_PRIMARY_TYPES)
+    assert "bank" in NEARBY_EXCLUDED_PRIMARY_TYPES
+    assert [s["name"] for s in spots] == ["Peppa's Jerk Chicken", "Prospect Park"]
+    assert spots[0]["distance_meters"] < spots[1]["distance_meters"]
+
+    # Endpoint cross-references already-saved places cleanly
+    client = TestClient(
+        create_app(
+            settings=_make_settings(
+                tmp_path,
+                dev_bypass_email="admin@example.com",
+                google_places_api_key="fake-places-key",
+            )
+        )
+    )
+    saved = client.post(
+        "/api/places",
+        json={
+            "name": "Peppa's Jerk Chicken",
+            "google_place_id": "gpid_peppas",
+            "city": "New York",
+            "status": "visited",
+            "rating": "Great",
+        },
+    ).json()["place"]
+
+    with patch("app.main.search_nearby_visitable_places", return_value=(spots, "google_places")):
+        res = client.get("/api/places/nearby", params={"lat": 40.6542, "lng": -73.9595}).json()
+    assert res["ok"] is True
+    assert res["radius_m"] == 75.0
+    assert res["places"][0]["already_saved"] is True
+    assert res["places"][0]["saved_place_id"] == saved["id"]
+    assert res["places"][0]["saved_rating"] == "Great"
+    assert res["places"][1]["already_saved"] is False
+
+    # UI shell uses topbar mode switch, single + Add modal (with mobile My Location), Edit modal, Option B Discover area chips + Location modal
+    html = client.get("/").text
+    assert 'id="mode-switch"' in html
+    assert 'id="add-dialog"' in html
+    assert 'id="add-source-toggle"' in html
+    assert 'id="add-file"' in html
+    assert 'id="edit-dialog"' in html
+    assert 'id="discover-area-chips"' in html
+    assert 'id="location-dialog"' in html
+    assert 'id="place-notes-toggle-btn"' in html
+    assert 'id="visit-toggle-btn"' in html
+    assert 'id="event-detail-dialog"' in html
+    assert 'id="event-notes-toggle-btn"' in html
+    assert 'id="edit-description-input"' in html
+    assert 'id="discover-hero-sub"' not in html
+    assert 'id="discover-category-select"' not in html
+    assert 'id="discover-categories-section"' not in html
+    assert 'id="quick-capture-card"' not in html
+    assert 'id="capture-dialog"' not in html
+    assert 'id="near-me-radius"' not in html
+    assert 'id="discover-live-web"' not in html
+    assert 'id="taste-dialog"' not in html
+    assert 'id="topbar-taste-btn"' not in html
+
+    # Zero-cost reverse-geocode resolves neighborhood + borough cleanly for Choose Location modal
+    class _MockRevSession:
+        def get(self, _url: str, **_kwargs: Any) -> _DummyResp:
+            return _DummyResp(
+                {
+                    "address": {
+                        "neighbourhood": "Flatbush",
+                        "borough": "Brooklyn",
+                        "city": "New York",
+                        "state": "New York",
+                    }
+                }
+            )
+
+    resolved = reverse_geocode_area(40.6542, -73.9595, session=_MockRevSession())
+    assert resolved["label"] == "Flatbush, Brooklyn"
+    assert resolved["city"] == "New York"
+    with patch("app.main.reverse_geocode_area", return_value=resolved):
+        rg = client.get("/api/places/reverse-geocode", params={"lat": 40.6542, "lng": -73.9595}).json()
+    assert rg["ok"] is True and rg["label"] == "Flatbush, Brooklyn"
+
+
+# ── One-Step Multimodal Quick-Add & Zero-API-Cost 5-Mile Now Dashboard ──────
+
+
+def test_quick_add_multimodal_and_now_5mi_default(tmp_path: Path) -> None:
+    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
+
+    fake_place_extract = (
+        {
+            "entity_type": "place",
+            "name": "Peppa's Jerk Chicken",
+            "category": "Restaurant",
+            "tags": ["Jamaican", "Casual"],
+            "city": "New York",
+            "area": "Brooklyn",
+            "neighborhood": "Flatbush",
+            "description": "No-frills Flatbush counter famous for smoky jerk chicken, oxtail, and sweet festival.",
+            "notes": "Order jerk chicken with rice & peas",
+        },
+        {"input_tokens": 80, "output_tokens": 90, "cached_tokens": 0},
+    )
+    fake_verified = {
+        "name": "Peppa's Jerk Chicken",
+        "city": "New York",
+        "area": "Brooklyn",
+        "neighborhood": "Flatbush",
+        "address": "738 Flatbush Ave, Brooklyn, NY",
+        "lat": 40.6542,
+        "lng": -73.9595,
+        "google_place_id": "gpid_peppas",
+        "business_status": "open",
+        "verified": True,
+        "verification_source": "google_places",
+    }
+
+    png_1x1 = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+        b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+        b"\x00\x02\x00\x01H\xaf\xa4q\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+    with (
+        patch("app.main.extract_structured_json_with_usage", autospec=True, return_value=fake_place_extract),
+        patch("app.radar_ai.verify_place_candidate", return_value=fake_verified),
+    ):
+        qa_place = client.post(
+            "/api/quick-add",
+            data={"entity_hint": "auto", "status": "visited", "rating": "Great", "query": "Peppa's Flatbush"},
+            files={"file": ("flyer.png", png_1x1, "image/png")},
+        )
+    assert qa_place.status_code == 200
+    qp_data = qa_place.json()
+    assert qp_data["ok"] is True
+    assert qp_data["entity_type"] == "place"
+    assert qp_data["place"]["name"] == "Peppa's Jerk Chicken"
+    assert qp_data["place"]["status"] == "visited"
+    assert qp_data["place"]["rating"] == "Great"
+    assert "smoky jerk chicken" in qp_data["place"]["description"]
+    assert qp_data["place"]["visit_count"] == 0
+    assert qp_data["place"]["visits"] == []
+    assert qp_data["place"]["last_visited_at"] == ""
+
+    # Add a Want-to-Go place within 5 miles and a far-away Tokyo place
+    want_close = client.post(
+        "/api/places",
+        json={
+            "name": "Olmsted",
+            "city": "New York",
+            "area": "Brooklyn",
+            "neighborhood": "Prospect Heights",
+            "lat": 40.6771,
+            "lng": -73.9687,
+            "status": "want",
+        },
+    ).json()["place"]
+    client.post(
+        "/api/places",
+        json={
+            "name": "Fuunji",
+            "city": "Tokyo",
+            "lat": 35.6878,
+            "lng": 139.6994,
+            "status": "want",
+        },
+    )
+
+    # /api/now defaults to 5-mile local SQLite Haversine filter (zero external API calls) + recent_want_places
+    now_res = client.get("/api/now", params={"lat": 40.6775, "lng": -73.9685, "today": "2026-06-01"}).json()
+    nearby_names = [p["name"] for p in now_res["nearby_places"]]
+    assert nearby_names == ["Olmsted", "Peppa's Jerk Chicken"]
+    assert "Fuunji" not in nearby_names
+    assert any(p["id"] == want_close["id"] for p in now_res["recent_want_places"])
+
+    # Quick-add for an Event auto-maps visited -> attended
+    fake_event_extract = (
+        {
+            "entity_type": "event",
+            "name": "Brooklyn Jazz Showcase",
+            "category": "Concert & Music",
+            "venue_name": "Prospect Park Bandshell",
+            "city": "New York",
+            "area": "Brooklyn",
+            "start_date": "2026-06-18",
+        },
+        {"input_tokens": 70, "output_tokens": 80, "cached_tokens": 0},
+    )
+    with patch("app.main.extract_structured_json_with_usage", autospec=True, return_value=fake_event_extract):
+        qa_ev = client.post(
+            "/api/quick-add",
+            json={"entity_hint": "event", "status": "visited", "rating": "Good", "query": "Brooklyn Jazz Showcase"},
+        )
+    assert qa_ev.status_code == 200
+    ev_data = qa_ev.json()
+    assert ev_data["entity_type"] == "event"
+    assert ev_data["event"]["status"] == "attended"
+    assert ev_data["event"]["rating"] == "Good"
+
+    # Google Maps short link resolver expands maps.app.goo.gl safely and skips non-Google hosts
+    class _MockRedirectResp:
+        def __init__(self, status_code: int, location: str = "") -> None:
+            self.status_code = status_code
+            self.headers = {"Location": location} if location else {}
+
+    class _MockRedirectSession:
+        def get(self, url: str, **_kwargs: Any) -> _MockRedirectResp:
+            if "maps.app.goo.gl/abc" in url:
+                return _MockRedirectResp(302, "https://www.google.com/maps/place/Peppa%27s+Jerk+Chicken/@40.6542,-73.9595")
+            return _MockRedirectResp(200)
+
+    expanded = expand_google_maps_short_links(
+        "Check this out https://maps.app.goo.gl/abc",
+        session=_MockRedirectSession(),
+    )
+    assert "Peppa%27s+Jerk+Chicken" in expanded
+    untouched = expand_google_maps_short_links("https://evil.example.com/maps", session=_MockRedirectSession())
+    assert untouched == "https://evil.example.com/maps"
+
+

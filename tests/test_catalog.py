@@ -59,7 +59,7 @@ _PLACEHOLDER_EMAIL_LOCALS = frozenset(
 
 def _sample_custom_app(
     *,
-    port: int = 8210,
+    port: int = 8220,
     subdomain: str = "notes",
     service_name: str = "notes-lab",
     runtime_dir: str = "notes-lab",
@@ -113,6 +113,7 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
         "schedule",
         "learn",
         "picks",
+        "radar",
     }
     assert set(raw["apps"].keys()) == bundled_keys
 
@@ -138,6 +139,11 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     picks = cat.get("picks")
     assert picks.ports == {"main": 8200}
     assert "TMDB_API_KEY" in picks.optional_secrets
+
+    radar = cat.get("radar")
+    assert radar.ports == {"main": 8210}
+    assert "GOOGLE_PLACES_API_KEY" in radar.optional_secrets
+    assert radar.provides_bridge is not None and radar.provides_bridge.name == "radar_context"
 
     health = cat.get("health")
     assert "PUSH_API_TOKEN" in health.optional_secrets
@@ -185,7 +191,7 @@ def test_catalog_report_lists_modules_and_bridges(tmp_path: Path) -> None:
     report = build_catalog_report(tmp_path, check_runtime=False)
     assert catalog_summary is build_catalog_report
     assert report["status"] == "ok"
-    assert len(report["apps"]) == 12
+    assert len(report["apps"]) == 13
     spending = next(a for a in report["apps"] if a["key"] == "spending")
     assert spending["optional_bridges_from"] == ["portfolio"]
     assert "optional_bridge_from" not in spending

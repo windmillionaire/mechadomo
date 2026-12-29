@@ -503,6 +503,47 @@
         "exclude_globs": ["data/users/**"]
       },
       "customization_hooks": []
+    },
+    "radar": {
+      "name": "Radar",
+      "tagline": "Personal places & events radar with neighborhood lookup, Leaflet maps, Google Places verification, and AI Scout discovery",
+      "category": "personal",
+      "path": "apps/radar",
+      "group": "advisor",
+      "accent": {
+        "name": "Garnet Crimson",
+        "light": "#9b1c31",
+        "dark": "#f27c8e"
+      },
+      "ports": {
+        "main": 8210
+      },
+      "subdomains": {
+        "main": "radar"
+      },
+      "env_prefix": "RADAR",
+      "origin_env": "RADAR_ORIGIN",
+      "port_env": "RADAR_PORT",
+      "run_module": "app.run_server",
+      "service_name": "radar",
+      "runtime_dir": "radar",
+      "activity_env": "RADAR_ACTIVITY_FILE",
+      "dev_bypass_env": "RADAR_DEV_BYPASS_EMAIL",
+      "agent_image_env": "RADAR_AGENT_IMAGE",
+      "sandbox_network_env": "RADAR_SANDBOX_NETWORK",
+      "secrets_needed": ["GEMINI_API_KEY", "GOOGLE_OAUTH_CLIENT_ID"],
+      "optional_secrets": ["GOOGLE_PLACES_API_KEY"],
+      "provides_bridge": {
+        "name": "radar_context",
+        "token_env": "INTERNAL_CONTEXT_TOKEN",
+        "url_template": "http://127.0.0.1:{port}/internal/context"
+      },
+      "backup": {
+        "sqlite_db": "data/radar.db",
+        "include_globs": ["data/custom_*"],
+        "exclude_globs": ["data/users/**"]
+      },
+      "customization_hooks": []
     }
   }
 }

@@ -46,7 +46,7 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
 
     res1 = scaffold_app(root, "meals", "Meal Planner", tagline="Family meal prep & recipes")
     assert res1["ok"] is True
-    assert res1["port"] == 8210
+    assert res1["port"] == 8220
     assert res1["path"] == "apps-local/meals"
     assert res1["tracked"] is False
     assert (root / "catalog.local.json").is_file()
@@ -57,13 +57,13 @@ def test_scaffold_app_generates_passing_app_and_registers_in_catalog_local(tmp_p
     # Catalog loader picks up the newly scaffolded app automatically
     cat = load_catalog(root)
     assert "meals" in cat.apps
-    assert cat.get("meals").main_port == 8210
+    assert cat.get("meals").main_port == 8220
     assert cat.get("meals").path == "apps-local/meals"
 
-    # A second scaffolded app gets the next unused port (8220) and distinct jewel accent
+    # A second scaffolded app gets the next unused port (8230) and distinct jewel accent
     res2 = scaffold_app(root, "books", "Book Club", tagline="Reading list")
     assert res2["ok"] is True
-    assert res2["port"] == 8220
+    assert res2["port"] == 8230
     assert res2["path"] == "apps-local/books"
     assert res2["accent"]["light"] != res1["accent"]["light"]
 

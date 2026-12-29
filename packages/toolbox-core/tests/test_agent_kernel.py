@@ -1007,7 +1007,7 @@ def test_fallback_app_meta_matches_catalog_json_all_12_apps() -> None:
     catalog_apps = catalog["apps"]
 
     assert set(catalog_apps.keys()) == set(_FALLBACK_APP_META.keys())
-    assert len(_FALLBACK_APP_META) == 12
+    assert len(_FALLBACK_APP_META) == 13
 
     for key, entry in catalog_apps.items():
         fb = _FALLBACK_APP_META[key]
@@ -1018,11 +1018,16 @@ def test_fallback_app_meta_matches_catalog_json_all_12_apps() -> None:
         assert fb["subdomain"] == entry["subdomains"]["main"], f"Subdomain mismatch for {key}"
         assert fb["port"] == entry["ports"]["main"], f"Port mismatch for {key}"
 
-    # Verify picks Warm Umber specifically.
+    # Verify picks Warm Umber and radar Garnet Crimson specifically.
     picks = get_catalog_app_meta("picks", root_dir=root)
     assert picks["accent_light"] == "#7a4424"
     assert picks["accent_dark"] == "#e8a57d"
     assert picks["group"] == "advisor"
+
+    radar = get_catalog_app_meta("radar", root_dir=root)
+    assert radar["accent_light"] == "#9b1c31"
+    assert radar["accent_dark"] == "#f27c8e"
+    assert radar["group"] == "advisor"
 
 
 def test_top_level_toolbox_core_exports(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -66,7 +66,8 @@ Check root `catalog.json` + optional `catalog.local.json` (or run `./setup.sh ca
 | `127.0.0.1:8180` | `schedule.*` | `schedule` | `apps/schedule` (`schedule.service`) |
 | `127.0.0.1:8190` / `:8191` | `learn.*` / `artifacts.*/learn` | `learn` | `apps/learn` (`learn.service`) |
 | `127.0.0.1:8200` | `picks.*` | `picks` | `apps/picks` (`picks.service`) |
-| `127.0.0.1:8210+` | `<app>.*` | Local app | Auto-assigned by `./setup.sh scaffold` (step by 10) under gitignored `apps-local/<key>/` + `catalog.local.json` |
+| `127.0.0.1:8210` | `radar.*` | `radar` | `apps/radar` (`radar.service`) |
+| `127.0.0.1:8220+` | `<app>.*` | Local app | Auto-assigned by `./setup.sh scaffold` (step by 10) under gitignored `apps-local/<key>/` + `catalog.local.json` |
 
 ## Standard Contract for Every Toolbox App
 

@@ -1422,8 +1422,9 @@
   dialog.modal {
     inline-size: min(540px, calc(100vw - 24px));
     max-inline-size: calc(100vw - 24px);
-    max-block-size: min(90dvh, 720px);
+    max-block-size: min(var(--tb-dialog-max-h, 90dvh), 720px);
     padding: 0;
+    overflow: hidden;
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     corner-shape: squircle;
@@ -1510,12 +1511,17 @@
     dialog.modal {
       inline-size: 100%;
       max-inline-size: 100%;
-      margin-block: auto 0;
+      margin-block: auto var(--tb-vv-bottom-inset, 0px);
       margin-inline: 0;
       border-end-start-radius: 0;
       border-end-end-radius: 0;
       border-bottom: 0;
-      padding-bottom: env(safe-area-inset-bottom, 0px);
+      padding-bottom: 0;
+    }
+
+    dialog.tb-dialog:not([data-kb-open="true"]) .tb-dialog-foot,
+    dialog.modal:not([data-kb-open="true"]) .modal-foot {
+      padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
     }
 
     @media (prefers-reduced-motion: no-preference) {
@@ -1538,7 +1544,7 @@
   .tb-dialog-shell {
     display: flex;
     flex-direction: column;
-    max-block-size: min(90dvh, 720px);
+    max-block-size: min(var(--tb-dialog-max-h, 90dvh), 720px);
   }
 
   .modal-head,
@@ -1564,6 +1570,7 @@
     flex: 1 1 auto;
     min-block-size: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 1rem 1.15rem;
     display: flex;
     flex-direction: column;

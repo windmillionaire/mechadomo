@@ -159,6 +159,14 @@ _CURATED_APP_ACCENTS: dict[str, dict[str, str]] = {
         "fg_light": "#ffffff",
         "fg_dark": "#291408",
     },
+    "radar": {
+        "name": "Radar",
+        "hue": "Garnet Crimson",
+        "light": "#9b1c31",
+        "dark": "#f27c8e",
+        "fg_light": "#ffffff",
+        "fg_dark": "#22060b",
+    },
 }
 
 _HASH_LOCK = threading.Lock()

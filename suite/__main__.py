@@ -439,10 +439,22 @@ def _build_parser() -> _JSONArgumentParser:
             help="Include optional TMDB API key field in vault.",
         )
         target.add_argument(
+            "--include-google-places",
+            action="store_true",
+            default=False,
+            help="Include optional Google Places API (New) key field in vault.",
+        )
+        target.add_argument(
             "--include-sentry",
             action="store_true",
             default=False,
             help="Include optional Sentry DSN fields in vault.",
+        )
+        target.add_argument(
+            "--optional-only",
+            action="store_true",
+            default=False,
+            help="Only prompt for requested optional secret(s) without re-entering Gemini API key or Google OAuth Client ID.",
         )
 
     p_secrets_run = secrets_sub.add_parser(
@@ -1594,9 +1606,12 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
                 apps=apps,
                 port=port or 0,
                 open_browser=not args.no_browser,
+                need_gemini_key=not args.optional_only,
+                need_google_client_id=not args.optional_only,
                 include_tiingo=args.include_tiingo,
                 include_youtube=args.include_youtube,
                 include_tmdb=args.include_tmdb,
+                include_google_places=args.include_google_places,
                 include_sentry=args.include_sentry,
             )
             return EXIT_OK, started, False
@@ -1604,9 +1619,12 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             "apps": apps,
             "open_browser": not args.no_browser,
             "json_output": args.json_output,
+            "need_gemini_key": not args.optional_only,
+            "need_google_client_id": not args.optional_only,
             "include_tiingo": args.include_tiingo,
             "include_youtube": args.include_youtube,
             "include_tmdb": args.include_tmdb,
+            "include_google_places": args.include_google_places,
             "include_sentry": args.include_sentry,
         }
         if port is not None:

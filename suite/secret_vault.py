@@ -174,6 +174,30 @@ OPTIONAL_SECRET_SPECS: Mapping[str, _OptionalSecretTemplate] = {
             ),
         ),
     ),
+    "GOOGLE_PLACES_API_KEY": _OptionalSecretTemplate(
+        section_id="google_places",
+        field_name="google_places_api_key",
+        title_base="Google Places API (New) Key",
+        default_app_label="Radar",
+        description=(
+            "Powers live place autocomplete, open/closed verification, canonical neighborhood & "
+            "address lookup, and Google Maps links in Radar using cost-capped Essentials/Pro field masks. "
+            "Leave blank to rely on built-in OpenStreetMap/Nominatim & Gemini fallbacks."
+        ),
+        field_label="Google Places API Key",
+        placeholder="AIza... (optional)",
+        help_text="Enable Places API (New) in Google Cloud Console; leave blank to skip.",
+        links=(
+            VaultLink(
+                "Open Google Cloud API Credentials",
+                "https://console.cloud.google.com/apis/credentials",
+            ),
+            VaultLink(
+                "Enable Places API (New)",
+                "https://console.cloud.google.com/apis/library/places-backend.googleapis.com",
+            ),
+        ),
+    ),
     "PUSH_API_TOKEN": _OptionalSecretTemplate(
         section_id="push",
         field_name="push_api_token",
@@ -356,6 +380,7 @@ def build_suite_vault_sections(
     need_tiingo_key: bool = False,
     need_youtube_key: bool = False,
     need_tmdb_key: bool = False,
+    need_google_places_key: bool = False,
     need_sentry_backend: bool = False,
     need_sentry_frontend: bool = False,
     optional_secret_keys: Sequence[str] = (),
@@ -445,6 +470,8 @@ def build_suite_vault_sections(
         requested_optional.append("YOUTUBE_API_KEY")
     if need_tmdb_key:
         requested_optional.append("TMDB_API_KEY")
+    if need_google_places_key:
+        requested_optional.append("GOOGLE_PLACES_API_KEY")
     for raw_key in optional_secret_keys:
         norm = str(raw_key).strip().upper()
         if norm and norm not in requested_optional:
@@ -1135,6 +1162,7 @@ def _resolve_requested_optional_secrets(
     include_tiingo: bool,
     include_youtube: bool,
     include_tmdb: bool = False,
+    include_google_places: bool = False,
     optional_secret_keys: Sequence[str],
 ) -> list[str]:
     supported = catalog_optional_secret_apps(catalog, app_keys)
@@ -1145,6 +1173,8 @@ def _resolve_requested_optional_secrets(
         requested.append("YOUTUBE_API_KEY")
     if include_tmdb and ("TMDB_API_KEY" in supported or "picks" in app_keys):
         requested.append("TMDB_API_KEY")
+    if include_google_places and ("GOOGLE_PLACES_API_KEY" in supported or "radar" in app_keys):
+        requested.append("GOOGLE_PLACES_API_KEY")
     for raw_key in optional_secret_keys:
         norm = str(raw_key).strip().upper()
         if norm and norm not in requested:
@@ -1164,6 +1194,7 @@ def start_detached_vault(
     include_tiingo: bool = False,
     include_youtube: bool = False,
     include_tmdb: bool = False,
+    include_google_places: bool = False,
     include_sentry: bool = False,
     optional_secret_keys: Sequence[str] = (),
     authorized_origins: Sequence[tuple[str, str]] | None = None,
@@ -1196,6 +1227,7 @@ def start_detached_vault(
         include_tiingo=include_tiingo,
         include_youtube=include_youtube,
         include_tmdb=include_tmdb,
+        include_google_places=include_google_places,
         optional_secret_keys=optional_secret_keys,
     )
 

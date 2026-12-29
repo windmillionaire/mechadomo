@@ -625,6 +625,84 @@ def push_items(items, *, db_path, user_email):
     assert lib.json()["items"][0]["external_sync_status"] == "synced"
 
 
+def test_quick_add_multipart_auto_medium_and_image_saves_directly(tmp_path: Path) -> None:
+    import base64
+
+    app = create_app(
+        settings=_make_settings(
+            tmp_path,
+            dev_bypass_email="admin@example.com",
+            gemini_api_key="test-gemini-key",
+            admin_auth_mode="api_key",
+        )
+    )
+    client = TestClient(app)
+
+    # Empty multipart payload rejected with 400
+    assert client.post("/api/library/quick-add", data={"medium": "auto", "query": ""}).status_code == 400
+
+    # Auto-detect book from URL/query + save directly as consumed + Great
+    fake_book = {
+        "medium": "book",
+        "title": "Piranesi",
+        "creator": "Susanna Clarke",
+        "translator": "",
+        "release_year": 2020,
+        "genres": ["Fantasy"],
+        "subgenre": "Labyrinthine mystery",
+        "description": "An explorer maps an infinite house of halls and tides.",
+        "runtime_or_pages": "~272 pp.",
+    }
+    with patch("app.picks_ai.extract_structured_json", return_value=fake_book) as mock_ext:
+        res_book = client.post(
+            "/api/library/quick-add",
+            data={
+                "medium": "auto",
+                "query": "https://www.goodreads.com/book/show/50202953-piranesi",
+                "status": "consumed",
+                "rating": "Great",
+                "verify_external": "false",
+            },
+        )
+    assert res_book.status_code == 200
+    assert mock_ext.call_count == 1
+    saved_book = res_book.json()["item"]
+    assert saved_book["medium"] == "book"
+    assert saved_book["title"] == "Piranesi"
+    assert saved_book["status"] == "consumed"
+    assert saved_book["rating"] == "Great"
+    assert client.get("/api/library?medium=book&status=consumed").json()["total"] == 1
+
+    # Multimodal poster upload with medium=auto detects movie & saves directly
+    tiny_png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    fake_movie = {
+        "medium": "movie",
+        "title": "Decision to Leave",
+        "creator": "Park Chan-wook",
+        "translator": "",
+        "release_year": 2022,
+        "genres": ["Mystery", "Thriller"],
+        "subgenre": "Obsessive neo-noir",
+        "description": "A detective investigates a mountain death and becomes fixated on the widow.",
+        "runtime_or_pages": "2h 18m",
+    }
+    with patch("app.picks_ai.extract_structured_json", return_value=fake_movie) as mock_img:
+        res_movie = client.post(
+            "/api/library/quick-add",
+            data={"medium": "auto", "status": "want", "verify_external": "false"},
+            files={"file": ("poster.png", tiny_png, "image/png")},
+        )
+    assert res_movie.status_code == 200
+    assert mock_img.call_args.kwargs["media_bytes"] == tiny_png
+    saved_movie = res_movie.json()["item"]
+    assert saved_movie["medium"] == "movie"
+    assert saved_movie["title"] == "Decision to Leave"
+    assert saved_movie["status"] == "want"
+    assert client.get("/api/library?medium=movie&status=want").json()["total"] == 1
+
+
 def test_research_preview_text_and_multimodal_without_saving(tmp_path: Path) -> None:
     import base64
 

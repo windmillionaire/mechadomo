@@ -4,6 +4,50 @@ import { tbIcon } from "./icons.js";
 
 const _backdropWired = new WeakSet();
 let _commandPolyfillInstalled = false;
+let _viewportSyncInstalled = false;
+
+function syncDialogViewport(dialog) {
+  if (!dialog || !dialog.open || typeof window === "undefined") return;
+  const vv = window.visualViewport;
+  if (!vv) return;
+  if (vv.scale && vv.scale > 1.05) return;
+  const layoutH = window.innerHeight || document.documentElement.clientHeight || vv.height;
+  const kbInset = Math.max(0, Math.round(layoutH - vv.height - vv.offsetTop));
+  const kbOpen = kbInset > 40;
+  const compactViewport = kbOpen || vv.height < 560;
+  const maxH = Math.max(
+    200,
+    compactViewport ? Math.floor(vv.height - 12) : Math.floor(vv.height * 0.9),
+  );
+  dialog.style.setProperty("--tb-dialog-max-h", `${maxH}px`);
+  if (kbOpen) {
+    dialog.style.setProperty("--tb-vv-bottom-inset", `${kbInset}px`);
+    dialog.setAttribute("data-kb-open", "true");
+  } else {
+    dialog.style.removeProperty("--tb-vv-bottom-inset");
+    dialog.removeAttribute("data-kb-open");
+  }
+}
+
+function clearDialogViewport(dialog) {
+  if (!dialog) return;
+  dialog.style.removeProperty("--tb-dialog-max-h");
+  dialog.style.removeProperty("--tb-vv-bottom-inset");
+  dialog.removeAttribute("data-kb-open");
+}
+
+function installDialogViewportSync() {
+  if (_viewportSyncInstalled || typeof window === "undefined" || !window.visualViewport) return;
+  _viewportSyncInstalled = true;
+  const syncAll = () => {
+    const openDialogs = document.querySelectorAll("dialog.tb-dialog[open], dialog.modal[open]");
+    for (const dlg of openDialogs) {
+      syncDialogViewport(dlg);
+    }
+  };
+  window.visualViewport.addEventListener("resize", syncAll);
+  window.visualViewport.addEventListener("scroll", syncAll);
+}
 
 function isOutsideDialog(event, dialog) {
   const rect = dialog.getBoundingClientRect();
@@ -24,6 +68,7 @@ export function attachBackdropDismiss(dialog) {
   _backdropWired.add(dialog);
 
   dialog.addEventListener("close", () => {
+    clearDialogViewport(dialog);
     queueMicrotask(() => {
       dialog.returnValue = "";
     });
@@ -50,11 +95,13 @@ export function openDialog(dialog) {
     dialog.setAttribute("closedby", "any");
   }
   attachBackdropDismiss(dialog);
+  installDialogViewportSync();
   dialog.removeAttribute("data-closing");
   dialog.returnValue = "";
   if (!dialog.open) {
     dialog.showModal();
   }
+  syncDialogViewport(dialog);
 }
 
 /** Close a <dialog> with smooth fallback exit animation and clean returnValue reset. */
@@ -363,3 +410,4 @@ export function initShortcutsDialog({
 }
 
 installCommandPolyfill();
+installDialogViewportSync();

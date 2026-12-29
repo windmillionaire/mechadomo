@@ -14,7 +14,7 @@ Follow [`docs/INSTALL_WITH_AI.md`](../../../docs/INSTALL_WITH_AI.md) and keep th
 
 ## Hard Safety Rules
 
-1. **Zero secrets in chat or workspace files:** NEVER ask the user to paste `GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID` JSON, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `TMDB_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `APP_SECRET_KEY`, `SYNC_TOKEN`, or Sentry DSNs into chat. NEVER write secrets into `.setup/answers.json`, shell flags, or tracked files. NEVER print `.env` contents.
+1. **Zero secrets in chat or workspace files:** NEVER ask the user to paste `GEMINI_API_KEY`, `GOOGLE_OAUTH_CLIENT_ID` JSON, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `TMDB_API_KEY`, `GOOGLE_PLACES_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, `APP_SECRET_KEY`, `SYNC_TOKEN`, or Sentry DSNs into chat. NEVER write secrets into `.setup/answers.json`, shell flags, or tracked files. NEVER print `.env` contents.
 2. **Always use the one-shot browser vault & secret-safe helpers:**
    - `./setup.sh install --agent` automatically reuses existing sibling app credentials when adding apps, or launches a temporary `127.0.0.1:<port>/vault/<token>` page for any missing credentials, validates the Gemini API key live, writes directly to each selected app's `.env` (`chmod 600`), and shuts down immediately.
    - On SSH/headless hosts, prefer the detached vault (`./setup.sh secrets start --port 0 --no-browser --json` + `./setup.sh secrets status --json`) so tool calls never block while the user opens the forwarded URL.

@@ -161,6 +161,15 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
         "port": 8200,
         "order": 13,
     },
+    "radar": {
+        "name": "Radar",
+        "group": "advisor",
+        "accent_light": "#9b1c31",
+        "accent_dark": "#f27c8e",
+        "subdomain": "radar",
+        "port": 8210,
+        "order": 14,
+    },
 }
 
 _CATALOG_CACHE_LOCK = threading.Lock()

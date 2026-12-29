@@ -6,7 +6,7 @@ description: Mandatory global safety, autofill-suppression, dark-mode Google Sig
 # Personal Toolbox Mandatory Rules
 
 ## Secret Safety (Agent Installer & Operations)
-- NEVER ask the user to paste `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `TMDB_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, Sentry DSNs, `SYNC_TOKEN`, or Google OAuth JSON into chat.
+- NEVER ask the user to paste `GEMINI_API_KEY`, `APP_SECRET_KEY`, `TIINGO_API_KEY`, `YOUTUBE_API_KEY`, `TMDB_API_KEY`, `GOOGLE_PLACES_API_KEY`, `PUSH_API_TOKEN`, `VAPID_PRIVATE_KEY`, Sentry DSNs, `SYNC_TOKEN`, or Google OAuth JSON into chat.
 - NEVER write secret values into `.setup/answers.json`, command-line arguments, or tracked files.
 - NEVER read or print `.env` contents into chat; use `./setup.sh doctor --json` for secret-free diagnostics, `./setup.sh secrets` (or `./setup.sh secrets start --json` / `./setup.sh secrets status --json` on SSH/headless hosts) for the one-shot `127.0.0.1` browser vault, and `./setup.sh wake-setup` / `./setup.sh push-setup` for Wake/Push credentials.
 

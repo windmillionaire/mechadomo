@@ -1,0 +1,1136 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <title>Radar</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icon-192.png">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
+  <link
+    rel="stylesheet"
+    href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
+    integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  >
+  <script
+    defer
+    src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"
+    integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH"
+    crossorigin="anonymous"
+    referrerpolicy="no-referrer"
+  ></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+</head>
+<body>
+  <!-- Auth Gate -->
+  <main id="auth-view" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="brand-mark-lg" aria-hidden="true">
+        <img src="/static/icon.svg" alt="" width="48" height="48">
+      </div>
+      <h1>Radar</h1>
+      <p class="auth-sub muted">
+        Keep places you want to visit and upcoming events on your radar — find nearby saved spots, verify with Google Places, and rate on the Picks scale.
+      </p>
+      <div id="google-signin-slot" class="google-slot"></div>
+      <div id="dev-login-wrap" class="dev-login-wrap" hidden>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary"><span>Continue as Local Dev</span></button>
+      </div>
+      <p id="auth-error" class="error-banner" role="alert" hidden></p>
+    </div>
+  </main>
+
+  <!-- Authenticated App Shell -->
+  <div id="app-shell" class="app-shell" hidden>
+    <header class="topbar no-print">
+      <div class="topbar-left">
+        <button
+          type="button"
+          id="toggle-advisor-btn"
+          class="btn-icon advisor-toggle-btn"
+          aria-expanded="false"
+          aria-label="Open AI Scout"
+          title="AI Scout (Ctrl/Cmd+. or A)"
+        >
+          <tb-icon name="robot" size="lg"></tb-icon>
+        </button>
+        <span class="brand-name">Radar</span>
+      </div>
+
+      <div id="mode-switch" class="tb-segmented mode-switch topbar-switch" role="group" aria-label="Places or Events">
+        <button type="button" class="mode-btn" data-mode="place" aria-pressed="true"><span>Places</span></button>
+        <button type="button" class="mode-btn" data-mode="event" aria-pressed="false"><span>Events</span></button>
+      </div>
+
+      <div class="topbar-right">
+        <button
+          type="button"
+          id="topbar-add-btn"
+          class="btn-icon topbar-add-btn"
+          aria-label="Add Place or Event"
+          title="Add Place or Event (n)"
+        >
+          <tb-icon name="plus" size="md"></tb-icon>
+        </button>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
+      </div>
+    </header>
+
+    <div id="workspace-layout" class="workspace-layout advisor-collapsed">
+      <!-- Resizable Left AI Scout Split-Pane -->
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Scout">
+        <div class="advisor-head">
+          <div class="advisor-head-copy">
+            <span class="advisor-head-title">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>AI Scout</span>
+            </span>
+            <div id="advisor-context-subtitle" class="muted tiny">Ask what is nearby, what is on next month, or scout new spots</div>
+          </div>
+          <div class="advisor-header-actions">
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Scout" aria-label="Close AI Scout">
+              <tb-icon name="close"></tb-icon>
+            </button>
+          </div>
+        </div>
+
+        <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
+          <label for="chat-thread-select" class="visually-hidden">Saved threads</label>
+          <select id="chat-thread-select" aria-label="Switch saved thread"></select>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
+        </div>
+
+        <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
+
+        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
+
+        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Scout">
+          <label for="advisor-input" class="visually-hidden">Message AI Scout</label>
+          <textarea
+            id="advisor-input"
+            class="chat-input"
+            name="message"
+            rows="1"
+            placeholder="e.g. Good Jamaican restaurants in Brooklyn, or what's on next month?"
+            enterkeyhint="send"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+          <div class="advisor-composer-actions">
+            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm"><span>Send</span></button>
+          </div>
+        </form>
+      </aside>
+
+      <div
+        id="advisor-resizer"
+        class="pane-resizer no-print"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize AI Scout panel"
+        tabindex="0"
+      ></div>
+
+      <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
+
+      <!-- Main Workspace -->
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
+        <!-- Desktop Hairline Underline Tabs (3 Clean Tabs Matching Picks) -->
+        <div class="tabs-bar-wrap no-print">
+          <div class="tabs-bar-inner">
+            <nav class="tabs-bar desktop-tabs" role="tablist" aria-label="Primary sections">
+              <button type="button" id="tab-now" class="tab-btn active" role="tab" data-tab="now" aria-selected="true">
+                <span>Now</span>
+                <span id="count-wrapup" class="tb-count tb-count-accent" hidden><span>0</span></span>
+              </button>
+              <button type="button" id="tab-saved" class="tab-btn" role="tab" data-tab="saved" aria-selected="false">
+                <span id="tab-saved-label">Saved</span>
+                <span id="count-saved" class="tb-count"><span>0</span></span>
+              </button>
+              <button type="button" id="tab-discover" class="tab-btn" role="tab" data-tab="discover" aria-selected="false">
+                <span>Discover</span>
+              </button>
+            </nav>
+          </div>
+        </div>
+
+        <div class="workspace-content">
+          <!-- TAB 1: NOW (Mode-aware: Saved Places Nearby within 5 mi OR Upcoming Events) -->
+          <section id="panel-now" class="tab-panel" role="tabpanel" aria-labelledby="tab-now">
+            <!-- NOW: PLACES VIEW -->
+            <div id="now-places-view" class="mode-view">
+              <div class="panel-header-row">
+                <div>
+                  <h1>Nearby</h1>
+                  <p id="now-places-sub" class="muted tiny">Saved places within 5 miles of your location</p>
+                </div>
+                <button type="button" id="now-locate-btn" class="btn btn-secondary btn-sm btn-loadable" data-loading="false">
+                  <span class="btn-content">
+                    <tb-icon name="pin" size="sm"></tb-icon>
+                    <span id="now-locate-label">Find Nearby</span>
+                  </span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Checking location"></progress>
+                </button>
+              </div>
+
+              <!-- Location Prompt (shown until browser location is granted) -->
+              <div id="now-location-prompt" class="card now-prompt-card">
+                <p class="muted">Share your location to surface saved places within 5 miles. Uses your saved coordinates only — zero external API calls.</p>
+                <div>
+                  <button type="button" id="now-enable-loc-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
+                    <span class="btn-content">
+                      <tb-icon name="pin" size="sm"></tb-icon>
+                      <span>Show Saved Places Near Me</span>
+                    </span>
+                    <progress class="tb-spinner tb-spinner-sm" aria-label="Checking location"></progress>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Nearby Saved Places Results (within 5 mi) -->
+              <div id="now-nearby-section" class="now-section" hidden>
+                <div class="section-bar">
+                  <h2>Within 5 Miles</h2>
+                  <span id="now-nearby-meta" class="muted tiny"></span>
+                </div>
+                <div id="now-nearby-list" class="shelf-list"></div>
+              </div>
+
+              <!-- Recently Added Want-to-Go Places -->
+              <div id="now-recent-places-section" class="now-section">
+                <div class="section-bar">
+                  <h2>Recently Added</h2>
+                  <button type="button" id="now-see-all-places-btn" class="btn btn-ghost btn-sm"><span>All Places</span></button>
+                </div>
+                <div id="now-recent-places-list" class="shelf-list"></div>
+              </div>
+            </div>
+
+            <!-- NOW: EVENTS VIEW -->
+            <div id="now-events-view" class="mode-view" hidden>
+              <div class="panel-header-row">
+                <div>
+                  <h1>Coming Up</h1>
+                  <p id="now-events-sub" class="muted tiny">Your upcoming &amp; ongoing events ordered by soonest</p>
+                </div>
+                <button type="button" id="now-see-all-events-btn" class="btn btn-ghost btn-sm"><span>All Events</span></button>
+              </div>
+
+              <!-- Did you go? wrap-up -->
+              <div id="now-wrapup-section" class="now-section" hidden>
+                <div class="section-bar">
+                  <h2>Did you go?</h2>
+                  <span class="muted tiny">Recently passed events waiting for a quick rating</span>
+                </div>
+                <div id="now-wrapup-list" class="shelf-list"></div>
+              </div>
+
+              <!-- Closing Soon -->
+              <div id="now-closing-section" class="now-section" hidden>
+                <div class="section-bar">
+                  <h2>Closing Soon</h2>
+                  <span class="muted tiny">Multi-day runs ending within 14 days</span>
+                </div>
+                <div id="now-closing-list" class="shelf-list"></div>
+              </div>
+
+              <!-- Upcoming Events -->
+              <div id="now-upcoming-section" class="now-section">
+                <div class="section-bar">
+                  <h2>Upcoming</h2>
+                </div>
+                <div id="now-upcoming-list" class="shelf-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 2: SAVED (Mode-aware: Places Library/Map OR Events Timeline) -->
+          <section id="panel-saved" class="tab-panel" role="tabpanel" aria-labelledby="tab-saved" hidden>
+            <!-- SAVED: PLACES -->
+            <div id="saved-places-view" class="mode-view">
+              <div class="panel-header-row">
+                <div>
+                  <h1 id="places-heading">Places</h1>
+                  <p id="places-subheading" class="muted tiny"></p>
+                </div>
+                <div id="places-view-toggle" class="tb-segmented" role="group" aria-label="List or Map view">
+                  <button type="button" data-places-view="list" aria-pressed="true"><span>List</span></button>
+                  <button type="button" data-places-view="map" aria-pressed="false"><span>Map</span></button>
+                </div>
+              </div>
+
+              <div class="shelf-controls">
+                <div id="places-status-toggle" class="tb-chip-bar status-pills" role="group" aria-label="Place status filter">
+                  <button type="button" class="tb-chip filter-pill" data-place-status="want" aria-pressed="true">
+                    <span>Want to Go</span>
+                    <span id="pill-places-want-count" class="tb-count"><span>0</span></span>
+                  </button>
+                  <button type="button" class="tb-chip filter-pill" data-place-status="visited" aria-pressed="false">
+                    <span>Visited</span>
+                    <span id="pill-places-visited-count" class="tb-count"><span>0</span></span>
+                  </button>
+                  <button type="button" class="tb-chip filter-pill" data-place-status="passed" aria-pressed="false">
+                    <span>Passed</span>
+                    <span id="pill-places-passed-count" class="tb-count"><span>0</span></span>
+                  </button>
+                  <button type="button" class="tb-chip filter-pill" data-place-status="all" aria-pressed="false">
+                    <span>All</span>
+                  </button>
+                </div>
+
+                <div class="shelf-search-bar">
+                  <div class="shelf-search-wrap">
+                    <tb-icon name="search" class="shelf-search-icon"></tb-icon>
+                    <label for="places-search-input" class="visually-hidden">Search places</label>
+                    <input
+                      id="places-search-input"
+                      class="tb-input"
+                      type="search"
+                      placeholder="Search places, neighborhoods, tags..."
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <button
+                    type="button"
+                    id="places-filters-toggle-btn"
+                    class="btn btn-secondary shelf-filters-btn"
+                    aria-expanded="false"
+                    aria-controls="places-filters-drawer"
+                  >
+                    <tb-icon name="filter"></tb-icon>
+                    <span>Filters</span>
+                    <span id="places-filters-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+                  </button>
+                </div>
+
+                <div id="places-filters-drawer" class="card-well shelf-filters-drawer" hidden>
+                  <div id="places-rating-pills" class="shelf-rating-pills" role="group" aria-label="Filter by rating"></div>
+                  <div class="drawer-select-grid">
+                    <select id="places-city-select" class="tb-select select-sm" aria-label="Filter by city"><option value="">All cities</option></select>
+                    <select id="places-area-select" class="tb-select select-sm" aria-label="Filter by area or borough"><option value="">All areas</option></select>
+                    <select id="places-neighborhood-select" class="tb-select select-sm" aria-label="Filter by neighborhood"><option value="">All neighborhoods</option></select>
+                    <select id="places-category-select" class="tb-select select-sm" aria-label="Filter by category"><option value="">All categories</option></select>
+                  </div>
+                  <div id="places-tag-chips" class="tb-chip-bar shelf-genre-pills" role="group" aria-label="Filter by tag" hidden></div>
+                  <div id="places-filters-footer" class="shelf-filters-footer" hidden>
+                    <button type="button" id="places-clear-filters-btn" class="btn btn-ghost btn-sm"><span>Clear filters</span></button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="places-map-wrap" class="map-wrap card" hidden>
+                <div id="places-map-container" class="map-container"></div>
+              </div>
+
+              <div id="places-list" class="shelf-list"></div>
+            </div>
+
+            <!-- SAVED: EVENTS -->
+            <div id="saved-events-view" class="mode-view" hidden>
+              <div class="panel-header-row">
+                <div>
+                  <h1 id="events-heading">Events</h1>
+                  <p id="events-subheading" class="muted tiny"></p>
+                </div>
+              </div>
+
+              <div class="shelf-controls">
+                <div id="events-window-chips" class="tb-chip-bar status-pills" role="group" aria-label="Event timeframe">
+                  <button type="button" class="tb-chip filter-pill" data-event-window="active" aria-pressed="true"><span>Upcoming</span></button>
+                  <button type="button" class="tb-chip filter-pill" data-event-window="this_week" aria-pressed="false"><span>This Week</span></button>
+                  <button type="button" class="tb-chip filter-pill" data-event-window="this_month" aria-pressed="false"><span>This Month</span></button>
+                  <button type="button" class="tb-chip filter-pill" data-event-window="next_month" aria-pressed="false"><span>Next Month</span></button>
+                  <button type="button" class="tb-chip filter-pill" data-event-window="closing_soon" aria-pressed="false"><span>Closing Soon</span></button>
+                  <button type="button" class="tb-chip filter-pill" data-event-window="archive" aria-pressed="false"><span>Archive</span></button>
+                </div>
+
+                <div class="shelf-search-bar">
+                  <div class="shelf-search-wrap">
+                    <tb-icon name="search" class="shelf-search-icon"></tb-icon>
+                    <label for="events-search-input" class="visually-hidden">Search events</label>
+                    <input
+                      id="events-search-input"
+                      class="tb-input"
+                      type="search"
+                      placeholder="Search events, venues, neighborhoods..."
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                  </div>
+                  <button
+                    type="button"
+                    id="events-filters-toggle-btn"
+                    class="btn btn-secondary shelf-filters-btn"
+                    aria-expanded="false"
+                    aria-controls="events-filters-drawer"
+                  >
+                    <tb-icon name="filter"></tb-icon>
+                    <span>Filters</span>
+                    <span id="events-filters-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
+                  </button>
+                </div>
+
+                <div id="events-filters-drawer" class="card-well shelf-filters-drawer" hidden>
+                  <div class="drawer-select-grid">
+                    <input
+                      id="events-month-input"
+                      class="tb-input select-sm"
+                      type="month"
+                      aria-label="Jump to month"
+                      autocomplete="off"
+                      data-1p-ignore="true"
+                      data-lpignore="true"
+                      data-bwignore="true"
+                      data-form-type="other"
+                    >
+                    <select id="events-city-select" class="tb-select select-sm" aria-label="Filter events by city"><option value="">All cities</option></select>
+                    <select id="events-area-select" class="tb-select select-sm" aria-label="Filter events by area"><option value="">All areas</option></select>
+                    <select id="events-category-select" class="tb-select select-sm" aria-label="Filter events by category"><option value="">All categories</option></select>
+                    <select id="events-status-select" class="tb-select select-sm" aria-label="Filter events by status">
+                      <option value="all">Any status</option>
+                      <option value="want">Interested</option>
+                      <option value="ticketed">Going</option>
+                      <option value="attended">Attended</option>
+                      <option value="missed">Missed</option>
+                      <option value="passed">Passed</option>
+                    </select>
+                  </div>
+                  <div id="events-filters-footer" class="shelf-filters-footer" hidden>
+                    <button type="button" id="events-clear-filters-btn" class="btn btn-ghost btn-sm"><span>Clear filters</span></button>
+                  </div>
+                </div>
+              </div>
+
+              <div id="events-timeline" class="events-timeline"></div>
+            </div>
+          </section>
+
+          <!-- TAB 3: DISCOVER (Option B: Prompt -> Area Chips -> When/Vibe -> Equal-Width AI Actions) -->
+          <section id="panel-discover" class="tab-panel" role="tabpanel" aria-labelledby="tab-discover" hidden>
+            <div id="discover-home" class="explore-home">
+              <div class="card hero-card">
+                <div class="hero-head">
+                  <h1 id="discover-hero-title">Discover</h1>
+                </div>
+
+                <form id="discover-form" class="discover-form" autocomplete="off">
+                  <label for="discover-query-input" class="visually-hidden">What are you looking for?</label>
+                  <input
+                    id="discover-query-input"
+                    class="tb-input"
+                    type="search"
+                    enterkeyhint="go"
+                    placeholder="e.g. Good Jamaican restaurants, cozy natural wine bars..."
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
+                  >
+
+                  <div class="discover-controls">
+                    <div class="discover-control-group">
+                      <span class="discover-group-label">Area</span>
+                      <div id="discover-area-chips" class="tb-chip-bar" role="group" aria-label="Search area"></div>
+                    </div>
+
+                    <div class="discover-control-group">
+                      <span id="discover-refiner-label" class="discover-group-label">Vibe</span>
+                      <div class="refiner-bar" aria-label="Quick refiners">
+                        <div id="discover-quick-chips" class="tb-chip-bar" role="group" aria-label="Quick filters"></div>
+                        <label id="discover-include-saved-wrap" class="shelf-toggle">
+                          <input
+                            id="discover-include-saved"
+                            type="checkbox"
+                            role="switch"
+                            autocomplete="off"
+                            data-1p-ignore="true"
+                            data-lpignore="true"
+                            data-bwignore="true"
+                            data-form-type="other"
+                          >
+                          <span>Include Saved</span>
+                        </label>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div class="hero-actions">
+                    <button type="submit" id="discover-submit-btn" class="btn btn-primary btn-loadable" data-loading="false">
+                      <span class="btn-content">
+                        <tb-icon name="robot"></tb-icon>
+                        <span id="discover-submit-label">Scout Places</span>
+                      </span>
+                      <progress class="tb-spinner tb-spinner-sm" aria-label="Scouting"></progress>
+                    </button>
+                    <button type="button" id="discover-surprise-btn" class="btn btn-ai btn-loadable" data-loading="false">
+                      <span class="btn-content">
+                        <tb-icon name="robot"></tb-icon>
+                        <span>Surprise Me</span>
+                      </span>
+                      <progress class="tb-spinner tb-spinner-sm" aria-label="Scouting"></progress>
+                    </button>
+                  </div>
+                </form>
+              </div>
+
+              <!-- Recent Searches -->
+              <section id="discover-history-bar" class="recent-trails-section" hidden aria-label="Recent searches">
+                <div class="section-bar">
+                  <h2>Recent</h2>
+                </div>
+                <div id="discover-history-chips" class="recent-trails-list"></div>
+              </section>
+
+              <!-- Seed From Great Favorites -->
+              <section id="discover-favorites-section" class="favorites-seed-section" hidden aria-label="Branch from a favorite">
+                <div class="section-bar">
+                  <h2>Branch from a Great favorite</h2>
+                </div>
+                <div id="discover-favorites-chips" class="tb-chip-bar favorites-seed-chips"></div>
+              </section>
+            </div>
+
+            <!-- Semantic Loading Skeleton State -->
+            <div id="discover-loading" class="explore-loading" hidden aria-live="polite">
+              <div class="card explore-loading-head">
+                <progress class="tb-spinner" aria-label="Scouting recommendations"></progress>
+                <h2 id="discover-loading-title">Scouting recommendations...</h2>
+                <p id="discover-loading-sub" class="muted">Matching your taste profile and verifying addresses &amp; status.</p>
+              </div>
+              <div class="picks-grid" aria-hidden="true">
+                <article class="card tb-skeleton" aria-busy="true">
+                  <h3>Placeholder Neighborhood Spot</h3>
+                  <p>Checking neighborhood coordinates, business status, and matching vibes against your Great anchors.</p>
+                  <div class="pick-action-row"><span class="badge">Neighborhood</span><span class="badge">Category</span></div>
+                </article>
+                <article class="card tb-skeleton" aria-busy="true">
+                  <h3>Second Curated Recommendation</h3>
+                  <p>Filtering out places you have already passed on and verifying live opening status.</p>
+                  <div class="pick-action-row"><span class="badge">Neighborhood</span><span class="badge">Category</span></div>
+                </article>
+              </div>
+            </div>
+
+            <!-- Active Discovery Results -->
+            <section id="discover-results-view" class="trail-view" hidden aria-label="Discovery results">
+              <div class="trail-nav-bar no-print">
+                <button type="button" id="discover-back-btn" class="btn btn-ghost btn-sm">
+                  <tb-icon name="arrow-left"></tb-icon>
+                  <span>Discover</span>
+                </button>
+                <div class="trail-nav-actions">
+                  <button type="button" id="discover-reroll-btn" class="btn btn-ai btn-sm btn-loadable" data-loading="false">
+                    <span class="btn-content">
+                      <tb-icon name="robot"></tb-icon>
+                      <span>Reroll</span>
+                    </span>
+                    <progress class="tb-spinner tb-spinner-sm" aria-label="Rerolling"></progress>
+                  </button>
+                </div>
+              </div>
+
+              <header class="trail-header">
+                <h1 id="discover-results-title"></h1>
+              </header>
+
+              <div id="discover-pivot-bar" class="card pivot-bar no-print" hidden>
+                <div id="discover-refinement-chips" class="tb-chip-bar"></div>
+              </div>
+
+              <div id="discover-saved-events-section" class="now-section" hidden>
+                <div class="section-bar">
+                  <h2>Already on Your List</h2>
+                </div>
+                <div id="discover-saved-events-list" class="shelf-list"></div>
+              </div>
+
+              <div id="discover-results-grid" class="picks-grid"></div>
+
+              <div id="discover-sources-wrap" class="card discover-sources" hidden>
+                <div class="muted tiny">Web grounding sources</div>
+                <div id="discover-sources-list" class="sources-links"></div>
+              </div>
+            </section>
+          </section>
+        </div>
+
+        <!-- Mobile Bottom Nav (3 Clean Tabs Matching Picks) -->
+        <nav class="mobile-bottom-nav no-print" aria-label="Mobile sections">
+          <button type="button" class="mobile-nav-btn active" data-tab="now" aria-current="page"><span>Now</span></button>
+          <button type="button" class="mobile-nav-btn" data-tab="saved"><span>Saved</span></button>
+          <button type="button" class="mobile-nav-btn" data-tab="discover"><span>Discover</span></button>
+        </nav>
+      </main>
+    </div>
+  </div>
+
+  <!-- Add to Radar Dialog (One-Step AI Research & Add Matching Picks + Mobile My Location) -->
+  <dialog id="add-dialog" class="tb-dialog" closedby="any" aria-labelledby="add-dialog-title">
+    <form id="add-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="add-dialog-title" class="tb-dialog-title">Add to Radar</h2>
+        <button type="button" id="add-dialog-close" class="btn-icon" commandfor="add-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+
+      <div class="tb-dialog-body">
+        <input type="hidden" id="add-source-input" value="autofill" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-kind-input" value="auto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-status-input" value="want" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="add-rating-input" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+
+        <!-- Mobile-only top switch: Autofill | My Location -->
+        <div id="add-source-toggle" class="tb-segmented tb-segmented-full mobile-only-segmented" role="group" aria-label="Add method">
+          <button type="button" data-add-source="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" data-add-source="location" aria-pressed="false">
+            <tb-icon name="pin"></tb-icon>
+            <span>My Location</span>
+          </button>
+        </div>
+
+        <p id="add-status" class="autofill-status" role="status" hidden></p>
+
+        <!-- Pane 1: One-Step AI Autofill (Matches Picks Add Modal) -->
+        <div id="add-autofill-pane" class="tb-modal-pane">
+          <div id="add-kind-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Place or Event hint">
+            <button type="button" data-add-kind="auto" aria-pressed="true"><span>Auto</span></button>
+            <button type="button" data-add-kind="place" aria-pressed="false"><span>Place</span></button>
+            <button type="button" data-add-kind="event" aria-pressed="false"><span>Event</span></button>
+          </div>
+
+          <label for="add-text" class="visually-hidden">Name, link, or details</label>
+          <textarea
+            id="add-text"
+            class="tb-textarea"
+            rows="2"
+            autofocus
+            placeholder="Name, Maps/event link, flyer details..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+
+          <div class="add-attach-row">
+            <input
+              id="add-file"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+              class="visually-hidden"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+            <button type="button" id="add-browse-btn" class="btn btn-secondary btn-sm">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Attach Photo / PDF</span>
+            </button>
+            <div id="add-chip-slot" class="add-attach-chip-slot" hidden></div>
+          </div>
+
+          <div id="add-status-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Status">
+            <button type="button" data-add-status="want" aria-pressed="true"><span id="add-status-want-label">Want to Go</span></button>
+            <button type="button" data-add-status="visited" aria-pressed="false"><span id="add-status-done-label">Visited</span></button>
+          </div>
+
+          <div id="add-rating-picker" class="item-rating-picker" role="group" aria-label="Rating" hidden></div>
+        </div>
+
+        <!-- Pane 2: Mobile Precise My Location Chooser -->
+        <div id="add-location-pane" class="tb-modal-pane" hidden>
+          <div id="nearby-chooser-sub" class="muted tiny">Finding visitable spots right where you are...</div>
+          <div class="nearby-chooser-controls">
+            <div id="nearby-chooser-filters" class="tb-chip-bar" role="group" aria-label="Filter nearby spot types">
+              <button type="button" class="tb-chip" data-nearby-filter="all" aria-pressed="true"><span>All</span></button>
+              <button type="button" class="tb-chip" data-nearby-filter="food" aria-pressed="false"><span>Food &amp; Drink</span></button>
+              <button type="button" class="tb-chip" data-nearby-filter="culture" aria-pressed="false"><span>Culture &amp; Venues</span></button>
+              <button type="button" class="tb-chip" data-nearby-filter="outdoors" aria-pressed="false"><span>Parks &amp; Outdoors</span></button>
+            </div>
+            <div class="nearby-chooser-radius-row">
+              <button type="button" id="nearby-widen-btn" class="btn btn-ghost btn-sm btn-loadable" data-loading="false">
+                <span class="btn-content"><span id="nearby-widen-label">Widen to 150 m</span></span>
+                <progress class="tb-spinner tb-spinner-sm" aria-label="Widening search"></progress>
+              </button>
+              <button type="button" id="nearby-refresh-gps-btn" class="btn btn-ghost btn-sm btn-loadable" data-loading="false">
+                <span class="btn-content">
+                  <tb-icon name="retry" size="sm"></tb-icon>
+                  <span>Refresh GPS</span>
+                </span>
+                <progress class="tb-spinner tb-spinner-sm" aria-label="Refreshing GPS"></progress>
+              </button>
+            </div>
+          </div>
+          <div id="nearby-chooser-list" class="nearby-chooser-list"></div>
+        </div>
+      </div>
+
+      <div class="tb-dialog-foot">
+        <button type="button" id="add-cancel-btn" class="btn btn-ghost" commandfor="add-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" id="add-submit-btn" class="btn btn-primary btn-loadable" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Research &amp; Add</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Researching and adding"></progress>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Edit Existing Place or Event Dialog (Matches Picks Edit Dialog) -->
+  <dialog id="edit-dialog" class="tb-dialog" closedby="any" aria-labelledby="edit-dialog-title">
+    <form id="edit-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="edit-dialog-title" class="tb-dialog-title">Edit Item</h2>
+        <button type="button" id="edit-dialog-close" class="btn-icon" commandfor="edit-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+
+      <div class="tb-dialog-body">
+        <input type="hidden" id="edit-id" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="edit-entity-type" value="place" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="edit-google-place-id" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="edit-lat" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="edit-lng" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="edit-business-status" value="unknown" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <input type="hidden" id="edit-rating" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+
+        <label class="tb-field" for="edit-name-input">
+          <span id="edit-name-label">Place Name</span>
+          <input
+            id="edit-name-input"
+            class="tb-input"
+            type="text"
+            required
+            placeholder="Name"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </label>
+
+        <div class="form-grid-2">
+          <label class="tb-field" for="edit-category-select">
+            <span>Category</span>
+            <select id="edit-category-select" class="tb-select"></select>
+          </label>
+          <label class="tb-field" for="edit-status-select">
+            <span>Status</span>
+            <select id="edit-status-select" class="tb-select"></select>
+          </label>
+        </div>
+
+        <div id="edit-event-venue-block" class="form-stack" hidden>
+          <div class="form-grid-2">
+            <label class="tb-field" for="edit-venue-input">
+              <span>Venue Name</span>
+              <input id="edit-venue-input" class="tb-input" type="text" placeholder="e.g. Brooklyn Museum" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="edit-place-link-select">
+              <span>Link Saved Place (optional)</span>
+              <select id="edit-place-link-select" class="tb-select">
+                <option value="">Standalone venue</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="form-grid-3">
+          <label class="tb-field" for="edit-city-input">
+            <span>City</span>
+            <input id="edit-city-input" class="tb-input" type="text" placeholder="New York" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="tb-field" for="edit-area-input">
+            <span>Area / Borough</span>
+            <input id="edit-area-input" class="tb-input" type="text" placeholder="Brooklyn" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="tb-field" for="edit-neighborhood-input">
+            <span>Neighborhood</span>
+            <input id="edit-neighborhood-input" class="tb-input" type="text" placeholder="Flatbush" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+
+        <label class="tb-field" for="edit-address-input">
+          <span>Address</span>
+          <input id="edit-address-input" class="tb-input" type="text" placeholder="Street address" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </label>
+
+        <div id="edit-place-extra-block" class="form-stack">
+          <div class="form-grid-2">
+            <label class="tb-field" for="edit-price-select">
+              <span>Price Level</span>
+              <select id="edit-price-select" class="tb-select">
+                <option value="">Unspecified</option>
+                <option value="$">$</option>
+                <option value="$$">$$</option>
+                <option value="$$$">$$$</option>
+                <option value="$$$$">$$$$</option>
+              </select>
+            </label>
+            <label class="tb-field" for="edit-website-input">
+              <span>Website URL</span>
+              <input id="edit-website-input" class="tb-input" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <label class="tb-field" for="edit-maps-url-input">
+            <span>Google Maps URL</span>
+            <input id="edit-maps-url-input" class="tb-input" type="url" placeholder="https://maps.google.com/..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+
+        <div id="edit-event-dates-block" class="form-stack" hidden>
+          <div class="form-grid-2">
+            <label class="tb-field" for="edit-start-date">
+              <span>Start Date</span>
+              <input id="edit-start-date" class="tb-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="edit-end-date">
+              <span>End Date</span>
+              <input id="edit-end-date" class="tb-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <label class="tb-field" for="edit-start-time">
+              <span>Start Time</span>
+              <input id="edit-start-time" class="tb-input" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="edit-end-time">
+              <span>End Time</span>
+              <input id="edit-end-time" class="tb-input" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <label class="tb-field" for="edit-recurrence-input">
+              <span>Recurring / Schedule Note</span>
+              <input id="edit-recurrence-input" class="tb-input" type="text" placeholder="e.g. Sundays Apr-Oct" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="edit-ticket-deadline">
+              <span>Ticket / RSVP Deadline</span>
+              <input id="edit-ticket-deadline" class="tb-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <div class="form-grid-2">
+            <label class="tb-field" for="edit-cost-input">
+              <span>Cost</span>
+              <input id="edit-cost-input" class="tb-input" type="text" placeholder="Free, $25..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="tb-field" for="edit-ticket-url">
+              <span>Ticket / RSVP URL</span>
+              <input id="edit-ticket-url" class="tb-input" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <label class="tb-field" for="edit-info-url">
+            <span>Event Info URL</span>
+            <input id="edit-info-url" class="tb-input" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+
+        <div class="form-stack">
+          <span class="field-label-inline">Rating (Picks Scale)</span>
+          <div id="edit-rating-picker" class="rating-strip" role="group" aria-label="Picks rating"></div>
+        </div>
+
+        <div class="form-grid-2">
+          <label class="tb-field" for="edit-tags-input">
+            <span>Tags (comma-separated)</span>
+            <input id="edit-tags-input" class="tb-input" type="text" placeholder="Jamaican, Casual, Date night" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="tb-field" for="edit-rec-by-input">
+            <span>Recommended By</span>
+            <input id="edit-rec-by-input" class="tb-input" type="text" placeholder="Friend, Eater..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+
+        <label class="tb-field" for="edit-description-input">
+          <span>Description</span>
+          <textarea id="edit-description-input" class="tb-textarea" rows="2" placeholder="Short overview..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </label>
+
+        <label class="tb-field" for="edit-notes-input">
+          <span>Personal Notes</span>
+          <textarea id="edit-notes-input" class="tb-textarea" rows="2" placeholder="Add notes..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </label>
+      </div>
+
+      <div class="tb-dialog-foot">
+        <button type="button" id="edit-dialog-cancel" class="btn btn-ghost" commandfor="edit-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" id="edit-save-btn" class="btn btn-primary btn-loadable" data-loading="false">
+          <span class="btn-content"><span>Save</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Saving"></progress>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Place Detail & Visit Log Dialog -->
+  <dialog id="place-detail-dialog" class="tb-dialog" closedby="any" aria-labelledby="place-detail-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <div>
+          <h2 id="place-detail-title" class="tb-dialog-title">Place Details</h2>
+          <div id="place-detail-sub" class="muted tiny"></div>
+        </div>
+        <button type="button" id="place-detail-close" class="btn-icon" commandfor="place-detail-dialog" command="close" aria-label="Close place details">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="place-detail-meta" class="detail-meta"></div>
+        <div id="place-detail-links" class="detail-links"></div>
+
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <span class="field-label-inline">Status &amp; Rating</span>
+            <button type="button" id="place-detail-verify-btn" class="btn btn-ghost btn-sm btn-loadable" data-loading="false">
+              <span class="btn-content">
+                <tb-icon name="retry" size="sm"></tb-icon>
+                <span>Refresh Places Info</span>
+              </span>
+              <progress class="tb-spinner tb-spinner-sm" aria-label="Refreshing"></progress>
+            </button>
+          </div>
+          <div id="place-detail-status-row" class="tb-segmented" role="group" aria-label="Change place status">
+            <button type="button" data-detail-status="want" aria-pressed="false"><span>Want</span></button>
+            <button type="button" data-detail-status="visited" aria-pressed="false"><span>Visited</span></button>
+            <button type="button" data-detail-status="passed" aria-pressed="false"><span>Passed</span></button>
+          </div>
+          <div id="place-detail-rating-row" class="rating-strip" role="group" aria-label="Rate this place"></div>
+        </div>
+
+        <div id="place-detail-notes-section" class="detail-section">
+          <div class="detail-section-head">
+            <h3>Notes</h3>
+            <button type="button" id="place-notes-toggle-btn" class="btn btn-ghost btn-sm">
+              <tb-icon name="plus" size="sm"></tb-icon>
+              <span id="place-notes-toggle-label">Add Notes</span>
+            </button>
+          </div>
+          <p id="place-notes-display" class="detail-notes-text" hidden></p>
+          <form id="place-notes-form" class="detail-inline-form" autocomplete="off" hidden>
+            <label for="place-notes-input" class="visually-hidden">Personal notes</label>
+            <textarea
+              id="place-notes-input"
+              class="tb-textarea"
+              rows="2"
+              placeholder="Add notes..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+            <div class="detail-inline-actions">
+              <button type="button" id="place-notes-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
+              <button type="submit" id="place-notes-save-btn" class="btn btn-primary btn-sm"><span>Save Notes</span></button>
+            </div>
+          </form>
+        </div>
+
+        <div id="place-detail-events-section" class="detail-section" hidden>
+          <h3>Linked Events Here</h3>
+          <div id="place-detail-events-list" class="shelf-list"></div>
+        </div>
+
+        <div class="detail-section">
+          <div class="detail-section-head">
+            <div class="detail-section-title-group">
+              <h3>Visit Log</h3>
+              <span id="place-detail-visit-count" class="badge badge-quiet" hidden></span>
+            </div>
+            <button type="button" id="visit-toggle-btn" class="btn btn-ghost btn-sm">
+              <tb-icon name="plus" size="sm"></tb-icon>
+              <span>Log Visit</span>
+            </button>
+          </div>
+          <form id="place-visit-form" class="detail-inline-form" autocomplete="off" hidden>
+            <div class="visit-log-fields">
+              <input
+                id="visit-date-input"
+                class="tb-input"
+                type="date"
+                aria-label="Visit date"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+              <input
+                id="visit-notes-input"
+                class="tb-input"
+                type="text"
+                placeholder="Notes (optional)"
+                aria-label="Visit notes"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+            <div class="detail-inline-actions">
+              <button type="button" id="visit-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
+              <button type="submit" id="visit-add-btn" class="btn btn-primary btn-sm"><span>Save Visit</span></button>
+            </div>
+          </form>
+          <div id="place-visits-list" class="visits-list"></div>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" id="place-detail-delete-btn" class="btn btn-danger-ghost"><span>Delete</span></button>
+        <div class="foot-spacer"></div>
+        <button type="button" id="place-detail-edit-btn" class="btn btn-secondary"><span>Edit</span></button>
+        <button type="button" id="place-detail-done-btn" class="btn btn-primary" commandfor="place-detail-dialog" command="close"><span>Done</span></button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Event Details Dialog (Mirrors Place Details: Status, Rating, Notes, Venue Link) -->
+  <dialog id="event-detail-dialog" class="tb-dialog" closedby="any" aria-labelledby="event-detail-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <div>
+          <h2 id="event-detail-title" class="tb-dialog-title">Event Details</h2>
+          <div id="event-detail-sub" class="muted tiny"></div>
+        </div>
+        <button type="button" id="event-detail-close" class="btn-icon" commandfor="event-detail-dialog" command="close" aria-label="Close event details">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="event-detail-meta" class="detail-meta"></div>
+        <div id="event-detail-links" class="detail-links"></div>
+
+        <div class="detail-section">
+          <span class="field-label-inline">Status &amp; Rating</span>
+          <div id="event-detail-status-row" class="tb-segmented tb-segmented-full" role="group" aria-label="Change event status">
+            <button type="button" data-event-detail-status="want" aria-pressed="false"><span>Interested</span></button>
+            <button type="button" data-event-detail-status="ticketed" aria-pressed="false"><span>Going</span></button>
+            <button type="button" data-event-detail-status="attended" aria-pressed="false"><span>Attended</span></button>
+            <button type="button" data-event-detail-status="passed" aria-pressed="false"><span>Passed</span></button>
+          </div>
+          <div id="event-detail-rating-row" class="rating-strip" role="group" aria-label="Rate this event"></div>
+        </div>
+
+        <div id="event-detail-notes-section" class="detail-section">
+          <div class="detail-section-head">
+            <h3>Notes</h3>
+            <button type="button" id="event-notes-toggle-btn" class="btn btn-ghost btn-sm">
+              <tb-icon name="plus" size="sm"></tb-icon>
+              <span id="event-notes-toggle-label">Add Notes</span>
+            </button>
+          </div>
+          <p id="event-notes-display" class="detail-notes-text" hidden></p>
+          <form id="event-notes-form" class="detail-inline-form" autocomplete="off" hidden>
+            <label for="event-notes-input" class="visually-hidden">Personal notes</label>
+            <textarea
+              id="event-notes-input"
+              class="tb-textarea"
+              rows="2"
+              placeholder="Add notes..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+            <div class="detail-inline-actions">
+              <button type="button" id="event-notes-cancel-btn" class="btn btn-ghost btn-sm"><span>Cancel</span></button>
+              <button type="submit" id="event-notes-save-btn" class="btn btn-primary btn-sm"><span>Save Notes</span></button>
+            </div>
+          </form>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" id="event-detail-delete-btn" class="btn btn-danger-ghost"><span>Delete</span></button>
+        <div class="foot-spacer"></div>
+        <button type="button" id="event-detail-edit-btn" class="btn btn-secondary"><span>Edit</span></button>
+        <button type="button" id="event-detail-done-btn" class="btn btn-primary" commandfor="event-detail-dialog" command="close"><span>Done</span></button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Choose Location Dialog (Saved & Recent Areas + Current GPS + Add New) -->
+  <dialog id="location-dialog" class="tb-dialog" closedby="any" aria-labelledby="location-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="location-dialog-title" class="tb-dialog-title">Choose Location</h2>
+        <button type="button" id="location-dialog-close" class="btn-icon" commandfor="location-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <form id="location-add-form" class="location-add-row" autocomplete="off">
+          <label for="location-new-input" class="visually-hidden">Add city or neighborhood</label>
+          <input
+            id="location-new-input"
+            class="tb-input"
+            type="text"
+            placeholder="Add city or neighborhood..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+          <button type="submit" id="location-add-btn" class="btn btn-primary"><span>Add</span></button>
+        </form>
+
+        <button type="button" id="location-gps-btn" class="location-gps-row btn-loadable" data-loading="false">
+          <span class="btn-content location-gps-content">
+            <tb-icon name="pin" size="md"></tb-icon>
+            <span class="location-gps-copy">
+              <strong>Use Current Location</strong>
+              <span class="muted tiny">GPS neighborhood lookup</span>
+            </span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Locating"></progress>
+        </button>
+
+        <div id="location-areas-section" class="location-areas-section">
+          <span class="discover-group-label">Saved &amp; Recent Areas</span>
+          <div id="location-areas-list" class="location-areas-list"></div>
+        </div>
+
+        <button type="button" id="location-anywhere-btn" class="location-anywhere-btn">
+          <span>Anywhere (specify in search box)</span>
+        </button>
+      </div>
+    </div>
+  </dialog>
+
+  <tb-toast-host id="toast-host"></tb-toast-host>
+  <script type="module" src="/static/app.js"></script>
+</body>
+</html>
