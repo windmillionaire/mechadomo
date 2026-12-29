@@ -170,6 +170,9 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         include_dev_login=True,
     )
 
+    # Deduplicate /api/public-config so system_router serves Portfolio's full public_boot_config payload.
+    app.router.routes = [r for r in app.router.routes if getattr(r, "path", None) != "/api/public-config"]
+
     app.include_router(system_router)
     app.include_router(portfolio_router)
     app.include_router(accounts_router)

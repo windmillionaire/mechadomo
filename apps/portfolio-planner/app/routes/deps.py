@@ -19,6 +19,7 @@ from app.db import Database
 from app.market_data import MarketDataService
 from app.portfolio_engine import compute_portfolio_overview
 from app.reminders import compute_review_status
+from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget
 
 SESSION_COOKIE = "portfolio_planner_session"
@@ -45,13 +46,21 @@ def get_current_user(request: Request, response: Response) -> dict[str, Any]:
     return request.app.state.current_user(request, response)
 
 
-def public_boot_config(cfg: Settings) -> dict[str, Any]:
+def public_boot_config(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
+    dev_enabled = bool(cfg.dev_bypass_email and not cfg.secure_cookies)
     return {
+        "app_key": cfg.app_key,
         "app_name": cfg.app_name,
+        "tagline": cfg.tagline,
         "google_oauth_client_id": cfg.google_oauth_client_id,
         "wake_origin": cfg.wake_origin,
-        "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
-        "dev_bypass_email": cfg.dev_bypass_email if (cfg.dev_bypass_email and not cfg.secure_cookies) else "",
+        "dev_bypass_enabled": dev_enabled,
+        "dev_bypass_active": is_dev_bypass_allowed(
+            cfg.dev_bypass_email,
+            cfg.secure_cookies,
+            request=request,
+        ),
+        "dev_bypass_email": cfg.dev_bypass_email if dev_enabled else "",
         "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
         "sentry_environment": cfg.sentry_environment,
         "sentry_release": cfg.sentry_release,

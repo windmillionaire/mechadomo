@@ -104,6 +104,39 @@ def test_shared_ui_chassis_pwa_and_bootstrap_401(tmp_path: Path) -> None:
     assert client.get("/api/me").status_code == 401
     assert client.get("/api/auth/me").status_code == 401
 
+    # Public config parity across /api/public-config and /api/config (deduplicated single route)
+    all_route_paths: list[str] = []
+    for r in app.router.routes:
+        if getattr(r, "path", None):
+            all_route_paths.append(str(r.path))
+        elif getattr(r, "original_router", None) is not None:
+            all_route_paths.extend(str(sr.path) for sr in r.original_router.routes if getattr(sr, "path", None))
+    assert all_route_paths.count("/api/public-config") == 1
+    pub_cfg = client.get("/api/public-config")
+    leg_cfg = client.get("/api/config")
+    assert pub_cfg.status_code == 200
+    assert leg_cfg.status_code == 200
+    pub_data = pub_cfg.json()
+    assert pub_data == leg_cfg.json()
+    for field in (
+        "app_key",
+        "app_name",
+        "tagline",
+        "google_oauth_client_id",
+        "wake_origin",
+        "dev_bypass_enabled",
+        "dev_bypass_active",
+        "dev_bypass_email",
+        "sentry_frontend_dsn",
+        "sentry_environment",
+        "sentry_release",
+    ):
+        assert field in pub_data, f"Missing {field} in /api/public-config"
+    assert pub_data["app_key"] == "portfolio"
+    assert pub_data["wake_origin"] == "https://hub.example.test"
+    assert pub_data["dev_bypass_enabled"] is True
+    assert pub_data["dev_bypass_email"] == "alice@example.com"
+
     # Authenticated /api/bootstrap & /api/me return canonical payload + portfolio extras
     _login(client)
     boot = client.get("/api/bootstrap")

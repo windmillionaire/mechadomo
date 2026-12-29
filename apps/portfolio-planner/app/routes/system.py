@@ -40,9 +40,10 @@ def favicon() -> Response:
     return Response(content=svg, media_type="image/svg+xml")
 
 
+@router.get("/api/public-config")
 @router.get("/api/config")
-def legacy_public_config(request: Request) -> dict[str, Any]:
-    return public_boot_config(request.app.state.settings)
+def public_config(request: Request) -> dict[str, Any]:
+    return public_boot_config(request.app.state.settings, request=request)
 
 
 @router.post("/api/auth/dev-login")
