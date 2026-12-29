@@ -1,0 +1,234 @@
+/* Radar — Tab 2 (Saved): Events Timeline */
+
+import { preserveViewportState, tbIcon } from "toolbox-ui";
+import { apiJson } from "../api.js";
+import { formatEventDateLabel, localTodayIso, parsePlainDate } from "../dates.js";
+import { $, formatDistanceShort, formatShortCost, safeExternalEventUrl } from "../dom.js";
+import { appHooks, state } from "../state.js";
+
+export function buildEventCard(ev) {
+  const card = document.createElement("article");
+  card.className = "shelf-item-card";
+
+  const head = document.createElement("div");
+  head.className = "shelf-item-head";
+  const titleBtn = document.createElement("button");
+  titleBtn.type = "button";
+  titleBtn.className = "shelf-item-title-btn";
+  titleBtn.textContent = ev.title;
+  titleBtn.addEventListener("click", () => appHooks.openEventDetailDialog(ev.id));
+  head.append(titleBtn);
+
+  if (ev.closing_soon) {
+    const pill = document.createElement("span");
+    pill.className = "badge pill-danger";
+    pill.textContent = ev.days_until_end === 0 ? "Ends today" : `Closes in ${ev.days_until_end}d`;
+    head.append(pill);
+  } else if (ev.is_ongoing) {
+    const b = document.createElement("span");
+    b.className = "badge pill-accent";
+    b.textContent = "Ongoing";
+    head.append(b);
+  }
+  if (ev.rating) {
+    const rPill = document.createElement("span");
+    rPill.className = ev.rating === "Great" ? "badge pill-ok" : ev.rating === "Bad" ? "badge pill-danger" : "badge";
+    rPill.textContent = ev.rating;
+    head.append(rPill);
+  } else if (ev.status === "ticketed") {
+    const gPill = document.createElement("span");
+    gPill.className = "badge pill-ok";
+    gPill.textContent = "Going";
+    head.append(gPill);
+  }
+  const shortCost = formatShortCost(ev.cost_note);
+  if (shortCost) {
+    const cPill = document.createElement("span");
+    cPill.className = "badge badge-quiet";
+    cPill.textContent = shortCost;
+    head.append(cPill);
+  }
+
+  const body = document.createElement("div");
+  body.className = "shelf-item-body";
+
+  const line = document.createElement("div");
+  line.className = "shelf-item-meta";
+  const datePart = document.createElement("span");
+  datePart.textContent = formatEventDateLabel(ev);
+  line.append(datePart);
+
+  const locShort = [ev.neighborhood, ev.area].filter(Boolean).join(", ") || ev.city;
+  if (ev.linked_place) {
+    const sep = document.createElement("span");
+    sep.textContent = "·";
+    const linkBtn = document.createElement("button");
+    linkBtn.type = "button";
+    linkBtn.className = "inline-icon-link inline-link-btn";
+    const sp = document.createElement("span");
+    sp.textContent = ev.linked_place.name;
+    linkBtn.append(tbIcon("pin", "sm"), sp);
+    linkBtn.addEventListener("click", () => appHooks.openPlaceDetailDialog(ev.linked_place.id));
+    line.append(sep, linkBtn);
+    if (locShort) {
+      const rest = document.createElement("span");
+      rest.textContent = `· ${locShort}`;
+      line.append(rest);
+    }
+  } else {
+    const restParts = [
+      ev.venue_name,
+      locShort,
+      typeof ev.distance_miles === "number" ? formatDistanceShort({ distance_miles: ev.distance_miles }) : "",
+    ].filter(Boolean);
+    if (restParts.length) {
+      const rest = document.createElement("span");
+      rest.textContent = `· ${restParts.join(" · ")}`;
+      line.append(rest);
+    }
+  }
+  body.append(line);
+
+  const evBlurb = ev.description || ev.notes;
+  if (evBlurb) {
+    const desc = document.createElement("p");
+    desc.className = "tiny";
+    desc.textContent = evBlurb.length > 220 ? `${evBlurb.slice(0, 218)}...` : evBlurb;
+    body.append(desc);
+  }
+
+  const actions = document.createElement("div");
+  actions.className = "shelf-item-actions";
+
+  if (ev.status === "want") {
+    const gBtn = document.createElement("button");
+    gBtn.type = "button";
+    gBtn.className = "btn btn-secondary btn-sm";
+    const gSp = document.createElement("span");
+    gSp.textContent = "Going";
+    gBtn.append(gSp);
+    gBtn.addEventListener("click", async () => {
+      await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "ticketed" }),
+      });
+      await appHooks.refreshAllData();
+    });
+    actions.append(gBtn);
+  } else if (ev.status === "ticketed") {
+    const aBtn = document.createElement("button");
+    aBtn.type = "button";
+    aBtn.className = "btn btn-secondary btn-sm";
+    const aSp = document.createElement("span");
+    aSp.textContent = "Attended";
+    aBtn.append(aSp);
+    aBtn.addEventListener("click", async () => {
+      await apiJson(`/api/events/${encodeURIComponent(ev.id)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: "attended" }),
+      });
+      await appHooks.refreshAllData();
+      appHooks.openEventDetailDialog(ev.id);
+    });
+    actions.append(aBtn);
+  }
+
+  const detBtn = document.createElement("button");
+  detBtn.type = "button";
+  detBtn.className = "btn btn-ghost btn-sm";
+  const dSp = document.createElement("span");
+  dSp.textContent = "Details";
+  detBtn.append(dSp);
+  detBtn.addEventListener("click", () => appHooks.openEventDetailDialog(ev.id));
+  actions.append(detBtn);
+
+  const extUrl = safeExternalEventUrl(ev.ticket_url) || safeExternalEventUrl(ev.info_url);
+  if (extUrl) {
+    const a = document.createElement("a");
+    a.className = "btn btn-ghost btn-sm";
+    a.href = extUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    const sp = document.createElement("span");
+    sp.textContent = "Info";
+    a.append(sp, tbIcon("external", "sm"));
+    actions.append(a);
+  }
+
+  card.append(head, actions, body);
+  return card;
+}
+
+export function renderEventsTimeline() {
+  const wrap = $("events-timeline");
+  preserveViewportState(
+    $("workspace-main"),
+    () => {
+      wrap.replaceChildren();
+      if (!state.events.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = "No matching events in this window. Tap + to add a flyer or link, or try Discover.";
+        wrap.append(empty);
+        return;
+      }
+
+      if (state.eventFilters.window === "archive" || state.eventFilters.month) {
+        const list = document.createElement("div");
+        list.className = "shelf-list";
+        for (const ev of state.events) list.append(buildEventCard(ev));
+        wrap.append(list);
+        return;
+      }
+
+      const today = parsePlainDate(localTodayIso());
+      const groups = {
+        "This Week": [],
+        "This Month": [],
+        "Next Month": [],
+        "Later & Ongoing": [],
+      };
+
+      for (const ev of state.events) {
+        const sd = parsePlainDate(ev.start_date);
+        if (!sd || !today) {
+          groups["Later & Ongoing"].push(ev);
+          continue;
+        }
+        const dStart = typeof ev.days_until_start === "number" ? ev.days_until_start : 999;
+        if (dStart <= 7 || ev.closing_soon) {
+          groups["This Week"].push(ev);
+        } else if (sd.year === today.year && sd.month === today.month) {
+          groups["This Month"].push(ev);
+        } else if (
+          (today.month === 12 && sd.year === today.year + 1 && sd.month === 1) ||
+          (sd.year === today.year && sd.month === today.month + 1)
+        ) {
+          groups["Next Month"].push(ev);
+        } else {
+          groups["Later & Ongoing"].push(ev);
+        }
+      }
+
+      for (const [label, items] of Object.entries(groups)) {
+        if (!items.length) continue;
+        const sec = document.createElement("div");
+        sec.className = "timeline-group";
+        const bar = document.createElement("div");
+        bar.className = "section-bar";
+        const h = document.createElement("h2");
+        h.textContent = label;
+        const cnt = document.createElement("span");
+        cnt.className = "muted tiny num";
+        cnt.textContent = String(items.length);
+        bar.append(h, cnt);
+        const list = document.createElement("div");
+        list.className = "shelf-list";
+        for (const ev of items) list.append(buildEventCard(ev));
+        sec.append(bar, list);
+        wrap.append(sec);
+      }
+    },
+    { focusContainer: wrap },
+  );
+}

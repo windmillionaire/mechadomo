@@ -485,7 +485,8 @@ def discover_places(
             cached_tokens=usage.get("cached_tokens", 0),
         )
 
-    raw_candidates = parsed.get("places") if isinstance(parsed.get("places"), list) else []
+    raw_places_val = parsed.get("places")
+    raw_candidates: list[Any] = raw_places_val if isinstance(raw_places_val, list) else []
     cleaned_candidates: list[dict[str, Any]] = []
     for cand in raw_candidates[:10]:
         if not isinstance(cand, dict):
@@ -768,7 +769,8 @@ def discover_events(
         ek = normalize_key(ex)
         if ek:
             saved_keys.add(ek)
-    raw_events = parsed.get("events") if isinstance(parsed.get("events"), list) else []
+    raw_events_val = parsed.get("events")
+    raw_events: list[Any] = raw_events_val if isinstance(raw_events_val, list) else []
     ev_urls_to_resolve = [
         sanitize_http_url(ev.get(k))
         for ev in raw_events[:8]

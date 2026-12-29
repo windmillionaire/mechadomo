@@ -387,7 +387,8 @@ def get_place_details(
 
 
 def _normalize_nominatim_row(row: dict[str, Any]) -> dict[str, Any]:
-    addr = row.get("address") if isinstance(row.get("address"), dict) else {}
+    raw_addr = row.get("address")
+    addr: dict[str, Any] = raw_addr if isinstance(raw_addr, dict) else {}
     city = str(addr.get("city") or addr.get("town") or addr.get("village") or addr.get("municipality") or "").strip()
     borough = str(addr.get("borough") or addr.get("city_district") or "").strip()
     nb = str(addr.get("neighbourhood") or addr.get("suburb") or addr.get("quarter") or "").strip()
@@ -805,8 +806,10 @@ def reverse_geocode_area(
         )
         if not resp.ok:
             return {"label": "", "city": "", "area": "", "neighborhood": ""}
-        data = resp.json() if isinstance(resp.json(), dict) else {}
-        addr = data.get("address") if isinstance(data.get("address"), dict) else {}
+        raw_data = resp.json()
+        data: dict[str, Any] = raw_data if isinstance(raw_data, dict) else {}
+        raw_addr = data.get("address")
+        addr: dict[str, Any] = raw_addr if isinstance(raw_addr, dict) else {}
         neighborhood = str(addr.get("neighbourhood") or addr.get("quarter") or "").strip()
         area = str(addr.get("borough") or addr.get("city_district") or addr.get("suburb") or "").strip()
         city = str(

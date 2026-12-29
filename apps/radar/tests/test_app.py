@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -118,6 +119,18 @@ def test_healthz_chassis_pwa_and_auth_boundary(tmp_path: Path) -> None:
     assert 'req.method === "POST" && url.pathname === "/share-target"' in sw.text
     assert "radar-pending-shares-v1" in sw.text
     assert "extraKeepCaches = [SHARE_CACHE]" in sw.text
+
+    sw_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw.text)
+    assert sw_match is not None
+    sw_cfg = json.loads(sw_match.group(1))
+    extra_precache = sw_cfg["extraPrecache"]
+    static_root = APP_DIR / "app" / "static"
+    for asset in sorted(static_root.rglob("*")):
+        if asset.is_file() and asset.suffix in {".js", ".css"}:
+            rel = asset.relative_to(static_root).as_posix()
+            assert any(u.endswith("/" + rel) for u in extra_precache), f"{rel} missing from /sw.js extraPrecache"
+    for precached_url in extra_precache:
+        assert client.get(precached_url).status_code == 200, f"Precached asset failed: {precached_url}"
 
     post_fb = client.post("/share-target", follow_redirects=False)
     assert post_fb.status_code == 303 and "share_error=sw_not_ready" in post_fb.headers["location"]

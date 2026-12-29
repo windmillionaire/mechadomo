@@ -1,0 +1,310 @@
+/* Radar — Place Detail & Visit Log Modal */
+
+import {
+  closeDialog,
+  confirmDialog,
+  focusIfFinePointer,
+  openDialog,
+  showToast,
+  tbIcon,
+} from "toolbox-ui";
+import { apiJson } from "../api.js";
+import { formatEventDateLabel, formatPlainDate, localTodayIso } from "../dates.js";
+import {
+  $,
+  formatLocationLabel,
+  googleMapsFallbackUrl,
+  renderRatingPicker,
+  setBtnLoading,
+} from "../dom.js";
+import { appHooks, state } from "../state.js";
+
+function renderPlaceDetail(place, linkedEvents) {
+  $("place-detail-title").textContent = place.name;
+  $("place-detail-sub").textContent = [place.category, place.price_level, formatLocationLabel(place)]
+    .filter(Boolean)
+    .join(" · ");
+
+  const meta = $("place-detail-meta");
+  meta.replaceChildren();
+  if (place.address) {
+    const a = document.createElement("div");
+    a.className = "muted tiny";
+    a.textContent = place.address;
+    meta.append(a);
+  }
+  if (place.business_status === "permanently_closed") {
+    const w = document.createElement("div");
+    w.className = "badge pill-danger";
+    w.textContent = "Google Places reports this location as Permanently Closed.";
+    meta.append(w);
+  } else if (place.business_status === "temporarily_closed") {
+    const w = document.createElement("div");
+    w.className = "badge pill-warn";
+    w.textContent = "Google Places reports this location as Temporarily Closed.";
+    meta.append(w);
+  }
+  if (place.description) {
+    const d = document.createElement("p");
+    d.className = "detail-description";
+    d.textContent = place.description;
+    meta.append(d);
+  }
+  if (place.recommended_by) {
+    const r = document.createElement("div");
+    r.className = "muted tiny";
+    r.textContent = `Recommended by: ${place.recommended_by}`;
+    meta.append(r);
+  }
+  if (place.tags?.length) {
+    const tRow = document.createElement("div");
+    tRow.className = "tb-chip-bar";
+    for (const t of place.tags) {
+      const b = document.createElement("span");
+      b.className = "badge badge-quiet";
+      b.textContent = t;
+      tRow.append(b);
+    }
+    meta.append(tRow);
+  }
+
+  const links = $("place-detail-links");
+  links.replaceChildren();
+  const mapsUrl = googleMapsFallbackUrl(place);
+  if (mapsUrl) {
+    const a = document.createElement("a");
+    a.className = "inline-icon-link";
+    a.href = mapsUrl;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    const sp = document.createElement("span");
+    sp.textContent = "Open in Google Maps";
+    a.append(sp, tbIcon("external", "sm"));
+    links.append(a);
+  }
+  if (place.website_url) {
+    const a = document.createElement("a");
+    a.className = "inline-icon-link";
+    a.href = place.website_url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    const sp = document.createElement("span");
+    sp.textContent = "Website";
+    a.append(sp, tbIcon("external", "sm"));
+    links.append(a);
+  }
+
+  document.querySelectorAll("#place-detail-status-row button").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.detailStatus === place.status));
+  });
+
+  renderRatingPicker($("place-detail-rating-row"), place.rating, async (nextRating) => {
+    const patch = { rating: nextRating };
+    if (nextRating && place.status === "want") patch.status = "visited";
+    const res = await apiJson(`/api/places/${encodeURIComponent(place.id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(patch),
+    });
+    renderPlaceDetail(res.place, linkedEvents);
+    await appHooks.refreshAllData();
+  });
+
+  // Personal notes (collapsible + Add Notes / Edit Notes)
+  const notesDisplay = $("place-notes-display");
+  const notesForm = $("place-notes-form");
+  const notesInput = $("place-notes-input");
+  const notesToggleLabel = $("place-notes-toggle-label");
+  notesForm.hidden = true;
+  notesInput.value = place.notes || "";
+  if (place.notes) {
+    notesDisplay.textContent = place.notes;
+    notesDisplay.hidden = false;
+    notesToggleLabel.textContent = "Edit Notes";
+  } else {
+    notesDisplay.textContent = "";
+    notesDisplay.hidden = true;
+    notesToggleLabel.textContent = "Add Notes";
+  }
+
+  const evSec = $("place-detail-events-section");
+  const evList = $("place-detail-events-list");
+  evList.replaceChildren();
+  if (linkedEvents.length) {
+    evSec.hidden = false;
+    for (const ev of linkedEvents) {
+      const row = document.createElement("div");
+      row.className = "visit-row";
+      const txt = document.createElement("div");
+      const st = document.createElement("strong");
+      st.textContent = ev.title;
+      const sm = document.createElement("div");
+      sm.className = "muted tiny";
+      sm.textContent = `${formatEventDateLabel(ev)} · ${ev.status}`;
+      txt.append(st, sm);
+      row.append(txt);
+      evList.append(row);
+    }
+  } else {
+    evSec.hidden = true;
+  }
+
+  const visits = place.visits || [];
+  const visitCount = visits.length || place.visit_count || 0;
+  const countBadge = $("place-detail-visit-count");
+  countBadge.textContent = `${visitCount} visit${visitCount === 1 ? "" : "s"}`;
+  countBadge.hidden = visitCount === 0;
+  $("place-visit-form").hidden = true;
+  $("visit-date-input").value = localTodayIso();
+  $("visit-notes-input").value = "";
+
+  const vList = $("place-visits-list");
+  vList.replaceChildren();
+  if (visits.length) {
+    for (const v of visits) {
+      const row = document.createElement("div");
+      row.className = "visit-row";
+      const left = document.createElement("div");
+      const dt = document.createElement("strong");
+      dt.textContent = formatPlainDate(v.visited_on, { includeYear: true }) || v.visited_on;
+      left.append(dt);
+      if (v.notes) {
+        const nt = document.createElement("div");
+        nt.className = "muted tiny";
+        nt.textContent = v.notes;
+        left.append(nt);
+      }
+      const del = document.createElement("button");
+      del.type = "button";
+      del.className = "btn-icon btn-icon-danger";
+      del.setAttribute("aria-label", "Delete visit log entry");
+      del.append(tbIcon("trash", "sm"));
+      del.addEventListener("click", async () => {
+        const res = await apiJson(
+          `/api/places/${encodeURIComponent(place.id)}/visits/${encodeURIComponent(v.id)}`,
+          { method: "DELETE" },
+        );
+        renderPlaceDetail(res.place, linkedEvents);
+        await appHooks.refreshAllData();
+      });
+      row.append(left, del);
+      vList.append(row);
+    }
+  }
+
+  $("place-detail-edit-btn").onclick = () => {
+    closeDialog($("place-detail-dialog"));
+    appHooks.openEditDialog({ editPlace: place });
+  };
+  $("place-detail-delete-btn").onclick = async () => {
+    const ok = await confirmDialog({
+      title: "Delete place",
+      message: `Remove "${place.name}" and its visit log from Radar?`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    await apiJson(`/api/places/${encodeURIComponent(place.id)}`, { method: "DELETE" });
+    closeDialog($("place-detail-dialog"));
+    showToast(`Deleted "${place.name}".`, { tone: "accent" });
+    await appHooks.refreshAllData();
+  };
+}
+
+export async function openPlaceDetailDialog(placeId) {
+  state.activeDetailPlaceId = placeId;
+  try {
+    const res = await apiJson(`/api/places/${encodeURIComponent(placeId)}`);
+    renderPlaceDetail(res.place, res.events || []);
+    openDialog($("place-detail-dialog"));
+  } catch (err) {
+    showToast(err.message || "Could not load place details.", { tone: "danger" });
+  }
+}
+
+export function initPlaceDetailDialog() {
+  document.querySelectorAll("#place-detail-status-row button").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      if (!state.activeDetailPlaceId) return;
+      const nextStatus = btn.dataset.detailStatus;
+      await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
+      renderPlaceDetail(detail.place, detail.events || []);
+      await appHooks.refreshAllData();
+    });
+  });
+
+  $("place-detail-verify-btn").addEventListener("click", async () => {
+    if (!state.activeDetailPlaceId) return;
+    const btn = $("place-detail-verify-btn");
+    setBtnLoading(btn, true);
+    try {
+      const res = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}/verify`, {
+        method: "POST",
+      });
+      const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
+      renderPlaceDetail(detail.place, detail.events || []);
+      showToast(
+        res.warning || (res.verified ? "Refreshed place details." : "Could not verify location."),
+        { tone: res.warning ? "warm" : res.verified ? "ok" : "accent" },
+      );
+      await appHooks.refreshAllData();
+    } catch (err) {
+      showToast(err.message || "Refresh failed.", { tone: "danger" });
+    } finally {
+      setBtnLoading(btn, false);
+    }
+  });
+
+  $("place-notes-toggle-btn").addEventListener("click", () => {
+    const form = $("place-notes-form");
+    const open = form.hidden;
+    form.hidden = !open;
+    if (open) focusIfFinePointer($("place-notes-input"));
+  });
+  $("place-notes-cancel-btn").addEventListener("click", () => {
+    $("place-notes-form").hidden = true;
+  });
+  $("place-notes-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.activeDetailPlaceId) return;
+    await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ notes: $("place-notes-input").value.trim() }),
+    });
+    const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
+    renderPlaceDetail(detail.place, detail.events || []);
+    await appHooks.refreshAllData();
+  });
+
+  $("visit-toggle-btn").addEventListener("click", () => {
+    const form = $("place-visit-form");
+    const open = form.hidden;
+    form.hidden = !open;
+    if (open) {
+      $("visit-date-input").value = localTodayIso();
+      $("visit-notes-input").value = "";
+      focusIfFinePointer($("visit-date-input"));
+    }
+  });
+  $("visit-cancel-btn").addEventListener("click", () => {
+    $("place-visit-form").hidden = true;
+  });
+
+  $("place-visit-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.activeDetailPlaceId) return;
+    await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}/visits`, {
+      method: "POST",
+      body: JSON.stringify({
+        visited_on: $("visit-date-input").value || localTodayIso(),
+        notes: $("visit-notes-input").value.trim(),
+      }),
+    });
+    const detail = await apiJson(`/api/places/${encodeURIComponent(state.activeDetailPlaceId)}`);
+    renderPlaceDetail(detail.place, detail.events || []);
+    await appHooks.refreshAllData();
+  });
+}
