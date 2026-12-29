@@ -46,7 +46,13 @@ from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.bridges import BridgeHub, verify_internal_bridge_request
 from toolbox_core.config import touch_activity
 from toolbox_core.proposals import DEFAULT_UNDO_WINDOW_SECONDS, ProposalError
-from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
+from toolbox_core.ui import (
+    manifest_response,
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
 logger = logging.getLogger("spending_tracker.main")
 
@@ -1010,23 +1016,16 @@ def create_spending_app(
         }
 
     @app.get("/favicon.ico")
-    def favicon() -> Response:
-        svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-            '<rect width="32" height="32" rx="8" fill="#7d2e5c"/>'
-            '<text x="16" y="22" text-anchor="middle" fill="#ffffff" '
-            'font-family="system-ui,sans-serif" font-size="18" font-weight="700">S</text>'
-            "</svg>"
-        )
-        return Response(content=svg, media_type="image/svg+xml")
-
-    @app.get("/manifest.json")
-    def manifest_json() -> FileResponse:
+    def favicon() -> FileResponse:
         return FileResponse(
-            STATIC_DIR / "manifest.json",
-            media_type="application/manifest+json",
+            STATIC_DIR / "icon.svg",
+            media_type="image/svg+xml",
             headers={"Cache-Control": "no-cache"},
         )
+
+    @app.get("/manifest.json")
+    def manifest_json() -> Response:
+        return manifest_response(STATIC_DIR / "manifest.json", static_url)
 
     @app.get("/sw.js")
     def service_worker_js() -> Response:
@@ -1066,6 +1065,8 @@ def create_spending_app(
         html = html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
         html = html.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
         html = html.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        html = html.replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+        html = html.replace('src="/static/icon.svg"', f'src="{static_url("icon.svg")}"')
         boot_json = json.dumps(_public_boot_config()).replace("</", "<\\/")
         return HTMLResponse(
             content=html.replace("__BOOT_CONFIG_JSON__", boot_json),

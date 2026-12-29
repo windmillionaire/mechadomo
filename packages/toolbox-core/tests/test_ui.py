@@ -25,6 +25,7 @@ from toolbox_core.ui import (
     create_lab_app,
     get_app_accent,
     get_ui_version_hash,
+    manifest_response,
     mount_app_static,
     mount_toolbox_ui,
     sw_response,
@@ -758,6 +759,57 @@ assert.equal(hasUndoButton(batchCard), false);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"advisor.js renderProposalCard expiry test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_manifest_response_hashes_static_icons_and_rotates_on_change(tmp_path: Path) -> None:
+    static_dir = tmp_path / "static"
+    static_dir.mkdir()
+    icon_file = static_dir / "icon.svg"
+    icon_file.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"></svg>\n', encoding="utf-8")
+    manifest_file = static_dir / "manifest.json"
+    manifest_file.write_text(
+        json.dumps(
+            {
+                "name": "Demo App",
+                "start_url": "/",
+                "icons": [
+                    {"src": "/static/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable"},
+                    {"src": "https://cdn.example.com/icon.png", "sizes": "192x192", "type": "image/png"},
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    app = FastAPI()
+    static_url = mount_app_static(app, static_dir)
+
+    @app.get("/manifest.json")
+    def _manifest():
+        return manifest_response(manifest_file, static_url)
+
+    client = TestClient(app)
+    r1 = client.get("/manifest.json")
+    assert r1.status_code == 200
+    assert "application/manifest+json" in r1.headers["content-type"]
+    assert r1.headers["cache-control"] == "no-cache"
+    assert r1.headers["x-content-type-options"] == "nosniff"
+    doc1 = r1.json()
+    src1 = doc1["icons"][0]["src"]
+    assert src1.startswith("/static/v/") and src1.endswith("/icon.svg")
+    assert doc1["icons"][1]["src"] == "https://cdn.example.com/icon.png"
+    assert client.get(src1).status_code == 200
+
+    # Updating icon.svg rotates the content-hashed manifest icon src automatically
+    icon_file.write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><circle cx="32" cy="32" r="16"/></svg>\n',
+        encoding="utf-8",
+    )
+    os.utime(icon_file, ns=(icon_file.stat().st_atime_ns, icon_file.stat().st_mtime_ns + 10_000))
+    r2 = client.get("/manifest.json")
+    src2 = r2.json()["icons"][0]["src"]
+    assert src2 != src1
+    assert client.get(src2).status_code == 200
 
 
 def test_pyproject_packages_toolbox_core_ui() -> None:

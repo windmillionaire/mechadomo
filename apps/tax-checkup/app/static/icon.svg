@@ -1,4 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
   <rect width="64" height="64" rx="16" fill="#96233a"/>
-  <text x="32" y="43" text-anchor="middle" fill="#ffffff" font-family="system-ui,-apple-system,sans-serif" font-size="34" font-weight="700">T</text>
+  <path d="M32.00 13.20 Q39.05 10.32 43.05 16.79 Q50.45 18.60 49.88 26.19 Q54.80 32.00 49.88 37.81 Q50.45 45.40 43.05 47.21 Q39.05 53.68 32.00 50.80 Q24.95 53.68 20.95 47.21 Q13.55 45.40 14.12 37.81 Q9.20 32.00 14.12 26.19 Q13.55 18.60 20.95 16.79 Q24.95 10.32 32.00 13.20 Z" fill="#ffffff" fill-opacity="0.16" stroke="#f08da0" stroke-width="2" stroke-opacity="0.62" stroke-linejoin="round"/>
+  <line x1="22.8" y1="41.8" x2="41.2" y2="22.2" stroke="#ffffff" stroke-width="4.4" stroke-linecap="round"/>
+  <circle cx="24" cy="24" r="5" fill="#ffffff"/>
+  <circle cx="24" cy="24" r="1.9" fill="#96233a"/>
+  <circle cx="40" cy="40" r="5" fill="#f08da0"/>
+  <circle cx="40" cy="40" r="1.9" fill="#96233a"/>
 </svg>

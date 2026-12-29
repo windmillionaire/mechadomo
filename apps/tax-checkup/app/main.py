@@ -48,6 +48,7 @@ from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import register_extract_endpoint
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
 from toolbox_core.ui import (
+    manifest_response,
     mount_app_static,
     mount_toolbox_ui,
     sw_response,
@@ -866,16 +867,16 @@ def create_tax_app(
         return {"ok": True}
 
     @app.get("/favicon.ico")
-    def favicon() -> Response:
-        return FileResponse(STATIC_DIR / "icon.svg", media_type="image/svg+xml")
-
-    @app.get("/manifest.json")
-    def manifest_json() -> FileResponse:
+    def favicon() -> FileResponse:
         return FileResponse(
-            STATIC_DIR / "manifest.json",
-            media_type="application/manifest+json",
+            STATIC_DIR / "icon.svg",
+            media_type="image/svg+xml",
             headers={"Cache-Control": "no-cache"},
         )
+
+    @app.get("/manifest.json")
+    def manifest_json() -> Response:
+        return manifest_response(STATIC_DIR / "manifest.json", static_url)
 
     @app.get("/sw.js")
     def service_worker_js() -> Response:
@@ -885,7 +886,7 @@ def create_tax_app(
             extra_precache=[
                 "/",
                 "/manifest.json",
-                "/static/icon.svg",
+                static_url("icon.svg"),
                 static_url("styles.css"),
                 static_url("app.js"),
                 static_url("charts.js"),
@@ -902,6 +903,8 @@ def create_tax_app(
         html_doc = html_doc.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
         html_doc = html_doc.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
         html_doc = html_doc.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        html_doc = html_doc.replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+        html_doc = html_doc.replace('src="/static/icon.svg"', f'src="{static_url("icon.svg")}"')
         return HTMLResponse(
             html_doc,
             headers={"Cache-Control": "no-store"},

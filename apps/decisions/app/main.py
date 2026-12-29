@@ -53,7 +53,13 @@ from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import register_extract_endpoint
 from toolbox_core.overrides import load_custom_prompt
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
-from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
+from toolbox_core.ui import (
+    manifest_response,
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
 logger = logging.getLogger("decisions.main")
 
@@ -572,18 +578,24 @@ def create_decisions_app(
         rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
         rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
         rendered = rendered.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        rendered = rendered.replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+        rendered = rendered.replace('src="/static/icon.svg"', f'src="{static_url("icon.svg")}"')
         return HTMLResponse(
             content=rendered,
             headers={"Cache-Control": "no-store"},
         )
 
-    @app.get("/manifest.json")
-    def manifest() -> FileResponse:
+    @app.get("/favicon.ico")
+    def favicon() -> FileResponse:
         return FileResponse(
-            STATIC_DIR / "manifest.json",
-            media_type="application/manifest+json",
+            STATIC_DIR / "icon.svg",
+            media_type="image/svg+xml",
             headers={"Cache-Control": "no-cache"},
         )
+
+    @app.get("/manifest.json")
+    def manifest() -> Response:
+        return manifest_response(STATIC_DIR / "manifest.json", static_url)
 
     @app.get("/sw.js")
     def service_worker() -> Response:
@@ -593,7 +605,7 @@ def create_decisions_app(
             extra_precache=[
                 "/",
                 "/manifest.json",
-                "/static/icon.svg",
+                static_url("icon.svg"),
                 static_url("styles.css"),
                 static_url("app.js"),
             ],

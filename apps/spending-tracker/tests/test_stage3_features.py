@@ -112,11 +112,23 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert manifest["scope"] == "/"
     assert manifest["background_color"] == "#f8f7f4"
     assert manifest["theme_color"] == "#7d2e5c"
-    assert manifest["icons"][0]["src"] == "/static/icon.svg"
+    icon_src = manifest["icons"][0]["src"]
+    assert icon_src.startswith("/static/v/") and icon_src.endswith("/icon.svg")
+    assert manifest["icons"][0]["purpose"] == "any maskable"
+
+    r_icon_hashed = client.get(icon_src)
+    assert r_icon_hashed.status_code == 200
+    assert "<svg" in r_icon_hashed.text
+    assert ">S</text>" not in r_icon_hashed.text
 
     r_icon = client.get("/static/icon.svg")
     assert r_icon.status_code == 200
     assert "<svg" in r_icon.text
+
+    r_fav = client.get("/favicon.ico")
+    assert r_fav.status_code == 200
+    assert "<svg" in r_fav.text
+    assert ">S</text>" not in r_fav.text
 
 
 def test_extract_receipt_auth_missing_key_and_validation(tmp_path: Path) -> None:

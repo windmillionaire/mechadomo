@@ -60,6 +60,7 @@ from toolbox_core.bridges import verify_internal_bridge_request
 from toolbox_core.config import touch_activity
 from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
 from toolbox_core.ui import (
+    manifest_response,
     mount_app_static,
     mount_toolbox_ui,
     sw_response,
@@ -569,19 +570,16 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True}
 
     @app.get("/favicon.ico")
-    def favicon() -> Response:
-        svg = (
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-            '<rect width="32" height="32" rx="8" fill="#4a6318"/>'
-            '<text x="16" y="22" text-anchor="middle" fill="#ffffff" '
-            'font-family="system-ui,sans-serif" font-size="18" font-weight="700">G</text>'
-            "</svg>"
+    def favicon() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "icon.svg",
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "no-cache"},
         )
-        return Response(content=svg, media_type="image/svg+xml")
 
     @app.get("/manifest.json")
-    def manifest() -> FileResponse:
-        return FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
+    def manifest() -> Response:
+        return manifest_response(STATIC_DIR / "manifest.json", static_url)
 
     @app.get("/sw.js")
     def service_worker() -> Response:
@@ -591,7 +589,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             extra_precache=[
                 "/",
                 "/manifest.json",
-                "/static/icon.svg",
+                static_url("icon.svg"),
                 static_url("styles.css"),
                 static_url("charts.js"),
                 static_url("app.js"),
@@ -610,6 +608,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             html_src.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
             .replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
             .replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+            .replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+            .replace('src="/static/icon.svg"', f'src="{static_url("icon.svg")}"')
             .replace("__BOOT_CONFIG_JSON__", boot_json)
         )
         return HTMLResponse(content=rendered, headers={"Cache-Control": "no-store"})

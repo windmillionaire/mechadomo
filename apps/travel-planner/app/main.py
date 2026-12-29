@@ -60,7 +60,13 @@ from toolbox_core.auth import healthz_response
 from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.overrides import load_custom_prompt
-from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
+from toolbox_core.ui import (
+    manifest_response,
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
 _TRAVEL_SW_EXTRA_ROUTES_JS = r"""
 const UPLOAD_CACHE = "travel-plan-uploads-v1";
@@ -773,12 +779,20 @@ def create_travel_app(
             extra_routes_js=_TRAVEL_SW_EXTRA_ROUTES_JS,
         )
 
+    @app.get("/favicon.ico")
+    def favicon() -> FileResponse:
+        return FileResponse(
+            static_dir / "icon.svg",
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "no-cache"},
+        )
+
     @app.get("/manifest.json")
     def web_manifest() -> Response:
         mf = static_dir / "manifest.json"
         if not mf.is_file():
             raise HTTPException(status_code=404, detail="Manifest missing.")
-        return FileResponse(mf, media_type="application/manifest+json")
+        return manifest_response(mf, static_url)
 
     # ── Auth & Allowlist ─────────────────────────────────────────────────
 

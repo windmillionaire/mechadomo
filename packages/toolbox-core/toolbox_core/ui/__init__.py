@@ -625,6 +625,32 @@ def mount_app_static(
     return _static_url
 
 
+def manifest_response(
+    manifest_path: Path | str,
+    static_url: Callable[[str], str] | None = None,
+) -> Response:
+    """Serve a PWA ``manifest.json`` with ``no-cache`` and content-hashed ``/static/*`` icon URLs."""
+    path = Path(manifest_path)
+    if not path.is_file():
+        return Response(status_code=404)
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if static_url is not None and isinstance(data, dict) and isinstance(data.get("icons"), list):
+        for icon in data["icons"]:
+            if not isinstance(icon, dict):
+                continue
+            src = str(icon.get("src") or "")
+            if src.startswith("/static/") and not src.startswith("/static/v/"):
+                icon["src"] = static_url(src.removeprefix("/static/"))
+    return Response(
+        content=json.dumps(data, indent=2) + "\n",
+        media_type="application/manifest+json",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 def _app_static_digest(app_static_dir: Path | None) -> str:
     if app_static_dir is None:
         return "0"
@@ -740,6 +766,7 @@ __all__ = [
     "get_app_accent",
     "get_ui_version_hash",
     "list_ui_accents",
+    "manifest_response",
     "mount_app_static",
     "mount_toolbox_ui",
     "sw_response",
