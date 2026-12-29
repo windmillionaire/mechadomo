@@ -1,0 +1,136 @@
+/* Giving Planner — Giving Thesis, Cause Bucket Editor & Workspace Settings View */
+
+import { tbIcon } from "toolbox-ui";
+import { apiFetch } from "../api.js";
+import { $, applyNoAutofill, confirmAction, showToast } from "../dom.js";
+import { appHooks, state } from "../state.js";
+
+export function renderThesisSettings() {
+  const s = state.overview?.settings;
+  if (!s) return;
+  $("set-daf-provider").value = s.daf_provider || "";
+  $("set-annual-target").value = s.annual_giving_target_usd || "";
+  $("set-review-cadence").value = s.review_cadence_months || 12;
+  $("set-marginal-rate").value = s.marginal_fed_state_rate_pct ?? 37;
+  $("set-ltcg-rate").value = s.ltcg_rate_pct ?? 23.8;
+  $("set-thesis-notes").value = s.thesis_notes || "";
+
+  const causes = state.overview?.causes || [];
+  const sum = causes.reduce((acc, c) => acc + Number(c.target_pct || 0), 0);
+  const note = $("cause-target-sum-note");
+  note.textContent = `Target total: ${sum.toFixed(1)}%${Math.abs(sum - 100) > 0.5 ? " (adjust so targets add up to 100%)" : " ✓"}`;
+  note.className = Math.abs(sum - 100) > 0.5 ? "card-sub text-warm" : "card-sub text-ok";
+
+  const host = $("causes-editor-list");
+  host.replaceChildren();
+  for (const c of causes) {
+    const row = document.createElement("div");
+    row.className = "cause-edit-row";
+
+    const nameIn = applyNoAutofill(document.createElement("input"));
+    nameIn.type = "text";
+    nameIn.className = "cause-name-in";
+    nameIn.value = c.name;
+    nameIn.setAttribute("aria-label", `Cause name for ${c.name}`);
+
+    const pctIn = applyNoAutofill(document.createElement("input"));
+    pctIn.type = "number";
+    pctIn.min = "0";
+    pctIn.max = "100";
+    pctIn.step = "1";
+    pctIn.value = String(c.target_pct ?? 0);
+    pctIn.className = "cause-pct-in num";
+    pctIn.style.textAlign = "right";
+    pctIn.setAttribute("aria-label", `Target percent for ${c.name}`);
+
+    const pctLbl = document.createElement("span");
+    pctLbl.className = "muted";
+    pctLbl.textContent = "%";
+
+    const saveBtn = document.createElement("button");
+    saveBtn.type = "button";
+    saveBtn.className = "btn btn-sm";
+    saveBtn.textContent = "Save";
+    saveBtn.addEventListener("click", async () => {
+      await apiFetch(`/api/causes/${c.id}`, {
+        method: "PATCH",
+        body: { name: nameIn.value.trim(), target_pct: Number(pctIn.value || 0) },
+      });
+      showToast({ message: `Saved cause "${nameIn.value.trim()}".` });
+      await appHooks.refreshAll();
+    });
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
+    delBtn.setAttribute("aria-label", `Delete cause ${c.name}`);
+    delBtn.append(tbIcon("close"));
+    delBtn.addEventListener("click", async () => {
+      const ok = await confirmAction({
+        title: "Delete Cause Bucket",
+        message: `Delete "${c.name}"? Organizations in this bucket will become Unassigned.`,
+        confirmLabel: "Delete",
+      });
+      if (!ok) return;
+      await apiFetch(`/api/causes/${c.id}`, { method: "DELETE" });
+      await appHooks.refreshAll();
+    });
+
+    const sw = document.createElement("span");
+    sw.className = "swatch";
+    sw.style.background = c.color || "var(--accent)";
+    sw.style.marginTop = "0";
+
+    row.append(sw, nameIn, pctIn, pctLbl, saveBtn, delBtn);
+    host.append(row);
+  }
+}
+
+export function wireThesisEvents() {
+  $("settings-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await apiFetch("/api/settings", {
+      method: "PATCH",
+      body: {
+        daf_provider: $("set-daf-provider").value.trim(),
+        annual_giving_target_usd: Number($("set-annual-target").value || 0),
+        review_cadence_months: Number($("set-review-cadence").value || 12),
+        marginal_fed_state_rate_pct: Number($("set-marginal-rate").value || 37),
+        ltcg_rate_pct: Number($("set-ltcg-rate").value || 23.8),
+        thesis_notes: $("set-thesis-notes").value,
+      },
+    });
+    showToast({ message: "Saved Giving Policy & targets." });
+    await appHooks.refreshAll();
+  });
+  $("add-cause-btn").addEventListener("click", async () => {
+    await apiFetch("/api/causes", {
+      method: "POST",
+      body: { name: "New Cause Bucket", target_pct: 0 },
+    });
+    await appHooks.refreshAll();
+  });
+  $("settings-seed-sample-btn").addEventListener("click", async () => {
+    const ok = await confirmAction({
+      title: "Load Sample Data",
+      message: "Load synthetic demo DAF and grant data into this empty workspace?",
+      confirmLabel: "Load Sample Data",
+    });
+    if (!ok) return;
+    await apiFetch("/api/sample/seed", { method: "POST" });
+    showToast({ message: "Loaded synthetic sample data." });
+    await appHooks.refreshAll();
+  });
+  $("settings-clear-all-btn").addEventListener("click", async () => {
+    const ok = await confirmAction({
+      title: "Clear All Giving Data",
+      message:
+        "Permanently remove all organizations, grants, contributions, checkpoints, and slates from your workspace?",
+      confirmLabel: "Clear All Data",
+    });
+    if (!ok) return;
+    await apiFetch("/api/sample/clear?force=true", { method: "POST" });
+    showToast({ message: "All workspace data cleared." });
+    await appHooks.refreshAll();
+  });
+}

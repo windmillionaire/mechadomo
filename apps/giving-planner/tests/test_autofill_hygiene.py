@@ -4,9 +4,9 @@ import json
 import re
 from pathlib import Path
 
+from conftest import make_settings
 from fastapi.testclient import TestClient
 
-from app.config import Settings
 from app.main import create_giving_app
 from toolbox_core.testing import assert_toolbox_app_contract
 
@@ -20,26 +20,8 @@ def _make_client(tmp_path: Path) -> TestClient:
         json.dumps({"admins": ["alice@example.com"], "members": []}),
         encoding="utf-8",
     )
-    settings = Settings(
-        root_dir=tmp_path,
-        data_dir=tmp_path / "data",
-        giving_origin="http://127.0.0.1:8150",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="",
-        app_secret_key="test-secret-key-giving-0123456789abcdef",
-        admin_emails=frozenset({"alice@example.com"}),
-        member_emails=frozenset(),
-        gemini_api_key="",
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-medium",
-        admin_default_effort="medium",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "gemini-admin",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "run" / "last-active",
-        dev_bypass_email="alice@example.com",
+    settings = make_settings(
+        tmp_path,
         internal_context_token="bridge-secret-123",
         allowlist_file=al_dir / "giving.json",
     )

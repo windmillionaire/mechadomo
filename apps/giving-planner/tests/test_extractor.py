@@ -5,35 +5,15 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
 
+from conftest import make_settings
 from fastapi.testclient import TestClient
 
-from app.config import Settings
 from app.main import create_giving_app
 from app.propublica import ProPublicaError
 
 
 def _make_client(tmp_path: Path, *, gemini_api_key: str = "test-giving-key") -> TestClient:
-    settings = Settings(
-        root_dir=tmp_path,
-        data_dir=tmp_path / "data",
-        giving_origin="http://127.0.0.1:8150",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="",
-        app_secret_key="test-secret-key-giving-0123456789abcdef",
-        admin_emails=frozenset({"alice@example.com"}),
-        member_emails=frozenset(),
-        gemini_api_key=gemini_api_key,
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-medium",
-        admin_default_effort="medium",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "gemini-admin",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "run" / "last-active",
-        dev_bypass_email="alice@example.com",
-    )
+    settings = make_settings(tmp_path, gemini_api_key=gemini_api_key)
     return TestClient(create_giving_app(settings))
 
 
@@ -191,8 +171,8 @@ def test_extract_org_profile_with_propublica_chaining_and_fallback(tmp_path: Pat
 
     with (
         patch("toolbox_core.gemini_extract.requests.post", return_value=gemini_resp_no_ein),
-        patch("app.main.search_nonprofits", return_value=fake_search) as mock_search,
-        patch("app.main.fetch_org_990", return_value=fake_990) as mock_fetch,
+        patch("app.routes.orgs.search_nonprofits", return_value=fake_search) as mock_search,
+        patch("app.routes.orgs.fetch_org_990", return_value=fake_990) as mock_fetch,
     ):
         r1 = client.post(
             "/api/orgs/extract",
@@ -224,7 +204,7 @@ def test_extract_org_profile_with_propublica_chaining_and_fallback(tmp_path: Pat
     )
     with (
         patch("toolbox_core.gemini_extract.requests.post", return_value=gemini_resp_with_ein),
-        patch("app.main.fetch_org_990", side_effect=ProPublicaError("ProPublica down", status_code=503)),
+        patch("app.routes.orgs.fetch_org_990", side_effect=ProPublicaError("ProPublica down", status_code=503)),
     ):
         r2 = client.post(
             "/api/orgs/extract",
@@ -254,7 +234,7 @@ def test_extract_org_profile_with_propublica_chaining_and_fallback(tmp_path: Pat
     )
     with (
         patch("toolbox_core.gemini_extract.requests.post", return_value=gemini_ambig),
-        patch("app.main.search_nonprofits", return_value=ambiguous_hits),
+        patch("app.routes.orgs.search_nonprofits", return_value=ambiguous_hits),
     ):
         r3 = client.post("/api/orgs/extract", data={"text": "Hope Clinic donation"})
         assert r3.status_code == 200
@@ -265,29 +245,15 @@ def test_extract_org_profile_with_propublica_chaining_and_fallback(tmp_path: Pat
 
 
 def test_extract_endpoints_record_usage_and_enforce_quotas(tmp_path: Path) -> None:
-    settings = Settings(
-        root_dir=tmp_path,
-        data_dir=tmp_path / "data",
-        giving_origin="http://127.0.0.1:8150",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="",
-        app_secret_key="test-secret-key-giving-0123456789abcdef",
-        admin_emails=frozenset({"alice@example.com"}),
+    settings = make_settings(
+        tmp_path,
         member_emails=frozenset({"bob@example.com"}),
         gemini_api_key="test-giving-key",
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-medium",
-        admin_default_effort="medium",
         member_monthly_token_limit=500,
         app_monthly_token_limit=1000,
-        admin_gemini_dir=tmp_path / "gemini-admin",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "run" / "last-active",
-        dev_bypass_email="alice@example.com",
     )
-    from app.auth import SESSION_COOKIE, TokenSigner
+    from app.routes.deps import SESSION_COOKIE, SESSION_MAX_AGE, SESSION_SALT
+    from toolbox_core.auth import TokenSigner
 
     app = create_giving_app(settings)
     alice = TestClient(app)
@@ -296,9 +262,12 @@ def test_extract_endpoints_record_usage_and_enforce_quotas(tmp_path: Path) -> No
     bob_user = app.state.db.upsert_user(
         email="bob@example.com", name="Bob", picture="", role="member"
     )
-    bob_tok = TokenSigner(settings.app_secret_key).sign_session(
-        bob_user["id"], bob_user["email"], "member"
-    )
+    bob_tok = TokenSigner(
+        settings.app_secret_key,
+        cookie_name=SESSION_COOKIE,
+        salt=SESSION_SALT,
+        max_age_seconds=SESSION_MAX_AGE,
+    ).sign_session(bob_user["id"], bob_user["email"], "member")
     bob.cookies.set(SESSION_COOKIE, bob_tok)
 
     resp = _mock_gemini_response(

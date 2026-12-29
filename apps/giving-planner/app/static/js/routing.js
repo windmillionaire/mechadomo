@@ -1,0 +1,179 @@
+/* Giving Planner — URL Routing (/orgs/<id> + Hash Filters), Tabs & Org Filtering */
+
+import { scrollIntoViewSafe, swapPanel } from "toolbox-ui";
+import { $, isModifiedLinkClick } from "./dom.js";
+import { appHooks, mobileMedia, state } from "./state.js";
+
+export function buildFilterHashParams({ includeTab = true } = {}) {
+  const params = new URLSearchParams();
+  if (includeTab && state.activeTab !== "overview") params.set("tab", state.activeTab);
+  if (state.timeframe !== "12m") params.set("tf", state.timeframe);
+  if (state.timeframe === "full_year" && state.year) params.set("yr", state.year);
+  if (state.channel !== "all") params.set("ch", state.channel);
+  return params.toString();
+}
+
+export function orgDossierUrl(orgId) {
+  const hash = buildFilterHashParams({ includeTab: false });
+  return `/orgs/${encodeURIComponent(orgId)}${hash ? `#${hash}` : ""}`;
+}
+
+export function createOrgLink(orgId, label, { className = "org-link", ariaLabel = "" } = {}) {
+  const a = document.createElement("a");
+  a.className = className;
+  a.href = orgDossierUrl(orgId);
+  a.textContent = label;
+  if (ariaLabel) a.setAttribute("aria-label", ariaLabel);
+  a.addEventListener("click", (e) => {
+    if (isModifiedLinkClick(e)) return;
+    e.preventDefault();
+    appHooks.openOrgDossier(orgId, { pushHistory: true });
+  });
+  return a;
+}
+
+export function syncHashState({ push = false } = {}) {
+  const basePath = state.selectedOrgId ? `/orgs/${encodeURIComponent(state.selectedOrgId)}` : "/";
+  const hashStr = buildFilterHashParams({ includeTab: !state.selectedOrgId });
+  const nextUrl = `${basePath}${hashStr ? `#${hashStr}` : ""}`;
+  const currentUrl = `${window.location.pathname}${window.location.hash}`;
+  if (currentUrl !== nextUrl) {
+    if (push) window.history.pushState(null, "", nextUrl);
+    else window.history.replaceState(null, "", nextUrl);
+  }
+}
+
+export function updateTimeframeInputsVisibility() {
+  $("year-select").hidden = state.timeframe !== "full_year";
+  const isCustom = state.timeframe === "custom";
+  $("custom-from-input").hidden = !isCustom;
+  $("custom-to-input").hidden = !isCustom;
+}
+
+export function updateChannelButtons() {
+  document.querySelectorAll("#channel-segmented button").forEach((b) => {
+    b.setAttribute("aria-pressed", b.dataset.channel === state.channel ? "true" : "false");
+  });
+}
+
+export function switchTab(tabKey, { updateHash = true, clearOrg = true, pushHistory = false } = {}) {
+  const wasViewingOrg = Boolean(state.selectedOrgId);
+  if (clearOrg && state.selectedOrgId) {
+    state.selectedOrgId = "";
+    state.selectedOrgDetail = null;
+    document.title = "Giving Planner";
+  }
+  state.activeTab = tabKey;
+  document.querySelectorAll(".tab-btn").forEach((btn) => {
+    const active = btn.dataset.tab === tabKey;
+    btn.setAttribute("aria-selected", active ? "true" : "false");
+    if (active && mobileMedia.matches) {
+      scrollIntoViewSafe(btn, { inline: "center", block: "nearest", behavior: "smooth" });
+    }
+  });
+  const showDossier = Boolean(state.selectedOrgId);
+  swapPanel(document.querySelector(".workspace-main, .main-pane"), () => {
+    ["overview", "orgs", "ledger", "thesis"].forEach((k) => {
+      $(`panel-${k}`).hidden = showDossier || k !== tabKey;
+    });
+    $("panel-org-detail").hidden = !showDossier;
+  });
+  const scopeBar = $("scope-filter-bar");
+  if (scopeBar) {
+    scopeBar.hidden = showDossier || !(tabKey === "overview" || tabKey === "ledger");
+  }
+  if (updateHash) syncHashState({ push: pushHistory || wasViewingOrg });
+}
+
+export function switchLedgerSubview(subKey) {
+  state.ledgerSubview = subKey;
+  document.querySelectorAll("#ledger-subview-segmented button").forEach((b) => {
+    b.setAttribute("aria-pressed", b.dataset.subview === subKey ? "true" : "false");
+  });
+  ["grants", "contributions", "slates", "checkpoints"].forEach((k) => {
+    $(`subview-${k}`).hidden = k !== subKey;
+  });
+  $("new-slate-btn").hidden = subKey !== "slates";
+}
+
+export function applyHashState({ resetDefaults = true } = {}) {
+  const raw = window.location.hash.replace(/^#/, "");
+  const params = new URLSearchParams(raw);
+  const pathMatch = window.location.pathname.match(/^\/orgs\/([^/]+)\/?$/);
+  const pathOrgId = pathMatch ? decodeURIComponent(pathMatch[1]) : "";
+  const hashOrgId = params.get("org") || "";
+  const routeOrgId = pathOrgId || hashOrgId;
+
+  if (resetDefaults) {
+    state.activeTab = "overview";
+    state.timeframe = "12m";
+    state.year = "";
+    state.channel = "all";
+    state.selectedOrgId = "";
+    state.selectedOrgDetail = null;
+  }
+
+  const t = params.get("tab");
+  if (t && ["overview", "orgs", "ledger", "thesis"].includes(t)) state.activeTab = t;
+  const tf = params.get("tf");
+  if (tf && ["12m", "ytd", "full_year", "3y", "all", "custom"].includes(tf)) state.timeframe = tf;
+  if (params.get("yr")) state.year = params.get("yr");
+  const ch = params.get("ch");
+  if (ch && ["all", "daf", "direct"].includes(ch)) state.channel = ch;
+
+  if (routeOrgId) {
+    state.selectedOrgId = routeOrgId;
+    state.activeOrgId = routeOrgId;
+    state.activeTab = "orgs";
+  } else {
+    state.selectedOrgId = "";
+    state.selectedOrgDetail = null;
+  }
+
+  $("timeframe-select").value = state.timeframe;
+  updateTimeframeInputsVisibility();
+  updateChannelButtons();
+  switchTab(state.activeTab, { updateHash: false, clearOrg: !state.selectedOrgId });
+  if (hashOrgId && !pathOrgId) {
+    syncHashState({ push: false });
+  }
+}
+
+export function getFilteredOrgs() {
+  const orgs = state.overview?.organizations || [];
+  const q = state.orgSearch.trim().toLowerCase();
+  return orgs.filter((o) => {
+    if (state.orgFilter === "audited" && !o.latest_audit && (!o.verdict || o.verdict === "unreviewed")) return false;
+    if (state.orgFilter === "needs_audit" && !["overdue", "unreviewed", "due_soon"].includes(o.freshness)) return false;
+    if (state.orgFilter === "active" && o.status !== "active") return false;
+    if (state.orgFilter === "candidate" && o.status !== "candidate") return false;
+    if (state.orgFilter === "watch_sunset" && !["watch", "trim", "sunset"].includes(o.verdict)) return false;
+    if (state.orgCauseFilter === "unassigned" && o.cause_bucket_id) return false;
+    if (state.orgCauseFilter && state.orgCauseFilter !== "unassigned" && o.cause_bucket_id !== state.orgCauseFilter) {
+      return false;
+    }
+    if (q) {
+      const hay = `${o.name} ${o.ein || ""} ${o.ein_formatted || ""} ${o.cause_name || ""} ${o.city || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+export function getDossierStepperContext(orgId) {
+  const filtered = getFilteredOrgs();
+  const all = state.overview?.organizations || [];
+  const useFiltered = filtered.some((o) => o.id === orgId);
+  const list = useFiltered ? filtered : all;
+  const idx = list.findIndex((o) => o.id === orgId);
+  const filterLabels = {
+    all: "All",
+    audited: "Audited",
+    needs_audit: "Needs Audit",
+    active: "Active",
+    candidate: "Candidates",
+    watch_sunset: "Watch / Trim / Sunset",
+  };
+  const scopeLabel = useFiltered && state.orgFilter !== "all" ? filterLabels[state.orgFilter] || "Filtered" : "";
+  return { list, idx, scopeLabel };
+}

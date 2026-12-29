@@ -3,9 +3,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from conftest import make_settings
 from fastapi.testclient import TestClient
 
-from app.config import Settings
 from app.main import create_giving_app
 from app.prompts import StreamingProposalSanitizer, extract_proposals_from_response
 
@@ -21,26 +21,9 @@ def _make_app(tmp_path: Path, *, internal_token: str = "bridge-secret-123") -> T
         json.dumps({"admins": ["alice@example.com"], "members": []}),
         encoding="utf-8",
     )
-    settings = Settings(
-        root_dir=tmp_path,
-        data_dir=tmp_path / "data",
-        giving_origin="http://127.0.0.1:8150",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="",
-        app_secret_key="test-secret-key-giving-0123456789abcdef",
-        admin_emails=frozenset({"alice@example.com"}),
+    settings = make_settings(
+        tmp_path,
         member_emails=frozenset({"bob@example.com"}),
-        gemini_api_key="",
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-medium",
-        admin_default_effort="medium",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "gemini-admin",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "run" / "last-active",
-        dev_bypass_email="alice@example.com",
         internal_context_token=internal_token,
         allowlist_file=al_dir / "giving.json",
     )
@@ -49,7 +32,7 @@ def _make_app(tmp_path: Path, *, internal_token: str = "bridge-secret-123") -> T
 
 def test_healthz_auth_suite_switcher_and_internal_bridge_security(tmp_path: Path) -> None:
     client = _make_app(tmp_path)
-    assert client.get("/healthz").json() == {"ok": True}
+    assert client.get("/healthz").json() == {"ok": True, "app": "giving"}
     assert client.get("/api/me").status_code == 401
 
     login = client.post("/api/auth/dev-login")
@@ -305,25 +288,10 @@ def test_https_runtime_guard_and_dev_bypass_blocked(tmp_path: Path) -> None:
 
     import pytest
 
-    base = Settings(
-        root_dir=tmp_path,
-        data_dir=tmp_path / "data",
-        giving_origin="https://giving.example.com",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="",
+    base = make_settings(
+        tmp_path,
+        origin="https://giving.example.com",
         app_secret_key="dev-only-giving-secret",
-        admin_emails=frozenset({"alice@example.com"}),
-        member_emails=frozenset(),
-        gemini_api_key="",
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-medium",
-        admin_default_effort="medium",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "gemini-admin",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "run" / "last-active",
         dev_bypass_email="alice@example.com",
     )
     # Default secret must be rejected on HTTPS even when dev_bypass_email is set
@@ -360,7 +328,7 @@ def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monke
 
     import sentry_sdk
 
-    from app.sentry_setup import _traces_sampler, init_sentry
+    from toolbox_core.runtime import _traces_sampler, init_sentry
 
     al_file = tmp_path / "giving.json"
     al_file.write_text(
@@ -378,25 +346,9 @@ def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monke
         ),
         encoding="utf-8",
     )
-    cfg = Settings(
-        root_dir=tmp_path,
-        data_dir=tmp_path / "data",
-        giving_origin="http://127.0.0.1:8150",
-        wake_origin="https://wake.example.com",
-        google_oauth_client_id="",
-        app_secret_key="test-secret-key-giving-0123456789abcdef",
-        admin_emails=frozenset({"alice@example.com"}),
+    cfg = make_settings(
+        tmp_path,
         member_emails=frozenset({"bob@example.com"}),
-        gemini_api_key="",
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-medium",
-        admin_default_effort="medium",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "gemini-admin",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "run" / "last-active",
         dev_bypass_email="",
         allowlist_file=al_file,
         sentry_backend_dsn="https://public@example.com/1",
@@ -431,7 +383,16 @@ def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monke
     # Sentry uses data_collection={"user_info": False} and drops /healthz traces
     captured: dict = {}
     monkeypatch.setattr(sentry_sdk, "init", lambda **kw: captured.update(kw))
-    assert init_sentry(cfg) is True
+    assert (
+        init_sentry(
+            cfg.sentry_backend_dsn,
+            environment=cfg.sentry_environment,
+            traces_sample_rate=None,
+            user_info=False,
+            release=cfg.sentry_release,
+        )
+        is True
+    )
     assert "send_default_pii" not in captured
     assert captured["data_collection"] == {"user_info": False}
     assert captured["traces_sampler"]({"asgi_scope": {"path": "/healthz"}}) == 0.0
@@ -540,25 +501,12 @@ def test_suite_switcher_base_domain_local_custom_prompt_and_sandbox_isolation(
     (src_admin / "antigravity-cli" / "antigravity-oauth-token-unified").write_text("tok", encoding="utf-8")
     monkeypatch.setenv("TOOLBOX_SANDBOX_CPUS", "2.0")
 
-    cfg = Settings(
-        root_dir=tmp_path,
+    cfg = make_settings(
+        tmp_path,
         data_dir=data_dir,
-        giving_origin="http://127.0.0.1:8150",
         wake_origin="",
-        google_oauth_client_id="",
-        app_secret_key="test-secret-key-giving-0123456789abcdef",
-        admin_emails=frozenset({"alice@example.com"}),
-        member_emails=frozenset(),
-        gemini_api_key="",
-        member_default_model="gemini-helium-high",
-        member_default_effort="high",
-        admin_default_model="gemini-4-neon-medium",
-        admin_default_effort="medium",
-        member_monthly_token_limit=0,
         admin_gemini_dir=src_admin,
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "last-active",
+        activity_file=tmp_path / "last-active",
         dev_bypass_email="",
         admin_auth_mode="antigravity",
     )
@@ -703,25 +651,27 @@ def test_generic_csv_column_map_preview_and_commit_api(tmp_path: Path) -> None:
 
 def test_frontend_csv_column_map_commit_wiring() -> None:
     import os
+    import re
     import shutil
     import subprocess
 
-    app_js_path = Path(__file__).resolve().parents[1] / "app" / "static" / "app.js"
-    app_js = app_js_path.read_text(encoding="utf-8")
+    static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
+    state_js = (static_dir / "js" / "state.js").read_text(encoding="utf-8")
+    auth_js = (static_dir / "js" / "auth.js").read_text(encoding="utf-8")
+    app_js = (static_dir / "app.js").read_text(encoding="utf-8")
+    import_csv_js = (static_dir / "js" / "import_csv.js").read_text(encoding="utf-8")
 
-    # Verify state initialization and auth-gate cleanup in app.js
-    assert "pendingImportColumnMap: null," in app_js
-    assert "clearPendingImport();" in app_js
+    # Verify state initialization and auth-gate cleanup across split modules
+    assert "pendingImportColumnMap: null," in state_js
+    assert "clearPendingImport();" in auth_js
+    assert "clearPendingImport," in app_js
 
     node_bin = shutil.which("node")
     assert node_bin is not None, "node is required to verify frontend CSV commit wiring"
 
-    # Extract the real CSV preview/commit section from app.js and exercise it in Node
-    start_marker = "// ── Multi-File Schwab CSV Dropzone Preview & Commit"
-    end_marker = "// ── Shared Effectiveness Scorecard"
-    start_idx = app_js.index(start_marker)
-    end_idx = app_js.index(end_marker, start_idx)
-    import_section = app_js[start_idx:end_idx]
+    # Strip ES module import/export syntax so the real js/import_csv.js module runs directly in Node vm
+    import_section = re.sub(r"(?m)^import\s+.*?;\s*$", "", import_csv_js)
+    import_section = re.sub(r"(?m)^export\s+(?=(?:async\s+)?function\b)", "", import_section)
 
     harness = r"""
 const assert = require("node:assert/strict");
@@ -811,13 +761,12 @@ const ctx = {
   escapeHtml: (s) => String(s ?? ""),
   fmtExactUsd: (n) => `$${Number(n).toFixed(2)}`,
   showToast: (t) => toasts.push(t),
-  refreshAll: async () => { refreshCount += 1; },
+  appHooks: { refreshAll: async () => { refreshCount += 1; } },
   state: {
     pendingImportFiles: [],
     pendingImportPreviews: [],
     pendingImportColumnMap: null,
   },
-  _importPreviewSeq: 0,
   apiFetch: async (url, opts) => {
     const fd = opts.body;
     const files = fd.getAll("files").map((f) => f.name);
@@ -997,10 +946,10 @@ def test_giving_document_security_sample_clear_guard_csv_export_and_healthz_cors
 
     client = _make_app(tmp_path)
 
-    # 1. /healthz returns exact {"ok": True} with Wake Portal CORS header
+    # 1. /healthz returns canonical payload with Wake Portal CORS header
     hz = client.get("/healthz")
     assert hz.status_code == 200
-    assert hz.json() == {"ok": True}
+    assert hz.json() == {"ok": True, "app": "giving"}
     assert hz.headers.get("access-control-allow-origin") == "https://wake.example.com"
     assert hz.headers.get("vary") == "Origin"
 
@@ -1090,16 +1039,16 @@ def test_giving_document_security_sample_clear_guard_csv_export_and_healthz_cors
 
 
 def test_giving_tz_module_and_zero_innerhtml_in_static_js() -> None:
-    from app import tz as giving_tz
+    from toolbox_core import tz as giving_tz
 
     assert giving_tz.validate_tz("America/Los_Angeles") == "America/Los_Angeles"
     assert giving_tz.validate_tz("../etc/passwd") is None
     assert len(giving_tz.today_iso_in_tz("UTC")) == 10
 
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
-    for fname in ("app.js", "charts.js"):
-        src = (static_dir / fname).read_text(encoding="utf-8")
-        assert ".innerHTML" not in src, f"Unexpected .innerHTML sink found in {fname}"
+    for js_path in sorted(static_dir.rglob("*.js")):
+        src = js_path.read_text(encoding="utf-8")
+        assert ".innerHTML" not in src, f"Unexpected .innerHTML sink found in {js_path.relative_to(static_dir)}"
 
 
 

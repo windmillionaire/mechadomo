@@ -123,7 +123,7 @@ def _compute_org_audit_status(
     latest_990 = org.get("latest_990") or {}
     mo_reserves = latest_990.get("months_reserves")
     flags: list[str] = []
-    if freshness == "overdue":
+    if freshness == "overdue" and days is not None:
         flags.append(f"Overdue ({days // 30} mo since review)")
     elif freshness == "unreviewed" and has_recent_grants:
         flags.append("Active recipient never audited")
