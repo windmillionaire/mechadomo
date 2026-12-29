@@ -216,6 +216,7 @@ const state = {
   pendingOrgNotes: "",
   pendingImportFiles: [],
   pendingImportPreviews: [],
+  pendingImportColumnMap: null,
 };
 
 let _advisorThreadsInFlight = null;
@@ -226,6 +227,7 @@ let _chatAutoScroll = null;
 let _shortcutsCtrl = null;
 let _lastUserPrompt = "";
 let _dossierLoadSeq = 0;
+let _importPreviewSeq = 0;
 
 const $ = (id) => document.getElementById(id);
 const applyNoAutofill = disableAutofill;
@@ -349,6 +351,7 @@ function initGoogleSignIn() {
 
 function showAuthGate() {
   flushAllPendingDeletes();
+  clearPendingImport();
   state.user = null;
   state.suite = null;
   $("suite-menu")?.close?.();
@@ -1414,22 +1417,51 @@ function populateDatalistsAndSelects() {
 
 // ── Multi-File Schwab CSV Dropzone Preview & Commit ──────────────────────────
 
+function buildImportFormData(files, columnMap = null) {
+  const fd = new FormData();
+  for (const f of files || []) fd.append("files", f);
+  if (columnMap && typeof columnMap === "object" && Object.keys(columnMap).length) {
+    fd.append("column_map", JSON.stringify(columnMap));
+  }
+  return fd;
+}
+
+function clearPendingImport() {
+  _importPreviewSeq += 1;
+  state.pendingImportFiles = [];
+  state.pendingImportPreviews = [];
+  state.pendingImportColumnMap = null;
+  const host = $("import-preview-host");
+  if (host) {
+    host.replaceChildren();
+    host.hidden = true;
+  }
+  const input = $("csv-file-input");
+  if (input) input.value = "";
+}
+
 async function previewCsvFiles(fileList, columnMap = null) {
   const files = Array.from(fileList || []).filter((f) => f && f.size > 0);
   if (!files.length) return;
+  const normalizedMap =
+    columnMap && typeof columnMap === "object" && Object.keys(columnMap).length ? { ...columnMap } : null;
+  const seq = ++_importPreviewSeq;
   state.pendingImportFiles = files;
-  const fd = new FormData();
-  for (const f of files) fd.append("files", f);
-  if (columnMap) fd.append("column_map", JSON.stringify(columnMap));
+  state.pendingImportPreviews = [];
+  state.pendingImportColumnMap = normalizedMap;
+  const fd = buildImportFormData(files, normalizedMap);
 
   const host = $("import-preview-host");
   host.hidden = false;
   host.innerHTML = `<p class="muted">Inspecting ${files.length} CSV file(s) locally…</p>`;
   try {
     const res = await apiFetch("/api/import/preview", { method: "POST", body: fd });
+    if (seq !== _importPreviewSeq) return;
     state.pendingImportPreviews = res.files || [];
     renderImportPreview();
   } catch (err) {
+    if (seq !== _importPreviewSeq) return;
+    state.pendingImportPreviews = [];
     host.innerHTML = `<p class="text-danger">${escapeHtml(err.message)}</p>`;
   }
 }
@@ -1447,6 +1479,7 @@ function renderImportPreview() {
   const stack = document.createElement("div");
   stack.style.cssText = "display:flex;flex-direction:column;gap:0.65rem;";
   let anyCommitable = false;
+  let anyNeedsMapping = false;
 
   previews.forEach((p) => {
     const card = document.createElement("div");
@@ -1472,7 +1505,9 @@ function renderImportPreview() {
     if (p.checkpoint) {
       stats.push(`DAF balance snapshot ${fmtExactUsd(p.checkpoint.balance_usd)} as of ${p.checkpoint.as_of_date}`);
     }
-    if (!p.needs_mapping && (p.new_grants_count > 0 || p.new_contributions_count > 0 || p.backfill_dates_count > 0 || p.checkpoint)) {
+    if (p.needs_mapping) {
+      anyNeedsMapping = true;
+    } else if (p.new_grants_count > 0 || p.new_contributions_count > 0 || p.backfill_dates_count > 0 || p.checkpoint) {
       anyCommitable = true;
     }
 
@@ -1495,40 +1530,71 @@ function renderImportPreview() {
       card.append(wd);
     }
 
-    // Fallback interactive column mapper when dialect is unrecognized
-    if (p.needs_mapping && p.headers?.length) {
-      const mapWrap = document.createElement("div");
-      mapWrap.className = "form-grid";
-      const makeSel = (labelTxt, idKey) => {
-        const f = document.createElement("div");
-        f.className = "field";
-        const l = document.createElement("label");
-        l.textContent = labelTxt;
-        const s = document.createElement("select");
-        s.dataset.mapKey = idKey;
-        s.append(new Option("— Skip —", ""));
-        for (const h of p.headers) s.append(new Option(h, h));
-        f.append(l, s);
-        return f;
-      };
-      mapWrap.append(
-        makeSel("Date Column", "date"),
-        makeSel("Charity / Organization Column", "organization"),
-        makeSel("Amount Column", "amount"),
-        makeSel("EIN Column (optional)", "ein"),
-      );
-      const applyMapBtn = document.createElement("button");
-      applyMapBtn.type = "button";
-      applyMapBtn.className = "btn btn-sm";
-      applyMapBtn.textContent = "Preview with Column Map";
-      applyMapBtn.addEventListener("click", () => {
-        const cmap = { entry_kind: "grant" };
-        mapWrap.querySelectorAll("select").forEach((s) => {
-          if (s.value) cmap[s.dataset.mapKey] = s.value;
+    // Fallback interactive column mapper when dialect is unrecognized or already mapped
+    const isMapped = p.detected_format === "mapped_csv";
+    const hasParsedRows =
+      p.new_grants_count > 0 ||
+      p.duplicate_grants_count > 0 ||
+      p.new_contributions_count > 0 ||
+      p.duplicate_contributions_count > 0;
+    if ((p.needs_mapping || isMapped) && p.headers?.length) {
+      const renderMapper = () => {
+        const mapWrap = document.createElement("div");
+        mapWrap.className = "form-grid";
+        const savedMap = state.pendingImportColumnMap || {};
+        const makeSel = (labelTxt, idKey) => {
+          const f = document.createElement("div");
+          f.className = "field";
+          const l = document.createElement("label");
+          l.textContent = labelTxt;
+          const s = document.createElement("select");
+          s.dataset.mapKey = idKey;
+          s.setAttribute("aria-label", labelTxt);
+          s.append(new Option("— Skip —", ""));
+          for (const h of p.headers) s.append(new Option(h, h));
+          if (savedMap[idKey] && p.headers.includes(savedMap[idKey])) {
+            s.value = savedMap[idKey];
+          }
+          f.append(l, s);
+          return f;
+        };
+        mapWrap.append(
+          makeSel("Date Column", "date"),
+          makeSel("Charity / Organization Column", "organization"),
+          makeSel("Amount Column", "amount"),
+          makeSel("EIN Column (optional)", "ein"),
+        );
+        const applyMapBtn = document.createElement("button");
+        applyMapBtn.type = "button";
+        applyMapBtn.className = "btn btn-sm";
+        applyMapBtn.textContent = "Preview with Column Map";
+        applyMapBtn.addEventListener("click", () => {
+          const cmap = { entry_kind: "grant" };
+          mapWrap.querySelectorAll("select").forEach((s) => {
+            if (s.value) cmap[s.dataset.mapKey] = s.value;
+          });
+          if (!cmap.date || !cmap.organization || !cmap.amount) {
+            showToast({ message: "Select Date, Organization, and Amount columns first.", tone: "danger" });
+            return;
+          }
+          previewCsvFiles(state.pendingImportFiles, cmap);
         });
-        previewCsvFiles(state.pendingImportFiles, cmap);
-      });
-      card.append(mapWrap, applyMapBtn);
+        card.append(mapWrap, applyMapBtn);
+      };
+
+      if (p.needs_mapping || !hasParsedRows) {
+        renderMapper();
+      } else {
+        const remapBtn = document.createElement("button");
+        remapBtn.type = "button";
+        remapBtn.className = "btn btn-sm";
+        remapBtn.textContent = "Change Column Map";
+        remapBtn.addEventListener("click", () => {
+          remapBtn.remove();
+          renderMapper();
+        });
+        card.append(remapBtn);
+      }
     }
 
     stack.append(card);
@@ -1543,23 +1609,19 @@ function renderImportPreview() {
   cancelBtn.className = "btn btn-sm";
   cancelBtn.textContent = "Cancel";
   cancelBtn.addEventListener("click", () => {
-    state.pendingImportFiles = [];
-    state.pendingImportPreviews = [];
-    host.hidden = true;
-    $("csv-file-input").value = "";
+    clearPendingImport();
   });
 
   const commitBtn = document.createElement("button");
   commitBtn.type = "button";
   commitBtn.className = "btn btn-primary btn-sm";
   commitBtn.textContent = "Import Selected Files";
-  commitBtn.disabled = !anyCommitable;
+  commitBtn.disabled = !anyCommitable || anyNeedsMapping;
   commitBtn.addEventListener("click", async () => {
     commitBtn.disabled = true;
     commitBtn.textContent = "Importing…";
     try {
-      const fd = new FormData();
-      for (const f of state.pendingImportFiles) fd.append("files", f);
+      const fd = buildImportFormData(state.pendingImportFiles, state.pendingImportColumnMap);
       const res = await apiFetch("/api/import/commit", { method: "POST", body: fd });
       const totG = (res.files || []).reduce((s, r) => s + (r.grants_inserted || 0), 0);
       const totC = (res.files || []).reduce((s, r) => s + (r.contributions_inserted || 0), 0);
@@ -1571,10 +1633,7 @@ function renderImportPreview() {
       if (totBf) parts.push(`${totBf} date(s) backfilled`);
       if (ckptCnt) parts.push(`${ckptCnt} balance snapshot`);
       showToast({ message: `Imported ${parts.join(", ") || "files"} successfully.` });
-      state.pendingImportFiles = [];
-      state.pendingImportPreviews = [];
-      host.hidden = true;
-      $("csv-file-input").value = "";
+      clearPendingImport();
       await refreshAll();
     } catch (err) {
       showToast({ message: err.message, tone: "danger" });
@@ -3863,7 +3922,11 @@ function wireEvents() {
     dz.classList.remove("drag-over");
     previewCsvFiles(e.dataTransfer?.files);
   });
-  $("csv-file-input").addEventListener("change", (e) => previewCsvFiles(e.target.files));
+  $("csv-file-input").addEventListener("change", (e) => {
+    const files = Array.from(e.target.files || []);
+    e.target.value = "";
+    if (files.length) previewCsvFiles(files);
+  });
 
   $("receipt-file-input").addEventListener("change", async (e) => {
     const file = e.target.files?.[0];

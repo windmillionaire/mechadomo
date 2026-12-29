@@ -642,6 +642,165 @@ def test_internal_context_bridge_for_tax_checkup(tmp_path: Path) -> None:
     assert by_dt_2025["2026-05-01"]["inferred_payment_type"] == "refund"
 
 
+def test_internal_context_bridge_llc_funding_year_scope_archived_and_sample(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    cfg = replace(_make_settings(tmp_path / "real"), internal_context_token="bridge-secret-xyz")
+    app = create_spending_app(cfg)
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    p_acc = client.post(
+        "/api/accounts",
+        json={"name": "Personal Checking", "institution": "Chase", "account_type": "checking", "entity_scope": "personal"},
+    ).json()["account"]
+    llc_active = client.post(
+        "/api/accounts",
+        json={"name": "Active Hobby LLC", "institution": "Chase", "account_type": "checking", "entity_scope": "llc"},
+    ).json()["account"]
+    llc_closed = client.post(
+        "/api/accounts",
+        json={"name": "Closed Legacy LLC", "institution": "Chase", "account_type": "checking", "entity_scope": "llc"},
+    ).json()["account"]
+    assert client.patch(f"/api/accounts/{llc_closed['id']}", json={"archived": True}).status_code == 200
+
+    # 2025 data (should stay strictly isolated to tax_year=2025, not leak into 2026 via trailing 12m fallback)
+    t_2025_out = client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2025-11-10",
+            "merchant_name": "ONLINE TRANSFER TO LLC",
+            "amount_usd": -3000.0,
+            "flow_kind": "transfer",
+            "entity_scope": "personal",
+        },
+    ).json()["transaction"]
+    assert client.patch(f"/api/transactions/{t_2025_out['id']}", json={"transfer_subtype": "llc_funding"}).status_code == 200
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2025-11-15",
+            "merchant_name": "Whole Foods 2025",
+            "amount_usd": -1200.0,
+            "flow_kind": "expense",
+            "entity_scope": "personal",
+        },
+    ).status_code == 200
+
+    # 2026 paired Personal -> LLC funding ($4,200 deduped across both legs) minus $700 LLC draw = $3,500 net
+    t_2026_out = client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-03-04",
+            "merchant_name": "ONLINE TRANSFER TO ACTIVE LLC",
+            "amount_usd": -4200.0,
+            "flow_kind": "transfer",
+            "entity_scope": "personal",
+        },
+    ).json()["transaction"]
+    t_2026_in = client.post(
+        "/api/transactions",
+        json={
+            "account_id": llc_active["id"],
+            "tx_date": "2026-03-04",
+            "merchant_name": "ONLINE TRANSFER FROM PERSONAL",
+            "amount_usd": 4200.0,
+            "flow_kind": "transfer",
+            "entity_scope": "llc",
+        },
+    ).json()["transaction"]
+    t_2026_draw = client.post(
+        "/api/transactions",
+        json={
+            "account_id": llc_active["id"],
+            "tx_date": "2026-06-10",
+            "merchant_name": "OWNER DRAW TO PERSONAL",
+            "amount_usd": -700.0,
+            "flow_kind": "transfer",
+            "entity_scope": "llc",
+        },
+    ).json()["transaction"]
+    assert client.patch(f"/api/transactions/{t_2026_out['id']}", json={"transfer_subtype": "llc_funding"}).status_code == 200
+    assert client.patch(f"/api/transactions/{t_2026_in['id']}", json={"transfer_subtype": "llc_funding"}).status_code == 200
+    assert client.patch(f"/api/transactions/{t_2026_draw['id']}", json={"transfer_subtype": "llc_draw"}).status_code == 200
+
+    # 2026 spending: $1,500 personal baseline + $9,000 personal one-off + $2,400 LLC expense
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-04-01",
+            "merchant_name": "Trader Joes",
+            "amount_usd": -1500.0,
+            "flow_kind": "expense",
+            "entity_scope": "personal",
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": p_acc["id"],
+            "tx_date": "2026-04-05",
+            "merchant_name": "Roof Replacement",
+            "amount_usd": -9000.0,
+            "flow_kind": "expense",
+            "entity_scope": "personal",
+            "is_one_off": True,
+        },
+    ).status_code == 200
+    assert client.post(
+        "/api/transactions",
+        json={
+            "account_id": llc_active["id"],
+            "tx_date": "2026-05-01",
+            "merchant_name": "AWS Cloud",
+            "amount_usd": -2400.0,
+            "flow_kind": "expense",
+            "entity_scope": "llc",
+        },
+    ).status_code == 200
+
+    hdrs = {"Authorization": "Bearer bridge-secret-xyz"}
+    body_2026 = client.get("/internal/context", params={"email": "alice@example.com", "tax_year": 2026}, headers=hdrs).json()
+    assert body_2026["is_sample_data"] is False
+    assert body_2026["llc"]["net_llc_funding_usd"] == 3500.0
+    assert body_2026["llc"]["gross_expenses_usd"] == 2400.0
+    assert body_2026["llc"]["has_llc_account"] is True
+    assert body_2026["llc"]["llc_account_names"] == ["Active Hobby LLC"]
+    # Personal baseline excludes both the $2,400 LLC expense and the $9,000 personal one-off
+    assert body_2026["personal_baseline_spend_usd"] == 1500.0
+
+    # 2025 query uses full_year 2025 window (not trailing 12m anchored in 2026)
+    body_2025 = client.get("/internal/context", params={"email": "alice@example.com", "tax_year": 2025}, headers=hdrs).json()
+    assert body_2025["llc"]["net_llc_funding_usd"] == 3000.0
+    assert body_2025["personal_baseline_spend_usd"] == 1200.0
+
+    # Archiving the remaining LLC account sets has_llc_account=False and clears llc_account_names
+    assert client.patch(f"/api/accounts/{llc_active['id']}", json={"archived": True}).status_code == 200
+    body_archived = client.get("/internal/context", params={"email": "alice@example.com", "tax_year": 2026}, headers=hdrs).json()
+    assert body_archived["llc"]["has_llc_account"] is False
+    assert body_archived["llc"]["llc_account_names"] == []
+
+    # Demo-seeded workspace reports is_sample_data=True and non-zero net_llc_funding_usd
+    demo_cfg = replace(_make_settings(tmp_path / "demo"), internal_context_token="bridge-secret-xyz")
+    demo_app = create_spending_app(demo_cfg)
+    demo_client = TestClient(demo_app)
+    _login(demo_client, "alice@example.com")
+    assert demo_client.post("/api/demo/seed").status_code == 200
+    ov_demo = demo_client.get("/api/overview", params={"scope": "combined", "timeframe": "12m"}).json()
+    demo_year = int(ov_demo["available_years"][0])
+    demo_ctx = demo_client.get(
+        "/internal/context",
+        params={"email": "alice@example.com", "tax_year": demo_year},
+        headers=hdrs,
+    ).json()
+    assert demo_ctx["is_sample_data"] is True
+    assert demo_ctx["llc"]["net_llc_funding_usd"] > 0.0
+
+
 def test_custom_prompt_override_and_sandbox_oauth_isolation(tmp_path: Path, monkeypatch) -> None:
     from app.agent_runner import DockerAgyRunner
     from toolbox_core.overrides import load_custom_prompt

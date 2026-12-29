@@ -582,3 +582,412 @@ def test_suite_switcher_base_domain_local_custom_prompt_and_sandbox_isolation(
     assert (isolated_dir / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
 
 
+def test_generic_csv_column_map_preview_and_commit_api(tmp_path: Path) -> None:
+    client = _make_app(tmp_path)
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    generic_csv = (
+        b"When,PayeeName,Dollars,TaxID\n"
+        b"2026-09-01,Local Food Bank,350.00,12-3456789\n"
+        b'2026-10-15,Clean Water Project,"$1,250.00",98-7654321\n'
+    )
+    column_map = json.dumps(
+        {
+            "entry_kind": "grant",
+            "date": "When",
+            "organization": "PayeeName",
+            "amount": "Dollars",
+            "ein": "TaxID",
+        }
+    )
+
+    # 1. Unmapped preview reports needs_mapping + raw headers
+    prev_raw = client.post(
+        "/api/import/preview",
+        files=[("files", ("custom_giving.csv", generic_csv, "text/csv"))],
+    )
+    assert prev_raw.status_code == 200
+    f0 = prev_raw.json()["files"][0]
+    assert f0["detected_format"] == "unrecognized"
+    assert f0["needs_mapping"] is True
+    assert f0["headers"] == ["When", "PayeeName", "Dollars", "TaxID"]
+
+    # 2. Committing unrecognized CSV without column_map returns HTTP 400
+    bad_commit = client.post(
+        "/api/import/commit",
+        files=[("files", ("custom_giving.csv", generic_csv, "text/csv"))],
+    )
+    assert bad_commit.status_code == 400
+    assert "column mapping" in bad_commit.json()["detail"].lower()
+
+    # 3. Preview with column_map detects mapped_csv and counts new grants
+    prev_mapped = client.post(
+        "/api/import/preview",
+        data={"column_map": column_map},
+        files=[("files", ("custom_giving.csv", generic_csv, "text/csv"))],
+    )
+    assert prev_mapped.status_code == 200
+    fm = prev_mapped.json()["files"][0]
+    assert fm["detected_format"] == "mapped_csv"
+    assert fm["needs_mapping"] is False
+    assert fm["new_grants_count"] == 2
+    assert fm["duplicate_grants_count"] == 0
+    assert set(fm["discovered_orgs"]) == {"Local Food Bank", "Clean Water Project"}
+
+    # 4. Commit with column_map inserts grants + organizations (with normalized EINs)
+    comm = client.post(
+        "/api/import/commit",
+        data={"column_map": column_map},
+        files=[("files", ("custom_giving.csv", generic_csv, "text/csv"))],
+    )
+    assert comm.status_code == 200
+    c0 = comm.json()["files"][0]
+    assert c0["detected_format"] == "mapped_csv"
+    assert c0["grants_inserted"] == 2
+    assert c0["grants_duplicate"] == 0
+
+    grants = client.get("/api/grants").json()
+    assert len(grants) == 2
+    by_org = {g["org_name"]: g for g in grants}
+    assert by_org["Local Food Bank"]["amount_usd"] == 350.0
+    assert by_org["Local Food Bank"]["grant_date"] == "2026-09-01"
+    assert by_org["Clean Water Project"]["amount_usd"] == 1250.0
+    assert by_org["Clean Water Project"]["grant_date"] == "2026-10-15"
+
+    orgs = {o["name"]: o for o in client.get("/api/orgs").json()}
+    assert orgs["Local Food Bank"]["ein"] == "123456789"
+    assert orgs["Clean Water Project"]["ein"] == "987654321"
+
+    # 5. Re-committing same mapped CSV is idempotent (0 inserted, 2 duplicate)
+    comm_dup = client.post(
+        "/api/import/commit",
+        data={"column_map": column_map},
+        files=[("files", ("custom_giving.csv", generic_csv, "text/csv"))],
+    )
+    assert comm_dup.status_code == 200
+    assert comm_dup.json()["files"][0]["grants_inserted"] == 0
+    assert comm_dup.json()["files"][0]["grants_duplicate"] == 2
+
+    # 6. Mixed multi-file commit (recognized Schwab + mapped generic) succeeds cleanly
+    schwab_csv = (
+        b"Requested Date,Status,Charity Name,Amount,Submitted By\n"
+        b'12/05/2026,Approved,Meridian Health Fund,"$400.00",Alex Donor\n'
+    )
+    generic_csv_2 = (
+        b"When,PayeeName,Dollars,TaxID\n"
+        b"2026-11-20,Urban Forestry Guild,600.00,45-1112222\n"
+    )
+    mixed = client.post(
+        "/api/import/commit",
+        data={"column_map": column_map},
+        files=[
+            ("files", ("grants.csv", schwab_csv, "text/csv")),
+            ("files", ("other.csv", generic_csv_2, "text/csv")),
+        ],
+    )
+    assert mixed.status_code == 200
+    mfiles = {r["filename"]: r for r in mixed.json()["files"]}
+    assert mfiles["grants.csv"]["detected_format"] == "schwab_daf_grants"
+    assert mfiles["grants.csv"]["grants_inserted"] == 1
+    assert mfiles["other.csv"]["detected_format"] == "mapped_csv"
+    assert mfiles["other.csv"]["grants_inserted"] == 1
+
+    # 7. Malformed column_map JSON returns HTTP 400
+    malformed = client.post(
+        "/api/import/commit",
+        data={"column_map": "{bad json"},
+        files=[("files", ("custom_giving.csv", generic_csv, "text/csv"))],
+    )
+    assert malformed.status_code == 400
+
+
+def test_frontend_csv_column_map_commit_wiring() -> None:
+    import os
+    import shutil
+    import subprocess
+
+    app_js_path = Path(__file__).resolve().parents[1] / "app" / "static" / "app.js"
+    app_js = app_js_path.read_text(encoding="utf-8")
+
+    # Verify state initialization and auth-gate cleanup in app.js
+    assert "pendingImportColumnMap: null," in app_js
+    assert "clearPendingImport();" in app_js
+
+    node_bin = shutil.which("node")
+    assert node_bin is not None, "node is required to verify frontend CSV commit wiring"
+
+    # Extract the real CSV preview/commit section from app.js and exercise it in Node
+    start_marker = "// ── Multi-File Schwab CSV Dropzone Preview & Commit"
+    end_marker = "// ── Shared Effectiveness Scorecard"
+    start_idx = app_js.index(start_marker)
+    end_idx = app_js.index(end_marker, start_idx)
+    import_section = app_js[start_idx:end_idx]
+
+    harness = r"""
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+
+class FakeElement {
+  constructor(tag) {
+    this.tagName = String(tag).toUpperCase();
+    this.children = [];
+    this.dataset = {};
+    this.style = {};
+    this.listeners = {};
+    this.attrs = {};
+    this.value = "";
+    this.textContent = "";
+    this.innerHTML = "";
+    this.className = "";
+    this.type = "";
+    this.disabled = false;
+    this.hidden = false;
+    this.parentNode = null;
+  }
+  append(...nodes) {
+    for (const n of nodes) {
+      if (n && typeof n === "object") {
+        n.parentNode = this;
+        this.children.push(n);
+      }
+    }
+  }
+  replaceChildren(...nodes) {
+    this.children = [];
+    this.append(...nodes);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
+    this.parentNode = null;
+  }
+  setAttribute(k, v) {
+    this.attrs[k] = String(v);
+  }
+  addEventListener(type, fn) {
+    (this.listeners[type] ||= []).push(fn);
+  }
+  async click() {
+    for (const fn of this.listeners.click || []) {
+      await fn({ target: this, preventDefault() {} });
+    }
+  }
+  querySelectorAll(selector) {
+    const tag = selector.toUpperCase();
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (ch.tagName === tag) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+}
+
+class FakeOption extends FakeElement {
+  constructor(text, value) {
+    super("option");
+    this.textContent = text;
+    this.value = value;
+  }
+}
+
+const domById = {
+  "import-preview-host": new FakeElement("div"),
+  "csv-file-input": new FakeElement("input"),
+};
+const calls = [];
+const toasts = [];
+let refreshCount = 0;
+let failNextCommit = false;
+
+const ctx = {
+  FormData,
+  Option: FakeOption,
+  document: { createElement: (tag) => new FakeElement(tag) },
+  $: (id) => domById[id],
+  escapeHtml: (s) => String(s ?? ""),
+  fmtExactUsd: (n) => `$${Number(n).toFixed(2)}`,
+  showToast: (t) => toasts.push(t),
+  refreshAll: async () => { refreshCount += 1; },
+  state: {
+    pendingImportFiles: [],
+    pendingImportPreviews: [],
+    pendingImportColumnMap: null,
+  },
+  _importPreviewSeq: 0,
+  apiFetch: async (url, opts) => {
+    const fd = opts.body;
+    const files = fd.getAll("files").map((f) => f.name);
+    const columnMapRaw = fd.get("column_map");
+    calls.push({ url, files, columnMapRaw });
+    if (url === "/api/import/preview") {
+      return {
+        files: files.map((name) => {
+          if (name.startsWith("weird")) {
+            if (!columnMapRaw) {
+              return {
+                filename: name,
+                detected_format: "unrecognized",
+                needs_mapping: true,
+                headers: ["When", "PayeeName", "Dollars", "TaxID"],
+                new_grants_count: 0,
+                duplicate_grants_count: 0,
+                new_contributions_count: 0,
+                duplicate_contributions_count: 0,
+                backfill_dates_count: 0,
+                warnings: [],
+              };
+            }
+            return {
+              filename: name,
+              detected_format: "mapped_csv",
+              needs_mapping: false,
+              headers: ["When", "PayeeName", "Dollars", "TaxID"],
+              new_grants_count: 2,
+              duplicate_grants_count: 0,
+              new_contributions_count: 0,
+              duplicate_contributions_count: 0,
+              backfill_dates_count: 0,
+              warnings: [],
+            };
+          }
+          return {
+            filename: name,
+            detected_format: "schwab_daf_grants",
+            needs_mapping: false,
+            headers: ["Requested Date", "Charity Name", "Amount"],
+            new_grants_count: 1,
+            duplicate_grants_count: 0,
+            new_contributions_count: 0,
+            duplicate_contributions_count: 0,
+            backfill_dates_count: 0,
+            warnings: [],
+          };
+        }),
+      };
+    }
+    if (url === "/api/import/commit") {
+      if (failNextCommit) {
+        failNextCommit = false;
+        throw new Error("Simulated transient error");
+      }
+      if (files.some((n) => n.startsWith("weird")) && !columnMapRaw) {
+        throw new Error("unrecognized CSV dialect — provide column mapping in preview first.");
+      }
+      return {
+        files: files.map((name) => ({
+          filename: name,
+          grants_inserted: name.startsWith("weird") ? 2 : 1,
+          contributions_inserted: 0,
+          dates_backfilled: 0,
+          checkpoint_saved: false,
+        })),
+      };
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  },
+};
+
+vm.createContext(ctx);
+vm.runInContext(process.env.IMPORT_SECTION, ctx);
+
+const findBtn = (label) =>
+  domById["import-preview-host"]
+    .querySelectorAll("button")
+    .find((b) => b.textContent === label);
+const plain = (v) => JSON.parse(JSON.stringify(v));
+
+(async () => {
+  const weirdFile = new File(["When,PayeeName,Dollars,TaxID\n2026-09-01,Food Bank,350,12-3456789\n"], "weird.csv", { type: "text/csv" });
+  const schwabFile = new File(["Requested Date,Status,Charity Name,Amount\n12/01/2026,Approved,Meridian,500\n"], "grants.csv", { type: "text/csv" });
+
+  // 1. Initial preview of unrecognized CSV: no column_map, commit disabled
+  await ctx.previewCsvFiles([weirdFile]);
+  assert.equal(calls.at(-1).url, "/api/import/preview");
+  assert.equal(calls.at(-1).columnMapRaw, null);
+  assert.equal(ctx.state.pendingImportColumnMap, null);
+  assert.equal(findBtn("Import Selected Files").disabled, true);
+
+  // 2. Map columns & click "Preview with Column Map"
+  const selects = domById["import-preview-host"].querySelectorAll("select");
+  const byKey = Object.fromEntries(selects.map((s) => [s.dataset.mapKey, s]));
+  byKey.date.value = "When";
+  byKey.organization.value = "PayeeName";
+  byKey.amount.value = "Dollars";
+  byKey.ein.value = "TaxID";
+  await findBtn("Preview with Column Map").click();
+  await new Promise((r) => setImmediate(r));
+
+  const expectedMap = {
+    entry_kind: "grant",
+    date: "When",
+    organization: "PayeeName",
+    amount: "Dollars",
+    ein: "TaxID",
+  };
+  assert.equal(calls.at(-1).url, "/api/import/preview");
+  assert.deepEqual(JSON.parse(calls.at(-1).columnMapRaw), expectedMap);
+  assert.deepEqual(plain(ctx.state.pendingImportColumnMap), expectedMap);
+  assert.equal(findBtn("Import Selected Files").disabled, false);
+
+  // 3. Transient commit failure preserves pendingImportColumnMap so retry succeeds
+  failNextCommit = true;
+  await findBtn("Import Selected Files").click();
+  assert.equal(calls.at(-1).url, "/api/import/commit");
+  assert.deepEqual(JSON.parse(calls.at(-1).columnMapRaw), expectedMap);
+  assert.deepEqual(plain(ctx.state.pendingImportColumnMap), expectedMap);
+  assert.equal(findBtn("Import Selected Files").disabled, false);
+
+  // 4. Retry commit sends files + column_map in FormData and clears state on success
+  await findBtn("Import Selected Files").click();
+  assert.equal(calls.at(-1).url, "/api/import/commit");
+  assert.deepEqual(calls.at(-1).files, ["weird.csv"]);
+  assert.deepEqual(JSON.parse(calls.at(-1).columnMapRaw), expectedMap);
+  assert.deepEqual(plain(ctx.state.pendingImportFiles), []);
+  assert.deepEqual(plain(ctx.state.pendingImportPreviews), []);
+  assert.equal(ctx.state.pendingImportColumnMap, null);
+  assert.equal(domById["import-preview-host"].hidden, true);
+  assert.equal(refreshCount, 1);
+
+  // 5. Cancel clears pendingImportColumnMap
+  await ctx.previewCsvFiles([weirdFile], expectedMap);
+  assert.deepEqual(plain(ctx.state.pendingImportColumnMap), expectedMap);
+  await findBtn("Cancel").click();
+  assert.equal(ctx.state.pendingImportColumnMap, null);
+  assert.deepEqual(plain(ctx.state.pendingImportFiles), []);
+  assert.equal(domById["import-preview-host"].hidden, true);
+
+  // 6. Selecting a new file without cancelling clears previous column_map before preview & commit
+  await ctx.previewCsvFiles([weirdFile], expectedMap);
+  assert.deepEqual(plain(ctx.state.pendingImportColumnMap), expectedMap);
+  await ctx.previewCsvFiles([schwabFile]);
+  assert.equal(ctx.state.pendingImportColumnMap, null);
+  assert.equal(calls.at(-1).columnMapRaw, null);
+  await findBtn("Import Selected Files").click();
+  assert.equal(calls.at(-1).url, "/api/import/commit");
+  assert.deepEqual(calls.at(-1).files, ["grants.csv"]);
+  assert.equal(calls.at(-1).columnMapRaw, null);
+
+  // 7. Mixed batch with one unmapped file keeps Import disabled until mapped
+  await ctx.previewCsvFiles([schwabFile, weirdFile]);
+  assert.equal(findBtn("Import Selected Files").disabled, true);
+})().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
+"""
+
+    proc = subprocess.run(
+        [node_bin, "-e", harness],
+        env={**os.environ, "IMPORT_SECTION": import_section},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"Frontend CSV column_map test failed:\nSTDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+
+
+

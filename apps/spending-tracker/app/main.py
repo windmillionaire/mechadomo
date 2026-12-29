@@ -815,11 +815,6 @@ def create_spending_app(
         all_txs = db.list_transactions(user_id, limit=25000)
         yr_txs = [t for t in all_txs if str(t.get("tx_date") or "").startswith(yr_prefix)]
         user_settings = db.get_settings(user_id)
-        is_sample = bool(yr_txs) and all(
-            str(t.get("source_type") or "").lower() == "sample"
-            or str(t.get("tx_fingerprint") or "").startswith("sample:")
-            for t in yr_txs
-        )
 
         def _infer_tax_jurisdiction(text: str) -> str:
             low = text.lower()
@@ -976,7 +971,7 @@ def create_spending_app(
         llc_account_names = [
             scrub_text(str(a.get("name") or ""))[:80]
             for a in all_accounts
-            if str(a.get("entity_scope") or "") == "llc" and not a.get("is_archived")
+            if str(a.get("entity_scope") or "") == "llc" and not a.get("archived")
         ]
         overview = compute_overview(
             all_transactions=all_txs,
@@ -984,11 +979,19 @@ def create_spending_app(
             categories=db.list_categories(user_id),
             user_settings=user_settings,
             scope="combined",
-            timeframe="year",
+            timeframe="full_year",
             year=yr,
         )
-        tflows = overview.get("transfer_flows") or {}
         kpis = overview.get("kpis") or {}
+        personal_split = (overview.get("entity_split") or {}).get("personal") or {}
+        is_sample = bool(overview.get("is_sample_data")) or (
+            bool(yr_txs)
+            and all(
+                str(t.get("source_type") or "").lower() == "sample"
+                or str(t.get("tx_fingerprint") or "").startswith("sample:")
+                for t in yr_txs
+            )
+        )
         return {
             "found": True,
             "email": norm_email,
@@ -1004,7 +1007,7 @@ def create_spending_app(
             "llc": {
                 "gross_inflows_usd": round(llc_gross_inflows_usd, 2),
                 "gross_expenses_usd": round(llc_gross_expenses_usd, 2),
-                "net_llc_funding_usd": round(float(tflows.get("net_llc_funding_usd") or 0.0), 2),
+                "net_llc_funding_usd": round(float(kpis.get("net_llc_funding_usd") or 0.0), 2),
                 "tx_count": llc_tx_count,
                 "has_inflows": llc_gross_inflows_usd > 0.0,
                 "has_llc_account": len(llc_account_names) > 0,
@@ -1012,7 +1015,7 @@ def create_spending_app(
                 "ca_800_paid": ca_800_paid,
                 "ca_800_paid_date": ca_800_paid_date,
             },
-            "personal_baseline_spend_usd": round(float(kpis.get("baseline_spend_usd") or 0.0), 2),
+            "personal_baseline_spend_usd": round(float(personal_split.get("baseline_usd") or 0.0), 2),
         }
 
     @app.get("/favicon.ico")

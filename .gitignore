@@ -10,6 +10,7 @@ __pycache__/
 .setup/
 catalog.local.json
 data/
+docker/agent.local.Dockerfile
 ops/generated/
 worker/node_modules/
 worker/.wrangler/
