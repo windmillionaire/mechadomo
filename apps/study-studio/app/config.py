@@ -1,3 +1,5 @@
+"""Configuration loader for Study Studio (backed by ``toolbox_core.config.BaseToolboxSettings``)."""
+
 from __future__ import annotations
 
 import logging
@@ -7,12 +9,12 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from dotenv import load_dotenv
-
 from toolbox_core.config import (
     AllowlistPolicyCache,
+    BaseToolboxSettings,
     build_suite_switcher_payload,
     default_activity_file,
+    load_base_settings_kwargs,
     load_catalog_suite_apps,
     touch_activity,
     validate_https_runtime,
@@ -24,7 +26,23 @@ from toolbox_core.runtime import detect_git_release
 
 logger = logging.getLogger("study_studio.config")
 
+APP_KEY = "study"
+APP_NAME = "Study Studio"
+APP_TAGLINE = (
+    "Private family & student AI tutor with Python math verification, "
+    "photo-graded practice tests, and isolated HTML study tools"
+)
+ENV_PREFIX = "STUDY"
+DEFAULT_PORT = 8080
+DEFAULT_ARTIFACT_PORT = 8081
+
 __all__ = [
+    "APP_KEY",
+    "APP_NAME",
+    "APP_TAGLINE",
+    "DEFAULT_ARTIFACT_PORT",
+    "DEFAULT_PORT",
+    "ENV_PREFIX",
     "Settings",
     "derive_suite_app_url",
     "get_suite_apps_for_user",
@@ -88,49 +106,28 @@ def get_suite_apps_for_user(
     )
 
 
-def _csv_emails(raw: str | None) -> frozenset[str]:
+def _safe_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
     if not raw:
-        return frozenset()
-    return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
 
 
 @dataclass(frozen=True)
-class Settings:
-    root_dir: Path
-    data_dir: Path
-    study_origin: str
-    artifact_origin: str
-    wake_origin: str
-    google_oauth_client_id: str
-    app_secret_key: str
-    admin_emails: frozenset[str]
-    member_emails: frozenset[str]
-    gemini_api_key: str
-    member_default_model: str
-    member_default_effort: str
-    admin_default_model: str
-    admin_default_effort: str
-    member_monthly_token_limit: int
-    admin_gemini_dir: Path
-    agent_image: str
-    sandbox_network: str
-    activity_touch_path: Path
-    dev_bypass_email: str
-    member_monthly_usd_limit: float = 0.0
-    app_monthly_token_limit: int = 0
-    app_monthly_usd_limit: float = 0.0
+class Settings(BaseToolboxSettings):
+    """Study Studio settings extending ``BaseToolboxSettings`` with dual-server artifact isolation and model routing."""
+
+    root_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parents[1])
+    artifact_origin: str = "http://127.0.0.1:8081"
+    artifact_port: int = DEFAULT_ARTIFACT_PORT
     admin_chat_model: str = ""
     admin_heavy_model: str = ""
     member_chat_model: str = ""
     member_heavy_model: str = ""
-    admin_auth_mode: str = "antigravity"
-    sentry_backend_dsn: str = ""
     sentry_frontend_dsn: str = ""
-    sentry_environment: str = "development"
-    sentry_release: str = "study-studio@0.1.0"
-    allowlist_file: Path | None = None
-    base_domain: str = ""
-    _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         cache = AllowlistPolicyCache(
@@ -154,16 +151,12 @@ class Settings:
         object.__setattr__(self, "_policy_cache", cache)
 
     @property
-    def db_path(self) -> Path:
-        return self.data_dir / "studio.db"
+    def study_origin(self) -> str:
+        return self.origin
 
     @property
-    def users_dir(self) -> Path:
-        return self.data_dir / "users"
-
-    @property
-    def secure_cookies(self) -> bool:
-        return self.study_origin.startswith("https://")
+    def activity_touch_path(self) -> Path:
+        return self.activity_file
 
     @property
     def has_wake_hub(self) -> bool:
@@ -177,9 +170,6 @@ class Settings:
     def effective_allowlists(self) -> tuple[frozenset[str], frozenset[str]]:
         return self._policy_cache.effective_allowlists()
 
-    def effective_limits(self) -> dict[str, int | float]:
-        return self._policy_cache.effective_limits()
-
     def effective_model_defaults(self) -> dict[str, str]:
         p = self._policy_cache.get_policy()
         defaults = self._policy_cache.effective_model_defaults()
@@ -190,7 +180,10 @@ class Settings:
             ),
         }
 
-    def resolve_auto_model(self, role: str, workflow: str = "chat") -> str:
+    def resolve_auto_model(self, role: str, workflow: str = "chat", requested: str = "") -> str:
+        req = (requested or "").strip()
+        if req and req.lower() not in {"auto", "default"}:
+            return req
         defaults = self.effective_model_defaults()
         is_admin_sub = role == "admin" and self.admin_auth_mode != "api_key"
         if is_admin_sub:
@@ -203,9 +196,6 @@ class Settings:
             return defaults["member_chat"]
         return defaults["member_heavy"]
 
-    def role_for_email(self, email: str) -> str | None:
-        return self._policy_cache.role_for_email(email)
-
     def validate_runtime(self) -> None:
         validate_https_runtime(
             self.app_secret_key,
@@ -217,62 +207,60 @@ class Settings:
 
 def load_settings(root_dir: Path | None = None) -> Settings:
     root = (root_dir or Path(__file__).resolve().parents[1]).resolve()
-    env_file = root / ".env"
-    if env_file.is_file():
-        load_dotenv(env_file, override=False)
+    base_kwargs = load_base_settings_kwargs(
+        APP_KEY,
+        APP_NAME,
+        APP_TAGLINE,
+        ENV_PREFIX,
+        DEFAULT_PORT,
+        app_dir=root,
+        default_admin_auth_mode="antigravity",
+        default_db_filename="studio.db",
+        ensure_data_dir=True,
+    )
 
-    data_dir = Path(os.environ.get("STUDY_DATA_DIR") or (root / "data")).expanduser().resolve()
+    studio_port = _safe_int_env("STUDIO_PORT", int(base_kwargs["port"]))
+    artifact_port = _safe_int_env("ARTIFACT_PORT", DEFAULT_ARTIFACT_PORT)
+    base_kwargs["port"] = studio_port
+    if not os.environ.get("STUDY_ORIGIN", "").strip():
+        base_kwargs["origin"] = f"http://127.0.0.1:{studio_port}"
+
+    data_dir = Path(base_kwargs["data_dir"]).expanduser().resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "users").mkdir(parents=True, exist_ok=True)
+    base_kwargs["data_dir"] = data_dir
+    if not (os.environ.get("STUDY_DB_PATH") or os.environ.get("DB_PATH")):
+        base_kwargs["db_path"] = data_dir / "studio.db"
 
-    raw_admin_auth = os.environ.get("ADMIN_AUTH_MODE", "antigravity").strip().lower()
-    admin_auth_mode = "api_key" if raw_admin_auth in {"api_key", "api-key", "gemini"} else "antigravity"
     raw_activity = os.environ.get("STUDY_ACTIVITY_FILE", "").strip()
+    if not raw_activity:
+        base_kwargs["activity_file"] = default_activity_file("study-studio")
+
+    if not os.environ.get("ADMIN_GEMINI_DIR", "").strip():
+        base_kwargs["admin_gemini_dir"] = (Path.home() / ".gemini-study-admin").expanduser()
+
+    base_kwargs["admin_default_model"] = os.environ.get("ADMIN_DEFAULT_MODEL", "").strip()
+    base_kwargs["member_default_model"] = os.environ.get("MEMBER_DEFAULT_MODEL", "").strip()
+
+    origin = str(base_kwargs["origin"])
+    base_kwargs["sentry_environment"] = os.environ.get("SENTRY_ENVIRONMENT", "").strip() or (
+        "production" if origin.startswith("https://") else "development"
+    )
+    base_kwargs["sentry_release"] = detect_git_release("study-studio", root)
+
+    artifact_origin = os.environ.get(
+        "ARTIFACT_ORIGIN",
+        f"http://127.0.0.1:{artifact_port}",
+    ).strip().rstrip("/")
 
     return Settings(
+        **base_kwargs,
         root_dir=root,
-        data_dir=data_dir,
-        study_origin=os.environ.get("STUDY_ORIGIN", "http://127.0.0.1:8080").rstrip("/"),
-        artifact_origin=os.environ.get("ARTIFACT_ORIGIN", "http://127.0.0.1:8081").rstrip("/"),
-        wake_origin=os.environ.get("WAKE_ORIGIN", "").rstrip("/"),
-        base_domain=os.environ.get("BASE_DOMAIN", "").strip(),
-        google_oauth_client_id=os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
-        app_secret_key=os.environ.get("APP_SECRET_KEY", "dev-insecure-change-me").strip(),
-        admin_emails=_csv_emails(os.environ.get("ADMIN_EMAILS")),
-        member_emails=_csv_emails(os.environ.get("MEMBER_EMAILS")),
-        gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
-        member_default_model=os.environ.get("MEMBER_DEFAULT_MODEL", "").strip(),
-        member_default_effort=os.environ.get("MEMBER_DEFAULT_EFFORT", "high").strip(),
-        admin_default_model=os.environ.get("ADMIN_DEFAULT_MODEL", "").strip(),
-        admin_default_effort=os.environ.get("ADMIN_DEFAULT_EFFORT", "high").strip(),
-        member_monthly_token_limit=int(os.environ.get("MEMBER_MONTHLY_TOKEN_LIMIT", "0") or "0"),
-        member_monthly_usd_limit=float(os.environ.get("MEMBER_MONTHLY_USD_LIMIT", "0") or "0"),
-        app_monthly_token_limit=int(os.environ.get("APP_MONTHLY_TOKEN_LIMIT", "0") or "0"),
-        app_monthly_usd_limit=float(os.environ.get("APP_MONTHLY_USD_LIMIT", "0") or "0"),
+        artifact_origin=artifact_origin,
+        artifact_port=artifact_port,
         admin_chat_model=os.environ.get("ADMIN_CHAT_MODEL", "").strip(),
         admin_heavy_model=os.environ.get("ADMIN_HEAVY_MODEL", "").strip(),
         member_chat_model=os.environ.get("MEMBER_CHAT_MODEL", "").strip(),
         member_heavy_model=os.environ.get("MEMBER_HEAVY_MODEL", "").strip(),
-        admin_gemini_dir=Path(
-            os.environ.get("ADMIN_GEMINI_DIR", str(Path.home() / ".gemini-study-admin"))
-        ).expanduser(),
-        admin_auth_mode=admin_auth_mode,
-        agent_image=os.environ.get("STUDY_AGENT_IMAGE", "study-agent:latest").strip(),
-        sandbox_network=os.environ.get("STUDY_SANDBOX_NETWORK", "study_sandbox_net").strip(),
-        activity_touch_path=Path(raw_activity).expanduser()
-        if raw_activity
-        else default_activity_file("study-studio"),
-        dev_bypass_email=os.environ.get("STUDY_DEV_BYPASS_EMAIL", "").strip().lower(),
-        sentry_backend_dsn=os.environ.get("SENTRY_BACKEND_DSN", "").strip(),
         sentry_frontend_dsn=os.environ.get("SENTRY_FRONTEND_DSN", "").strip(),
-        sentry_environment=(
-            os.environ.get("SENTRY_ENVIRONMENT", "").strip()
-            or ("production" if os.environ.get("STUDY_ORIGIN", "").startswith("https://") else "development")
-        ),
-        sentry_release=detect_git_release("study-studio", root),
-        allowlist_file=(
-            Path(raw_allowlist).expanduser()
-            if (raw_allowlist := os.environ.get("ALLOWLIST_FILE", "").strip())
-            else None
-        ),
     )

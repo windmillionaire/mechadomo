@@ -1,0 +1,453 @@
+"""Topic CRUD, search, autofill extraction, artifact deletion, and transcript export routes."""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
+
+from app.config import Settings
+from app.db import utc_now
+from app.prompts import DEFAULT_STUDY_LEVEL, STUDY_LEVELS, ensure_topic_workspace, normalize_study_level
+from app.routes.deps import (
+    default_model_for,
+    delete_topic_artifact,
+    get_artifact_signer,
+    get_current_user,
+    get_db,
+    get_runner,
+    get_settings,
+    require_csrf,
+)
+from app.routes.schemas import TopicCreateRequest, TopicUpdateRequest
+from app.uploads import discover_artifacts
+from toolbox_core.gemini_extract import register_extract_endpoint
+from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
+
+router = APIRouter()
+
+_SAFE_EXPORT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_LEADING_FILLER_RE = re.compile(
+    r"^(?:(?:hi|hey|hello|please|can you|could you|would you|help me|i need help with|i want to|"
+    r"walk me through|explain|review|summarize|build|create|make|generate|write)\b[\s,:-]*)+",
+    re.IGNORECASE,
+)
+_GENERIC_FILENAME_RE = re.compile(
+    r"^(?:image|photo|img|screenshot|pasted[-_ ]?(?:image|note)?)[-_ ]*\d*$",
+    re.IGNORECASE,
+)
+
+_TOPIC_EXTRACT_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING"},
+        "level": {
+            "type": "STRING",
+            "enum": [lid for lid, _, _ in STUDY_LEVELS],
+        },
+        "description": {"type": "STRING"},
+    },
+    "required": ["title", "level", "description"],
+}
+
+_TOPIC_EXTRACT_PROMPT = (
+    "You extract a concise study topic outline from pasted syllabus text, homework or exam notes, "
+    "URLs, or an uploaded photo/PDF. Return JSON matching the schema with: "
+    "(1) title: clear, concise study topic title (max 80 characters, no surrounding quotes); "
+    "(2) level: best-matching academic level from elementary, middle, high_school, college, graduate; "
+    "(3) description: crisp 1-2 sentence study focus or goals summary (max 240 characters)."
+)
+
+
+def infer_topic_title(prompt: str = "", filenames: list[str] | None = None) -> str:
+    """Deterministically derive a concise topic title from the first prompt or filename."""
+    cleaned_chars = re.sub(r"[`*_#>[\]()]+", " ", prompt or "")
+    segments = [
+        " ".join(seg.split()).strip()
+        for seg in re.split(r"[\r\n?!.]+", cleaned_chars)
+    ]
+    segments = [s for s in segments if s]
+    if segments:
+        first_line = segments[0]
+        cleaned = _LEADING_FILLER_RE.sub("", first_line).strip(" :-–—\"'")
+        candidate = cleaned if len(cleaned) >= 4 else first_line
+        if len(candidate) > 56:
+            cut = candidate[:56].rsplit(" ", 1)[0].strip(" ,;:-")
+            candidate = (cut or candidate[:56]).strip() + "…"
+        if candidate:
+            return candidate[0].upper() + candidate[1:]
+
+    for fname in filenames or []:
+        stem = Path(str(fname or "")).stem.strip()
+        if not stem or _GENERIC_FILENAME_RE.match(stem):
+            continue
+        pretty = " ".join(re.sub(r"[-_]+", " ", stem).split()).strip()
+        if pretty:
+            return pretty[:56].title() if pretty.islower() else pretty[:56]
+
+    return "Study Session"
+
+
+def _slugify_filename(text: str, fallback: str = "topic") -> str:
+    cleaned = _SAFE_EXPORT_NAME_RE.sub("-", (text or "").strip().lower()).strip(".-_")[:64]
+    return cleaned or fallback
+
+
+def _render_topic_markdown(
+    topic: dict[str, Any],
+    turns: list[dict[str, Any]],
+    uploads: list[dict[str, Any]],
+    *,
+    pinned_only: bool = False,
+) -> str:
+    heading = f"# {topic['title']} — Pinned Cheat Sheet" if pinned_only else f"# {topic['title']}"
+    lines: list[str] = [heading]
+    meta_bits = [f"Level: {topic.get('level') or DEFAULT_STUDY_LEVEL}"]
+    if topic.get("updated_at"):
+        meta_bits.append(f"Updated: {topic['updated_at']}")
+    meta_bits.append(f"Exported: {utc_now()}")
+    lines.append("")
+    lines.append(" · ".join(meta_bits))
+    if (topic.get("description") or "").strip():
+        lines.append("")
+        lines.append(f"> {topic['description'].strip()}")
+    if uploads and not pinned_only:
+        lines.append("")
+        lines.append("## Uploaded Files")
+        for u in uploads:
+            lines.append(f"- `{u['filename']}` ({u.get('original_name') or u['filename']})")
+    lines.append("")
+    lines.append("## Pinned Explanations & Formulas" if pinned_only else "## Conversation")
+    if not turns:
+        lines.append("")
+        lines.append("_No pinned turns yet._" if pinned_only else "_No turns recorded yet._")
+    for idx, t in enumerate(turns, start=1):
+        lines.append("")
+        header = f"### Pinned #{idx}" if pinned_only else f"### Turn {idx}"
+        if t.get("created_at"):
+            header += f" — {t['created_at']}"
+        lines.append(header)
+        turn_meta: list[str] = []
+        if t.get("model"):
+            turn_meta.append(f"Model: `{t['model']}`")
+        if t.get("duration_seconds"):
+            turn_meta.append(f"{float(t['duration_seconds']):.1f}s")
+        tok_total = int(t.get("input_tokens") or 0) + int(t.get("output_tokens") or 0)
+        if tok_total:
+            turn_meta.append(f"{tok_total:,} tokens")
+        if turn_meta:
+            lines.append(f"*{' · '.join(turn_meta)}*")
+        lines.append("")
+        lines.append("#### Prompt")
+        attachments = t.get("attachments") or []
+        if attachments:
+            lines.append("Attachments: " + ", ".join(f"`{a}`" for a in attachments))
+            lines.append("")
+        lines.append((t.get("user_prompt") or "").strip())
+        lines.append("")
+        lines.append("#### Response")
+        if t.get("response_md"):
+            lines.append(str(t["response_md"]).strip())
+        elif t.get("error"):
+            lines.append(f"**Error:** {t['error']}")
+        else:
+            lines.append("_(No response recorded)_")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def register_topic_extract_route(
+    app: FastAPI,
+    *,
+    settings: Settings,
+    current_user_fn: Callable[[Request, Response], dict[str, Any]],
+) -> None:
+    """Register ``POST /api/topics/extract`` with CSRF protection and study-level normalization."""
+
+    def _extract_user(request: Request, response: Response) -> dict[str, Any]:
+        user = current_user_fn(request, response)
+        require_csrf(request)
+        return user
+
+    def _postprocess_topic_extract(raw_fields: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+        user_default_level = normalize_study_level(user.get("default_level"))
+        title = " ".join(str(raw_fields.get("title") or "").split())[:120]
+        description = " ".join(str(raw_fields.get("description") or "").split())[:240]
+        level = normalize_study_level(raw_fields.get("level"), default=user_default_level)
+        return {
+            "title": title,
+            "level": level,
+            "description": description,
+        }
+
+    register_extract_endpoint(
+        app,
+        "/api/topics/extract",
+        schema=_TOPIC_EXTRACT_SCHEMA,
+        system_prompt=_TOPIC_EXTRACT_PROMPT,
+        get_current_user=_extract_user,
+        postprocess=_postprocess_topic_extract,
+        api_key_getter=lambda: settings.gemini_api_key,
+    )
+
+
+@router.get("/api/topics")
+def list_topics(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    return {"topics": db.list_topics(user["id"])}
+
+
+@router.get("/api/search")
+def search_content(
+    request: Request,
+    q: str = Query(default=""),
+    limit: int = Query(default=20, ge=1, le=50),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    db = get_db(request)
+    return db.search_user_content(user["id"], q, limit=limit)
+
+
+@router.post("/api/topics", dependencies=[Depends(require_csrf)])
+def create_topic(
+    request: Request,
+    body: TopicCreateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    default_model = default_model_for(cfg, user)
+    default_effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
+    user_default_level = normalize_study_level(user.get("default_level"))
+    level = normalize_study_level(body.level, default=user_default_level) if body.level else user_default_level
+    resolved_title = body.title.strip() or infer_topic_title(body.prompt, body.filenames)
+    topic = db.create_topic(
+        user_id=user["id"],
+        title=resolved_title,
+        description=body.description,
+        model=body.model or default_model,
+        effort=body.effort or default_effort,
+        level=level,
+    )
+    db.set_user_default_level(user["id"], level)
+    ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic["id"],
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic["level"],
+    )
+    return {"topic": topic}
+
+
+@router.get("/api/topics/{topic_id}")
+def get_topic_detail(
+    request: Request,
+    topic_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    artifact_signer = get_artifact_signer(request)
+    agent_runner = get_runner(request)
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    topic_dir = ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+    )
+    artifact_token = artifact_signer.sign_artifact_scope(user["id"], topic_id)
+    return {
+        "topic": topic,
+        "turns": db.list_turns(topic_id),
+        "uploads": db.list_uploads(topic_id),
+        "artifacts": discover_artifacts(topic_dir),
+        "artifact_token": artifact_token,
+        "artifact_origin": cfg.artifact_origin,
+        "running": agent_runner.is_running(topic_id),
+    }
+
+
+@router.patch("/api/topics/{topic_id}", dependencies=[Depends(require_csrf)])
+def patch_topic(
+    request: Request,
+    topic_id: str,
+    body: TopicUpdateRequest,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    normalized_level = normalize_study_level(body.level) if body.level is not None else None
+    topic = db.update_topic(
+        topic_id,
+        user["id"],
+        title=body.title,
+        description=body.description,
+        model=body.model,
+        effort=body.effort,
+        level=normalized_level,
+    )
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    if normalized_level is not None:
+        db.set_user_default_level(user["id"], normalized_level)
+    ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+    )
+    return {"topic": topic}
+
+
+@router.delete("/api/topics/{topic_id}", dependencies=[Depends(require_csrf)])
+async def delete_topic(
+    request: Request,
+    topic_id: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, bool]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    agent_runner = get_runner(request)
+    if not db.get_topic(topic_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    if agent_runner.is_running(topic_id):
+        await agent_runner.cancel(topic_id)
+    if not db.delete_topic(topic_id, user["id"]):
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    topic_dir = (cfg.users_dir / user["id"] / "topics" / topic_id).resolve()
+    if topic_dir.is_dir():
+        shutil.rmtree(topic_dir, ignore_errors=True)
+    return {"ok": True}
+
+
+@router.delete("/api/topics/{topic_id}/artifacts/{slug}", dependencies=[Depends(require_csrf)])
+def delete_artifact(
+    request: Request,
+    topic_id: str,
+    slug: str,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    db = get_db(request)
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    topic_dir = ensure_topic_workspace(
+        cfg.users_dir,
+        user["id"],
+        topic_id,
+        topic_title=topic["title"],
+        topic_description=topic["description"],
+        topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
+    )
+    if not delete_topic_artifact(topic_dir, slug, require_practice_test=False):
+        raise HTTPException(status_code=404, detail="Artifact not found.")
+    return {"ok": True, "slug": slug, "artifacts": discover_artifacts(topic_dir)}
+
+
+@router.get("/api/topics/{topic_id}/export")
+def export_topic(
+    request: Request,
+    topic_id: str,
+    export_format: str = Query(default="md", alias="format"),
+    pinned_only: bool = Query(default=False),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    db = get_db(request)
+    topic = db.get_topic(topic_id, user["id"])
+    if not topic:
+        raise HTTPException(status_code=404, detail="Topic not found.")
+    turns = db.list_turns(topic_id, pinned_only=pinned_only)
+    uploads = db.list_uploads(topic_id)
+    today = today_iso_in_tz(resolve_request_tz(request))
+    slug = _slugify_filename(topic["title"], fallback=topic_id)
+    suffix = "-pinned" if pinned_only else ""
+    fmt = (export_format or "md").strip().lower()
+    if fmt == "json":
+        payload = {
+            "schema_version": 1,
+            "app": "study",
+            "exported_at": utc_now(),
+            "pinned_only": pinned_only,
+            "user": {"id": user["id"], "email": user["email"]},
+            "data": {
+                "topic": topic,
+                "turns": turns,
+                "uploads": uploads,
+            },
+        }
+        return Response(
+            content=json.dumps(payload, indent=2, ensure_ascii=False),
+            media_type="application/json; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="study-{slug}{suffix}-{today}.json"',
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    if fmt != "md":
+        raise HTTPException(status_code=400, detail="Unsupported export format. Use 'md' or 'json'.")
+    md_content = _render_topic_markdown(topic, turns, uploads, pinned_only=pinned_only)
+    return Response(
+        content=md_content,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="study-{slug}{suffix}-{today}.md"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/api/export")
+def export_user_data(
+    request: Request,
+    export_format: str = Query(default="json", alias="format"),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> Response:
+    db = get_db(request)
+    if (export_format or "json").strip().lower() != "json":
+        raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json'.")
+    topics = db.list_topics(user["id"])
+    exported_topics = [
+        {
+            **t,
+            "turns": db.list_turns(t["id"]),
+            "uploads": db.list_uploads(t["id"]),
+        }
+        for t in topics
+    ]
+    today = today_iso_in_tz(resolve_request_tz(request))
+    payload = {
+        "schema_version": 1,
+        "app": "study",
+        "exported_at": utc_now(),
+        "user": {"id": user["id"], "email": user["email"]},
+        "data": {"topics": exported_topics},
+    }
+    return Response(
+        content=json.dumps(payload, indent=2, ensure_ascii=False),
+        media_type="application/json; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="study-export-{today}.json"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )

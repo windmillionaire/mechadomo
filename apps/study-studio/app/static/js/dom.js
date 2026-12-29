@@ -1,0 +1,483 @@
+import {
+  focusIfFinePointer,
+  initPaneResizer,
+  rafThrottle,
+  swapPanel,
+} from "toolbox-ui";
+import { state, truncateAtWord } from "./state.js";
+
+const $ = (id) => document.getElementById(id);
+
+export const els = {
+  authView: $("auth-view"),
+  authError: $("auth-error"),
+  googleSlot: $("google-signin-slot"),
+  appShell: $("app-shell"),
+  workspace: document.querySelector(".workspace"),
+  sidebar: $("sidebar"),
+  sidebarToggleBtn: $("sidebar-toggle-btn"),
+  drawerClose: $("drawer-close"),
+  drawerScrim: $("drawer-scrim"),
+  paneResizer: $("pane-resizer"),
+  activeTopicTitle: $("active-topic-title"),
+  suiteMenu: $("suite-menu"),
+  shortcutsDialog: $("shortcuts-dialog"),
+  newTopicBtn: $("new-topic-btn"),
+  mobileNewTopicBtn: $("mobile-new-topic-btn"),
+  emptyNewTopicBtn: $("empty-new-topic-btn"),
+  topicSearchInput: $("topic-search-input"),
+  topicList: $("topic-list"),
+  searchResultsPanel: $("search-results-panel"),
+  sidebarActiveTopicGroup: $("sidebar-active-topic-group"),
+  sidebarActiveTopicName: $("sidebar-active-topic-name"),
+  sidebarActiveTopicDesc: $("sidebar-active-topic-desc"),
+  exportTopicBtn: $("export-topic-btn"),
+  printTopicBtn: $("print-topic-btn"),
+  sidebarTestsSection: $("sidebar-tests-section"),
+  sidebarTestMastery: $("sidebar-test-mastery"),
+  sidebarTestList: $("sidebar-test-list"),
+  newTestBtn: $("new-test-btn"),
+  sidebarArtifactsSection: $("sidebar-artifacts-section"),
+  newArtifactBtn: $("new-artifact-btn"),
+  newArtifactPopover: $("new-artifact-popover"),
+  sidebarArtifactList: $("sidebar-artifact-list"),
+  sidebarFilesSection: $("sidebar-files-section"),
+  sidebarUploadBtn: $("sidebar-upload-btn"),
+  uploadList: $("upload-list"),
+  quotaMeter: $("quota-meter"),
+  quotaMeterLabel: $("quota-meter-label"),
+  quotaMeterValue: $("quota-meter-value"),
+  quotaBarTrack: $("quota-bar-track"),
+  quotaBarFill: $("quota-bar-fill"),
+  topicBar: $("topic-bar"),
+  pinnedTurnsBtn: $("pinned-turns-btn"),
+  pinnedTurnsCount: $("pinned-turns-count"),
+  pinnedTurnsPopover: $("pinned-turns-popover"),
+  pinnedTurnsList: $("pinned-turns-list"),
+  exportPinnedBtn: $("export-pinned-btn"),
+  openStudyToolsBtn: $("open-study-tools-btn"),
+  modelSelect: $("model-select"),
+  levelSelect: $("level-select"),
+  effortSelect: $("effort-select"),
+  renameTopicBtn: $("rename-topic-btn"),
+  deleteTopicBtn: $("delete-topic-btn"),
+  emptyState: $("empty-state"),
+  chatPane: document.querySelector(".chat-pane"),
+  chatScroll: $("chat-scroll"),
+  starterCards: $("starter-cards"),
+  turnList: $("turn-list"),
+  bgRunningBanner: $("bg-running-banner"),
+  bgRunningText: $("bg-running-text"),
+  bgRunningElapsed: $("bg-running-elapsed"),
+  composer: $("composer"),
+  pendingAttachments: $("pending-attachments"),
+  attachmentQuickActions: $("attachment-quick-actions"),
+  promptInput: $("prompt-input"),
+  cameraBtn: $("camera-btn"),
+  attachBtn: $("attach-btn"),
+  cameraInput: $("camera-input"),
+  fileInput: $("file-input"),
+  uploadStatus: $("upload-status"),
+  sendBtn: $("send-btn"),
+  stopBtn: $("stop-btn"),
+  artifactTabs: $("artifact-tabs"),
+  artifactAttachBtn: $("artifact-attach-btn"),
+  artifactDownloadBtn: $("artifact-download-btn"),
+  artifactPrintBtn: $("artifact-print-btn"),
+  artifactExpandBtn: $("artifact-expand-btn"),
+  artifactReloadBtn: $("artifact-reload-btn"),
+  artifactCollapseBtn: $("artifact-collapse-btn"),
+  artifactEmpty: $("artifact-empty"),
+  artifactCreateChips: $("artifact-create-chips"),
+  artifactFrame: $("artifact-frame"),
+  selectionAskPopover: $("selection-ask-popover"),
+  mobileArtifactCount: $("mobile-artifact-count"),
+  mobileFilesCount: $("mobile-files-count"),
+  topicDialog: $("topic-dialog"),
+  topicForm: $("topic-form"),
+  topicDialogTitle: $("topic-dialog-title"),
+  topicDialogClose: $("topic-dialog-close"),
+  topicCancelBtn: $("topic-cancel-btn"),
+  topicTitleInput: $("topic-title-input"),
+  topicLevelSelect: $("topic-level-select"),
+  topicDescInput: $("topic-desc-input"),
+  practiceTestDialog: $("practice-test-dialog"),
+  practiceTestDialogTopic: $("practice-test-dialog-topic"),
+  testCountSelect: $("test-count-select"),
+  testDifficultySelect: $("test-difficulty-select"),
+  testMixSelect: $("test-mix-select"),
+  testFocusInput: $("test-focus-input"),
+  usageDialog: $("usage-dialog"),
+  usageDialogClose: $("usage-dialog-close"),
+  usageMonthSelect: $("usage-month-select"),
+  usageExportCsvBtn: $("usage-export-csv-btn"),
+  usageTableWrap: $("usage-table-wrap"),
+};
+
+export function setCountBadge(el, count) {
+  if (!el) return;
+  const n = Math.max(0, Number(count) || 0);
+  const inner = el.querySelector("span");
+  if (inner) inner.textContent = String(n);
+  else el.textContent = String(n);
+  el.hidden = n === 0;
+}
+
+export function setBtnLabel(btn, text) {
+  if (!btn) return;
+  const span = btn.querySelector("span");
+  if (span) span.textContent = text;
+  else btn.textContent = text;
+}
+
+export function previewUrl(relPath, cacheBust = "", { embed = false } = {}) {
+  if (!state.artifactToken || !relPath) return "";
+  const base = `${state.artifactOrigin}/p/${encodeURIComponent(state.artifactToken)}/${relPath}`;
+  const params = new URLSearchParams();
+  if (embed) params.set("embed", "1");
+  if (cacheBust) params.set("v", String(cacheBust));
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+export function setArtifactExpanded(expanded) {
+  els.appShell.classList.toggle("artifact-expanded", expanded);
+  setBtnLabel(els.artifactExpandBtn, expanded ? "Split view" : "Expand");
+  els.artifactExpandBtn.setAttribute("aria-pressed", String(expanded));
+}
+
+export function setArtifactPaneCollapsed(collapsed) {
+  const next = Boolean(collapsed);
+  if (next && els.appShell.classList.contains("artifact-expanded")) {
+    setArtifactExpanded(false);
+  }
+  els.workspace.classList.toggle("artifact-collapsed", next);
+}
+
+export function setDrawerOpen(open) {
+  const isTablet = window.innerWidth <= 1180;
+  if (!isTablet) return;
+  if (open && window.innerWidth <= 960 && els.workspace.dataset.mobileView === "files") {
+    return;
+  }
+  const wasOpen = els.workspace.classList.contains("drawer-open");
+  els.workspace.classList.toggle("drawer-open", open);
+  els.drawerScrim.hidden = !open;
+  els.sidebarToggleBtn?.setAttribute("aria-expanded", String(open));
+  if (!open && wasOpen) {
+    focusIfFinePointer(els.sidebarToggleBtn);
+  }
+}
+
+export function setMobileView(panel) {
+  setDrawerOpen(false);
+  const changed = els.workspace.dataset.mobileView !== panel;
+  const apply = () => {
+    els.workspace.dataset.mobileView = panel;
+    els.appShell.classList.toggle("mobile-view-files", panel === "files");
+    for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
+      const active = btn.dataset.mobilePanel === panel;
+      btn.classList.toggle("active", active);
+      if (active) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
+      }
+    }
+  };
+  if (changed && window.innerWidth <= 960) {
+    const targetPane =
+      panel === "files"
+        ? els.sidebar
+        : panel === "artifact"
+          ? els.workspace.querySelector(".artifact-pane")
+          : els.chatPane;
+    targetPane?.removeAttribute("data-tb-reveal");
+    swapPanel(els.workspace, apply, { revealSelector: ".tb-panel-swap" });
+    if (targetPane && !targetPane.hasAttribute("data-tb-reveal")) {
+      const cleanup = () => targetPane.removeAttribute("data-tb-reveal");
+      targetPane.addEventListener("animationend", cleanup, { once: true });
+      targetPane.addEventListener("animationcancel", cleanup, { once: true });
+      targetPane.setAttribute("data-tb-reveal", "");
+    }
+  } else {
+    apply();
+  }
+}
+
+export function updateComposerPlaceholder() {
+  if (!state.activeTopic) {
+    els.promptInput.placeholder = "Ask a question, paste an image, or request a study helper…";
+    return;
+  }
+  const { text: shortTitle, truncated } = truncateAtWord(state.activeTopic.title || "this topic", 34);
+  els.promptInput.placeholder = state.turns.length > 0
+    ? (truncated ? `Reply in "${shortTitle}"` : `Reply in "${shortTitle}"…`)
+    : `Ask in "${shortTitle}" — question, photo, or study tool…`;
+}
+
+export function syncComposerBusyControls() {
+  const busy = Boolean(state.streaming || state.bgRunning || state.creatingTopic);
+  els.sendBtn.disabled = busy;
+  for (const chip of document.querySelectorAll("[data-attach-action]")) {
+    chip.disabled = busy;
+  }
+}
+
+export function syncRetryButtonsState() {
+  const busy = state.streaming || state.bgRunning;
+  for (const btn of els.turnList.querySelectorAll(".chat-retry-btn")) {
+    btn.disabled = busy;
+  }
+}
+
+export function syncEffortVisibility() {
+  const wrap = els.effortSelect.closest(".inline-control");
+  if (!wrap) return;
+  const val = els.modelSelect.value || "";
+  const hasTier = !val || /-(low|medium|high|xhigh)$/.test(val);
+  wrap.hidden = hasTier;
+}
+
+export function renderModelOptions(models, defaultModel) {
+  els.modelSelect.replaceChildren();
+  const list = [
+    { id: "", label: "Auto (by task)" },
+    ...(Array.isArray(models) ? models : []),
+  ];
+  for (const m of list) {
+    const opt = document.createElement("option");
+    opt.value = m.id;
+    opt.textContent = m.label;
+    els.modelSelect.append(opt);
+  }
+  const target = defaultModel && list.some((m) => m.id === defaultModel) ? defaultModel : "";
+  els.modelSelect.value = target;
+  syncEffortVisibility();
+}
+
+export function renderLevelOptions(levels, defaultLevel) {
+  const list = Array.isArray(levels) && levels.length
+    ? levels
+    : [
+      { id: "elementary", label: "Elementary" },
+      { id: "middle", label: "Jr High / Middle School" },
+      { id: "high_school", label: "High School" },
+      { id: "college", label: "College" },
+      { id: "graduate", label: "Grad / Research" },
+    ];
+  for (const sel of [els.levelSelect, els.topicLevelSelect]) {
+    sel.replaceChildren();
+    for (const lvl of list) {
+      const opt = document.createElement("option");
+      opt.value = lvl.id;
+      opt.textContent = lvl.label;
+      sel.append(opt);
+    }
+    if (defaultLevel && list.some((l) => l.id === defaultLevel)) {
+      sel.value = defaultLevel;
+    }
+  }
+}
+
+export function closePopover(pop) {
+  if (!pop) return;
+  try {
+    if (typeof pop.hidePopover === "function" && pop.matches(":popover-open")) {
+      pop.hidePopover();
+    }
+  } catch { /* ignore */ }
+  pop.classList.remove(":popover-open");
+}
+
+export function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, maxWidth = 320 } = {}) {
+  if (!btn || !pop || pop.dataset.anchoredWired === "1") return;
+  pop.dataset.anchoredWired = "1";
+
+  const positionFallback = () => {
+    const r = btn.getBoundingClientRect();
+    const vv = window.visualViewport;
+    const vw = vv ? vv.width : window.innerWidth;
+    const vh = vv ? vv.height : window.innerHeight;
+    const vLeft = vv ? vv.offsetLeft : 0;
+    const vTop = vv ? vv.offsetTop : 0;
+    const popW = Math.min(maxWidth, vw - 16);
+    const rawLeft = alignEnd ? r.right - popW : r.left;
+    const left = Math.max(vLeft + 8, Math.min(rawLeft, vLeft + vw - popW - 8));
+    const estH = Math.min(pop.offsetHeight || 220, vh - 16);
+    const belowTop = r.bottom + 6;
+    const top = belowTop + estH <= vTop + vh - 8
+      ? belowTop
+      : Math.max(vTop + 8, r.top - estH - 6);
+    pop.style.setProperty(`--${cssPrefix}-top`, `${Math.round(top)}px`);
+    pop.style.setProperty(`--${cssPrefix}-left`, `${Math.round(left)}px`);
+  };
+  const throttledPosition = rafThrottle(() => {
+    if (pop.matches(":popover-open") || pop.classList.contains(":popover-open")) {
+      positionFallback();
+    }
+  });
+
+  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
+    if (!CSS.supports("position-area: block-end")) {
+      pop.addEventListener("toggle", (e) => {
+        if (e.newState === "open") positionFallback();
+      });
+      window.addEventListener("resize", throttledPosition, { passive: true });
+      window.visualViewport?.addEventListener("resize", throttledPosition, { passive: true });
+      window.visualViewport?.addEventListener("scroll", throttledPosition, { passive: true });
+    }
+    return;
+  }
+
+  const setOpen = (open) => {
+    pop.classList.toggle(":popover-open", open);
+    btn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) positionFallback();
+  };
+  btn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setOpen(!pop.classList.contains(":popover-open"));
+  });
+  document.addEventListener("click", (e) => {
+    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
+      setOpen(false);
+    }
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
+      setOpen(false);
+      btn.focus();
+    }
+  });
+}
+
+export function wireStudioSplitPane(appPrefix, defaultChatPct) {
+  const ws = els.workspace;
+  const resizer = els.paneResizer;
+  const toggleBtn = els.sidebarToggleBtn;
+  const scrim = els.drawerScrim;
+  if (!ws) return;
+
+  const SIDEBAR_KEY = `${appPrefix}.sidebarCollapsed`;
+  const PCT_KEY = `${appPrefix}.chatPanePct`;
+  const TABLET_BP = 1180;
+  const MOBILE_BP = 960;
+  const isTablet = () => window.innerWidth <= TABLET_BP;
+  const isInlineFilesView = () => window.innerWidth <= MOBILE_BP && ws.dataset.mobileView === "files";
+
+  const setSidebarOpen = (open, { persist = true } = {}) => {
+    const next = Boolean(open);
+    if (isInlineFilesView()) {
+      ws.classList.remove("drawer-open");
+      if (scrim) scrim.hidden = true;
+      toggleBtn?.setAttribute("aria-expanded", "false");
+      return;
+    }
+    if (isTablet()) {
+      const wasOpen = ws.classList.contains("drawer-open");
+      ws.classList.toggle("drawer-open", next);
+      if (scrim) scrim.hidden = !next;
+      if (!next && wasOpen) focusIfFinePointer(toggleBtn);
+    } else {
+      ws.classList.remove("drawer-open");
+      ws.classList.toggle("sidebar-collapsed", !next);
+      if (scrim) scrim.hidden = true;
+      if (persist) {
+        try { localStorage.setItem(SIDEBAR_KEY, next ? "0" : "1"); } catch { /* ignore */ }
+      }
+    }
+    toggleBtn?.setAttribute("aria-expanded", next ? "true" : "false");
+  };
+
+  try {
+    const collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
+    setSidebarOpen(isTablet() ? false : !collapsed, { persist: false });
+  } catch {
+    setSidebarOpen(!isTablet(), { persist: false });
+  }
+
+  toggleBtn?.addEventListener("click", () => {
+    if (isInlineFilesView()) return;
+    const openNow = isTablet()
+      ? ws.classList.contains("drawer-open")
+      : !ws.classList.contains("sidebar-collapsed");
+    setSidebarOpen(!openNow);
+  });
+  els.drawerClose?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
+  scrim?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
+
+  if (resizer) {
+    // Subtract visible sidebar width so percent dragging matches the [chat | artifact] split cleanly
+    const resizerContainer = {
+      style: ws.style,
+      getBoundingClientRect() {
+        const wsRect = ws.getBoundingClientRect();
+        const sidebarHidden = isTablet() || ws.classList.contains("sidebar-collapsed");
+        const sidebarW = sidebarHidden ? 0 : (els.sidebar?.getBoundingClientRect().width || 272);
+        return {
+          left: wsRect.left + sidebarW,
+          width: Math.max(1, wsRect.width - sidebarW),
+        };
+      },
+    };
+    initPaneResizer({
+      resizer,
+      container: resizerContainer,
+      cssVar: "--chat-pane-pct",
+      storageKey: PCT_KEY,
+      mode: "percent",
+      minPct: 32,
+      maxPct: 68,
+      defaultPct: defaultChatPct,
+    });
+    const setResizing = (active) => {
+      ws.classList.toggle("resizing", active);
+      document.body.style.cursor = active ? "col-resize" : "";
+      document.body.style.userSelect = active ? "none" : "";
+    };
+    resizer.addEventListener("pointerdown", (e) => {
+      if ((e.button === 0 || e.pointerType !== "mouse") && window.innerWidth > MOBILE_BP) {
+        setResizing(true);
+      }
+    });
+    for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      resizer.addEventListener(ev, () => setResizing(false));
+    }
+  }
+
+  document.addEventListener("keydown", (e) => {
+    if (els.appShell.hidden || document.querySelector("dialog[open]")) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "b") {
+      e.preventDefault();
+      if (isInlineFilesView()) return;
+      const openNow = isTablet()
+        ? ws.classList.contains("drawer-open")
+        : !ws.classList.contains("sidebar-collapsed");
+      setSidebarOpen(!openNow);
+    } else if (e.key === "Escape") {
+      if (document.querySelector('[popover]:is(:popover-open, .\\:popover-open)')) return;
+      if (isTablet() && ws.classList.contains("drawer-open")) {
+        setSidebarOpen(false, { persist: false });
+      } else if (els.appShell.classList.contains("artifact-expanded")) {
+        setArtifactExpanded(false);
+      }
+    }
+  });
+
+  window.addEventListener("resize", () => {
+    if (!isTablet()) {
+      if (scrim) scrim.hidden = true;
+      ws.classList.remove("drawer-open");
+      const openDesktop = !ws.classList.contains("sidebar-collapsed");
+      toggleBtn?.setAttribute("aria-expanded", openDesktop ? "true" : "false");
+    } else if (isInlineFilesView()) {
+      if (scrim) scrim.hidden = true;
+      ws.classList.remove("drawer-open");
+      toggleBtn?.setAttribute("aria-expanded", "false");
+    } else {
+      const openDrawer = ws.classList.contains("drawer-open");
+      toggleBtn?.setAttribute("aria-expanded", openDrawer ? "true" : "false");
+    }
+  }, { passive: true });
+}

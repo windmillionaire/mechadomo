@@ -1,0 +1,621 @@
+import {
+  confirmDialog,
+  preserveViewportState,
+  scrollIntoViewSafe,
+  showToast,
+  tbIcon,
+} from "toolbox-ui";
+import { api } from "./api.js";
+import {
+  els,
+  previewUrl,
+  setArtifactExpanded,
+  setArtifactPaneCollapsed,
+  setCountBadge,
+  setDrawerOpen,
+  setMobileView,
+} from "./dom.js";
+import {
+  clearSavedTestDraft,
+  compactPracticeTestLabel,
+  isImageFilename,
+  state,
+  syncUrlHash,
+} from "./state.js";
+
+const artifactsHandlers = {
+  onOpenPracticeTestDialog: () => {},
+};
+
+export function configureArtifactsHandlers(handlers = {}) {
+  Object.assign(artifactsHandlers, handlers);
+}
+
+export function resolveExpectedArtifactOrigin() {
+  const raw = String(state.artifactOrigin || "").trim();
+  if (!raw) return "";
+  try {
+    const parsed = new URL(raw, window.location.origin);
+    return parsed.origin !== "null" ? parsed.origin : "";
+  } catch {
+    return "";
+  }
+}
+
+export function isArtifactFrameOpaque() {
+  const sandbox = els.artifactFrame?.getAttribute("sandbox");
+  if (sandbox === null || sandbox === undefined) return false;
+  return !sandbox.toLowerCase().split(/\s+/).includes("allow-same-origin");
+}
+
+export function isTrustedArtifactMessage(event) {
+  if (!els.artifactFrame?.contentWindow || event.source !== els.artifactFrame.contentWindow) {
+    return false;
+  }
+  // Sandboxed artifact iframe without allow-same-origin has an opaque ("null") origin.
+  // Accept "null" strictly when the sender is our sandboxed artifactFrame.contentWindow.
+  if (event.origin === "null") {
+    return isArtifactFrameOpaque();
+  }
+  const expectedOrigin = resolveExpectedArtifactOrigin();
+  if (!expectedOrigin) return false;
+  try {
+    if ("Origin" in globalThis) {
+      let senderOrigin;
+      try {
+        senderOrigin = Origin.from(event);
+      } catch {
+        senderOrigin = Origin.from(event.origin);
+      }
+      return senderOrigin.isSameOrigin(Origin.from(expectedOrigin));
+    }
+    const senderUrl = new URL(event.origin);
+    return senderUrl.origin !== "null" && senderUrl.origin === expectedOrigin;
+  } catch {
+    return false;
+  }
+}
+
+export function postToArtifactFrame(payload) {
+  const win = els.artifactFrame?.contentWindow;
+  if (!win) return;
+  // Sandboxed iframes without allow-same-origin run in an opaque ("null") origin where
+  // browsers require targetOrigin="*" for delivery; non-opaque iframes pin the exact artifact origin.
+  const targetOrigin = isArtifactFrameOpaque() ? "*" : resolveExpectedArtifactOrigin();
+  if (!targetOrigin) return;
+  win.postMessage(payload, targetOrigin);
+}
+
+export async function confirmLeavePracticeTestIfNeeded(targetPath = "", { isReload = false } = {}) {
+  const dirty = state.activeTestDraft;
+  if (!dirty || !dirty.hasUnsavedDraft) return true;
+  if (!isReload && targetPath && targetPath === state.activePreviewPath) return true;
+
+  const photoCount = Number(dirty.pendingPhotoCount || 0);
+  const body = photoCount > 0
+    ? `Your typed answers are saved as a draft, but ${photoCount} attached photo(s) on this unsubmitted practice test will be lost if you leave now.`
+    : "You have unsubmitted answers on this practice test (saved as a draft so you can return later). Switch away?";
+  return confirmDialog({
+    title: photoCount > 0 ? "Leave test with attached photos?" : "Leave unsubmitted practice test?",
+    message: body,
+    confirmLabel: isReload ? "Reload anyway" : "Switch anyway",
+    cancelLabel: "Stay on test",
+    danger: photoCount > 0,
+  });
+}
+
+let _artifactFrameLoadTimer = null;
+
+export function loadArtifactFrameUrl(url) {
+  const frame = els.artifactFrame;
+  if (!frame || !url) return;
+  if (_artifactFrameLoadTimer !== null) {
+    clearTimeout(_artifactFrameLoadTimer);
+    _artifactFrameLoadTimer = null;
+  }
+  const finishLoad = () => {
+    frame.classList.remove("is-loading");
+    if (_artifactFrameLoadTimer !== null) {
+      clearTimeout(_artifactFrameLoadTimer);
+      _artifactFrameLoadTimer = null;
+    }
+  };
+  frame.classList.add("is-loading");
+  frame.addEventListener("load", finishLoad, { once: true });
+  frame.addEventListener("error", finishLoad, { once: true });
+  _artifactFrameLoadTimer = setTimeout(finishLoad, 2500);
+  frame.src = url;
+}
+
+export function syncUploadPreviewActions() {
+  const isUpload = Boolean(state.activePreviewPath && state.activePreviewPath.startsWith("uploads/"));
+  if (els.artifactAttachBtn) {
+    els.artifactAttachBtn.hidden = !isUpload;
+    if (isUpload) {
+      const fname = state.activePreviewPath.slice("uploads/".length);
+      const attached = state.pendingAttachments.includes(fname);
+      const label = document.createElement("span");
+      label.textContent = attached ? "Attached" : "Attach to Chat";
+      if (attached) {
+        els.artifactAttachBtn.replaceChildren(tbIcon("check", "sm"), label);
+      } else {
+        els.artifactAttachBtn.replaceChildren(label);
+      }
+      els.artifactAttachBtn.setAttribute("aria-pressed", attached ? "true" : "false");
+    }
+  }
+  if (els.artifactDownloadBtn) {
+    els.artifactDownloadBtn.hidden = !isUpload;
+    if (isUpload) {
+      const fname = state.activePreviewPath.slice("uploads/".length);
+      const rec = state.uploads.find((u) => u.filename === fname);
+      const dlHref = rec && state.activeTopicId
+        ? `/api/topics/${encodeURIComponent(state.activeTopicId)}/uploads/${encodeURIComponent(rec.id)}/download`
+        : previewUrl(state.activePreviewPath);
+      els.artifactDownloadBtn.href = dlHref || "#";
+      els.artifactDownloadBtn.setAttribute("download", rec?.original_name || fname);
+    }
+  }
+}
+
+export async function openPreview(relPath, label = "", cacheBust = "", { force = false, skipHash = false } = {}) {
+  if (!force) {
+    const ok = await confirmLeavePracticeTestIfNeeded(relPath);
+    if (!ok) return false;
+  }
+  state.activePreviewPath = relPath;
+  state.artifactContext = relPath.startsWith("uploads/") ? `Viewing uploaded file: ${relPath}` : "";
+  state.activeTestDraft = null;
+  const isEmbedImage = relPath.startsWith("uploads/") && isImageFilename(relPath);
+  const url = previewUrl(relPath, cacheBust, { embed: isEmbedImage });
+  if (!url) return false;
+  setArtifactPaneCollapsed(false);
+  els.artifactEmpty.hidden = true;
+  els.artifactFrame.hidden = false;
+  loadArtifactFrameUrl(url);
+  if (els.artifactPrintBtn) {
+    const isHtmlArtifact = relPath.startsWith("artifacts/") && relPath.toLowerCase().endsWith(".html");
+    els.artifactPrintBtn.hidden = !isHtmlArtifact;
+  }
+  syncUploadPreviewActions();
+  els.artifactExpandBtn.hidden = false;
+  els.artifactReloadBtn.hidden = false;
+  // Sync upload tab presence whenever switching to or away from an upload preview
+  const existingUploadTab = els.artifactTabs.querySelector(".artifact-upload-tab");
+  if (relPath.startsWith("uploads/")) {
+    const fname = relPath.slice("uploads/".length);
+    if (!existingUploadTab || existingUploadTab.dataset.artifactPath !== relPath) {
+      existingUploadTab?.remove();
+      els.artifactTabs.querySelector(".artifact-tabs-empty-label")?.remove();
+      const upTab = document.createElement("button");
+      upTab.type = "button";
+      upTab.className = "artifact-tab active artifact-upload-tab";
+      upTab.dataset.artifactPath = relPath;
+      const upName = document.createElement("span");
+      upName.textContent = fname;
+      upTab.append(tbIcon("upload", "sm"), upName);
+      upTab.title = `Uploaded file: ${fname}`;
+      upTab.addEventListener("click", () => { openPreview(relPath, fname); });
+      els.artifactTabs.prepend(upTab);
+    }
+  } else if (existingUploadTab) {
+    existingUploadTab.remove();
+  }
+  let activeTabEl = null;
+  for (const tab of els.artifactTabs.querySelectorAll(".artifact-tab")) {
+    const isMatch = tab.dataset.artifactPath === relPath;
+    tab.classList.toggle("active", isMatch);
+    if (isMatch) activeTabEl = tab;
+  }
+  if (activeTabEl) {
+    scrollIntoViewSafe(activeTabEl, { block: "nearest", inline: "nearest", behavior: "instant" });
+  }
+  for (const item of els.sidebarArtifactList.querySelectorAll(".artifact-sidebar-item")) {
+    item.classList.toggle("active", item.dataset.artifactPath === relPath);
+  }
+  for (const item of els.sidebarTestList.querySelectorAll(".artifact-sidebar-item")) {
+    item.classList.toggle("active", item.dataset.artifactPath === relPath);
+  }
+  if (!skipHash) syncUrlHash({ replace: true });
+  return true;
+}
+
+export async function deleteArtifactOrTest(art) {
+  if (!state.activeTopicId || !art || !art.slug) return;
+  const isTest = art.kind === "practice-test";
+  const ok = await confirmDialog({
+    title: isTest ? "Delete practice test?" : "Delete study artifact?",
+    message: `Permanently delete "${art.title || art.slug}" from this topic? This cannot be undone.`,
+    confirmLabel: "Delete",
+    cancelLabel: "Cancel",
+    danger: true,
+  });
+  if (!ok) return;
+  const endpoint = isTest
+    ? `/api/topics/${state.activeTopicId}/practice-tests/${encodeURIComponent(art.slug)}`
+    : `/api/topics/${state.activeTopicId}/artifacts/${encodeURIComponent(art.slug)}`;
+  try {
+    const res = await api(endpoint, { method: "DELETE" });
+    if (isTest) {
+      clearSavedTestDraft(state.activeTopicId, art.slug);
+    }
+    state.artifacts = res.artifacts || state.artifacts.filter((a) => a.path !== art.path);
+    if (state.activePreviewPath === art.path) {
+      state.activePreviewPath = "";
+      state.artifactContext = "";
+      state.activeTestDraft = null;
+      syncUrlHash({ replace: true });
+    }
+    renderArtifacts();
+    showToast(`Deleted "${art.title || art.slug}"`, { tone: "ok" });
+  } catch (err) {
+    showToast(err.message || "Failed to delete item.", { tone: "danger" });
+  }
+}
+
+export function renderTestMasteryStrip(practiceTests) {
+  const container = els.sidebarTestMastery;
+  if (!container) return;
+  container.replaceChildren();
+
+  const graded = (practiceTests || [])
+    .filter((a) => a.test_meta?.status === "graded" && a.test_meta?.percent !== null && a.test_meta?.percent !== undefined)
+    .sort((a, b) => {
+      const na = Number(a.test_meta?.test_number || 0);
+      const nb = Number(b.test_meta?.test_number || 0);
+      if (na !== nb) return na - nb;
+      return Number(a.updated_at || 0) - Number(b.updated_at || 0);
+    });
+
+  if (graded.length === 0) {
+    container.hidden = true;
+    return;
+  }
+
+  const scores = graded.map((a) => Math.max(0, Math.min(100, Number(a.test_meta.percent || 0))));
+  const avg = Math.round(scores.reduce((acc, v) => acc + v, 0) / scores.length);
+  const latest = scores[scores.length - 1];
+  const prev = scores.length >= 2 ? scores[scores.length - 2] : null;
+  const delta = prev !== null ? latest - prev : null;
+
+  const topRow = document.createElement("div");
+  topRow.className = "mastery-top-row";
+  const avgSpan = document.createElement("span");
+  avgSpan.className = "mastery-avg num";
+  avgSpan.textContent = scores.length === 1 ? `Score ${latest}%` : `Avg ${avg}% · ${scores.length} graded`;
+  topRow.append(avgSpan);
+
+  if (delta !== null) {
+    const deltaSpan = document.createElement("span");
+    deltaSpan.className = `mastery-delta num ${delta > 0 ? "up" : delta < 0 ? "down" : "flat"}`;
+    deltaSpan.textContent = delta > 0 ? `+${delta}%` : `${delta}%`;
+    deltaSpan.title = `Change vs previous test (${scores.map((s) => `${s}%`).join(" → ")})`;
+    topRow.append(deltaSpan);
+  }
+  container.append(topRow);
+
+  const svgNS = "http://www.w3.org/2000/svg";
+  const W = 180;
+  const H = 40;
+  const padX = 10;
+  const padY = 6;
+  const plotW = W - padX * 2;
+  const plotH = H - padY * 2;
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("class", "mastery-sparkline");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", `Practice test score trend: ${scores.map((s) => `${s}%`).join(", ")}`);
+
+  const refY = padY + (1 - 0.8) * plotH;
+  const refLine = document.createElementNS(svgNS, "line");
+  refLine.setAttribute("x1", String(padX));
+  refLine.setAttribute("x2", String(W - padX));
+  refLine.setAttribute("y1", refY.toFixed(1));
+  refLine.setAttribute("y2", refY.toFixed(1));
+  refLine.setAttribute("stroke", "var(--border)");
+  refLine.setAttribute("stroke-dasharray", "3 3");
+  refLine.setAttribute("stroke-width", "1");
+  svg.append(refLine);
+
+  const pts = graded.map((art, i) => {
+    const x = graded.length === 1
+      ? W / 2
+      : padX + (i / (graded.length - 1)) * plotW;
+    const y = padY + (1 - scores[i] / 100) * plotH;
+    return { x, y, score: scores[i], art };
+  });
+
+  if (pts.length >= 2) {
+    const areaPoints = [
+      `${pts[0].x.toFixed(1)},${(H - padY).toFixed(1)}`,
+      ...pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`),
+      `${pts[pts.length - 1].x.toFixed(1)},${(H - padY).toFixed(1)}`,
+    ].join(" ");
+    const area = document.createElementNS(svgNS, "polygon");
+    area.setAttribute("points", areaPoints);
+    area.setAttribute("fill", "var(--accent)");
+    area.setAttribute("fill-opacity", "0.13");
+    svg.append(area);
+
+    const line = document.createElementNS(svgNS, "polyline");
+    line.setAttribute("points", pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(" "));
+    line.setAttribute("fill", "none");
+    line.setAttribute("stroke", "var(--accent)");
+    line.setAttribute("stroke-width", "2");
+    line.setAttribute("stroke-linecap", "round");
+    line.setAttribute("stroke-linejoin", "round");
+    svg.append(line);
+  }
+
+  for (const pt of pts) {
+    const color = pt.score >= 80 ? "var(--ok)" : pt.score >= 60 ? "var(--warm)" : "var(--danger)";
+    const circle = document.createElementNS(svgNS, "circle");
+    circle.setAttribute("cx", pt.x.toFixed(1));
+    circle.setAttribute("cy", pt.y.toFixed(1));
+    circle.setAttribute("r", pts.length === 1 ? "4.5" : "3.6");
+    circle.setAttribute("fill", color);
+    circle.setAttribute("stroke", "var(--surface)");
+    circle.setAttribute("stroke-width", "1.4");
+    circle.setAttribute("class", "mastery-spark-dot");
+    circle.setAttribute("tabindex", "0");
+    circle.setAttribute("role", "button");
+    circle.setAttribute("aria-label", `Open ${pt.art.title} (${pt.score}%)`);
+    const titleEl = document.createElementNS(svgNS, "title");
+    titleEl.textContent = `${pt.art.title}: ${pt.score}%`;
+    circle.append(titleEl);
+    const openThis = async () => {
+      const opened = await openPreview(pt.art.path, pt.art.title, pt.art.updated_at);
+      if (opened) {
+        setDrawerOpen(false);
+        setMobileView("artifact");
+      }
+    };
+    circle.addEventListener("click", openThis);
+    circle.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        openThis();
+      }
+    });
+    svg.append(circle);
+  }
+  container.append(svg);
+
+  const weakCounts = new Map();
+  const weakLabels = new Map();
+  for (const art of graded) {
+    const tm = art.test_meta || {};
+    const mTags = tm.missed_tags && typeof tm.missed_tags === "object" ? tm.missed_tags : {};
+    const seenInTest = new Set();
+    for (const [rawTag, rawCount] of Object.entries(mTags)) {
+      const label = String(rawTag || "").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (!weakLabels.has(key)) weakLabels.set(key, label);
+      weakCounts.set(key, (weakCounts.get(key) || 0) + Math.max(1, Number(rawCount || 1)));
+      seenInTest.add(key);
+    }
+    for (const rawFocus of Array.isArray(tm.focus_areas) ? tm.focus_areas : []) {
+      const label = String(rawFocus || "").trim();
+      if (!label) continue;
+      const key = label.toLowerCase();
+      if (seenInTest.has(key)) continue;
+      if (!weakLabels.has(key)) weakLabels.set(key, label);
+      weakCounts.set(key, (weakCounts.get(key) || 0) + 1);
+    }
+  }
+
+  const topWeak = [...weakCounts.entries()]
+    .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 5);
+
+  if (topWeak.length > 0) {
+    const weakWrap = document.createElement("div");
+    weakWrap.className = "mastery-weak-wrap";
+    const weakLbl = document.createElement("span");
+    weakLbl.className = "mastery-weak-label";
+    weakLbl.textContent = "Drill weak areas";
+    const chips = document.createElement("div");
+    chips.className = "mastery-weak-chips";
+    for (const [key, count] of topWeak) {
+      const label = weakLabels.get(key) || key;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "weak-concept-chip";
+      chip.title = `Generate a practice test focusing on "${label}"`;
+      const txt = document.createElement("span");
+      txt.className = "weak-chip-text";
+      txt.textContent = label;
+      chip.append(txt);
+      if (count > 1) {
+        const cnt = document.createElement("span");
+        cnt.className = "weak-chip-count num";
+        cnt.textContent = `${count}x`;
+        chip.append(cnt);
+      }
+      chip.addEventListener("click", () => {
+        setDrawerOpen(false);
+        artifactsHandlers.onOpenPracticeTestDialog(`Target missed concept: ${label}`);
+      });
+      chips.append(chip);
+    }
+    weakWrap.append(weakLbl, chips);
+    container.append(weakWrap);
+  }
+
+  container.hidden = false;
+}
+
+export function renderArtifacts() {
+  preserveViewportState(els.sidebar, () => {
+    els.artifactTabs.replaceChildren();
+    els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
+    if (els.artifactCreateChips) {
+      els.artifactCreateChips.hidden = !state.activeTopicId;
+    }
+    els.sidebarTestList.replaceChildren();
+    els.sidebarArtifactList.replaceChildren();
+    setCountBadge(els.mobileArtifactCount, state.artifacts.length);
+
+    const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
+    const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
+    renderTestMasteryStrip(practiceTests);
+
+    if (practiceTests.length === 0) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "sidebar-empty-hint";
+      emptyLi.textContent = "None yet";
+      els.sidebarTestList.append(emptyLi);
+    }
+
+    for (const art of practiceTests) {
+      const li = document.createElement("li");
+      li.className = "artifact-sidebar-row";
+      const sideBtn = document.createElement("button");
+      sideBtn.type = "button";
+      sideBtn.className = "artifact-sidebar-item test-sidebar-item" + (state.activePreviewPath === art.path ? " active" : "");
+      sideBtn.dataset.artifactPath = art.path;
+      sideBtn.title = art.summary || art.title;
+
+      const row = document.createElement("span");
+      row.className = "test-sidebar-row";
+      const titleSpan = document.createElement("span");
+      titleSpan.className = "test-sidebar-title";
+      titleSpan.textContent = compactPracticeTestLabel(art, { forTab: false });
+      row.append(titleSpan);
+
+      const tm = art.test_meta || {};
+      const pill = document.createElement("span");
+      pill.className = "test-status-pill";
+      if (tm.status === "graded" && tm.percent !== null && tm.percent !== undefined) {
+        pill.textContent = `${tm.percent}%`;
+        pill.classList.add(tm.percent >= 80 ? "correct" : tm.percent >= 60 ? "partial" : "incorrect");
+      } else if (tm.status === "grading") {
+        pill.textContent = "Grading…";
+        pill.classList.add("ready");
+      } else if (tm.status === "grading_failed") {
+        pill.textContent = "Retry";
+        pill.classList.add("partial");
+      } else {
+        pill.textContent = "Ready";
+        pill.classList.add("ready");
+      }
+      row.append(pill);
+      sideBtn.append(row);
+
+      sideBtn.addEventListener("click", async () => {
+        const opened = await openPreview(art.path, art.title, art.updated_at);
+        if (opened) {
+          setDrawerOpen(false);
+          setMobileView("artifact");
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger artifact-del-btn";
+      delBtn.title = "Delete practice test";
+      delBtn.setAttribute("aria-label", `Delete ${art.title}`);
+      delBtn.append(tbIcon("close"));
+      delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
+
+      li.append(sideBtn, delBtn);
+      els.sidebarTestList.append(li);
+    }
+
+    if (otherArtifacts.length === 0) {
+      const emptyLi = document.createElement("li");
+      emptyLi.className = "sidebar-empty-hint";
+      emptyLi.textContent = "None yet";
+      els.sidebarArtifactList.append(emptyLi);
+    }
+
+    if (state.activePreviewPath && state.activePreviewPath.startsWith("uploads/")) {
+      const fname = state.activePreviewPath.slice("uploads/".length);
+      const upTab = document.createElement("button");
+      upTab.type = "button";
+      upTab.className = "artifact-tab active artifact-upload-tab";
+      upTab.dataset.artifactPath = state.activePreviewPath;
+      const upName = document.createElement("span");
+      upName.textContent = fname;
+      upTab.append(tbIcon("upload", "sm"), upName);
+      upTab.title = `Uploaded file: ${fname}`;
+      upTab.addEventListener("click", () => { openPreview(state.activePreviewPath, fname); });
+      els.artifactTabs.append(upTab);
+    }
+
+    for (const art of state.artifacts) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "artifact-tab" + (state.activePreviewPath === art.path ? " active" : "");
+      btn.dataset.artifactPath = art.path;
+      btn.textContent = art.kind === "practice-test"
+        ? compactPracticeTestLabel(art, { forTab: true })
+        : art.title;
+      btn.title = art.summary ? `${art.title} — ${art.summary}` : art.title;
+      btn.addEventListener("click", () => { openPreview(art.path, art.title, art.updated_at); });
+      els.artifactTabs.append(btn);
+    }
+
+    if (els.artifactTabs.childNodes.length === 0) {
+      const emptyLbl = document.createElement("span");
+      emptyLbl.className = "artifact-tabs-empty-label";
+      emptyLbl.textContent = "Study Tools";
+      els.artifactTabs.append(emptyLbl);
+    } else {
+      const activeTab = els.artifactTabs.querySelector(".artifact-tab.active");
+      if (activeTab) {
+        scrollIntoViewSafe(activeTab, { block: "nearest", inline: "nearest", behavior: "instant" });
+      }
+    }
+
+    for (const art of otherArtifacts) {
+      const li = document.createElement("li");
+      li.className = "artifact-sidebar-row";
+      const sideBtn = document.createElement("button");
+      sideBtn.type = "button";
+      sideBtn.className = "artifact-sidebar-item" + (state.activePreviewPath === art.path ? " active" : "");
+      sideBtn.dataset.artifactPath = art.path;
+      sideBtn.textContent = art.title;
+      sideBtn.title = art.summary || art.title;
+      if (art.kind) {
+        const kindSpan = document.createElement("span");
+        kindSpan.className = "artifact-sidebar-kind";
+        kindSpan.textContent = art.kind;
+        sideBtn.append(kindSpan);
+      }
+      sideBtn.addEventListener("click", async () => {
+        const opened = await openPreview(art.path, art.title, art.updated_at);
+        if (opened) {
+          setDrawerOpen(false);
+          setMobileView("artifact");
+        }
+      });
+
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger artifact-del-btn";
+      delBtn.title = "Delete artifact";
+      delBtn.setAttribute("aria-label", `Delete ${art.title}`);
+      delBtn.append(tbIcon("close"));
+      delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
+
+      li.append(sideBtn, delBtn);
+      els.sidebarArtifactList.append(li);
+    }
+  });
+
+  if (state.artifacts.length > 0 && !state.activePreviewPath) {
+    openPreview(state.artifacts[0].path, state.artifacts[0].title, state.artifacts[0].updated_at, { force: true });
+  } else if (!state.activePreviewPath) {
+    els.artifactFrame.hidden = true;
+    els.artifactEmpty.hidden = false;
+    if (els.artifactPrintBtn) els.artifactPrintBtn.hidden = true;
+    els.artifactExpandBtn.hidden = true;
+    els.artifactReloadBtn.hidden = true;
+    syncUploadPreviewActions();
+    setArtifactExpanded(false);
+    setArtifactPaneCollapsed(true);
+  }
+}

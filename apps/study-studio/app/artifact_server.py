@@ -8,7 +8,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from app.auth import TokenSigner
+from app.artifact_auth import ArtifactTokenSigner
 from app.config import Settings
 from app.practice_tests import (
     is_valid_practice_test_slug,
@@ -58,7 +58,7 @@ def _inject_print_bridge(html: str) -> str:
 
 def create_artifact_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="Study Studio Artifact Preview", docs_url=None, redoc_url=None)
-    signer = TokenSigner(settings.app_secret_key)
+    signer = ArtifactTokenSigner(settings.app_secret_key)
     ancestors = [settings.study_origin]
     if not settings.study_origin.lower().startswith("https://"):
         ancestors.extend(["http://127.0.0.1:8080", "http://localhost:8080"])

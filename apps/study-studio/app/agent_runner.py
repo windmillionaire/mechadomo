@@ -87,19 +87,22 @@ class StudyAgentRunner(ToolboxAgentRunner):
     async def run_turn(
         self,
         *,
-        turn_id: str,
-        user_id: str,
-        user_role: str,
-        topic_id: str,
-        topic_dir: Path,
-        prompt: str,
+        turn_id: str = "",
+        user_id: str = "",
+        user_role: str = "member",
+        topic_id: str = "",
+        topic_dir: Path | None = None,
+        prompt: str = "",
         conversation_id: str = "",
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
         fallback_prompt: str | Callable[[], str] | None = None,
+        **_extra: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """Execute a sandboxed Study Studio turn via ``ToolboxAgentRunner.stream_turn``."""
+        if not topic_id or topic_dir is None:
+            raise ValueError("topic_id and topic_dir are required for StudyAgentRunner.run_turn")
         async for ev in self.stream_turn(
             prompt=prompt,
             scope_id=topic_id,
