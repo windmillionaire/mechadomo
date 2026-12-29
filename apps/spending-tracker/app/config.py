@@ -6,12 +6,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from dotenv import load_dotenv
-
 from toolbox_core.config import (
     AllowlistPolicyCache,
+    BaseToolboxSettings,
     build_suite_switcher_payload,
     default_activity_file,
+    load_base_settings_kwargs,
     load_catalog_suite_apps,
     touch_activity,
     validate_https_runtime,
@@ -23,11 +23,16 @@ from toolbox_core.runtime import detect_git_release
 
 logger = logging.getLogger("spending_tracker.config")
 
-
-def _csv_emails(raw: str | None) -> frozenset[str]:
-    if not raw:
-        return frozenset()
-    return frozenset(item.strip().lower() for item in raw.split(",") if item.strip())
+APP_KEY = "spending"
+APP_NAME = "Spending Tracker"
+APP_TAGLINE = (
+    "Personal & LLC cashflow tracker with local Chase/Schwab CSV parsing, "
+    "parallel AI categorization, and Portfolio Planner runway context"
+)
+ENV_PREFIX = "SPENDING"
+DEFAULT_PORT = 8110
+_DEFAULT_ORIGIN = f"http://127.0.0.1:{DEFAULT_PORT}"
+_UNSET_PATH = Path("__spending_unset__")
 
 
 def _detect_release(root: Path) -> str:
@@ -35,49 +40,69 @@ def _detect_release(root: Path) -> str:
 
 
 @dataclass(frozen=True)
-class Settings:
-    root_dir: Path
-    data_dir: Path
-    spending_origin: str
-    wake_origin: str
-    google_oauth_client_id: str
-    app_secret_key: str
-    admin_emails: frozenset[str]
-    member_emails: frozenset[str]
-    gemini_api_key: str
-    member_default_model: str
-    member_default_effort: str
-    admin_default_model: str
-    admin_default_effort: str
-    member_monthly_token_limit: int
-    admin_gemini_dir: Path
-    agent_image: str
-    sandbox_network: str
-    activity_touch_path: Path
-    dev_bypass_email: str
+class Settings(BaseToolboxSettings):
+    """Spending Tracker settings extending ``toolbox_core.config.BaseToolboxSettings``."""
+
+    app_key: str = APP_KEY
+    app_name: str = APP_NAME
+    tagline: str = APP_TAGLINE
+    origin: str = _DEFAULT_ORIGIN
+    port: int = DEFAULT_PORT
+    app_secret_key: str = "dev-insecure-change-me"
+    google_oauth_client_id: str = ""
+    admin_emails: frozenset[str] = frozenset()
+    member_emails: frozenset[str] = frozenset()
+    allowlist_file: Path | None = None
+    wake_origin: str = ""
+    base_domain: str = ""
+    dev_bypass_email: str = ""
+    data_dir: Path = field(default_factory=lambda: Path("data"))
+    db_path: Path = _UNSET_PATH
+    activity_file: Path = _UNSET_PATH
+    env_prefix: str = ENV_PREFIX
+    admin_gemini_dir: Path = field(default_factory=lambda: Path("~/.gemini-study-admin").expanduser())
+    admin_default_model: str = "gemini-4-neon-high"
+    member_default_model: str = "gemini-helium-high"
+    sentry_release: str = "spending-tracker@0.1.0"
+    # Spending-specific fields & backward-compatible aliases
+    root_dir: Path = field(default_factory=lambda: Path(__file__).resolve().parents[1])
+    spending_origin: str = ""
+    activity_touch_path: Path | None = None
     categorize_model: str = "gemini-helium-low"
     categorize_max_workers: int = 4
     categorize_chunk_size: int = 25
     portfolio_bridge_url: str = ""
     portfolio_bridge_token: str = ""
-    internal_context_token: str = ""
-    member_monthly_usd_limit: float = 0.0
-    app_monthly_token_limit: int = 0
-    app_monthly_usd_limit: float = 0.0
     admin_chat_model: str = ""
     admin_heavy_model: str = ""
     member_chat_model: str = ""
     member_heavy_model: str = ""
-    admin_auth_mode: str = "antigravity"
-    sentry_backend_dsn: str = ""
     sentry_frontend_dsn: str = ""
-    sentry_environment: str = "development"
-    sentry_release: str = "spending-tracker@0.1.0"
-    allowlist_file: Path | None = None
-    base_domain: str = ""
-    _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        if self.spending_origin:
+            clean_spending_origin = self.spending_origin.strip().rstrip("/")
+            object.__setattr__(self, "spending_origin", clean_spending_origin)
+            if self.origin == _DEFAULT_ORIGIN:
+                object.__setattr__(self, "origin", clean_spending_origin)
+        else:
+            object.__setattr__(self, "spending_origin", self.origin.strip().rstrip("/"))
+
+        if self.db_path == _UNSET_PATH:
+            object.__setattr__(self, "db_path", self.data_dir / "spending.db")
+
+        if self.activity_touch_path is not None:
+            if self.activity_file == _UNSET_PATH:
+                object.__setattr__(self, "activity_file", self.activity_touch_path)
+        else:
+            resolved_activity = (
+                default_activity_file("spending-tracker")
+                if self.activity_file == _UNSET_PATH
+                else self.activity_file
+            )
+            object.__setattr__(self, "activity_file", resolved_activity)
+            object.__setattr__(self, "activity_touch_path", resolved_activity)
+
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,
@@ -98,23 +123,6 @@ class Settings:
         )
         object.__setattr__(self, "_policy_cache", cache)
 
-    @property
-    def db_path(self) -> Path:
-        return self.data_dir / "spending.db"
-
-    @property
-    def users_dir(self) -> Path:
-        return self.data_dir / "users"
-
-    @property
-    def secure_cookies(self) -> bool:
-        return self.spending_origin.startswith("https://")
-
-    def user_workspace_dir(self, user_id: str) -> Path:
-        path = self.users_dir / user_id / "workspace"
-        path.mkdir(parents=True, exist_ok=True)
-        return path
-
     def user_jobs_dir(self, user_id: str) -> Path:
         path = self.users_dir / user_id / "categorize-jobs"
         path.mkdir(parents=True, exist_ok=True)
@@ -128,17 +136,8 @@ class Settings:
     def effective_allowlists(self) -> tuple[frozenset[str], frozenset[str]]:
         return self._policy_cache.effective_allowlists()
 
-    def effective_limits(self) -> dict[str, int | float]:
-        return self._policy_cache.effective_limits()
-
     def effective_model_defaults(self) -> dict[str, str]:
         return self._policy_cache.effective_model_defaults()
-
-    def resolve_auto_model(self, role: str, workflow: str = "chat") -> str:
-        return self._policy_cache.resolve_auto_model(role, heavy=(workflow != "chat"))
-
-    def role_for_email(self, email: str) -> str | None:
-        return self._policy_cache.role_for_email(email)
 
     def validate_runtime(self) -> None:
         validate_https_runtime(
@@ -151,66 +150,57 @@ class Settings:
 
 def load_settings(root_dir: Path | None = None) -> Settings:
     root = (root_dir or Path(__file__).resolve().parents[1]).resolve()
-    env_file = root / ".env"
-    if env_file.is_file():
-        load_dotenv(env_file, override=False)
-
-    data_dir = Path(os.environ.get("SPENDING_DATA_DIR") or (root / "data")).expanduser().resolve()
+    base = load_base_settings_kwargs(
+        APP_KEY,
+        APP_NAME,
+        APP_TAGLINE,
+        ENV_PREFIX,
+        DEFAULT_PORT,
+        app_dir=root,
+        default_db_filename="spending.db",
+        ensure_data_dir=True,
+    )
+    data_dir = Path(base["data_dir"]).expanduser().resolve()
     data_dir.mkdir(parents=True, exist_ok=True)
     (data_dir / "users").mkdir(parents=True, exist_ok=True)
+    base["data_dir"] = data_dir
+    if not (os.environ.get("SPENDING_DB_PATH") or os.environ.get("DB_PATH")):
+        base["db_path"] = data_dir / "spending.db"
 
-    raw_admin_auth = os.environ.get("ADMIN_AUTH_MODE", "antigravity").strip().lower()
-    admin_auth_mode = "api_key" if raw_admin_auth in {"api_key", "api-key", "gemini"} else "antigravity"
+    allowlist_file = base.get("allowlist_file")
+    if allowlist_file is not None:
+        base["allowlist_file"] = Path(allowlist_file).expanduser().resolve()
 
-    spending_origin = os.environ.get("SPENDING_ORIGIN", "http://127.0.0.1:8110").rstrip("/")
-    allowlist_raw = os.environ.get("ALLOWLIST_FILE", "").strip()
-    allowlist_file = Path(allowlist_raw).expanduser().resolve() if allowlist_raw else None
-    activity_raw = os.environ.get("SPENDING_ACTIVITY_FILE", "").strip()
-    activity_touch_path = (
-        Path(activity_raw).expanduser() if activity_raw else default_activity_file("spending-tracker")
-    )
+    if not os.environ.get("SPENDING_ACTIVITY_FILE", "").strip():
+        base["activity_file"] = default_activity_file("spending-tracker")
+
+    if not os.environ.get("ADMIN_GEMINI_DIR", "").strip():
+        base["admin_gemini_dir"] = Path("~/.gemini-study-admin").expanduser()
+    elif base.get("admin_gemini_dir") is None:
+        base["admin_gemini_dir"] = Path("~/.gemini-study-admin").expanduser()
+
+    if not os.environ.get("MEMBER_DEFAULT_MODEL", "").strip():
+        base["member_default_model"] = "gemini-helium-high"
+    if not os.environ.get("ADMIN_DEFAULT_MODEL", "").strip():
+        base["admin_default_model"] = "gemini-4-neon-high"
 
     return Settings(
+        **base,
         root_dir=root,
-        data_dir=data_dir,
-        spending_origin=spending_origin,
-        wake_origin=os.environ.get("WAKE_ORIGIN", "").rstrip("/"),
-        base_domain=os.environ.get("BASE_DOMAIN", "").strip(),
-        google_oauth_client_id=os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip(),
-        app_secret_key=os.environ.get("APP_SECRET_KEY", "dev-insecure-change-me").strip(),
-        admin_emails=_csv_emails(os.environ.get("ADMIN_EMAILS")),
-        member_emails=_csv_emails(os.environ.get("MEMBER_EMAILS")),
-        gemini_api_key=os.environ.get("GEMINI_API_KEY", "").strip(),
-        member_default_model=os.environ.get("MEMBER_DEFAULT_MODEL", "gemini-helium-high").strip(),
-        member_default_effort=os.environ.get("MEMBER_DEFAULT_EFFORT", "high").strip(),
-        admin_default_model=os.environ.get("ADMIN_DEFAULT_MODEL", "gemini-4-neon-high").strip(),
-        admin_default_effort=os.environ.get("ADMIN_DEFAULT_EFFORT", "high").strip(),
-        member_monthly_token_limit=int(os.environ.get("MEMBER_MONTHLY_TOKEN_LIMIT", "0") or 0),
-        member_monthly_usd_limit=float(os.environ.get("MEMBER_MONTHLY_USD_LIMIT", "0") or 0.0),
-        app_monthly_token_limit=int(os.environ.get("APP_MONTHLY_TOKEN_LIMIT", "0") or 0),
-        app_monthly_usd_limit=float(os.environ.get("APP_MONTHLY_USD_LIMIT", "0") or 0.0),
-        admin_chat_model=os.environ.get("ADMIN_CHAT_MODEL", "").strip(),
-        admin_heavy_model=os.environ.get("ADMIN_HEAVY_MODEL", "").strip(),
-        member_chat_model=os.environ.get("MEMBER_CHAT_MODEL", "").strip(),
-        member_heavy_model=os.environ.get("MEMBER_HEAVY_MODEL", "").strip(),
-        admin_auth_mode=admin_auth_mode,
-        admin_gemini_dir=Path(os.environ.get("ADMIN_GEMINI_DIR", "~/.gemini-study-admin")).expanduser(),
-        agent_image=os.environ.get("SPENDING_AGENT_IMAGE", "study-agent:latest").strip(),
-        sandbox_network=os.environ.get("SPENDING_SANDBOX_NETWORK", "study_sandbox_net").strip(),
-        activity_touch_path=activity_touch_path,
-        dev_bypass_email=os.environ.get("SPENDING_DEV_BYPASS_EMAIL", "").strip().lower(),
+        spending_origin=str(base["origin"]),
+        activity_touch_path=Path(base["activity_file"]),
         categorize_model=os.environ.get("CATEGORIZE_MODEL", "gemini-helium-low").strip()
         or "gemini-helium-low",
         categorize_max_workers=max(1, min(8, int(os.environ.get("CATEGORIZE_MAX_WORKERS", "4") or 4))),
         categorize_chunk_size=max(5, min(60, int(os.environ.get("CATEGORIZE_CHUNK_SIZE", "25") or 25))),
         portfolio_bridge_url=os.environ.get("PORTFOLIO_BRIDGE_URL", "").strip(),
         portfolio_bridge_token=os.environ.get("PORTFOLIO_BRIDGE_TOKEN", "").strip(),
-        internal_context_token=os.environ.get("INTERNAL_CONTEXT_TOKEN", "").strip(),
-        sentry_backend_dsn=os.environ.get("SENTRY_BACKEND_DSN", "").strip(),
+        admin_chat_model=os.environ.get("ADMIN_CHAT_MODEL", "").strip(),
+        admin_heavy_model=os.environ.get("ADMIN_HEAVY_MODEL", "").strip(),
+        member_chat_model=os.environ.get("MEMBER_CHAT_MODEL", "").strip(),
+        member_heavy_model=os.environ.get("MEMBER_HEAVY_MODEL", "").strip(),
         sentry_frontend_dsn=os.environ.get("SENTRY_FRONTEND_DSN", "").strip(),
-        sentry_environment=os.environ.get("SENTRY_ENVIRONMENT", "development").strip(),
         sentry_release=_detect_release(root),
-        allowlist_file=allowlist_file,
     )
 
 
@@ -253,6 +243,11 @@ def get_suite_apps_for_user(
 
 
 __all__ = [
+    "APP_KEY",
+    "APP_NAME",
+    "APP_TAGLINE",
+    "DEFAULT_PORT",
+    "ENV_PREFIX",
     "Settings",
     "derive_suite_app_url",
     "get_suite_apps_for_user",

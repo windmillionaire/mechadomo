@@ -1,0 +1,746 @@
+import { disableAutofill, tbIcon } from "toolbox-ui";
+import { fmtExactUsd } from "../../charts.js";
+import { api, downloadExport } from "../api.js";
+import { $, confirmAction, formatBadgeLabel, formatMonthLabel, llcLabel, scopeLabel, showToast } from "../dom.js";
+import { parseSmartTxSearch } from "../nl_parser.js";
+import { refreshPendingOfflineActions, removeOfflineActions } from "../offline.js";
+import { buildCategoryPickerOptions, createCategoryPicker } from "../picker.js";
+import { actions, controllers, state } from "../state.js";
+
+// ── Tab 2: Transactions Ledger ────────────────────────────────────────────────
+
+export function syncTxSortHeaders() {
+  const table = $("tx-table");
+  if (!table) return;
+  table.querySelectorAll("thead th .sort-btn").forEach((btn) => {
+    const col = btn.dataset.sort;
+    const th = btn.closest("th");
+    const active = col === state.txSort.by;
+    btn.classList.toggle("is-sorted", active);
+    btn.classList.toggle("is-sorted-asc", active && state.txSort.dir === "asc");
+    if (th) {
+      th.setAttribute("aria-sort", active ? (state.txSort.dir === "asc" ? "ascending" : "descending") : "none");
+    }
+    btn.querySelector("svg")?.remove();
+    btn.append(tbIcon("chevron-down", "sm"));
+  });
+}
+
+export function getTxSortLabel() {
+  const { by, dir } = state.txSort;
+  if (by === "amount") return dir === "desc" ? "Largest Outflows" : "Largest Inflows";
+  if (by === "date") return dir === "desc" ? "Newest First" : "Oldest First";
+  if (by === "merchant") return dir === "asc" ? "Merchant A–Z" : "Merchant Z–A";
+  if (by === "account") return dir === "asc" ? "Account A–Z" : "Account Z–A";
+  if (by === "category") return dir === "asc" ? "Category A–Z" : "Category Z–A";
+  if (by === "flow") return dir === "asc" ? "Flow A–Z" : "Flow Z–A";
+  return "";
+}
+
+function buildTxCategoryFilterOptions() {
+  const opts = [
+    { value: "", label: "All Categories", tag: "", color: "var(--muted)", keywords: "all categories clear reset" },
+    { value: "__uncategorized__", label: "Uncategorized Only", tag: "Filter", color: "var(--warm)", keywords: "uncategorized none missing blank" },
+  ];
+  for (const c of state.categories) {
+    opts.push({
+      value: c.id,
+      label: c.name,
+      tag: scopeLabel(c.entity_scope),
+      color: c.color || "var(--accent)",
+      keywords: `${c.name} ${c.slug} ${c.entity_scope} ${scopeLabel(c.entity_scope)}`.toLowerCase(),
+    });
+  }
+  return opts;
+}
+
+export function syncTxCategoryFilterPicker() {
+  const slot = $("tx-category-filter-slot");
+  if (!slot) return;
+  controllers.txCategoryFilterPicker = createCategoryPicker({
+    options: buildTxCategoryFilterOptions(),
+    value: state.txFilters.category_id || "",
+    ariaLabel: "Filter by category",
+    onChange: (newVal) => {
+      state.txFilters.category_id = newVal;
+      actions.refreshTransactions();
+    },
+  });
+  slot.replaceChildren(controllers.txCategoryFilterPicker);
+}
+
+export function syncTxBulkCategoryPicker() {
+  const slot = $("tx-bulk-cat-slot");
+  if (!slot) return;
+  const prev = controllers.txBulkCategoryPicker?.getValue?.() || "";
+  controllers.txBulkCategoryPicker = createCategoryPicker({
+    options: buildCategoryPickerOptions(state.scope === "llc" ? "llc" : "personal", { valueKey: "id", includeBlank: true }),
+    value: prev,
+    ariaLabel: "Bulk category",
+  });
+  slot.replaceChildren(controllers.txBulkCategoryPicker);
+}
+
+export function syncTxBulkBar() {
+  const bar = $("tx-bulk-bar");
+  const selectAll = $("tx-select-all");
+  const count = state.selectedTxIds.size;
+  if (bar) {
+    bar.hidden = count === 0;
+    $("tx-bulk-count").textContent = `${count} selected`;
+    const totalEl = $("tx-bulk-total");
+    if (totalEl) {
+      if (count > 0) {
+        let outflows = 0;
+        let inflows = 0;
+        for (const tx of state.transactions || []) {
+          if (!state.selectedTxIds.has(tx.id)) continue;
+          const amt = Number(tx.amount_usd || 0);
+          if (amt < 0) outflows += -amt;
+          else if (amt > 0) inflows += amt;
+        }
+        totalEl.hidden = false;
+        if (outflows > 0 && inflows === 0) {
+          totalEl.textContent = `${fmtExactUsd(outflows)} Total`;
+        } else if (inflows > 0 && outflows === 0) {
+          totalEl.textContent = `+${fmtExactUsd(inflows)} Inflow`;
+        } else {
+          const netSpend = outflows - inflows;
+          totalEl.textContent = `Net ${fmtExactUsd(netSpend)} (${fmtExactUsd(outflows)} Out · +${fmtExactUsd(inflows)} In)`;
+        }
+      } else {
+        totalEl.hidden = true;
+        totalEl.textContent = "";
+      }
+    }
+  }
+  if (selectAll) {
+    const visibleIds = (state.transactions || []).map((t) => t.id);
+    const allChecked = visibleIds.length > 0 && visibleIds.every((id) => state.selectedTxIds.has(id));
+    selectAll.checked = allChecked;
+    selectAll.indeterminate = count > 0 && !allChecked;
+  }
+}
+
+export async function runBulkTxUpdate(patch, label) {
+  const ids = [...state.selectedTxIds];
+  if (!ids.length) return;
+  try {
+    const res = await api("/api/transactions/bulk-update", {
+      method: "POST",
+      body: { tx_ids: ids, ...patch },
+    });
+    state.selectedTxIds.clear();
+    await actions.refreshAll({ preserveTxScroll: true });
+    showToast(`${label} (${res.updated_count} transaction${res.updated_count === 1 ? "" : "s"}).`, { tone: "ok" });
+  } catch (err) {
+    showToast(err.message, { tone: "danger" });
+  }
+}
+
+export function renderTransactionsTable() {
+  syncTxSortHeaders();
+
+  // Sync filter dropdowns & searchable category pickers
+  const acctSel = $("tx-account-filter");
+  const curAcct = state.txFilters.account_id;
+  acctSel.replaceChildren(new Option("All Accounts", ""));
+  for (const a of state.accounts) {
+    acctSel.append(new Option(`${a.name} (${scopeLabel(a.entity_scope)})`, a.id));
+  }
+  acctSel.value = curAcct;
+
+  syncTxCategoryFilterPicker();
+  syncTxBulkCategoryPicker();
+
+  const tbody = $("tx-tbody");
+  tbody.replaceChildren();
+  const rows = state.transactions || [];
+  const total = state.txTotalCount || rows.length;
+  const countStr = total > rows.length
+    ? `Showing ${rows.length.toLocaleString()} of ${total.toLocaleString()} transactions`
+    : `Showing ${rows.length.toLocaleString()} transaction${rows.length === 1 ? "" : "s"}`;
+  const sortSuffix = state.txSort.by !== "date" || state.txSort.dir !== "desc"
+    ? ` · Sorted by ${getTxSortLabel()}`
+    : "";
+  const windowLabel = (state.txFilters.date_from || state.txFilters.date_to)
+    ? `${state.txFilters.date_from || "…"} to ${state.txFilters.date_to || "…"}`
+    : (state.txFilters.month ? formatMonthLabel(state.txFilters.month) : (state.overview?.timeframe_label || ""));
+  const smartInfo = parseSmartTxSearch(state.txFilters.search, llcLabel());
+  const smartSuffix = smartInfo.tokens.length ? ` · Smart: ${smartInfo.tokens.join(", ")}` : "";
+  const queuedTxs = (state.pendingOfflineActions || []).filter((a) => a.kind === "create_transaction");
+  const queuedSuffix = queuedTxs.length ? ` · +${queuedTxs.length} queued offline` : "";
+  $("tx-count-caption").textContent = `${countStr} (${windowLabel})${sortSuffix}${smartSuffix}${queuedSuffix}`;
+
+  // S2: Live filtered ledger totals strip (accurate across all matched rows, beyond 500-row page cap)
+  const totalsStrip = $("tx-totals-strip");
+  if (totalsStrip) {
+    totalsStrip.replaceChildren();
+    const s = state.txSummary;
+    if (s && s.total_count > 0) {
+      totalsStrip.hidden = false;
+      const addChip = (label, value, extraClass = "") => {
+        const chip = document.createElement("span");
+        chip.className = `tx-total-chip${extraClass ? ` ${extraClass}` : ""}`;
+        const lab = document.createElement("span");
+        lab.className = "tx-total-chip-label";
+        lab.textContent = label;
+        const val = document.createElement("span");
+        val.textContent = value;
+        chip.append(lab, val);
+        totalsStrip.append(chip);
+      };
+      const fk = state.txFilters.flow_kind;
+      if (fk === "tax" || fk === "transfer" || fk === "income") {
+        if (s.outflows_usd > 0) addChip("Outflows", fmtExactUsd(s.outflows_usd));
+        if (s.inflows_usd > 0) addChip("Inflows", `+${fmtExactUsd(s.inflows_usd)}`, "tx-total-chip-inflow");
+        if (s.outflows_usd > 0 && s.inflows_usd > 0) {
+          addChip("Net", fmtExactUsd(s.net_cashflow_usd, true));
+        }
+      } else {
+        addChip("Net Spend", fmtExactUsd(s.net_spend_usd));
+        if (s.expense_count > 0) addChip("Avg", fmtExactUsd(s.avg_expense_usd));
+        if (s.inflows_usd > 0) addChip("Inflows", `+${fmtExactUsd(s.inflows_usd)}`, "tx-total-chip-inflow");
+      }
+    } else {
+      totalsStrip.hidden = true;
+    }
+  }
+
+  const monthChip = $("tx-month-chip");
+  if (monthChip) {
+    if (state.txFilters.month) {
+      monthChip.hidden = false;
+      const monthLabel = document.createElement("span");
+      monthLabel.textContent = formatMonthLabel(state.txFilters.month);
+      monthChip.replaceChildren(monthLabel, tbIcon("close", "sm"));
+    } else {
+      monthChip.hidden = true;
+    }
+  }
+
+  const loadMoreBar = $("tx-load-more-bar");
+  if (loadMoreBar) {
+    const remaining = Math.max(0, total - rows.length);
+    loadMoreBar.hidden = remaining === 0;
+    if (remaining > 0) {
+      $("tx-load-more-info").textContent = `${remaining.toLocaleString()} more transaction${remaining === 1 ? "" : "s"} in this view`;
+      $("tx-load-more-btn").textContent = `Load ${Math.min(500, remaining)} more`;
+    }
+  }
+
+  // Render optimistic queued offline manual transactions at top of ledger
+  for (const qItem of queuedTxs) {
+    const p = qItem.payload || {};
+    const tr = document.createElement("tr");
+    tr.className = "tx-row-queued";
+
+    const tdSel = document.createElement("td");
+    tdSel.className = "col-sel";
+    tdSel.dataset.label = "Select";
+    tdSel.textContent = "⏳";
+
+    const tdDate = document.createElement("td");
+    tdDate.dataset.label = "Date";
+    tdDate.className = "num tx-date-td";
+    tdDate.textContent = p.tx_date || "";
+
+    const tdMerch = document.createElement("td");
+    tdMerch.dataset.label = "Merchant";
+    const mBox = document.createElement("div");
+    mBox.className = "tx-merchant-cell";
+    const mHead = document.createElement("div");
+    mHead.className = "tx-merch-head";
+    const mTitle = document.createElement("span");
+    mTitle.className = "tx-merch-name";
+    mTitle.textContent = p.merchant_name || "Queued transaction";
+    const badge = document.createElement("span");
+    badge.className = "pill pill-queued";
+    badge.textContent = "Queued Offline";
+    mHead.append(mTitle, badge);
+    mBox.append(mHead);
+    if (p.memo) {
+      const mNote = document.createElement("span");
+      mNote.className = "tx-raw";
+      mNote.textContent = p.memo;
+      mBox.append(mNote);
+    }
+    tdMerch.append(mBox);
+
+    const tdAcct = document.createElement("td");
+    tdAcct.dataset.label = "Account";
+    tdAcct.textContent = p._account_name || "Account";
+
+    const tdCat = document.createElement("td");
+    tdCat.dataset.label = "Category";
+    tdCat.textContent = p._category_name || "Uncategorized";
+
+    const tdFlow = document.createElement("td");
+    tdFlow.dataset.label = "Flow & Scope";
+    const fMeta = [formatBadgeLabel(p.flow_kind || "expense"), scopeLabel(p.entity_scope || "personal")];
+    if (p.is_one_off) fMeta.push("One-off");
+    tdFlow.textContent = fMeta.join(" · ");
+
+    const tdAmt = document.createElement("td");
+    tdAmt.dataset.label = "Amount";
+    tdAmt.className = `num col-amt ${Number(p.amount_usd || 0) >= 0 ? "amt-pos" : "amt-neg"}`;
+    tdAmt.textContent = fmtExactUsd(p.amount_usd || 0, true);
+
+    const tdAct = document.createElement("td");
+    tdAct.dataset.label = "Actions";
+    const rmBtn = document.createElement("button");
+    rmBtn.type = "button";
+    rmBtn.className = "btn btn-ghost btn-sm text-danger";
+    rmBtn.textContent = "Remove";
+    rmBtn.addEventListener("click", async () => {
+      await removeOfflineActions([qItem.client_id]);
+      await refreshPendingOfflineActions();
+      renderTransactionsTable();
+      showToast("Removed queued transaction.");
+    });
+    tdAct.append(rmBtn);
+
+    tr.append(tdSel, tdDate, tdMerch, tdAcct, tdCat, tdFlow, tdAmt, tdAct);
+    tbody.append(tr);
+  }
+
+  if (!rows.length && !queuedTxs.length) {
+    syncTxBulkBar();
+    const tr = document.createElement("tr");
+    const td = document.createElement("td");
+    td.colSpan = 8;
+    td.className = "muted";
+    td.textContent = "No transactions match the current filters.";
+    tr.append(td);
+    tbody.append(tr);
+    return;
+  }
+
+  for (const tx of rows) {
+    const tr = document.createElement("tr");
+
+    // Bulk select checkbox
+    const tdSel = document.createElement("td");
+    tdSel.dataset.label = "Select";
+    tdSel.className = "col-sel";
+    const rowChk = document.createElement("input");
+    rowChk.type = "checkbox";
+    rowChk.checked = state.selectedTxIds.has(tx.id);
+    rowChk.setAttribute("aria-label", `Select ${tx.merchant_name || tx.raw_description}`);
+    rowChk.addEventListener("change", () => {
+      if (rowChk.checked) state.selectedTxIds.add(tx.id);
+      else state.selectedTxIds.delete(tx.id);
+      syncTxBulkBar();
+    });
+    tdSel.append(rowChk);
+
+    // Date
+    const tdDate = document.createElement("td");
+    tdDate.dataset.label = "Date";
+    tdDate.className = "num tx-date-td";
+    tdDate.textContent = tx.tx_date;
+
+    // Merchant & expandable inline memo
+    const tdMerch = document.createElement("td");
+    tdMerch.dataset.label = "Merchant";
+    const mBox = document.createElement("div");
+    mBox.className = "tx-merchant-cell";
+
+    const mHead = document.createElement("div");
+    mHead.className = "tx-merch-head";
+    const mTitle = document.createElement("button");
+    mTitle.type = "button";
+    mTitle.className = "tx-merch-name tx-merch-btn";
+    mTitle.textContent = tx.merchant_name || tx.raw_description;
+    mTitle.title = `Inspect full history for ${tx.merchant_name || tx.raw_description}`;
+    mTitle.addEventListener("click", () => actions.openMerchantDrilldown(tx));
+
+    const noteBtn = document.createElement("button");
+    noteBtn.type = "button";
+    noteBtn.className = "tx-note-trigger";
+    noteBtn.textContent = "+ Note";
+    noteBtn.hidden = Boolean(tx.memo);
+
+    mHead.append(mTitle, noteBtn);
+
+    const mRaw = document.createElement("span");
+    mRaw.className = "tx-raw";
+    mRaw.textContent = tx.raw_description;
+    mRaw.title = tx.raw_description;
+
+    const memoIn = disableAutofill(document.createElement("input"));
+    memoIn.className = "tx-memo-input";
+    memoIn.value = tx.memo || "";
+    memoIn.placeholder = "Add note...";
+    memoIn.hidden = !tx.memo;
+    memoIn.setAttribute("aria-label", `Memo for ${tx.merchant_name}`);
+
+    noteBtn.addEventListener("click", () => {
+      memoIn.hidden = false;
+      noteBtn.hidden = true;
+      memoIn.focus();
+    });
+    memoIn.addEventListener("blur", () => {
+      if (!memoIn.value.trim()) {
+        memoIn.hidden = true;
+        noteBtn.hidden = false;
+      }
+    });
+    memoIn.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        memoIn.blur();
+      } else if (e.key === "Escape") {
+        memoIn.value = tx.memo || "";
+        memoIn.blur();
+      }
+    });
+    memoIn.addEventListener("change", async () => {
+      const prevMemo = tx.memo || "";
+      const nextMemo = memoIn.value;
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { memo: nextMemo } });
+        tx.memo = nextMemo;
+        showToast(nextMemo.trim() ? "Note saved." : "Note cleared.", {
+          onUndo: async () => {
+            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { memo: prevMemo } });
+            await actions.refreshAll({ preserveTxScroll: true });
+            showToast("Restored previous note.");
+          },
+        });
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+    mBox.append(mHead, mRaw, memoIn);
+    tdMerch.append(mBox);
+
+    // Account
+    const tdAcct = document.createElement("td");
+    tdAcct.dataset.label = "Account";
+    tdAcct.className = "tx-acct-td";
+    tdAcct.textContent = tx.account_name;
+
+    // Category
+    const tdCat = document.createElement("td");
+    tdCat.dataset.label = "Category";
+    if (tx.flow_kind === "expense" || tx.flow_kind === "refund") {
+      const picker = createCategoryPicker({
+        options: buildCategoryPickerOptions(tx.entity_scope, { valueKey: "id", includeBlank: true }),
+        value: tx.category_id || "",
+        ariaLabel: `Category for ${tx.merchant_name}`,
+        onChange: async (newVal, opt, changed) => {
+          if (!changed) return;
+          const prevCat = tx.category_id || null;
+          const prevScope = tx.entity_scope;
+          try {
+            await api(`/api/transactions/${tx.id}`, {
+              method: "PATCH",
+              body: { category_id: newVal || null },
+            });
+            await actions.refreshAll({ preserveTxScroll: true });
+            showToast(`Category set to ${opt?.label || "Uncategorized"}.`, {
+              onUndo: async () => {
+                await api(`/api/transactions/${tx.id}`, {
+                  method: "PATCH",
+                  body: { category_id: prevCat, entity_scope: prevScope },
+                });
+                await actions.refreshAll({ preserveTxScroll: true });
+                showToast("Reverted category change.");
+              },
+            });
+          } catch (err) {
+            showToast(err.message, { tone: "danger" });
+          }
+        },
+      });
+      tdCat.append(picker);
+    } else {
+      const badge = document.createElement("span");
+      badge.className = "pill muted";
+      badge.textContent = formatBadgeLabel(tx.transfer_subtype || tx.flow_kind);
+      tdCat.append(badge);
+    }
+
+    // Flow & Scope + One-off toggle (single compact row)
+    const tdFlow = document.createElement("td");
+    tdFlow.dataset.label = "Flow & Scope";
+    const flowWrap = document.createElement("div");
+    flowWrap.className = "tx-flow-row";
+
+    const flowSel = document.createElement("select");
+    flowSel.className = "inline-select";
+    flowSel.setAttribute("aria-label", `Flow kind for ${tx.merchant_name}`);
+    for (const [val, lbl] of [
+      ["expense", "Expense"],
+      ["tax", "Tax"],
+      ["transfer", "Transfer"],
+      ["income", "Income"],
+      ["refund", "Refund"],
+    ]) {
+      const opt = new Option(lbl, val);
+      if (tx.flow_kind === val) opt.selected = true;
+      flowSel.append(opt);
+    }
+    flowSel.addEventListener("change", async () => {
+      const prevFlow = tx.flow_kind;
+      const prevCat = tx.category_id || null;
+      const nextFlow = flowSel.value;
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { flow_kind: nextFlow } });
+        await actions.refreshAll({ preserveTxScroll: true });
+        showToast(`Flow changed to ${nextFlow}.`, {
+          onUndo: async () => {
+            await api(`/api/transactions/${tx.id}`, {
+              method: "PATCH",
+              body: { flow_kind: prevFlow, category_id: prevCat },
+            });
+            await actions.refreshAll({ preserveTxScroll: true });
+          },
+        });
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+
+    const scopeBtn = document.createElement("button");
+    scopeBtn.type = "button";
+    scopeBtn.className = `pill ${tx.entity_scope === "llc" ? "pill-llc" : ""}`;
+    scopeBtn.style.cursor = "pointer";
+    scopeBtn.title = `Click to toggle Personal vs. ${llcLabel()}`;
+    scopeBtn.textContent = scopeLabel(tx.entity_scope);
+    scopeBtn.addEventListener("click", async () => {
+      const prevScope = tx.entity_scope;
+      const prevCat = tx.category_id || null;
+      const next = tx.entity_scope === "llc" ? "personal" : "llc";
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { entity_scope: next } });
+        await actions.refreshAll({ preserveTxScroll: true });
+        showToast(`Moved to ${scopeLabel(next)}.`, {
+          onUndo: async () => {
+            await api(`/api/transactions/${tx.id}`, {
+              method: "PATCH",
+              body: { entity_scope: prevScope, category_id: prevCat },
+            });
+            await actions.refreshAll({ preserveTxScroll: true });
+          },
+        });
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+
+    const oneOffBtn = document.createElement("button");
+    oneOffBtn.type = "button";
+    oneOffBtn.className = `pill ${tx.is_one_off ? "pill-warm" : "pill-toggle"}`;
+    oneOffBtn.setAttribute("aria-pressed", String(Boolean(tx.is_one_off)));
+    oneOffBtn.style.cursor = "pointer";
+    oneOffBtn.title = "Flag as One-off / Extraordinary expense";
+    oneOffBtn.textContent = tx.is_one_off ? "One-off ✓" : "One-off";
+    oneOffBtn.addEventListener("click", async () => {
+      const prevOneOff = Boolean(tx.is_one_off);
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: !prevOneOff } });
+        await actions.refreshAll({ preserveTxScroll: true });
+        showToast(!prevOneOff ? "Flagged as one-off." : "Cleared one-off flag.", {
+          onUndo: async () => {
+            await api(`/api/transactions/${tx.id}`, { method: "PATCH", body: { is_one_off: prevOneOff } });
+            await actions.refreshAll({ preserveTxScroll: true });
+          },
+        });
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+
+    flowWrap.append(flowSel, scopeBtn, oneOffBtn);
+    tdFlow.append(flowWrap);
+
+    // Amount
+    const tdAmt = document.createElement("td");
+    tdAmt.dataset.label = "Amount";
+    tdAmt.className = `num strong tx-amt-td ${tx.amount_usd > 0 ? "text-ok" : ""}`;
+    tdAmt.textContent = fmtExactUsd(tx.amount_usd, tx.amount_usd > 0);
+
+    // Actions (single compact row)
+    const tdAct = document.createElement("td");
+    tdAct.dataset.label = "Actions";
+    const actWrap = document.createElement("div");
+    actWrap.className = "tx-act-row";
+    const ruleBtn = document.createElement("button");
+    ruleBtn.type = "button";
+    ruleBtn.className = "btn btn-sm";
+    ruleBtn.title = "Save merchant rule from this row";
+    ruleBtn.textContent = "Rule";
+    ruleBtn.addEventListener("click", () => actions.openRuleDialogFromTx(tx));
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger tx-del-btn";
+    delBtn.title = "Delete transaction";
+    delBtn.setAttribute("aria-label", `Delete ${tx.merchant_name}`);
+    delBtn.append(tbIcon("close"));
+    delBtn.addEventListener("click", async () => {
+      const ok = await confirmAction({
+        title: "Delete transaction?",
+        body: `Delete "${tx.merchant_name || tx.raw_description}" (${fmtExactUsd(tx.amount_usd)}) on ${tx.tx_date}?`,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (!ok) return;
+      const snapshot = {
+        account_id: tx.account_id,
+        tx_date: tx.tx_date,
+        merchant_name: tx.merchant_name || tx.raw_description,
+        raw_description: tx.raw_description || tx.merchant_name,
+        amount_usd: Number(tx.amount_usd),
+        flow_kind: tx.flow_kind,
+        entity_scope: tx.entity_scope,
+        category_id: tx.category_id || null,
+        is_one_off: Boolean(tx.is_one_off),
+        memo: tx.memo || "",
+      };
+      try {
+        await api(`/api/transactions/${tx.id}`, { method: "DELETE" });
+        state.selectedTxIds.delete(tx.id);
+        await actions.refreshAll({ preserveTxScroll: true });
+        showToast(`Deleted "${snapshot.merchant_name}".`, {
+          tone: "warm",
+          onUndo: async () => {
+            await api("/api/transactions", { method: "POST", body: snapshot });
+            await actions.refreshAll({ preserveTxScroll: true });
+            showToast(`Restored "${snapshot.merchant_name}".`, { tone: "ok" });
+          },
+        });
+      } catch (err) {
+        showToast(err.message, { tone: "danger" });
+      }
+    });
+    actWrap.append(ruleBtn, delBtn);
+    tdAct.append(actWrap);
+
+    tr.append(tdSel, tdDate, tdMerch, tdAcct, tdCat, tdFlow, tdAmt, tdAct);
+    tbody.append(tr);
+  }
+  syncTxBulkBar();
+}
+
+export function wireTransactionsEvents() {
+  $("tx-export-csv-btn").addEventListener("click", () => downloadExport("csv"));
+  $("tx-ai-categorize-btn").addEventListener("click", () => actions.launchInlineCategorizer({ autoStart: false }));
+
+  let searchTimer = null;
+  $("tx-search").addEventListener("input", (e) => {
+    state.txFilters.search = e.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => actions.refreshTransactions(), 200);
+  });
+  $("tx-account-filter").addEventListener("change", (e) => {
+    state.txFilters.account_id = e.target.value;
+    actions.refreshTransactions();
+  });
+  $("tx-flow-filter").addEventListener("change", (e) => {
+    state.txFilters.flow_kind = e.target.value;
+    actions.refreshTransactions();
+  });
+  $("tx-date-from").addEventListener("change", (e) => {
+    state.txFilters.date_from = e.target.value;
+    actions.refreshTransactions();
+  });
+  $("tx-date-to").addEventListener("change", (e) => {
+    state.txFilters.date_to = e.target.value;
+    actions.refreshTransactions();
+  });
+
+  let amtTimer = null;
+  const onAmountFilterInput = () => {
+    state.txFilters.min_amount = $("tx-min-amt").value.trim();
+    state.txFilters.max_amount = $("tx-max-amt").value.trim();
+    clearTimeout(amtTimer);
+    amtTimer = setTimeout(() => actions.refreshTransactions(), 220);
+  };
+  $("tx-min-amt").addEventListener("input", onAmountFilterInput);
+  $("tx-max-amt").addEventListener("input", onAmountFilterInput);
+  $("tx-oneoff-only").addEventListener("change", (e) => {
+    state.txFilters.only_one_off = e.target.checked;
+    actions.refreshTransactions();
+  });
+  $("tx-reset-filters-btn").addEventListener("click", () => {
+    state.txFilters = {
+      search: "",
+      account_id: "",
+      category_id: "",
+      flow_kind: "",
+      date_from: "",
+      date_to: "",
+      min_amount: "",
+      max_amount: "",
+      only_one_off: false,
+      month: "",
+    };
+    state.txSort = { by: "date", dir: "desc" };
+    $("tx-search").value = "";
+    $("tx-account-filter").value = "";
+    controllers.txCategoryFilterPicker?.setValue("");
+    $("tx-flow-filter").value = "";
+    $("tx-date-from").value = "";
+    $("tx-date-to").value = "";
+    $("tx-min-amt").value = "";
+    $("tx-max-amt").value = "";
+    $("tx-oneoff-only").checked = false;
+    actions.refreshTransactions();
+  });
+
+  // Bulk Transactions Selection & Action Bar
+  $("tx-select-all").addEventListener("change", (e) => {
+    if (e.target.checked) {
+      for (const tx of state.transactions || []) state.selectedTxIds.add(tx.id);
+    } else {
+      state.selectedTxIds.clear();
+    }
+    renderTransactionsTable();
+  });
+  $("tx-bulk-apply-cat-btn").addEventListener("click", () => {
+    const catId = controllers.txBulkCategoryPicker?.getValue?.() || "";
+    runBulkTxUpdate({ category_id: catId || null, triage_reviewed: true }, "Updated category");
+  });
+  $("tx-bulk-scope-personal-btn").addEventListener("click", () => {
+    runBulkTxUpdate({ entity_scope: "personal" }, "Moved to Personal");
+  });
+  $("tx-bulk-scope-llc-btn").addEventListener("click", () => {
+    runBulkTxUpdate({ entity_scope: "llc" }, `Moved to ${llcLabel()}`);
+  });
+  $("tx-bulk-oneoff-on-btn").addEventListener("click", () => {
+    runBulkTxUpdate({ is_one_off: true }, "Flagged as one-off");
+  });
+  $("tx-bulk-oneoff-off-btn").addEventListener("click", () => {
+    runBulkTxUpdate({ is_one_off: false }, "Cleared one-off flag");
+  });
+  $("tx-bulk-ignore-btn").addEventListener("click", () => {
+    runBulkTxUpdate({ flow_kind: "transfer", triage_reviewed: true }, "Marked as Transfer");
+  });
+  $("tx-bulk-clear-btn").addEventListener("click", () => {
+    state.selectedTxIds.clear();
+    renderTransactionsTable();
+  });
+
+  $("tx-month-chip").addEventListener("click", () => {
+    state.txFilters.month = "";
+    actions.refreshTransactions();
+  });
+  $("tx-load-more-btn").addEventListener("click", () => {
+    actions.refreshTransactions({ append: true });
+  });
+  document.querySelectorAll("#tx-table thead .sort-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const col = btn.dataset.sort;
+      if (!col) return;
+      if (state.txSort.by === col) {
+        state.txSort.dir = state.txSort.dir === "desc" ? "asc" : "desc";
+      } else {
+        state.txSort.by = col;
+        state.txSort.dir = (col === "date" || col === "amount") ? "desc" : "asc";
+      }
+      actions.refreshTransactions();
+    });
+  });
+}

@@ -472,7 +472,7 @@ def test_timezone_awareness_on_overview_receipt_and_export(tmp_path: Path, monke
     from datetime import UTC, datetime
     from zoneinfo import ZoneInfo
 
-    import app.tz as tz_mod
+    import toolbox_core.tz as tz_mod
     from app.extractor import _build_receipt_prompt
 
     fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
@@ -1073,32 +1073,38 @@ def test_manual_transaction_failed_refresh_does_not_requeue(tmp_path: Path) -> N
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required to exercise the manual transaction handler")
-    js = (Path(__file__).parents[1] / "app/static/app.js").read_text()
+    js = (Path(__file__).parents[1] / "app/static/js/modals/dialogs.js").read_text()
     start = js.index('  $("transaction-form").addEventListener("submit"')
-    end = js.index('  $("tx-month-chip").addEventListener', start)
+    end = js.index("  // Account, Category & Rule dialogs", start)
     script = tmp_path / "manual-save.cjs"
     script.write_text("""
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
 const navigator = {onLine: true};
 let submit, loseResponse = false;
-const sent = [], queued = [];
+const sent = [], sentHeaders = [], queued = [];
 function $(id) { return {value: "15", addEventListener: (_, f) => {submit = f;}}; }
-const txAddCategoryPicker = null, state = {accounts: [], categories: [], user: {id: "user"}};
+const controllers = {txAddCategoryPicker: null};
+const state = {accounts: [], categories: [], user: {id: "user"}};
+const actions = {
+    queueOwnerHeaders: (owner) => ({ "X-Toolbox-Queue-Owner": owner }),
+    renderTransactionsTable() {},
+    async refreshAll() { throw {isOffline: true}; },
+};
 function closeDialog() {}
 function showToast() {}
-function renderTransactionsTable() {}
 async function refreshPendingOfflineActions() {}
 async function enqueueOfflineAction(kind, payload, clientId) { queued.push({payload, clientId}); }
 async function api(path, options) {
     sent.push(options.body);
+    sentHeaders.push(options.headers || {});
     if (loseResponse) throw {isOffline: true};
 }
-async function refreshAll() { throw {isOffline: true}; }
 """ + js[start:end] + """
 (async () => {
     await submit({preventDefault() {}});
     assert.equal(sent.length, 1);
+    assert.equal(sentHeaders[0]["X-Toolbox-Queue-Owner"], "user");
     assert.equal(queued.length, 0);
     loseResponse = true;
     await submit({preventDefault() {}});

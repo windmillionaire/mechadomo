@@ -959,7 +959,7 @@ def compute_overview(
     for ym in sorted_window_yms:
         m = monthly_agg[ym]
         m_total = round(m["total_usd"], 2)
-        m_cats = []
+        m_cats: list[dict[str, Any]] = []
         for item in monthly_cat_agg.get(ym, {}).values():
             c_tot = round(item["total_usd"], 2)
             base_3m, rec_pace, d_pct = _compute_drift(item["category_id"], [ym], ym)
@@ -975,7 +975,7 @@ def compute_overview(
                     "delta_pct": d_pct,
                 }
             )
-        m_cats.sort(key=lambda x: x["total_usd"], reverse=True)
+        m_cats.sort(key=lambda x: float(x["total_usd"]), reverse=True)
         monthly_series.append(
             {
                 "month": ym,

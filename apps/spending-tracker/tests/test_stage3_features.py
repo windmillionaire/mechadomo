@@ -99,7 +99,15 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert "spending-data-v1" in sw_text
     assert "/_toolbox/ui/v/" in sw_text
     assert "sw-runtime.js" in sw_text
-    for asset in ("styles.css", "charts.js", "app.js"):
+    for asset in (
+        "styles.css",
+        "charts.js",
+        "app.js",
+        "js/state.js",
+        "js/advisor.js",
+        "js/views/overview.js",
+        "js/modals/dialogs.js",
+    ):
         assert asset in sw_text
 
     r_manifest = client.get("/manifest.json")
@@ -334,7 +342,8 @@ def test_extract_receipt_text_only_and_multimodal_via_toolbox_core(tmp_path: Pat
 def test_stage3_frontend_contracts_and_v24_assets() -> None:
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
-    js = (static_dir / "app.js").read_text(encoding="utf-8")
+    js_files = sorted(static_dir.rglob("*.js"))
+    js = "\n".join(p.read_text(encoding="utf-8") for p in js_files)
     charts = (static_dir / "charts.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
 
@@ -406,6 +415,8 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
     assert 'popover' in charts
 
     # No native confirm/alert/prompt calls in static JS
-    for fname in ("app.js", "charts.js"):
-        src = (static_dir / fname).read_text(encoding="utf-8")
-        assert not re.search(r"\b(?:window\.)?(?:confirm|alert|prompt)\s*\(", src), f"Native dialog call in {fname}"
+    for path in js_files:
+        src = path.read_text(encoding="utf-8")
+        assert not re.search(r"\b(?:window\.)?(?:confirm|alert|prompt)\s*\(", src), (
+            f"Native dialog call in {path.relative_to(static_dir)}"
+        )
