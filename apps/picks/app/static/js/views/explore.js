@@ -1,0 +1,628 @@
+/* Picks — Explore Home, Interactive Exploration Trails & Pick Cards */
+
+import { confirmDialog, preserveViewportState, showToast, tbIcon } from "toolbox-ui";
+import { apiJson, refreshAllData } from "../api.js";
+import { $, formatShortTime, setLabelWithRobotIcon } from "../dom.js";
+import { RATING_TIERS, appHooks, state } from "../state.js";
+
+export function renderExploreView() {
+  const hasTrail = Boolean(state.activeTrail);
+  $("explore-home").hidden = hasTrail;
+  $("trail-view").hidden = !hasTrail;
+  $("explore-loading").hidden = true;
+  if (hasTrail) renderTrailView();
+  else renderExploreHome();
+}
+
+export function renderExploreHome() {
+  const grid = $("genres-grid");
+  grid.replaceChildren();
+  const genres = [...(state.taste?.genres || [])];
+  for (const g of genres) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "genre-card";
+    const top = document.createElement("div");
+    top.className = "genre-card-top";
+    const name = document.createElement("span");
+    name.className = "genre-card-name";
+    name.textContent = g.name;
+    top.append(name);
+    if (g.count > 0) {
+      const count = document.createElement("span");
+      count.className = "muted tiny num";
+      count.textContent = String(g.count);
+      top.append(count);
+    }
+    btn.append(top);
+    if (g.sample_greats?.length) {
+      const sub = document.createElement("div");
+      sub.className = "genre-card-samples";
+      sub.textContent = `Loved: ${g.sample_greats.join(", ")}`;
+      btn.append(sub);
+    }
+    btn.addEventListener("click", () => startExploration({ genre: g.name }));
+    grid.append(btn);
+  }
+
+  const recentSec = $("recent-trails-section");
+  const recentList = $("recent-trails-list");
+  recentList.replaceChildren();
+  if (state.trails.length > 0) {
+    recentSec.hidden = false;
+    for (const t of state.trails.slice(0, 6)) {
+      const card = document.createElement("button");
+      card.type = "button";
+      card.className = "trail-resume-card";
+      const title = document.createElement("strong");
+      title.textContent = t.title;
+      const meta = document.createElement("span");
+      meta.className = "muted tiny";
+      meta.textContent = `${t.step_count || 1} step${(t.step_count || 1) === 1 ? "" : "s"} · ${formatShortTime(t.updated_at)}`;
+      card.append(title, meta);
+      card.addEventListener("click", () => openTrail(t.id));
+      recentList.append(card);
+    }
+  } else {
+    recentSec.hidden = true;
+  }
+
+  const favSec = $("favorites-seed-section");
+  const favWrap = $("favorites-seed-chips");
+  favWrap.replaceChildren();
+  const greats = state.taste?.sample_greats || [];
+  if (greats.length > 0) {
+    favSec.hidden = false;
+    for (const item of greats.slice(0, 10)) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tb-chip";
+      const lbl = document.createElement("span");
+      lbl.textContent = item.title;
+      btn.append(lbl);
+      btn.addEventListener("click", () => {
+        startExploration({
+          query: `Books/movies with the craft and appeal of ${item.title} (${item.creator || "favorite"})`,
+          genre: (item.genres && item.genres[0]) || "",
+        });
+      });
+      favWrap.append(btn);
+    }
+  } else {
+    favSec.hidden = true;
+  }
+}
+
+export async function openTrail(trailId, stepId = "") {
+  try {
+    const data = await apiJson(`/api/trails/${encodeURIComponent(trailId)}`);
+    state.activeTrail = data.trail;
+    const steps = data.trail.steps || [];
+    state.activeStepId =
+      (stepId && steps.some((s) => s.id === stepId) ? stepId : steps[steps.length - 1]?.id) || "";
+    renderExploreView();
+    appHooks.syncHash?.();
+  } catch (err) {
+    showToast(err.message || "Could not load trail.", { tone: "danger" });
+  }
+}
+
+function setExploreLoading(loading, title = "Curating 4 picks...", sub = "") {
+  $("explore-loading-title").textContent = title;
+  if (sub) $("explore-loading-sub").textContent = sub;
+  $("explore-loading").hidden = !loading;
+  if (loading) {
+    $("explore-home").hidden = true;
+    $("trail-view").hidden = true;
+  }
+}
+
+export async function startExploration({ genre = "", query = "", surprise = false } = {}) {
+  const label = genre || (surprise ? "a surprise direction" : query.slice(0, 40) || state.medium);
+  setExploreLoading(
+    true,
+    `Curating 4 ${state.medium === "book" ? "books" : "movies"} for ${label}...`,
+    "Checking your ratings, filtering out what you've already seen, and verifying metadata.",
+  );
+  try {
+    const data = await apiJson("/api/explore/start", {
+      method: "POST",
+      body: JSON.stringify({
+        medium: state.medium,
+        genre,
+        query,
+        surprise,
+        refiners: { ...state.refiners },
+      }),
+    });
+    state.activeTrail = data.trail;
+    state.activeStepId = data.active_step?.id || "";
+    const listData = await apiJson(`/api/trails?medium=${encodeURIComponent(state.medium)}`);
+    state.trails = listData.trails || state.trails;
+    renderExploreView();
+    appHooks.syncHash?.();
+  } catch (err) {
+    renderExploreView();
+    showToast(err.message || "Could not generate picks.", { tone: "danger" });
+  }
+}
+
+export async function refineExploration({
+  steerPrompt = "",
+  label = "",
+  anchorTitle = "",
+  anchorCreator = "",
+  reroll = false,
+} = {}) {
+  if (!state.activeTrail) return;
+  const targetDesc = anchorTitle
+    ? `more like ${anchorTitle}`
+    : reroll
+      ? "4 fresh alternatives"
+      : label || steerPrompt || "refined picks";
+  setExploreLoading(true, `Dealing ${targetDesc}...`, "Keeping your trail history so nothing repeats.");
+  try {
+    const data = await apiJson("/api/explore/refine", {
+      method: "POST",
+      body: JSON.stringify({
+        trail_id: state.activeTrail.id,
+        parent_step_id: state.activeStepId,
+        label,
+        steer_prompt: steerPrompt,
+        anchor_title: anchorTitle,
+        anchor_creator: anchorCreator,
+        reroll,
+        refiners: { ...state.refiners },
+      }),
+    });
+    state.activeTrail = data.trail;
+    state.activeStepId = data.active_step?.id || "";
+    renderExploreView();
+    appHooks.syncHash?.();
+  } catch (err) {
+    renderExploreView();
+    showToast(err.message || "Could not refine picks.", { tone: "danger" });
+  }
+}
+
+function getActiveStep() {
+  const steps = state.activeTrail?.steps || [];
+  return steps.find((s) => s.id === state.activeStepId) || steps[steps.length - 1] || null;
+}
+
+function buildLineage(steps, activeStep) {
+  if (!activeStep) return [];
+  const byId = new Map(steps.map((s) => [s.id, s]));
+  const chain = [];
+  let cur = activeStep;
+  const guard = new Set();
+  while (cur && !guard.has(cur.id)) {
+    guard.add(cur.id);
+    chain.push(cur);
+    cur = cur.parent_step_id ? byId.get(cur.parent_step_id) : null;
+  }
+  return chain.reverse();
+}
+
+export function renderTrailView() {
+  const trail = state.activeTrail;
+  const step = getActiveStep();
+  if (!trail || !step) return;
+
+  const scroller = document.querySelector(".workspace-main");
+  const panel = $("panel-explore");
+  preserveViewportState(
+    scroller,
+    () => {
+      $("trail-title").textContent = trail.title;
+      $("trail-meta").textContent = `${trail.medium === "book" ? "Books" : "Movies"} · ${step.label}`;
+
+      const crumbs = $("trail-breadcrumbs");
+      crumbs.replaceChildren();
+      const lineage = buildLineage(trail.steps || [], step);
+      lineage.forEach((s, idx) => {
+        if (idx > 0) {
+          const sep = document.createElement("span");
+          sep.className = "crumb-sep";
+          sep.setAttribute("aria-hidden", "true");
+          sep.append(tbIcon("chevron-right", "sm"));
+          crumbs.append(sep);
+        }
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `crumb-btn${s.id === step.id ? " active" : ""}`;
+        btn.dataset.focusKey = `crumb:${s.id}`;
+        btn.textContent = s.label;
+        btn.addEventListener("click", () => {
+          state.activeStepId = s.id;
+          renderTrailView();
+          appHooks.syncHash?.();
+        });
+        crumbs.append(btn);
+      });
+
+      const pivotWrap = $("pivot-chips");
+      pivotWrap.replaceChildren();
+      for (const chip of step.pivot_chips || []) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "tb-chip";
+        const span = document.createElement("span");
+        span.textContent = chip;
+        btn.append(span);
+        btn.addEventListener("click", () => refineExploration({ steerPrompt: chip, label: chip }));
+        pivotWrap.append(btn);
+      }
+
+      const grid = $("picks-grid");
+      grid.replaceChildren();
+      const visiblePicks = (step.picks || []).filter((p) => {
+        const st = p._loggedStatus || p.library_status || "";
+        return st !== "consumed" && st !== "passed";
+      });
+      if (!visiblePicks.length) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        const msg = document.createElement("p");
+        msg.textContent = "All suggestions in this round are handled — deal 4 fresh picks or refine above.";
+        const rerollNow = document.createElement("button");
+        rerollNow.type = "button";
+        rerollNow.className = "btn btn-ai btn-sm";
+        setLabelWithRobotIcon(rerollNow, "Reroll 4");
+        rerollNow.addEventListener("click", () => refineExploration({ reroll: true }));
+        empty.append(msg, rerollNow);
+        grid.append(empty);
+        return;
+      }
+      for (const pick of visiblePicks) {
+        grid.append(buildPickCard(pick));
+      }
+    },
+    { focusContainer: panel },
+  );
+}
+
+function makePickCoverPlaceholder(isBook) {
+  const ph = document.createElement("div");
+  ph.className = "pick-cover-placeholder";
+  ph.textContent = isBook ? "Book" : "Film";
+  return ph;
+}
+
+function buildPickCard(pick) {
+  const isBook = pick.medium === "book";
+  const isAdded = Boolean(
+    pick.on_shelf || pick._loggedStatus === "want" || pick.library_status === "want",
+  );
+  const card = document.createElement("article");
+  card.className = "pick-card";
+  if (isAdded) card.classList.add("is-logged");
+
+  const top = document.createElement("div");
+  top.className = "pick-top";
+
+  if (pick.cover_url) {
+    const img = document.createElement("img");
+    img.className = "pick-cover";
+    img.src = pick.cover_url;
+    img.alt = `${pick.title} cover`;
+    img.loading = "lazy";
+    img.onerror = () => img.replaceWith(makePickCoverPlaceholder(isBook));
+    top.append(img);
+  } else {
+    top.append(makePickCoverPlaceholder(isBook));
+  }
+
+  const head = document.createElement("header");
+  head.className = "pick-header";
+
+  const badges = document.createElement("div");
+  badges.className = "pick-badges";
+  for (const g of (pick.genres || []).slice(0, 2)) {
+    const b = document.createElement("span");
+    b.className = "badge";
+    b.textContent = g;
+    badges.append(b);
+  }
+  if (isAdded) {
+    const shelfBadge = document.createElement("span");
+    shelfBadge.className = "badge pill-ok";
+    shelfBadge.textContent = "In Library";
+    badges.append(shelfBadge);
+  }
+  head.append(badges);
+
+  const h3 = document.createElement("h3");
+  h3.className = "pick-title";
+  h3.textContent = pick.title;
+  head.append(h3);
+
+  const bylineParts = [
+    pick.creator,
+    pick.release_year ? String(pick.release_year) : "",
+    pick.runtime_or_pages || "",
+  ].filter(Boolean);
+  const byline = document.createElement("div");
+  byline.className = "pick-byline";
+  byline.textContent = bylineParts.join(" · ");
+  head.append(byline);
+
+  if (pick.subgenre) {
+    const subg = document.createElement("div");
+    subg.className = "muted tiny";
+    subg.textContent = pick.subgenre;
+    head.append(subg);
+  }
+
+  top.append(head);
+  card.append(top);
+
+  if (pick.why_it_fits) {
+    const why = document.createElement("p");
+    why.className = "pick-why";
+    why.textContent = pick.why_it_fits;
+    card.append(why);
+  }
+
+  if (pick.description) {
+    const desc = document.createElement("p");
+    desc.className = "pick-desc";
+    desc.textContent = pick.description;
+    card.append(desc);
+  }
+
+  if (pick.vibe_tags?.length) {
+    const vibes = document.createElement("div");
+    vibes.className = "pick-vibe-line";
+    vibes.textContent = pick.vibe_tags.join(" · ");
+    card.append(vibes);
+  }
+
+  if (!isBook && pick.trailer_url) {
+    const links = document.createElement("div");
+    links.className = "pick-links";
+    const a = document.createElement("a");
+    a.href = pick.trailer_url;
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    const lbl = document.createElement("span");
+    lbl.textContent = "Trailer";
+    a.append(lbl, tbIcon("external", "sm"));
+    links.append(a);
+    card.append(links);
+  }
+
+  const footer = document.createElement("footer");
+  footer.className = "pick-footer";
+
+  const actionRow = document.createElement("div");
+  actionRow.className = "pick-action-row";
+
+  const moreBtn = document.createElement("button");
+  moreBtn.type = "button";
+  moreBtn.className = "btn btn-ai btn-sm";
+  setLabelWithRobotIcon(moreBtn, "More like this");
+  moreBtn.addEventListener("click", () =>
+    refineExploration({
+      anchorTitle: pick.title,
+      anchorCreator: pick.creator || "",
+      label: `Like ${pick.title}`,
+      steerPrompt: `Find 4 picks with the specific appeal of ${pick.title}`,
+    }),
+  );
+
+  const addBtn = document.createElement("button");
+  addBtn.type = "button";
+  addBtn.className = isAdded ? "btn btn-secondary btn-sm" : "btn btn-primary btn-sm";
+  addBtn.disabled = isAdded;
+  const addSpan = document.createElement("span");
+  addSpan.textContent = isAdded ? "Added" : "Add";
+  addBtn.append(addSpan);
+  addBtn.addEventListener("click", () => savePickAction(pick, "want", ""));
+
+  const consumedBtn = document.createElement("button");
+  consumedBtn.type = "button";
+  consumedBtn.className = "btn btn-secondary btn-sm";
+  const conSpan = document.createElement("span");
+  conSpan.textContent = isBook ? "Read" : "Watched";
+  consumedBtn.append(conSpan);
+
+  const passBtn = document.createElement("button");
+  passBtn.type = "button";
+  passBtn.className = "btn btn-ghost btn-sm";
+  const passSpan = document.createElement("span");
+  passSpan.textContent = "Pass";
+  passBtn.append(passSpan);
+
+  actionRow.append(moreBtn, addBtn, consumedBtn, passBtn);
+  footer.append(actionRow);
+
+  const ratingStrip = document.createElement("div");
+  ratingStrip.className = "rating-strip";
+  ratingStrip.setAttribute("role", "group");
+  ratingStrip.setAttribute("aria-label", isBook ? "Rate book" : "Rate movie");
+  ratingStrip.hidden = true;
+  for (const r of RATING_TIERS) {
+    const rb = document.createElement("button");
+    rb.type = "button";
+    rb.className = "rating-btn";
+    rb.dataset.ratingTier = r.tier;
+    const em = document.createElement("span");
+    em.className = "rating-emoji";
+    em.setAttribute("aria-hidden", "true");
+    em.textContent = r.emoji;
+    const lbl = document.createElement("span");
+    lbl.textContent = r.value;
+    rb.append(em, lbl);
+    rb.addEventListener("click", async () => {
+      ratingStrip.hidden = true;
+      await savePickAction(pick, "consumed", r.value);
+    });
+    ratingStrip.append(rb);
+  }
+  footer.append(ratingStrip);
+
+  const passStrip = document.createElement("div");
+  passStrip.className = "pass-strip";
+  passStrip.hidden = true;
+  const pLabel = document.createElement("span");
+  pLabel.className = "muted tiny";
+  pLabel.textContent = "Why pass?";
+  passStrip.append(pLabel);
+  for (const [code, label] of [
+    ["not_mood", "Not the mood"],
+    ["not_taste", "Not my taste"],
+    ["too_long", "Too long"],
+  ]) {
+    const pb = document.createElement("button");
+    pb.type = "button";
+    pb.className = "rating-btn";
+    pb.textContent = label;
+    pb.addEventListener("click", async () => {
+      passStrip.hidden = true;
+      await savePickAction(pick, "passed", "", code);
+    });
+    passStrip.append(pb);
+  }
+  footer.append(passStrip);
+
+  consumedBtn.addEventListener("click", () => {
+    passStrip.hidden = true;
+    ratingStrip.hidden = !ratingStrip.hidden;
+  });
+  passBtn.addEventListener("click", () => {
+    ratingStrip.hidden = true;
+    passStrip.hidden = !passStrip.hidden;
+  });
+
+  card.append(footer);
+  return card;
+}
+
+async function savePickAction(pick, status, rating = "", passReason = "") {
+  if (pick._saving) return;
+  pick._saving = true;
+  const prevState = {
+    library_status: pick.library_status,
+    _loggedStatus: pick._loggedStatus,
+    on_shelf: pick.on_shelf,
+  };
+  pick.library_status = status;
+  pick._loggedStatus = status;
+  if (status === "want") pick.on_shelf = true;
+  renderTrailView();
+
+  try {
+    const res = await apiJson("/api/library", {
+      method: "POST",
+      body: JSON.stringify({
+        medium: pick.medium,
+        title: pick.title,
+        creator: pick.creator || "",
+        translator: pick.translator || "",
+        release_year: pick.release_year || null,
+        genres: pick.genres || [],
+        subgenre: pick.subgenre || "",
+        description: pick.description || "",
+        cover_url: pick.cover_url || "",
+        trailer_url: pick.trailer_url || "",
+        runtime_or_pages: pick.runtime_or_pages || "",
+        status,
+        rating,
+        pass_reason: passReason,
+        source: "explore",
+        item_id: pick.library_id || null,
+      }),
+    });
+    pick.library_id = res.item.id;
+    if (status === "want") {
+      showToast(`Added "${pick.title}" to Library.`, { tone: "ok" });
+    } else if (status === "consumed") {
+      const verb = pick.medium === "book" ? "Read" : "Watched";
+      const syncTarget = state.sync?.name || "connector";
+      showToast(
+        res.sync_queued
+          ? `Logged "${pick.title}" (${rating || verb}) — syncing to ${syncTarget}.`
+          : `Logged "${pick.title}" (${rating || verb}).`,
+        { tone: "ok" },
+      );
+    } else {
+      showToast(`Passed on "${pick.title}".`, { tone: "accent" });
+    }
+    const tasteData = await apiJson(`/api/taste?medium=${encodeURIComponent(state.medium)}`);
+    state.taste = tasteData.taste;
+    state.sync = tasteData.sync;
+    appHooks.updateCountsUi?.();
+    appHooks.renderSyncBadges?.();
+  } catch (err) {
+    pick.library_status = prevState.library_status;
+    pick._loggedStatus = prevState._loggedStatus;
+    pick.on_shelf = prevState.on_shelf;
+    renderTrailView();
+    showToast(err.message || "Could not save item.", { tone: "danger" });
+  } finally {
+    pick._saving = false;
+  }
+}
+
+export function wireExploreEvents() {
+  $("seed-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const q = $("seed-input").value.trim();
+    if (!q) return;
+    startExploration({ query: q });
+  });
+  $("surprise-btn").addEventListener("click", () => startExploration({ surprise: true }));
+
+  document.querySelectorAll(".refiner-chip").forEach((chip) => {
+    chip.addEventListener("click", () => {
+      const key = chip.dataset.refiner;
+      const val = chip.dataset.value;
+      if (state.refiners[key] === val) {
+        state.refiners[key] = "";
+        chip.setAttribute("aria-pressed", "false");
+      } else {
+        document.querySelectorAll(`.refiner-chip[data-refiner="${key}"]`).forEach((c) => {
+          c.setAttribute("aria-pressed", "false");
+        });
+        state.refiners[key] = val;
+        chip.setAttribute("aria-pressed", "true");
+      }
+    });
+  });
+
+  $("include-shelf-toggle").addEventListener("change", (e) => {
+    state.refiners.include_shelf = Boolean(e.target.checked);
+  });
+
+  $("back-to-home-btn").addEventListener("click", () => {
+    state.activeTrail = null;
+    state.activeStepId = "";
+    renderExploreView();
+    appHooks.syncHash?.();
+  });
+  $("reroll-btn").addEventListener("click", () => refineExploration({ reroll: true }));
+  $("delete-trail-btn").addEventListener("click", async () => {
+    if (!state.activeTrail) return;
+    const ok = await confirmDialog({
+      title: "Delete trail",
+      message: `Delete exploration trail "${state.activeTrail.title}"?`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!ok) return;
+    await apiJson(`/api/trails/${encodeURIComponent(state.activeTrail.id)}`, { method: "DELETE" });
+    state.activeTrail = null;
+    state.activeStepId = "";
+    await refreshAllData();
+    appHooks.syncHash?.();
+    showToast("Deleted trail.", { tone: "accent" });
+  });
+  $("custom-steer-form").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const steer = $("custom-steer-input").value.trim();
+    if (!steer) return;
+    $("custom-steer-input").value = "";
+    refineExploration({ steerPrompt: steer, label: steer.slice(0, 34) });
+  });
+}

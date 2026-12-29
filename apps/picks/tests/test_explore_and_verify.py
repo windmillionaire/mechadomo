@@ -1,0 +1,288 @@
+"""Exploration trails, deduplication, AI routing, and external media verification tests for Picks."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from unittest.mock import MagicMock, patch
+
+from conftest import make_settings
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.media_verify import verify_book_open_library, verify_movie_tmdb
+
+
+def test_explore_trail_dedupe_and_shelf_toggle(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    # Mark one fallback book as already consumed and one as want
+    client.post(
+        "/api/library",
+        json={
+            "medium": "book",
+            "title": "The Hot Rock",
+            "creator": "Donald E. Westlake",
+            "status": "consumed",
+            "rating": "Great",
+        },
+    )
+    client.post(
+        "/api/library",
+        json={
+            "medium": "book",
+            "title": "Piranesi",
+            "creator": "Susanna Clarke",
+            "status": "want",
+        },
+    )
+
+    # Start exploration without include_shelf -> neither Hot Rock nor Piranesi should appear
+    res = client.post(
+        "/api/explore/start",
+        json={
+            "medium": "book",
+            "genre": "Crime",
+            "refiners": {"include_shelf": False},
+            "verify_external": False,
+        },
+    )
+    assert res.status_code == 200
+    step = res.json()["active_step"]
+    titles = [p["title"] for p in step["picks"]]
+    assert "The Hot Rock" not in titles
+    assert "Piranesi" not in titles
+    assert "The Gone World" in titles
+    assert len(step["pivot_chips"]) >= 3
+
+    # Start with include_shelf=True -> Piranesi surfaces tagged on_shelf=True, Hot Rock still excluded
+    res2 = client.post(
+        "/api/explore/start",
+        json={
+            "medium": "book",
+            "genre": "Fantasy",
+            "refiners": {"include_shelf": True},
+            "verify_external": False,
+        },
+    )
+    assert res2.status_code == 200
+    picks2 = res2.json()["active_step"]["picks"]
+    by_title = {p["title"]: p for p in picks2}
+    assert "The Hot Rock" not in by_title
+    assert by_title["Piranesi"]["on_shelf"] is True
+
+    # Branch / refine trail creates child step with breadcrumb lineage
+    trail_id = res.json()["trail"]["id"]
+    ref = client.post(
+        "/api/explore/refine",
+        json={
+            "trail_id": trail_id,
+            "parent_step_id": step["id"],
+            "anchor_title": "The Gone World",
+            "label": "Like The Gone World",
+            "steer_prompt": "Darker & more procedural",
+            "verify_external": False,
+        },
+    )
+    assert ref.status_code == 200
+    assert len(ref.json()["trail"]["steps"]) == 2
+    assert ref.json()["active_step"]["parent_step_id"] == step["id"]
+
+    # Deep look endpoint
+    dl = client.post(
+        "/api/explore/deep-look",
+        json={"medium": "book", "title": "The Gone World", "creator": "Tom Sweterlitsch"},
+    )
+    assert dl.status_code == 200
+    assert dl.json()["deep_look"]["pitch"]
+
+
+def test_media_verifiers_mocked() -> None:
+    ol_resp = MagicMock(status_code=200)
+    ol_resp.json.return_value = {
+        "docs": [
+            {
+                "title": "The Gone World",
+                "author_name": ["Tom Sweterlitsch"],
+                "first_publish_year": 2018,
+                "cover_i": 823456,
+                "number_of_pages_median": 383,
+            }
+        ]
+    }
+    with patch("app.media_verify.requests.get", return_value=ol_resp):
+        info = verify_book_open_library("The Gone World", "Tom Sweterlitsch")
+        assert info["verified"] is True
+        assert info["cover_url"] == "https://covers.openlibrary.org/b/id/823456-M.jpg"
+        assert info["runtime_or_pages"] == "~383 pp."
+
+    tmdb_search = MagicMock(status_code=200)
+    tmdb_search.json.return_value = {
+        "results": [{"id": 146233, "title": "Prisoners", "release_date": "2013-09-19"}]
+    }
+    tmdb_detail = MagicMock(status_code=200)
+    tmdb_detail.json.return_value = {
+        "id": 146233,
+        "title": "Prisoners",
+        "release_date": "2013-09-19",
+        "runtime": 153,
+        "poster_path": "/uhviyknTT5cEQXbn6vWIqfM4vGm.jpg",
+        "credits": {"crew": [{"job": "Director", "name": "Denis Villeneuve"}]},
+        "videos": {
+            "results": [
+                {"site": "YouTube", "type": "Trailer", "official": True, "key": "bpXfcTF6iVk"}
+            ]
+        },
+        "genres": [{"name": "Drama"}, {"name": "Thriller"}],
+    }
+    with patch("app.media_verify.requests.get", side_effect=[tmdb_search, tmdb_detail]):
+        m_info = verify_movie_tmdb("Prisoners", "Denis Villeneuve", 2013, tmdb_key="test-v3-key")
+        assert m_info["verified"] is True
+        assert m_info["creator"] == "Denis Villeneuve"
+        assert m_info["runtime_or_pages"] == "2h 33m"
+        assert m_info["trailer_url"] == "https://www.youtube.com/watch?v=bpXfcTF6iVk"
+        assert "w342" in m_info["cover_url"]
+
+
+def test_admin_uses_agy_subscription_and_member_uses_gemini_api(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    fake_deal = {
+        "trail_title": "Cold War Espionage",
+        "picks": [
+            {
+                "title": t,
+                "creator": "John le Carré",
+                "translator": "",
+                "release_year": 1963,
+                "genres": ["Thriller"],
+                "subgenre": "Cold War espionage",
+                "description": "A burnt-out British agent takes one last assignment in East Berlin.",
+                "why_it_fits": "Taut, unsentimental tradecraft.",
+                "vibe_tags": ["Bleak", "Tradecraft"],
+                "runtime_or_pages": "~240 pp.",
+            }
+            for t in (
+                "The Spy Who Came in from the Cold",
+                "Tinker Tailor Soldier Spy",
+                "The Looking Glass War",
+                "Smiley's People",
+            )
+        ],
+        "pivot_chips": ["Bleaker", "Modern era", "Non-English"],
+    }
+
+    with (
+        patch("app.picks_ai.call_agy_json", return_value=(fake_deal, "gemini-helium-medium")) as mock_agy,
+        patch("app.picks_ai.call_gemini_json", return_value=(fake_deal, "gemini-helium")) as mock_api,
+    ):
+        res = client.post(
+            "/api/explore/start",
+            json={"medium": "book", "genre": "Thriller", "verify_external": False},
+        )
+        assert res.status_code == 200
+        assert mock_agy.call_count == 1
+        assert mock_api.call_count == 0
+        assert res.json()["active_step"]["model_used"] == "gemini-helium-medium"
+
+    # Member (or admin_auth_mode=api_key) routes to Gemini API, never agy subscription
+    member_settings = replace(
+        make_settings(tmp_path / "m", dev_bypass_email="member@example.com"),
+        member_emails=frozenset({"member@example.com"}),
+    )
+    member_client = TestClient(create_app(settings=member_settings))
+    with (
+        patch("app.picks_ai.call_agy_json", return_value=(fake_deal, "gemini-helium-medium")) as mock_agy2,
+        patch("app.picks_ai.call_gemini_json", return_value=(fake_deal, "gemini-helium")) as mock_api2,
+    ):
+        res2 = member_client.post(
+            "/api/explore/start",
+            json={"medium": "book", "genre": "Thriller", "verify_external": False},
+        )
+        assert res2.status_code == 200
+        assert mock_agy2.call_count == 0
+        assert mock_api2.call_count == 1
+
+
+def test_full_exclusions_include_want_and_topup_fills_four_picks(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path, dev_bypass_email="admin@example.com"))
+    client = TestClient(app)
+
+    # Seed 2 consumed + 2 want Horror movies and an existing trail title
+    for title, status, rating in [
+        ("The Thing", "consumed", "Great"),
+        ("Hereditary", "consumed", "Great"),
+        ("Cemetery Man", "want", ""),
+        ("Deep Red", "want", ""),
+    ]:
+        client.post(
+            "/api/library",
+            json={"medium": "movie", "title": title, "genres": ["Horror"], "status": status, "rating": rating},
+        )
+
+    def _mk(title: str) -> dict[str, Any]:
+        return {
+            "title": title,
+            "creator": "Director",
+            "translator": "",
+            "release_year": 1995,
+            "genres": ["Horror"],
+            "subgenre": "Atmospheric horror",
+            "description": "Premise.",
+            "why_it_fits": "Fits.",
+            "vibe_tags": ["Bleak"],
+            "runtime_or_pages": "1h 40m",
+        }
+
+    # Pass 1 returns 3 collisions (The Thing, Cemetery Man, Deep Red) + 1 fresh pick -> triggers top-up!
+    pass1 = {
+        "trail_title": "Italian Gothic & Giallo",
+        "picks": [_mk("The Thing"), _mk("Cemetery Man"), _mk("Deep Red"), _mk("When Evil Lurks")],
+        "pivot_chips": ["1970s", "Folk horror", "Faster"],
+    }
+    pass2 = {
+        "trail_title": "Italian Gothic & Giallo",
+        "picks": [_mk("Possession"), _mk("Cure"), _mk("The Wailing"), _mk("Pulse")],
+        "pivot_chips": ["1970s", "Folk horror", "Faster"],
+    }
+    seen_prompts: list[str] = []
+
+    def _fake_agy(*_args: Any, **kwargs: Any) -> tuple[dict[str, Any], str]:
+        seen_prompts.append(str(kwargs.get("user_prompt") or ""))
+        return (pass1 if len(seen_prompts) == 1 else pass2), "gemini-helium-medium"
+
+    with patch("app.picks_ai.call_agy_json", side_effect=_fake_agy):
+        res = client.post(
+            "/api/explore/start",
+            json={
+                "medium": "movie",
+                "genre": "Horror",
+                "refiners": {"include_shelf": False},
+                "verify_external": False,
+            },
+        )
+    assert res.status_code == 200
+    assert len(seen_prompts) == 2
+    # Both consumed AND want movies must be in the prompt's exclusion list when include_shelf=False
+    assert "The Thing" in seen_prompts[0]
+    assert "Cemetery Man" in seen_prompts[0]
+    assert "Deep Red" in seen_prompts[0]
+    # Top-up prompt lists the already-picked & collided titles and yields 4 full picks
+    assert "When Evil Lurks" in seen_prompts[1]
+    assert "Cemetery Man" in seen_prompts[1]
+    titles = [p["title"] for p in res.json()["active_step"]["picks"]]
+    assert len(titles) == 4
+    assert titles == ["When Evil Lurks", "Possession", "Cure", "The Wailing"]
+
+    # Starting a second Horror trail passes the prior trail title so angles stay distinct
+    seen_prompts.clear()
+    with patch("app.picks_ai.call_agy_json", side_effect=_fake_agy):
+        res2 = client.post(
+            "/api/explore/start",
+            json={"medium": "movie", "genre": "Horror", "verify_external": False},
+        )
+    assert res2.status_code == 200
+    assert "Italian Gothic & Giallo" in seen_prompts[0]

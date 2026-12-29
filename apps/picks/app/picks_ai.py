@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import random
+from pathlib import Path
 from typing import Any
 
 import requests
@@ -158,7 +159,7 @@ def call_agy_json(
     return _core_call_agy_json(
         app_key="picks",
         users_dir=settings.users_dir,
-        admin_gemini_dir=settings.admin_gemini_dir,
+        admin_gemini_dir=settings.admin_gemini_dir or (Path.home() / ".gemini"),
         admin_auth_mode=settings.admin_auth_mode,
         agent_image=settings.agent_image,
         sandbox_network=settings.sandbox_network,

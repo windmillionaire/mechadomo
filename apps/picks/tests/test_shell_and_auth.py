@@ -1,0 +1,157 @@
+"""Shell, UX contract, static asset versioning, service worker, and auth boundary tests for Picks."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+from conftest import APP_DIR, make_settings
+from fastapi.testclient import TestClient
+from toolbox_core.testing import assert_toolbox_app_contract
+from toolbox_core.ui import get_ui_version_hash
+
+from app.main import create_app, get_app_static_hash
+
+
+def test_ux_and_autofill_hygiene() -> None:
+    assert_toolbox_app_contract(
+        APP_DIR,
+        app_key="picks",
+        strict_ui_chassis=True,
+        require_advisor=True,
+        require_pwa=True,
+        require_feedback=True,
+        allow_manual_v=False,
+    )
+    static_dir = APP_DIR / "app" / "static"
+    html = (static_dir / "index.html").read_text(encoding="utf-8")
+    js_files = sorted(static_dir.rglob("*.js"))
+    assert len(js_files) >= 5, "Expected split frontend ES modules under app/static/js/"
+    js = "\n".join(p.read_text(encoding="utf-8") for p in js_files)
+    combined = (html + "\n" + js).lower()
+    for banned in ("rabbit hole", "rabbit-hole", "gemini-helium"):
+        assert banned not in combined
+    for glyph in ("←", "→", "↑", "↓", "↗", "‹", "›", "&larr;", "&rarr;", "&darr;", "&rsaquo;", "\\u2197", "\\u203a"):
+        assert glyph not in html.lower() and glyph not in js.lower(), f"Found unaligned Unicode arrow {glyph!r}"
+
+
+def test_healthz_public_config_and_me_auth_boundary(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path))
+    client = TestClient(app)
+
+    hz = client.get("/healthz")
+    assert hz.status_code == 200
+    assert hz.json() == {"ok": True, "app": "picks"}
+
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    pub_json = pub.json()
+    assert set(pub_json.keys()) >= {
+        "app_key",
+        "app_name",
+        "tagline",
+        "google_oauth_client_id",
+        "dev_bypass_active",
+    }
+    assert pub_json["app_key"] == "picks"
+    assert pub_json["app_name"] == "Picks"
+    assert pub_json["tagline"] == "Test workspace"
+    assert pub_json["google_oauth_client_id"] == "test-client.apps.googleusercontent.com"
+    assert pub_json["dev_bypass_active"] is False
+
+    assert client.get("/api/me").status_code == 401
+
+
+def test_shared_ui_chassis_and_immutable_static_assets(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path))
+    client = TestClient(app)
+
+    ui_hash = get_ui_version_hash()
+    app_hash = get_app_static_hash()
+
+    idx = client.get("/")
+    assert idx.status_code == 200
+    assert idx.headers.get("cache-control") == "no-store"
+    html_text = idx.text
+    assert f'content="/_toolbox/ui/v/{ui_hash}"' in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/tokens.css" in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/advisor.css" in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/ui.js" in html_text
+    assert "#7a4424" in html_text and "#e8a57d" in html_text
+    assert f"/static/v/{app_hash}/styles.css" in html_text
+    assert f"/static/v/{app_hash}/app.js" in html_text
+    assert "?v=" not in html_text
+
+    # Shared battery assets serve immutably under /_toolbox/ui/v/<ui_hash>/
+    for fname in ("tokens.css", "components.css", "advisor.css", "icons.svg", "ui.js", "sw-runtime.js"):
+        r = client.get(f"/_toolbox/ui/v/{ui_hash}/{fname}")
+        assert r.status_code == 200, f"Missing shared UI asset {fname}"
+        assert "immutable" in (r.headers.get("cache-control") or "")
+
+    # Versioned app assets (including all split ES modules) serve immutably under /static/v/<app_hash>/
+    static_dir = APP_DIR / "app" / "static"
+    for asset in sorted(list(static_dir.rglob("*.js")) + list(static_dir.rglob("*.css"))):
+        rel = asset.relative_to(static_dir).as_posix()
+        r = client.get(f"/static/v/{app_hash}/{rel}")
+        assert r.status_code == 200, f"Missing versioned static asset {rel}"
+        assert "immutable" in (r.headers.get("cache-control") or "")
+
+
+def test_sw_wake_portal_530_resilience(tmp_path: Path) -> None:
+    app = create_app(settings=make_settings(tmp_path))
+    client = TestClient(app)
+
+    ui_hash = get_ui_version_hash()
+    app_hash = get_app_static_hash()
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert "no-store" in (sw.headers.get("cache-control") or "")
+    assert "SHELL_CACHE" in sw.text
+    assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in sw.text
+    assert f"/static/v/{app_hash}/app.js" in sw.text
+    assert "self.toolboxSw.init" in sw.text
+
+    # Every split JS/CSS asset is auto-precached in /sw.js and serves HTTP 200
+    m = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw.text)
+    assert m is not None
+    sw_cfg = json.loads(m.group(1))
+    extra_precache = sw_cfg["extraPrecache"]
+    static_dir = APP_DIR / "app" / "static"
+    for asset in sorted(list(static_dir.rglob("*.js")) + list(static_dir.rglob("*.css"))):
+        rel = asset.relative_to(static_dir).as_posix()
+        expected_url = f"/static/v/{app_hash}/{rel}"
+        assert expected_url in extra_precache, f"{expected_url} missing from /sw.js extraPrecache"
+        resp = client.get(expected_url)
+        assert resp.status_code == 200
+
+    rt = client.get(f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js")
+    assert rt.status_code == 200
+    assert "530" in rt.text
+    assert "opaqueredirect" in rt.text
+    assert "/_toolbox/push/" in rt.text
+    assert 'startsWith("/_toolbox/")' not in rt.text
+
+
+def test_bootstrap_strict_401_and_authenticated_payload(tmp_path: Path) -> None:
+    anon_client = TestClient(create_app(settings=make_settings(tmp_path / "anon")))
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = anon_client.get(path)
+        assert resp.status_code == 401
+        assert "suite" not in resp.text
+
+    authed_client = TestClient(
+        create_app(settings=make_settings(tmp_path / "auth", dev_bypass_email="admin@example.com"))
+    )
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = authed_client.get(path)
+        assert resp.status_code == 200
+        assert resp.headers.get("cache-control") == "no-store"
+        body = resp.json()
+        assert body["authenticated"] is True
+        assert body["user"]["email"] == "admin@example.com"
+        assert body["user"]["is_admin"] is True
+        assert body["app"]["key"] == "picks"
+        assert "suite_apps" in body["suite"]
+        assert body["ui_version"] == get_ui_version_hash()
+        assert "sync" in body
