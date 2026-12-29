@@ -1,25 +1,19 @@
+<p><img src="app/static/icon.svg" width="44" height="44" alt="Focus Lab icon" /></p>
+
 # Focus Lab
 
-Personal notebook for logging timestamped focus, mood, energy, activity, and medication observations, running 7-day habit experiments, and analyzing patterns with a resizable AI Advisor sidebar.
+Personal notebook for timestamped focus, mood, energy, activity, and medication logs, 7-day habit experiments, med-vs-no-med patterns, and an AI Coach sidebar in the [Personal Toolbox](../../README.md) suite.
 
-## Features
+## Highlights
 
-- **Health-Tracker Tabbed Workbench (`Log`, `Experiments & Playbook`, `Patterns`, `Meds, Tags & Profile`, `Doctor Summary`):**
-  - **Log:** Pinned active 7-day experiment + inline **Log now** capture (`Focus`, `Mood`, `Energy`, `Medication`, editable context tags, `Doing right now`, `Quick note`) with automatic server timestamps and daily timeline.
-  - **Experiments & Playbook:** Manage active, proven Playbook, shelved, and archived interventions; pick from the 30-idea deck (`Effort: Low / Medium / High`) or save custom / Advisor-proposed ideas.
-  - **Patterns:** Med vs. No-Med comparison (including per-medication rows, hours to wearing-off/crash, and protein/caffeine splits), 14-day SVG trend chart, time-of-day averages, activity breakdown, and context tag correlations.
-  - **Meds, Tags & Profile:** Edit/restore context chips, promote recurring note/activity suggestions with 1 tap, manage medications/supplements, and save profile notes.
-  - **Doctor Summary:** Printable/copyable clinical summary synced with the top-bar timeframe selector.
-- **Collapsible Resizable AI Advisor Sidebar:**
-  - Runs Python over `/workspace/focus_snapshot.json` (raw timestamped entries, activities, medications, tags, and experiments) and emits 1-click proposals to add context tags, add Lab deck ideas, or start/update experiments.
+- **Fast Timestamped Logging:** Pinned active 7-day experiment above an inline **Log now** capture card (`Focus`, `Mood`, `Energy`, `Medication`, editable context tags, `Doing right now`, `Quick note`) with automatic timestamps, offline PWA queueing, and a clean daily timeline.
+- **Experiments & 30-Idea Playbook:** Track active, proven Playbook, shelved, and archived interventions; pull from the built-in 30-idea deck (`Effort: Low / Medium / High`) or save custom and Advisor-proposed experiments.
+- **Med-vs-No-Med Patterns:** Compare medication vs. non-medication baselines (including per-medication rows, post-dose curve & wear-off/crash window, and protein/caffeine splits), 14-day SVG trend chart, time-of-day averages, activity breakdowns, and context tag correlations.
+- **Meds, Tags & Printable Doctor Summary:** Customize context chips, promote recurring note/activity patterns with 1 tap, manage medication/supplement schedules, and generate a timeframe-synced clinical **Doctor Summary**.
+- **AI Coach Sidebar:** Collapsible split-pane advisor running Python over `/workspace/focus_snapshot.json` with 1-click Apply/Undo proposal cards to add tags, save Playbook ideas, or start/update experiments.
 
-## Local Development & Tests
+## Details
 
-```bash
-uv venv
-uv pip install --python .venv/bin/python -e ../../packages/toolbox-core -e ".[dev]"
-cp .env.example .env
-.venv/bin/ruff check app tests
-node --check app/static/markdown.js && node --check app/static/offline_queue.js && node --check app/static/charts.js && node --check app/static/app.js && node --check app/static/sw.js
-.venv/bin/pytest -v
-```
+- **Catalog key / port:** `focus` (`127.0.0.1:8130`)
+- **Customization:** Context tags & experiment deck (`./setup.sh customize`) and `data/custom_prompt.md`.
+- **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app focus --json`).

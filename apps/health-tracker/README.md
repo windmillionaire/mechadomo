@@ -1,42 +1,20 @@
+<p><img src="app/static/icon.svg" width="44" height="44" alt="Health Tracker icon" /></p>
+
 # Health Tracker
 
-Privacy-first personal health quick-tracker, screenshot & bloodwork PDF extractor, lag-aware correlation explorer, **Habits & Experiments** tracker, and sandboxed AI Health Advisor (`agy`).
+Offline-capable PWA health logger, PII-scrubbed screenshot & lab PDF extractor, lag-aware correlation explorer, N-of-1 habits & experiments, and AI Health Advisor in the [Personal Toolbox](../../README.md) suite.
 
-## Features
+## Highlights
 
-- **Strict Per-User Isolation & Wake Hub Auth:** Google Sign-In with host-only session cookies, live-reloading `ALLOWLIST_FILE`, and per-user isolated SQLite & advisor workspaces.
-- **Hybrid Desktop Workbench + Offline Mobile PWA:**
-  - Installable PWA (`manifest.json` + `sw.js`) with an IndexedDB offline/asleep capture queue so you can fire off text logs or pasted phone screenshots even when the host server is asleep behind Wake Hub, syncing automatically once awake.
-- **Universal Omni-Log + Screenshot & Lab PDF Extraction:**
-  - Dump freeform text (`"French dip sandwich, afternoon latte, half hour walk, BP 128/82"`) and/or drag-and-drop, paste, or attach screenshots and lab PDFs.
-  - Scrubs PII (SSN, phone, email, MRN, DOB) before sending PDF text to a lightweight multimodal `gemini-helium-low` worker that extracts qualitative tags, rough editable ballpark estimates (kcal, protein, fiber, sodium, caffeine/alcohol timing, active minutes), vitals, and bloodwork/lab panels (collection date, numeric & qualitative results, reference ranges, flags, and clinical notes) — auto-purging non-lab screenshots immediately after extraction while offering opt-in retention for lab reports.
-- **Habits & Experiments (Proven, Active, Archived):**
-  - Full lifecycle: run an N-of-1 experiment under **Active**, graduate winners into **Proven** habits with automatic **Regression Watch** drift alerts, and keep dead ends in **Archived** so the AI Advisor won't keep re-suggesting them.
-  - Pinned **Daily Habits** strip with 1-tap check-offs and automatic detection from your Omni-Log (`no_caffeine_after_13`, `walk_30m`, `no_alcohol`, etc.).
-- **Medications, Labs, Correlations & 90-Day Doctor Summary:**
-  - Daily and weekly (specific weekday) medication/supplement schedules with chart change markers and 1-tap check-in ratings.
-  - Responsive **Lab Results** table with panel names, reference ranges, clinical notes, qualitative values, and saved PDF links.
-  - Sample-size-guarded lag-aware correlations (e.g., late caffeine → sleep, walks/sodium → next-morning BP) and interactive SVG charts.
-  - Resizable left-side **AI Health Advisor** running Python over `/workspace` with 1-click **Apply** proposal cards (`start_experiment`, `graduate_intervention`, `add_doctor_question`, `update_health_notes`, `add_med_regimen`), urgent BP safety alerts (`≥180/120`), 1-click **Weekly Reviews**, and a printable **90-Day Doctor Visit Summary**.
+- **Universal Omni-Log + Screenshot & Lab PDF Extraction:** Log freeform text (`"French dip sandwich, afternoon latte, half hour walk, BP 128/82"`) or attach screenshots and bloodwork PDFs. Scrubs PII (SSN, phone, email, MRN, DOB) locally before extraction, estimates ballpark nutrition/vitals/lab panels, auto-purges non-lab screenshots, and supports opt-in lab PDF retention.
+- **Offline Mobile PWA & Optional Web Push Reminders:** IndexedDB offline capture queue syncs text and pasted screenshots once online or after a sleeping host VM wakes up, paired with optional evening rundown and habit Web Push reminders via the Toolbox Cloudflare Worker.
+- **Habits & N-of-1 Experiments:** Run interventions under **Active**, graduate winners to **Proven** habits with automatic **Regression Watch** drift alerts and 1-tap daily check-offs, and keep dead ends in **Archived** so the AI won't re-suggest them.
+- **Medications, Labs, Correlations & Doctor Summary:** Daily/weekday medication schedules with chart markers, responsive **Lab Results** table, sample-size-guarded lag-aware correlations (e.g., late caffeine → sleep, walks/sodium → next-morning BP), urgent BP safety alerts (`≥180/120`), and a printable **90-Day Doctor Visit Summary**.
+- **AI Health Advisor:** Collapsible split-pane advisor running Python over your workspace with 1-click Weekly Reviews and 1-click Apply/Undo proposal cards for experiments, habits, medications, doctor questions, and health notes.
 
-## Local Development
+## Details
 
-```bash
-uv venv
-uv pip install --python .venv/bin/python -e ../../packages/toolbox-core -e ".[dev]"
-cp .env.example .env
-# For local HTTP testing you can set HEALTH_DEV_BYPASS_EMAIL=you@example.com
-.venv/bin/python -m app.run_server
-```
-
-## Testing & Linting
-
-```bash
-.venv/bin/ruff check app tests
-node --check app/static/markdown.js && node --check app/static/offline_queue.js && node --check app/static/charts.js && node --check app/static/app.js && node --check app/static/sw.js
-.venv/bin/pytest -v
-```
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- **Catalog key / port:** `health` (`127.0.0.1:8120`)
+- **Optional secrets:** `PUSH_API_TOKEN` (+ `PUSH_WORKER_URL` / `VAPID_PUBLIC_KEY` via `./setup.sh push-setup`) for Web Push reminders.
+- **Customization:** Daily habits & metrics (`./setup.sh customize`) and `data/custom_prompt.md`.
+- **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app health --json`).

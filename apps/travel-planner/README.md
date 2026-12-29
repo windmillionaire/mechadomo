@@ -1,31 +1,19 @@
+<p><img src="app/static/icon.svg" width="44" height="44" alt="Travel Planner icon" /></p>
+
 # Travel Planner
 
-Collaborative, exploratory multi-stage travel workbench & offline pocket itinerary powered by Antigravity (`agy` in sandboxed Docker containers).
+Collaborative multi-stage trip workbench with voting boards, Leaflet maps, shared AI trip chat, and an offline pocket itinerary PWA in the [Personal Toolbox](../../README.md) suite.
 
-## Features
-- **Wake Hub & Allowlist Auth:** Google Sign-In with host-only session cookies, live-reloading `ALLOWLIST_FILE` (including monthly token/USD caps and Auto model defaults), and per-trip participant access managed by the admin.
-- **Shared Trip Chat & Dual Billing:** One group AI thread per trip. Admin turns use the admin OAuth subscription (`~/.gemini-study-admin`); invited allowlist members use `GEMINI_API_KEY` with monthly usage tracking and live per-member / app-wide caps.
-- **4 Flexible Multi-Leg Stages:** Destinations → Flights & Transit → Stays → Schedule, supporting single-city or multi-stop itineraries.
-- **7 Structured Native Templates + Confirmed Plans:** Exploratory comparison boards with 3-way voting (**Yes / Maybe / No**), per-option & board-level comments, inline **Ask AI** prompts, Leaflet/OSM maps, and direct confirmed-plan ingestion (`plan_updates.json`, auto-applied for admins and queued for 1-click admin approval for other participants).
-- **Offline Pocket Itinerary (`/plan`):** Installable PWA + Service Worker that caches trips and confirmation PDFs/screenshots locally and falls back cleanly when offline or when the host VM is asleep behind Wake Hub.
+## Highlights
 
-## Local Development
+- **4 Flexible Multi-Leg Stages:** Plan single-city or multi-stop itineraries cleanly across **Destinations → Flights & Transit → Stays → Schedule**.
+- **Comparison Boards, Voting & Maps:** 7 structured native templates with 3-way **Yes / Maybe / No** voting, per-option and board-level comments, inline **Ask AI** prompts, and interactive Leaflet/OSM maps.
+- **Shared Group Chat & Per-Trip Access:** One collaborative AI thread per trip with per-trip participant access managed by the admin, monthly usage tracking, and optional per-member caps.
+- **Confirmed Plan Ingestion:** Extract bookings and reservations into confirmed itinerary items (`plan_updates.json`) — auto-applied for admins and queued for 1-click approval for other participants.
+- **Offline Pocket Itinerary (`/plan`):** Installable PWA + Service Worker that caches trips and confirmation PDFs/screenshots locally so your schedule stays accessible on flights or while a sleeping host VM wakes up.
 
-```bash
-python3 -m venv .venv
-.venv/bin/pip install -e ../../packages/toolbox-core -e ".[dev]"
-cp .env.example .env
-# Edit .env with your Google OAuth Client ID, APP_SECRET_KEY, and GEMINI_API_KEY
-.venv/bin/python -m app.run_server
-```
+## Details
 
-## Testing & Linting
-
-```bash
-.venv/bin/pytest -v
-.venv/bin/ruff check app tests
-```
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- **Catalog key / port:** `travel` (`127.0.0.1:8090`)
+- **Customization:** Trip templates (`./setup.sh customize`), `data/custom_prompt.md`, and per-trip notes preserved below `<!-- toolbox:user-notes -->` in trip `AGENTS.md`.
+- **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app travel --json`).

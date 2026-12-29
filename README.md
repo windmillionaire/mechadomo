@@ -1,14 +1,92 @@
 # Personal Toolbox
 
-A private, self-hosted suite of AI-powered web apps for individuals and households (see [`catalog.json`](catalog.json) + optional gitignored `catalog.local.json`) — with an agent-first secret-safe installer, multi-assistant discovery shims & bundled skills, a shared `packages/toolbox-core` backend library, rootless `systemd --user` process management, an extensible sandboxed Docker runtime, WAL-safe automated backups, and an optional on-demand Cloud Run Wake Portal.
+A private, self-hosted personal software platform and suite of **13 AI-powered web apps** for individuals and households — built on a single shared backend, UI kit, and sandboxed AI agent chassis.
 
-Each app runs independently on its own localhost port with its own isolated SQLite database and `.env` — install just one app, the full catalog, or scaffold your own local app, and switch seamlessly between the apps you have access to with the built-in catalog-driven `⊞` Suite Switcher.
+Install one app, run all 13, or ask your coding agent to scaffold a brand-new app of your own in minutes without wiring up auth, theming, dark mode, AI streaming, routing, or backups from scratch.
 
 ---
 
-## Fastest Path: Install & Customize with an AI Assistant
+## Why It's Built This Way
 
-Paste this prompt into any local desktop or IDE coding agent with tool execution (Antigravity, Claude Code, Codex, Cursor, GitHub Copilot, or Gemini CLI) on the machine where you want Toolbox to run:
+- **One shared chassis, zero app boilerplate (`packages/toolbox-core`):** Every app plugs into the same Python backend library, zero-build Editorial Jewel UI kit (`toolbox_core.ui`), and shared sandboxed AI agent kernel (`ToolboxAgentRunner` + 1-click Apply/Undo proposal cards). Google Sign-In, allowlists, CSRF protection, automatic light/dark mode, a unified topbar with the `⊞` Suite Switcher, offline PWA queuing, and Docker sandboxing come for free.
+- **Easy to extend without fighting plumbing:** Run `./setup.sh scaffold <key> --name "..."` (or ask your AI coding agent using the bundled `.agents/skills/`) to create a new local app registered in gitignored `catalog.local.json`. It automatically inherits the design system, `systemd --user` unit, Cloudflare Tunnel route, Wake Portal tile, and WAL-safe backups — with zero `git pull` merge conflicts. Custom bank CSV parsers, AI prompt overrides (`data/custom_prompt.md`), and personal connectors follow the same upgrade-safe pattern.
+- **Secret-safe, AI-assisted self-hosting:** Paste one prompt into your local coding agent (Antigravity, Claude Code, Codex, Cursor, Copilot, or Gemini CLI). Non-secret settings stay in `.setup/answers.json`, while API keys and OAuth IDs go through a temporary `127.0.0.1` browser vault (`./setup.sh secrets`) — never into chat transcripts or tracked files. Runs rootless on Linux via `systemd --user`, from a `$0/mo` spare mini PC up to an auto-sleeping GCE VM (`~$2–$8/mo`) behind the optional Cloud Run Wake Portal.
+- **13 opinionated default apps that share context:** Each app runs on its own localhost port with its own isolated SQLite database and distinct jewel accent, and sibling apps can exchange read-only context over localhost bridges (`portfolio` → `spending` & `giving`; `portfolio` + `giving` + `spending` → `tax`).
+
+---
+
+## A Quick Look
+
+All 13 apps share the same zero-build UI chassis, automatic OS light/dark theme, `⊞` Suite Switcher, and 1-click Apply AI Advisor pattern, each with its own Editorial Jewel accent. *(Screenshots below use 100% synthetic data.)*
+
+<table>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <img src="docs/screenshots/showcase-desktop-light.png" alt="Portfolio Planner in light mode showing the unified topbar, Suite Switcher, KPI cards, Target vs. Actual allocation bars, and the left AI Portfolio Advisor sidebar with a 1-click Apply trade proposal card" />
+      <br />
+      <sub><strong>Portfolio Planner</strong> (desktop, light) — shared split-pane layout, unified topbar + <code>⊞</code> Suite Switcher, and 1-click Apply AI proposal cards</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="77%" align="center" valign="top">
+      <img src="docs/screenshots/showcase-desktop-dark.png" alt="Schedule in dark mode showing a rolling 3-day board with realistic capacity meters alongside the AI Schedule Advisor suggesting a 1-click task rebalance" />
+      <br />
+      <sub><strong>Schedule</strong> (desktop, dark) — automatic dark mode, distinct Cobalt Sapphire accent, and multi-day capacity board</sub>
+    </td>
+    <td width="23%" align="center" valign="top">
+      <img src="docs/screenshots/showcase-mobile-pwa.png" alt="Learn mobile PWA in light mode showing a structured micro-learning lesson on Roman concrete with breadcrumbs, editorial typography, and bottom navigation with FSRS review badge" />
+      <br />
+      <sub><strong>Learn</strong> (mobile PWA) — phone-first reader &amp; FSRS queue</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## The 13 Included Apps
+
+Click any app for features, bridges, and details — or run `./setup.sh catalog --json` to inspect [`catalog.json`](catalog.json) (+ optional local `catalog.local.json`).
+
+### Money & Giving
+
+| | App | What It Does |
+| :---: | :--- | :--- |
+| <img src="apps/portfolio-planner/app/static/icon.svg" width="24" height="24" alt="" /> | [**Portfolio Planner**](apps/portfolio-planner/README.md) | Privacy-first asset allocation, tax-aware rebalancing, What-If/flyer sizing, optional Tiingo/yfinance quotes, and AI Portfolio Advisor. *(Bridges to Spending, Giving & Tax.)* |
+| <img src="apps/spending-tracker/app/static/icon.svg" width="24" height="24" alt="" /> | [**Spending Tracker**](apps/spending-tracker/README.md) | Local CSV personal & business spending ledger, parallel AI merchant categorizer, duplicate detector, drop-in custom bank parser hooks, and AI Finance Advisor. *(Bridges to Tax.)* |
+| <img src="apps/giving-planner/app/static/icon.svg" width="24" height="24" alt="" /> | [**Giving Planner**](apps/giving-planner/README.md) | DAF & charitable giving portfolio, Schwab CSV history import + custom DAF hooks, keyless IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor. *(Bridges to Tax.)* |
+| <img src="apps/tax-checkup/app/static/icon.svg" width="24" height="24" alt="" /> | [**Tax Checkup**](apps/tax-checkup/README.md) | Deterministic Federal + CA/NY/NYC 1040 workbench, itemizer & DAF bunching lab, CA→NYC move planner, hobby LLC shield, PII-scrubbed document intake, and AI Tax Advisor. |
+
+### Learning & Discovery
+
+| | App | What It Does |
+| :---: | :--- | :--- |
+| <img src="apps/study-studio/app/static/icon.svg" width="24" height="24" alt="" /> | [**Study Studio**](apps/study-studio/README.md) | Family & student AI tutor with Python math verification (`sympy`/`numpy`), photo-graded practice tests, and isolated interactive HTML study tools. |
+| <img src="apps/language-lab/app/static/icon.svg" width="24" height="24" alt="" /> | [**Language Lab**](apps/language-lab/README.md) | Mobile-first AI language PWA with dialect-asymmetric profiles, FSRS flashcards, blind two-pass Gemini accent coaching, YouTube shadowing, and an AI Tutor. |
+| <img src="apps/learn/app/static/icon.svg" width="24" height="24" alt="" /> | [**Learn**](apps/learn/README.md) | Curiosity & rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, Atlas trail maps, interactive visuals, and book/video picks. |
+| <img src="apps/picks/app/static/icon.svg" width="24" height="24" alt="" /> | [**Picks**](apps/picks/README.md) | Interactive taste-driven book & movie discovery PWA with verified covers, trailers, deterministic library deduplication, AI Curator drawer, and optional external sync hooks. |
+
+### Planning & Decisions
+
+| | App | What It Does |
+| :---: | :--- | :--- |
+| <img src="apps/travel-planner/app/static/icon.svg" width="24" height="24" alt="" /> | [**Travel Planner**](apps/travel-planner/README.md) | Collaborative multi-stage trip workbench (Destinations → Transit → Stays → Schedule) with voting boards, Leaflet maps, and an offline pocket itinerary PWA. |
+| <img src="apps/schedule/app/static/icon.svg" width="24" height="24" alt="" /> | [**Schedule**](apps/schedule/README.md) | Low-friction day-bucket scheduler with rolling multi-day guided planning, realistic capacity bars, guilt-free rollover, offline PWA queue, and AI Schedule Advisor. |
+| <img src="apps/decisions/app/static/icon.svg" width="24" height="24" alt="" /> | [**Decisions**](apps/decisions/README.md) | Low-cognitive-load decision workbench with Quick (3-step) & Deep (5-step) guided flows, pairwise priority weighting, worries jar, outcome calibration journal, and AI Adviser. |
+
+### Health & Focus
+
+| | App | What It Does |
+| :---: | :--- | :--- |
+| <img src="apps/health-tracker/app/static/icon.svg" width="24" height="24" alt="" /> | [**Health Tracker**](apps/health-tracker/README.md) | Offline-capable PWA health logger, PII-scrubbed screenshot & lab PDF extractor, lag-aware correlations, N-of-1 habits & experiments, optional Web Push reminders, and 90-day doctor summaries. |
+| <img src="apps/focus-lab/app/static/icon.svg" width="24" height="24" alt="" /> | [**Focus Lab**](apps/focus-lab/README.md) | Timestamped focus/mood/energy/activity/medication notebook, 30-idea 7-day habit experiments deck, med-vs-no-med patterns, doctor summary, and AI Coach sidebar. |
+
+---
+
+## Fastest Path: Install or Extend with an AI Assistant
+
+The repo ships discovery entrypoints for every major local coding agent (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/toolbox.mdc`, `.github/copilot-instructions.md`) and bundled skills in `.agents/skills/` (`toolbox-install`, `toolbox-customize`, `toolbox-ux`, `toolbox-hosting`).
+
+**To install and configure Toolbox**, paste this into your local agent on the host machine:
 
 ```text
 Clone https://github.com/windmillionaire/toolbox into a local folder, read
@@ -17,230 +95,62 @@ can install and how to set them up. Never ask me to paste API keys, OAuth
 credentials, secrets, or raw bank/financial CSV rows into chat.
 ```
 
-What the assistant handles automatically:
-- **Automatic multi-assistant discovery:** Ships thin discovery entrypoints for every major agent (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/toolbox.mdc`, `.github/copilot-instructions.md`), always-on safety rules (`.agents/rules/toolbox-rules.md`), and bundled cross-agent skills in `.agents/skills/` (also linked at `.claude/skills/`): `toolbox-install`, `toolbox-customize`, `toolbox-ux`, and `toolbox-hosting`.
-- **Zero secrets in chat:** Non-secret choices go into a gitignored `.setup/answers.json` (inspectable via `./setup.sh schema --json`, previewable via `./setup.sh install --dry-run`; secret-like keys or raw API keys are rejected with exit code `2`). Credentials (`GEMINI_API_KEY`, Google OAuth Web Client ID, optional `TIINGO_API_KEY`, optional `YOUTUBE_API_KEY`, optional `PUSH_API_TOKEN`, optional Sentry DSNs) are entered **once** in a temporary `127.0.0.1` browser vault (`./setup.sh secrets` or SSH-safe detached `./setup.sh secrets start --json`) that validates your Gemini API key live, generates unique 64-hex `APP_SECRET_KEY`s per app, auto-wires cross-app bridges, writes `chmod 600` `.env` files, and shuts down immediately.
-- **Rootless-first Linux installs:** Fresh single-user Linux installs default to rootless `systemd --user` + `loginctl enable-linger` (zero `sudo` for app installs, adds, reloads, updates, or restores), while system-level host steps (sandbox firewall, `/etc/cloudflared/`, optional timers, or legacy system units) consolidate into a single flat, auditable `sudo ops/generated/apply-host.sh`.
-- **Upgrade-safe tailoring:** Use `./setup.sh customize inspect-csv|scaffold|dry-run|test-hooks|apply-config`, gitignored `apps/<app>/data/custom_prompt.md`, `apps/tax-checkup/data/custom_tax_rules.json`, and `./setup.sh scaffold <key> --name "..."` (registered in gitignored `catalog.local.json`) to tailor apps without exposing real transactions or causing `git pull` merge conflicts.
+**To build your own app on the same platform later**, just ask your agent:
+
+```text
+Scaffold a new Personal Toolbox app called "Home Maintenance" using ./setup.sh
+scaffold, follow .agents/skills/toolbox-ux and toolbox-hosting, and wire up a
+recurring task tracker with an AI Advisor.
+```
 
 ---
 
-## What's Inside (`apps/`)
+## Platform Architecture
 
-Run `./setup.sh catalog --json` (or inspect [`catalog.json`](catalog.json) + optional gitignored `catalog.local.json`) for the live machine-readable registry of bundled and custom local apps, ports, subdomains, accents, backup globs, and automatic cross-app localhost bridges (`portfolio` → `spending`, `portfolio` → `giving`, and `portfolio`/`giving`/`spending` → `tax`):
-
-| Key | App | Port(s) | What It Does |
-| :--- | :--- | :--- | :--- |
-| `study` | [**Study Studio**](apps/study-studio/README.md) | `8080`, `8081` | Family/student AI tutor backed by Python math verification (`sympy`/`numpy`), photo-graded practice tests, and isolated interactive HTML study tools. |
-| `travel` | [**Travel Planner**](apps/travel-planner/README.md) | `8090` | Collaborative multi-stage trip workbench (Destinations → Transit → Stays → Schedule) with voting boards, Leaflet maps, and an offline pocket itinerary PWA. |
-| `portfolio` | [**Portfolio Planner**](apps/portfolio-planner/README.md) | `8100` | Privacy-first asset allocation, tax-aware rebalancing, What-If/flyer sizing, optional Tiingo/yfinance live quotes, and AI Portfolio Advisor. *(Provides live context bridge to Spending, Giving, and Tax.)* |
-| `spending` | [**Spending Tracker**](apps/spending-tracker/README.md) | `8110` | Local CSV personal & business spending ledger, parallel AI merchant categorizer, duplicate detector, and AI Finance Advisor with drop-in custom bank parser hooks. *(Consumes Portfolio bridge; provides bridge to Tax.)* |
-| `health` | [**Health Tracker**](apps/health-tracker/README.md) | `8120` | Offline-capable PWA quick health logger, screenshot & lab PDF extractor (PII-scrubbed), lag-aware correlations, N-of-1 habits & experiments, optional Web Push reminders, and 90-day doctor summaries. |
-| `focus` | [**Focus Lab**](apps/focus-lab/README.md) | `8130` | Timestamped focus/mood/energy/activity/medication notebook, 30-idea 7-day habit experiments deck, med-vs-no-med patterns, and AI Coach sidebar. |
-| `language` | [**Language Lab**](apps/language-lab/README.md) | `8140` | Mobile-first AI language PWA with FSRS flashcards, Gemini accent coaching, curated YouTube shadowing (optional `YOUTUBE_API_KEY`), and an AI Tutor. |
-| `giving` | [**Giving Planner**](apps/giving-planner/README.md) | `8150` | DAF & charitable giving portfolio, Schwab CSV history import (plus drop-in DAF parser hooks), IRS Form 990 lookup, effectiveness audits, and AI Giving Advisor. *(Consumes Portfolio bridge; provides bridge to Tax.)* |
-| `tax` | [**Tax Checkup**](apps/tax-checkup/README.md) | `8160` | Federal + CA/NY/NYC 1040 workbench, itemizer & DAF bunching lab, CA-to-NYC move planner, hobby LLC shield, and AI Tax Advisor. *(Consumes Portfolio, Giving, and Spending bridges.)* |
-| `decisions` | [**Decisions**](apps/decisions/README.md) | `8170` | Low-cognitive-load decision workbench with Quick (3-step) & Deep (5-step) guided flows, pairwise priority weighting, one-criterion-at-a-time scoring, worries jar, outcome calibration journal, and AI Adviser. |
-| `schedule` | [**Schedule**](apps/schedule/README.md) | `8180` | Low-friction day-bucket scheduler with rolling multi-day guided planning, realistic capacity bars, guilt-free rollover, phone-first Today + desktop drag-and-drop Days board, offline PWA queue, and AI Schedule Advisor. |
-
-Plus shared infrastructure in the same repository:
-- **`packages/toolbox-core/`:** Shared Python backend library used by all bundled and scaffolded apps (Google ID-token auth, host-only cookies, CSRF origin guard, catalog-driven `⊞` Suite Switcher, mtime-cached allowlists & overrides, internal bridges, hardened Docker sandbox args, Sentry/uvicorn runtime, and UX/autofill hygiene test helpers).
-- **`suite/` + `./setup.sh`:** Unified agent-first CLI for catalog/schema inspection, dry-run & resumable installs, blocking or detached SSH-safe secret vault, process lifecycle (`start|stop|restart|reload|status|logs|remove`), user allowlist management, `doctor`, privacy-safe `customize` loop, `feedback` inbox (`list|resolve`), app `scaffold`, `dev`/`test` runners, `wake-setup`/`push-setup`, safe `update`, and WAL-safe `backup` / `restore`.
-- **`docker/agent.Dockerfile` + `host/setup-firewall.sh`:** Shared unprivileged sandboxed `agy` container image (extensible via `.setup/sandbox.json`, `docker/agent.local.Dockerfile`, and `~/.config/toolbox/sandbox-bin:ro`) and Linux `iptables` cloud-metadata/RFC1918 firewall.
-- **`portal/` + `worker/` + `host/` (Optional):** Always-on Cloud Run Wake Gate, Allowlist Admin & Feedback Inbox (`https://wake.example.com`, reading app accents dynamically from `catalog.json`), Cloudflare Worker 530→wake router + edge Web Push hub, allowlist/feedback sync, and multi-app idle auto-shutdown for on-demand GCE VMs.
-- **Tooling standards:** Root [`ruff.toml`](ruff.toml) and [`.python-version`](.python-version) (`3.12`) keep linting, formatting, and Python versions uniform across the monorepo.
-
----
-
-## Screenshots
-
-All Personal Toolbox apps follow your OS light/dark theme automatically (`prefers-color-scheme`) and share the `⊞` Suite Switcher. Selected screenshots below use 100% synthetic sample data.
-
-### Study Studio
-
-<table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/study-desktop-light.png" alt="Study Studio desktop workspace in light mode showing AP Calculus BC chat with verified step-by-step LaTeX math and an interactive Taylor Series Visualizer" />
-      <br />
-      <sub>Workspace &amp; interactive Taylor Series Visualizer (light)</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/study-practice-dark.png" alt="Study Studio in dark mode showing a graded practice test summary with score breakdown, strengths, weak areas, and chat walkthrough" />
-      <br />
-      <sub>Graded practice test &amp; weak-area drill (dark)</sub>
-    </td>
-  </tr>
-</table>
-
-### Travel Planner
-
-<table>
-  <tr>
-    <td width="76%" align="center" valign="top">
-      <img src="docs/screenshots/travel-desktop-light.png" alt="Travel Planner desktop workbench in light mode showing multi-stage Kyoto and Tokyo trip planning, AI itinerary advice, and schedule reservations" />
-      <br />
-      <sub>Multi-stage trip workbench &amp; AI assistant (desktop)</sub>
-    </td>
-    <td width="24%" align="center" valign="top">
-      <img src="docs/screenshots/travel-mobile-pocket.png" alt="Travel Planner mobile offline pocket itinerary PWA showing synced Kyoto and Tokyo flights and Shinkansen transit cards" />
-      <br />
-      <sub>Offline pocket PWA (mobile)</sub>
-    </td>
-  </tr>
-</table>
-
-### Portfolio Planner
-
-<table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/portfolio-desktop-light.png" alt="Portfolio Planner overview in light mode showing AI Portfolio Advisor drift analysis alongside target versus actual allocation bars and tax-bucket placement" />
-      <br />
-      <sub>Allocation overview &amp; AI Portfolio Advisor (light)</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/portfolio-whatif-dark.png" alt="Portfolio Planner What-If and Flyer Sizing Lab in dark mode showing position sizing slider, effective exposure metrics, and policy guardrail checks" />
-      <br />
-      <sub>What-If / Flyer Sizing Lab &amp; guardrails (dark)</sub>
-    </td>
-  </tr>
-</table>
-
-### Spending Tracker
-
-<table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/spending-desktop-light.png" alt="Spending Tracker overview in light mode showing baseline spend KPIs, Portfolio Planner pacing runway bridge, and Personal versus Business breakdown" />
-      <br />
-      <sub>Spend KPIs, Portfolio pacing &amp; business split (light)</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/spending-advisor-dark.png" alt="Spending Tracker in dark mode showing AI Finance Advisor runway analysis alongside category spend bars, one-off stripes, and donut chart" />
-      <br />
-      <sub>AI Finance Advisor &amp; category mix (dark)</sub>
-    </td>
-  </tr>
-</table>
-
-### Health Tracker
-
-<table>
-  <tr>
-    <td width="76%" align="center" valign="top">
-      <img src="docs/screenshots/health-desktop-light.png" alt="Health Tracker desktop view in light mode showing AI Health Advisor lag-aware sleep and blood pressure drivers alongside Quick Omni-Log and KPI cards" />
-      <br />
-      <sub>Quick Omni-Log &amp; AI Health Advisor (desktop)</sub>
-    </td>
-    <td width="24%" align="center" valign="top">
-      <img src="docs/screenshots/health-mobile-light.png" alt="Health Tracker mobile PWA in light mode showing compact topbar, Quick Omni-Log, quick repeat chips, habit regression watch, and vital KPIs" />
-      <br />
-      <sub>Quick-log PWA (mobile)</sub>
-    </td>
-  </tr>
-</table>
-
-### Focus Lab
-
-<table>
-  <tr>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/focus-desktop-light.png" alt="Focus Lab desktop view in light mode showing AI Advisor correlation insights alongside active 7-day habit experiments and quick logging" />
-      <br />
-      <sub>Active 7-day habit experiments &amp; AI Advisor (light)</sub>
-    </td>
-    <td width="50%" align="center" valign="top">
-      <img src="docs/screenshots/focus-patterns-dark.png" alt="Focus Lab Patterns tab in dark mode showing Post-Dose Curve and Crash Window chart alongside AI Advisor wear-off analysis" />
-      <br />
-      <sub>Post-dose curve &amp; wear-off patterns (dark)</sub>
-    </td>
-  </tr>
-</table>
+- **`packages/toolbox-core/`:** Shared Python backend + zero-build UI chassis (`toolbox_core.ui`, live `/_toolbox/lab` showcase), Google ID-token auth, CSRF guard, catalog-driven `⊞` Suite Switcher, internal bridges, hardened Docker sandbox args, structured Gemini extraction, and shared `ToolboxAgentRunner` / `ProposalRegistry` (10s Undo).
+- **`suite/` + `./setup.sh`:** Unified agent-first CLI for catalog/schema inspection, dry-run installs, one-shot `127.0.0.1` secret vault, rootless `systemd --user` lifecycle, allowlist user management, privacy-safe CSV parser scaffolding, app scaffolding, cloud deploy registry (`./setup.sh deploy`), WAL-safe backups/restores, and safe updates.
+- **`docker/` + `host/`:** Shared unprivileged `agy` sandbox container image (extensible via `.setup/sandbox.json`, `docker/agent.local.Dockerfile`, and `~/.config/toolbox/sandbox-bin:ro`) and Linux `iptables` egress firewall.
+- **`portal/` + `worker/` (Optional):** Cloud Run Wake Gate, Allowlist Admin & Feedback Inbox + Cloudflare Worker 530→wake router and edge Web Push hub for auto-sleeping cloud VMs.
 
 ---
 
 ## Hosting Options & Rough Costs
 
-All apps run without a GPU on any Linux machine with **4 GB+ RAM** and Docker:
+All apps run without a GPU on any Linux machine with **4 GB+ RAM** and Docker (Python `3.12`, pinned in [`.python-version`](.python-version)):
 
 | Hosting Option | Rough Cost | Best For |
 | :--- | :--- | :--- |
-| **Local trial (`127.0.0.1`)** | **$0** | Testing apps on your laptop/desktop before setting up a domain. |
-| **Spare home computer / mini PC** + free Cloudflare Tunnel | **~$0/mo** *(~$1–$3/mo power + ~$10/yr domain)* | Always instant, zero cloud billing, zero router port forwarding, rootless `systemd --user`, local allowlists with `⊞` Suite Switcher. |
+| **Local trial (`127.0.0.1`)** | **$0** | Testing apps locally before setting up a domain. |
+| **Spare home computer / mini PC** + free Cloudflare Tunnel | **~$0/mo** *(~$1–$3/mo power + ~$10/yr domain)* | Always instant, zero cloud billing, zero router port forwarding, rootless `systemd --user`. |
 | **Always-on small cloud VPS** *(4 GB RAM Linux VM)* | **~$4–$12/mo** *(+ ~$10/yr domain)* | Simplest remote hosting, always instant. |
 | **On-demand GCE VM + built-in Wake Portal** | **~$2–$8/mo** *(+ ~$10/yr domain)* | Auto-stops after 45 min idle; wakes in ~25s on Google Sign-In; Cloud Run & CF Worker stay in free tiers. |
 
-- **AI usage cost:** Works directly with a **Google AI Studio API key** (great for putting monthly Google AI Ultra developer credits to work at ~$0 incremental cost, or pay-as-you-go with optional per-member monthly token/USD caps).
-- Full breakdown: [docs/HOSTING_AND_COSTS.md](docs/HOSTING_AND_COSTS.md).
+- **AI usage:** Works directly with a **Google AI Studio API key** (great for monthly Google AI Ultra developer credits or pay-as-you-go with optional per-member monthly caps). See [docs/HOSTING_AND_COSTS.md](docs/HOSTING_AND_COSTS.md).
 
 ---
 
-## Day-to-Day CLI Commands
+## Essential CLI & Documentation
 
 ```bash
-# Discover, install, and verify
-./setup.sh catalog --check-runtime          # List bundled + catalog.local.json apps & /healthz status
-./setup.sh schema --json                    # Print non-secret .setup/answers.json JSON schema
-./setup.sh install --dry-run --answers .setup/answers.json --json  # Preview full install plan
 ./setup.sh                                  # Interactive setup (or install --agent --answers ... --json)
+./setup.sh catalog --check-runtime          # List bundled + local apps & /healthz status
 ./setup.sh doctor                           # Whole-suite secret-free health & config check
-
-# Process lifecycle & allowlists
-./setup.sh status                           # Show service scope (user/system/local), PID/state, /healthz
-./setup.sh start|stop|restart|reload        # Control apps (optional: --app <key>; reload checks hooks + /healthz)
-./setup.sh logs <app> --lines 80            # Inspect recent app logs
-./setup.sh remove --app <key>               # Stop, disable & unlink an app (keeps DB unless --delete-data)
-./setup.sh users add family@gmail.com       # Add a user to local allowlists (live reload, zero restart)
-./setup.sh secrets                          # Blocking browser vault (or: secrets start --port 0 --json / secrets status)
-./setup.sh build-image                      # Build/rebuild shared sandbox Docker image matching host UID/GID
-
-# Customize, feedback, scaffold, and develop
-./setup.sh customize inspect-csv bank.csv   # Offline privacy-safe CSV schema inspector
-./setup.sh customize scaffold spending bank.csv --write  # Generate custom parser stub in data/
-./setup.sh customize dry-run spending bank.csv           # Aggregate-only parser dry-run in app .venv
-./setup.sh customize test-hooks --app spending           # Validate custom parser hooks
-./setup.sh customize apply-config spending cfg.json      # Apply structured non-secret DB config
-./setup.sh feedback                         # Review AI-captured feedback (or: feedback resolve <id> --status done)
-./setup.sh scaffold notes --name "Notes"    # Scaffold a toolbox-core app & register in catalog.local.json
-./setup.sh dev spending --ephemeral         # Run locally with dev-bypass auth & isolated temp data/
-./setup.sh test --app spending              # Run ruff, node --check, and pytest (omit --app for full suite)
-
-# Wake Portal, Web Push, backups, and updates
-./setup.sh wake-setup --json                # Secret-safe Wake sync env + merged APP_ROUTES commands
-./setup.sh push-setup --json                # Secret-safe VAPID keygen + Worker push commands
-./setup.sh backup                           # WAL-safe SQLite + uploads + overlay backup (or: backup status)
-./setup.sh restore --from <src> --dry-run   # Verify checksums & integrity (supports local/gcs/rsync/rclone & --restore-overlay)
-./setup.sh update                           # Pre-update backup/snapshot -> git pull -> deps/tests/hooks -> restart
+./setup.sh status | reload --app <key>      # Inspect or safely reload running services
+./setup.sh users add family@gmail.com       # Live-reload allowlist user management
+./setup.sh secrets                          # One-shot 127.0.0.1 browser credential vault
+./setup.sh scaffold notes --name "Notes"    # Scaffold a new local app into catalog.local.json
+./setup.sh deploy --json                    # Print exact Cloud Run / Worker / Tunnel deploy commands
+./setup.sh backup | restore --dry-run       # WAL-safe SQLite + uploads + overlay backups
+./setup.sh update                           # Pre-update snapshot -> git pull -> deps/tests -> restart
+./setup.sh test [--app <key>] --json        # Run ruff, node --check, and pytest
 ```
 
----
-
-## Documentation
-
-- [docs/INSTALL_WITH_AI.md](docs/INSTALL_WITH_AI.md) — Step-by-step AI Assistant installation playbook, `service_scope` / rootless `systemd --user`, and `answers.json` schema reference
-- [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md) — Privacy-safe CSV parser loop, `apply-config`, `custom_prompt.md`, `custom_tax_rules.json`, sandbox extensions, and scaffolding new `toolbox-core` apps
-- [docs/BACKUPS.md](docs/BACKUPS.md) — WAL-safe backups & restore (GCS, `rclone`, `rsync`, local, `--restore-overlay`, `age` encryption, and automatic pre-update snapshots)
-- [docs/HOSTING_AND_COSTS.md](docs/HOSTING_AND_COSTS.md) — Hardware requirements, hosting tiers, and AI cost estimates
-- [docs/WAKE_PORTAL.md](docs/WAKE_PORTAL.md) — Optional Cloud Run Wake Gate, Cloudflare Worker, Web Push reminders (`wake-setup` / `push-setup`), and GCE VM host sync
-
----
-
-## Development & Verification
-
-The monorepo uses Python `3.12` (pinned in [`.python-version`](.python-version)) and shared lint rules in [`ruff.toml`](ruff.toml). Run all checks with one command:
-
-```bash
-# Unified runner across root, packages/toolbox-core, and apps (ruff + node --check + pytest)
-./setup.sh test --json
-./setup.sh test --app spending --json
-
-# Cloudflare Worker tests
-(cd worker && npm test)
-
-# Launch any app against an isolated ephemeral SQLite DB with dev-bypass auth
-./setup.sh dev spending --ephemeral
-```
+Full guides live in `docs/`:
+- [docs/INSTALL_WITH_AI.md](docs/INSTALL_WITH_AI.md) — AI Assistant install playbook, rootless `systemd --user`, and `answers.json` schema
+- [docs/CUSTOMIZATION.md](docs/CUSTOMIZATION.md) — Privacy-safe CSV parser loop, `custom_prompt.md`, personal connectors, sandbox extensions, and scaffolding apps
+- [docs/BACKUPS.md](docs/BACKUPS.md) — WAL-safe backups, `age` encryption, GCS/`rclone`/`rsync`/local restore, and pre-update snapshots
+- [docs/HOSTING_AND_COSTS.md](docs/HOSTING_AND_COSTS.md) — Hardware requirements, hosting tiers, and AI cost breakdown
+- [docs/WAKE_PORTAL.md](docs/WAKE_PORTAL.md) — Optional Cloud Run Wake Gate, Cloudflare Worker, Web Push reminders, and GCE VM auto-sleep
 
 ---
 

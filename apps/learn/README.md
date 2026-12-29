@@ -1,18 +1,20 @@
+<p><img src="app/static/icon.svg" width="44" height="44" alt="Learn icon" /></p>
+
 # Learn
 
-A mobile-first curiosity and rabbit-hole micro-learning PWA in the Personal Toolbox suite (`127.0.0.1:8190` + isolated artifact preview on `127.0.0.1:8191`).
+Mobile-first curiosity and rabbit-hole micro-learning PWA with structured AI lessons, inline deep-dives, FSRS flashcards, Atlas trail maps, and interactive visuals in the [Personal Toolbox](../../README.md) suite.
 
-## Features
+## Highlights
 
-- **Serendipitous Discovery Loop:** Randomized broad domains, Shuffle, "Surprise Me" instant start, and custom topic entry — backed by fast `gemini-helium` 3–4 topic deals that avoid topics you have already explored.
-- **Structured Interactive Reader:** Fixed college-educated adult voice with topic-adaptive length and structure (`gemini-4-neon`, plus a fast `gemini-helium` toggle) and a **+ More in depth** deepener.
-- **Two-Gear Rabbit Holes:** Expand focused inline **More on this** deep-dives right beneath any section, or branch off clickable thread chips into linked child lessons with a breadcrumb trail.
-- **Visuals & Interactive Artifacts:** Automatic Wikimedia Commons reference images (cached locally with attribution) and sanitized inline SVG diagrams, plus 1-click on-demand Gemini static illustrations and Study Studio-style interactive HTML artifacts served on the shared `artifacts.<domain>/learn/...` origin.
-- **FSRS-4.5 Flashcards & Quick Quiz:** Inline 1-click AI-drafted **"Save as card"** capture on any section, expansion, or quiz item, scheduled with pure-Python FSRS-4.5 and offline PWA review queueing.
-- **Atlas, Trail Map & Reading/Watch Shelf:** Domain coverage overview with nested parent → child rabbit-hole trees, an interactive SVG Trail Map toggle, on-demand verified Book (Open Library) & YouTube recommendations, and a personal Reading/Watch Shelf.
+- **Serendipitous Discovery Loop:** Randomized broad domains, Shuffle, "Surprise Me" instant start, and custom topic prompts — dealing 3–4 fresh topic ideas at a time while automatically avoiding topics you have already explored.
+- **Structured Editorial Reader:** Topic-adaptive college-level lessons with a Fast/Deep mode toggle, KaTeX math support, a **+ More in depth** deepener, and cross-user copy-on-open lesson sharing with trail cloning.
+- **Two-Gear Rabbit Holes:** Expand focused inline **More on this** deep-dives right beneath any section, or branch clickable thread chips into linked child lessons with breadcrumb navigation.
+- **Reference Visuals & Origin-Isolated Interactive Artifacts:** Cached Wikimedia Commons reference images with attribution, sanitized inline SVG diagrams, on-demand Gemini illustrations, and interactive HTML visuals served on the shared isolated `artifacts.<domain>/learn` origin.
+- **FSRS-4.5 Flashcards, Quick Quiz & Atlas:** One-tap AI-drafted **"Save as card"** capture on any section or quiz item with offline PWA review queuing, collapsible Quick Quiz cards, a flat Atlas with interactive SVG Trail Map, and verified Open Library book & YouTube picks.
 
-## Local Development
+## Details
 
-```bash
-./setup.sh test --app learn --json
-```
+- **Catalog key / ports:** `learn` (`127.0.0.1:8190` main app, `127.0.0.1:8191` isolated artifact preview server)
+- **Optional secrets:** `YOUTUBE_API_KEY` (for verified YouTube recommendations).
+- **Customization:** Domain catalog (`./setup.sh customize`) and `data/custom_prompt.md`.
+- **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app learn --json`).

@@ -1,43 +1,20 @@
+<p><img src="app/static/icon.svg" width="44" height="44" alt="Spending Tracker icon" /></p>
+
 # Spending Tracker
 
-Lightweight, privacy-first personal & LLC spending tracker and life-planning advisor backed by deterministic Python analytics, local Chase/Schwab CSV parsing, and sandboxed Antigravity (`agy`) containers.
+Privacy-first personal & business (LLC) spending ledger, parallel AI merchant categorizer, and AI Finance Advisor in the [Personal Toolbox](../../README.md) suite.
 
-## Features
+## Highlights
 
-- **Strict Per-User Isolation & Wake Hub Auth:** Google Sign-In with host-only session cookies, live-reloading `ALLOWLIST_FILE`, and per-user isolated SQLite & advisor workspaces.
-- **100% Local CSV Ingestion & Smart Deduplication:**
-  - Native parsers for **Chase Personal & Business (LLC) Checking**, **Chase Credit Cards**, **Schwab Checking**, **Schwab Brokerage Cash History**, and generic CSVs.
-  - Occurrence-indexed fingerprinting preserves identical same-day charges while cleanly deduplicating overlapping quarterly/monthly downloads. Raw uploaded CSVs are discarded immediately after commit.
-- **Clean Cashflow Model (No Quicken Bloat):**
-  - Separates **Expenses** (`Personal` vs. a configurable Business/LLC label), **Taxes** (gross paid vs. refunds, excluded from living spend), **Transfers** (CC payments, brokerage draws, Personal ↔ LLC funding, and internal bank moves — auto-matched 1-to-1 across accounts and excluded from spend while reporting deduped **Net Brokerage Draws** and **Net LLC Funding**), **Income**, and **Refunds**.
-  - Simple **`One-off / Extraordinary`** flag so dashboards and AI always report **Baseline Spend** alongside **Total Spend (incl. one-offs)**.
-  - Interactive **Monthly Spend Trend** chart with clickable month-bar category drill-downs, compact server-sortable **Transactions** ledger, and searchable/sortable/paginated **Merchant Rules**.
-- **Parallel Web-Enabled Helium Categorizer + Quick Triage:**
-  - Runs saved merchant rules and transfer/tax heuristics on import (treating bank credit-card MCC categories only as hints rather than ground truth).
-  - 1-click **AI Categorize Unknowns** fans out a parallel pool of low-thinking web-enabled `gemini-helium-low` workers over scrubbed unique merchant strings, saving persistent review suggestions in SQLite with an exact-match **Inspect rows** modal and keyboard-first searchable category picker.
-  - Collapsible **Quick Triage** queue highlights remaining `Uncategorized` items plus opaque items (Checks, Zelle/Venmo, ATM) above a configurable threshold (default `$250`).
-- **One-Way Read-Only Portfolio Planner Bridge & AI Finance Advisor:**
-  - Pulls live investable net worth, Core vs. Legacy, tax buckets, fixed-income/cash runway, age, outside assets, and IPS notes from a sibling `portfolio-planner` instance over localhost (`GET /internal/context`).
-  - Resizable left-side **AI Finance Advisor** with exact Python drill-downs over sanitized `/workspace/transactions.csv`, free-form **Life & Planning Notes**, and 1-click **Apply** proposal cards (`create_category`, `rename_category`, `create_rule`, `recategorize_transactions`, `flag_one_offs`, `update_life_notes`).
+- **100% Local CSV Ingestion & Smart Deduplication:** Native local parsers for Chase Personal & Business Checking, Chase Credit Cards, Schwab Checking & Brokerage Cash History, generic CSVs, and drop-in custom bank parser hooks (`data/custom_parsers.py`). Occurrence-indexed fingerprinting keeps identical same-day charges while deduplicating overlapping downloads; raw CSVs are discarded after commit.
+- **Clean Cashflow Model:** Separates **Expenses** (Personal vs. configurable Business/LLC label), **Taxes** (excluded from living spend), **Transfers** (auto-matched 1-to-1 across accounts with deduped Net Brokerage Draws & Net LLC Funding), **Income**, and **Refunds**, plus a **One-off / Extraordinary** flag so Baseline Spend is always shown alongside Total Spend.
+- **Parallel AI Merchant Categorizer & Quick Triage:** Applies saved merchant rules and transfer/tax heuristics on import, then fans out parallel web-enabled Gemini workers over scrubbed unique merchant strings for 1-click review. A collapsible **Quick Triage** queue surfaces uncategorized rows and opaque items (Checks, Zelle/Venmo, ATM) above your threshold.
+- **Interactive Charts & Searchable Ledger:** Clickable **Monthly Spend Trend** bar drill-downs, category breakdown charts, server-sortable **Transactions** ledger, and searchable **Merchant Rules**.
+- **Portfolio Bridge & AI Finance Advisor:** Pulls live investable net worth, fixed-income runway, and IPS context from **Portfolio Planner** over localhost, pairing exact Python drill-downs with 1-click Apply/Undo proposal cards for categories, merchant rules, recategorizations, one-off flags, and life/planning notes.
 
-## Local Development
+## Details
 
-```bash
-uv venv
-uv pip install --python .venv/bin/python -e ../../packages/toolbox-core -e ".[dev]"
-cp .env.example .env
-# For local HTTP testing you can set SPENDING_DEV_BYPASS_EMAIL=you@example.com
-.venv/bin/python -m app.run_server
-```
-
-## Testing & Linting
-
-```bash
-.venv/bin/ruff check app tests
-node --check app/static/markdown.js && node --check app/static/charts.js && node --check app/static/app.js
-.venv/bin/pytest -v
-```
-
-## License
-
-MIT — see [LICENSE](LICENSE).
+- **Catalog key / port:** `spending` (`127.0.0.1:8110`)
+- **Cross-app bridges:** Consumes **Portfolio Planner**; provides read-only context (`/internal/context`) to **Tax Checkup**.
+- **Customization:** Privacy-safe bank CSV parser scaffolding (`./setup.sh customize inspect-csv|scaffold|dry-run`), `data/custom_prompt.md`, and category/business config (`apply-config`).
+- **Install, run & test:** Managed via the root [`./setup.sh`](../../README.md) CLI (`./setup.sh test --app spending --json`).
