@@ -1,0 +1,370 @@
+/* Decisions — Guided Mode Core: Cache, Fingerprints, Guide Card & Save Coordination */
+
+import { ariaNotify, showToast } from "toolbox-ui";
+import { api, setCurrentBundle } from "../api.js";
+import { setLabelWithIcon } from "../dom.js";
+import { appHooks, currentGuidedStepKey, guideKey, runtime, state } from "../state.js";
+
+// Upstream-input signature per step so returning after editing an earlier step auto-refreshes,
+// while editing inside the current step never spams Gemini on every keystroke or click.
+export function clientGuideSig(dec, step) {
+  if (!dec) return "";
+  if (step === "frame") return dec.id;
+  const framePart = JSON.stringify([
+    dec.title || "",
+    dec.core_question || "",
+    dec.brain_dump || "",
+    dec.reversibility || "",
+    dec.deadline || "",
+    Object.entries(dec.guided?.frame_answers || {}).sort(),
+  ]);
+  if (step === "options") return framePart;
+  const optsPart = JSON.stringify(
+    (dec.options || [])
+      .map((o) => [o.id, o.title, o.summary || "", o.pros || [], o.cons || [], o.status])
+      .sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  if (step === "priorities") return `${framePart}|${optsPart}`;
+  const critsPart = JSON.stringify(
+    (dec.criteria || [])
+      .map((c) => [c.id, c.name, c.description || "", Boolean(c.is_dealbreaker)])
+      .sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  const scoresPart = JSON.stringify(
+    (dec.scores || [])
+      .map((s) => `${s.option_id}|${s.criterion_id}|${s.score}|${s.dealbreaker_failed ? 1 : 0}`)
+      .sort(),
+  );
+  if (step === "rank") return `${framePart}|${optsPart}|${critsPart}|${scoresPart}`;
+  const weightsPart = JSON.stringify(
+    (dec.criteria || []).map((c) => [c.id, Number(c.weight)]).sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  if (step === "check") return `${framePart}|${optsPart}|${critsPart}|${weightsPart}`;
+  const gutPart = JSON.stringify(
+    (dec.options || []).map((o) => [o.id, o.gut_reaction || ""]).sort((a, b) => a[0].localeCompare(b[0])),
+  );
+  return `${framePart}|${optsPart}|${critsPart}|${weightsPart}|${scoresPart}|${gutPart}`;
+}
+
+export function getGuideData(decId, step) {
+  const entry = state.guideCache.get(guideKey(decId, step));
+  return entry ? entry.data : undefined;
+}
+
+export function trackStep1Save(promise) {
+  runtime.pendingStep1Saves.add(promise);
+  promise.finally(() => runtime.pendingStep1Saves.delete(promise));
+  return promise;
+}
+
+export async function flushGuidedStep1Saves(dec) {
+  const patch = {};
+  if (runtime.guidedSaveTimer) {
+    clearTimeout(runtime.guidedSaveTimer);
+    runtime.guidedSaveTimer = null;
+    if (runtime.guidedPendingTitle && runtime.guidedPendingTitle.decId === dec.id && runtime.guidedPendingTitle.val) {
+      patch.title = runtime.guidedPendingTitle.val;
+    }
+    runtime.guidedPendingTitle = null;
+  }
+  if (runtime.guidedDumpTimer) {
+    clearTimeout(runtime.guidedDumpTimer);
+    runtime.guidedDumpTimer = null;
+    if (runtime.guidedPendingDump && runtime.guidedPendingDump.decId === dec.id) {
+      patch.brain_dump = runtime.guidedPendingDump.val;
+    }
+    runtime.guidedPendingDump = null;
+  }
+  if (runtime.frameNoteTimers.size > 0) {
+    const flushedAnswers = {};
+    for (const [q, entry] of runtime.frameNoteTimers.entries()) {
+      clearTimeout(entry.timer);
+      if (entry.decId === dec.id) flushedAnswers[q] = entry.val;
+    }
+    runtime.frameNoteTimers.clear();
+    if (Object.keys(flushedAnswers).length > 0) {
+      trackStep1Save(
+        api(`/api/decisions/${encodeURIComponent(dec.id)}/guided/frame`, {
+          method: "POST",
+          body: { answers: flushedAnswers },
+        })
+          .then((data) => {
+            if (state.currentDecision?.id === dec.id) {
+              const keepStep = state.currentDecision.current_step;
+              setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+            }
+          })
+          .catch(() => {}),
+      );
+    }
+  }
+  if (Object.keys(patch).length > 0) {
+    try {
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, { method: "PATCH", body: patch });
+      if (state.currentDecision?.id === dec.id) setCurrentBundle(data.decision, data.analysis);
+    } catch {
+      // non-fatal
+    }
+  }
+  if (runtime.pendingStep1Saves.size > 0) {
+    await Promise.allSettled([...runtime.pendingStep1Saves]);
+  }
+}
+
+// Frame/Options/Priorities only repaint the guide card so typing elsewhere isn't interrupted,
+// unless the call itself drafted new options/priorities onto the board.
+export function refreshGuideOrWorkbench(decId, step, { forceFull = false } = {}) {
+  if (state.currentDecision?.id !== decId || currentGuidedStepKey(state.currentDecision) !== step) return;
+  const lightweight = !forceFull && (step === "frame" || step === "options" || step === "priorities");
+  if (lightweight && runtime.guideSlotRefresh && runtime.guideSlotEl?.isConnected) {
+    runtime.guideSlotRefresh();
+  } else {
+    appHooks.renderWorkbench();
+  }
+}
+
+export async function loadGuide(dec, step, { refresh = false } = {}) {
+  if (!dec) return;
+  const key = guideKey(dec.id, step);
+  if (state.guideLoading.has(key)) return;
+  const prevOptCount = (dec.options || []).length;
+  const prevCritCount = (dec.criteria || []).length;
+  let boardGrew = false;
+  state.guideLoading.add(key);
+  state.guideErrors.delete(key);
+  refreshGuideOrWorkbench(dec.id, step);
+  try {
+    const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/guide`, {
+      method: "POST",
+      body: { step, refresh },
+    });
+    const nextDec = data.decision || dec;
+    boardGrew = (nextDec.options || []).length !== prevOptCount || (nextDec.criteria || []).length !== prevCritCount;
+    const sig = clientGuideSig(nextDec, step);
+    state.guideCache.set(key, { sig, data: data.guide || {} });
+    // Only apply the returned bundle if the user is still viewing this exact decision & step
+    // (never yank the user back to an earlier step if they already navigated forward).
+    if (state.currentDecision?.id === dec.id && currentGuidedStepKey(state.currentDecision) === step) {
+      setCurrentBundle(data.decision, data.analysis);
+    }
+  } catch (err) {
+    state.guideErrors.set(key, err.message || "The guide could not load.");
+  } finally {
+    state.guideLoading.delete(key);
+    if (state.currentDecision?.id === dec.id && currentGuidedStepKey(state.currentDecision) === step) {
+      refreshGuideOrWorkbench(dec.id, step, { forceFull: boardGrew });
+    }
+  }
+}
+
+export function ensureGuide(dec, step) {
+  const key = guideKey(dec.id, step);
+  const sig = clientGuideSig(dec, step);
+  const cached = state.guideCache.get(key);
+  const stale = !cached || cached.sig !== sig;
+  if (stale && !state.guideLoading.has(key) && !state.guideErrors.has(key)) {
+    window.queueMicrotask(() => loadGuide(dec, step));
+  }
+}
+
+export function guideLoadingText(step, dec) {
+  if (step === "options") {
+    return (dec?.options || []).length === 0
+      ? "Drafting starter options from your question & answers…"
+      : "Looking over your options for gaps or new angles…";
+  }
+  if (step === "priorities") {
+    return (dec?.criteria || []).length === 0
+      ? "Drafting priorities that separate your options…"
+      : "Looking over your priorities for missing angles…";
+  }
+  return (
+    {
+      frame: "Reading your question…",
+      rank: "Rating each option against your priorities and finding where they pull against each other… this can take a little while.",
+      check: "Finding the few ratings that decide the result…",
+      decide: "Looking at where this landed…",
+    }[step] || "Thinking…"
+  );
+}
+
+export function buildGuideCard(dec, step, renderBody, { title = "", refreshLabel = "" } = {}) {
+  const card = document.createElement("div");
+  card.className = "card guide-card";
+  card.setAttribute("aria-live", "polite");
+  runtime.guideSlotEl = card;
+
+  const paint = () => {
+    card.replaceChildren();
+    const key = guideKey(dec.id, step);
+    const loading = state.guideLoading.has(key);
+    const err = state.guideErrors.get(key);
+    const data = getGuideData(dec.id, step);
+    const cur = state.currentDecision && state.currentDecision.id === dec.id ? state.currentDecision : dec;
+
+    const head = document.createElement("div");
+    head.className = "guide-head";
+    const eyebrow = document.createElement("span");
+    eyebrow.className = "eyebrow";
+    eyebrow.textContent = title || "Guide";
+    const again = document.createElement("button");
+    again.type = "button";
+    again.className = "btn btn-ghost btn-sm";
+    if (loading) {
+      again.textContent = "Looking…";
+    } else {
+      setLabelWithIcon(again, refreshLabel || "Look again", "retry", "start");
+    }
+    again.disabled = loading;
+    again.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+    head.append(eyebrow, again);
+    card.append(head);
+
+    if (loading && !data) {
+      const p = document.createElement("div");
+      p.className = "guide-loading muted";
+      p.setAttribute("aria-busy", "true");
+      const sp = document.createElement("progress");
+      sp.className = "tb-spinner tb-spinner-sm";
+      sp.setAttribute("aria-label", "Loading guide");
+      const txt = document.createElement("span");
+      txt.textContent = guideLoadingText(step, cur);
+      p.append(sp, txt);
+      card.append(p);
+      return;
+    }
+    if (err && !data) {
+      const p = document.createElement("p");
+      p.className = "muted tiny";
+      p.textContent = err;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.className = "btn btn-secondary btn-sm";
+      retry.textContent = "Try again";
+      retry.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
+      card.append(p, retry);
+      return;
+    }
+    if (!data) return;
+    if (data.observation) {
+      const note = document.createElement("p");
+      note.className = "guide-note";
+      note.textContent = data.observation;
+      card.append(note);
+    }
+    renderBody(card, data, cur);
+  };
+
+  runtime.guideSlotRefresh = paint;
+  paint();
+  return card;
+}
+
+export async function saveFrameAnswer(dec, question, answer, { refresh = true } = {}) {
+  return trackStep1Save(
+    (async () => {
+      try {
+        const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/guided/frame`, {
+          method: "POST",
+          body: { answers: { [question]: answer } },
+        });
+        if (state.currentDecision?.id === dec.id) {
+          // Preserve current_step if user already moved on while this request was in flight
+          const keepStep = state.currentDecision.current_step;
+          setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+          if (refresh && currentGuidedStepKey(state.currentDecision) === "frame" && runtime.guideSlotRefresh) {
+            runtime.guideSlotRefresh();
+          }
+        }
+      } catch (err) {
+        showToast(err.message || "Could not save that answer.");
+      }
+    })(),
+  );
+}
+
+export function buildSuggestionRow(dec, why, title, detail, kind) {
+  const row = document.createElement("div");
+  row.className = "guide-suggestion";
+  const txt = document.createElement("div");
+  const whyEl = document.createElement("p");
+  whyEl.className = "guide-why";
+  whyEl.textContent = why || "Have you considered:";
+  const tEl = document.createElement("strong");
+  tEl.textContent = title;
+  txt.append(whyEl, tEl);
+  if (detail) {
+    const d = document.createElement("p");
+    d.className = "muted tiny";
+    d.textContent = detail;
+    txt.append(d);
+  }
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "btn btn-secondary btn-sm";
+  add.textContent = kind === "option" ? "+ Add option" : "+ Add priority";
+  add.addEventListener("click", async () => {
+    add.disabled = true;
+    try {
+      const path = kind === "option" ? "options" : "criteria";
+      const body = kind === "option" ? { title, summary: detail || "" } : { name: title, description: detail || "", weight: 3 };
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/${path}`, { method: "POST", body });
+      setCurrentBundle(data.decision, data.analysis);
+      appHooks.renderWorkbench();
+    } catch (err) {
+      add.disabled = false;
+      showToast(err.message || "Could not add it.");
+    }
+  });
+  row.append(txt, add);
+  return row;
+}
+
+export function rankPairKey(a, b) {
+  return [a, b].sort().join("|");
+}
+
+export function rankAnswersFor(dec) {
+  if (!state.rankDraft.has(dec.id)) {
+    const m = new Map();
+    for (const ans of dec.guided?.rank_answers || []) m.set(rankPairKey(ans.a, ans.b), ans.winner);
+    state.rankDraft.set(dec.id, m);
+  }
+  return state.rankDraft.get(dec.id);
+}
+
+export function rankQuestionsComplete(dec) {
+  if (state.guideLoading.has(guideKey(dec.id, "rank"))) return false;
+  const data = getGuideData(dec.id, "rank");
+  if (!data) return true;
+  const qs = data.questions || [];
+  const applied = new Set((dec.guided?.rank_answers || []).map((a) => rankPairKey(a.a, a.b)));
+  return qs.every((q) => applied.has(rankPairKey(q.a_id, q.b_id)));
+}
+
+export async function applyGuidedRank(dec, questions) {
+  const answers = rankAnswersFor(dec);
+  const payload = questions
+    .filter((q) => answers.has(rankPairKey(q.a_id, q.b_id)))
+    .map((q) => ({ a: q.a_id, b: q.b_id, winner: answers.get(rankPairKey(q.a_id, q.b_id)) }));
+  const run = (async () => {
+    try {
+      const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/guided/rank`, {
+        method: "POST",
+        body: { answers: payload },
+      });
+      if (state.currentDecision?.id === dec.id) {
+        const keepStep = state.currentDecision.current_step;
+        setCurrentBundle({ ...data.decision, current_step: keepStep }, data.analysis);
+        if (currentGuidedStepKey(state.currentDecision) === "rank") appHooks.renderWorkbench();
+      }
+      ariaNotify("Priority order updated from your choices.");
+    } catch (err) {
+      showToast(err.message || "Could not apply your choices.");
+    } finally {
+      if (runtime.pendingRankSave === run) runtime.pendingRankSave = null;
+    }
+  })();
+  runtime.pendingRankSave = run;
+  return run;
+}

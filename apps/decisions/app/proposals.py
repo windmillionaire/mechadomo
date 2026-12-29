@@ -365,7 +365,8 @@ def _apply_suggest_scores(payload: dict[str, Any], ctx: DecisionsProposalContext
 @_guarded_apply
 def _apply_add_parked_thoughts(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
-    raw_items = payload.get("items") if isinstance(payload.get("items"), list) else []
+    maybe_items = payload.get("items")
+    raw_items: list[Any] = maybe_items if isinstance(maybe_items, list) else []
     added_parked = 0
     for item in raw_items:
         if isinstance(item, str) and item.strip():

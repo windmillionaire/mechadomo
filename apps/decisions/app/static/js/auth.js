@@ -1,0 +1,120 @@
+/* Decisions — Auth, Dark-Mode Google Sign-In & Session Lifecycle */
+
+import { flushPendingUndoCommits, initGoogleSignIn, purgeOnSignOut } from "toolbox-ui";
+import { api, refreshDecisions } from "./api.js";
+import { $ } from "./dom.js";
+import { appHooks, runtime, state } from "./state.js";
+
+let _gsiCtrl = null;
+
+export function ensureGoogleSignIn() {
+  if (!state.googleClientId) return;
+  if (!_gsiCtrl) {
+    _gsiCtrl = initGoogleSignIn({
+      slot: "google-signin-slot",
+      clientId: state.googleClientId,
+      onCredential: async (credential) => {
+        const errEl = $("auth-error");
+        errEl.hidden = true;
+        try {
+          const payload = await api("/api/auth/google", {
+            method: "POST",
+            body: { credential },
+            allowUnauth: true,
+          });
+          await onAuthenticated(payload);
+        } catch (err) {
+          errEl.textContent = err.message || "Sign-in failed.";
+          errEl.hidden = false;
+        }
+      },
+    });
+  }
+  let attempts = 0;
+  const tryRender = () => {
+    if ($("auth-view").hidden) return;
+    if (_gsiCtrl.render() || attempts >= 30) return;
+    attempts += 1;
+    window.setTimeout(tryRender, 180);
+  };
+  tryRender();
+}
+
+export function showAuthGate() {
+  state.user = null;
+  state.suite = null;
+  state.currentDecision = null;
+  state.currentAnalysis = null;
+  state.guideCache.clear();
+  state.guideLoading.clear();
+  state.guideErrors.clear();
+  state.rankDraft.clear();
+  state.checkAnswers.clear();
+  state.checkInFlight.clear();
+  state.checkGridOpen = false;
+  state.commitChosenManually = false;
+  state.addingNoteFor = null;
+  state.criterionClarify.clear();
+  if (runtime.guidedSaveTimer) {
+    clearTimeout(runtime.guidedSaveTimer);
+    runtime.guidedSaveTimer = null;
+    runtime.guidedPendingTitle = null;
+  }
+  if (runtime.guidedDumpTimer) {
+    clearTimeout(runtime.guidedDumpTimer);
+    runtime.guidedDumpTimer = null;
+    runtime.guidedPendingDump = null;
+  }
+  for (const entry of runtime.frameNoteTimers.values()) clearTimeout(entry.timer);
+  runtime.frameNoteTimers.clear();
+  $("app-shell").hidden = true;
+  $("auth-view").hidden = false;
+  $("suite-menu")?.setSuite?.({}, null);
+  $("dev-login-wrap").hidden = !state.devBypass;
+  ensureGoogleSignIn();
+}
+
+export async function signOut() {
+  flushPendingUndoCommits({ keepalive: true });
+  try {
+    await api("/api/auth/logout", { method: "POST", allowUnauth: true });
+  } catch {
+    // ignore
+  }
+  await purgeOnSignOut({ dataCachePrefix: "decisions-data-" });
+  showAuthGate();
+}
+
+export async function onAuthenticated(payload) {
+  const raw = payload?.raw && typeof payload.raw === "object" ? payload.raw : payload || {};
+  state.user = payload?.user || raw.user || null;
+  state.profile = payload?.profile || raw.profile || {};
+  state.suite = payload?.suite || raw.suite || null;
+  state.today = payload?.today || raw.today || new Date().toISOString().slice(0, 10);
+  state.startMode = state.profile.default_mode || "guided";
+
+  document.querySelectorAll("[data-start-mode]").forEach((b) => {
+    b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
+  });
+
+  $("auth-view").hidden = true;
+  $("app-shell").hidden = false;
+
+  const suiteMenu = $("suite-menu");
+  if (suiteMenu && typeof suiteMenu.setSuite === "function") {
+    suiteMenu.setSuite(state.suite || {}, state.user);
+  }
+
+  const [tplData] = await Promise.all([api("/api/templates"), refreshDecisions()]);
+  state.templates = tplData.templates || [];
+  appHooks.renderTemplatesGrid();
+  appHooks.renderAdvisorQuickChips();
+
+  state.advisorOpen = Boolean(runtime.advisorDrawer?.isOpen());
+  if (state.advisorOpen) {
+    appHooks.ensureAdvisorThreadsLoaded();
+  }
+
+  await appHooks.applyUrlHash({ resetDefaults: false });
+  appHooks.renderWorkbench();
+}

@@ -123,10 +123,11 @@ def evaluate_decision(bundle: dict[str, Any]) -> dict[str, Any]:
         closeness = "clear_lead" if eligible else "unscored"
     else:
         assert leader["weighted_score"] is not None and runner_up["weighted_score"] is not None
-        gap_points = round(leader["weighted_score"] - runner_up["weighted_score"], 1)
-        if gap_points >= 12.0:
+        gap = round(float(leader["weighted_score"]) - float(runner_up["weighted_score"]), 1)
+        gap_points = gap
+        if gap >= 12.0:
             closeness = "clear_lead"
-        elif gap_points >= 5.0:
+        elif gap >= 5.0:
             closeness = "moderate_lead"
         else:
             closeness = "close_call"

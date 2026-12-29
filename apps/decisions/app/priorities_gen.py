@@ -242,6 +242,7 @@ def _fallback_priorities(bundle: dict[str, Any], *, existing_names: set[str]) ->
         ]
     ).lower()
 
+    candidates: list[dict[str, Any]]
     if any(w in text_blob for w in ("school", "major", "college", "university", "degree", "class", "study")):
         candidates = [
             {

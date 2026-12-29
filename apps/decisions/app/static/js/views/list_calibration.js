@@ -1,0 +1,278 @@
+/* Decisions — Decisions List, Calibration Journal & Settings Tab Views */
+
+import { flushPendingUndoCommits, showUndoToast } from "toolbox-ui";
+import { openDecision, refreshDecisions } from "../api.js";
+import { $, formatShortDate } from "../dom.js";
+import { openOutcomeDialog } from "../modals/dialogs.js";
+import { appHooks, modeLabel, state, stepsForMode } from "../state.js";
+
+// ── Tab 2: Decisions List ────────────────────────────────────────────────────
+
+export function renderDecisionsList() {
+  const listEl = $("decisions-list");
+  listEl.replaceChildren();
+  const dueIds = new Set((state.calibration?.revisit_due || []).map((d) => d.id));
+  const q = state.listSearch.trim().toLowerCase();
+
+  const filtered = state.decisions.filter((d) => {
+    if (state.pendingDelete?.decisionId === d.id) return false;
+    if (state.listFilter === "active" && d.status !== "active") return false;
+    if (state.listFilter === "decided" && d.status !== "decided") return false;
+    if (state.listFilter === "archived" && d.status !== "archived") return false;
+    if (state.listFilter === "due" && !dueIds.has(d.id)) return false;
+    if (q) {
+      const hay = `${d.title} ${d.core_question} ${d.chosen_option_title || ""}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (filtered.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "card";
+    const p = document.createElement("p");
+    p.className = "muted";
+    p.textContent = q ? "No decisions match that search." : "No decisions in this view yet.";
+    empty.append(p);
+    listEl.append(empty);
+    return;
+  }
+
+  for (const d of filtered) {
+    const row = document.createElement("article");
+    row.className = "decision-row-card";
+
+    const main = document.createElement("div");
+    main.className = "decision-row-main";
+    const meta = document.createElement("div");
+    meta.className = "decision-meta-row";
+    const mBadge = document.createElement("span");
+    mBadge.className = `badge ${d.mode === "quick" ? "" : "badge-accent"}`;
+    mBadge.textContent = modeLabel(d.mode);
+    const sBadge = document.createElement("span");
+    sBadge.className = `badge ${d.status === "decided" ? "badge-ok" : ""}`;
+    sBadge.textContent = d.status[0].toUpperCase() + d.status.slice(1);
+    meta.append(mBadge, sBadge);
+    if (dueIds.has(d.id)) {
+      const dueB = document.createElement("span");
+      dueB.className = "badge badge-warm";
+      dueB.textContent = "Revisit Due";
+      meta.append(dueB);
+    }
+
+    const title = document.createElement("h3");
+    title.textContent = d.title;
+
+    const sub = document.createElement("p");
+    sub.className = "muted tiny";
+    const bits = [];
+    if (d.status === "decided" && d.chosen_option_title) {
+      bits.push(`Chose: ${d.chosen_option_title}`);
+    } else {
+      bits.push(`Step ${d.current_step}/${stepsForMode(d.mode).length}`);
+    }
+    if (d.option_count) bits.push(`${d.option_count} options`);
+    if (d.revisit_date) bits.push(`Revisit ${d.revisit_date}`);
+    bits.push(`Updated ${formatShortDate(d.updated_at)}`);
+    sub.textContent = bits.join(" · ");
+
+    main.append(meta, title, sub);
+
+    const acts = document.createElement("div");
+    acts.className = "decision-row-actions";
+    const openBtn = document.createElement("button");
+    openBtn.type = "button";
+    openBtn.className = "btn btn-secondary btn-sm";
+    openBtn.textContent = "Open";
+    openBtn.addEventListener("click", () => openDecision(d.id));
+    acts.append(openBtn);
+
+    if (d.status === "decided") {
+      const revBtn = document.createElement("button");
+      revBtn.type = "button";
+      revBtn.className = "btn btn-ghost btn-sm";
+      revBtn.textContent = "Check In";
+      revBtn.addEventListener("click", () => openOutcomeDialog(d));
+      acts.append(revBtn);
+    }
+
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "btn btn-danger-ghost btn-sm";
+    delBtn.textContent = "Delete";
+    delBtn.addEventListener("click", () => scheduleDeleteDecision(d));
+    acts.append(delBtn);
+
+    row.append(main, acts);
+    listEl.append(row);
+  }
+}
+
+export function scheduleDeleteDecision(dec) {
+  flushPendingUndoCommits({ keepalive: false });
+  const wasCurrent = state.currentDecision?.id === dec.id;
+  if (wasCurrent) {
+    state.currentDecision = null;
+    state.currentAnalysis = null;
+  }
+  state.pendingDelete = { decisionId: dec.id };
+  renderDecisionsList();
+  appHooks.renderWorkbench();
+  showUndoToast(`Deleted "${dec.title}"`, {
+    durationMs: 5000,
+    tone: "danger",
+    keepaliveUrl: `/api/decisions/${encodeURIComponent(dec.id)}`,
+    keepaliveMethod: "DELETE",
+    onUndo: () => {
+      if (state.pendingDelete?.decisionId === dec.id) state.pendingDelete = null;
+      renderDecisionsList();
+      if (wasCurrent) openDecision(dec.id);
+    },
+    onCommit: ({ keepalive } = {}) => {
+      if (state.pendingDelete?.decisionId === dec.id) state.pendingDelete = null;
+      if (!keepalive) {
+        refreshDecisions().catch(() => undefined);
+      }
+    },
+  });
+}
+
+// ── Tab 3: Calibration Journal ───────────────────────────────────────────────
+
+export function renderCalibrationTab() {
+  const cal = state.calibration;
+  if (!cal) return;
+  $("calibration-insight").textContent = cal.insight_line || "";
+
+  const statsEl = $("calibration-stats");
+  statsEl.replaceChildren();
+  const cards = [
+    ["Active Loops", String(cal.counts.active)],
+    ["Closed Decisions", String(cal.counts.decided)],
+    [
+      "Top Worry Didn't Happen",
+      cal.metrics.worry_false_alarm_pct !== null ? `${cal.metrics.worry_false_alarm_pct}%` : "—",
+    ],
+    [
+      "Glad I Chose It",
+      cal.metrics.glad_rate_pct !== null ? `${cal.metrics.glad_rate_pct}%` : "—",
+    ],
+  ];
+  for (const [label, value] of cards) {
+    const c = document.createElement("div");
+    c.className = "stat-card";
+    const l = document.createElement("span");
+    l.className = "muted tiny";
+    l.textContent = label;
+    const v = document.createElement("span");
+    v.className = "stat-value";
+    v.textContent = value;
+    c.append(l, v);
+    statsEl.append(c);
+  }
+
+  const dueEl = $("revisit-due-list");
+  dueEl.replaceChildren();
+  if (!cal.revisit_due?.length) {
+    const p = document.createElement("p");
+    p.className = "muted tiny";
+    p.textContent = "Nothing due for review right now.";
+    dueEl.append(p);
+  } else {
+    for (const d of cal.revisit_due) {
+      const row = document.createElement("div");
+      row.className = "score-row";
+      const info = document.createElement("div");
+      info.className = "score-row-label";
+      const t = document.createElement("strong");
+      t.textContent = d.title;
+      const m = document.createElement("span");
+      m.className = "muted tiny";
+      m.textContent = `Revisit date: ${d.revisit_date}${d.chosen_option_title ? ` · Chose: ${d.chosen_option_title}` : ""}`;
+      info.append(t, m);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-primary btn-sm";
+      btn.textContent = "Log Check-In";
+      btn.addEventListener("click", () => openOutcomeDialog(d));
+      row.append(info, btn);
+      dueEl.append(row);
+    }
+  }
+
+  const upEl = $("revisit-upcoming-list");
+  upEl.replaceChildren();
+  if (!cal.revisit_upcoming?.length) {
+    const p = document.createElement("p");
+    p.className = "muted tiny";
+    p.textContent = "No upcoming revisit dates scheduled.";
+    upEl.append(p);
+  } else {
+    for (const d of cal.revisit_upcoming) {
+      const row = document.createElement("div");
+      row.className = "score-row";
+      const info = document.createElement("div");
+      info.className = "score-row-label";
+      const t = document.createElement("strong");
+      t.textContent = d.title;
+      const m = document.createElement("span");
+      m.className = "muted tiny";
+      m.textContent = `Scheduled for ${d.revisit_date}`;
+      info.append(t, m);
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn btn-ghost btn-sm";
+      btn.textContent = "Open";
+      btn.addEventListener("click", () => openDecision(d.id));
+      row.append(info, btn);
+      upEl.append(row);
+    }
+  }
+
+  const outEl = $("recent-outcomes-list");
+  outEl.replaceChildren();
+  if (!cal.recent_outcomes?.length) {
+    const p = document.createElement("p");
+    p.className = "muted tiny";
+    p.textContent = "No check-ins logged yet.";
+    outEl.append(p);
+  } else {
+    const ratingLbl = { glad: "Glad I chose it", mixed: "Mixed", regret: "Would pick differently" };
+    const worryLbl = { no: "Worry didn't happen", partly: "Worry partly happened", yes: "Worry happened" };
+    for (const o of cal.recent_outcomes) {
+      const item = document.createElement("div");
+      item.className = "option-item";
+      const h = document.createElement("div");
+      h.className = "item-head";
+      const t = document.createElement("strong");
+      t.textContent = o.decision_title || "Decision";
+      const badges = document.createElement("div");
+      badges.className = "inline-row";
+      const rb = document.createElement("span");
+      rb.className = `badge ${o.outcome_rating === "glad" ? "badge-ok" : o.outcome_rating === "regret" ? "badge-danger" : ""}`;
+      rb.textContent = ratingLbl[o.outcome_rating] || o.outcome_rating;
+      const wb = document.createElement("span");
+      wb.className = `badge ${o.worry_happened === "no" ? "badge-ok" : o.worry_happened === "yes" ? "badge-warm" : ""}`;
+      wb.textContent = worryLbl[o.worry_happened] || o.worry_happened;
+      badges.append(rb, wb);
+      h.append(t, badges);
+      item.append(h);
+      if (o.takeaway) {
+        const p = document.createElement("p");
+        p.className = "muted tiny";
+        p.textContent = o.takeaway;
+        item.append(p);
+      }
+      outEl.append(item);
+    }
+  }
+}
+
+// ── Tab 4: Settings ──────────────────────────────────────────────────────────
+
+export function renderSettingsTab() {
+  const prof = state.profile || {};
+  $("settings-default-mode").value = prof.default_mode || "guided";
+  $("settings-timezone").value = prof.timezone || "";
+  $("settings-notes").value = prof.notes || "";
+}
