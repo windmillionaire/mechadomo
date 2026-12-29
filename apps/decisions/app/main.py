@@ -1815,6 +1815,7 @@ def create_decisions_app(
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
+    @db.transaction()
     def apply_proposal(
         proposal_id: str,
         user: dict[str, Any] = Depends(_current_user),
@@ -1866,6 +1867,7 @@ def create_decisions_app(
         }
 
     @app.post("/api/advisor/proposals/batch-apply")
+    @db.transaction()
     def batch_apply_proposals(
         req: BatchApplyProposalsRequest,
         user: dict[str, Any] = Depends(_current_user),
@@ -1930,6 +1932,7 @@ def create_decisions_app(
         }
 
     @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    @db.transaction()
     def undo_proposal(
         proposal_id: str,
         user: dict[str, Any] = Depends(_current_user),

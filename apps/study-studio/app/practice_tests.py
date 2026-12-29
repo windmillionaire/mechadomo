@@ -2395,7 +2395,10 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
       updateSubmitUi();
 
       try {
-        clearLocalDraft();
+        if (draftSaveTimer !== null) {
+          window.clearTimeout(draftSaveTimer);
+          draftSaveTimer = null;
+        }
         const photos = [];
         for (const q of DATA.test?.questions || []) {
           for (const item of pendingFiles[q.id] || []) {
@@ -2480,6 +2483,11 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         submitting = false;
         updateSubmitUi();
         postDraftState();
+        const retry = document.getElementById("retry-grade-btn");
+        if (retry) {
+          retry.disabled = false;
+          retry.textContent = "Retry Grading";
+        }
         const errEl = document.getElementById("submit-error");
         if (errEl) errEl.textContent = event.data.reason || "Could not submit right now.";
       } else if (event.data.type === "study-studio:draft-restore" && event.data.slug === DATA.slug) {
@@ -2636,6 +2644,7 @@ PRACTICE_TEST_HTML_TEMPLATE = r"""<!doctype html>
         const msg = document.createElement("div");
         msg.textContent = "Grading did not finish, but your submitted answers and photos are safely saved.";
         const retryBtn = document.createElement("button");
+        retryBtn.id = "retry-grade-btn";
         retryBtn.type = "button";
         retryBtn.className = "primary-btn";
         retryBtn.textContent = "Retry Grading";

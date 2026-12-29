@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import wraps
 from typing import Any
 
 from app.analytics import evaluate_decision
@@ -108,18 +112,47 @@ def _require_decision(ctx: DecisionsProposalContext, payload: dict[str, Any]) ->
     return dec_id, bundle
 
 
+def _revision(bundle: dict[str, Any]) -> str:
+    # Child edits can happen within the same second. Compare the full content,
+    # excluding the parent timestamp refreshed even by a successful restore.
+    content = {key: value for key, value in bundle.items() if key != "updated_at"}
+    return hashlib.sha256(json.dumps(content, sort_keys=True).encode()).hexdigest()
+
+
+def _guarded_apply(fn: Callable) -> Callable:
+    @wraps(fn)
+    def apply(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
+        with ctx.db.transaction():
+            result = fn(payload, ctx)
+            if result.undo_payload is not None:
+                result.undo_payload["expected_revision"] = _revision(result.data["decision"])
+            return result
+
+    return apply
+
+
 def _undo_restore_decision(undo_payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     mode = str(undo_payload.get("mode") or "").strip().lower()
     dec_id = str(undo_payload.get("decision_id") or "").strip()
     if not dec_id:
         raise ProposalError("Undo snapshot is missing decision_id.", status_code=400)
 
+    with ctx.db.transaction():
+        current = ctx.db.get_decision_bundle(ctx.user_id, dec_id)
+        if not current or undo_payload.get("expected_revision") != _revision(current):
+            raise ProposalError("This decision has changed. Undo would remove later edits.", status_code=409)
+        return _restore_revision(mode, dec_id, undo_payload, ctx)
+
+
+def _restore_revision(
+    mode: str, dec_id: str, undo_payload: dict[str, Any], ctx: DecisionsProposalContext,
+) -> ProposalApplyResult:
     if mode == "delete_decision":
         deleted = ctx.db.delete_decision(ctx.user_id, dec_id)
         title = str(undo_payload.get("title") or "decision")
         return ProposalApplyResult(
             summary=f'Removed "{title}".' if deleted else f'"{title}" was already removed.',
-            data={"deleted": deleted, "decision_id": dec_id},
+            data={"deleted": deleted, "decision_id": dec_id, "deleted_decision_id": dec_id},
             refresh_hints=["decisions"],
         )
 
@@ -143,6 +176,7 @@ def _undo_restore_decision(undo_payload: dict[str, Any], ctx: DecisionsProposalC
     raise ProposalError(f"Unsupported undo mode: {mode!r}", status_code=400)
 
 
+@_guarded_apply
 def _apply_create_decision(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     bundle = ctx.db.create_decision(
         ctx.user_id,
@@ -167,6 +201,7 @@ def _apply_create_decision(payload: dict[str, Any], ctx: DecisionsProposalContex
     )
 
 
+@_guarded_apply
 def _apply_update_frame(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     allowed_fields = {
@@ -194,6 +229,7 @@ def _apply_update_frame(payload: dict[str, Any], ctx: DecisionsProposalContext) 
     )
 
 
+@_guarded_apply
 def _apply_manage_options(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     added_opts = []
@@ -244,6 +280,7 @@ def _apply_manage_options(payload: dict[str, Any], ctx: DecisionsProposalContext
     )
 
 
+@_guarded_apply
 def _apply_manage_criteria(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     for item in payload.get("add") or []:
@@ -285,6 +322,7 @@ def _apply_manage_criteria(payload: dict[str, Any], ctx: DecisionsProposalContex
     )
 
 
+@_guarded_apply
 def _apply_suggest_scores(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     applied_scores = 0
@@ -324,6 +362,7 @@ def _apply_suggest_scores(payload: dict[str, Any], ctx: DecisionsProposalContext
     )
 
 
+@_guarded_apply
 def _apply_add_parked_thoughts(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     raw_items = payload.get("items") if isinstance(payload.get("items"), list) else []
@@ -352,6 +391,7 @@ def _apply_add_parked_thoughts(payload: dict[str, Any], ctx: DecisionsProposalCo
     )
 
 
+@_guarded_apply
 def _apply_manage_parked(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     changed = {"added": 0, "updated": 0, "resolved": 0, "reopened": 0, "removed": 0}
@@ -405,6 +445,7 @@ def _apply_manage_parked(payload: dict[str, Any], ctx: DecisionsProposalContext)
     )
 
 
+@_guarded_apply
 def _apply_add_stress_test(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     stress_updates = {
@@ -423,6 +464,7 @@ def _apply_add_stress_test(payload: dict[str, Any], ctx: DecisionsProposalContex
     )
 
 
+@_guarded_apply
 def _apply_draft_commitment(payload: dict[str, Any], ctx: DecisionsProposalContext) -> ProposalApplyResult:
     dec_id, before = _require_decision(ctx, payload)
     commit_updates = {

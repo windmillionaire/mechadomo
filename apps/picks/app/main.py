@@ -791,7 +791,7 @@ def create_app(
         if fmt == "csv":
             if medium not in VALID_MEDIA:
                 raise HTTPException(status_code=400, detail="Medium must be 'book' or 'movie'.")
-            items, _ = db.list_items(user["email"], medium=medium, limit=2000)
+            items = db.export_items(user["email"], medium)
             csv_str = export_csv_text(items, medium)
             return PlainTextResponse(
                 csv_str,

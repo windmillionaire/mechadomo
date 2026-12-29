@@ -2590,3 +2590,34 @@ def test_phase6_participant_permissions_url_sanitization_and_upload_headers(tmp_
 
 
 
+
+
+def test_plan_updates_keep_same_title_on_distinct_days_and_replay(tmp_path: Path) -> None:
+    from app.templates import apply_plan_updates_to_db, normalize_plan_updates_payload
+
+    db = Database(tmp_path / "travel.db")
+    owner = "owner@example.com"
+    trip_id = db.create_trip(title="Breakfast tour", created_by_email=owner)["id"]
+
+    def apply(items: list[dict]) -> list[dict]:
+        payload = normalize_plan_updates_payload({"schedule_items": items})
+        assert payload
+        apply_plan_updates_to_db(db, trip_id, payload, actor_email=owner, actor_name="Owner")
+        return db.list_schedule_items(trip_id)
+
+    items = [
+        {"title": "Breakfast", "booking_status": "idea"},
+        {"title": "Breakfast", "day_index": 1, "confirmation_code": "A"},
+        {"title": "Breakfast", "day_index": 2, "confirmation_code": "B"},
+        {"title": "Breakfast", "day_date": "2027-10-05", "confirmation_code": "C"},
+    ]
+    first = apply(items)
+    assert len(first) == 4
+    assert {(it["day_date"], it["day_index"], it["confirmation_code"]) for it in first} == {
+        ("", None, ""), ("", 1, "A"), ("", 2, "B"), ("2027-10-05", None, "C"),
+    }
+    ids = {it["confirmation_code"]: it["id"] for it in first}
+    assert {it["confirmation_code"]: it["id"] for it in apply(items)} == ids
+    moved = apply([{"title": "Breakfast", "id": ids["A"], "day_index": 3}])
+    assert len(moved) == 4
+    assert next(it for it in moved if it["id"] == ids["A"])["day_index"] == 3

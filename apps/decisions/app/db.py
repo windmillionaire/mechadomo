@@ -3,14 +3,11 @@ from __future__ import annotations
 import json
 import secrets
 import sqlite3
-import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from toolbox_core.sqlite import init_wal_mode, sqlite_connection
+from toolbox_core.sqlite import SQLiteDatabase
 
 VALID_MODES = frozenset({"guided", "quick", "deep"})
 DEFAULT_MODE = "guided"
@@ -81,17 +78,10 @@ def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
     return max(lo, min(hi, num))
 
 
-class DecisionsDB:
+class DecisionsDB(SQLiteDatabase):
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self._lock = threading.RLock()
-        init_wal_mode(self.db_path)
+        super().__init__(db_path, serialize=True)
         self._init_schema()
-
-    @contextmanager
-    def _connect(self) -> Iterator[sqlite3.Connection]:
-        with self._lock, sqlite_connection(self.db_path, timeout=30.0) as conn:
-            yield conn
 
     def _init_schema(self) -> None:
         with self._connect() as conn:

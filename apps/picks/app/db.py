@@ -1551,17 +1551,45 @@ class PicksDB:
                 (user_email, key, str(value), now),
             )
 
+    @staticmethod
+    def _all_items(conn: sqlite3.Connection, user_email: str, medium: str) -> list[dict[str, Any]]:
+        rows = conn.execute(
+            "SELECT * FROM library_items WHERE user_email = ? AND medium = ? ORDER BY updated_at DESC, id",
+            (user_email, medium),
+        )
+        return [_row_to_item(row) for row in rows]
+
+    def export_items(self, user_email: str, medium: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            return self._all_items(conn, user_email, medium)
+
     def export_user_data(self, user_email: str) -> dict[str, Any]:
-        books, _ = self.list_items(user_email, medium="book", limit=2000)
-        movies, _ = self.list_items(user_email, medium="movie", limit=2000)
+        with self.connect() as conn:
+            # Keep all parts of the export on the same SQLite snapshot.
+            conn.execute("BEGIN")
+            books = self._all_items(conn, user_email, "book")
+            movies = self._all_items(conn, user_email, "movie")
+            notes = dict(conn.execute("SELECT medium, notes FROM taste_profiles WHERE user_email = ?", (user_email,)))
+            trails = {}
+            for row in conn.execute("SELECT * FROM trails WHERE user_email = ? ORDER BY updated_at DESC, id", (user_email,)):
+                trail = dict(row)
+                trail["refiners"] = _json_loads(trail.pop("refiners_json"), {})
+                trail["steps"] = []
+                trail["step_count"] = 0
+                trails[trail["id"]] = trail
+            for row in conn.execute(
+                """SELECT s.* FROM trail_steps s JOIN trails t ON t.id = s.trail_id
+                   WHERE t.user_email = ? ORDER BY s.created_at, s.id""",
+                (user_email,),
+            ):
+                trail = trails[row["trail_id"]]
+                trail["steps"].append(_row_to_step(row))
+                trail["step_count"] += 1
         return {
             "exported_at": utc_now(),
             "user_email": user_email,
-            "taste_notes": {
-                "book": self.get_taste_notes(user_email, "book"),
-                "movie": self.get_taste_notes(user_email, "movie"),
-            },
+            "taste_notes": {medium: notes.get(medium, "") for medium in VALID_MEDIA},
             "books": books,
             "movies": movies,
-            "trails": self.list_trails(user_email, limit=50),
+            "trails": list(trails.values()),
         }

@@ -861,6 +861,7 @@ def normalize_plan_updates_payload(
         else:
             bstatus = "booked"
         schedule_out.append({
+            "id": str(item.get("id") or "").strip(),
             "title": title,
             "leg_name": str(item.get("leg_name") or item.get("stop") or "").strip()[:100],
             "day_date": day_date,
@@ -1020,15 +1021,18 @@ def apply_plan_updates_to_db(
             by_dec_key[dkey] = created_dec
         decisions_applied += 1
 
+    def item_key(item: dict[str, Any]) -> tuple[str, int | None, str]:
+        # A calendar date takes precedence over any computed trip day.
+        day = item.get("day_date") or ""
+        return day, None if day else item.get("day_index"), item["title"].strip().casefold()
+
     existing_items = db.list_schedule_items(trip_id)
-    by_item_key = {
-        ((it.get("day_date") or ""), (it.get("title") or "").strip().lower()): it
-        for it in existing_items
-    }
-    pool_by_title = {
-        (it.get("title") or "").strip().lower(): it
-        for it in existing_items
-        if not (it.get("day_date") or "") and it.get("day_index") is None
+    by_id = {it["id"]: it for it in existing_items}
+    by_item_key = {item_key(it): it for it in existing_items}
+    # A pool item explicitly retained in this update is its own entry.
+    retained_pool_titles = {
+        item_key(it)[2] for it in payload.get("schedule_items") or []
+        if not it.get("day_date") and it.get("day_index") is None
     }
     for spec in payload.get("schedule_items") or []:
         leg_id = _match_leg_id(
@@ -1037,22 +1041,17 @@ def apply_plan_updates_to_db(
             fallback_single=True,
             day_date=spec.get("day_date", ""),
         )
-        title_key = spec["title"].strip().lower()
-        ikey = (spec.get("day_date", ""), title_key)
-        existing_it = by_item_key.get(ikey)
-        promoted_from_pool = False
-        if existing_it is None and spec.get("day_date"):
-            existing_it = pool_by_title.pop(title_key, None)
-            if existing_it is not None:
-                promoted_from_pool = True
+        ikey = item_key(spec)
+        existing_it = by_id.get(spec.get("id", "")) or by_item_key.get(ikey)
+        if not existing_it and ikey[2] not in retained_pool_titles:
+            existing_it = by_item_key.get(("", None, ikey[2]))
         if existing_it:
-            upd_it: dict[str, Any] = {"booking_status": spec["booking_status"]}
-            if promoted_from_pool and spec.get("day_date"):
-                upd_it["day_date"] = spec["day_date"]
+            upd_it: dict[str, Any] = {"booking_status": spec["booking_status"], "title": spec["title"]}
+            if spec.get("day_date") or spec.get("day_index") is not None:
+                upd_it["day_date"] = spec.get("day_date", "")
+                upd_it["day_index"] = spec.get("day_index")
             if leg_id:
                 upd_it["leg_id"] = leg_id
-            if spec.get("day_index") is not None:
-                upd_it["day_index"] = spec["day_index"]
             for k in (
                 "time_slot",
                 "start_time",
@@ -1076,7 +1075,11 @@ def apply_plan_updates_to_db(
                 upd_it["currency"] = spec.get("currency", "USD")
             updated_it = db.update_schedule_item(trip_id, existing_it["id"], **upd_it)
             if updated_it:
-                by_item_key[ikey] = updated_it
+                old_key = item_key(existing_it)
+                if by_item_key.get(old_key) is existing_it:
+                    del by_item_key[old_key]
+                by_item_key[item_key(updated_it)] = updated_it
+                by_id[updated_it["id"]] = updated_it
         else:
             created_it = db.create_schedule_item(
                 trip_id=trip_id,

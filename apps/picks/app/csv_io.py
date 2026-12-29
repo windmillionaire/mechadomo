@@ -6,7 +6,7 @@ import csv
 import io
 from typing import Any
 
-from app.db import VALID_MEDIA, PicksDB, sanitize_http_url
+from app.db import VALID_MEDIA, VALID_STATUSES, PicksDB, sanitize_http_url
 
 _RATING_NUMERIC_MAP = {
     "5": "Great",
@@ -89,7 +89,8 @@ def import_csv_text(
         )
         genre_raw = _pick_col(row, ("genre", "genres", "bookshelves", "shelf", "tags"))
         subgenre = _pick_col(row, ("subgenre", "sub-genre"))
-        description = _pick_col(row, ("description", "summary", "synopsis", "notes"))
+        description = _pick_col(row, ("description", "summary", "synopsis"))
+        notes = _pick_col(row, ("notes",))
         trailer = (
             sanitize_http_url(_pick_col(row, ("trailer", "trailer_url", "trailer url")))
             if medium == "movie"
@@ -104,7 +105,10 @@ def import_csv_text(
             ("read", "watched", "status", "exclusive shelf", "consumed"),
         ).casefold()
 
-        if consumed_raw in {"passed", "pass", "dnf", "skipped"}:
+        explicit_status = _pick_col(row, ("status",)).casefold()
+        if explicit_status in VALID_STATUSES:
+            status = explicit_status
+        elif consumed_raw in {"passed", "pass", "dnf", "skipped"}:
             status = "passed"
         elif consumed_raw in _TRUTHY or (rating and consumed_raw not in {"want", "to-read", "watchlist", "false", "0", "no"}):
             status = "consumed"
@@ -121,6 +125,7 @@ def import_csv_text(
             genres=genre_raw,
             subgenre=subgenre,
             description=description,
+            notes=notes,
             cover_url=cover,
             trailer_url=trailer,
             external_url=external_url,

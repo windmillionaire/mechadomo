@@ -2841,6 +2841,7 @@ async function streamTurnRequest({
   fromArtifact = false,
   badgeLabel = "",
   doneToast = "",
+  onStarted,
 }) {
   if (!state.activeTopicId) return false;
   if (state.streaming || state.bgRunning) {
@@ -2957,6 +2958,7 @@ async function streamTurnRequest({
         const payload = JSON.parse(dataLine);
 
         if (evName === "turn_started") {
+          onStarted?.();
           if (payload.display_prompt) {
             liveTurn.user_prompt = payload.display_prompt;
             ui.promptText.textContent = payload.display_prompt;
@@ -3163,7 +3165,10 @@ async function retakePracticeTest({ slug, mode = "missed" }) {
 }
 
 async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], retry = false }) {
-  if (!state.activeTopicId || !slug) return;
+  const topicId = state.activeTopicId;
+  if (!topicId || !slug) return;
+  // Persist even the last keystroke if the frame's debounced save hasn't fired yet.
+  if (!retry) saveTestDraft(topicId, slug, answers);
   if (state.streaming || state.bgRunning) {
     showToast("Wait for the current response to finish first.");
     postToArtifactFrame({
@@ -3192,7 +3197,7 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
         const blob = new Blob([item.buffer], { type: item.type || "image/jpeg" });
         const fd = new FormData();
         fd.append("files", blob, item.name || `${qid || "work"}.jpg`);
-        const res = await api(`/api/topics/${state.activeTopicId}/uploads`, { method: "POST", body: fd });
+        const res = await api(`/api/topics/${topicId}/uploads`, { method: "POST", body: fd });
         for (const u of res.uploads || []) {
           state.uploads.unshift(u);
           uploadedFilenames.push(u.filename);
@@ -3214,13 +3219,20 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
     }
   }
 
-  clearSavedTestDraft(state.activeTopicId, slug);
-  state.activeTestDraft = null;
-  setArtifactExpanded(false);
-  setMobileView("chat");
-  showToast(retry ? "Retrying grading in Chat" : "Submitted test for grading in Chat");
+  if (state.activeTopicId !== topicId || getActivePracticeTestSlug() !== slug) return;
+  let accepted = false;
   await streamTurnRequest({
-    url: `/api/topics/${state.activeTopicId}/tests/${encodeURIComponent(slug)}/submit`,
+    url: `/api/topics/${topicId}/tests/${encodeURIComponent(slug)}/submit`,
+    onStarted: () => {
+      // The server saves submission.json before emitting turn_started.
+      accepted = true;
+      clearSavedTestDraft(topicId, slug);
+      if (state.activeTopicId !== topicId || getActivePracticeTestSlug() !== slug) return;
+      state.activeTestDraft = null;
+      setArtifactExpanded(false);
+      setMobileView("chat");
+      showToast(retry ? "Retrying grading in Chat" : "Submitted test for grading in Chat");
+    },
     body: {
       answers: normalizedAnswers,
       retry: Boolean(retry),
@@ -3232,6 +3244,13 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
     badgeLabel: "Practice Test",
     doneToast: "Practice test graded — results updated",
   });
+  if (!accepted && state.activeTopicId === topicId && getActivePracticeTestSlug() === slug) {
+    state.activeTestDraft = priorDraftState;
+    postToArtifactFrame({
+      type: "study-studio:submit-rejected",
+      reason: "Could not confirm submission. Your answers are saved. Check Chat for details and try again.",
+    });
+  }
 }
 
 const topicAutofillCtrl = attachAutofillPane(els.topicDialog, {

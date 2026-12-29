@@ -1209,10 +1209,21 @@ def test_proposal_apply_10s_undo_batch_and_expiry(tmp_path: Path) -> None:
     assert after_batch["title"] == "Renamed Title"
     assert len(after_batch["options"]) == 2
 
+    # Undoing an earlier proposal must never erase a later proposal.
+    undo_rename_url = f"/api/advisor/proposals/{props2[0]['id']}/undo"
+    assert c2.post(undo_rename_url).status_code == 409
+    assert c2.get(f"/api/decisions/{dec2['id']}").json()["decision"] == after_batch
+
     # Undo the second proposal (restores options back to 1!)
     undo_opt = c2.post(f"/api/advisor/proposals/{props2[1]['id']}/undo")
     assert undo_opt.status_code == 200
     assert len(undo_opt.json()["result"]["decision"]["options"]) == 1
+
+    # An unrelated change from another tab is protected too.
+    assert c2.post(f"/api/decisions/{dec2['id']}/options", json={"title": "Manual"}).status_code == 200
+    assert c2.post(undo_rename_url).status_code == 409
+    current = c2.get(f"/api/decisions/{dec2['id']}").json()["decision"]
+    assert [opt["title"] for opt in current["options"]] == ["Opt 1", "Manual"]
 
     # Verify 409 when undo window expires
     cfg_exp = _make_settings(tmp_path / "exp_undo")

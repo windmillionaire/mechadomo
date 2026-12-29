@@ -1204,3 +1204,51 @@ def test_javascript_and_invalid_urls_rejected_and_stripped(tmp_path: Path) -> No
     assert fetched is not None
     assert fetched["external_url"] == ""
 
+
+
+def test_exports_all_media_and_trails_without_ui_page_limits(tmp_path: Path) -> None:
+    import csv
+    import io
+
+    from app.db import PicksDB
+
+    owner = "admin@example.com"
+    settings = _make_settings(tmp_path, dev_bypass_email=owner)
+    client = TestClient(create_app(settings=settings))
+    db = PicksDB(settings.db_path)
+    with db.connect() as conn:
+        conn.executemany(
+            """INSERT INTO library_items (id, user_email, medium, title, title_norm, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, '2025-01-01', '2025-01-01')""",
+            ((f"{medium}-{n}", owner, medium, f"Title {n}", str(n))
+             for medium in ("book", "movie") for n in range(2001)),
+        )
+    trails = {db.create_trail(owner, medium="book", title=f"Trail {i}")["id"] for i in range(51)}
+    db.create_trail("other@example.com", medium="book", title="Other")
+    db.upsert_item("other@example.com", medium="book", title="Other")
+
+    data = client.get("/api/export").json()
+    assert {t["id"] for t in data["trails"]} == trails
+    for medium, field in (("book", "Title"), ("movie", "Name")):
+        rows = list(csv.DictReader(io.StringIO(client.get(f"/api/export?format=csv&medium={medium}").text)))
+        assert len(data[medium + "s"]) == len(rows) == 2001
+        assert {row["id"] for row in data[medium + "s"]} == {f"{medium}-{n}" for n in range(2001)}
+        assert [row[field] for row in rows] == [row["title"] for row in data[medium + "s"]]
+
+
+def test_csv_roundtrip_keeps_status_notes_and_description(tmp_path: Path) -> None:
+    from app.csv_io import export_csv_text, import_csv_text
+    from app.db import VALID_MEDIA, VALID_STATUSES, PicksDB
+
+    db = PicksDB(tmp_path / "library.db")
+    for medium in VALID_MEDIA:
+        items = [
+            {"title": status, "description": "" if status == "want" else "Short description",
+             "notes": "My notes, including\na line break", "status": status}
+            for status in VALID_STATUSES
+        ]
+        result = import_csv_text(db, "example", medium, export_csv_text(items, medium))
+        assert result["created"] == len(items)
+        actual = {row["title"]: row for row in db.export_items("example", medium)}
+        for expected in items:
+            assert {key: actual[expected["title"]][key] for key in expected} == expected
