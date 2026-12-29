@@ -44,11 +44,12 @@ def compute_day_capacity(
     weekday = dt.weekday()  # 0=Mon..6=Sun
     setting = day_setting or {}
     energy = str(setting.get("energy") or "normal")
-    buffer_pct = int(
-        (preset or {}).get("buffer_pct")
+    raw_buffer = (
+        preset.get("buffer_pct")
         if preset and preset.get("buffer_pct") is not None
         else profile.get("buffer_pct", 20)
     )
+    buffer_pct = int(raw_buffer if raw_buffer is not None else 20)
     buffer_pct = max(0, min(50, buffer_pct))
 
     override_mins = setting.get("available_mins")

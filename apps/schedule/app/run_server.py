@@ -4,15 +4,18 @@ import os
 
 from app.config import load_settings
 from app.main import create_schedule_app
-from app.sentry_setup import init_sentry
-from toolbox_core.runtime import run_uvicorn
+from toolbox_core.runtime import init_sentry, run_uvicorn
 
 
 def main() -> None:
     settings = load_settings()
     settings.validate_runtime()
-    init_sentry(settings)
-    port = int(os.environ.get("SCHEDULE_PORT", "8180"))
+    init_sentry(
+        dsn=settings.sentry_backend_dsn,
+        environment=settings.sentry_environment,
+        release=settings.sentry_release,
+    )
+    port = int(os.environ.get("SCHEDULE_PORT", str(settings.port)))
     run_uvicorn(create_schedule_app(settings), port=port)
 
 

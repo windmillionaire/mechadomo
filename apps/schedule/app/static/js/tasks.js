@@ -1,0 +1,191 @@
+/* Schedule — Task Mutations, Ordering, Rollover & 5s Undo Delete */
+
+import { ariaNotify, showToast, showUndoToast } from "toolbox-ui";
+import { apiFetch } from "./api.js";
+import { $, allLoadedTasks, formatDayLabel } from "./dom.js";
+import { queueHttpOp } from "./offline.js";
+import { loadBoard, renderAllViews, state } from "./state.js";
+
+export function scheduleTaskDelete(task) {
+  state.carryover = state.carryover.filter((t) => t.id !== task.id);
+  state.backlog = state.backlog.filter((t) => t.id !== task.id);
+  if (state.todayDay) {
+    state.todayDay.tasks = (state.todayDay.tasks || []).filter((t) => t.id !== task.id);
+  }
+  for (const d of state.days) {
+    d.tasks = (d.tasks || []).filter((t) => t.id !== task.id);
+  }
+  renderAllViews();
+
+  showUndoToast(`Deleted "${task.title}"`, {
+    durationMs: 5000,
+    keepaliveUrl: `/api/tasks/${encodeURIComponent(task.id)}`,
+    keepaliveMethod: "DELETE",
+    onCommit: () => {
+      loadBoard({ silent: true });
+    },
+    onUndo: () => {
+      loadBoard({ silent: true });
+      ariaNotify(`Restored ${task.title}`);
+    },
+  });
+}
+
+export async function handleDropTaskOnDate(taskId, targetDate, beforeTaskId) {
+  const targetTasks = targetDate
+    ? (state.days.find((d) => d.date === targetDate)?.tasks || []).filter((t) => t.status === "todo")
+    : [...state.backlog];
+  const ids = targetTasks.map((t) => t.id).filter((id) => id !== taskId);
+  if (beforeTaskId && ids.includes(beforeTaskId)) {
+    ids.splice(ids.indexOf(beforeTaskId), 0, taskId);
+  } else {
+    ids.push(taskId);
+  }
+  const taskObj = allLoadedTasks().get(taskId);
+  try {
+    await apiFetch("/api/tasks/reorder", {
+      method: "POST",
+      body: { scheduled_date: targetDate, ordered_ids: ids },
+    });
+    ariaNotify(`Moved ${taskObj ? taskObj.title : "task"} to ${formatDayLabel(targetDate, state.today)}.`);
+    await loadBoard({ silent: true });
+  } catch (err) {
+    showToast(err.message || "Could not reorder task.", { tone: "danger" });
+  }
+}
+
+export async function moveTaskInOrder(dateIso, siblings, idx, delta) {
+  const nextIdx = idx + delta;
+  if (nextIdx < 0 || nextIdx >= siblings.length) return;
+  const ids = siblings.map((t) => t.id);
+  const [moved] = ids.splice(idx, 1);
+  ids.splice(nextIdx, 0, moved);
+  try {
+    await apiFetch("/api/tasks/reorder", {
+      method: "POST",
+      body: { scheduled_date: dateIso, ordered_ids: ids },
+    });
+    ariaNotify(`Reordered ${siblings[idx].title}.`);
+    await loadBoard({ silent: true });
+  } catch (err) {
+    showToast(err.message || "Could not reorder.", { tone: "danger" });
+  }
+}
+
+export async function createQuickTask(e) {
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
+  e.preventDefault();
+  const input = $("quick-add-title");
+  const title = (input.value || "").trim();
+  if (!title) return;
+  const slot = $("quick-add-slot").value || "anytime";
+  const clientId = `qa_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const payload = {
+    title,
+    tier: state.quickAddTier,
+    est_minutes: state.quickAddMins,
+    scheduled_date: state.today,
+    time_slot: slot,
+    client_id: clientId,
+  };
+  input.value = "";
+
+  try {
+    await apiFetch("/api/tasks", { method: "POST", headers, body: payload });
+    await loadBoard({ silent: true });
+    ariaNotify(`Added ${title} to Today.`);
+  } catch (err) {
+    if (err.offline) {
+      await queueHttpOp("POST", "/api/tasks", payload, owner);
+      const todayObj = state.todayDay || state.days.find((d) => d.date === state.today);
+      if (todayObj) {
+        const optimistic = {
+          id: clientId,
+          ...payload,
+          tag: "",
+          effort: "medium",
+          due_date: "",
+          notes: "",
+          status: "todo",
+          rollover_count: 0,
+        };
+        todayObj.tasks.push(optimistic);
+        const dayEntry = state.days.find((d) => d.date === state.today);
+        if (dayEntry && dayEntry !== todayObj) dayEntry.tasks.push(optimistic);
+        renderAllViews();
+      }
+      showToast("Saved offline — will sync automatically.", { tone: "warn" });
+    } else {
+      input.value = title;
+      showToast(err.message || "Could not add task.", { tone: "danger" });
+    }
+  }
+}
+
+export async function toggleTaskDone(task) {
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
+  const nextStatus = task.status === "done" ? "todo" : "done";
+  const prevStatus = task.status;
+  task.status = nextStatus;
+  renderAllViews();
+
+  try {
+    await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, {
+      method: "PATCH",
+      headers,
+      body: { status: nextStatus },
+    });
+    await loadBoard({ silent: true });
+    ariaNotify(nextStatus === "done" ? `Completed ${task.title}` : `Reopened ${task.title}`);
+  } catch (err) {
+    if (err.offline) {
+      await queueHttpOp("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, { status: nextStatus }, owner);
+      showToast("Queued offline — will sync automatically.", { tone: "warn" });
+    } else {
+      task.status = prevStatus;
+      renderAllViews();
+      showToast(err.message || "Could not update task.", { tone: "danger" });
+    }
+  }
+}
+
+export async function moveTaskToDate(task, targetDate, slot = null) {
+  const owner = state.user?.id || "";
+  const headers = { "X-Toolbox-Queue-Owner": owner };
+  const body = { scheduled_date: targetDate };
+  if (slot) body.time_slot = slot;
+  try {
+    await apiFetch(`/api/tasks/${encodeURIComponent(task.id)}`, { method: "PATCH", headers, body });
+    await loadBoard({ silent: true });
+    showToast(`Moved "${task.title}" to ${formatDayLabel(targetDate, state.today)}.`, { tone: "ok" });
+  } catch (err) {
+    if (err.offline) {
+      await queueHttpOp("PATCH", `/api/tasks/${encodeURIComponent(task.id)}`, body, owner);
+      showToast("Move queued offline — will sync automatically.", { tone: "warn" });
+    } else {
+      showToast(err.message || "Could not move task.", { tone: "danger" });
+    }
+  }
+}
+
+export async function performRollover(taskIds, action, targetDate = "") {
+  if (!taskIds.length) return;
+  try {
+    await apiFetch("/api/tasks/rollover", {
+      method: "POST",
+      body: { action, task_ids: taskIds, target_date: targetDate },
+    });
+    await loadBoard({ silent: true });
+    const labelMap = { today: "Today", tomorrow: "Tomorrow", backlog: "Backlog", drop: "dropped" };
+    showToast(
+      action === "drop"
+        ? `Dropped ${taskIds.length} item${taskIds.length === 1 ? "" : "s"}.`
+        : `Moved ${taskIds.length} item${taskIds.length === 1 ? "" : "s"} to ${labelMap[action] || targetDate}.`,
+      { tone: "ok" },
+    );
+  } catch (err) {
+    showToast(err.message || "Could not update rollover tasks.", { tone: "danger" });
+  }
+}
