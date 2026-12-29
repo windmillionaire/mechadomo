@@ -440,6 +440,8 @@ def call_agy_json(
     timeout: int = 150,
 ) -> tuple[dict[str, Any] | None, dict[str, int], str]:
     """Run a sandboxed one-shot Docker `agy` call using admin subscription OAuth for structured JSON."""
+    if settings.admin_gemini_dir is None:
+        return None, {}, f"{model}-{tier}"
     return _core_call_agy_json(
         app_key="learn",
         users_dir=settings.users_dir,

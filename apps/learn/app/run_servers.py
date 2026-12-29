@@ -1,28 +1,29 @@
 from __future__ import annotations
 
 import asyncio
-import os
 
 import uvicorn
 
 from app.artifact_server import create_artifact_app
 from app.config import load_settings
 from app.main import create_learn_app
-from app.sentry_setup import init_sentry
+from toolbox_core.runtime import init_sentry
 
 
 async def main() -> None:
     settings = load_settings()
     settings.validate_runtime()
-    init_sentry(settings)
-    learn_port = int(os.environ.get("LEARN_PORT", "8190"))
-    artifact_port = int(os.environ.get("LEARN_ARTIFACT_PORT", "8191"))
+    init_sentry(
+        dsn=settings.sentry_backend_dsn,
+        environment=settings.sentry_environment,
+        release=settings.sentry_release,
+    )
 
     main_server = uvicorn.Server(
         uvicorn.Config(
             create_learn_app(settings),
             host="127.0.0.1",
-            port=learn_port,
+            port=settings.port,
             log_level="info",
             proxy_headers=True,
             forwarded_allow_ips="127.0.0.1",
@@ -33,7 +34,7 @@ async def main() -> None:
         uvicorn.Config(
             create_artifact_app(settings),
             host="127.0.0.1",
-            port=artifact_port,
+            port=settings.artifact_port,
             log_level="info",
             proxy_headers=True,
             forwarded_allow_ips="127.0.0.1",

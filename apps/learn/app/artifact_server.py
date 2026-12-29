@@ -8,7 +8,7 @@ from pathlib import Path
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
 
-from app.auth import TokenSigner
+from app.artifact_auth import LearnTokenSigner
 from app.config import Settings
 
 ALLOWED_TOP_DIRS = frozenset({"artifacts", "media"})
@@ -30,7 +30,7 @@ def _inject_print_bridge(raw_html: str) -> str:
 
 def create_artifact_app(settings: Settings) -> FastAPI:
     app = FastAPI(title="Learn Artifact Preview", docs_url=None, redoc_url=None)
-    signer = TokenSigner(settings.app_secret_key)
+    signer = LearnTokenSigner(settings.app_secret_key)
     ancestors = [settings.app_origin]
     if not settings.app_origin.lower().startswith("https://"):
         ancestors.extend(["http://127.0.0.1:8190", "http://localhost:8190"])

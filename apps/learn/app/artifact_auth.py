@@ -1,14 +1,8 @@
+"""Learn-specific session + isolated artifact-preview scope token signer."""
+
 from __future__ import annotations
 
-from app.config import Settings
-from toolbox_core.auth import (
-    DEFAULT_SESSION_MAX_AGE,
-    AuthError,
-    verify_google_id_token,
-)
-from toolbox_core.auth import (
-    TokenSigner as _CoreTokenSigner,
-)
+from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner
 
 SESSION_COOKIE = "learn_session"
 SESSION_MAX_AGE = DEFAULT_SESSION_MAX_AGE
@@ -18,13 +12,13 @@ __all__ = [
     "ARTIFACT_TOKEN_MAX_AGE",
     "SESSION_COOKIE",
     "SESSION_MAX_AGE",
-    "AuthError",
-    "TokenSigner",
-    "verify_google_credential",
+    "LearnTokenSigner",
 ]
 
 
-class TokenSigner(_CoreTokenSigner):
+class LearnTokenSigner(TokenSigner):
+    """Extends ``toolbox_core.auth.TokenSigner`` with lesson-scoped artifact preview tokens."""
+
     def __init__(self, secret_key: str) -> None:
         super().__init__(
             secret_key,
@@ -32,7 +26,7 @@ class TokenSigner(_CoreTokenSigner):
             salt="learn-session-v1",
             max_age_seconds=SESSION_MAX_AGE,
         )
-        self._artifact = _CoreTokenSigner(
+        self._artifact = TokenSigner(
             secret_key,
             cookie_name=SESSION_COOKIE,
             salt="learn-artifact-v1",
@@ -47,17 +41,3 @@ class TokenSigner(_CoreTokenSigner):
         if isinstance(data, dict) and isinstance(data.get("u"), str) and isinstance(data.get("l"), str):
             return data["u"], data["l"]
         return None
-
-
-def verify_google_credential(credential: str, settings: Settings) -> dict[str, str]:
-    info = verify_google_id_token(credential, settings.google_oauth_client_id)
-    role = settings.role_for_email(info["email"])
-    if not role:
-        raise AuthError("This Google account is not on the allowlist.")
-
-    return {
-        "email": info["email"],
-        "name": info["name"],
-        "picture": info["picture"],
-        "role": role,
-    }

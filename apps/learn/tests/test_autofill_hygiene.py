@@ -1,52 +1,32 @@
+"""Toolbox contract, shared UI chassis, service worker precache, and persisted proposal tests."""
+
 from __future__ import annotations
 
 import json
+import re
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import APP_DIR, STATIC_DIR, make_settings
 from fastapi.testclient import TestClient
 
 from app.agent_runner import LearnAgentRunner
-from app.config import Settings
 from app.db import Database
 from app.main import create_learn_app
 from toolbox_core.testing import assert_toolbox_app_contract
 from toolbox_core.ui import get_ui_version_hash
 
-APP_DIR = Path(__file__).resolve().parents[1]
 
-
-def _make_settings(tmp_path: Path) -> Settings:
-    data_dir = tmp_path / "data"
-    data_dir.mkdir(parents=True, exist_ok=True)
-    return Settings(
-        root_dir=tmp_path,
-        data_dir=data_dir,
-        app_origin="http://127.0.0.1:8190",
-        artifact_origin="http://127.0.0.1:8191",
+def _contract_settings(tmp_path: Path):
+    return make_settings(
+        tmp_path,
         wake_origin="https://wake.example.com",
         google_oauth_client_id="test-client-id.apps.googleusercontent.com",
         app_secret_key="learn-contract-test-secret-key-0123456789abcdef",
-        admin_emails=frozenset({"admin@example.com"}),
         member_emails=frozenset(),
-        gemini_api_key="",
-        youtube_api_key="",
-        fast_model="gemini-helium",
-        lesson_model="gemini-helium",
-        image_model="gemini-nano-banana-3",
-        member_default_model="auto",
-        member_default_effort="high",
-        admin_default_model="auto",
-        admin_default_effort="high",
-        member_monthly_token_limit=0,
-        admin_gemini_dir=tmp_path / "admin-gemini",
-        agent_image="study-agent:latest",
-        sandbox_network="study_sandbox_net",
-        activity_touch_path=tmp_path / "last-active",
-        dev_bypass_email="admin@example.com",
         allowlist_file=tmp_path / "allowlist.json",
         base_domain="example.com",
     )
@@ -65,7 +45,7 @@ def test_learn_full_13_point_toolbox_contract() -> None:
 
 
 def test_learn_shared_ui_chassis_static_versioning_and_sw(tmp_path: Path) -> None:
-    cfg = _make_settings(tmp_path)
+    cfg = _contract_settings(tmp_path)
     app = create_learn_app(cfg)
     client = TestClient(app, base_url="http://127.0.0.1:8190")
 
@@ -89,8 +69,6 @@ def test_learn_shared_ui_chassis_static_versioning_and_sw(tmp_path: Path) -> Non
     assert "?v=" not in html
 
     # Extract hashed app static URLs from rendered HTML and verify immutable caching
-    import re
-
     match_css = re.search(r'href="(/static/v/[0-9a-f]+/styles\.css)"', html)
     match_js = re.search(r'src="(/static/v/[0-9a-f]+/app\.js)"', html)
     assert match_css is not None and match_js is not None
@@ -99,7 +77,8 @@ def test_learn_shared_ui_chassis_static_versioning_and_sw(tmp_path: Path) -> Non
         assert r.status_code == 200
         assert "immutable" in r.headers.get("cache-control", "")
 
-    # 3. Generated /sw.js uses shared sw-runtime.js and preserves Learn offline media & lesson caching
+    # 3. Generated /sw.js uses shared sw-runtime.js, preserves Learn offline media & lesson caching,
+    #    and auto-precaches every split static JS/CSS asset (all serving HTTP 200)
     sw_resp = client.get("/sw.js")
     assert sw_resp.status_code == 200
     assert sw_resp.headers.get("service-worker-allowed") == "/"
@@ -109,9 +88,18 @@ def test_learn_shared_ui_chassis_static_versioning_and_sw(tmp_path: Path) -> Non
     assert "X-Learn-Offline-Cache" in sw_js
     assert "CLEAR_USER_CACHES" in sw_js
 
+    precached_urls = re.findall(r'"(/(?:static|_toolbox/ui)/v/[^"]+)"', sw_js)
+    assert precached_urls, "Expected precached asset URLs in /sw.js"
+    for js_file in sorted(STATIC_DIR.rglob("*.js")):
+        rel = js_file.relative_to(STATIC_DIR).as_posix()
+        assert any(u.endswith(f"/{rel}") for u in precached_urls), f"{rel} missing from /sw.js precache"
+    for asset_url in sorted(set(precached_urls)):
+        asset_resp = client.get(asset_url)
+        assert asset_resp.status_code == 200, f"Precached asset {asset_url} returned {asset_resp.status_code}"
+
 
 def test_learn_strict_401_bootstrap_and_agent_runner_feedback(tmp_path: Path) -> None:
-    cfg = _make_settings(tmp_path)
+    cfg = _contract_settings(tmp_path)
     app = create_learn_app(cfg)
     client = TestClient(app, base_url="http://127.0.0.1:8190")
 
@@ -153,9 +141,8 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import app.learn_ai as learn_ai_mod
-    import app.main as main_mod
 
-    cfg = _make_settings(tmp_path)
+    cfg = _contract_settings(tmp_path)
 
     class _FakeRunner(LearnAgentRunner):
         async def stream_turn(self, **_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
@@ -286,11 +273,6 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     fake_png = b"\x89PNG\r\n\x1a\nfake-image-bytes"
     monkeypatch.setattr(
         learn_ai_mod,
-        "generate_static_illustration",
-        lambda *_a, **_kw: (fake_png, "image/png", "Test diagram", {}, "gemini-image"),
-    )
-    monkeypatch.setattr(
-        main_mod,
         "generate_static_illustration",
         lambda *_a, **_kw: (fake_png, "image/png", "Test diagram", {}, "gemini-image"),
     )
