@@ -1,0 +1,748 @@
+"""Shared zero-build UI chassis delivery ("The Makita Battery") for Personal Toolbox apps.
+
+Mounts static assets under ``/_toolbox/ui/v/<ui_hash>/...`` (collision-safe with the
+Cloudflare Worker's ``/_toolbox/push/*`` endpoints), provides deterministic content-hash
+URL helpers, catalog-driven Editorial Jewel head tags, Wake-Portal-aware Service Worker
+generation, and the live ``/_toolbox/lab`` Component Kitchen-Sink Showcase.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import mimetypes
+import os
+import re
+import threading
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath
+from typing import Any
+
+from fastapi import FastAPI, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from toolbox_core.config import load_catalog_suite_apps
+from toolbox_core.ui.lab import build_mock_extract_payload, render_lab_html
+
+UI_DIR: Path = Path(__file__).resolve().parent
+UI_STATIC_DIR: Path = UI_DIR / "static"
+
+_SAFE_CSS_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+
+_MIME_TYPES: dict[str, str] = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+}
+
+_CORE_SW_UI_ASSETS: tuple[str, ...] = (
+    "tokens.css",
+    "base.css",
+    "components.css",
+    "advisor.css",
+    "icons.svg",
+    "ui.js",
+    "icons.js",
+    "suite.js",
+    "dialog.js",
+    "toast.js",
+    "autofill.js",
+    "advisor.js",
+    "markdown.js",
+    "auth.js",
+    "offline_queue.js",
+    "sw-runtime.js",
+)
+
+# Curated WCAG-verified Editorial Jewel foreground inks matching catalog.json apps.
+_CURATED_APP_ACCENTS: dict[str, dict[str, str]] = {
+    "study": {
+        "name": "Study Studio",
+        "hue": "Steel Navy",
+        "light": "#1e4e79",
+        "dark": "#6cb2eb",
+        "fg_light": "#ffffff",
+        "fg_dark": "#0c1926",
+    },
+    "travel": {
+        "name": "Travel Planner",
+        "hue": "Terracotta",
+        "light": "#a84624",
+        "dark": "#f09471",
+        "fg_light": "#ffffff",
+        "fg_dark": "#2b1006",
+    },
+    "portfolio": {
+        "name": "Portfolio Planner",
+        "hue": "Forest",
+        "light": "#1e663b",
+        "dark": "#6ed494",
+        "fg_light": "#ffffff",
+        "fg_dark": "#072413",
+    },
+    "spending": {
+        "name": "Spending Tracker",
+        "hue": "Plum",
+        "light": "#7d2e5c",
+        "dark": "#e38ec0",
+        "fg_light": "#ffffff",
+        "fg_dark": "#290b1c",
+    },
+    "health": {
+        "name": "Health Tracker",
+        "hue": "Pine Teal",
+        "light": "#11645c",
+        "dark": "#5cd3c5",
+        "fg_light": "#ffffff",
+        "fg_dark": "#062421",
+    },
+    "focus": {
+        "name": "Focus Lab",
+        "hue": "Indigo",
+        "light": "#4a3b96",
+        "dark": "#a89cf2",
+        "fg_light": "#ffffff",
+        "fg_dark": "#151033",
+    },
+    "language": {
+        "name": "Language Lab",
+        "hue": "Ochre Bronze",
+        "light": "#8f510c",
+        "dark": "#f0b35c",
+        "fg_light": "#ffffff",
+        "fg_dark": "#261504",
+    },
+    "giving": {
+        "name": "Giving Planner",
+        "hue": "Olive Moss",
+        "light": "#4a6318",
+        "dark": "#add468",
+        "fg_light": "#ffffff",
+        "fg_dark": "#142104",
+    },
+    "tax": {
+        "name": "Tax Checkup",
+        "hue": "Garnet Crimson",
+        "light": "#96233a",
+        "dark": "#f08da0",
+        "fg_light": "#ffffff",
+        "fg_dark": "#290910",
+    },
+    "decisions": {
+        "name": "Decisions",
+        "hue": "Cerulean Cyan",
+        "light": "#0e6478",
+        "dark": "#67d4ec",
+        "fg_light": "#ffffff",
+        "fg_dark": "#042029",
+    },
+    "schedule": {
+        "name": "Schedule",
+        "hue": "Cobalt Sapphire",
+        "light": "#1d4ed8",
+        "dark": "#8ab4ff",
+        "fg_light": "#ffffff",
+        "fg_dark": "#0a1938",
+    },
+    "learn": {
+        "name": "Learn",
+        "hue": "Deep Orchid",
+        "light": "#7c2d8f",
+        "dark": "#df9bf0",
+        "fg_light": "#ffffff",
+        "fg_dark": "#26092e",
+    },
+    "picks": {
+        "name": "Picks",
+        "hue": "Warm Umber",
+        "light": "#7a4424",
+        "dark": "#e8a57d",
+        "fg_light": "#ffffff",
+        "fg_dark": "#291408",
+    },
+}
+
+_HASH_LOCK = threading.Lock()
+_HASH_CACHE: tuple[tuple[tuple[str, int, int], ...], str] | None = None
+
+_DIR_HASH_LOCK = threading.Lock()
+_DIR_HASH_CACHE: dict[Path, tuple[tuple[tuple[str, int, int], ...], str]] = {}
+
+_ETAG_LOCK = threading.Lock()
+_ETAG_CACHE: dict[Path, tuple[int, int, str]] = {}
+
+
+def _normalize_prefix(prefix: str) -> str:
+    clean = "/" + prefix.strip("/")
+    return "" if clean == "/" else clean
+
+
+def _relative_luminance(hex_color: str) -> float:
+    raw = hex_color.lstrip("#")
+    if len(raw) == 3:
+        raw = "".join(c * 2 for c in raw)
+    if len(raw) != 6:
+        return 0.0
+    try:
+        r = int(raw[0:2], 16) / 255.0
+        g = int(raw[2:4], 16) / 255.0
+        b = int(raw[4:6], 16) / 255.0
+    except ValueError:
+        return 0.0
+
+    def _lin(c: float) -> float:
+        return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+
+def _pick_contrast_fg(hex_color: str) -> str:
+    return "#111318" if _relative_luminance(hex_color) > 0.24 else "#ffffff"
+
+
+def _safe_hex(color: str, fallback: str) -> str:
+    cleaned = str(color or "").strip()
+    return cleaned if _SAFE_CSS_COLOR_RE.match(cleaned) else fallback
+
+
+def _dir_stat_snapshot(root: Path) -> tuple[tuple[str, int, int], ...]:
+    if not root.is_dir():
+        return ()
+    entries: list[tuple[str, int, int]] = []
+    for path in sorted(root.rglob("*")):
+        if not path.is_file():
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        rel = path.relative_to(root).as_posix()
+        entries.append((rel, st.st_mtime_ns, st.st_size))
+    return tuple(entries)
+
+
+def _hash_dir_snapshot(root: Path, snapshot: tuple[tuple[str, int, int], ...]) -> str:
+    hasher = hashlib.sha256()
+    for rel, _, _ in snapshot:
+        path = root / rel
+        hasher.update(rel.encode())
+        hasher.update(b"\0")
+        try:
+            hasher.update(path.read_bytes())
+        except OSError:
+            continue
+        hasher.update(b"\0")
+    return hasher.hexdigest()[:12]
+
+
+def _get_dir_version_hash(root: Path) -> str:
+    resolved = root.expanduser().resolve()
+    snapshot = _dir_stat_snapshot(resolved)
+    with _DIR_HASH_LOCK:
+        cached = _DIR_HASH_CACHE.get(resolved)
+        if cached is not None and cached[0] == snapshot:
+            return cached[1]
+
+    digest = _hash_dir_snapshot(resolved, snapshot)
+    with _DIR_HASH_LOCK:
+        _DIR_HASH_CACHE[resolved] = (snapshot, digest)
+    return digest
+
+
+def get_ui_version_hash() -> str:
+    """Return a deterministic 12-char SHA-256 hash over all files in ``toolbox_core/ui/static/``.
+
+    Cached in memory and automatically refreshed if any file mtime or size changes.
+    """
+    global _HASH_CACHE
+    snapshot = _dir_stat_snapshot(UI_STATIC_DIR)
+    with _HASH_LOCK:
+        if _HASH_CACHE is not None and _HASH_CACHE[0] == snapshot:
+            return _HASH_CACHE[1]
+
+    digest = _hash_dir_snapshot(UI_STATIC_DIR, snapshot)
+    with _HASH_LOCK:
+        _HASH_CACHE = (snapshot, digest)
+    return digest
+
+
+def ui_asset_url(filename: str, prefix: str = "/_toolbox/ui") -> str:
+    """Return ``{prefix}/v/{get_ui_version_hash()}/{filename}``."""
+    clean_prefix = _normalize_prefix(prefix)
+    clean_name = str(filename or "").lstrip("/")
+    return f"{clean_prefix}/v/{get_ui_version_hash()}/{clean_name}"
+
+
+def get_app_accent(app_key: str | None, *, root_dir: Path | str | None = None) -> dict[str, str] | None:
+    """Resolve an app's Editorial Jewel accent triplet from ``catalog.json`` (+ ``catalog.local.json``)."""
+    key = str(app_key or "").strip().lower()
+    if not key:
+        return None
+
+    catalog_apps = load_catalog_suite_apps(root_dir)
+    for item in catalog_apps:
+        if item.get("key") == key:
+            curated = _CURATED_APP_ACCENTS.get(key) or {}
+            light = _safe_hex(item.get("accent_light", ""), curated.get("light", "#1e663b"))
+            dark = _safe_hex(item.get("accent_dark", ""), curated.get("dark", "#6ed494"))
+            fg_light = _safe_hex(curated.get("fg_light", ""), _pick_contrast_fg(light))
+            fg_dark = _safe_hex(curated.get("fg_dark", ""), _pick_contrast_fg(dark))
+            return {
+                "key": key,
+                "name": str(item.get("name") or curated.get("name") or key.title()),
+                "hue": curated.get("hue", ""),
+                "light": light,
+                "dark": dark,
+                "fg_light": fg_light,
+                "fg_dark": fg_dark,
+            }
+
+    # Isolated fallback only if catalog.json itself wasn't found on disk.
+    if not catalog_apps and key in _CURATED_APP_ACCENTS:
+        c = _CURATED_APP_ACCENTS[key]
+        return {"key": key, **c}
+
+    return None
+
+
+def list_ui_accents(*, root_dir: Path | str | None = None) -> list[dict[str, str]]:
+    """Return all registered Editorial Jewel accents (catalog.json + catalog.local.json)."""
+    catalog_apps = load_catalog_suite_apps(root_dir)
+    accents: list[dict[str, str]] = []
+    if catalog_apps:
+        for item in catalog_apps:
+            key = str(item.get("key") or "").strip().lower()
+            curated = _CURATED_APP_ACCENTS.get(key) or {}
+            light = _safe_hex(item.get("accent_light", ""), curated.get("light", "#1e663b"))
+            dark = _safe_hex(item.get("accent_dark", ""), curated.get("dark", "#6ed494"))
+            accents.append(
+                {
+                    "key": key,
+                    "name": str(item.get("name") or curated.get("name") or key.title()),
+                    "hue": curated.get("hue", ""),
+                    "light": light,
+                    "dark": dark,
+                    "fg_light": _safe_hex(curated.get("fg_light", ""), _pick_contrast_fg(light)),
+                    "fg_dark": _safe_hex(curated.get("fg_dark", ""), _pick_contrast_fg(dark)),
+                }
+            )
+        return accents
+
+    return [{"key": k, **v} for k, v in _CURATED_APP_ACCENTS.items()]
+
+
+def toolbox_ui_head_tags(
+    app_key: str | None = None,
+    *,
+    include_advisor: bool = True,
+    include_importmap: bool = False,
+    prefix: str = "/_toolbox/ui",
+) -> str:
+    """Return `<meta>` + `<link rel="stylesheet">` tags + optional catalog accent `<style>` and importmap."""
+    clean_prefix = _normalize_prefix(prefix)
+    ui_hash = get_ui_version_hash()
+    base = f"{clean_prefix}/v/{ui_hash}"
+
+    lines = [
+        f'<meta name="toolbox-ui-base" content="{html.escape(base, quote=True)}">',
+        f'<link rel="stylesheet" href="{html.escape(base, quote=True)}/tokens.css">',
+        f'<link rel="stylesheet" href="{html.escape(base, quote=True)}/base.css">',
+        f'<link rel="stylesheet" href="{html.escape(base, quote=True)}/components.css">',
+    ]
+    if include_advisor:
+        lines.append(f'<link rel="stylesheet" href="{html.escape(base, quote=True)}/advisor.css">')
+
+    accent = get_app_accent(app_key)
+    if accent is not None:
+        lines.append(
+            "<style>:root { "
+            f"--accent-light: {accent['light']}; "
+            f"--accent-dark: {accent['dark']}; "
+            f"--accent-fg-light: {accent['fg_light']}; "
+            f"--accent-fg-dark: {accent['fg_dark']}; "
+            "}</style>"
+        )
+
+    if include_importmap:
+        import_map = json.dumps(
+            {
+                "imports": {
+                    "toolbox-ui": f"{base}/ui.js",
+                    "toolbox-ui/": f"{base}/",
+                }
+            },
+            separators=(",", ":"),
+        ).replace("</", "<\\/")
+        lines.append(f'<script type="importmap">{import_map}</script>')
+
+    return "\n".join(lines)
+
+
+def _resolve_static_asset(root: Path, rel_path: str) -> tuple[int, Path | None]:
+    raw = str(rel_path or "")
+    if not raw or raw.startswith("/") or "\\" in raw or "\x00" in raw:
+        return 400, None
+
+    posix = PurePosixPath(raw)
+    if any(part in {"..", "."} for part in posix.parts):
+        return 400, None
+
+    static_root = root.resolve()
+    candidate = (static_root / raw).resolve()
+    if not candidate.is_relative_to(static_root):
+        return 400, None
+    if not candidate.is_file():
+        return 404, None
+    return 200, candidate
+
+
+def _resolve_ui_asset(rel_path: str) -> tuple[int, Path | None]:
+    return _resolve_static_asset(UI_STATIC_DIR, rel_path)
+
+
+def _file_etag(path: Path) -> str:
+    st = path.stat()
+    with _ETAG_LOCK:
+        cached = _ETAG_CACHE.get(path)
+        if cached is not None and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+            return cached[2]
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()[:16]
+    etag = f'W/"{digest}"'
+    with _ETAG_LOCK:
+        _ETAG_CACHE[path] = (st.st_mtime_ns, st.st_size, etag)
+    return etag
+
+
+def _etag_matches(header_value: str | None, etag: str) -> bool:
+    if not header_value:
+        return False
+    target = etag.strip().removeprefix("W/")
+    for token in header_value.split(","):
+        cleaned = token.strip()
+        if cleaned == "*" or cleaned.removeprefix("W/") == target:
+            return True
+    return False
+
+
+def _serve_static_asset(
+    root: Path,
+    request: Request,
+    rel_path: str,
+    *,
+    immutable: bool,
+) -> Response:
+    status, target = _resolve_static_asset(root, rel_path)
+    if status != 200 or target is None:
+        return Response(status_code=status)
+
+    etag = _file_etag(target)
+    cache_control = "public, max-age=31536000, immutable" if immutable else "no-cache"
+    media_type = (
+        _MIME_TYPES.get(target.suffix.lower())
+        or mimetypes.guess_type(target.name)[0]
+        or "application/octet-stream"
+    )
+    headers = {
+        "ETag": etag,
+        "Cache-Control": cache_control,
+        "X-Content-Type-Options": "nosniff",
+    }
+
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+
+    if request.method == "HEAD":
+        return Response(status_code=200, media_type=media_type, headers=headers)
+
+    return Response(content=target.read_bytes(), media_type=media_type, headers=headers)
+
+
+def _serve_ui_asset(request: Request, rel_path: str, *, immutable: bool) -> Response:
+    return _serve_static_asset(UI_STATIC_DIR, request, rel_path, immutable=immutable)
+
+
+def _load_manifest_payload(prefix: str) -> dict[str, Any]:
+    manifest_file = UI_STATIC_DIR / "manifest.json"
+    data: dict[str, Any] = {}
+    if manifest_file.is_file():
+        data = json.loads(manifest_file.read_text(encoding="utf-8"))
+    ui_hash = get_ui_version_hash()
+    clean_prefix = _normalize_prefix(prefix)
+    base = f"{clean_prefix}/v/{ui_hash}"
+    assets = {
+        rel: f"{base}/{rel}"
+        for rel, _, _ in _dir_stat_snapshot(UI_STATIC_DIR)
+    }
+    data["ui_version"] = ui_hash
+    data["prefix"] = clean_prefix
+    data["base_url"] = base
+    data["assets"] = assets
+    return data
+
+
+def mount_toolbox_ui(
+    app: FastAPI,
+    *,
+    prefix: str = "/_toolbox/ui",
+    enable_lab: bool = False,
+) -> str:
+    """Mount shared static UI chassis routes (and optional ``/_toolbox/lab``) on ``app``.
+
+    Never collides with Cloudflare Worker's ``/_toolbox/push/*`` endpoints.
+    Returns ``get_ui_version_hash()``.
+    """
+    clean_prefix = _normalize_prefix(prefix)
+    if clean_prefix.startswith("/_toolbox/push"):
+        raise ValueError("UI mount prefix must not collide with /_toolbox/push/*")
+
+    mounted: set[str] = getattr(app.state, "_toolbox_ui_mounted_prefixes", set())
+    if clean_prefix not in mounted:
+        @app.get(f"{clean_prefix}/v/{{version}}/{{path:path}}", include_in_schema=False)
+        async def _toolbox_ui_versioned(version: str, path: str, request: Request) -> Response:
+            is_current = version == get_ui_version_hash()
+            return _serve_ui_asset(request, path, immutable=is_current)
+
+        @app.get(f"{clean_prefix}/manifest.json", include_in_schema=False)
+        async def _toolbox_ui_manifest(request: Request) -> Response:
+            payload = _load_manifest_payload(clean_prefix)
+            body = json.dumps(payload, indent=2).encode()
+            etag = f'W/"{hashlib.sha256(body).hexdigest()[:16]}"'
+            headers = {
+                "ETag": etag,
+                "Cache-Control": "no-cache",
+                "X-Content-Type-Options": "nosniff",
+            }
+            if _etag_matches(request.headers.get("if-none-match"), etag):
+                return Response(status_code=304, headers=headers)
+            return Response(content=body, media_type="application/json; charset=utf-8", headers=headers)
+
+        @app.get(f"{clean_prefix}/{{path:path}}", include_in_schema=False)
+        async def _toolbox_ui_unversioned(path: str, request: Request) -> Response:
+            return _serve_ui_asset(request, path, immutable=False)
+
+        mounted.add(clean_prefix)
+        app.state._toolbox_ui_mounted_prefixes = mounted
+
+    should_enable_lab = bool(enable_lab) or os.environ.get("TOOLBOX_UI_LAB") == "1"
+    if should_enable_lab and not getattr(app.state, "_toolbox_ui_lab_mounted", False):
+        @app.get("/_toolbox/lab", include_in_schema=False)
+        async def _toolbox_ui_lab() -> HTMLResponse:
+            ui_hash = get_ui_version_hash()
+            manifest = _load_manifest_payload(clean_prefix)
+            icon_names = list((manifest.get("icons") or {}).get("allowed") or [])
+            html_doc = render_lab_html(
+                prefix=clean_prefix,
+                ui_hash=ui_hash,
+                head_tags=toolbox_ui_head_tags("health", include_advisor=True, prefix=clean_prefix),
+                accents=list_ui_accents(),
+                icon_names=icon_names,
+            )
+            return HTMLResponse(
+                content=html_doc,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        @app.post("/_toolbox/lab/mock-extract", include_in_schema=False)
+        async def _toolbox_ui_lab_mock_extract(request: Request) -> JSONResponse:
+            content_type = (request.headers.get("content-type") or "").lower()
+            text = ""
+            filename = ""
+            if "application/json" in content_type:
+                body = await request.json()
+                if isinstance(body, dict):
+                    text = str(body.get("text") or "")
+            elif "multipart/form-data" in content_type:
+                form = await request.form()
+                text = str(form.get("text") or "")
+                upload = form.get("file")
+                filename = str(getattr(upload, "filename", "") or "")
+            return JSONResponse(build_mock_extract_payload(text=text, filename=filename))
+
+        app.state._toolbox_ui_lab_mounted = True
+
+    return get_ui_version_hash()
+
+
+def mount_app_static(
+    app: FastAPI,
+    static_dir: Path | str,
+    prefix: str = "/static",
+    *,
+    mount_unversioned: bool = True,
+) -> Callable[[str], str]:
+    """Mount content-hashed immutable app static routes (``{prefix}/v/<hash>/*``).
+
+    Eliminates manual ``?v=N`` cache-busting and repetitive static route boilerplate:
+    - ``{prefix}/v/{hash}/{path}`` serves current assets with ``public, max-age=31536000, immutable``
+      and stale hashes with ``no-cache`` (with ``ETag`` / ``304`` and path-traversal protection).
+    - ``{prefix}/{path}`` serves an unversioned ``no-cache`` fallback when ``mount_unversioned=True``.
+
+    Returns a ``static_url(filename)`` callable yielding ``{prefix}/v/<hash>/<filename>``.
+    """
+    clean_prefix = _normalize_prefix(prefix)
+    if not clean_prefix:
+        raise ValueError("App static mount prefix must be a non-root path such as '/static'")
+    if clean_prefix.startswith("/_toolbox/push"):
+        raise ValueError("App static mount prefix must not collide with /_toolbox/push/*")
+
+    root = Path(static_dir).expanduser().resolve()
+
+    mounted: set[str] = getattr(app.state, "_toolbox_app_static_mounted_prefixes", set())
+    if clean_prefix not in mounted:
+        @app.api_route(
+            f"{clean_prefix}/v/{{version}}/{{path:path}}",
+            methods=["GET", "HEAD"],
+            include_in_schema=False,
+        )
+        async def _toolbox_app_static_versioned(version: str, path: str, request: Request) -> Response:
+            is_current = version == _get_dir_version_hash(root)
+            return _serve_static_asset(root, request, path, immutable=is_current)
+
+        if mount_unversioned:
+            @app.api_route(
+                f"{clean_prefix}/{{path:path}}",
+                methods=["GET", "HEAD"],
+                include_in_schema=False,
+            )
+            async def _toolbox_app_static_unversioned(path: str, request: Request) -> Response:
+                return _serve_static_asset(root, request, path, immutable=False)
+
+        mounted.add(clean_prefix)
+        app.state._toolbox_app_static_mounted_prefixes = mounted
+
+    def _static_url(filename: str) -> str:
+        clean_name = str(filename or "").lstrip("/")
+        digest = _get_dir_version_hash(root)
+        return f"{clean_prefix}/v/{digest}/{clean_name}" if clean_name else f"{clean_prefix}/v/{digest}"
+
+    return _static_url
+
+
+def _app_static_digest(app_static_dir: Path | None) -> str:
+    if app_static_dir is None:
+        return "0"
+    root = Path(app_static_dir).expanduser()
+    if not root.is_dir():
+        return "0"
+    hasher = hashlib.sha256()
+    for rel, mtime_ns, size in _dir_stat_snapshot(root):
+        hasher.update(f"{rel}:{mtime_ns}:{size}\n".encode())
+    return hasher.hexdigest()[:12]
+
+
+def sw_response(
+    app_key: str,
+    *,
+    app_static_dir: Path | None = None,
+    extra_precache: list[str] | None = None,
+    extra_routes_js: str = "",
+    prefix: str = "/_toolbox/ui",
+) -> Response:
+    """Generate a Wake-Portal-aware ``/sw.js`` Response with automatic cache invalidation.
+
+    Computes ``SHELL_CACHE`` from ``get_ui_version_hash()`` + optional ``app_static_dir``
+    mtime/size digest, precaches all core ``/_toolbox/ui/v/<hash>/*`` assets plus
+    ``extra_precache``, serves versioned UI assets Cache-First, and delegates 2.8s
+    Network-First Wake-Portal fallbacks and ``pushsubscriptionchange`` to ``sw-runtime.js``.
+    """
+    clean_key = re.sub(r"[^a-z0-9-]+", "-", str(app_key or "toolbox").strip().lower()).strip("-") or "toolbox"
+    clean_prefix = _normalize_prefix(prefix)
+    ui_hash = get_ui_version_hash()
+    app_digest = _app_static_digest(app_static_dir)
+    extra_list = [str(u) for u in (extra_precache or []) if str(u).strip()]
+    extra_js = str(extra_routes_js or "").strip()
+
+    digest_input = json.dumps(
+        {
+            "app_key": clean_key,
+            "ui_hash": ui_hash,
+            "app_digest": app_digest,
+            "extra_precache": extra_list,
+            "extra_routes_js": extra_js,
+        },
+        sort_keys=True,
+    ).encode()
+    shell_digest = hashlib.sha256(digest_input).hexdigest()[:12]
+    shell_cache = f"{clean_key}-shell-{shell_digest}"
+    data_cache = f"{clean_key}-data-v1"
+
+    base = f"{clean_prefix}/v/{ui_hash}"
+    ui_assets = [f"{base}/{fname}" for fname in _CORE_SW_UI_ASSETS]
+    runtime_url = f"{base}/sw-runtime.js"
+
+    sw_config = {
+        "appKey": clean_key,
+        "shellCache": shell_cache,
+        "dataCache": data_cache,
+        "uiPrefix": clean_prefix,
+        "uiHash": ui_hash,
+        "uiAssets": ui_assets,
+        "extraPrecache": extra_list,
+    }
+
+    lines = [
+        f"/* Generated by toolbox_core.ui.sw_response for {clean_key} (ui={ui_hash}) */",
+        f"const SHELL_CACHE = {json.dumps(shell_cache)};",
+        f"const DATA_CACHE = {json.dumps(data_cache)};",
+        f"self.__TOOLBOX_SW__ = {json.dumps(sw_config, indent=2)};",
+        f"importScripts({json.dumps(runtime_url)});",
+    ]
+    if extra_js:
+        lines.append(extra_js)
+    lines.append("if (!self.__TOOLBOX_SW_INITIALIZED__) {")
+    lines.append("  self.__TOOLBOX_SW_INITIALIZED__ = true;")
+    lines.append("  self.toolboxSw.init(self.__TOOLBOX_SW__);")
+    lines.append("}")
+    body = "\n".join(lines) + "\n"
+
+    return Response(
+        content=body,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "no-cache, no-store, must-revalidate",
+            "Service-Worker-Allowed": "/",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+def create_lab_app() -> FastAPI:
+    """Create a standalone FastAPI app serving ``/_toolbox/ui/*`` and ``/_toolbox/lab``."""
+    app = FastAPI(title="Personal Toolbox UI Lab", docs_url=None, redoc_url=None)
+    mount_toolbox_ui(app, enable_lab=True)
+
+    @app.get("/", include_in_schema=False)
+    async def _root() -> RedirectResponse:
+        return RedirectResponse(url="/_toolbox/lab", status_code=302)
+
+    @app.get("/healthz", include_in_schema=False)
+    async def _healthz() -> dict[str, Any]:
+        return {"ok": True, "lab": True, "ui_version": get_ui_version_hash()}
+
+    @app.get("/favicon.ico", include_in_schema=False)
+    async def _favicon() -> Response:
+        return Response(status_code=204, headers={"Cache-Control": "public, max-age=86400"})
+
+    return app
+
+
+__all__ = [
+    "UI_DIR",
+    "UI_STATIC_DIR",
+    "create_lab_app",
+    "get_app_accent",
+    "get_ui_version_hash",
+    "list_ui_accents",
+    "mount_app_static",
+    "mount_toolbox_ui",
+    "sw_response",
+    "toolbox_ui_head_tags",
+    "ui_asset_url",
+]

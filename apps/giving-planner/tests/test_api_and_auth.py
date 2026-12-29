@@ -399,7 +399,7 @@ def test_allowlist_model_defaults_parsing_and_sentry_setup(tmp_path: Path, monke
         activity_touch_path=tmp_path / "run" / "last-active",
         dev_bypass_email="",
         allowlist_file=al_file,
-        sentry_backend_dsn="https://public@example.ingest.sentry.io/1",
+        sentry_backend_dsn="https://public@example.com/1",
     )
     defaults = cfg.effective_model_defaults()
     assert defaults == {

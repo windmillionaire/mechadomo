@@ -1,0 +1,551 @@
+"""Canonical Proposal Envelope v1 registry and 10s compensating Undo handlers for Portfolio Planner."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from app.db import Database
+from toolbox_core.proposals import (
+    ProposalApplyResult,
+    ProposalError,
+    ProposalRegistry,
+    normalize_proposal,
+)
+
+PROPOSAL_FENCE_TAG = "portfolio-proposal"
+
+ALLOWED_PROPOSAL_ACTIONS: frozenset[str] = frozenset(
+    {
+        "update_targets",
+        "update_policy",
+        "classify_holding",
+        "create_whatif",
+        "add_rebalance_action",
+        "update_rebalance_action",
+        "remove_rebalance_action",
+    }
+)
+
+
+@dataclass
+class PortfolioProposalContext:
+    user_id: str
+    db: Database
+    today_iso: str = ""
+    proposal_summary: str = ""
+
+
+class UpdateTargetsPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    buckets: list[dict[str, Any]] = Field(..., min_length=1)
+
+
+class UpdatePolicyPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+
+class ClassifyHoldingPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    symbol_key: str = Field(..., min_length=1)
+    display_name: str = ""
+    asset_kind: str = "etf"
+    splits: list[dict[str, Any]] = Field(..., min_length=1)
+    expense_ratio_pct: float | None = None
+    sector: str = ""
+
+
+class CreateWhatIfPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    ticker: str = Field(default="")
+    name: str = Field(default="")
+    funding_source: str = Field(default="new_cash")
+    target_account_id: str = Field(default="")
+    trim_holding_id: str = Field(default="")
+    sizing_mode: str = Field(default="pct_portfolio")
+    sizing_value: float = Field(default=1.5)
+    notes: str = Field(default="")
+
+
+class AddRebalanceActionPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    account_id: str = Field(default="")
+    account_name: str = Field(default="")
+    institution: str = Field(default="")
+    tax_bucket: str = Field(default="taxable")
+    action: str = Field(default="buy")
+    ticker: str = Field(default="")
+    bucket_name: str = Field(default="")
+    amount_usd: float = Field(default=0.0)
+    rationale: str = Field(default="")
+    tax_note: str = Field(default="")
+    notes: str = Field(default="")
+
+
+class UpdateRebalanceActionPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    action_id: str = Field(..., min_length=1)
+
+
+class RemoveRebalanceActionPayload(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    action_id: str = Field(default="")
+    action_ids: list[str] = Field(default_factory=list)
+
+
+# ── Apply & Compensating Undo Handlers ────────────────────────────────────────
+
+
+def _apply_update_targets(
+    payload: UpdateTargetsPayload, ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    if not payload.buckets:
+        raise ProposalError("Proposal has no buckets.", status_code=400)
+    previous_buckets = ctx.db.list_target_buckets(ctx.user_id)
+    updated = ctx.db.replace_target_buckets(ctx.user_id, payload.buckets)
+    return ProposalApplyResult(
+        summary=f"Updated {len(updated)} target allocation buckets.",
+        undo_payload={"previous_buckets": previous_buckets},
+        data={"target_buckets": updated},
+        refresh_hints=["overview", "targets"],
+    )
+
+
+def _undo_update_targets(
+    undo_payload: dict[str, Any], ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    previous_buckets = undo_payload.get("previous_buckets")
+    if not isinstance(previous_buckets, list):
+        raise ProposalError("Undo snapshot is missing previous target buckets.", status_code=400)
+    restored = ctx.db.restore_target_buckets(ctx.user_id, previous_buckets)
+    return ProposalApplyResult(
+        summary=f"Restored {len(restored)} previous target buckets.",
+        data={"target_buckets": restored},
+        refresh_hints=["overview", "targets"],
+    )
+
+
+def _apply_update_policy(
+    payload: UpdatePolicyPayload, ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    raw = payload.model_dump()
+    previous_policy = ctx.db.get_policy(ctx.user_id)
+    updated = ctx.db.update_policy(ctx.user_id, raw)
+    return ProposalApplyResult(
+        summary="Updated investment policy & guardrails.",
+        undo_payload={"previous_policy": previous_policy},
+        data={"policy": updated},
+        refresh_hints=["overview", "targets", "policy"],
+    )
+
+
+def _undo_update_policy(
+    undo_payload: dict[str, Any], ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    previous = undo_payload.get("previous_policy")
+    if not isinstance(previous, dict):
+        raise ProposalError("Undo snapshot is missing previous policy.", status_code=400)
+    restored = ctx.db.update_policy(ctx.user_id, previous)
+    return ProposalApplyResult(
+        summary="Restored previous investment policy.",
+        data={"policy": restored},
+        refresh_hints=["overview", "targets", "policy"],
+    )
+
+
+def _apply_classify_holding(
+    payload: ClassifyHoldingPayload, ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    buckets = ctx.db.list_target_buckets(ctx.user_id)
+    by_slug = {b["slug"].lower(): b["id"] for b in buckets}
+    resolved_splits = []
+    for sp in payload.splits:
+        bid = sp.get("bucket_id") or by_slug.get(str(sp.get("bucket_slug") or "").lower())
+        if bid and float(sp.get("weight_pct") or 0) > 0:
+            resolved_splits.append({"bucket_id": bid, "weight_pct": float(sp["weight_pct"])})
+    if not resolved_splits:
+        raise ProposalError(
+            "Could not resolve bucket IDs for look-through splits.",
+            status_code=400,
+        )
+    symbol_key = payload.symbol_key.strip().upper()
+    existing = ctx.db.list_classifications(ctx.user_id).get(symbol_key)
+    saved = ctx.db.upsert_classification(
+        ctx.user_id,
+        symbol_key=symbol_key,
+        display_name=payload.display_name,
+        asset_kind=payload.asset_kind or "etf",
+        splits=resolved_splits,
+        expense_ratio_pct=payload.expense_ratio_pct,
+        sector=payload.sector,
+        source="ai",
+    )
+    undo_payload: dict[str, Any] = (
+        {"mode": "restore", "symbol_key": symbol_key, "previous": existing}
+        if existing
+        else {"mode": "delete", "symbol_key": symbol_key}
+    )
+    return ProposalApplyResult(
+        summary=f"Saved look-through classification for {symbol_key}.",
+        undo_payload=undo_payload,
+        data={"classification": saved},
+        refresh_hints=["overview", "holdings"],
+    )
+
+
+def _undo_classify_holding(
+    undo_payload: dict[str, Any], ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    symbol_key = str(undo_payload.get("symbol_key") or "").strip().upper()
+    mode = str(undo_payload.get("mode") or "").strip().lower()
+    if not symbol_key:
+        raise ProposalError("Undo snapshot is missing symbol_key.", status_code=400)
+    if mode == "delete":
+        ctx.db.delete_classification(ctx.user_id, symbol_key)
+        return ProposalApplyResult(
+            summary=f"Removed classification for {symbol_key}.",
+            data={"deleted_symbol_key": symbol_key},
+            refresh_hints=["overview", "holdings"],
+        )
+    prev = undo_payload.get("previous")
+    if not isinstance(prev, dict):
+        raise ProposalError("Undo snapshot is missing previous classification.", status_code=400)
+    restored = ctx.db.upsert_classification(
+        ctx.user_id,
+        symbol_key=symbol_key,
+        display_name=str(prev.get("display_name") or ""),
+        asset_kind=str(prev.get("asset_kind") or "etf"),
+        splits=list(prev.get("splits") or []),
+        expense_ratio_pct=prev.get("expense_ratio_pct"),
+        sector=str(prev.get("sector") or ""),
+        source=str(prev.get("source") or "user"),
+    )
+    return ProposalApplyResult(
+        summary=f"Restored previous classification for {symbol_key}.",
+        data={"classification": restored},
+        refresh_hints=["overview", "holdings"],
+    )
+
+
+def _apply_create_whatif(
+    payload: CreateWhatIfPayload, ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    raw = payload.model_dump()
+    existing_id = str(raw.get("id") or "").strip()
+    previous = ctx.db.get_whatif_scenario(ctx.user_id, existing_id) if existing_id else None
+    scenario = ctx.db.save_whatif_scenario(ctx.user_id, raw)
+    undo_payload: dict[str, Any] = (
+        {"mode": "restore", "scenario_id": scenario["id"], "previous": previous}
+        if previous is not None
+        else {"mode": "delete", "scenario_id": scenario["id"], "name": scenario["name"]}
+    )
+    return ProposalApplyResult(
+        summary=f'Saved What-If scenario "{scenario["name"]}".',
+        undo_payload=undo_payload,
+        data={"scenario": scenario},
+        refresh_hints=["whatif"],
+    )
+
+
+def _undo_create_whatif(
+    undo_payload: dict[str, Any], ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    mode = str(undo_payload.get("mode") or "").strip().lower()
+    sid = str(undo_payload.get("scenario_id") or "").strip()
+    if not sid:
+        raise ProposalError("Undo snapshot is missing scenario_id.", status_code=400)
+    if mode == "delete":
+        ctx.db.delete_whatif_scenario(ctx.user_id, sid)
+        return ProposalApplyResult(
+            summary=f'Removed What-If scenario "{undo_payload.get("name") or sid}".',
+            data={"deleted_scenario_id": sid},
+            refresh_hints=["whatif"],
+        )
+    prev = undo_payload.get("previous")
+    if not isinstance(prev, dict):
+        raise ProposalError("Undo snapshot is missing previous What-If scenario.", status_code=400)
+    restored = ctx.db.save_whatif_scenario(ctx.user_id, prev)
+    return ProposalApplyResult(
+        summary=f'Restored What-If scenario "{restored["name"]}".',
+        data={"scenario": restored},
+        refresh_hints=["whatif"],
+    )
+
+
+def _apply_add_rebalance_action(
+    payload: AddRebalanceActionPayload, ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    plans = ctx.db.list_rebalance_plans(ctx.user_id)
+    plan = next((p for p in plans if p["status"] == "active"), None)
+    created_plan_id = ""
+    if not plan:
+        today_str = ctx.today_iso or "Today"
+        plan = ctx.db.create_rebalance_plan(
+            ctx.user_id,
+            title=f"{today_str} — Advisor Action Checklist",
+            mode="full_tax_aware",
+            new_cash_usd=0.0,
+            min_trade_usd=250.0,
+            pricing_mode="statement",
+            summary={"notes": ["Created from AI Advisor proposal."]},
+            actions=[],
+        )
+        created_plan_id = plan["id"]
+    acc = ctx.db.get_account(ctx.user_id, payload.account_id) if payload.account_id else None
+    created = ctx.db.add_action_to_plan(
+        ctx.user_id,
+        plan["id"],
+        {
+            "account_id": acc["id"] if acc else None,
+            "account_name": acc["name"] if acc else (payload.account_name or "Brokerage"),
+            "institution": acc["institution"] if acc else payload.institution,
+            "tax_bucket": acc["tax_bucket"] if acc else (payload.tax_bucket or "taxable"),
+            "action": payload.action or "buy",
+            "ticker": payload.ticker.upper(),
+            "bucket_name": payload.bucket_name,
+            "amount_usd": float(payload.amount_usd or 0.0),
+            "rationale": payload.rationale or ctx.proposal_summary,
+            "tax_note": payload.tax_note,
+            "notes": payload.notes,
+        },
+    )
+    return ProposalApplyResult(
+        summary=f"Added {created['action'].upper()} {created['ticker'] or 'trade'} to execution checklist.",
+        undo_payload={
+            "action_id": created["id"],
+            "created_plan_id": created_plan_id,
+        },
+        data={"action": created},
+        refresh_hints=["rebalance"],
+    )
+
+
+def _undo_add_rebalance_action(
+    undo_payload: dict[str, Any], ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    action_id = str(undo_payload.get("action_id") or "").strip()
+    if not action_id:
+        raise ProposalError("Undo snapshot is missing action_id.", status_code=400)
+    deleted = ctx.db.delete_rebalance_action(ctx.user_id, action_id)
+    created_plan_id = str(undo_payload.get("created_plan_id") or "").strip()
+    if created_plan_id:
+        plan = ctx.db.get_rebalance_plan(ctx.user_id, created_plan_id)
+        if plan and not plan.get("actions"):
+            ctx.db.delete_rebalance_plan(ctx.user_id, created_plan_id)
+    return ProposalApplyResult(
+        summary="Removed checklist action item.",
+        data={"deleted": deleted, "action_id": action_id},
+        refresh_hints=["rebalance"],
+    )
+
+
+def _apply_update_rebalance_action(
+    payload: UpdateRebalanceActionPayload, ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    raw = payload.model_dump()
+    action_id = payload.action_id.strip()
+    if not action_id:
+        raise ProposalError("Proposal is missing action_id.", status_code=400)
+    previous = ctx.db.get_rebalance_action(ctx.user_id, action_id)
+    if not previous:
+        raise ProposalError("Checklist action item not found.", status_code=404)
+    patch: dict[str, Any] = {}
+    for k in (
+        "ticker",
+        "action",
+        "amount_usd",
+        "rationale",
+        "tax_note",
+        "bucket_name",
+        "notes",
+        "is_completed",
+        "executed_amount_usd",
+    ):
+        if k in raw and raw[k] is not None:
+            patch[k] = raw[k]
+    if raw.get("account_id"):
+        acc = ctx.db.get_account(ctx.user_id, str(raw["account_id"]))
+        if acc:
+            patch["account_id"] = acc["id"]
+            patch["account_name"] = acc["name"]
+            patch["institution"] = acc["institution"]
+            patch["tax_bucket"] = acc["tax_bucket"]
+    updated_act = ctx.db.update_rebalance_action(ctx.user_id, action_id, patch)
+    if not updated_act:
+        raise ProposalError("Checklist action item not found.", status_code=404)
+    return ProposalApplyResult(
+        summary=f"Updated checklist action {updated_act['ticker'] or action_id}.",
+        undo_payload={"action_id": action_id, "previous": previous},
+        data={"action": updated_act},
+        refresh_hints=["rebalance"],
+    )
+
+
+def _undo_update_rebalance_action(
+    undo_payload: dict[str, Any], ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    action_id = str(undo_payload.get("action_id") or "").strip()
+    prev = undo_payload.get("previous")
+    if not action_id or not isinstance(prev, dict):
+        raise ProposalError("Undo snapshot is missing previous checklist action.", status_code=400)
+    restore_keys = (
+        "ticker",
+        "action",
+        "amount_usd",
+        "est_shares",
+        "est_price_usd",
+        "rationale",
+        "tax_note",
+        "bucket_name",
+        "notes",
+        "is_completed",
+        "executed_amount_usd",
+        "account_id",
+        "account_name",
+        "institution",
+        "tax_bucket",
+    )
+    patch = {k: prev.get(k) for k in restore_keys if k in prev}
+    restored = ctx.db.update_rebalance_action(ctx.user_id, action_id, patch)
+    if not restored:
+        raise ProposalError("Could not restore checklist action item.", status_code=404)
+    return ProposalApplyResult(
+        summary=f"Restored previous checklist action {restored['ticker'] or action_id}.",
+        data={"action": restored},
+        refresh_hints=["rebalance"],
+    )
+
+
+def _apply_remove_rebalance_action(
+    payload: RemoveRebalanceActionPayload, ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    raw_ids: list[str] = []
+    if payload.action_id.strip():
+        raw_ids.append(payload.action_id.strip())
+    for item in payload.action_ids:
+        clean = str(item or "").strip()
+        if clean:
+            raw_ids.append(clean)
+    unique_ids = list(dict.fromkeys(raw_ids))
+    if not unique_ids:
+        raise ProposalError("Proposal is missing action_id or action_ids.", status_code=400)
+    snapshots: list[dict[str, Any]] = []
+    for aid in unique_ids:
+        existing = ctx.db.get_rebalance_action(ctx.user_id, aid)
+        if existing:
+            snapshots.append(existing)
+    removed = [aid for aid in unique_ids if ctx.db.delete_rebalance_action(ctx.user_id, aid)]
+    if not removed:
+        raise ProposalError(
+            "Checklist action item(s) not found (may already be removed).",
+            status_code=404,
+        )
+    return ProposalApplyResult(
+        summary=f"Removed {len(removed)} checklist action item(s).",
+        undo_payload={"removed_actions": [s for s in snapshots if s["id"] in removed]},
+        data={"removed_action_ids": removed},
+        refresh_hints=["rebalance"],
+    )
+
+
+def _undo_remove_rebalance_action(
+    undo_payload: dict[str, Any], ctx: PortfolioProposalContext
+) -> ProposalApplyResult:
+    removed_actions = undo_payload.get("removed_actions")
+    if not isinstance(removed_actions, list) or not removed_actions:
+        raise ProposalError("Undo snapshot is missing removed checklist actions.", status_code=400)
+    restored = ctx.db.restore_rebalance_actions(ctx.user_id, removed_actions)
+    return ProposalApplyResult(
+        summary=f"Restored {len(restored)} removed checklist action item(s).",
+        data={"restored_actions": restored},
+        refresh_hints=["rebalance"],
+    )
+
+
+def build_proposal_registry(*, undo_window_seconds: float = 10.0) -> ProposalRegistry:
+    """Create the canonical Portfolio Planner ProposalRegistry with 10s compensating Undo."""
+    registry = ProposalRegistry(
+        app_key="portfolio",
+        fence_tag=PROPOSAL_FENCE_TAG,
+        undo_window_seconds=undo_window_seconds,
+    )
+
+    registry.register(
+        "update_targets",
+        schema=UpdateTargetsPayload,
+        description="Replace or update the user's target asset allocation buckets.",
+        apply_fn=_apply_update_targets,
+        undo_fn=_undo_update_targets,
+        risk="medium",
+        refresh_hints=("overview", "targets"),
+    )
+    registry.register(
+        "update_policy",
+        schema=UpdatePolicyPayload,
+        description="Update investment policy guardrails, planning profile, outside assets, or IPS notes.",
+        apply_fn=_apply_update_policy,
+        undo_fn=_undo_update_policy,
+        risk="low",
+        refresh_hints=("overview", "targets", "policy"),
+    )
+    registry.register(
+        "classify_holding",
+        schema=ClassifyHoldingPayload,
+        description="Save look-through allocation splits for a security symbol.",
+        apply_fn=_apply_classify_holding,
+        undo_fn=_undo_classify_holding,
+        risk="low",
+        refresh_hints=("overview", "holdings"),
+    )
+    registry.register(
+        "create_whatif",
+        schema=CreateWhatIfPayload,
+        description="Save a What-If position sizing scenario.",
+        apply_fn=_apply_create_whatif,
+        undo_fn=_undo_create_whatif,
+        risk="low",
+        refresh_hints=("whatif",),
+    )
+    registry.register(
+        "add_rebalance_action",
+        schema=AddRebalanceActionPayload,
+        description="Add a trade or action item to the active execution checklist.",
+        apply_fn=_apply_add_rebalance_action,
+        undo_fn=_undo_add_rebalance_action,
+        risk="low",
+        refresh_hints=("rebalance",),
+    )
+    registry.register(
+        "update_rebalance_action",
+        schema=UpdateRebalanceActionPayload,
+        description="Modify an existing item on the active execution checklist.",
+        apply_fn=_apply_update_rebalance_action,
+        undo_fn=_undo_update_rebalance_action,
+        risk="low",
+        refresh_hints=("rebalance",),
+    )
+    registry.register(
+        "remove_rebalance_action",
+        schema=RemoveRebalanceActionPayload,
+        description="Remove one or more items from the active execution checklist.",
+        apply_fn=_apply_remove_rebalance_action,
+        undo_fn=_undo_remove_rebalance_action,
+        risk="medium",
+        refresh_hints=("rebalance",),
+    )
+    return registry
+
+
+def ensure_canonical_envelope(prop: dict[str, Any]) -> dict[str, Any]:
+    """Normalize a stored or incoming portfolio proposal while preserving legacy ``proposal_type``."""
+    raw = dict(prop)
+    if not raw.get("action") and raw.get("proposal_type"):
+        raw["action"] = raw["proposal_type"]
+    env = normalize_proposal(raw)
+    env["proposal_type"] = env["action"]
+    for extra_key in ("thread_id", "message_id", "user_id", "created_at"):
+        if extra_key in prop and extra_key not in env:
+            env[extra_key] = prop[extra_key]
+    return env

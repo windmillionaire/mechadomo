@@ -1,11 +1,35 @@
-import { renderMarkdown } from "./markdown.js?v=12";
+import {
+  attachAutofillPane,
+  closeDialog,
+  confirmDialog,
+  disableAutofill,
+  fetchBootstrap,
+  flushPendingUndoCommits,
+  initAdvisorDrawer,
+  initChatAutoScroll,
+  initChatComposer,
+  initGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  openDialog,
+  purgeOnSignOut,
+  renderLiveActivity,
+  renderMarkdown,
+  renderProposalBatchBar,
+  renderProposalCard,
+  renderTurnFooter,
+  sanitizeStreamingProposals,
+  showToast,
+  showUndoToast,
+  syncPendingProposalPlaceholder,
+  tbIcon,
+} from "toolbox-ui";
 import {
   fmtUsd,
-  makeUiIcon,
   renderBracketStackChart,
   renderBunchingChart,
   renderTaxBreakdownDonut,
-} from "./charts.js?v=12";
+} from "./charts.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -57,10 +81,13 @@ const PAYMENT_TYPE_LABELS = {
   refund: "Refund (Settlement)",
 };
 
+const VALID_TABS = ["overview", "documents", "deductions", "move", "whatif"];
+
 const state = {
   config: null,
   user: null,
   suite: null,
+  bootstrap: null,
   taxYear: 2026,
   activeTab: "overview",
   data: null,
@@ -72,21 +99,22 @@ const state = {
   threads: [],
   activeThreadId: "",
   streaming: false,
-  advisorOpen: false,
-  advisorWidthPx: 500,
   _threadsInFlight: null,
-  pendingDeletes: new Map(),
 };
 
-const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
+let googleSignInCtrl = null;
+let advisorDrawer = null;
+let shortcutsCtrl = null;
+const autofillControllers = {};
 
 // ── Helpers & API ────────────────────────────────────────────────────────────
 
-function announce(msg) {
-  const el = $("live-announcer");
+function setCountBadge(el, count) {
   if (!el) return;
-  el.textContent = "";
-  requestAnimationFrame(() => { el.textContent = msg; });
+  const n = Number(count || 0);
+  const inner = el.querySelector("span") || el;
+  inner.textContent = String(n);
+  el.hidden = n <= 0;
 }
 
 async function api(path, opts = {}) {
@@ -113,229 +141,32 @@ async function api(path, opts = {}) {
   return data;
 }
 
-function setAutofillOff(el) {
-  el.setAttribute("autocomplete", "off");
-  el.setAttribute("data-1p-ignore", "true");
-  el.setAttribute("data-lpignore", "true");
-  el.setAttribute("data-bwignore", "true");
-  el.setAttribute("data-form-type", "other");
-  return el;
-}
-
-function htmlTableToMarkdown(html) {
-  if (!html || !/<table[\s>]/i.test(html)) return "";
-  try {
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    const tables = Array.from(doc.querySelectorAll("table"));
-    const mdBlocks = [];
-    for (const tbl of tables) {
-      const rows = Array.from(tbl.querySelectorAll("tr"))
-        .map((tr) =>
-          Array.from(tr.querySelectorAll("th, td")).map((cell) =>
-            (cell.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "/").trim(),
-          ),
-        )
-        .filter((cells) => cells.some((c) => c.length > 0));
-      if (rows.length < 2) continue;
-      const cols = Math.max(...rows.map((r) => r.length));
-      if (cols < 2) continue;
-      const pad = (r) => Array.from({ length: cols }, (_, i) => r[i] || "");
-      const head = pad(rows[0]);
-      const sep = Array.from({ length: cols }, () => "---");
-      const lines = [`| ${head.join(" | ")} |`, `| ${sep.join(" | ")} |`];
-      for (const r of rows.slice(1)) {
-        lines.push(`| ${pad(r).join(" | ")} |`);
-      }
-      mdBlocks.push(lines.join("\n"));
-    }
-    return mdBlocks.join("\n\n");
-  } catch {
-    return "";
-  }
-}
-
-// ── Popover & Dialog Polyfill/Fallbacks (Modern Web Guidance) ────────────────
-
-function setupDialogBackdropFallback() {
-  if ("closedBy" in HTMLDialogElement.prototype) return;
-  const outside = (e, d) => {
-    const r = d.getBoundingClientRect();
-    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  };
-  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-    let pressedOutside = false;
-    dialog.addEventListener("pointerdown", (e) => { pressedOutside = outside(e, dialog); });
-    dialog.addEventListener("pointerup", (e) => { if (pressedOutside && outside(e, dialog)) dialog.close(); });
-  }
-}
-
-function closeSuiteSwitcherPopover() {
-  const pop = $("suite-switcher-popover");
-  if (!pop) return;
-  try {
-    if (pop.matches(":popover-open")) pop.hidePopover?.();
-  } catch {
-    /* ignore */
-  }
-  pop.classList.remove(":popover-open");
-}
-
-function setupPopoverFallbacks() {
-  const hasNative = Object.hasOwn(HTMLElement.prototype, "popover");
-  const btn = $("suite-switcher-btn");
-  const pop = $("suite-switcher-popover");
-  if (!btn || !pop) return;
-
-  const positionPop = () => {
-    const r = btn.getBoundingClientRect();
-    const top = Math.min(r.bottom + 6, Math.max(8, window.innerHeight - 140));
-    const right = Math.max(8, Math.round(window.innerWidth - r.right));
-    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-right", `${right}px`);
-  };
-
-  if (hasNative) {
-    pop.addEventListener("toggle", (e) => {
-      if (e.newState === "open") positionPop();
-    });
-  } else {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      positionPop();
-      pop.classList.toggle(":popover-open");
-    });
-    document.addEventListener("click", (e) => {
-      if (!pop.contains(e.target) && e.target !== btn) pop.classList.remove(":popover-open");
-    });
-  }
-  window.addEventListener("resize", positionPop, { passive: true });
-}
-
-function openConfirm(title, message, okLabel = "Confirm") {
-  return new Promise((resolve) => {
-    const d = $("confirm-dialog");
-    $("confirm-title").textContent = title;
-    $("confirm-message").textContent = message;
-    const okBtn = $("confirm-ok-btn");
-    const cancelBtn = $("confirm-cancel-btn");
-    okBtn.textContent = okLabel;
-    d.returnValue = "";
-
-    const onOk = () => d.close("ok");
-    const onCancel = () => d.close("cancel");
-    const onClose = () => {
-      okBtn.removeEventListener("click", onOk);
-      cancelBtn.removeEventListener("click", onCancel);
-      d.removeEventListener("close", onClose);
-      const val = d.returnValue;
-      d.returnValue = "";
-      resolve(val === "ok");
-    };
-    okBtn.addEventListener("click", onOk);
-    cancelBtn.addEventListener("click", onCancel);
-    d.addEventListener("close", onClose);
-    d.showModal();
-  });
-}
-
-// ── Toasts & 5-Second Undo Delete Safety ─────────────────────────────────────
-
-function showToast(message, { danger = false, undoFn = null, durationMs = 5000 } = {}) {
-  const region = $("toast-region");
-  if (!region) return;
-  const el = document.createElement("div");
-  el.className = `toast-item${danger ? " toast-danger" : ""}`;
-  el.setAttribute("popover", "manual");
-
-  const txt = document.createElement("span");
-  txt.textContent = message;
-  el.append(txt);
-
-  const actions = document.createElement("div");
-  actions.className = "row-inline";
-  if (undoFn) {
-    const uBtn = document.createElement("button");
-    uBtn.type = "button";
-    uBtn.className = "btn btn-sm btn-primary";
-    uBtn.textContent = "Undo";
-    uBtn.addEventListener("click", () => {
-      dismiss();
-      undoFn();
-    });
-    actions.append(uBtn);
-  }
-  const cBtn = document.createElement("button");
-  cBtn.type = "button";
-  cBtn.className = "btn-icon btn-icon-ghost";
-  cBtn.append(makeUiIcon("close"));
-  cBtn.setAttribute("aria-label", "Dismiss notification");
-  cBtn.addEventListener("click", () => dismiss());
-  actions.append(cBtn);
-  el.append(actions);
-  region.append(el);
-
-  let timer = null;
-  let paused = false;
-  const dismiss = () => {
-    if (timer) clearTimeout(timer);
-    try { el.hidePopover?.(); } catch { /* ignore */ }
-    el.remove();
-  };
-  const arm = () => {
-    if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      if (paused || document.querySelector("dialog:modal")) {
-        arm();
-        return;
-      }
-      dismiss();
-    }, durationMs);
-  };
-  el.addEventListener("pointerenter", () => { paused = true; });
-  el.addEventListener("pointerleave", () => { paused = false; });
-  el.addEventListener("focusin", () => { paused = true; });
-  el.addEventListener("focusout", () => { paused = false; });
-
-  try { el.showPopover?.(); } catch { /* fallback fixed */ }
-  announce(undoFn ? `${message}. Actions available` : message);
-  arm();
-}
-
-function scheduleUndoableDelete(key, label, commitFn, restoreFn) {
-  const timer = setTimeout(() => {
-    const entry = state.pendingDeletes.get(key);
-    if (!entry) return;
-    state.pendingDeletes.delete(key);
-    entry.commitFn();
-  }, 5200);
-  state.pendingDeletes.set(key, { timer, commitFn });
-  showToast(`Removed "${label}"`, {
-    undoFn: () => {
-      const entry = state.pendingDeletes.get(key);
-      if (entry) {
-        clearTimeout(entry.timer);
-        state.pendingDeletes.delete(key);
-        restoreFn();
+function scheduleUndoableDelete(label, deleteUrl, restoreFn) {
+  showUndoToast(`Removed "${label}"`, {
+    tone: "accent",
+    durationMs: 5000,
+    undoLabel: "Undo",
+    onUndo: () => restoreFn(),
+    onCommit: ({ keepalive = false } = {}) => {
+      const req = fetch(deleteUrl, {
+        method: "DELETE",
+        credentials: "same-origin",
+        keepalive: true,
+      });
+      if (!keepalive) {
+        req.then(() => loadOverview().catch(() => {})).catch(() => {});
       }
     },
   });
 }
 
-function flushPendingDeletes() {
-  const entries = Array.from(state.pendingDeletes.values());
-  state.pendingDeletes.clear();
-  for (const e of entries) {
-    clearTimeout(e.timer);
-    e.commitFn();
-  }
-}
-
 // ── Auth & Suite Switcher ────────────────────────────────────────────────────
 
 function showAuthGate(errText = "") {
-  closeSuiteSwitcherPopover();
+  $("suite-menu")?.close?.();
   state.user = null;
   state.suite = null;
+  state.bootstrap = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   const errEl = $("auth-error");
@@ -345,106 +176,63 @@ function showAuthGate(errText = "") {
   } else {
     errEl.hidden = true;
   }
-  initGoogleSignIn();
+  setupGoogleSignIn();
 }
 
-function initGoogleSignIn() {
-  const cfg = state.config;
-  if (!cfg) return;
+function setupGoogleSignIn() {
+  const cfg = state.config || {};
   $("dev-login-wrap").hidden = !cfg.dev_bypass_enabled;
-  const slot = $("google-signin-slot");
-  slot.replaceChildren();
-  if (!cfg.google_oauth_client_id || !window.google?.accounts?.id) return;
-  window.google.accounts.id.initialize({
-    client_id: cfg.google_oauth_client_id,
-    callback: async (resp) => {
-      try {
-        const res = await api("/api/auth/google", { method: "POST", body: { credential: resp.credential } });
-        state.user = res.user;
-        state.suite = res.suite;
-        await enterApp();
-      } catch (err) {
-        showAuthGate(err.message);
+  if (googleSignInCtrl) {
+    googleSignInCtrl.destroy();
+    googleSignInCtrl = null;
+  }
+  if (!cfg.google_oauth_client_id) return;
+
+  const tryMount = () => {
+    googleSignInCtrl = initGoogleSignIn({
+      slot: $("google-signin-slot"),
+      clientId: cfg.google_oauth_client_id,
+      onCredential: async (credential) => {
+        try {
+          await api("/api/auth/google", { method: "POST", body: { credential } });
+          const bootData = await fetchBootstrap();
+          if (bootData.authenticated) {
+            applyBootstrap(bootData);
+            await enterApp();
+          } else {
+            showAuthGate("Could not establish session.");
+          }
+        } catch (err) {
+          showAuthGate(err.message);
+        }
+      },
+    });
+  };
+
+  if (window.google?.accounts?.id) {
+    tryMount();
+  } else {
+    const poll = window.setInterval(() => {
+      if (window.google?.accounts?.id) {
+        window.clearInterval(poll);
+        if (!$("auth-view").hidden) tryMount();
       }
-    },
-  });
-  window.google.accounts.id.renderButton(slot, {
-    theme: darkMedia.matches ? "filled_black" : "outline",
-    size: "large",
-    width: 280,
-  });
+    }, 150);
+    window.setTimeout(() => window.clearInterval(poll), 6000);
+  }
 }
 
-darkMedia.addEventListener("change", () => {
-  if (!$("auth-view").hidden) initGoogleSignIn();
-  renderSuiteSwitcher();
-});
-
-function renderSuiteSwitcher() {
-  const list = $("suite-app-list");
-  const footer = $("suite-popover-footer");
-  const appsSec = $("suite-apps-section");
-  const suite = state.suite;
-  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
-  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
-  appsSec.hidden = apps.length === 0;
-  list.replaceChildren();
-  const isDark = darkMedia.matches;
-
-  for (const app of apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = app.url;
-    if (app.current) a.setAttribute("aria-current", "page");
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    dot.style.background = isDark
-      ? app.color_dark || app.accent_dark || "#9aa3b2"
-      : app.color_light || app.accent || "#5c626b";
-    const name = document.createElement("span");
-    name.textContent = app.name || app.key;
-    a.append(dot, name);
-    li.append(a);
-    list.append(li);
+function applyBootstrap(bootData) {
+  state.bootstrap = bootData;
+  state.user = bootData.user;
+  state.suite = bootData.suite;
+  if (bootData.raw?.config) {
+    state.config = bootData.raw.config;
   }
-
-  footer.replaceChildren();
-  if (wakeOrigin) {
-    const hub = document.createElement("a");
-    hub.className = "suite-footer-link";
-    hub.href = wakeOrigin;
-    const hubLbl = document.createElement("span");
-    hubLbl.textContent = "Wake Hub";
-    hub.append(hubLbl, makeUiIcon("arrow-up-right"));
-    footer.append(hub);
-    if (suite?.is_admin) {
-      const adm = document.createElement("a");
-      adm.className = "suite-footer-link";
-      adm.href = `${wakeOrigin}/admin`;
-      const admLbl = document.createElement("span");
-      admLbl.textContent = "Manage Allowlists";
-      adm.append(admLbl, makeUiIcon("arrow-up-right"));
-      footer.append(adm);
-    }
-    footer.hidden = false;
-  } else {
-    footer.hidden = true;
-  }
-
-  const acctEl = $("suite-account-user");
-  if (state.user?.email) {
-    acctEl.textContent = state.user.email;
-    acctEl.hidden = false;
-  } else {
-    acctEl.textContent = "";
-    acctEl.hidden = true;
-  }
+  $("suite-menu")?.setSuite?.(bootData.raw || { suite: state.suite, user: state.user }, state.user);
 }
 
 // ── Tabs & URL Hash Persistence ──────────────────────────────────────────────
-
-const VALID_TABS = ["overview", "documents", "deductions", "move", "whatif"];
 
 function syncHash() {
   const params = new URLSearchParams();
@@ -487,115 +275,29 @@ function setActiveTab(tab, { updateHash = true } = {}) {
   if (updateHash) syncHash();
 }
 
-// ── Advisor Resizable Split-Pane (Group A Standard) ──────────────────────────
+// ── Data Loading, Skeletons & Rendering ──────────────────────────────────────
 
-function applyAdvisorLayout() {
-  const layout = $("workspace-layout");
-  const isMobile = window.matchMedia("(max-width: 960px)").matches;
-  layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
-  $("advisor-scrim").hidden = !(state.advisorOpen && isMobile);
-  const toggleBtn = $("toggle-advisor-btn");
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(state.advisorOpen));
-    toggleBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Tax Advisor" : "Open AI Tax Advisor");
-    toggleBtn.setAttribute("title", state.advisorOpen ? "Close AI Advisor (Ctrl/⌘+. or A)" : "AI Advisor (Ctrl/⌘+. or A)");
-  }
-  if (!isMobile && state.advisorOpen) {
-    const w = window.innerWidth;
-    const clamped = Math.max(340, Math.min(Math.max(460, Math.min(Math.floor(0.72 * w), w - 360)), state.advisorWidthPx));
-    layout.style.setProperty("--advisor-width", `${clamped}px`);
-  }
-}
-
-function setAdvisorOpen(open) {
-  state.advisorOpen = Boolean(open);
-  try { localStorage.setItem("tax.advisorOpen", state.advisorOpen ? "1" : "0"); } catch { /* ignore */ }
-  applyAdvisorLayout();
-  if (state.advisorOpen) {
-    loadAdvisorThreads();
-    $("advisor-input")?.focus();
+function renderKpiSkeleton() {
+  const grid = $("kpi-grid");
+  if (!grid || state.data) return;
+  grid.replaceChildren();
+  for (let i = 0; i < 4; i += 1) {
+    const card = document.createElement("div");
+    card.className = "kpi-card tb-skeleton";
+    card.setAttribute("aria-busy", "true");
+    const h = document.createElement("h4");
+    h.textContent = "Loading Metric";
+    const p1 = document.createElement("p");
+    p1.textContent = "$000,000";
+    const p2 = document.createElement("p");
+    p2.textContent = "Calculating Federal + CA + NY/NYC estimate";
+    card.append(h, p1, p2);
+    grid.append(card);
   }
 }
-
-function setupAdvisorResizer() {
-  const resizer = $("advisor-resizer");
-  const layout = $("workspace-layout");
-  let dragging = false;
-
-  const clampW = (px) => {
-    const w = window.innerWidth;
-    const maxW = Math.max(460, Math.min(Math.floor(0.72 * w), w - 360));
-    return Math.max(340, Math.min(maxW, Math.round(px)));
-  };
-
-  const setW = (px) => {
-    state.advisorWidthPx = clampW(px);
-    layout.style.setProperty("--advisor-width", `${state.advisorWidthPx}px`);
-    try { localStorage.setItem("tax.advisorWidthPx", String(state.advisorWidthPx)); } catch { /* ignore */ }
-  };
-
-  resizer.addEventListener("pointerdown", (e) => {
-    dragging = true;
-    resizer.classList.add("dragging");
-    resizer.setPointerCapture(e.pointerId);
-  });
-  resizer.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    setW(e.clientX);
-  });
-  const endDrag = () => {
-    dragging = false;
-    resizer.classList.remove("dragging");
-  };
-  resizer.addEventListener("pointerup", endDrag);
-  resizer.addEventListener("pointercancel", endDrag);
-  resizer.addEventListener("dblclick", () => setW(500));
-  resizer.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowLeft") { e.preventDefault(); setW(state.advisorWidthPx - 28); }
-    else if (e.key === "ArrowRight") { e.preventDefault(); setW(state.advisorWidthPx + 28); }
-    else if (e.key === "Home") { e.preventDefault(); setW(340); }
-    else if (e.key === "End") { e.preventDefault(); setW(640); }
-  });
-  window.addEventListener("resize", () => applyAdvisorLayout(), { passive: true });
-}
-
-// ── Zero-Leak Streaming Proposal Sanitizer (Client Mirror) ───────────────────
-
-function sanitizeStreamingProposals(rawText, fenceTag = "tax-proposal", { isFinal = false } = {}) {
-  const marker = `\`\`\`${fenceTag}`.toLowerCase();
-  const completeRe = new RegExp("```" + fenceTag + "(?:[ \\t]*(?:\\r?\\n|\\{))[\\s\\S]*?```", "gi");
-  const openRe = new RegExp("```" + fenceTag + "(?:[ \\t]*(?:\\r?\\n|\\{|$))", "i");
-  let building = false;
-  let malformed = "";
-
-  let cleaned = String(rawText || "").replace(completeRe, (match) => {
-    if (isFinal) malformed += match + "\n";
-    building = true;
-    return "";
-  });
-
-  const openM = cleaned.match(openRe);
-  if (openM && openM.index !== undefined) {
-    if (isFinal) malformed += cleaned.slice(openM.index);
-    cleaned = cleaned.slice(0, openM.index);
-    building = true;
-  } else if (!isFinal) {
-    const low = cleaned.toLowerCase();
-    const maxK = Math.min(marker.length, cleaned.length);
-    for (let k = maxK; k >= 1; k -= 1) {
-      if (marker.startsWith(low.slice(-k))) {
-        cleaned = cleaned.slice(0, cleaned.length - k);
-        if (k >= Math.min(6, marker.length)) building = true;
-        break;
-      }
-    }
-  }
-  return { cleaned: cleaned.trimEnd(), buildingProposal: building && !isFinal, malformed: isFinal ? malformed.trim() : "" };
-}
-
-// ── Data Loading & Rendering ─────────────────────────────────────────────────
 
 async function loadOverview() {
+  if (!state.data) renderKpiSkeleton();
   const data = await api(`/api/overview?tax_year=${state.taxYear}`);
   state.data = data;
   renderAll();
@@ -612,7 +314,6 @@ function renderAll() {
   const pied = ny.pied_a_terre;
   const ded = comp.deductions;
 
-  // Year selector & overview header
   const yrSel = $("tax-year-select");
   yrSel.replaceChildren();
   for (const yr of d.available_years || [2027, 2026, 2025]) {
@@ -622,12 +323,9 @@ function renderAll() {
     if (yr === state.taxYear) opt.selected = true;
     yrSel.append(opt);
   }
-  const overviewHeading = $("overview-year-heading");
-  if (overviewHeading) overviewHeading.textContent = `${state.taxYear} Tax Overview`;
-  const overviewSub = $("overview-status-sub");
-  if (overviewSub) {
-    overviewSub.textContent = `Est. Total Tax ${fmtUsd(summ.grand_total_tax_incl_pied_usd)} (${summ.combined_effective_rate_pct.toFixed(1)}% effective)`;
-  }
+
+  $("overview-year-heading").textContent = `${state.taxYear} Tax Overview`;
+  $("overview-status-sub").textContent = `Est. Total Tax ${fmtUsd(summ.grand_total_tax_incl_pied_usd)} (${summ.combined_effective_rate_pct.toFixed(1)}% effective)`;
   $("sample-banner").hidden = !d.is_sample_data;
   $("empty-state-card").hidden = d.has_any_income;
   $("projected-pill").hidden = !comp.rules_projected;
@@ -635,16 +333,11 @@ function renderAll() {
   $("checklist-ics-btn").href = `/api/reminders.ics?tax_year=${state.taxYear}`;
   $("export-json-btn").href = `/api/export?format=json&tax_year=${state.taxYear}`;
 
-  // Tab counters
   const pendingDocs = (d.documents || []).filter((doc) => doc.status === "expected").length;
-  const docBadge = $("docs-pending-badge");
-  docBadge.textContent = String(pendingDocs);
-  docBadge.hidden = pendingDocs === 0;
+  setCountBadge($("docs-pending-badge"), pendingDocs);
 
   const moveAlertCount = (comp.alerts || []).filter((a) => a.severity === "warn" || a.severity === "danger").length;
-  const moveBadge = $("move-alerts-badge");
-  moveBadge.textContent = String(moveAlertCount);
-  moveBadge.hidden = moveAlertCount === 0;
+  setCountBadge($("move-alerts-badge"), moveAlertCount);
 
   // 1. KPI Grid
   const kpiGrid = $("kpi-grid");
@@ -719,7 +412,7 @@ function renderAll() {
   // 3. Charts & Year-over-Year Comparison
   $("bracket-sub").textContent = fed.next_bracket_headroom_usd !== null
     ? `${fmtUsd(fed.next_bracket_headroom_usd)} ordinary headroom before next federal bracket · SALT cap ${fmtUsd(ded.effective_salt_cap_usd)}`
-    : `Top 37% federal bracket · 35% itemized cap active`;
+    : "Top 37% federal bracket · 35% itemized cap active";
   const jurParts = [ca.form, ny.form].filter((x) => x && x !== "None");
   if (pied.applicable) jurParts.push(pied.is_exempt ? "NYC Surcharge Exempt" : "+ NYC Surcharge");
   $("jurisdiction-sub").textContent = jurParts.join(" · ") || "Federal Form 1040";
@@ -727,22 +420,17 @@ function renderAll() {
   renderTaxBreakdownDonut($("donut-chart"), comp);
   renderOverviewYoyCard(d);
 
-  // 4. Income Table
+  // 4-9. Tables & Panels
   renderIncomeTable(d.income_items || []);
-  // 5. Bridges Strip
   renderBridgesGrid(d.bridges || {});
-  // 6. Documents Table
   renderDocumentsTable(d.documents || []);
-  // 7. Deductions & Bunching
   renderDeductionComparison(ded);
   renderBunchingChart($("bunching-chart"), d.bunching);
   renderDeductionsTable(d.deduction_items || []);
-  // 8. Profile, Safe Harbor, Payments, LLC & Move Checklist
   hydrateProfileForm(d.profile, comp);
   renderSafeHarborAndPayments(comp, d.tax_payments || []);
   renderSideEntities(d.side_entities || [], d.bridges?.spending);
   renderMoveChecklist(d.move_checklist || []);
-  // 9. What-If & Filing Packet
   renderSavedScenarios(d.scenarios || []);
   renderFilingPacket(d);
 }
@@ -870,17 +558,19 @@ function renderIncomeTable(items) {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${item.label}`);
     delBtn.addEventListener("click", () => {
       const snapshot = [...state.data.income_items];
       state.data.income_items = snapshot.filter((x) => x.id !== item.id);
       renderIncomeTable(state.data.income_items);
       scheduleUndoableDelete(
-        `inc:${item.id}`,
         item.label,
-        () => fetch(`/api/income/${item.id}`, { method: "DELETE", keepalive: true }).then(() => loadOverview()),
-        () => { state.data.income_items = snapshot; renderIncomeTable(snapshot); },
+        `/api/income/${item.id}`,
+        () => {
+          state.data.income_items = snapshot;
+          renderIncomeTable(snapshot);
+        },
       );
     });
     acts.append(delBtn);
@@ -909,7 +599,7 @@ function renderBridgesGrid(bridges) {
     const title = document.createElement("strong");
     title.textContent = def.title;
     const pill = document.createElement("span");
-    pill.className = `pill ${b.found ? "pill-ok" : b.configured ? "pill-warn" : "pill-muted"}`;
+    pill.className = `pill ${b.found ? "pill-ok" : b.configured ? "pill-warn" : "badge-quiet"}`;
     pill.textContent = b.found ? "Connected" : b.configured ? "No Data / Offline" : "Unconfigured";
     head.append(title, pill);
     const body = document.createElement("div");
@@ -973,8 +663,10 @@ function renderDocumentsTable(docs) {
     acts.className = "row-actions";
     const cycBtn = document.createElement("button");
     cycBtn.type = "button";
-    cycBtn.className = "btn btn-sm";
-    cycBtn.textContent = doc.status === "expected" ? "Mark Received" : doc.status === "received" ? "Verify" : "Reset";
+    cycBtn.className = "btn btn-secondary btn-sm";
+    const cycSpan = document.createElement("span");
+    cycSpan.textContent = doc.status === "expected" ? "Mark Received" : doc.status === "received" ? "Verify" : "Reset";
+    cycBtn.append(cycSpan);
     cycBtn.addEventListener("click", async () => {
       const target = nextStatus[doc.status] || "received";
       await api(`/api/documents/${doc.id}`, {
@@ -986,7 +678,7 @@ function renderDocumentsTable(docs) {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${doc.form_type}`);
     delBtn.addEventListener("click", async () => {
       await api(`/api/documents/${doc.id}`, { method: "DELETE" });
@@ -1008,7 +700,6 @@ function renderDeductionComparison(ded) {
       title: "Federal (Form 1040)",
       mode: ded.fed_uses_itemized ? "Itemizing" : "Standard",
       used: ded.fed_deduction_used_usd,
-      std: ded.fed_standard_usd,
       lines: [
         `SALT Allowed: ${fmtUsd(ded.allowed_salt_usd)} / ${fmtUsd(ded.raw_salt_usd)} (cap ${fmtUsd(ded.effective_salt_cap_usd)})`,
         `Mortgage Interest: ${fmtUsd(ded.mortgage_interest)}`,
@@ -1020,7 +711,6 @@ function renderDeductionComparison(ded) {
       title: "California (Schedule CA)",
       mode: ded.ca_uses_itemized ? "Itemizing" : "Standard",
       used: ded.ca_uses_itemized ? ded.ca_itemized_net_usd : ded.ca_standard_usd,
-      std: ded.ca_standard_usd,
       lines: [
         `Uncapped Property Tax + Mortgage + Charity (no 0.5% floor): ${fmtUsd(ded.ca_itemized_raw_usd)}`,
         `CA High-Income 6% Reduction: -${fmtUsd(ded.ca_itemized_cut_usd)}`,
@@ -1031,7 +721,6 @@ function renderDeductionComparison(ded) {
       title: "New York (Form IT-196)",
       mode: ded.ny_uses_itemized ? "Itemizing" : "Standard",
       used: ded.ny_uses_itemized ? ded.ny_itemized_net_usd : ded.ny_standard_usd,
-      std: ded.ny_standard_usd,
       lines: [
         `Uncapped Property Tax + Mortgage + Charity: ${fmtUsd(ded.ny_itemized_raw_usd)}`,
         `NY IT-196 High-Income Clawback: -${fmtUsd(ded.ny_itemized_cut_usd)}`,
@@ -1048,7 +737,7 @@ function renderDeductionComparison(ded) {
     const t = document.createElement("strong");
     t.textContent = c.title;
     const pill = document.createElement("span");
-    pill.className = `pill ${c.mode === "Itemizing" ? "pill-ok" : "pill-muted"}`;
+    pill.className = `pill ${c.mode === "Itemizing" ? "pill-ok" : "badge-quiet"}`;
     pill.textContent = `${c.mode} ${fmtUsd(c.used)}`;
     head.append(t, pill);
     box.append(head);
@@ -1103,9 +792,17 @@ function renderDeductionsTable(items) {
     const isCharLarge = (item.category === "charity_cash" || item.category === "charity_stock") && item.amount_usd >= 250;
     const rBtn = document.createElement("button");
     rBtn.type = "button";
-    rBtn.className = `pill ${item.receipt_verified ? "pill-ok" : isCharLarge ? "pill-warn" : "pill-muted"}`;
+    rBtn.className = `pill ${item.receipt_verified ? "pill-ok" : isCharLarge ? "pill-warn" : "badge-quiet"}`;
     rBtn.style.cursor = "pointer";
-    rBtn.textContent = item.receipt_verified ? "Verified ✓" : isCharLarge ? "Needs Receipt" : "Unchecked";
+    if (item.receipt_verified) {
+      const sp = document.createElement("span");
+      sp.textContent = "Verified";
+      rBtn.append(tbIcon("check", "sm"), sp);
+    } else {
+      const sp = document.createElement("span");
+      sp.textContent = isCharLarge ? "Needs Receipt" : "Unchecked";
+      rBtn.append(sp);
+    }
     rBtn.addEventListener("click", async () => {
       await api(`/api/deductions/${item.id}`, { method: "PATCH", body: { receipt_verified: !item.receipt_verified } });
       await loadOverview();
@@ -1124,17 +821,19 @@ function renderDeductionsTable(items) {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${item.label}`);
     delBtn.addEventListener("click", () => {
       const snap = [...state.data.deduction_items];
       state.data.deduction_items = snap.filter((x) => x.id !== item.id);
       renderDeductionsTable(state.data.deduction_items);
       scheduleUndoableDelete(
-        `ded:${item.id}`,
         item.label,
-        () => fetch(`/api/deductions/${item.id}`, { method: "DELETE", keepalive: true }).then(() => loadOverview()),
-        () => { state.data.deduction_items = snap; renderDeductionsTable(snap); },
+        `/api/deductions/${item.id}`,
+        () => {
+          state.data.deduction_items = snap;
+          renderDeductionsTable(snap);
+        },
       );
     });
     acts.append(delBtn);
@@ -1168,7 +867,7 @@ function hydrateProfileForm(prof, comp) {
   const pill = $("pied-status-pill");
   const line = $("pied-summary-line");
   if (!pied.enabled) {
-    pill.className = "pill pill-muted";
+    pill.className = "pill badge-quiet";
     pill.textContent = "Disabled";
     line.textContent = "Enable if you own an NYC condo/co-op (≥$1M DOF) or Class 1 home (≥$5M DOF) before establishing NYC primary residency.";
   } else if (!pied.applicable) {
@@ -1222,7 +921,7 @@ function renderSafeHarborAndPayments(comp, payments) {
     const td = document.createElement("td");
     td.colSpan = 5;
     td.className = "muted";
-    td.textContent = "No estimated payments logged yet (W-2 withholding is counted automatically). Sync Spending Tracker or click + Log Payment to autofill from an IRS/FTB screenshot or text.";
+    td.textContent = "No estimated payments logged yet (W-2 withholding is counted automatically). Sync Spending Tracker or click Log Payment to autofill from an IRS/FTB screenshot or text.";
     tr.append(td);
     tbody.append(tr);
     return;
@@ -1245,7 +944,7 @@ function renderSafeHarborAndPayments(comp, payments) {
     const tdT = document.createElement("td");
     tdT.dataset.label = "Type";
     const typeBadge = document.createElement("span");
-    typeBadge.className = p.payment_type === "refund" ? "pill pill-muted" : "badge";
+    typeBadge.className = p.payment_type === "refund" ? "pill badge-quiet" : "badge";
     typeBadge.textContent = PAYMENT_TYPE_LABELS[p.payment_type] || p.payment_type.replaceAll("_", " ");
     tdT.append(typeBadge);
 
@@ -1265,13 +964,15 @@ function renderSafeHarborAndPayments(comp, payments) {
     acts.className = "row-actions";
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-sm";
-    editBtn.textContent = "Edit";
+    editBtn.className = "btn btn-secondary btn-sm";
+    const editSpan = document.createElement("span");
+    editSpan.textContent = "Edit";
+    editBtn.append(editSpan);
     editBtn.addEventListener("click", () => openPaymentModal(p));
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.setAttribute("aria-label", "Remove payment");
     delBtn.addEventListener("click", async () => {
       await api(`/api/payments/${p.id}`, { method: "DELETE" });
@@ -1293,9 +994,9 @@ function renderSideEntities(entities, spendingBridge) {
     const p = document.createElement("p");
     p.className = "muted";
     if (spLlc && (spLlc.tx_count > 0 || spLlc.has_llc_account || (spLabel && spLabel.toLowerCase() !== "llc"))) {
-      p.textContent = `Detected "${spLabel}" in Spending Tracker (${fmtUsd(spLlc.gross_inflows_usd)} inflows · ${fmtUsd(spLlc.gross_expenses_usd)} expenses · ${spLlc.tx_count} tx). Click Sync from Spending to import it automatically, or + Add LLC manually.`;
+      p.textContent = `Detected "${spLabel}" in Spending Tracker (${fmtUsd(spLlc.gross_inflows_usd)} inflows · ${fmtUsd(spLlc.gross_expenses_usd)} expenses · ${spLlc.tx_count} tx). Click Sync from Spending to import it automatically, or Add LLC.`;
     } else {
-      p.textContent = "No LLC or side entity added yet. Click Sync from Spending to pull your Spending Tracker LLC automatically, or + Add LLC manually.";
+      p.textContent = "No LLC or side entity added yet. Click Sync from Spending to pull your Spending Tracker LLC automatically, or click Add LLC.";
     }
     list.append(p);
     return;
@@ -1335,16 +1036,24 @@ function renderSideEntities(entities, spendingBridge) {
     acts.className = "row-actions";
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-sm";
-    editBtn.textContent = "Edit";
+    editBtn.className = "btn btn-secondary btn-sm";
+    const editSpan = document.createElement("span");
+    editSpan.textContent = "Edit";
+    editBtn.append(editSpan);
     editBtn.addEventListener("click", () => openEntityModal(ent));
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${ent.name}`);
     delBtn.addEventListener("click", async () => {
-      if (await openConfirm("Delete Side Entity", `Remove ${ent.name} from Tax Checkup?`, "Delete")) {
+      const ok = await confirmDialog({
+        title: "Delete Side Entity",
+        message: `Remove ${ent.name} from Tax Checkup?`,
+        confirmLabel: "Delete",
+        danger: true,
+      });
+      if (ok) {
         await api(`/api/entities/${ent.id}`, { method: "DELETE" });
         await loadOverview();
       }
@@ -1366,7 +1075,7 @@ function renderMoveChecklist(steps) {
   if (!steps.length) {
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "No action items yet. Click + Add Task or ask the AI Advisor to schedule tax & move deadlines.";
+    p.textContent = "No action items yet. Click Add Task or ask the AI Advisor to schedule tax & move deadlines.";
     list.append(p);
     return;
   }
@@ -1424,23 +1133,27 @@ function renderMoveChecklist(steps) {
     acts.className = "row-actions";
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-sm";
-    editBtn.textContent = "Edit";
+    editBtn.className = "btn btn-secondary btn-sm";
+    const editSpan = document.createElement("span");
+    editSpan.textContent = "Edit";
+    editBtn.append(editSpan);
     editBtn.addEventListener("click", () => openChecklistModal(s));
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.setAttribute("aria-label", `Remove ${s.title}`);
     delBtn.addEventListener("click", () => {
       const snap = [...(state.data.move_checklist || [])];
       state.data.move_checklist = snap.filter((x) => x.id !== s.id);
       renderMoveChecklist(state.data.move_checklist);
       scheduleUndoableDelete(
-        `chk:${s.id}`,
         s.title,
-        () => fetch(`/api/move-checklist/${s.id}`, { method: "DELETE", keepalive: true }).then(() => loadOverview()),
-        () => { state.data.move_checklist = snap; renderMoveChecklist(snap); },
+        `/api/move-checklist/${s.id}`,
+        () => {
+          state.data.move_checklist = snap;
+          renderMoveChecklist(snap);
+        },
       );
     });
     acts.append(editBtn, delBtn);
@@ -1472,7 +1185,7 @@ function renderSavedScenarios(scenarios) {
     const delBtn = document.createElement("button");
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-danger";
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.setAttribute("aria-label", `Delete scenario ${sc.name}`);
     delBtn.addEventListener("click", async () => {
       await api(`/api/scenarios/${sc.id}`, { method: "DELETE" });
@@ -1516,12 +1229,12 @@ function renderFilingPacket(d) {
       rows: [
         ["Line 1a — W-2 Wages", fmtUsd(inc.w2)],
         ["Line 2b — Taxable Interest (Bank + Treasury)", fmtUsd(inc.interest_bank + inc.interest_treasury)],
-        ["  ↳ U.S. Treasury Interest (State-Exempt)", fmtUsd(inc.interest_treasury)],
+        ["  U.S. Treasury Interest (State-Exempt)", fmtUsd(inc.interest_treasury)],
         ["Line 3a / 3b — Qualified / Total Dividends", `${fmtUsd(inc.div_qualified)} / ${fmtUsd(inc.div_qualified + inc.div_ordinary)}`],
         ["Line 7 — Net Capital Gain / (Loss)", fmtUsd(inc.net_capital_gain_or_loss_usd)],
         ["Line 11 — Adjusted Gross Income (AGI)", fmtUsd(inc.fed_agi_usd)],
         [`Line 12 — ${ded.fed_uses_itemized ? "Itemized (Sch. A)" : "Standard"} Deduction`, fmtUsd(ded.fed_deduction_used_usd)],
-        ["  ↳ SALT Allowed / Charity Allowed", `${fmtUsd(ded.allowed_salt_usd)} / ${fmtUsd(ded.fed_charity_deductible_usd)}`],
+        ["  SALT Allowed / Charity Allowed", `${fmtUsd(ded.allowed_salt_usd)} / ${fmtUsd(ded.fed_charity_deductible_usd)}`],
         ["Line 15 — Taxable Income", fmtUsd(fed.taxable_income_usd)],
         ["Line 24 — Total Federal Tax (incl. NIIT/Addl Med)", fmtUsd(fed.total_tax_usd)],
         ["Total Withheld + Estimated Paid", fmtUsd(fed.paid_total_usd)],
@@ -1570,7 +1283,7 @@ function renderFilingPacket(d) {
   }
 }
 
-// ── Modals & Form Handlers ───────────────────────────────────────────────────
+// ── Modals & Shared Autofill Controllers ─────────────────────────────────────
 
 function openChecklistModal(step = null) {
   state.editingChecklistId = step ? step.id : null;
@@ -1580,238 +1293,255 @@ function openChecklistModal(step = null) {
   $("chk-cat").value = step?.category || "tax_deadline";
   $("chk-detail").value = step?.detail || "";
   $("chk-notes").value = step?.notes || "";
-  $("checklist-dialog").showModal();
+  openDialog($("checklist-dialog"));
 }
 
-function flashAutofilled(node) {
-  if (!node || !(node instanceof HTMLElement)) return;
-  node.classList.remove("autofilled-flash");
-  void node.offsetWidth;
-  node.classList.add("autofilled-flash");
-  const clear = () => node.classList.remove("autofilled-flash");
-  node.addEventListener("animationend", clear, { once: true });
-  window.setTimeout(clear, 1350);
+function buildDocExtractRequest(entryKind) {
+  return ({ text, file, signal }) => {
+    const fd = new FormData();
+    if (file) fd.append("file", file);
+    if (text) fd.append("text", text);
+    fd.append("tax_year", String(state.taxYear));
+    fd.append("preview_only", "true");
+    fd.append("entry_kind", entryKind);
+    return {
+      method: "POST",
+      credentials: "same-origin",
+      body: fd,
+      signal,
+    };
+  };
 }
 
-function isTaxAutofillMediaFile(file) {
-  if (!file) return false;
-  const type = String(file.type || "").toLowerCase();
-  if (type === "application/pdf" || type.startsWith("image/")) return true;
-  return /\.(pdf|png|jpe?g|webp|gif|heic|heif)$/i.test(file.name || "");
-}
-
-function extractClipboardTaxFile(clipboardData) {
-  if (!clipboardData) return null;
-  for (const item of Array.from(clipboardData.items || [])) {
-    if (item.kind === "file") {
-      const f = item.getAsFile();
-      if (f && isTaxAutofillMediaFile(f)) {
-        if (!f.name || f.name === "image.png") {
-          const ext = (f.type || "").split("/")[1]?.replace("jpeg", "jpg") || "png";
-          return new File([f], `pasted-screenshot.${ext}`, { type: f.type || "image/png" });
-        }
-        return f;
-      }
-    }
-  }
-  for (const f of Array.from(clipboardData.files || [])) {
-    if (isTaxAutofillMediaFile(f)) return f;
-  }
-  return null;
-}
-
-const entryModalControllers = {};
-
-function createEntryAutofillController({
-  key,
-  entryKind,
-  dialog,
-  modeAutofillBtn,
-  modeManualBtn,
-  autofillPane,
-  manualPane,
-  saveBtn,
-  textArea,
-  dropzone,
-  fileInput,
-  browseBtn,
-  chipSlot,
-  statusEl,
-  submitBtn,
-  bannerEl,
-  bannerTextEl,
-  firstManualField,
-  applyExtraction,
-}) {
-  let attachedFile = null;
-  let previewUrl = "";
-
-  const clearFile = () => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      previewUrl = "";
-    }
-    attachedFile = null;
-    if (chipSlot) {
-      chipSlot.replaceChildren();
-      chipSlot.hidden = true;
-    }
-  };
-
-  const setFile = (file) => {
-    clearFile();
-    if (!file) return;
-    if (!isTaxAutofillMediaFile(file)) {
-      if (statusEl) statusEl.textContent = "Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.";
-      return;
-    }
-    attachedFile = file;
-    if (!chipSlot) return;
-    const isPdf = String(file.type || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(file.name || "");
-    const chip = document.createElement("span");
-    chip.className = "autofill-file-chip";
-    if (isPdf) {
-      const badge = document.createElement("span");
-      badge.className = "autofill-chip-badge";
-      badge.textContent = "PDF";
-      chip.append(badge);
-    } else {
-      previewUrl = URL.createObjectURL(file);
-      const img = document.createElement("img");
-      img.className = "autofill-chip-thumb";
-      img.src = previewUrl;
-      img.alt = "";
-      chip.append(img);
-    }
-    const fname = file.name || (isPdf ? "document.pdf" : "screenshot.png");
-    const nameSpan = document.createElement("span");
-    nameSpan.className = "autofill-chip-name";
-    nameSpan.textContent = fname;
-    nameSpan.title = fname;
-    const rmBtn = document.createElement("button");
-    rmBtn.type = "button";
-    rmBtn.className = "btn-chip-close btn-icon-danger";
-    rmBtn.setAttribute("aria-label", `Remove ${fname}`);
-    rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
-    rmBtn.addEventListener("click", () => clearFile());
-    chip.append(nameSpan, rmBtn);
-    chipSlot.replaceChildren(chip);
-    chipSlot.hidden = false;
-    if (statusEl) statusEl.textContent = `Attached ${fname} — click Autofill Fields to extract.`;
-  };
-
-  const setMode = (mode, { focusTarget = null } = {}) => {
-    const isAuto = mode === "autofill";
-    modeAutofillBtn?.setAttribute("aria-pressed", String(isAuto));
-    modeManualBtn?.setAttribute("aria-pressed", String(!isAuto));
-    if (autofillPane) autofillPane.hidden = !isAuto;
-    if (manualPane) manualPane.hidden = isAuto;
-    if (saveBtn) saveBtn.hidden = isAuto;
-    if (focusTarget && typeof focusTarget.focus === "function") {
-      requestAnimationFrame(() => focusTarget.focus());
-    }
-  };
-
-  const reset = (initialMode = "autofill") => {
-    clearFile();
-    if (textArea) textArea.value = "";
-    if (statusEl) statusEl.textContent = "";
-    if (bannerEl) bannerEl.hidden = true;
-    setMode(initialMode);
-  };
-
-  const runAutofill = async () => {
-    const rawText = (textArea?.value || "").trim();
-    if (!rawText && !attachedFile) {
-      if (statusEl) statusEl.textContent = "Paste text or attach a screenshot/PDF first.";
-      textArea?.focus();
-      return;
-    }
-    if (statusEl) {
-      statusEl.textContent = attachedFile
-        ? `Extracting from ${attachedFile.name || "attachment"}…`
-        : "Extracting fields…";
-    }
-    if (submitBtn) submitBtn.disabled = true;
-    try {
-      const fd = new FormData();
-      if (attachedFile) fd.append("file", attachedFile);
-      if (rawText) fd.append("text", rawText);
-      fd.append("tax_year", String(state.taxYear));
-      fd.append("preview_only", "true");
-      fd.append("entry_kind", entryKind);
-      const res = await api("/api/documents/extract", { method: "POST", body: fd });
+function wireAutofillModals() {
+  autofillControllers.income = attachAutofillPane($("income-dialog"), {
+    endpoint: "/api/documents/extract",
+    buildRequest: buildDocExtractRequest("income"),
+    onExtracted: (res, { setStatus }) => {
       const ext = res.extraction || {};
-      const outcome = applyExtraction(ext);
-      if (!outcome || !outcome.ok) {
-        if (statusEl) {
-          statusEl.textContent =
-            outcome?.emptyMessage ||
-            ext.notes ||
-            "No matching entry found — adjust your input or switch to Manual.";
-        }
-        return;
+      const list = Array.isArray(ext.suggested_income) ? ext.suggested_income : [];
+      if (!list.length) {
+        throw new Error(ext.notes || "No income lines detected — try a clearer W-2/1099 snippet or switch to Manual.");
       }
+      const item = list[0];
+      const filled = [];
+      const catSel = $("inc-cat");
+      if (item.category && Array.from(catSel.options).some((o) => o.value === item.category)) {
+        catSel.value = item.category;
+        filled.push(catSel);
+      }
+      if (item.label) {
+        $("inc-label").value = item.label;
+        filled.push($("inc-label"));
+      }
+      const payer = item.payer || ext.issuer || "";
+      if (payer) {
+        $("inc-payer").value = payer;
+        filled.push($("inc-payer"));
+      }
+      if (item.amount_usd !== undefined && item.amount_usd !== null) {
+        $("inc-amount").value = String(item.amount_usd);
+        filled.push($("inc-amount"));
+      }
+      const srcSel = $("inc-state-src");
+      if (item.state_source && Array.from(srcSel.options).some((o) => o.value === item.state_source)) {
+        srcSel.value = item.state_source;
+        filled.push(srcSel);
+      } else {
+        srcSel.value = "auto";
+      }
+      $("inc-date").value = item.event_date || "";
+      if (item.event_date) filled.push($("inc-date"));
+      $("inc-fed-wh").value = String(item.fed_withheld_usd ?? 0);
+      $("inc-ca-wh").value = String(item.ca_withheld_usd ?? 0);
+      $("inc-ny-wh").value = String(item.ny_withheld_usd ?? 0);
+      $("inc-nyc-wh").value = String(item.nyc_withheld_usd ?? 0);
+      if (Number(item.fed_withheld_usd || 0) > 0) filled.push($("inc-fed-wh"));
+      if (Number(item.ca_withheld_usd || 0) > 0) filled.push($("inc-ca-wh"));
+      if (Number(item.ny_withheld_usd || 0) > 0) filled.push($("inc-ny-wh"));
+      if (Number(item.nyc_withheld_usd || 0) > 0) filled.push($("inc-nyc-wh"));
+      const memo = item.memo || ext.notes || "";
+      $("inc-memo").value = memo;
+      if (memo) filled.push($("inc-memo"));
+
       const piiCount = Object.values(ext.pii_redactions || {}).reduce((acc, n) => acc + Number(n || 0), 0);
       const piiSuffix = piiCount > 0 ? " (PII scrubbed locally)" : "";
-      const bannerText = outcome.bannerMessage
-        ? `${outcome.bannerMessage}${piiSuffix}`
+      const banner = list.length > 1
+        ? `Autofilled 1st of ${list.length} income lines${piiSuffix} — review & save`
         : `Autofilled${piiSuffix} — review & save`;
-      if (bannerTextEl) bannerTextEl.textContent = bannerText;
-      if (bannerEl) bannerEl.hidden = false;
-      setMode("manual", { focusTarget: outcome.focusTarget || firstManualField });
-      (outcome.filledFields || []).forEach((f) => flashAutofilled(f));
-    } catch (err) {
-      if (statusEl) statusEl.textContent = err.message || "Extraction failed — enter manually.";
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
-    }
-  };
+      setStatus(banner, { tone: "ok" });
+      return filled;
+    },
+  });
 
-  modeAutofillBtn?.addEventListener("click", () => setMode("autofill", { focusTarget: textArea }));
-  modeManualBtn?.addEventListener("click", () => setMode("manual", { focusTarget: firstManualField }));
-  browseBtn?.addEventListener("click", () => fileInput?.click());
-  fileInput?.addEventListener("change", () => {
-    const f = fileInput.files?.[0];
-    fileInput.value = "";
-    if (f) setFile(f);
-  });
-  submitBtn?.addEventListener("click", () => {
-    void runAutofill();
-  });
-  textArea?.addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      e.preventDefault();
-      void runAutofill();
-    }
-  });
-  dropzone?.addEventListener("dragover", (e) => {
-    e.preventDefault();
-    dropzone.classList.add("drag-over");
-  });
-  dropzone?.addEventListener("dragleave", () => dropzone.classList.remove("drag-over"));
-  dropzone?.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropzone.classList.remove("drag-over");
-    const f = Array.from(e.dataTransfer?.files || []).find((cand) => isTaxAutofillMediaFile(cand));
-    if (f) setFile(f);
-    else if (statusEl) statusEl.textContent = "Drop a PNG, JPEG, WebP, GIF, HEIC, or PDF file.";
-  });
-  dialog?.addEventListener("paste", (e) => {
-    if (e.defaultPrevented) return;
-    const f = extractClipboardTaxFile(e.clipboardData);
-    if (!f) return;
-    e.preventDefault();
-    setFile(f);
-    if (autofillPane?.hidden) setMode("autofill");
-    submitBtn?.focus();
-  });
-  dialog?.addEventListener("close", () => clearFile());
+  autofillControllers.deduction = attachAutofillPane($("deduction-dialog"), {
+    endpoint: "/api/documents/extract",
+    buildRequest: buildDocExtractRequest("deduction"),
+    onExtracted: (res, { setStatus }) => {
+      const ext = res.extraction || {};
+      const list = Array.isArray(ext.suggested_deductions) ? ext.suggested_deductions : [];
+      if (!list.length) {
+        throw new Error(ext.notes || "No deduction details detected — try a clearer receipt/1098 or switch to Manual.");
+      }
+      const item = list[0];
+      const filled = [];
+      const catSel = $("ded-cat");
+      if (item.category && Array.from(catSel.options).some((o) => o.value === item.category)) {
+        catSel.value = item.category;
+        filled.push(catSel);
+      }
+      if (item.label) {
+        $("ded-label").value = item.label;
+        filled.push($("ded-label"));
+      }
+      const recipient = item.recipient || ext.issuer || "";
+      if (recipient) {
+        $("ded-recipient").value = recipient;
+        filled.push($("ded-recipient"));
+      }
+      if (item.amount_usd !== undefined && item.amount_usd !== null) {
+        $("ded-amount").value = String(item.amount_usd);
+        filled.push($("ded-amount"));
+      }
+      if (item.cost_basis_usd !== undefined && item.cost_basis_usd !== null) {
+        $("ded-basis").value = String(item.cost_basis_usd);
+        filled.push($("ded-basis"));
+      } else {
+        $("ded-basis").value = "";
+      }
+      $("ded-date").value = item.event_date || "";
+      if (item.event_date) filled.push($("ded-date"));
+      $("ded-verified").checked = item.receipt_verified !== false;
+      const memo = item.memo || ext.notes || "";
+      $("ded-memo").value = memo;
+      if (memo) filled.push($("ded-memo"));
 
-  const ctrl = { reset, setMode };
-  entryModalControllers[key] = ctrl;
-  return ctrl;
+      const piiCount = Object.values(ext.pii_redactions || {}).reduce((acc, n) => acc + Number(n || 0), 0);
+      const piiSuffix = piiCount > 0 ? " (PII scrubbed locally)" : "";
+      const banner = list.length > 1
+        ? `Autofilled 1st of ${list.length} deductions${piiSuffix} — review & save`
+        : `Autofilled${piiSuffix} — review & save`;
+      setStatus(banner, { tone: "ok" });
+      return filled;
+    },
+  });
+
+  autofillControllers.payment = attachAutofillPane($("payment-dialog"), {
+    endpoint: "/api/documents/extract",
+    buildRequest: buildDocExtractRequest("payment"),
+    onExtracted: (res, { setStatus }) => {
+      const ext = res.extraction || {};
+      const list = Array.isArray(ext.suggested_payments) ? ext.suggested_payments : [];
+      if (!list.length) {
+        throw new Error(ext.notes || "No payment confirmation detected — try clearer text/screenshot or switch to Manual.");
+      }
+      const item = list[0];
+      const filled = [];
+      const yr = String(item.tax_year || ext.tax_year || state.taxYear);
+      const yrSel = $("pay-year");
+      if (!Array.from(yrSel.options).some((o) => o.value === yr)) {
+        const opt = document.createElement("option");
+        opt.value = yr;
+        opt.textContent = `${yr} Tax Year`;
+        yrSel.prepend(opt);
+      }
+      yrSel.value = yr;
+      filled.push(yrSel);
+      const jurSel = $("pay-jur");
+      if (item.jurisdiction && Array.from(jurSel.options).some((o) => o.value === item.jurisdiction)) {
+        jurSel.value = item.jurisdiction;
+        filled.push(jurSel);
+      }
+      const typeSel = $("pay-type");
+      if (item.payment_type && Array.from(typeSel.options).some((o) => o.value === item.payment_type)) {
+        typeSel.value = item.payment_type;
+        filled.push(typeSel);
+      }
+      $("pay-date").value = item.pay_date || "";
+      if (item.pay_date) filled.push($("pay-date"));
+      if (item.amount_usd !== undefined && item.amount_usd !== null) {
+        $("pay-amount").value = String(item.amount_usd);
+        filled.push($("pay-amount"));
+      }
+      const memo = item.memo || ext.notes || "";
+      $("pay-memo").value = memo;
+      if (memo) filled.push($("pay-memo"));
+
+      const banner = list.length > 1
+        ? `Autofilled 1st of ${list.length} detected payments — review & save`
+        : "Autofilled — review & save";
+      setStatus(banner, { tone: "ok" });
+      return filled;
+    },
+  });
+
+  autofillControllers.entity = attachAutofillPane($("entity-dialog"), {
+    endpoint: "/api/entities/extract",
+    onExtracted: (res, { setStatus }) => {
+      const f = res.fields || {};
+      const filled = [];
+      if (f.name) {
+        $("ent-name").value = f.name;
+        filled.push($("ent-name"));
+      }
+      const typeSel = $("ent-type");
+      if (f.entity_type && Array.from(typeSel.options).some((o) => o.value === f.entity_type)) {
+        typeSel.value = f.entity_type;
+        filled.push(typeSel);
+      }
+      if (f.formation_state) {
+        $("ent-state").value = f.formation_state;
+        filled.push($("ent-state"));
+      }
+      const trSel = $("ent-treatment");
+      if (f.tax_treatment && Array.from(trSel.options).some((o) => o.value === f.tax_treatment)) {
+        trSel.value = f.tax_treatment;
+        filled.push(trSel);
+      }
+      if (f.gross_revenue_usd !== undefined && f.gross_revenue_usd !== null) {
+        $("ent-gross").value = String(f.gross_revenue_usd);
+        filled.push($("ent-gross"));
+      }
+      if (f.expenses_usd !== undefined && f.expenses_usd !== null) {
+        $("ent-exp").value = String(f.expenses_usd);
+        filled.push($("ent-exp"));
+      }
+      const caSel = $("ent-ca568");
+      if (f.ca_568_status && Array.from(caSel.options).some((o) => o.value === f.ca_568_status)) {
+        caSel.value = f.ca_568_status;
+        filled.push(caSel);
+      }
+      if (f.renewal_due_date) {
+        $("ent-renewal").value = f.renewal_due_date;
+        filled.push($("ent-renewal"));
+      }
+      if (typeof f.ca_nexus === "boolean") $("ent-ca-nexus").checked = f.ca_nexus;
+      if (typeof f.ny_nexus === "boolean") $("ent-ny-nexus").checked = f.ny_nexus;
+      if (f.notes) {
+        $("ent-notes").value = f.notes;
+        filled.push($("ent-notes"));
+      }
+      const warn = Array.isArray(res.warnings) && res.warnings.length ? ` (${res.warnings[0]})` : "";
+      setStatus(`Autofilled side entity fields${warn} — review & save.`, { tone: "ok" });
+      return filled;
+    },
+  });
+
+  // Ctrl/Cmd+Enter inside any Autofill textarea triggers extraction immediately
+  for (const [textId, key] of [
+    ["inc-autofill-text", "income"],
+    ["ded-autofill-text", "deduction"],
+    ["pay-autofill-text", "payment"],
+    ["ent-autofill-text", "entity"],
+  ]) {
+    $(textId)?.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        autofillControllers[key]?.runExtract?.();
+      }
+    });
+  }
 }
 
 function openPaymentModal(pay = null) {
@@ -1831,9 +1561,8 @@ function openPaymentModal(pay = null) {
   $("pay-date").value = pay?.pay_date || "";
   $("pay-amount").value = pay ? String(pay.amount_usd) : "";
   $("pay-memo").value = pay?.memo || "";
-  const initialMode = pay ? "manual" : "autofill";
-  entryModalControllers.payment?.reset(initialMode);
-  $("payment-dialog").showModal();
+  autofillControllers.payment?.reset();
+  autofillControllers.payment?.open({ mode: pay ? "manual" : "autofill" });
   const focusEl = pay ? $("pay-amount") : $("pay-autofill-text");
   requestAnimationFrame(() => focusEl?.focus());
 }
@@ -1852,7 +1581,10 @@ function openEntityModal(ent = null) {
   $("ent-ca-nexus").checked = ent ? Boolean(ent.ca_nexus) : true;
   $("ent-ny-nexus").checked = ent ? Boolean(ent.ny_nexus) : false;
   $("ent-notes").value = ent?.notes || "";
-  $("entity-dialog").showModal();
+  autofillControllers.entity?.reset();
+  autofillControllers.entity?.open({ mode: ent ? "manual" : "autofill" });
+  const focusEl = ent ? $("ent-name") : $("ent-autofill-text");
+  requestAnimationFrame(() => focusEl?.focus());
 }
 
 async function handleDocumentUpload(file) {
@@ -1871,7 +1603,7 @@ async function handleDocumentUpload(file) {
     await loadOverview();
   } catch (err) {
     st.textContent = `Extraction error: ${err.message}`;
-    showToast(err.message, { danger: true });
+    showToast(err.message, { tone: "danger" });
   }
 }
 
@@ -1881,13 +1613,14 @@ function renderExtractionPreview(ext) {
   $("extract-review-title").textContent = `${ext.form_type} — ${ext.issuer}`;
   const reds = Object.entries(ext.pii_redactions || {}).map(([k, v]) => `${v} ${k}`);
   $("extract-redactions-meta").textContent =
-    `Mode: ${ext.extractor_mode} · Raw file purged ✓` +
+    `Mode: ${ext.extractor_mode} · Raw file purged` +
     (reds.length ? ` · PII scrubbed locally: ${reds.join(", ")}` : " · Zero raw PII detected");
 
   const isPriorReturn = ["Prior-1040", "CA-540", "NY-IT-201"].includes(ext.form_type) || Boolean(ext.prior_return_summary);
   const priorPanel = $("extract-prior-panel");
   priorPanel.hidden = !isPriorReturn;
 
+  const importBtnSpan = $("extract-import-btn").querySelector("span") || $("extract-import-btn");
   if (isPriorReturn) {
     const prs = ext.prior_return_summary || {};
     const yr = String(prs.return_year || ext.tax_year || (state.taxYear - 1));
@@ -1908,9 +1641,9 @@ function renderExtractionPreview(ext) {
     const stateOnly = ["CA-540", "NY-IT-201"].includes(ext.form_type) && !(ext.suggested_income || []).length;
     $("ext-replace-year").checked = !stateOnly;
     $("ext-seed-next").checked = true;
-    $("extract-import-btn").textContent = `Import ${yr} Return & Seed ${Number(yr) + 1}`;
+    importBtnSpan.textContent = `Import ${yr} Return & Seed ${Number(yr) + 1}`;
   } else {
-    $("extract-import-btn").textContent = "Import Suggested Lines";
+    importBtnSpan.textContent = "Import Suggested Lines";
   }
 
   const body = $("extract-review-body");
@@ -1950,7 +1683,7 @@ function renderExtractionPreview(ext) {
   }
 }
 
-// ── AI Tax Advisor (Attachments, Threads, SSE Streaming & 1-Click Proposals) ─
+// ── AI Tax Advisor (Attachments, Threads, Canonical SSE & 5-State Proposals) ─
 
 function renderPendingChatAttachments() {
   const wrap = $("advisor-pending-attachments");
@@ -1970,8 +1703,8 @@ function renderPendingChatAttachments() {
     lbl.title = att.filename;
     const rm = document.createElement("button");
     rm.type = "button";
-    rm.className = "btn-chip-close btn-icon-danger file-chip-rm";
-    rm.append(makeUiIcon("close", "ui-icon-sm"));
+    rm.className = "btn-chip-close btn-icon-danger";
+    rm.append(tbIcon("close", "sm"));
     rm.setAttribute("aria-label", `Remove ${att.filename}`);
     rm.addEventListener("click", () => {
       state.pendingChatAttachments = state.pendingChatAttachments.filter((a) => a.filename !== att.filename);
@@ -2019,11 +1752,11 @@ async function uploadChatAttachments(fileList) {
     return;
   }
   if (!images.length) {
-    showToast("Paste or attach an image screenshot (PNG, JPEG, WebP, GIF).", { danger: true });
+    showToast("Paste or attach an image screenshot (PNG, JPEG, WebP, GIF).", { tone: "danger" });
     return;
   }
   if (state.pendingChatAttachments.length + images.length > 8) {
-    showToast("Attach up to 8 screenshots per message.", { danger: true });
+    showToast("Attach up to 8 screenshots per message.", { tone: "danger" });
     return;
   }
 
@@ -2044,7 +1777,7 @@ async function uploadChatAttachments(fileList) {
     }
     $("advisor-input")?.focus();
   } catch (err) {
-    showToast(err.message, { danger: true });
+    showToast(err.message, { tone: "danger" });
   } finally {
     if (st && !state.streaming) st.textContent = "";
   }
@@ -2127,9 +1860,27 @@ function renderAdvisorMessages(messages) {
   box.scrollTop = box.scrollHeight;
 }
 
+function buildToolTraceDetails(steps, { open = false } = {}) {
+  const det = document.createElement("details");
+  det.className = "tb-tool-trace";
+  if (open) det.open = true;
+  const sum = document.createElement("summary");
+  sum.textContent = `Checked ${steps.length} tool step${steps.length === 1 ? "" : "s"}`;
+  const body = document.createElement("div");
+  body.className = "tb-tool-body";
+  for (const s of steps) {
+    const line = document.createElement("div");
+    line.textContent = `${s.tool || "tool"}${s.detail ? `: ${s.detail}` : ""}`;
+    body.append(line);
+  }
+  det.append(sum, body);
+  return det;
+}
+
 function buildMessageEl(msg, { retryText = "" } = {}) {
   const wrap = document.createElement("div");
-  wrap.className = `msg ${msg.role === "user" ? "msg-user" : "msg-assistant"}`;
+  wrap.className = `chat-msg ${msg.role === "user" ? "chat-msg-user" : "chat-msg-assistant"}`;
+
   if (msg.role === "user") {
     if (Array.isArray(msg.attachments) && msg.attachments.length) {
       const attWrap = document.createElement("div");
@@ -2158,167 +1909,118 @@ function buildMessageEl(msg, { retryText = "" } = {}) {
     }
     return wrap;
   }
+
   if (msg.steps?.length) {
-    const det = document.createElement("details");
-    det.className = "tool-steps-details";
-    const sum = document.createElement("summary");
-    sum.textContent = `Checked ${msg.steps.length} tool step${msg.steps.length === 1 ? "" : "s"}`;
-    const ul = document.createElement("ul");
-    ul.className = "tool-steps-list";
-    for (const s of msg.steps) {
-      const li = document.createElement("li");
-      li.textContent = `${s.tool}${s.detail ? `: ${s.detail}` : ""}`;
-      ul.append(li);
-    }
-    det.append(sum, ul);
-    wrap.append(det);
+    wrap.append(buildToolTraceDetails(msg.steps, { open: false }));
   }
+
   const body = document.createElement("div");
-  body.className = "msg-body";
-  const { cleaned, malformed } = sanitizeStreamingProposals(msg.content, "tax-proposal", { isFinal: true });
-  renderMarkdown(body, cleaned);
+  body.className = "chat-md";
+  const sanitized = sanitizeStreamingProposals(msg.content || "", "tax-proposal", { isFinal: true });
+  renderMarkdown(body, sanitized.text);
   wrap.append(body);
 
-  if (malformed) {
-    const det = document.createElement("details");
-    det.className = "proposal-malformed";
-    const sum = document.createElement("summary");
-    sum.textContent = "Malformed proposal block (click to inspect)";
-    const pre = document.createElement("pre");
-    pre.textContent = malformed;
-    det.append(sum, pre);
-    wrap.append(det);
+  for (const rawBad of sanitized.malformedBlocks || []) {
+    wrap.append(renderProposalCard({ state: "malformed", malformedRaw: rawBad }));
   }
 
   if (msg.proposals?.length) {
     wrap.append(buildProposalsStack(msg.proposals));
   }
 
-  const foot = document.createElement("div");
-  foot.className = "msg-foot";
-  const meta = document.createElement("span");
-  meta.textContent = [msg.model, msg.duration_seconds ? `${msg.duration_seconds}s` : ""].filter(Boolean).join(" · ");
-  const footActs = document.createElement("div");
-  footActs.className = "row-inline";
-  if (retryText) {
-    const retryBtn = document.createElement("button");
-    retryBtn.type = "button";
-    retryBtn.className = "btn btn-ghost btn-sm";
-    retryBtn.textContent = "Retry";
-    retryBtn.addEventListener("click", () => sendAdvisorMessage(retryText));
-    footActs.append(retryBtn);
-  }
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "btn btn-ghost btn-sm";
-  copyBtn.textContent = "Copy";
-  copyBtn.addEventListener("click", async () => {
-    await navigator.clipboard?.writeText(cleaned).catch(() => {});
-    copyBtn.textContent = "Copied ✓";
-    setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
-  });
-  footActs.append(copyBtn);
-  foot.append(meta, footActs);
-  wrap.append(foot);
+  const modelLabel = [msg.model, msg.duration_seconds ? `${Number(msg.duration_seconds).toFixed(1)}s` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  wrap.append(
+    renderTurnFooter({
+      text: sanitized.text,
+      model: modelLabel,
+      onRetry: retryText ? () => sendAdvisorMessage(retryText) : null,
+    }),
+  );
+
   return wrap;
 }
 
 function buildProposalsStack(proposals) {
   const stack = document.createElement("div");
   stack.className = "proposals-stack";
-  const pending = proposals.filter((p) => p.status === "pending");
+  const pending = proposals.filter((p) => (p.status || "pending") === "pending");
+
   if (pending.length > 1) {
-    const bar = document.createElement("div");
-    bar.className = "row-inline";
-    const applyAll = document.createElement("button");
-    applyAll.type = "button";
-    applyAll.className = "btn btn-primary btn-sm";
-    applyAll.textContent = `Apply All (${pending.length})`;
-    applyAll.addEventListener("click", async () => {
-      applyAll.disabled = true;
-      applyAll.textContent = "Applying…";
-      let okCount = 0;
-      const errors = [];
-      for (const p of pending) {
+    const batchBar = renderProposalBatchBar(pending.length, {
+      onApplyAll: async () => {
         try {
-          await api(`/api/chat/proposals/${p.id}/apply?tax_year=${state.taxYear}`, { method: "POST" });
-          okCount += 1;
+          const res = await api("/api/advisor/proposals/batch-apply", {
+            method: "POST",
+            body: {
+              proposal_ids: pending.map((p) => p.id),
+              tax_year: state.taxYear,
+            },
+          });
+          await loadOverview().catch(() => {});
+          await loadActiveThreadMessages().catch(() => {});
+          const appliedCount = res.count || (res.applied || []).length;
+          const failCount = (res.failed || []).length;
+          if (failCount === 0) {
+            showToast(`Applied ${appliedCount} proposal${appliedCount === 1 ? "" : "s"}.`, { tone: "ok" });
+          } else {
+            showToast(`Applied ${appliedCount} of ${pending.length} (${failCount} failed).`, { tone: "danger" });
+          }
         } catch (err) {
-          errors.push(err.message);
+          showToast(err.message, { tone: "danger" });
         }
-      }
-      await loadOverview().catch(() => {});
-      await loadActiveThreadMessages().catch(() => {});
-      if (errors.length === 0) {
-        showToast(`Applied ${okCount} proposal${okCount === 1 ? "" : "s"}.`);
-      } else {
-        showToast(`Applied ${okCount} of ${pending.length} (${errors.length} failed: ${errors[0]})`, { danger: true });
-      }
+      },
+      onDismissAll: async () => {
+        try {
+          await api("/api/advisor/proposals/dismiss", {
+            method: "POST",
+            body: { proposal_ids: pending.map((p) => p.id) },
+          });
+          await loadActiveThreadMessages();
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
+      },
     });
-    const dismissAll = document.createElement("button");
-    dismissAll.type = "button";
-    dismissAll.className = "btn btn-sm";
-    dismissAll.textContent = "Dismiss All";
-    dismissAll.addEventListener("click", async () => {
-      for (const p of pending) {
-        await api(`/api/chat/proposals/${p.id}/dismiss`, { method: "POST" });
-      }
-      await loadActiveThreadMessages();
-    });
-    bar.append(applyAll, dismissAll);
-    stack.append(bar);
+    stack.append(batchBar);
   }
 
   for (const prop of proposals) {
-    const card = document.createElement("div");
-    card.className = "proposal-card";
-    const title = document.createElement("strong");
-    title.textContent = prop.title;
-    const sum = document.createElement("div");
-    sum.className = "meta-inline";
-    sum.textContent = prop.summary || prop.proposal_type;
-    card.append(title, sum);
-
-    const acts = document.createElement("div");
-    acts.className = "proposal-actions";
-    if (prop.status === "pending") {
-      const aBtn = document.createElement("button");
-      aBtn.type = "button";
-      aBtn.className = "btn btn-primary btn-sm";
-      aBtn.textContent = "Apply";
-      aBtn.addEventListener("click", async () => {
-        try {
-          const res = await api(`/api/chat/proposals/${prop.id}/apply?tax_year=${state.taxYear}`, { method: "POST" });
-          await loadOverview();
-          await loadActiveThreadMessages();
-          showToast(res.detail || "Applied proposal.");
-        } catch (err) {
-          showToast(err.message, { danger: true });
-        }
-      });
-      const dBtn = document.createElement("button");
-      dBtn.type = "button";
-      dBtn.className = "btn btn-sm";
-      dBtn.textContent = "Dismiss";
-      dBtn.addEventListener("click", async () => {
-        await api(`/api/chat/proposals/${prop.id}/dismiss`, { method: "POST" });
-        await loadActiveThreadMessages();
-      });
-      acts.append(aBtn, dBtn);
-    } else {
-      const st = document.createElement("span");
-      st.className = `pill ${prop.status === "applied" ? "pill-ok" : "pill-muted"}`;
-      st.textContent = prop.status === "applied" ? "Applied ✓" : "Dismissed";
-      acts.append(st);
-    }
-    card.append(acts);
+    const card = renderProposalCard(prop, {
+      undoWindowMs: 10000,
+      onApply: async (p) => {
+        const res = await api("/api/advisor/apply-proposal", {
+          method: "POST",
+          body: { proposal_id: p.id, tax_year: state.taxYear },
+        });
+        if (res.proposal) Object.assign(p, res.proposal);
+        await loadOverview();
+        showToast(res.detail || res.summary || "Applied proposal.", { tone: "ok" });
+      },
+      onDismiss: async (p) => {
+        const res = await api("/api/advisor/proposals/dismiss", {
+          method: "POST",
+          body: { proposal_id: p.id },
+        });
+        if (res.proposal) Object.assign(p, res.proposal);
+      },
+      onUndo: async (p) => {
+        const res = await api(`/api/advisor/proposals/${p.id}/undo?tax_year=${state.taxYear}`, {
+          method: "POST",
+        });
+        if (res.proposal) Object.assign(p, res.proposal);
+        await loadOverview();
+        showToast(res.detail || res.summary || "Undid proposal.", { tone: "ok" });
+      },
+    });
     stack.append(card);
   }
   return stack;
 }
 
 async function openAdvisorWithPrompt(promptText) {
-  setAdvisorOpen(true);
+  advisorDrawer?.setOpen(true);
   await loadAdvisorThreads();
   await sendAdvisorMessage(promptText);
 }
@@ -2345,47 +2047,61 @@ async function sendAdvisorMessage(overrideText = "") {
   box.append(buildMessageEl({ role: "user", content: text, attachments: sentAttachments }));
 
   const liveEl = document.createElement("div");
-  liveEl.className = "msg msg-assistant";
+  liveEl.className = "chat-msg chat-msg-assistant";
   const liveAct = document.createElement("div");
-  liveAct.className = "chat-live-activity num";
-  liveAct.textContent = "Analyzing tax state… 0s";
+  const liveTraceSlot = document.createElement("div");
   const liveBody = document.createElement("div");
-  liveBody.className = "msg-body";
-  const pendingProp = document.createElement("div");
-  pendingProp.className = "proposal-card proposal-pending";
-  pendingProp.hidden = true;
-  pendingProp.textContent = "Preparing 1-click tax action proposal…";
-  liveEl.append(liveAct, liveBody, pendingProp);
+  liveBody.className = "chat-md";
+  liveEl.append(liveAct, liveTraceSlot, liveBody);
   box.append(liveEl);
 
-  let userScrolled = false;
-  const onUserScroll = () => { userScrolled = true; };
-  box.addEventListener("wheel", onUserScroll, { passive: true });
-  box.addEventListener("touchmove", onUserScroll, { passive: true });
+  const autoScroll = initChatAutoScroll(box);
+  autoScroll.scrollToBottom(true);
 
-  const startMs = Date.now();
-  let currentStepLabel = "Analyzing tax state…";
-  const updateLiveStatus = () => {
-    const s = Math.floor((Date.now() - startMs) / 1000);
-    liveAct.textContent = `${currentStepLabel} · ${s}s`;
-  };
-  const secTimer = setInterval(updateLiveStatus, 1000);
+  const startedAt = performance.now();
+  let activityHandle = renderLiveActivity(liveAct, {
+    text: "Analyzing tax state…",
+    startedAt,
+    active: true,
+  });
 
+  const liveSteps = [];
+  let traceDetails = null;
+  let proseStarted = false;
   let lastRender = 0;
   let pendingRender = null;
   let latestRaw = "";
-  let pendingPropKey = "";
+
+  const updateTrace = () => {
+    if (!liveSteps.length) return;
+    if (!traceDetails) {
+      traceDetails = buildToolTraceDetails(liveSteps, { open: !proseStarted });
+      liveTraceSlot.replaceChildren(traceDetails);
+    } else {
+      const sum = traceDetails.querySelector("summary");
+      if (sum) sum.textContent = `Checked ${liveSteps.length} tool step${liveSteps.length === 1 ? "" : "s"}`;
+      const body = traceDetails.querySelector(".tb-tool-body");
+      if (body) {
+        body.replaceChildren();
+        for (const s of liveSteps) {
+          const line = document.createElement("div");
+          line.textContent = `${s.tool || "tool"}${s.detail ? `: ${s.detail}` : ""}`;
+          body.append(line);
+        }
+      }
+    }
+  };
 
   const paintLive = () => {
-    const { cleaned, buildingProposal } = sanitizeStreamingProposals(latestRaw, "tax-proposal", { isFinal: false });
-    renderMarkdown(liveBody, cleaned);
-    if (buildingProposal) {
-      pendingProp.hidden = false;
-    } else {
-      pendingProp.hidden = true;
-      pendingPropKey = "";
+    const sanitized = sanitizeStreamingProposals(latestRaw, "tax-proposal", { isFinal: false });
+    if (sanitized.text.trim() && !proseStarted) {
+      proseStarted = true;
+      // Auto-collapse live tool trace once assistant prose begins arriving
+      if (traceDetails && traceDetails.open) traceDetails.open = false;
     }
-    if (!userScrolled) box.scrollTop = box.scrollHeight;
+    renderMarkdown(liveBody, sanitized.text);
+    syncPendingProposalPlaceholder(liveEl, sanitized);
+    autoScroll.scrollToBottom();
   };
 
   try {
@@ -2425,53 +2141,77 @@ async function sendAdvisorMessage(overrideText = "") {
         }
         if (!dataStr) continue;
         const payload = JSON.parse(dataStr);
-        if (evType === "meta" && payload.thread_id) {
+
+        if ((evType === "status" || evType === "meta") && payload.thread_id) {
           state.activeThreadId = payload.thread_id;
-        } else if (evType === "step") {
-          currentStepLabel = `${payload.tool}${payload.detail ? `: ${payload.detail.slice(0, 56)}` : ""}`;
-          updateLiveStatus();
-        } else if (evType === "proposal_building") {
-          const k = (payload.titles || []).join("|") || String(payload.count || 1);
-          if (k !== pendingPropKey) {
-            pendingPropKey = k;
-            pendingProp.textContent = payload.titles?.length
-              ? `Building action: ${payload.titles[payload.titles.length - 1]}…`
-              : "Building 1-click tax action…";
-            pendingProp.hidden = false;
+          if (payload.status === "cancelled") {
+            throw new Error("Advisor turn cancelled.");
           }
-        } else if (evType === "delta") {
-          latestRaw = payload.content || "";
+        } else if (evType === "tool_start" || evType === "tool_end" || evType === "step") {
+          const step = payload.step || payload;
+          const idx = typeof step.index === "number" ? step.index : liveSteps.length;
+          liveSteps[idx] = step;
+          updateTrace();
+          const toolLabel = `${step.tool || "tool"}${step.detail ? `: ${String(step.detail).slice(0, 56)}` : ""}`;
+          activityHandle = renderLiveActivity(liveAct, { text: toolLabel, startedAt, active: true });
+          autoScroll.scrollToBottom();
+        } else if (evType === "proposal_building") {
+          syncPendingProposalPlaceholder(liveEl, {
+            buildingProposal: Boolean(payload.building),
+            pendingCount: Number(payload.count || 1),
+            titles: Array.isArray(payload.titles) ? payload.titles : [],
+          });
+          autoScroll.scrollToBottom();
+        } else if (evType === "text_delta" || evType === "delta") {
+          if (evType === "text_delta") {
+            latestRaw += String(payload.text || "");
+          } else {
+            latestRaw = String(payload.content || "");
+          }
           const now = performance.now();
           if (now - lastRender >= 65) {
             lastRender = now;
             paintLive();
           } else if (!pendingRender) {
-            pendingRender = setTimeout(() => {
+            pendingRender = window.setTimeout(() => {
               pendingRender = null;
               lastRender = performance.now();
               paintLive();
             }, 65);
           }
         } else if (evType === "error") {
-          throw new Error(payload.error || "Advisor turn failed.");
+          throw new Error(payload.error || payload.message || "Advisor turn failed.");
         } else if (evType === "done") {
-          if (pendingRender) { clearTimeout(pendingRender); pendingRender = null; }
-          liveEl.replaceWith(buildMessageEl(payload.message));
+          if (pendingRender) {
+            window.clearTimeout(pendingRender);
+            pendingRender = null;
+          }
+          activityHandle.stop();
+          const finalMsg = payload.message || {
+            role: "assistant",
+            content: payload.clean_text || payload.content || latestRaw,
+            model: payload.model || "",
+            duration_seconds: payload.duration_seconds || 0,
+            steps: liveSteps,
+            proposals: payload.proposals || [],
+          };
+          liveEl.replaceWith(buildMessageEl(finalMsg, { retryText: text }));
           await loadAdvisorThreads();
         }
       }
     }
   } catch (err) {
+    activityHandle.stop();
     liveEl.replaceChildren();
     const p = document.createElement("p");
     p.className = "text-danger";
     p.textContent = err.message;
     liveEl.append(p);
   } finally {
-    clearInterval(secTimer);
-    if (pendingRender) clearTimeout(pendingRender);
-    box.removeEventListener("wheel", onUserScroll);
-    box.removeEventListener("touchmove", onUserScroll);
+    activityHandle.stop();
+    renderLiveActivity(liveAct, { active: false });
+    if (pendingRender) window.clearTimeout(pendingRender);
+    autoScroll.destroy();
     state.streaming = false;
     $("chat-send-btn").disabled = false;
     $("chat-cancel-btn").hidden = true;
@@ -2484,30 +2224,28 @@ async function sendAdvisorMessage(overrideText = "") {
 function bindEvents() {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
-      const res = await api("/api/auth/dev-login", { method: "POST", body: {} });
-      state.user = res.user;
-      state.suite = res.suite;
-      await enterApp();
+      await api("/api/auth/dev-login", { method: "POST", body: {} });
+      const bootData = await fetchBootstrap();
+      if (bootData.authenticated) {
+        applyBootstrap(bootData);
+        await enterApp();
+      } else {
+        showAuthGate("Dev login failed.");
+      }
     } catch (err) {
       showAuthGate(err.message);
     }
   });
 
-  const doLogout = async () => {
-    closeSuiteSwitcherPopover();
-    flushPendingDeletes();
+  const suiteMenu = $("suite-menu");
+  suiteMenu?.addEventListener("tb-shortcuts", () => shortcutsCtrl?.open?.());
+  suiteMenu?.addEventListener("tb-logout", async () => {
+    flushPendingUndoCommits({ keepalive: true });
     state.pendingChatAttachments = [];
     renderPendingChatAttachments();
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
-    navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_USER_CACHES" });
+    await purgeOnSignOut({ dataCachePrefix: "tax-data-" });
     showAuthGate();
-  };
-  $("suite-logout-btn").addEventListener("click", doLogout);
-
-  $("suite-shortcuts-btn").addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    const dlg = $("shortcuts-dialog");
-    if (dlg && !dlg.open) dlg.showModal();
   });
 
   $("tax-year-select").addEventListener("change", async (e) => {
@@ -2520,10 +2258,6 @@ function bindEvents() {
     $(`tab-btn-${t}`)?.addEventListener("click", () => setActiveTab(t));
   }
 
-  $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
-  $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
-
   // Sync Bridges
   const runSync = async (source = "all") => {
     try {
@@ -2533,9 +2267,9 @@ function bindEvents() {
       const s = res.summary;
       const prevNote = s.prior_year_spending_payments ? ` (+${s.prior_year_spending_payments} in ${state.taxYear - 1})` : "";
       const llcNote = s.llc_synced ? ", LLC synced" : "";
-      showToast(`Synced Suite: ${s.giving_items} giving, ${s.spending_payments} payments${prevNote}${llcNote}, ${s.expected_docs_added} expected forms.`);
+      showToast(`Synced Suite: ${s.giving_items} giving, ${s.spending_payments} payments${prevNote}${llcNote}, ${s.expected_docs_added} expected forms.`, { tone: "ok" });
     } catch (err) {
-      showToast(err.message, { danger: true });
+      showToast(err.message, { tone: "danger" });
     }
   };
   $("sync-bridges-btn").addEventListener("click", () => runSync("all"));
@@ -2549,235 +2283,30 @@ function bindEvents() {
     state.taxYear = 2026;
     syncHash();
     renderAll();
-    showToast("Loaded 2026 (CA) + 2027 (CA → NYC) synthetic sample data.");
+    showToast("Loaded 2026 (CA) + 2027 (CA → NYC) synthetic sample data.", { tone: "ok" });
   });
   $("clear-sample-btn").addEventListener("click", async () => {
-    if (await openConfirm("Clear Sample Data", "Remove synthetic sample items while keeping any real data you entered?", "Clear Sample")) {
+    const ok = await confirmDialog({
+      title: "Clear Sample Data",
+      message: "Remove synthetic sample items while keeping any real data you entered?",
+      confirmLabel: "Clear Sample",
+      danger: true,
+    });
+    if (ok) {
       state.data = await api("/api/data/clear", { method: "POST", body: { scope: "sample" } });
       renderAll();
       showToast("Sample data cleared.");
     }
   });
 
-  // Dialog close buttons
-  for (const btn of document.querySelectorAll("[data-close-dialog]")) {
-    btn.addEventListener("click", () => $(btn.dataset.closeDialog)?.close());
-  }
-
-  // Tier 1 [ 🤖 Autofill | Manual ] Controllers for Income, Deduction, and Payment Modals
-  createEntryAutofillController({
-    key: "income",
-    entryKind: "income",
-    dialog: $("income-dialog"),
-    modeAutofillBtn: $("inc-mode-autofill"),
-    modeManualBtn: $("inc-mode-manual"),
-    autofillPane: $("inc-autofill-pane"),
-    manualPane: $("inc-manual-pane"),
-    saveBtn: $("inc-save-btn"),
-    textArea: $("inc-autofill-text"),
-    dropzone: $("inc-autofill-dropzone"),
-    fileInput: $("inc-autofill-file"),
-    browseBtn: $("inc-autofill-browse-btn"),
-    chipSlot: $("inc-autofill-chip-slot"),
-    statusEl: $("inc-autofill-status"),
-    submitBtn: $("inc-autofill-submit-btn"),
-    bannerEl: $("inc-autofill-banner"),
-    bannerTextEl: $("inc-autofill-banner-text"),
-    firstManualField: $("inc-label"),
-    applyExtraction: (ext) => {
-      const list = Array.isArray(ext.suggested_income) ? ext.suggested_income : [];
-      if (!list.length) {
-        return { ok: false, emptyMessage: "No income lines detected — try a clearer W-2/1099 snippet or switch to Manual." };
-      }
-      const item = list[0];
-      const filled = [];
-      const catSel = $("inc-cat");
-      if (item.category && Array.from(catSel.options).some((o) => o.value === item.category)) {
-        catSel.value = item.category;
-        filled.push(catSel);
-      }
-      if (item.label) {
-        $("inc-label").value = item.label;
-        filled.push($("inc-label"));
-      }
-      const payer = item.payer || ext.issuer || "";
-      if (payer) {
-        $("inc-payer").value = payer;
-        filled.push($("inc-payer"));
-      }
-      if (item.amount_usd !== undefined && item.amount_usd !== null) {
-        $("inc-amount").value = String(item.amount_usd);
-        filled.push($("inc-amount"));
-      }
-      const srcSel = $("inc-state-src");
-      if (item.state_source && Array.from(srcSel.options).some((o) => o.value === item.state_source)) {
-        srcSel.value = item.state_source;
-        filled.push(srcSel);
-      } else {
-        srcSel.value = "auto";
-      }
-      $("inc-date").value = item.event_date || "";
-      if (item.event_date) filled.push($("inc-date"));
-      $("inc-fed-wh").value = String(item.fed_withheld_usd ?? 0);
-      $("inc-ca-wh").value = String(item.ca_withheld_usd ?? 0);
-      $("inc-ny-wh").value = String(item.ny_withheld_usd ?? 0);
-      $("inc-nyc-wh").value = String(item.nyc_withheld_usd ?? 0);
-      if (Number(item.fed_withheld_usd || 0) > 0) filled.push($("inc-fed-wh"));
-      if (Number(item.ca_withheld_usd || 0) > 0) filled.push($("inc-ca-wh"));
-      if (Number(item.ny_withheld_usd || 0) > 0) filled.push($("inc-ny-wh"));
-      if (Number(item.nyc_withheld_usd || 0) > 0) filled.push($("inc-nyc-wh"));
-      const memo = item.memo || ext.notes || "";
-      $("inc-memo").value = memo;
-      if (memo) filled.push($("inc-memo"));
-      return {
-        ok: true,
-        filledFields: filled,
-        focusTarget: $("inc-label"),
-        bannerMessage: list.length > 1
-          ? `Autofilled 1st of ${list.length} income lines — review & save (use Documents tab for multi-form packets)`
-          : "Autofilled — review & save",
-      };
-    },
-  });
-
-  createEntryAutofillController({
-    key: "deduction",
-    entryKind: "deduction",
-    dialog: $("deduction-dialog"),
-    modeAutofillBtn: $("ded-mode-autofill"),
-    modeManualBtn: $("ded-mode-manual"),
-    autofillPane: $("ded-autofill-pane"),
-    manualPane: $("ded-manual-pane"),
-    saveBtn: $("ded-save-btn"),
-    textArea: $("ded-autofill-text"),
-    dropzone: $("ded-autofill-dropzone"),
-    fileInput: $("ded-autofill-file"),
-    browseBtn: $("ded-autofill-browse-btn"),
-    chipSlot: $("ded-autofill-chip-slot"),
-    statusEl: $("ded-autofill-status"),
-    submitBtn: $("ded-autofill-submit-btn"),
-    bannerEl: $("ded-autofill-banner"),
-    bannerTextEl: $("ded-autofill-banner-text"),
-    firstManualField: $("ded-label"),
-    applyExtraction: (ext) => {
-      const list = Array.isArray(ext.suggested_deductions) ? ext.suggested_deductions : [];
-      if (!list.length) {
-        return { ok: false, emptyMessage: "No deduction details detected — try a clearer receipt/1098 or switch to Manual." };
-      }
-      const item = list[0];
-      const filled = [];
-      const catSel = $("ded-cat");
-      if (item.category && Array.from(catSel.options).some((o) => o.value === item.category)) {
-        catSel.value = item.category;
-        filled.push(catSel);
-      }
-      if (item.label) {
-        $("ded-label").value = item.label;
-        filled.push($("ded-label"));
-      }
-      const recipient = item.recipient || ext.issuer || "";
-      if (recipient) {
-        $("ded-recipient").value = recipient;
-        filled.push($("ded-recipient"));
-      }
-      if (item.amount_usd !== undefined && item.amount_usd !== null) {
-        $("ded-amount").value = String(item.amount_usd);
-        filled.push($("ded-amount"));
-      }
-      if (item.cost_basis_usd !== undefined && item.cost_basis_usd !== null) {
-        $("ded-basis").value = String(item.cost_basis_usd);
-        filled.push($("ded-basis"));
-      } else {
-        $("ded-basis").value = "";
-      }
-      $("ded-date").value = item.event_date || "";
-      if (item.event_date) filled.push($("ded-date"));
-      $("ded-verified").checked = item.receipt_verified !== false;
-      const memo = item.memo || ext.notes || "";
-      $("ded-memo").value = memo;
-      if (memo) filled.push($("ded-memo"));
-      return {
-        ok: true,
-        filledFields: filled,
-        focusTarget: $("ded-label"),
-        bannerMessage: list.length > 1
-          ? `Autofilled 1st of ${list.length} deductions — review & save`
-          : "Autofilled — review & save",
-      };
-    },
-  });
-
-  createEntryAutofillController({
-    key: "payment",
-    entryKind: "payment",
-    dialog: $("payment-dialog"),
-    modeAutofillBtn: $("pay-mode-autofill"),
-    modeManualBtn: $("pay-mode-manual"),
-    autofillPane: $("pay-autofill-pane"),
-    manualPane: $("pay-manual-pane"),
-    saveBtn: $("pay-save-btn"),
-    textArea: $("pay-autofill-text"),
-    dropzone: $("pay-autofill-dropzone"),
-    fileInput: $("pay-autofill-file"),
-    browseBtn: $("pay-autofill-browse-btn"),
-    chipSlot: $("pay-autofill-chip-slot"),
-    statusEl: $("pay-autofill-status"),
-    submitBtn: $("pay-autofill-submit-btn"),
-    bannerEl: $("pay-autofill-banner"),
-    bannerTextEl: $("pay-autofill-banner-text"),
-    firstManualField: $("pay-amount"),
-    applyExtraction: (ext) => {
-      const list = Array.isArray(ext.suggested_payments) ? ext.suggested_payments : [];
-      if (!list.length) {
-        return { ok: false, emptyMessage: "No payment confirmation detected — try clearer text/screenshot or switch to Manual." };
-      }
-      const item = list[0];
-      const filled = [];
-      const yr = String(item.tax_year || ext.tax_year || state.taxYear);
-      const yrSel = $("pay-year");
-      if (!Array.from(yrSel.options).some((o) => o.value === yr)) {
-        const opt = document.createElement("option");
-        opt.value = yr;
-        opt.textContent = `${yr} Tax Year`;
-        yrSel.prepend(opt);
-      }
-      yrSel.value = yr;
-      filled.push(yrSel);
-      const jurSel = $("pay-jur");
-      if (item.jurisdiction && Array.from(jurSel.options).some((o) => o.value === item.jurisdiction)) {
-        jurSel.value = item.jurisdiction;
-        filled.push(jurSel);
-      }
-      const typeSel = $("pay-type");
-      if (item.payment_type && Array.from(typeSel.options).some((o) => o.value === item.payment_type)) {
-        typeSel.value = item.payment_type;
-        filled.push(typeSel);
-      }
-      $("pay-date").value = item.pay_date || "";
-      if (item.pay_date) filled.push($("pay-date"));
-      if (item.amount_usd !== undefined && item.amount_usd !== null) {
-        $("pay-amount").value = String(item.amount_usd);
-        filled.push($("pay-amount"));
-      }
-      const memo = item.memo || ext.notes || "";
-      $("pay-memo").value = memo;
-      if (memo) filled.push($("pay-memo"));
-      return {
-        ok: true,
-        filledFields: filled,
-        focusTarget: $("pay-amount"),
-        bannerMessage: list.length > 1
-          ? `Autofilled 1st of ${list.length} detected payments — review & save (use Documents tab for multi-row history)`
-          : "Autofilled — review & save",
-      };
-    },
-  });
+  // Wire shared [Robot Autofill | Manual] modal controllers (Income, Deduction, Payment, Side Entity)
+  wireAutofillModals();
 
   // Income Modal
   const openIncome = () => {
     $("income-form").reset();
-    entryModalControllers.income?.reset("autofill");
-    $("income-dialog").showModal();
+    autofillControllers.income?.reset();
+    autofillControllers.income?.open({ mode: "autofill" });
     requestAnimationFrame(() => $("inc-autofill-text")?.focus());
   };
   $("add-income-btn").addEventListener("click", openIncome);
@@ -2801,16 +2330,16 @@ function bindEvents() {
         memo: $("inc-memo").value.trim(),
       },
     });
-    $("income-dialog").close();
+    closeDialog($("income-dialog"));
     await loadOverview();
-    showToast("Income item saved.");
+    showToast("Income item saved.", { tone: "ok" });
   });
 
   // Deduction Modal
   $("add-deduction-btn").addEventListener("click", () => {
     $("deduction-form").reset();
-    entryModalControllers.deduction?.reset("autofill");
-    $("deduction-dialog").showModal();
+    autofillControllers.deduction?.reset();
+    autofillControllers.deduction?.open({ mode: "autofill" });
     requestAnimationFrame(() => $("ded-autofill-text")?.focus());
   });
   $("deduction-form").addEventListener("submit", async (e) => {
@@ -2830,9 +2359,9 @@ function bindEvents() {
         memo: $("ded-memo").value.trim(),
       },
     });
-    $("deduction-dialog").close();
+    closeDialog($("deduction-dialog"));
     await loadOverview();
-    showToast("Deduction saved.");
+    showToast("Deduction saved.", { tone: "ok" });
   });
 
   // Payment Modal (Add + Edit / Reassign Year)
@@ -2855,20 +2384,20 @@ function bindEvents() {
       });
       state.data = res.state;
       renderAll();
-      $("payment-dialog").close();
-      showToast(targetYr !== state.taxYear ? `Payment moved to ${targetYr}.` : "Tax payment updated.");
+      closeDialog($("payment-dialog"));
+      showToast(targetYr !== state.taxYear ? `Payment moved to ${targetYr}.` : "Tax payment updated.", { tone: "ok" });
     } else {
       await api("/api/payments", { method: "POST", body: payload });
-      $("payment-dialog").close();
+      closeDialog($("payment-dialog"));
       await loadOverview();
-      showToast(targetYr !== state.taxYear ? `Tax payment logged under ${targetYr}.` : "Tax payment logged.");
+      showToast(targetYr !== state.taxYear ? `Tax payment logged under ${targetYr}.` : "Tax payment logged.", { tone: "ok" });
     }
   });
 
   // Expected Document Modal + Dropzone
   $("add-doc-btn").addEventListener("click", () => {
     $("doc-form").reset();
-    $("doc-dialog").showModal();
+    openDialog($("doc-dialog"));
   });
   $("doc-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -2883,7 +2412,7 @@ function bindEvents() {
         notes: $("doc-notes").value.trim(),
       },
     });
-    $("doc-dialog").close();
+    closeDialog($("doc-dialog"));
     await loadOverview();
   });
 
@@ -2944,6 +2473,7 @@ function bindEvents() {
       showToast(
         `Imported ${imp.return_year} return (${imp.income_added} income, ${imp.deductions_added} deductions)` +
         (imp.seeded_next_year ? ` and seeded ${imp.seeded_next_year} safe harbor.` : "."),
+        { tone: "ok" },
       );
       return;
     }
@@ -2973,7 +2503,7 @@ function bindEvents() {
     if (incAdded) parts.push(`${incAdded} income`);
     if (dedAdded) parts.push(`${dedAdded} deduction`);
     if (payAdded) parts.push(`${payAdded} payment${payAdded === 1 ? "" : "s"} (${Array.from(payYears).sort().join(", ")})`);
-    showToast(parts.length ? `Imported ${parts.join(", ")}.` : "Imported extracted form lines.");
+    showToast(parts.length ? `Imported ${parts.join(", ")}.` : "Imported extracted form lines.", { tone: "ok" });
   });
 
   // Profile Save
@@ -3002,10 +2532,10 @@ function bindEvents() {
       },
     });
     renderAll();
-    showToast("Tax profile updated.");
+    showToast("Tax profile updated.", { tone: "ok" });
   });
 
-  // Checklist Modal (Add / Edit / Schedule Due Date)
+  // Checklist Modal
   $("add-checklist-btn").addEventListener("click", () => openChecklistModal(null));
   $("checklist-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -3018,12 +2548,12 @@ function bindEvents() {
     };
     if (state.editingChecklistId) {
       await api(`/api/move-checklist/${state.editingChecklistId}`, { method: "PATCH", body: payload });
-      showToast("Checklist task updated.");
+      showToast("Checklist task updated.", { tone: "ok" });
     } else {
       await api("/api/move-checklist", { method: "POST", body: payload });
-      showToast("Checklist task added.");
+      showToast("Checklist task added.", { tone: "ok" });
     }
-    $("checklist-dialog").close();
+    closeDialog($("checklist-dialog"));
     await loadOverview();
   });
 
@@ -3049,9 +2579,9 @@ function bindEvents() {
     } else {
       await api("/api/entities", { method: "POST", body });
     }
-    $("entity-dialog").close();
+    closeDialog($("entity-dialog"));
     await loadOverview();
-    showToast("Side entity saved.");
+    showToast("Side entity saved.", { tone: "ok" });
   });
 
   // DAF Bunching Simulator
@@ -3114,7 +2644,7 @@ function bindEvents() {
     const name = `What-If (${params.extra_ltcg_usd ? `LTCG ${fmtUsd(params.extra_ltcg_usd)} ` : ""}${params.extra_daf_stock_usd ? `DAF ${fmtUsd(params.extra_daf_stock_usd)} ` : ""}${params.residency_mode || state.taxYear})`.trim();
     await api("/api/scenarios", { method: "POST", body: { tax_year: state.taxYear, name, params } });
     await loadOverview();
-    showToast("Scenario saved.");
+    showToast("Scenario saved.", { tone: "ok" });
   });
 
   $("print-packet-btn").addEventListener("click", () => window.print());
@@ -3129,7 +2659,7 @@ function bindEvents() {
   $("ask-advisor-bunch-btn").addEventListener("click", () => openAdvisorWithPrompt("Compare bunching 3 years of appreciated stock into my DAF in California vs. after moving to NYC, factoring in the 2026 0.5% AGI floor and NY IT-196 clawbacks."));
   $("ask-advisor-whatif-btn").addEventListener("click", () => openAdvisorWithPrompt("Analyze whether I should realize capital gains or do a Roth conversion before vs. after moving from California to NYC."));
 
-  // Advisor Controls
+  // Advisor Controls & Shared Composer (IME guard + HTML table paste before image paste)
   $("chat-new-btn").addEventListener("click", async () => {
     const res = await api("/api/chat/threads", { method: "POST" });
     state.activeThreadId = res.thread.id;
@@ -3141,32 +2671,41 @@ function bindEvents() {
   });
   $("chat-delete-thread-btn").addEventListener("click", async () => {
     if (!state.activeThreadId) return;
-    if (await openConfirm("Delete Thread", "Delete this advisor conversation permanently?", "Delete")) {
+    const ok = await confirmDialog({
+      title: "Delete Thread",
+      message: "Delete this advisor conversation permanently?",
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (ok) {
       await api(`/api/chat/threads/${state.activeThreadId}`, { method: "DELETE" });
       state.activeThreadId = "";
       await loadAdvisorThreads();
     }
   });
   $("chat-cancel-btn").addEventListener("click", () => api("/api/chat/cancel", { method: "POST" }).catch(() => {}));
-  $("advisor-form").addEventListener("submit", (e) => { e.preventDefault(); sendAdvisorMessage(); });
 
   const chatIn = $("advisor-input");
-  setAutofillOff(chatIn);
-  chatIn.addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      sendAdvisorMessage();
-    }
+  disableAutofill(chatIn);
+  initChatComposer({
+    textarea: chatIn,
+    form: $("advisor-form"),
+    onSubmit: () => sendAdvisorMessage(),
+    onPasteFiles: (files) => uploadChatAttachments(files),
+    onTablePaste: (md) => {
+      const start = chatIn.selectionStart ?? chatIn.value.length;
+      const end = chatIn.selectionEnd ?? start;
+      const before = chatIn.value.slice(0, start);
+      const prefix = start > 0 && !before.endsWith("\n") ? "\n" : "";
+      const insert = `${prefix}${md}\n`;
+      chatIn.value = before + insert + chatIn.value.slice(end);
+      const pos = start + insert.length;
+      chatIn.setSelectionRange(pos, pos);
+      chatIn.dispatchEvent(new Event("input", { bubbles: true }));
+      showToast("Formatted pasted table as Markdown");
+    },
   });
-  if (!CSS.supports("field-sizing", "content")) {
-    chatIn.addEventListener("input", () => {
-      chatIn.style.height = "auto";
-      chatIn.style.height = `${Math.min(chatIn.scrollHeight, 220)}px`;
-    });
-  }
 
-  // Screenshot paste, attach button, and drag-drop into AI Advisor (matching Study Studio)
   $("chat-attach-btn").addEventListener("click", () => $("chat-file-input").click());
   $("chat-file-input").addEventListener("change", async (e) => {
     const files = e.target.files;
@@ -3174,48 +2713,15 @@ function bindEvents() {
     e.target.value = "";
   });
 
-  const handleAdvisorPaste = async (event) => {
-    const items = Array.from(event.clipboardData?.items || []);
-    const files = [];
-    for (const item of items) {
-      if (item.kind === "file") {
-        const f = item.getAsFile();
-        if (f) files.push(f);
-      }
-    }
-    if (files.length === 0 && event.clipboardData?.files?.length) {
-      files.push(...Array.from(event.clipboardData.files));
-    }
-
-    // Prioritize HTML <table> -> Markdown when pasting spreadsheet cells with bitmap fallback
-    const hasOnlyImageFallbacks = files.every((f) => (f.type || "").startsWith("image/"));
-    if (event.currentTarget === chatIn && (files.length === 0 || hasOnlyImageFallbacks)) {
-      const html = event.clipboardData?.getData("text/html") || "";
-      const mdTable = htmlTableToMarkdown(html);
-      if (mdTable) {
-        event.preventDefault();
-        const start = chatIn.selectionStart ?? chatIn.value.length;
-        const end = chatIn.selectionEnd ?? chatIn.value.length;
-        const before = chatIn.value.slice(0, start);
-        const prefix = start > 0 && !before.endsWith("\n") ? "\n" : "";
-        const insert = `${prefix}${mdTable}\n`;
-        chatIn.value = before + insert + chatIn.value.slice(end);
-        const pos = start + insert.length;
-        chatIn.selectionStart = chatIn.selectionEnd = pos;
-        showToast("Formatted pasted table as Markdown");
-        return;
-      }
-    }
-
-    if (files.length > 0) {
-      event.preventDefault();
-      await uploadChatAttachments(files);
-    }
-  };
-  chatIn.addEventListener("paste", handleAdvisorPaste);
+  // Also accept screenshot paste anywhere in the advisor pane outside textarea
   $("advisor-pane").addEventListener("paste", (e) => {
-    if (e.target === chatIn) return;
-    handleAdvisorPaste(e);
+    if (e.target === chatIn || e.defaultPrevented) return;
+    const items = Array.from(e.clipboardData?.items || []);
+    const files = items.filter((it) => it.kind === "file").map((it) => it.getAsFile()).filter(Boolean);
+    if (files.length > 0) {
+      e.preventDefault();
+      uploadChatAttachments(files);
+    }
   });
 
   let advisorDragDepth = 0;
@@ -3244,7 +2750,7 @@ function bindEvents() {
     await uploadChatAttachments(e.dataTransfer.files);
   });
 
-  // Global Shortcuts
+  // Hash navigation & 1–5 tab shortcuts (Drawer & ? shortcuts handled by toolbox-ui!)
   window.addEventListener("hashchange", async () => {
     const prevYr = state.taxYear;
     readHash({ resetDefaults: true });
@@ -3254,37 +2760,11 @@ function bindEvents() {
 
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
-    const shortcutsDialog = $("shortcuts-dialog");
-    const openModal = document.querySelector("dialog:modal");
-    if (openModal) {
-      const tag = (e.target?.tagName || "").toLowerCase();
-      const typing = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
-      if (openModal === shortcutsDialog && !typing && !e.metaKey && !e.ctrlKey && !e.altKey && e.key === "?") {
-        e.preventDefault();
-        shortcutsDialog.close();
-      }
-      return;
-    }
-    if ((e.metaKey || e.ctrlKey) && e.key === ".") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-      return;
-    }
+    if (document.querySelector("dialog:modal")) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
     const tag = (e.target?.tagName || "").toLowerCase();
     if (tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable) return;
-
-    if (e.key === "Escape" && state.advisorOpen && window.matchMedia("(max-width: 960px)").matches) {
-      setAdvisorOpen(false);
-    } else if (e.key === "a") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-    } else if (e.key === "?") {
-      e.preventDefault();
-      if (shortcutsDialog) {
-        if (shortcutsDialog.open) shortcutsDialog.close();
-        else shortcutsDialog.showModal();
-      }
-    } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
+    if (["1", "2", "3", "4", "5"].includes(e.key)) {
       setActiveTab(VALID_TABS[Number(e.key) - 1]);
     }
   });
@@ -3293,26 +2773,50 @@ function bindEvents() {
 async function enterApp() {
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  renderSuiteSwitcher();
   readHash({ resetDefaults: false });
   setActiveTab(state.activeTab, { updateHash: true });
-  applyAdvisorLayout();
   await loadOverview();
-  if (state.advisorOpen) await loadAdvisorThreads();
+  if (advisorDrawer?.isOpen()) await loadAdvisorThreads();
 }
 
 async function boot() {
-  setupDialogBackdropFallback();
-  setupPopoverFallbacks();
-  setupAdvisorResizer();
-  bindEvents();
+  initPaneResizer({
+    resizer: $("advisor-resizer"),
+    container: $("workspace-layout"),
+    cssVar: "--advisor-width",
+    storageKey: "tax.advisorWidthPx",
+    minPx: 340,
+    maxRatio: 0.72,
+    minMainPx: 360,
+    defaultWidth: 500,
+  });
 
-  try {
-    const savedW = Number(localStorage.getItem("tax.advisorWidthPx"));
-    if (savedW >= 340) state.advisorWidthPx = savedW;
-    const isMobile = window.matchMedia("(max-width: 960px)").matches;
-    state.advisorOpen = !isMobile && localStorage.getItem("tax.advisorOpen") === "1";
-  } catch { /* ignore */ }
+  advisorDrawer = initAdvisorDrawer({
+    layout: $("workspace-layout"),
+    pane: $("advisor-pane"),
+    scrim: $("advisor-scrim"),
+    toggleBtn: $("toggle-advisor-btn"),
+    closeBtn: $("chat-close-btn"),
+    appShell: $("app-shell"),
+    storageKeyOpen: "tax.advisorOpen",
+    breakpointPx: 960,
+    onOpen: () => {
+      loadAdvisorThreads().catch(() => {});
+      $("advisor-input")?.focus();
+    },
+  });
+
+  shortcutsCtrl = initShortcutsDialog({
+    appShell: $("app-shell"),
+    shortcuts: [
+      { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Advisor (or press a)" },
+      { keys: ["1", "–", "5"], description: "Switch Tax Checkup sections" },
+      { keys: ["?"], description: "Toggle keyboard shortcuts" },
+      { keys: ["Esc"], description: "Close drawer or dialog" },
+    ],
+  });
+
+  bindEvents();
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
@@ -3324,13 +2828,11 @@ async function boot() {
     state.config = {};
   }
 
-  try {
-    const me = await api("/api/me");
-    state.user = me.user;
-    state.suite = me.suite;
-    if (me.config) state.config = me.config;
+  const bootData = await fetchBootstrap();
+  if (bootData.authenticated) {
+    applyBootstrap(bootData);
     await enterApp();
-  } catch {
+  } else {
     showAuthGate();
   }
 }

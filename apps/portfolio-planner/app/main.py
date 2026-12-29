@@ -9,15 +9,17 @@ import os
 import re
 import time
 from datetime import UTC, date, datetime
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import PortfolioAgentRunner
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id, normalize_symbol_key
@@ -43,12 +45,20 @@ from app.prompts import (
     extract_proposals_from_response,
     extract_statement_json,
 )
+from app.proposals import (
+    PortfolioProposalContext,
+    build_proposal_registry,
+    ensure_canonical_envelope,
+)
 from app.reminders import compute_review_status, generate_review_ics
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
-from toolbox_core.bridges import verify_internal_bridge_request
+from toolbox_core.bootstrap import register_bootstrap_routes
+from toolbox_core.bridges import BridgeHub, verify_internal_bridge_request
 from toolbox_core.config import touch_activity
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
 
 logger = logging.getLogger("portfolio_planner.main")
 
@@ -295,7 +305,92 @@ class ChatStreamRequest(BaseModel):
     attachments: list[dict[str, str]] = Field(default_factory=list)
 
 
+class BatchApplyProposalsRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+
+
+class DismissProposalsRequest(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+
+def _parse_bool_flag(raw: Any, *, default: bool = False) -> bool:
+    if raw is None or raw == "":
+        return default
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def _parse_upload_request(
+    request: Request,
+    *,
+    allow_json: bool = False,
+) -> tuple[dict[str, str], tuple[bytes, str, str] | None]:
+    """Parse multipart/form-data, x-www-form-urlencoded, or optional JSON without requiring python-multipart."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    fields: dict[str, str] = {}
+    uploaded_file: tuple[bytes, str, str] | None = None
+
+    if allow_json and ("application/json" in content_type or not content_type):
+        raw_body = await request.body()
+        if raw_body:
+            try:
+                body = json.loads(raw_body.decode("utf-8"))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+            if not isinstance(body, dict):
+                raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+            for k, v in body.items():
+                if v is not None:
+                    fields[str(k)] = str(v) if not isinstance(v, bool) else ("true" if v else "false")
+        return fields, None
+
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            for key, val in form.multi_items():
+                if hasattr(val, "read"):
+                    raw_filename = str(getattr(val, "filename", "") or "")
+                    raw_mime = str(getattr(val, "content_type", "") or "")
+                    if uploaded_file is None and (raw_filename or raw_mime or key in {"file", "image", "media"}):
+                        raw_bytes = await val.read()
+                        uploaded_file = (raw_bytes, raw_filename, raw_mime)
+                else:
+                    fields[str(key)] = str(val)
+            return fields, uploaded_file
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" not in str(exc):
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+            raw_body = await request.body()
+            if "multipart/form-data" in content_type:
+                raw_ct = request.headers.get("content-type") or ""
+                header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+                if msg.is_multipart():
+                    for part in msg.iter_parts():
+                        disp_name = (part.get_param("name", header="content-disposition") or "").strip()
+                        part_filename = part.get_filename() or ""
+                        payload = part.get_payload(decode=True) or b""
+                        if part_filename or disp_name.lower() in {"file", "image", "media"}:
+                            if uploaded_file is None:
+                                uploaded_file = (payload, part_filename, part.get_content_type() or "")
+                        elif disp_name:
+                            fields[disp_name] = payload.decode("utf-8", errors="replace")
+            else:
+                parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+                for k, vals in parsed.items():
+                    fields[k] = vals[0] if vals else ""
+            return fields, uploaded_file
+
+    raise HTTPException(
+        status_code=415,
+        detail="Unsupported Content-Type. Send multipart/form-data or application/json.",
+    )
 
 
 def _touch_activity(settings: Settings) -> None:
@@ -384,15 +479,22 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     db = Database(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
     market = MarketDataService(db, tiingo_api_key=cfg.tiingo_api_key)
-    runner = DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=10.0)
+    bridge_hub = BridgeHub("portfolio", settings=cfg)
+    runner = PortfolioAgentRunner(cfg, proposal_registry=proposal_registry, bridge_hub=bridge_hub)
     extractor = GeminiHoldingExtractor(cfg)
 
     app = FastAPI(title="Portfolio Planner", version="0.1.0")
     app.state.settings = cfg
     app.state.db = db
     app.state.market = market
+    app.state.proposal_registry = proposal_registry
+    app.state.bridge_hub = bridge_hub
     app.state.runner = runner
     app.state.extractor = extractor
+
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
 
     install_origin_csrf_middleware(app, get_allowed_origins=lambda: (cfg.portfolio_origin,))
 
@@ -551,17 +653,52 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         )
         return Response(content=svg, media_type="image/svg+xml")
 
+    @app.get("/manifest.json")
+    def web_manifest() -> FileResponse:
+        return FileResponse(
+            STATIC_DIR / "manifest.json",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/sw.js")
+    def service_worker() -> Response:
+        return sw_response(
+            "portfolio",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                static_url("icon.svg"),
+                static_url("styles.css"),
+                static_url("app.js"),
+                static_url("charts.js"),
+            ],
+            extra_routes_js=(
+                'self.__TOOLBOX_SW__.cacheableApiPaths = ['
+                '"/api/portfolio/overview", '
+                '"/api/rebalance/plans", '
+                '"/api/whatif/scenarios"'
+                "];"
+            ),
+        )
+
     @app.get("/", response_class=HTMLResponse)
     def index_page() -> HTMLResponse:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        ui_head = toolbox_ui_head_tags("portfolio", include_advisor=True, include_importmap=True)
         boot_json = json.dumps(_public_boot_config()).replace("</", "<\\/")
-        rendered = html.replace("__BOOT_CONFIG_JSON__", boot_json)
+        rendered = (
+            html.replace("<!-- TOOLBOX_UI_HEAD -->", ui_head)
+            .replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+            .replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+            .replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+            .replace("__BOOT_CONFIG_JSON__", boot_json)
+        )
         return HTMLResponse(
             content=rendered,
             headers={"Cache-Control": "no-store"},
         )
-
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     # ── Auth & Config ─────────────────────────────────────────────────────────
 
@@ -626,17 +763,33 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         response.delete_cookie(key=SESSION_COOKIE, path="/")
         return {"ok": True}
 
-    @app.get("/api/me")
-    def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    def _bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
         suite = _suite_for_user(user)
         return {
-            "user": user,
             "market_data_provider": market.primary_provider,
-            "suite": suite,
             "suite_apps": suite["suite_apps"],
             "wake_origin": suite["wake_origin"],
             "is_admin": suite["is_admin"],
         }
+
+    register_bootstrap_routes(
+        app,
+        app_key="portfolio",
+        get_current_user=get_current_user,
+        capabilities={
+            "advisor": True,
+            "pwa": True,
+            "feedback": True,
+            "gemini_extract": bool(cfg.gemini_api_key),
+            "market_data_provider": market.primary_provider,
+        },
+        suite_builder=_suite_for_user,
+        extra_builder=_bootstrap_extra,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
 
     @app.get("/api/market/treasury-curve")
     async def get_treasury_curve(
@@ -1013,11 +1166,6 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/holdings/extract-screenshot")
     async def extract_holding_screenshot(
         request: Request,
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
-        stage: bool = Form(default=False),
-        mode: str = Form(default="table"),
-        existing_account_id: str = Form(default=""),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         """Extract holding row(s) from pasted text and/or a brokerage screenshot/PDF via Gemini Helium."""
@@ -1027,20 +1175,25 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             if used >= limits["member_monthly_token_limit"]:
                 raise HTTPException(status_code=429, detail="Monthly AI token limit reached.")
 
-        clean_text = (text or "").strip()
+        fields, uploaded_file = await _parse_upload_request(request, allow_json=True)
+        clean_text = (fields.get("text") or "").strip()
+        stage = _parse_bool_flag(fields.get("stage"), default=False)
+        mode = (fields.get("mode") or "table").strip().lower()
+        existing_account_id = (fields.get("existing_account_id") or "").strip()
+
         img_bytes: bytes | None = None
         mime_type = ""
         orig_name = "pasted_text"
 
-        if file is not None:
-            raw_bytes = await file.read()
+        if uploaded_file is not None:
+            raw_bytes, raw_filename, raw_content_type = uploaded_file
             if raw_bytes or not clean_text:
-                orig_name = _safe_filename(file.filename or "screenshot.png")
+                orig_name = _safe_filename(raw_filename or "screenshot.png")
                 try:
                     img_bytes, mime_type = normalize_screenshot_bytes(
                         raw_bytes,
                         filename=orig_name,
-                        content_type=file.content_type or "",
+                        content_type=raw_content_type,
                     )
                 except ExtractionError as exc:
                     raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -1243,17 +1396,20 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/imports/upload")
     async def upload_statement(
-        file: UploadFile = File(...),
-        delete_raw_on_commit: bool = Form(default=True),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        raw_bytes = await file.read()
+        fields, uploaded_file = await _parse_upload_request(request, allow_json=False)
+        delete_raw_on_commit = _parse_bool_flag(fields.get("delete_raw_on_commit"), default=True)
+        if uploaded_file is None:
+            raise HTTPException(status_code=400, detail="Uploaded file is required.")
+        raw_bytes, raw_filename, _raw_mime = uploaded_file
         if not raw_bytes:
             raise HTTPException(status_code=400, detail="Uploaded file is empty.")
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Statement file exceeds 25 MB limit.")
 
-        orig_name = _safe_filename(file.filename or "statement")
+        orig_name = _safe_filename(raw_filename or "statement")
         ext = Path(orig_name).suffix.lower()
         stmt_dir = cfg.user_statements_dir(user["id"])
         stored_name = f"{new_id('raw')}_{orig_name}"
@@ -1974,16 +2130,19 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/chat/attachments")
     async def upload_chat_attachment(
-        file: UploadFile = File(...),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        raw_bytes = await file.read()
+        _fields, uploaded_file = await _parse_upload_request(request, allow_json=False)
+        if uploaded_file is None:
+            raise HTTPException(status_code=400, detail="Attachment file is required.")
+        raw_bytes, raw_filename, _raw_mime = uploaded_file
         if not raw_bytes:
             raise HTTPException(status_code=400, detail="Attachment is empty.")
         if len(raw_bytes) > MAX_UPLOAD_BYTES:
             raise HTTPException(status_code=413, detail="Attachment exceeds 25 MB limit.")
 
-        orig_name = _safe_filename(file.filename or "attachment.png")
+        orig_name = _safe_filename(raw_filename or "attachment.png")
         ext = Path(orig_name).suffix.lower()
         allowed_exts = {".png", ".jpg", ".jpeg", ".webp", ".heic", ".heif", ".txt", ".md", ".pdf", ".csv"}
         if ext not in allowed_exts:
@@ -2133,6 +2292,12 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             encoding="utf-8",
         )
 
+        runner.prepare_workspace(
+            ws_dir,
+            user_role=user["role"],
+            active_tab=str((body.context or {}).get("active_tab") or ""),
+        )
+
         async def _event_gen():
             yield _sse("user_message", {"message": user_msg})
             steps: list[dict[str, Any]] = []
@@ -2141,6 +2306,7 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
             conv_id = thread.get("agy_conversation_id") or ""
             active_model = model
             final_text = ""
+            pre_parsed_proposals: list[dict[str, Any]] = []
             error_text = ""
             usage: dict[str, Any] = {}
             duration = 0.0
@@ -2171,6 +2337,8 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                         yield _sse("delta", {"text": safe_delta})
                     if prop_ev:
                         yield _sse("proposal_building", prop_ev)
+                elif kind == "proposal_building":
+                    yield _sse("proposal_building", {"titles": list(ev.get("titles") or [])})
                 elif kind == "step":
                     steps.append(ev["step"])
                     yield _sse("step", {"step": ev["step"]})
@@ -2181,7 +2349,11 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                     if ev.get("conversation_id"):
                         conv_id = ev["conversation_id"]
                         db.update_thread_conversation_id(user["id"], thread["id"], conv_id)
+                    if ev.get("model"):
+                        active_model = str(ev["model"])
                     final_text = ev.get("response") or "".join(chunks)
+                    if isinstance(ev.get("proposals"), list) and ev["proposals"]:
+                        pre_parsed_proposals = list(ev["proposals"])
                     error_text = ev.get("error") or error_text
                     usage = ev.get("usage") or {}
                     duration = float(ev.get("duration_seconds") or 0.0)
@@ -2206,13 +2378,15 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                 yield _sse("delta", {"text": tail})
 
             clean_md, parsed_proposals = extract_proposals_from_response(final_text)
+            if not parsed_proposals and pre_parsed_proposals:
+                parsed_proposals = [ensure_canonical_envelope(p) for p in pre_parsed_proposals]
             asst_msg = db.add_chat_message(
                 user["id"],
                 thread["id"],
                 role="assistant",
                 content=clean_md or final_text,
                 steps=steps,
-                context={"model": active_model},
+                context={"model": active_model, "duration_seconds": duration},
             )
             saved_proposals = []
             for p in parsed_proposals:
@@ -2221,16 +2395,29 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
                         user["id"],
                         thread_id=thread["id"],
                         message_id=asst_msg["id"],
-                        proposal_type=p["proposal_type"],
+                        proposal_type=p.get("action") or p.get("proposal_type", ""),
                         title=p["title"],
                         summary=p["summary"],
                         payload=p["payload"],
+                        meta=p.get("meta") if isinstance(p.get("meta"), dict) else {},
                     )
                 )
             asst_msg["proposals"] = saved_proposals
-            yield _sse("done", {"message": asst_msg, "duration_seconds": duration})
+            yield _sse("done", {"message": asst_msg, "model": active_model, "duration_seconds": duration})
 
-        return StreamingResponse(_event_gen(), media_type="text/event-stream")
+        return StreamingResponse(
+            _event_gen(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    def _proposal_ctx(request: Request, user_id: str, summary: str = "") -> PortfolioProposalContext:
+        return PortfolioProposalContext(
+            user_id=user_id,
+            db=db,
+            today_iso=today_iso_in_tz(resolve_request_tz(request)),
+            proposal_summary=summary,
+        )
 
     @app.post("/api/chat/proposals/{proposal_id}/apply")
     def apply_chat_proposal(
@@ -2240,122 +2427,120 @@ def create_portfolio_app(settings: Settings | None = None) -> FastAPI:
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
         if prop["status"] == "applied":
-            return {"proposal": prop, "already_applied": True}
+            return {"ok": True, "proposal": prop, "already_applied": True}
 
-        ptype = prop["proposal_type"]
-        payload = prop["payload"]
-        applied_result: dict[str, Any] = {}
+        envelope = ensure_canonical_envelope(prop)
+        ctx = _proposal_ctx(request, user["id"], summary=str(prop.get("summary") or ""))
+        try:
+            res = proposal_registry.apply_one(envelope, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        if ptype == "update_targets":
-            buckets_in = payload.get("buckets") or []
-            if not buckets_in:
-                raise HTTPException(status_code=400, detail="Proposal has no buckets.")
-            applied_result["target_buckets"] = db.replace_target_buckets(user["id"], buckets_in)
+        updated_prop = db.update_chat_proposal_envelope(user["id"], proposal_id, res["proposal"])
+        assert updated_prop is not None
+        return {
+            "ok": True,
+            "proposal": updated_prop,
+            "result": dict(res.get("data") or {}),
+            "summary": res.get("summary", ""),
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+        }
 
-        elif ptype == "update_policy":
-            applied_result["policy"] = db.update_policy(user["id"], payload)
+    @app.post("/api/chat/proposals/batch-apply")
+    @app.post("/api/advisor/proposals/batch-apply")
+    def batch_apply_chat_proposals(
+        request: Request,
+        body: BatchApplyProposalsRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        targets: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for raw_pid in body.proposal_ids:
+            pid = str(raw_pid or "").strip()
+            if not pid or pid in seen:
+                continue
+            seen.add(pid)
+            prop = db.get_chat_proposal(user["id"], pid)
+            if prop:
+                targets.append(ensure_canonical_envelope(prop))
+        if not targets:
+            raise HTTPException(status_code=400, detail="No proposals provided to apply.")
 
-        elif ptype == "classify_holding":
-            buckets = db.list_target_buckets(user["id"])
-            by_slug = {b["slug"].lower(): b["id"] for b in buckets}
-            raw_splits = payload.get("splits") or []
-            resolved_splits = []
-            for sp in raw_splits:
-                bid = sp.get("bucket_id") or by_slug.get(str(sp.get("bucket_slug") or "").lower())
-                if bid and float(sp.get("weight_pct") or 0) > 0:
-                    resolved_splits.append({"bucket_id": bid, "weight_pct": float(sp["weight_pct"])})
-            if not resolved_splits:
-                raise HTTPException(status_code=400, detail="Could not resolve bucket IDs for look-through splits.")
-            applied_result["classification"] = db.upsert_classification(
-                user["id"],
-                symbol_key=str(payload.get("symbol_key") or "").upper(),
-                display_name=str(payload.get("display_name") or ""),
-                asset_kind=str(payload.get("asset_kind") or "etf"),
-                splits=resolved_splits,
-                expense_ratio_pct=payload.get("expense_ratio_pct"),
-                sector=str(payload.get("sector") or ""),
-                source="ai",
-            )
+        ctx = _proposal_ctx(request, user["id"])
+        batch_res = proposal_registry.apply_batch(targets, context=ctx)
+        persisted_applied: list[dict[str, Any]] = []
+        for prop_env in batch_res.get("applied") or []:
+            saved = db.update_chat_proposal_envelope(user["id"], str(prop_env["id"]), prop_env)
+            persisted_applied.append(saved or prop_env)
+        for prop_env in batch_res.get("failed") or []:
+            if isinstance(prop_env, dict) and prop_env.get("id"):
+                db.update_chat_proposal_envelope(user["id"], str(prop_env["id"]), prop_env)
+        batch_res["applied"] = persisted_applied
+        return batch_res
 
-        elif ptype == "create_whatif":
-            applied_result["scenario"] = db.save_whatif_scenario(user["id"], payload)
+    @app.post("/api/chat/proposals/{proposal_id}/undo")
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def undo_chat_proposal(
+        request: Request,
+        proposal_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        prop = db.get_chat_proposal(user["id"], proposal_id)
+        if not prop:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        envelope = ensure_canonical_envelope(prop)
+        ctx = _proposal_ctx(request, user["id"])
+        try:
+            res = proposal_registry.undo_applied(envelope, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        elif ptype == "add_rebalance_action":
-            plans = db.list_rebalance_plans(user["id"])
-            plan = next((p for p in plans if p["status"] == "active"), None)
-            if not plan:
-                plan = db.create_rebalance_plan(
-                    user["id"],
-                    title=f"{today_iso_in_tz(resolve_request_tz(request))} — Advisor Action Checklist",
-                    mode="full_tax_aware",
-                    new_cash_usd=0.0,
-                    min_trade_usd=250.0,
-                    pricing_mode="statement",
-                    summary={"notes": ["Created from AI Advisor proposal."]},
-                    actions=[],
-                )
-            acc = db.get_account(user["id"], payload.get("account_id", "")) if payload.get("account_id") else None
-            applied_result["action"] = db.add_action_to_plan(
-                user["id"],
-                plan["id"],
-                {
-                    "account_id": acc["id"] if acc else None,
-                    "account_name": acc["name"] if acc else str(payload.get("account_name") or "Brokerage"),
-                    "institution": acc["institution"] if acc else str(payload.get("institution") or ""),
-                    "tax_bucket": acc["tax_bucket"] if acc else str(payload.get("tax_bucket") or "taxable"),
-                    "action": str(payload.get("action") or "buy"),
-                    "ticker": str(payload.get("ticker") or "").upper(),
-                    "bucket_name": str(payload.get("bucket_name") or ""),
-                    "amount_usd": float(payload.get("amount_usd") or 0.0),
-                    "rationale": str(payload.get("rationale") or prop["summary"]),
-                    "tax_note": str(payload.get("tax_note") or ""),
-                    "notes": str(payload.get("notes") or ""),
-                },
-            )
-        elif ptype == "update_rebalance_action":
-            action_id = str(payload.get("action_id") or "").strip()
-            if not action_id:
-                raise HTTPException(status_code=400, detail="Proposal is missing action_id.")
-            patch: dict[str, Any] = {}
-            for k in ("ticker", "action", "amount_usd", "rationale", "tax_note", "bucket_name", "notes", "is_completed", "executed_amount_usd"):
-                if k in payload and payload[k] is not None:
-                    patch[k] = payload[k]
-            if payload.get("account_id"):
-                acc = db.get_account(user["id"], str(payload["account_id"]))
-                if acc:
-                    patch["account_id"] = acc["id"]
-                    patch["account_name"] = acc["name"]
-                    patch["institution"] = acc["institution"]
-                    patch["tax_bucket"] = acc["tax_bucket"]
-            updated_act = db.update_rebalance_action(user["id"], action_id, patch)
-            if not updated_act:
-                raise HTTPException(status_code=404, detail="Checklist action item not found.")
-            applied_result["action"] = updated_act
-        elif ptype == "remove_rebalance_action":
-            raw_ids: list[str] = []
-            if payload.get("action_id"):
-                raw_ids.append(str(payload["action_id"]).strip())
-            if isinstance(payload.get("action_ids"), list):
-                raw_ids.extend(str(x).strip() for x in payload["action_ids"] if str(x).strip())
-            unique_ids = list(dict.fromkeys(i for i in raw_ids if i))
-            if not unique_ids:
-                raise HTTPException(status_code=400, detail="Proposal is missing action_id or action_ids.")
-            removed = [aid for aid in unique_ids if db.delete_rebalance_action(user["id"], aid)]
-            if not removed:
-                raise HTTPException(status_code=404, detail="Checklist action item(s) not found (may already be removed).")
-            applied_result["removed_action_ids"] = removed
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported proposal type: {ptype}")
+        updated_prop = db.update_chat_proposal_envelope(user["id"], proposal_id, res["proposal"])
+        assert updated_prop is not None
+        return {
+            "ok": True,
+            "proposal": updated_prop,
+            "summary": res.get("summary", ""),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
 
-        updated_prop = db.mark_chat_proposal(user["id"], proposal_id, "applied")
-        return {"proposal": updated_prop, "result": applied_result}
+    @app.post("/api/chat/proposals/dismiss")
+    @app.post("/api/advisor/proposals/dismiss")
+    def batch_dismiss_chat_proposals(
+        body: DismissProposalsRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            prop = db.get_chat_proposal(user["id"], pid)
+            if not prop or prop.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(ensure_canonical_envelope(prop), reason=body.reason)
+            updated = db.update_chat_proposal_envelope(user["id"], pid, res["proposal"])
+            dismissed.append(updated or res["proposal"])
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
 
     @app.post("/api/chat/proposals/{proposal_id}/dismiss")
     def dismiss_chat_proposal(proposal_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        updated = db.mark_chat_proposal(user["id"], proposal_id, "dismissed")
+        prop = db.get_chat_proposal(user["id"], proposal_id)
+        if not prop:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        res = proposal_registry.dismiss_one(ensure_canonical_envelope(prop))
+        updated = db.update_chat_proposal_envelope(user["id"], proposal_id, res["proposal"])
         if not updated:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"proposal": updated}
+        return {"ok": True, "proposal": updated}
 
     # ── Optional Sample Portfolio Loader (great for trying out the UI!) ───────
 

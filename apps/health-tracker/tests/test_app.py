@@ -562,12 +562,11 @@ def test_suite_switcher_allowlist_and_auth_me(tmp_path: Path) -> None:
     assert [a["key"] for a in member_suite["suite_apps"]] == ["study", "health"]
     assert member_suite["is_admin"] is False
 
-    # HTTP /api/auth/me: unauthenticated MUST NOT expose suite; authenticated MUST expose authorized suite
+    # HTTP /api/auth/me & /api/bootstrap: unauthenticated MUST return strict 401; authenticated MUST expose authorized suite
     app = create_health_app(make_settings(tmp_path, allowlist_path=allow_dir / "health.json"), runner=FakeRunner())
     anon_client = TestClient(app)
-    anon_me = anon_client.get("/api/auth/me").json()
-    assert anon_me["authenticated"] is False
-    assert "suite" not in anon_me
+    for auth_path in ("/api/auth/me", "/api/bootstrap", "/api/me"):
+        assert anon_client.get(auth_path).status_code == 401
 
     member_client = TestClient(app)
     _login(member_client, "member@example.com")
@@ -650,9 +649,13 @@ def test_streaming_proposal_sanitizer_and_zero_leak_sse(tmp_path: Path) -> None:
     assert "```health-plan" in fp_text
     assert fp2 is not None and fp2["building"] is False and fp2["count"] == 0
 
-    # Verify collapsed desktop grid uses single minmax(0, 1fr) track (never 0px 0px collapse bug)
-    styles_css = (Path(__file__).resolve().parents[1] / "app" / "static" / "styles.css").read_text(encoding="utf-8")
-    assert ".workspace-layout.advisor-collapsed {\n  grid-template-columns: minmax(0, 1fr);\n}" in styles_css
+    # Verify collapsed desktop grid uses single minmax(0, 1fr) track (never 0px 0px collapse bug) via shared chassis
+    from toolbox_core.ui import UI_STATIC_DIR
+
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+    assert ".workspace-layout.advisor-collapsed {\n    grid-template-columns: minmax(0, 1fr);\n  }" in advisor_css
+    index_html = (Path(__file__).resolve().parents[1] / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "<!-- TOOLBOX_UI_HEAD -->" in index_html
 
     # 2. Integration SSE zero-leak on BOTH Advisor Chat AND Weekly Review
     class ChunkedFakeRunner(FakeRunner):
@@ -956,8 +959,9 @@ def test_stage2_patch_edits_filters_and_dom_id_integrity(tmp_path: Path) -> None
     assert 'hInput.max = toMetric ? "243" : "96";' in app_js
     flush_fn_start = app_js.index("async function flushPendingDeletesNow()")
     flush_fn_body = app_js[flush_fn_start : flush_fn_start + 350]
-    assert flush_fn_body.index("pendingDeletes.clear();") < flush_fn_body.index("_activeToastDismiss()")
-    assert app_js.count('if ($("app-shell")?.hidden) return;') >= 2
+    assert flush_fn_body.index("pendingDeletes.clear();") < flush_fn_body.index("flushPendingUndoCommits(")
+    assert 'if ($("app-shell")?.hidden) return;' in app_js
+    assert app_js.count('appShell: $("app-shell")') >= 2
 
 
 def test_med_photo_extract_endpoint_and_fallback(tmp_path: Path) -> None:
@@ -1083,26 +1087,36 @@ def test_med_photo_extract_endpoint_and_fallback(tmp_path: Path) -> None:
     assert r_txt.json()["extracted"]["name"] == "Metformin"
 
 
-def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
+def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) -> None:
+    from toolbox_core.ui import UI_STATIC_DIR
+
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
     charts_js = (static_dir / "charts.js").read_text(encoding="utf-8")
-    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    shared_components_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
 
-    # Cache busting & SW v38 sync
-    assert '/static/styles.css?v=30"' in html
-    assert '/static/app.js?v=28"' in html
-    assert 'from "./charts.js?v=4"' in app_js
-    assert 'from "./offline_queue.js?v=2"' in app_js
-    assert 'SHELL_CACHE = "health-tracker-shell-v38"' in sw_js
+    # Zero manual ?v= strings; content-hashed /static/v/ and /_toolbox/ui/v/ via dynamic index + /sw.js
+    assert "<!-- TOOLBOX_UI_HEAD -->" in html
+    assert "?v=" not in html
+    assert "?v=" not in app_js
+    assert not (static_dir / "sw.js").exists()
+    assert not (static_dir / "markdown.js").exists()
+    assert 'from "./charts.js"' in app_js
+    assert 'from "./offline_queue.js"' in app_js
+
+    client = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner()))
+    rendered_html = client.get("/").text
+    assert "/_toolbox/ui/v/" in rendered_html
+    assert "/static/v/" in rendered_html
+    sw_js = client.get("/sw.js").text
+    assert "sw-runtime.js" in sw_js
     for asset in (
-        '"/static/styles.css?v=30"',
-        '"/static/markdown.js?v=3"',
-        '"/static/offline_queue.js?v=2"',
-        '"/static/charts.js?v=4"',
-        '"/static/app.js?v=28"',
+        "styles.css",
+        "offline_queue.js",
+        "charts.js",
+        "app.js",
         '"/static/icon-192.png"',
         '"/static/badge-96.png"',
     ):
@@ -1115,26 +1129,24 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     assert settings_html.index('id="push-card"') < settings_html.index('id="profile-form"')
     assert "#panel-settings" in css
     assert '"settings"' in app_js
-    # Chromium text-box-trim anonymous-flex-item guard for text-only buttons
-    assert ".btn:not(.btn-icon):not(:has(*))" in css
-    assert "align-content: center;" in css
+    # Chromium text-box-trim anonymous-flex-item guard for text-only buttons in shared chassis
+    assert ".btn:not(.btn-icon)" in shared_components_css
+    assert "align-content: center;" in shared_components_css
 
-    # Canonical single-row topbar (left robot AI toggle + right Suite & Account menu), timeframe in Trends tab
-    assert 'id="suite-shortcuts-btn"' in html
+    # Canonical single-row topbar (left robot AI toggle + right <tb-suite-menu>), timeframe in Trends tab
     assert 'id="shortcuts-dialog"' in html
-    assert 'id="suite-logout-btn"' in html
     assert 'id="suite-advisor-btn"' not in html
     topbar_html = html[html.index('<header class="topbar') : html.index("</header>")]
     assert "brand-mark" not in topbar_html
     assert 'id="toggle-advisor-btn"' in topbar_html
-    assert 'id="suite-switcher-btn"' in topbar_html
+    assert "<tb-suite-menu" in topbar_html
     assert 'id="user-pill"' not in topbar_html
     assert 'id="logout-btn"' not in topbar_html
     assert 'id="days-select"' not in topbar_html
     trends_html = html[html.index('id="panel-trends"') : html.index('id="panel-meds"')]
     assert 'id="days-select"' in trends_html
 
-    # Multi-file Omni-Log, canonical [ 🤖 Autofill | Manual ] modal toggles, glucose option, inline marker legend
+    # Multi-file Omni-Log, canonical [ Autofill | Manual ] modal toggles, glucose option, inline marker legend
     assert 'id="omni-file-input" accept="image/*,.pdf" multiple' in html
     for toggle_id in ('id="mf-mode-toggle"', 'id="lf-mode-toggle"', 'id="if-mode-toggle"', 'id="pf-mode-toggle"'):
         assert toggle_id in html
@@ -1149,7 +1161,7 @@ def test_stage3_static_cache_multifile_and_interactive_charts() -> None:
     assert 'svgEl("title"' not in charts_js
     assert "stage.clientWidth" in charts_js and "tooltip.offsetWidth" in charts_js
     assert "translateX(-50%)" not in css[css.index(".chart-tooltip") : css.index(".chart-tooltip") + 450]
-    assert ".autofilled-flash" in css
+    assert ".tb-autofilled" in shared_components_css
     assert "htmlTableToMarkdown" in app_js
 
 
@@ -1326,32 +1338,34 @@ def test_bp_omni_log_fast_path_ai_sanitization_and_null_guards(tmp_path: Path) -
 def test_main_pane_tabs_bar_flex_shrink_guard() -> None:
     import re
 
-    styles_css = (Path(__file__).resolve().parents[1] / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    from toolbox_core.ui import UI_STATIC_DIR
 
-    tabs_match = re.search(r"(?m)^\.tabs-bar\s*\{([^}]*)\}", styles_css)
-    assert tabs_match, ".tabs-bar rule missing in styles.css"
+    styles_css = (Path(__file__).resolve().parents[1] / "app" / "static" / "styles.css").read_text(encoding="utf-8")
+    comp_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+
+    # D5-A: single sticky .tabs-bar-wrap (no double-sticky .tabs-bar) + flex-shrink guard in shared chassis
+    wrap_match = re.search(r"(?m)^\s*\.tabs-bar-wrap,\s*\.tb-tabs-wrap\s*\{([^}]*)\}", comp_css)
+    assert wrap_match, ".tabs-bar-wrap rule missing in shared components.css"
+    for decl in ("position: sticky;", "top: 0;", "flex-shrink: 0;"):
+        assert decl in wrap_match.group(1), f"Missing {decl!r} in .tabs-bar-wrap"
+
+    tabs_match = re.search(r"(?m)^\s*\.tabs-bar,\s*\.tb-tabs\s*\{([^}]*)\}", comp_css)
+    assert tabs_match, ".tabs-bar rule missing in shared components.css"
     tabs_block = tabs_match.group(1)
-    for decl in (
-        "position: sticky;",
-        "top: 0;",
-        "z-index: 10;",
-        "flex: 0 0 auto;",
-        "flex-shrink: 0;",
-        "overflow-x: auto;",
-        "overflow-y: hidden;",
-        "scroll-snap-type: inline proximity;",
-    ):
+    assert "position: sticky;" not in tabs_block
+    for decl in ("flex-shrink: 0;", "overflow-x: auto;", "scroll-snap-type: inline proximity;"):
         assert decl in tabs_block, f"Missing {decl!r} in .tabs-bar"
 
-    tab_btn_match = re.search(r'(?m)^\.tabs-bar \[role="tab"\]\s*\{([^}]*)\}', styles_css)
-    assert tab_btn_match, '.tabs-bar [role="tab"] rule missing in styles.css'
+    tab_btn_match = re.search(r'(?m)\.tabs-bar \[role="tab"\][^{]*\{([^}]*)\}', comp_css)
+    assert tab_btn_match, '.tabs-bar [role="tab"] rule missing in shared components.css'
     assert "flex: none;" in tab_btn_match.group(1)
 
-    main_children_match = re.search(r"(?m)^\.workspace-main > \*,\s*\.main-pane > \*\s*\{([^}]*)\}", styles_css)
-    assert main_children_match, ".workspace-main > *, .main-pane > * rule missing in styles.css"
+    main_children_match = re.search(r"(?m)^\s*\.workspace-main > \*,\s*\.main-pane > \*\s*\{([^}]*)\}", advisor_css)
+    assert main_children_match, ".workspace-main > *, .main-pane > * rule missing in shared advisor.css"
     assert "flex-shrink: 0;" in main_children_match.group(1)
 
-    banner_match = re.search(r"(?m)^\.alert-banner, \.sample-banner\s*\{([^}]*)\}", styles_css)
+    banner_match = re.search(r"(?m)^\s*\.alert-banner,\s*\.sample-banner\s*\{([^}]*)\}", styles_css)
     assert banner_match, ".alert-banner, .sample-banner rule missing in styles.css"
     assert "flex-shrink: 0;" in banner_match.group(1)
 
@@ -1380,7 +1394,7 @@ def test_timeline_editorial_badges_muted_tags_and_sleep_pluralization() -> None:
     assert 'cleanTags.join(" · ")' in rt_body
 
     # CSS contract for uniform compact editorial badges & muted tags
-    badge_match = re.search(r"(?m)^\.tl-type-badge\s*\{([^}]*)\}", styles_css)
+    badge_match = re.search(r"(?m)^\s*\.tl-type-badge\s*\{([^}]*)\}", styles_css)
     assert badge_match, ".tl-type-badge rule missing in styles.css"
     badge_block = badge_match.group(1)
     for decl in (
@@ -1518,9 +1532,10 @@ def test_h1_frequent_entries_and_quick_relog_undo(tmp_path: Path) -> None:
 
 
 def test_h2_clinical_bp_aha_stage_delta_and_am_pm_series(tmp_path: Path) -> None:
-    from datetime import date, timedelta
+    from datetime import timedelta
 
     from app.analytics import classify_bp_aha
+    from app.tz import today_in_tz
 
     assert classify_bp_aha(None, 78) is None
     assert classify_bp_aha(116, 74) == {"stage": "Normal", "tone": "ok"}
@@ -1535,7 +1550,7 @@ def test_h2_clinical_bp_aha_stage_delta_and_am_pm_series(tmp_path: Path) -> None
     client = TestClient(app)
     _login(client)
 
-    today = date.today()
+    today = today_in_tz("UTC")
     # Prior weeks (days 10-20 ago): higher BP (~138/88)
     for d_ago in range(10, 20):
         ds = (today - timedelta(days=d_ago)).isoformat()
@@ -1578,13 +1593,13 @@ def test_h2_clinical_bp_aha_stage_delta_and_am_pm_series(tmp_path: Path) -> None
 
 
 def test_h4_daily_guardrails_kpi_fields(tmp_path: Path) -> None:
-    from datetime import date
+    from app.tz import today_in_tz
 
     app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
     client = TestClient(app)
     _login(client)
 
-    today = date.today().isoformat()
+    today = today_in_tz("UTC").isoformat()
     client.post(
         "/api/entries",
         json={
@@ -1628,13 +1643,13 @@ def test_h4_daily_guardrails_kpi_fields(tmp_path: Path) -> None:
 
 
 def test_h5_per_med_event_id_undo_prn_and_recent_events(tmp_path: Path) -> None:
-    from datetime import date
+    from app.tz import today_in_tz
 
     app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
     client = TestClient(app)
     _login(client)
 
-    today = date.today().isoformat()
+    today = today_in_tz("UTC").isoformat()
     m1 = client.post("/api/meds", json={"name": "Amlodipine", "dose": "5 mg", "schedule_slot": "morning"}).json()
     m2 = client.post("/api/meds", json={"name": "Vitamin D3", "dose": "2000 IU", "schedule_slot": "morning"}).json()
     m_prn = client.post("/api/meds", json={"name": "Ibuprofen", "dose": "200 mg", "schedule_slot": "prn"}).json()
@@ -1721,10 +1736,15 @@ def test_h1_to_h7_static_contract_and_ui_wiring() -> None:
     assert 'if (lastPointerType === "touch") return;' in charts_js
     assert "renderMiniSparkline" in app_js
 
-    # Zero native popup regressions & zero font: inherit on inputs
+    # Zero native popup regressions & zero font: inherit on inputs (iOS anti-zoom via shared base.css)
+    from toolbox_core.testing import audit_ios_antizoom_css
+    from toolbox_core.ui import UI_STATIC_DIR
+
     for bad in ("window.confirm(", "window.prompt(", "window.alert("):
         assert bad not in app_js
-    input_rule = css[css.index("input, textarea, select {") : css.index("input:user-invalid")]
+    assert audit_ios_antizoom_css(static_dir) == []
+    base_css = (UI_STATIC_DIR / "base.css").read_text(encoding="utf-8")
+    input_rule = base_css[base_css.index("/* Universal iOS Safari Anti-Zoom Guard") : base_css.index("@media (pointer: fine)")]
     assert "font: inherit;" not in input_rule
     assert "font-family: inherit;" in input_rule
 
@@ -1764,7 +1784,7 @@ def test_meds_and_checkin_editorial_polish() -> None:
     assert "Done this week" not in ms_body
 
     # CSS contract: rectangular 6px chips, 6px check-in buttons, 44px coarse targets, dot status colors
-    chip_match = re.search(r"(?m)^\.med-chip\s*\{([^}]*)\}", css)
+    chip_match = re.search(r"(?m)^\s*\.med-chip\s*\{([^}]*)\}", css)
     assert chip_match, ".med-chip rule missing in styles.css"
     chip_block = chip_match.group(1)
     assert "border-radius: 6px;" in chip_block
@@ -1772,14 +1792,14 @@ def test_meds_and_checkin_editorial_polish() -> None:
     assert "padding: 0.25rem 0.6rem;" in chip_block
     assert "font-size: 0.82rem;" in chip_block
 
-    rating_match = re.search(r"(?m)^\.rating-pills button\s*\{([^}]*)\}", css)
+    rating_match = re.search(r"(?m)^\s*\.rating-pills button\s*\{([^}]*)\}", css)
     assert rating_match, ".rating-pills button rule missing in styles.css"
     assert "border-radius: 6px;" in rating_match.group(1)
     assert "border-radius: 50%;" not in rating_match.group(1)
 
     assert '.tl-type-badge[data-med-status="taken"] .tl-type-dot' in css
     assert '.tl-type-badge[data-med-status="due"] .tl-type-dot' in css
-    assert ".med-chip,\n  .med-action-btn {\n    min-block-size: 44px;\n  }" in css
+    assert re.search(r"\.med-chip,\s*\.med-action-btn\s*\{\s*min-block-size:\s*44px;\s*\}", css)
 
     # Execute actual JS helpers in Node to verify clean non-redundant labels & status text
     helper_start = app_js.index("const MED_SCHEDULE_LABELS")
@@ -1821,57 +1841,59 @@ def test_editorial_badge_pill_system_and_lab_actions_nowrap() -> None:
     import re
     import subprocess
 
+    from toolbox_core.ui import UI_STATIC_DIR
+
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    comp_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    tokens_css = (UI_STATIC_DIR / "tokens.css").read_text(encoding="utf-8")
 
-    # 1. Type A / B compact 6px editorial badges (zero bloated 999px / 0.42rem ovals)
+    # 1. Type A / B compact 6px editorial badges (via shared toolbox-ui chassis)
     assert "padding-block: 0.42rem;" not in css
-    pill_match = re.search(r"(?m)^\.pill\s*\{([^}]*)\}", css)
-    assert pill_match, ".pill rule missing in styles.css"
+    pill_match = re.search(r"(?m)\.badge,\s*\.tb-badge,\s*\.pill\s*\{([^}]*)\}", comp_css)
+    assert pill_match, ".pill rule missing in shared components.css"
     pill_block = pill_match.group(1)
     for decl in (
-        "border-radius: 6px;",
+        "border-radius: var(--radius-xs);",
         "font-size: 0.75rem;",
         "font-weight: 600;",
         "line-height: 1.2;",
         "padding: 0.2rem 0.5rem;",
-        "min-height: auto;",
         "white-space: nowrap;",
     ):
-        assert decl in pill_block, f"Missing {decl!r} in .pill"
+        assert decl in pill_block, f"Missing {decl!r} in shared .pill"
     assert "border-radius: 999px;" not in pill_block
+    assert "--radius-xs: 6px;" in tokens_css
+    assert "color-mix(in oklab, var(--ok) 12%, var(--surface))" in tokens_css
+    assert "color-mix(in oklab, var(--warm) 12%, var(--surface))" in tokens_css
+    assert "color-mix(in oklab, var(--danger) 12%, var(--surface))" in tokens_css
 
     for cls in (".pill-ok", ".pill-warn", ".pill-danger", ".pill-accent"):
-        m = re.search(rf"(?m)^{re.escape(cls)}\s*\{{([^}}]*)\}}", css)
-        assert m, f"{cls} missing in styles.css"
-        blk = m.group(1)
-        assert "12%, var(--surface)" in blk, f"{cls} must use restrained 12% surface tint"
-        assert "32%, var(--border)" in blk, f"{cls} must use restrained 32% border tint"
+        assert cls in comp_css, f"{cls} missing in shared components.css"
 
-    # Interactive pills & chips use crisp 6px radius (not 999px)
-    for sel in (".step-chip", ".model-pill", ".tag-chip", ".filter-pills button", ".frequent-chip", ".segmented-pills button"):
-        m = re.search(rf"(?m)^{re.escape(sel)}\s*\{{([^}}]*)\}}", css)
+    # Interactive chips use crisp 6px radius (not 999px)
+    for sel in (".step-chip", ".frequent-chip"):
+        m = re.search(rf"(?m)^\s*{re.escape(sel)}\s*\{{([^}}]*)\}}", css)
         assert m, f"{sel} missing in styles.css"
         assert "border-radius: 6px;" in m.group(1), f"{sel} must use border-radius: 6px"
         assert "border-radius: 999px;" not in m.group(1), f"{sel} must not use 999px"
 
-    # Type C compact numeric counter keeps 999px + 0.7rem + 0.12rem 0.4rem + 0.22rem trimmed
-    tab_match = re.search(r"(?m)^\.tab-badge\s*\{([^}]*)\}", css)
-    assert tab_match, ".tab-badge missing in styles.css"
-    for decl in ("border-radius: 999px;", "font-size: 0.7rem;", "padding: 0.12rem 0.4rem;"):
-        assert decl in tab_match.group(1)
+    # Type C optically dead-center numeric counter in shared components.css
+    count_match = re.search(r"(?m)\.tb-count,\s*\.tab-badge,\s*\.count-pill\s*\{([^}]*)\}", comp_css)
+    assert count_match, ".tb-count / .tab-badge rule missing in shared components.css"
+    for decl in ("display: inline-grid;", "place-items: center;", "border-radius: 999px;"):
+        assert decl in count_match.group(1)
 
     # Optical trim rules inside @supports (text-box: trim-both cap alphabetic)
-    assert "padding-block: 0.28rem;" in css
-    assert "padding-block: 0.22rem;" in css
-    assert ".pill > span" in css
+    assert "padding-block: 0.28rem;" in comp_css
+    assert ".pill:has(*) > span:not(.truncate)" in comp_css
     assert ".tl-type-label" in css
 
     # 2. Labs table action cell never wraps vertically
     assert 'tdAct.className = "lab-actions";' in app_js
     assert 'actWrap.className = "lab-actions-group";' in app_js
-    act_group = re.search(r"(?m)^\.lab-actions-group\s*\{([^}]*)\}", css)
+    act_group = re.search(r"(?m)^\s*\.lab-actions-group\s*\{([^}]*)\}", css)
     assert act_group, ".lab-actions-group missing in styles.css"
     for decl in (
         "display: flex;",
@@ -1976,10 +1998,12 @@ def test_sodium_guardrail_high_sodium_day_fix(tmp_path: Path) -> None:
     assert series[d_unquant]["high_sodium_day"] is True
 
     # End-to-end API KPI check
+    from app.tz import today_in_tz
+
     app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
     client = TestClient(app)
     _login(client)
-    today_s = date.today().isoformat()
+    today_s = today_in_tz("UTC").isoformat()
     client.post(
         "/api/entries",
         json={
@@ -2334,10 +2358,13 @@ def test_ideas_backlog_and_protocols_crud_proposals_and_legacy_migration(tmp_pat
     assert started.json()["status"] == "testing"
 
     # Promoting an older Idea -> Testing via Edit modal (PATCH status='testing' without start_date) resets start_date to today!
-    from datetime import date, timedelta
+    from datetime import timedelta
 
-    old_start = (date.today() - timedelta(days=30)).isoformat()
-    old_end = (date.today() - timedelta(days=9)).isoformat()  # 21-day planned length
+    from app.tz import today_in_tz
+
+    today_utc = today_in_tz("UTC")
+    old_start = (today_utc - timedelta(days=30)).isoformat()
+    old_end = (today_utc - timedelta(days=9)).isoformat()  # 21-day planned length
     stale_idea = client.post(
         "/api/interventions",
         json={
@@ -2349,10 +2376,10 @@ def test_ideas_backlog_and_protocols_crud_proposals_and_legacy_migration(tmp_pat
         },
     ).json()
     promoted = client.patch(f"/api/interventions/{stale_idea['id']}", json={"status": "testing"}).json()
-    today_iso = date.today().isoformat()
+    today_iso = today_utc.isoformat()
     assert promoted["status"] == "testing"
     assert promoted["start_date"] == today_iso
-    assert promoted["planned_end_date"] == (date.today() + timedelta(days=21)).isoformat()
+    assert promoted["planned_end_date"] == (today_utc + timedelta(days=21)).isoformat()
     dash_promoted = client.get("/api/dashboard?days=30").json()
     eval_promoted = next(i for i in dash_promoted["interventions"] if i["id"] == stale_idea["id"])
     assert eval_promoted["days_active"] == 1
@@ -2865,14 +2892,18 @@ def test_android_web_share_target_manifest_sw_and_fallback(tmp_path: Path) -> No
     assert get_fb.headers["location"] == "/#tab=today"
 
     # 3. Service Worker intercepts POST /share-target, stamps share time, guards CSRF, and cleans cache on logout
+    from toolbox_core.ui import UI_STATIC_DIR
+
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
-    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
+    sw_js = client.get("/sw.js").text
+    sw_runtime = (UI_STATIC_DIR / "sw-runtime.js").read_text(encoding="utf-8")
     oq_js = (static_dir / "offline_queue.js").read_text(encoding="utf-8")
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
     html = (static_dir / "index.html").read_text(encoding="utf-8")
 
     assert 'const SHARE_CACHE = "health-tracker-share-v1"' in sw_js
-    assert "new Set([SHELL_CACHE, DATA_CACHE, SHARE_CACHE])" in sw_js
+    assert "extraKeepCaches = [SHARE_CACHE]" in sw_js
+    assert "cfg.extraKeepCaches" in sw_runtime
     assert "caches.delete(SHARE_CACHE)" in sw_js
     assert 'req.method === "POST" && url.pathname === "/share-target"' in sw_js
     assert "isCrossSiteShareAttempt" in sw_js
@@ -3036,9 +3067,10 @@ def test_custom_prompt_override_and_sandbox_isolation(tmp_path: Path, monkeypatc
     assert not (iso_dir / "conversation_summaries.db").exists()
 
 
-def test_evening_push_rundown_formatter_and_sw_self_heal() -> None:
+def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None:
     from app.analytics import build_evening_push_rundown
     from app.prompts import build_daily_checkin_prompt
+    from toolbox_core.ui import UI_STATIC_DIR
 
     prompt_no_energy = build_daily_checkin_prompt(
         profile={"goals_text": "Stay steady", "health_notes": ""},
@@ -3098,9 +3130,11 @@ def test_evening_push_rundown_formatter_and_sw_self_heal() -> None:
     assert "3 meals" in done_energy_msg
 
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
-    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
+    sw_js = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner())).get("/sw.js").text
+    sw_runtime = (UI_STATIC_DIR / "sw-runtime.js").read_text(encoding="utf-8")
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
-    assert 'addEventListener("pushsubscriptionchange"' in sw_js
+    assert 'addEventListener("pushsubscriptionchange"' in sw_runtime
+    assert "onPushSubscriptionChange" in sw_js
     assert "subscribeFreshPushEndpoint" in app_js
     assert "subIdForEndpoint" in app_js
 
@@ -3289,12 +3323,15 @@ def test_multimodal_extract_endpoints_labs_interventions_protocols_and_svg_close
     assert "## Warmup" in p_body["extracted"]["body"]
 
     # 4. Canonical close-button SVG audit & zero triple-class leftovers
+    from toolbox_core.ui import UI_STATIC_DIR
+
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     assert audit_close_button_glyphs(static_dir) == []
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
+    comp_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
     assert "btn btn-icon icon-btn" not in html
-    assert ".btn-chip-close" in css
+    assert ".btn-chip-close" in comp_css
     assert ".omni-chip-remove {" not in css
     assert 'id="upload-lab-pdf-btn"' in html
 

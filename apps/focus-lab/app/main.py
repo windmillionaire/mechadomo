@@ -6,16 +6,19 @@ import io
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
 from datetime import date, timedelta
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerCoachRunner
+from app.agent_runner import DockerCoachRunner, FocusAgentRunner
 from app.analytics import (
     CONTEXT_TAG_LABELS,
     ENERGY_LABELS,
@@ -29,14 +32,24 @@ from app.analytics import (
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.catalog import CATALOG_BY_KEY, EFFORTS, EXPERIMENT_CATALOG, GOALS, deal_experiments, normalize_effort
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import VALID_MED_EVENTS, FocusDB, new_id, slugify_tag, utc_now_iso
+from app.db import VALID_MED_EVENTS, FocusDB, new_id, utc_now_iso
 from app.extractor import MAX_EXTRACT_BYTES, FocusExtractor
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
+from app.proposals import FocusProposalContext, build_proposal_registry
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_sse_event
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError, resolve_media_mime
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
+from toolbox_core.ui import (
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
 logger = logging.getLogger("focus.main")
 
@@ -205,8 +218,103 @@ class AdvisorChatRequest(BaseModel):
     active_tab: str = ""
 
 
+class ApplyProposalPayload(BaseModel):
+    proposal_id: str = ""
+    id: str = ""
+    action: str = ""
+    action_type: str = ""
+    title: str = ""
+    summary: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class BatchApplyProposalsPayload(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+    proposals: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DismissProposalsPayload(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
+async def _parse_extract_request(
+    request: Request,
+    *,
+    empty_detail: str,
+) -> tuple[bytes, str, str, str, str]:
+    """Parse JSON, form-urlencoded, or multipart extract requests (stdlib fallback if python-multipart absent)."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    text = ""
+    mode = "experiment"
+    file_bytes = b""
+    mime_type = ""
+    filename = ""
+
+    if "application/json" in content_type or not content_type:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+        text = str(body.get("text") or "")
+        mode = str(body.get("mode") or "experiment")
+    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            text = str(form.get("text") or "")
+            mode = str(form.get("mode") or "experiment")
+            upload = form.get("file") or form.get("image") or form.get("media")
+            if upload is not None and hasattr(upload, "read"):
+                filename = str(getattr(upload, "filename", "") or "")
+                raw_ct = str(getattr(upload, "content_type", "") or "")
+                raw_data = await upload.read()
+                if raw_data:
+                    if len(raw_data) > MAX_EXTRACT_BYTES:
+                        raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
+                    file_bytes = bytes(raw_data)
+                    mime_type = resolve_media_mime(raw_ct, filename)
+        except (RuntimeError, AssertionError):
+            raw_body = await request.body()
+            if "application/x-www-form-urlencoded" in content_type:
+                parsed_qs = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+                text = (parsed_qs.get("text") or [""])[0]
+                mode = (parsed_qs.get("mode") or ["experiment"])[0]
+            else:
+                raw_ct_hdr = request.headers.get("content-type") or ""
+                msg = BytesParser(policy=email_default_policy).parsebytes(
+                    f"Content-Type: {raw_ct_hdr}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+                    + raw_body
+                )
+                for part in msg.iter_parts():
+                    field_name = part.get_param("name", header="content-disposition")
+                    if not field_name:
+                        continue
+                    part_filename = part.get_filename()
+                    part_bytes = part.get_payload(decode=True) or b""
+                    if part_filename or field_name in {"file", "image", "media"}:
+                        if part_bytes:
+                            if len(part_bytes) > MAX_EXTRACT_BYTES:
+                                raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.") from None
+                            file_bytes = part_bytes
+                            filename = str(part_filename or "")
+                            mime_type = resolve_media_mime(part.get_content_type() or "", filename)
+                    elif field_name == "text":
+                        text = part_bytes.decode("utf-8", errors="replace")
+                    elif field_name == "mode":
+                        mode = part_bytes.decode("utf-8", errors="replace")
+    else:
+        raise HTTPException(status_code=415, detail="Unsupported content type for extraction.")
+
+    if not file_bytes and not text.strip():
+        raise HTTPException(status_code=400, detail=empty_detail)
+    return file_bytes, mime_type, filename, text, mode
+
+
 def _sse_event(payload: dict[str, Any]) -> str:
-    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+    return format_sse_event(payload)
 
 
 def _validate_date(raw: str | None, fallback: str | None = None) -> str:
@@ -300,13 +408,15 @@ def _export_user_workspace(
 def create_focus_app(
     settings: Settings | None = None,
     *,
-    coach_runner: DockerCoachRunner | None = None,
+    coach_runner: DockerCoachRunner | Any | None = None,
     extractor: Any = None,
+    proposal_undo_window_seconds: float = 10.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = FocusDB(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
-    coach = coach_runner or DockerCoachRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    coach = coach_runner or FocusAgentRunner(cfg, proposal_registry=proposal_registry)
     ext = extractor or FocusExtractor(cfg)
 
     app = FastAPI(title="Focus Lab", docs_url=None, redoc_url=None)
@@ -319,7 +429,8 @@ def create_focus_app(
         ),
     )
     static_dir = Path(__file__).resolve().parent / "static"
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, static_dir)
 
     def _public_config() -> dict[str, Any]:
         return {
@@ -382,10 +493,15 @@ def create_focus_app(
         return healthz_response(wake_origin=cfg.wake_origin)
 
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(
-            static_dir / "index.html",
-            headers={"Cache-Control": "no-cache"},
+    def index() -> HTMLResponse:
+        head_tags = toolbox_ui_head_tags("focus", include_advisor=True, include_importmap=True)
+        raw_html = (static_dir / "index.html").read_text(encoding="utf-8")
+        rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+        rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        rendered = rendered.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        return HTMLResponse(
+            content=rendered,
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/manifest.json")
@@ -397,14 +513,27 @@ def create_focus_app(
         )
 
     @app.get("/sw.js")
-    def service_worker() -> FileResponse:
-        return FileResponse(
-            static_dir / "sw.js",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    def service_worker() -> Response:
+        return sw_response(
+            "focus",
+            app_static_dir=static_dir,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                static_url("styles.css"),
+                static_url("app.js"),
+                static_url("charts.js"),
+            ],
+            extra_routes_js=(
+                'self.__TOOLBOX_SW__.cacheableApiPaths = ['
+                '"/api/dashboard", "/api/pulses", "/api/catalog/deal", "/api/catalog/all", "/api/experiments"'
+                '];\n'
+                'self.__TOOLBOX_SW__.offlineHeader = "X-Focus-Offline-Cache";'
+            ),
         )
 
-    # ── Auth ─────────────────────────────────────────────────────────────────
+    # ── Auth & Canonical Bootstrap ───────────────────────────────────────────
 
     def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
         return get_suite_apps_for_user(
@@ -416,24 +545,31 @@ def create_focus_app(
             user_role=user.get("role", ""),
         )
 
-    @app.get("/api/auth/me")
-    def auth_me(request: Request) -> dict[str, Any]:
-        user = _resolve_session_user(request)
-        if user:
-            _touch_activity(cfg)
-            return {
-                "authenticated": True,
-                "user": {
-                    "id": user["id"],
-                    "email": user["email"],
-                    "name": user["name"],
-                    "picture": user["picture"],
-                    "role": user["role"],
-                },
-                "config": _public_config(),
-                "suite": _suite_for_user(user),
-            }
-        return {"authenticated": False, "user": None, "config": _public_config()}
+    def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "advisor": bool(cfg.gemini_api_key or cfg.admin_auth_mode == "antigravity"),
+            "extract": bool(cfg.gemini_api_key),
+            "offline": True,
+            "is_admin": str(user.get("role") or "") == "admin",
+        }
+
+    register_bootstrap_routes(
+        app,
+        app_key="focus",
+        get_current_user=_current_user,
+        suite_builder=_suite_for_user,
+        capabilities=_capabilities_for_user,
+        extra_builder=lambda _u: {"config": _public_config()},
+        also_auth_me=True,
+    )
+
+    @app.get("/api/public-config")
+    def public_config() -> dict[str, Any]:
+        return {
+            **_public_config(),
+            "app_key": "focus",
+            "app_name": "Focus Lab",
+        }
 
     @app.post("/api/auth/google")
     def auth_google(req: GoogleAuthRequest) -> JSONResponse:
@@ -818,25 +954,6 @@ def create_focus_app(
     def list_medications(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
         return {"medications": db.list_medications(user["id"])}
 
-    async def _read_extract_upload(
-        file: UploadFile | None,
-        text: str,
-        empty_detail: str,
-    ) -> tuple[bytes, str, str]:
-        file_bytes = b""
-        mime_type = ""
-        filename = ""
-        if file is not None and (file.filename or file.content_type):
-            filename = str(file.filename or "")
-            file_bytes = await file.read()
-            if len(file_bytes) > MAX_EXTRACT_BYTES:
-                raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
-            if file_bytes:
-                mime_type = resolve_media_mime(file.content_type or "", filename)
-        if not file_bytes and not text.strip():
-            raise HTTPException(status_code=400, detail=empty_detail)
-        return file_bytes, mime_type, filename
-
     @app.post("/api/medications")
     def create_medication(
         req: MedicationCreateRequest,
@@ -850,12 +967,11 @@ def create_focus_app(
 
     @app.post("/api/medications/extract")
     async def extract_medication_from_input(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename = await _read_extract_upload(
-            file, text, "Attach/paste a bottle photo or label text first."
+        file_bytes, mime_type, filename, text, _mode = await _parse_extract_request(
+            request, empty_detail="Attach/paste a bottle photo or label text first."
         )
         auth_mode = coach.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
@@ -1066,13 +1182,11 @@ def create_focus_app(
 
     @app.post("/api/experiments/extract")
     async def extract_experiment_from_input(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
-        mode: str = Form(default="experiment"),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename = await _read_extract_upload(
-            file, text, "Paste a therapy note, ADHD tip screenshot, or idea first."
+        file_bytes, mime_type, filename, text, mode = await _parse_extract_request(
+            request, empty_detail="Paste a therapy note, ADHD tip screenshot, or idea first."
         )
         auth_mode = coach.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
@@ -1373,7 +1487,8 @@ def create_focus_app(
         facet_config = db.get_facet_config(uid)
         user_tags = db.list_user_tags(uid)
         medications = db.list_medications(uid)
-        custom_prompt = load_custom_prompt(cfg.data_dir)
+        use_shared_runner = isinstance(coach, ToolboxAgentRunner)
+        custom_prompt = "" if use_shared_runner else load_custom_prompt(cfg.data_dir)
         prompt = build_advisor_prompt(
             user_message=req.message.strip(),
             profile=profile,
@@ -1388,7 +1503,64 @@ def create_focus_app(
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         turn_id = new_id("trn")
 
-        async def _stream():
+        async def _stream() -> AsyncIterator[str]:
+            if use_shared_runner:
+                try:
+                    async for ev in coach.stream_turn(
+                        user_id=uid,
+                        user_role=user["role"],
+                        scope_id=uid,
+                        workspace_dir=ws,
+                        prompt=prompt,
+                        conversation_id=str(th.get("conversation_id") or ""),
+                        model=model,
+                        effort=effort,
+                        active_tab=req.active_tab,
+                        is_followup=is_followup,
+                    ):
+                        if ev.get("type") == "done":
+                            clean_md = str(ev.get("clean_text") or ev.get("content") or "")
+                            raw_props = list(ev.get("proposals") or [])
+                            msg = db.add_message(
+                                uid,
+                                thread_id,
+                                role="assistant",
+                                content=clean_md,
+                                steps=list(ev.get("steps") or []),
+                                model=str(ev.get("model") or model),
+                            )
+                            db.update_thread(
+                                uid,
+                                thread_id,
+                                conversation_id=str(ev.get("conversation_id") or ""),
+                            )
+                            saved_props = (
+                                db.create_proposals(uid, thread_id, msg["id"], raw_props)
+                                if raw_props
+                                else []
+                            )
+                            db.record_usage(
+                                uid,
+                                workflow="advisor_chat",
+                                model=str(ev.get("model") or model),
+                                auth_mode=str(ev.get("auth_mode") or auth_mode),
+                                usage=ev.get("usage"),
+                            )
+                            yield _sse_event(
+                                {
+                                    **ev,
+                                    "type": "done",
+                                    "message": msg,
+                                    "proposals": saved_props,
+                                    "duration_seconds": ev.get("elapsed_s", ev.get("duration_seconds", 0)),
+                                }
+                            )
+                        else:
+                            yield _sse_event(ev)
+                except Exception as exc:
+                    yield _sse_event({"type": "error", "error": str(exc), "message": str(exc)})
+                return
+
             sanitizer = StreamingProposalSanitizer("focus-proposal")
             async for ev in coach.run_turn(
                 scope_key=uid,
@@ -1448,7 +1620,235 @@ def create_focus_app(
                 else:
                     yield _sse_event(ev)
 
-        return StreamingResponse(_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    def _proposal_ctx(
+        request: Request,
+        uid: str,
+        *,
+        fallback_title: str = "",
+        fallback_summary: str = "",
+    ) -> FocusProposalContext:
+        tz = _user_tz(request, uid)
+        return FocusProposalContext(
+            user_id=uid,
+            db=db,
+            today_str=today_iso_in_tz(tz),
+            fallback_title=fallback_title,
+            fallback_summary=fallback_summary,
+        )
+
+    def _apply_envelope_for_user(
+        request: Request,
+        uid: str,
+        envelope: dict[str, Any],
+        *,
+        persisted_id: str | None = None,
+    ) -> dict[str, Any]:
+        if envelope.get("status") == "applied":
+            existing_data = dict(envelope.get("applied_result") or {})
+            return {
+                "ok": True,
+                "action": str(envelope.get("action") or envelope.get("action_type") or ""),
+                "proposal": envelope,
+                "result": existing_data,
+                "summary": str(envelope.get("summary") or ""),
+                "undoable": bool(envelope.get("undo_payload") is not None),
+                "undo_window_seconds": float(proposal_registry.undo_window_seconds),
+                "refresh_hints": ["dashboard"],
+                **existing_data,
+            }
+
+        ctx = _proposal_ctx(
+            request,
+            uid,
+            fallback_title=str(envelope.get("title") or ""),
+            fallback_summary=str(envelope.get("summary") or ""),
+        )
+        try:
+            res = proposal_registry.apply_one(envelope, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        applied_prop = dict(res["proposal"])
+        applied_prop.setdefault("action_type", applied_prop["action"])
+        extra_data = dict(res.get("data") or {})
+        if persisted_id:
+            stored = db.update_proposal_envelope(
+                uid,
+                persisted_id,
+                applied_prop,
+                applied_result=extra_data,
+            )
+            if stored is not None:
+                applied_prop = stored
+        return {
+            "ok": True,
+            "action": applied_prop["action"],
+            "proposal": applied_prop,
+            "result": extra_data,
+            "summary": res.get("summary", ""),
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            **extra_data,
+        }
+
+    @app.post("/api/advisor/apply-proposal")
+    def apply_proposal_canonical(
+        request: Request,
+        body: ApplyProposalPayload,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        lookup_id = (body.proposal_id or body.id or "").strip()
+        stored = db.get_proposal(uid, lookup_id) if lookup_id else None
+        if stored is not None:
+            return _apply_envelope_for_user(request, uid, stored, persisted_id=stored["id"])
+
+        raw_action = (body.action or body.action_type or "").strip()
+        raw: dict[str, Any] = {"action": raw_action, "payload": body.payload or {}}
+        if lookup_id:
+            raw["id"] = lookup_id
+        if body.title.strip():
+            raw["title"] = body.title.strip()
+        if body.summary.strip():
+            raw["summary"] = body.summary.strip()
+        try:
+            envelope = normalize_proposal(raw)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return _apply_envelope_for_user(request, uid, envelope, persisted_id=None)
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def batch_apply_proposals(
+        request: Request,
+        body: BatchApplyProposalsPayload,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        targets: list[tuple[dict[str, Any], str | None]] = []
+        seen_ids: set[str] = set()
+        for pid in body.proposal_ids:
+            clean_pid = str(pid or "").strip()
+            if not clean_pid or clean_pid in seen_ids:
+                continue
+            found = db.get_proposal(uid, clean_pid)
+            if found is not None:
+                targets.append((found, found["id"]))
+                seen_ids.add(clean_pid)
+        for raw_prop in body.proposals:
+            if not isinstance(raw_prop, dict):
+                continue
+            pid = str(raw_prop.get("id") or "").strip()
+            if pid and pid in seen_ids:
+                continue
+            found = db.get_proposal(uid, pid) if pid else None
+            targets.append((found if found is not None else raw_prop, found["id"] if found else None))
+            if pid:
+                seen_ids.add(pid)
+
+        if not targets:
+            raise HTTPException(status_code=400, detail="No proposals provided to apply.")
+
+        applied: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        refresh_hints: list[str] = []
+        for env, persisted_id in targets:
+            ctx = _proposal_ctx(
+                request,
+                uid,
+                fallback_title=str(env.get("title") or ""),
+                fallback_summary=str(env.get("summary") or ""),
+            )
+            res = proposal_registry.apply_one(env, context=ctx, raise_on_error=False)
+            prop_out = dict(res["proposal"])
+            prop_out.setdefault("action_type", prop_out.get("action", ""))
+            extra_data = dict(res.get("data") or {})
+            if persisted_id:
+                stored = db.update_proposal_envelope(
+                    uid,
+                    persisted_id,
+                    prop_out,
+                    applied_result=extra_data if res.get("ok") else None,
+                )
+                if stored is not None:
+                    prop_out = stored
+            if res.get("ok"):
+                applied.append(prop_out)
+                for hint in res.get("refresh_hints") or []:
+                    if hint not in refresh_hints:
+                        refresh_hints.append(hint)
+            else:
+                failed.append(prop_out)
+
+        return {
+            "ok": len(failed) == 0,
+            "applied": applied,
+            "failed": failed,
+            "applied_count": len(applied),
+            "failed_count": len(failed),
+            "refresh_hints": refresh_hints,
+        }
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def dismiss_proposals_batch(
+        body: DismissProposalsPayload,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            stored = db.get_proposal(uid, pid)
+            if stored is None or stored.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(stored, reason=body.reason)
+            updated = db.update_proposal_envelope(uid, pid, res["proposal"], applied_result={})
+            dismissed.append(updated or res["proposal"])
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def undo_proposal(
+        request: Request,
+        proposal_id: str,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        stored = db.get_proposal(uid, proposal_id)
+        if not stored:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        ctx = _proposal_ctx(
+            request,
+            uid,
+            fallback_title=str(stored.get("title") or ""),
+            fallback_summary=str(stored.get("summary") or ""),
+        )
+        try:
+            res = proposal_registry.undo_applied(stored, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        updated = db.update_proposal_envelope(uid, proposal_id, res["proposal"]) or res["proposal"]
+        return {
+            "ok": True,
+            "proposal": updated,
+            "summary": res.get("summary", ""),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
     def apply_proposal(
@@ -1460,193 +1860,19 @@ def create_focus_app(
         prop = db.get_proposal(uid, proposal_id)
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        if prop["status"] == "applied":
-            return {"ok": True, "proposal": prop, "result": prop.get("applied_result", {})}
-
-        tz = _user_tz(request, uid)
-        today_fb = today_iso_in_tz(tz)
-        action = prop["action_type"]
-        payload = prop.get("payload") or {}
-        result: dict[str, Any] = {}
-
-        if action == "start_experiment":
-            ckey = str(payload.get("catalog_key") or "").strip()
-            tpl = CATALOG_BY_KEY.get(ckey) or next(
-                (i for i in db.list_custom_ideas(uid) if i["key"] == ckey),
-                {},
-            )
-            exp = db.create_experiment(
-                uid,
-                {
-                    "catalog_key": ckey if tpl else "",
-                    "title": str(payload.get("title") or tpl.get("title") or prop["title"]),
-                    "rule_text": str(payload.get("rule_text") or tpl.get("rule_text") or prop["summary"]),
-                    "why_it_helps": str(payload.get("why_it_helps") or tpl.get("why_it_helps") or ""),
-                    "goal": str(payload.get("goal") or tpl.get("goal") or "custom"),
-                    "effort": normalize_effort(payload.get("effort") or payload.get("lift") or tpl.get("effort") or "low"),
-                    "start_date": _validate_date(str(payload.get("start_date") or ""), fallback=today_fb),
-                    "target_days": int(payload.get("target_days") or 7),
-                },
-            )
-            result = {"experiment": exp}
-        elif action == "add_context_tag":
-            raw_list = payload.get("tags") if isinstance(payload.get("tags"), list) else [payload]
-            added_tags: list[dict[str, Any]] = []
-            for item in raw_list:
-                if isinstance(item, str):
-                    lbl, slg, cat = item, "", "context"
-                elif isinstance(item, dict):
-                    lbl = str(item.get("label") or item.get("tag") or item.get("slug") or prop["title"])
-                    slg = str(item.get("slug") or "")
-                    cat = str(item.get("category") or "context")
-                else:
-                    continue
-                if lbl.strip():
-                    added_tags.append(
-                        db.add_user_tag(uid, label=lbl, slug=slg, category=cat, source="advisor")
-                    )
-            if not added_tags:
-                raise HTTPException(status_code=400, detail="No valid tag found in proposal.")
-            result = {"tags": added_tags}
-        elif action == "manage_tags":
-            added: list[dict[str, Any]] = []
-            renamed: list[dict[str, Any]] = []
-            removed: list[str] = []
-
-            for item in payload.get("add") or payload.get("tags") or []:
-                if isinstance(item, str):
-                    lbl, slg, cat = item, "", "context"
-                elif isinstance(item, dict):
-                    lbl = str(item.get("label") or item.get("tag") or item.get("slug") or "")
-                    slg = str(item.get("slug") or "")
-                    cat = str(item.get("category") or "context")
-                else:
-                    continue
-                if lbl.strip():
-                    added.append(db.add_user_tag(uid, label=lbl, slug=slg, category=cat, source="advisor"))
-
-            for item in payload.get("rename") or []:
-                if not isinstance(item, dict):
-                    continue
-                old_s = str(item.get("from_slug") or item.get("from") or item.get("old_slug") or "").strip()
-                new_l = str(item.get("to_label") or item.get("to") or item.get("label") or "").strip()
-                cat = item.get("category")
-                if old_s and new_l:
-                    try:
-                        upd = db.rename_user_tag(uid, old_s, new_l, category=cat)
-                        if upd:
-                            renamed.append(upd)
-                    except ValueError:
-                        pass
-
-            merged: list[dict[str, Any]] = []
-            for item in payload.get("merge") or []:
-                if not isinstance(item, dict):
-                    continue
-                into_slug = slugify_tag(str(item.get("into_slug") or item.get("into") or ""))
-                into_label = str(item.get("into_label") or "").strip()
-                raw_from = item.get("from_slugs") or item.get("from") or []
-                from_slugs = [
-                    s for s in (slugify_tag(str(x)) for x in (raw_from if isinstance(raw_from, list) else [raw_from])) if s
-                ]
-                if not into_slug and into_label:
-                    into_slug = slugify_tag(into_label)
-                if not into_slug or not from_slugs:
-                    continue
-                existing = {t["slug"]: t for t in db.list_user_tags(uid, include_inactive=True)}
-                target_label = into_label or str((existing.get(into_slug) or {}).get("label") or into_slug)
-                try:
-                    if into_slug in existing:
-                        # Relabel (and re-activate) the surviving tag; this may also change its slug.
-                        target = db.rename_user_tag(uid, into_slug, target_label, category=item.get("category"))
-                    else:
-                        target = db.add_user_tag(
-                            uid,
-                            label=target_label,
-                            slug=into_slug,
-                            category=str(item.get("category") or "context"),
-                            source="advisor",
-                        )
-                except ValueError:
-                    continue
-                if not target:
-                    continue
-                folded: list[str] = []
-                for src in from_slugs:
-                    if src == target["slug"]:
-                        continue
-                    try:
-                        # Renaming onto an existing slug merges: entries are re-tagged and the source tag is dropped.
-                        if db.rename_user_tag(uid, src, target["label"]):
-                            folded.append(src)
-                    except ValueError:
-                        pass
-                if folded:
-                    merged.append({"into": target, "from_slugs": folded})
-
-            for item in payload.get("remove") or []:
-                slg = item if isinstance(item, str) else (str(item.get("slug") or item.get("label") or "") if isinstance(item, dict) else "")
-                if slg.strip() and db.remove_user_tag(uid, slg):
-                    removed.append(slg.strip())
-
-            if not (added or renamed or merged or removed):
-                raise HTTPException(status_code=400, detail="No valid tag changes found in proposal.")
-            result = {"added": added, "renamed": renamed, "merged": merged, "removed": removed}
-        elif action == "update_facets":
-            updated_cfg = db.update_facet_config(
-                uid,
-                payload,
-                continuity=str(payload.get("continuity") or "mapped"),
-                value_maps=payload.get("value_maps") if isinstance(payload.get("value_maps"), dict) else None,
-            )
-            result = {"facet_config": updated_cfg}
-        elif action == "add_catalog_idea":
-            idea = db.create_custom_idea(
-                uid,
-                {
-                    "key": str(payload.get("key") or ""),
-                    "title": str(payload.get("title") or prop["title"]),
-                    "rule_text": str(payload.get("rule_text") or prop["summary"] or prop["title"]),
-                    "why_it_helps": str(payload.get("why_it_helps") or ""),
-                    "goal": str(payload.get("goal") or "custom"),
-                    "effort": normalize_effort(payload.get("effort") or payload.get("lift") or "low"),
-                    "target_days": int(payload.get("target_days") or 7),
-                    "source": "advisor",
-                },
-            )
-            result = {"idea": idea}
-        elif action in {"graduate_experiment", "shelve_experiment", "archive_experiment"}:
-            status_map = {
-                "graduate_experiment": "playbook",
-                "shelve_experiment": "shelved",
-                "archive_experiment": "archived",
-            }
-            eid = str(payload.get("experiment_id") or "")
-            updated = db.update_experiment(
-                uid,
-                eid,
-                {
-                    "status": status_map[action],
-                    "verdict_note": str(payload.get("verdict_note") or prop.get("summary") or ""),
-                },
-            )
-            if not updated:
-                raise HTTPException(status_code=404, detail="Target experiment not found.")
-            result = {"experiment": updated}
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported proposal action: {action}")
-
-        marked = db.mark_proposal(uid, proposal_id, "applied", result)
-        return {"ok": True, "proposal": marked, "result": result}
+        return _apply_envelope_for_user(request, uid, prop, persisted_id=prop["id"])
 
     @app.post("/api/advisor/proposals/{proposal_id}/dismiss")
     def dismiss_proposal(
         proposal_id: str,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        marked = db.mark_proposal(user["id"], proposal_id, "dismissed", {})
-        if not marked:
+        uid = user["id"]
+        stored = db.get_proposal(uid, proposal_id)
+        if not stored:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"ok": True, "proposal": marked}
+        res = proposal_registry.dismiss_one(stored)
+        marked = db.update_proposal_envelope(uid, proposal_id, res["proposal"], applied_result={})
+        return {"ok": True, "proposal": marked or res["proposal"]}
 
     return app

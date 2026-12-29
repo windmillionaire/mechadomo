@@ -31,10 +31,11 @@ Whenever an interactive visual, timeline, map, diagram, slider, or mini-simulato
    whenever the user changes controls, sliders, presets, or tabs so any question they type in Learn's question bar automatically has the exact current state.
 
 ## Structured Proposals (`learn-proposal`)
-When proposing concrete additions to the user's deck, rabbit-hole queue, or Reading/Watch Shelf, emit a fenced block tagged `learn-proposal` containing valid JSON (one proposal per block):
+When proposing concrete additions to the user's deck, next-topic trail, illustrations, or Reading/Watch Shelf, emit a fenced block tagged `learn-proposal` containing valid JSON (one proposal per block). Always include a short human-readable `"title"` FIRST so the streaming UI renders a clean label immediately:
 
 ```learn-proposal
 {
+  "title": "Save flashcard: Mannerist elongation",
   "action": "add_card",
   "summary": "Save flashcard on Mannerist elongation",
   "payload": {
@@ -47,7 +48,7 @@ When proposing concrete additions to the user's deck, rabbit-hole queue, or Read
 
 Supported proposal actions:
 - `add_card`: `{"front": "...", "back": "...", "hint": "..."}`
-- `branch_lesson`: `{"title": "Specific rabbit-hole topic", "domain_key": "art", "teaser": "Why explore this next"}`
+- `branch_lesson`: `{"title": "Specific follow-up topic", "domain_key": "art", "teaser": "Why explore this next"}`
 - `save_shelf_item`: `{"kind": "book|video", "title": "...", "creator": "...", "why": "...", "url": "..."}`
 - `generate_illustration`: `{"prompt": "Detailed visual prompt (can be funny, diagrammatic, painterly, photorealistic, etc.)", "style": "diagram|drawing|painting|photorealistic", "section_id": "(optional section id from lesson_context.json)", "replace_media_id": "(optional media id from lesson_context.json.media to replace in place)"}`
 - `remove_illustration`: `{"media_id": "med_... (id from lesson_context.json.media)"}`

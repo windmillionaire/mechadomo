@@ -1,17 +1,23 @@
-"""FastAPI entrypoint for Picks (backed by toolbox_core)."""
+"""FastAPI entrypoint for Picks (backed by toolbox_core shared UI chassis & agent kernel)."""
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import threading
 from collections.abc import AsyncIterator, Callable
-from pathlib import Path
-from typing import Annotated, Any
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
+from pathlib import Path, PurePosixPath
+from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from toolbox_core.agent_runner import format_sse_event
 from toolbox_core.auth import (
     AuthError,
     TokenSigner,
@@ -20,11 +26,23 @@ from toolbox_core.auth import (
     is_dev_bypass_allowed,
     verify_google_id_token,
 )
+from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.proposals import (
+    ProposalError,
+    ProposalUndoExpiredError,
+    normalize_proposal,
+)
 from toolbox_core.runtime import detect_git_release, init_sentry
+from toolbox_core.ui import (
+    get_ui_version_hash,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import PicksAgentRunner
 from app.config import Settings, load_settings
 from app.csv_io import export_csv_text, import_csv_text
 from app.db import VALID_MEDIA, VALID_RATINGS, VALID_STATUSES, PicksDB
@@ -35,9 +53,161 @@ from app.picks_ai import (
     research_library_item_preview,
 )
 from app.prompts import write_workspace_context
+from app.proposals import PicksProposalContext, build_proposal_registry
 from app.sync_hooks import ExternalSyncManager
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+_STATIC_MIME_TYPES: dict[str, str] = {
+    ".css": "text/css; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".mjs": "application/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".json": "application/json; charset=utf-8",
+    ".html": "text/html; charset=utf-8",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".webmanifest": "application/manifest+json; charset=utf-8",
+}
+
+_STATIC_HASH_LOCK = threading.Lock()
+_STATIC_HASH_CACHE: tuple[tuple[tuple[str, int, int], ...], str] | None = None
+
+
+def _static_dir_snapshot() -> tuple[tuple[str, int, int], ...]:
+    if not STATIC_DIR.is_dir():
+        return ()
+    entries: list[tuple[str, int, int]] = []
+    for path in sorted(STATIC_DIR.rglob("*")):
+        if not path.is_file():
+            continue
+        try:
+            st = path.stat()
+        except OSError:
+            continue
+        entries.append((path.relative_to(STATIC_DIR).as_posix(), st.st_mtime_ns, st.st_size))
+    return tuple(entries)
+
+
+def get_app_static_hash() -> str:
+    """Deterministic 12-char SHA-256 content hash over ``apps/picks/app/static/`` (zero manual ?v=N)."""
+    global _STATIC_HASH_CACHE
+    snapshot = _static_dir_snapshot()
+    with _STATIC_HASH_LOCK:
+        if _STATIC_HASH_CACHE is not None and _STATIC_HASH_CACHE[0] == snapshot:
+            return _STATIC_HASH_CACHE[1]
+
+    hasher = hashlib.sha256()
+    for rel, _, _ in snapshot:
+        path = STATIC_DIR / rel
+        hasher.update(rel.encode())
+        hasher.update(b"\0")
+        try:
+            hasher.update(path.read_bytes())
+        except OSError:
+            continue
+        hasher.update(b"\0")
+    digest = hasher.hexdigest()[:12]
+    with _STATIC_HASH_LOCK:
+        _STATIC_HASH_CACHE = (snapshot, digest)
+    return digest
+
+
+def _parse_bool_flag(raw: Any, default: bool = True) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
+        return False
+    if val in {"1", "true", "yes", "on"}:
+        return True
+    return default
+
+
+async def _parse_research_preview_request(
+    request: Request,
+) -> tuple[str, str, bool, bytes | None, str, str]:
+    """Parse JSON, form-urlencoded, or multipart research-preview payloads (stdlib fallback if no multipart)."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    medium = ""
+    query = ""
+    text = ""
+    verify_external = True
+    media_bytes: bytes | None = None
+    mime_type = ""
+    filename = ""
+
+    if "application/json" in content_type or not content_type:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+        medium = str(body.get("medium") or "")
+        query = str(body.get("query") or "")
+        text = str(body.get("text") or "")
+        verify_external = _parse_bool_flag(body.get("verify_external"), default=True)
+    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            medium = str(form.get("medium") or "")
+            query = str(form.get("query") or "")
+            text = str(form.get("text") or "")
+            verify_external = _parse_bool_flag(form.get("verify_external"), default=True)
+            upload = form.get("file") or form.get("image") or form.get("media")
+            if upload is not None and hasattr(upload, "read"):
+                raw_filename = str(getattr(upload, "filename", "") or "")
+                raw_mime = str(getattr(upload, "content_type", "") or "")
+                if raw_filename or raw_mime:
+                    media_bytes = await upload.read()
+                    mime_type = raw_mime
+                    filename = raw_filename
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" not in str(exc):
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+            raw_body = await request.body()
+            if "multipart/form-data" in content_type:
+                raw_ct = request.headers.get("content-type") or ""
+                header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+                if msg.is_multipart():
+                    for part in msg.iter_parts():
+                        disp_name = (part.get_param("name", header="content-disposition") or "").strip().lower()
+                        part_filename = part.get_filename() or ""
+                        payload = part.get_payload(decode=True) or b""
+                        if part_filename or disp_name in {"file", "image", "media"}:
+                            if media_bytes is None:
+                                media_bytes = payload
+                                mime_type = part.get_content_type() or ""
+                                filename = part_filename
+                        elif disp_name == "medium":
+                            medium = payload.decode("utf-8", errors="replace")
+                        elif disp_name == "query":
+                            query = payload.decode("utf-8", errors="replace")
+                        elif disp_name == "text":
+                            text = payload.decode("utf-8", errors="replace")
+                        elif disp_name == "verify_external":
+                            verify_external = _parse_bool_flag(
+                                payload.decode("utf-8", errors="replace"), default=True
+                            )
+            else:
+                parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+                medium = (parsed.get("medium") or [""])[0]
+                query = (parsed.get("query") or [""])[0]
+                text = (parsed.get("text") or [""])[0]
+                if "verify_external" in parsed:
+                    verify_external = _parse_bool_flag(parsed["verify_external"][0], default=True)
+    else:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
+        )
+
+    combined_query = " ".join((query or text or "").split())[:2000]
+    return medium.strip().lower(), combined_query, verify_external, media_bytes, mime_type, filename
 
 
 class GoogleAuthPayload(BaseModel):
@@ -141,15 +311,27 @@ class AdvisorChatPayload(BaseModel):
     message: str
     medium: str = "book"
     trail_id: str = ""
+    active_tab: str = ""
 
 
 class ApplyProposalPayload(BaseModel):
-    action: str
+    proposal_id: str = ""
+    id: str = ""
+    title: str = ""
+    action: str = ""
+    summary: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-def _sse(event: str, data: dict[str, Any]) -> str:
-    return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+class BatchApplyProposalsPayload(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+    proposals: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DismissProposalsPayload(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
 
 
 def create_app(
@@ -157,12 +339,16 @@ def create_app(
     settings: Settings | None = None,
     google_verifier: Callable[[str, str], dict[str, str]] | None = None,
     sync_debounce_seconds: float = 5.0,
+    proposal_undo_window_seconds: float = 10.0,
+    agent_runner: PicksAgentRunner | None = None,
 ) -> FastAPI:
     cfg = settings or load_settings()
     cfg.validate_runtime()
     db = PicksDB(cfg.db_path)
     sync_mgr = ExternalSyncManager(cfg.data_dir, db, debounce_seconds=sync_debounce_seconds)
-    runner = DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    runner = agent_runner or PicksAgentRunner(cfg, proposal_registry=proposal_registry)
+    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     if cfg.sentry_backend_dsn:
         init_sentry(
@@ -179,13 +365,21 @@ def create_app(
     verifier = google_verifier or verify_google_id_token
 
     app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None)
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    mount_toolbox_ui(app)
 
     install_origin_csrf_middleware(
         app,
         get_allowed_origins=[cfg.origin],
         exempt_prefixes=("/healthz",),
     )
+
+    def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        role = str(user.get("role") or "member")
+        return {
+            "tmdb_configured": cfg.tmdb_configured,
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "admin_subscription_active": role == "admin" and cfg.admin_auth_mode != "api_key",
+        }
 
     def current_user(request: Request, response: Response) -> dict[str, str]:
         claims = signer.read_session_from_request(request)
@@ -208,17 +402,80 @@ def create_app(
 
         raise HTTPException(status_code=401, detail="Sign in required.")
 
-    # ── Static & Health ───────────────────────────────────────────────────────
+    # ── Shared Bootstrap & Auth Boundaries (/api/bootstrap, /api/me, /api/auth/me) ──
+
+    register_bootstrap_routes(
+        app,
+        app_key=cfg.app_key,
+        get_current_user=current_user,
+        capabilities=_capabilities_for_user,
+        extra_builder=lambda user: {"sync": sync_mgr.get_status(user["email"])},
+        suite_builder=lambda user: cfg.suite_payload(user["email"], user["role"]),
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
+
+    # ── Static, Content-Hashed Assets, PWA & Health ───────────────────────────
 
     @app.get("/healthz")
     def healthz() -> JSONResponse:
         return healthz_response(cfg.app_key, cfg.wake_origin)
 
+    @app.get("/static/v/{version}/{path:path}", include_in_schema=False)
+    def static_versioned_asset(version: str, path: str, request: Request) -> Response:
+        raw = str(path or "")
+        if not raw or raw.startswith("/") or "\\" in raw or "\x00" in raw:
+            return Response(status_code=400)
+        posix = PurePosixPath(raw)
+        if any(part in {"..", "."} for part in posix.parts):
+            return Response(status_code=400)
+        root = STATIC_DIR.resolve()
+        candidate = (root / raw).resolve()
+        if not candidate.is_relative_to(root):
+            return Response(status_code=400)
+        if not candidate.is_file():
+            return Response(status_code=404)
+
+        data = candidate.read_bytes()
+        etag = f'W/"{hashlib.sha256(data).hexdigest()[:16]}"'
+        is_current = version == get_app_static_hash()
+        headers = {
+            "ETag": etag,
+            "Cache-Control": "public, max-age=31536000, immutable" if is_current else "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        }
+        inm = request.headers.get("if-none-match") or ""
+        if any(tok.strip().removeprefix("W/") == etag.removeprefix("W/") or tok.strip() == "*" for tok in inm.split(",")):
+            return Response(status_code=304, headers=headers)
+        media_type = _STATIC_MIME_TYPES.get(candidate.suffix.lower(), "application/octet-stream")
+        return Response(content=data, media_type=media_type, headers=headers)
+
+    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
     @app.get("/")
-    def index_page() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "index.html",
-            media_type="text/html; charset=utf-8",
+    def index_page() -> HTMLResponse:
+        ui_hash = get_ui_version_hash()
+        app_hash = get_app_static_hash()
+        ui_base = f"/_toolbox/ui/v/{ui_hash}"
+        head_tags = toolbox_ui_head_tags(cfg.app_key, include_advisor=True)
+        import_map = json.dumps(
+            {
+                "imports": {
+                    "toolbox-ui": f"{ui_base}/ui.js",
+                    "toolbox-ui/": f"{ui_base}/",
+                }
+            },
+            separators=(",", ":"),
+        )
+        head_block = f'{head_tags}\n  <script type="importmap">{import_map}</script>'
+        raw_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_block)
+        rendered = rendered.replace('href="/static/styles.css"', f'href="/static/v/{app_hash}/styles.css"')
+        rendered = rendered.replace('src="/static/app.js"', f'src="/static/v/{app_hash}/app.js"')
+        return HTMLResponse(
+            content=rendered,
             headers={"Cache-Control": "no-store"},
         )
 
@@ -231,11 +488,19 @@ def create_app(
         )
 
     @app.get("/sw.js")
-    def service_worker_file() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "sw.js",
-            media_type="application/javascript; charset=utf-8",
-            headers={"Cache-Control": "no-cache"},
+    def service_worker_file() -> Response:
+        app_hash = get_app_static_hash()
+        return sw_response(
+            cfg.app_key,
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                f"/static/v/{app_hash}/styles.css",
+                f"/static/v/{app_hash}/app.js",
+            ],
+            extra_routes_js='self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/taste", "/api/library", "/api/trails"];',
         )
 
     # ── Auth ──────────────────────────────────────────────────────────────────
@@ -261,40 +526,29 @@ def create_app(
         if not role:
             raise HTTPException(status_code=403, detail="This Google account is not on the allowlist.")
 
+        name = profile.get("name") or profile["email"].split("@")[0]
         token = signer.sign_session(
             profile["email"],
             profile["email"],
             role,
-            name=profile.get("name") or profile["email"].split("@")[0],
+            name=name,
         )
         signer.set_session_cookie(response, token, secure=cfg.secure_cookies)
-        return {
-            "user": {"email": profile["email"], "name": profile["name"], "role": role},
-            "suite": cfg.suite_payload(profile["email"], role),
-            "capabilities": {
-                "tmdb_configured": cfg.tmdb_configured,
-                "gemini_configured": bool(cfg.gemini_api_key),
-                "admin_subscription_active": role == "admin" and cfg.admin_auth_mode != "api_key",
-            },
-        }
+        return build_bootstrap_payload(
+            cfg.app_key,
+            profile["email"],
+            is_admin=(role == "admin"),
+            user_name=name,
+            user_role=role,
+            suite=cfg.suite_payload(profile["email"], role),
+            capabilities=_capabilities_for_user({"email": profile["email"], "role": role}),
+            extra={"sync": sync_mgr.get_status(profile["email"])},
+        )
 
     @app.post("/api/auth/logout")
     def auth_logout(response: Response) -> dict[str, bool]:
         signer.clear_session_cookie(response, secure=cfg.secure_cookies)
         return {"ok": True}
-
-    @app.get("/api/me")
-    def api_me(user: dict[str, str] = Depends(current_user)) -> dict[str, Any]:
-        return {
-            "user": user,
-            "suite": cfg.suite_payload(user["email"], user["role"]),
-            "capabilities": {
-                "tmdb_configured": cfg.tmdb_configured,
-                "gemini_configured": bool(cfg.gemini_api_key),
-                "admin_subscription_active": user["role"] == "admin" and cfg.admin_auth_mode != "api_key",
-            },
-            "sync": sync_mgr.get_status(user["email"]),
-        }
 
     # ── Library & Shelf ───────────────────────────────────────────────────────
 
@@ -340,7 +594,6 @@ def create_app(
         if body.rating and body.rating not in VALID_RATINGS:
             raise HTTPException(status_code=400, detail="Rating must be Great, Good, Meh, or Bad.")
         hook_active = sync_mgr.hook_path.is_file()
-        # Write-back strictly on consumed (Read/Watched) items!
         queue_writeback = hook_active and body.status == "consumed"
         try:
             item, created = db.upsert_item(
@@ -434,26 +687,16 @@ def create_app(
 
     @app.post("/api/library/research-preview")
     async def research_preview_library(
-        medium: Annotated[str, Form()] = "",
-        query: Annotated[str, Form()] = "",
-        text: Annotated[str, Form()] = "",
-        verify_external: Annotated[bool, Form()] = True,
-        file: Annotated[UploadFile | None, File()] = None,
+        request: Request,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
-        raw_medium = medium.strip().lower()
+        raw_medium, combined_query, verify_external, media_bytes, mime_type, filename = (
+            await _parse_research_preview_request(request)
+        )
         if raw_medium and raw_medium not in ("book", "movie", "auto"):
             raise HTTPException(status_code=400, detail="Medium must be 'book', 'movie', or 'auto'.")
-        combined_query = " ".join((query or text or "").split())[:2000]
-        media_bytes: bytes | None = None
-        mime_type = ""
-        filename = ""
-        if file is not None and (file.filename or file.content_type):
-            media_bytes = await file.read()
-            mime_type = str(file.content_type or "")
-            filename = str(file.filename or "")
-            if not media_bytes and not combined_query:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        if media_bytes is not None and not media_bytes and not combined_query:
+            raise HTTPException(status_code=400, detail="Uploaded file is empty.")
         if not combined_query and not media_bytes:
             raise HTTPException(
                 status_code=400,
@@ -479,6 +722,7 @@ def create_app(
 
         resolved_medium = researched.get("medium") or ("movie" if raw_medium == "movie" else "book")
         return {
+            "ok": True,
             "item": {
                 "medium": resolved_medium,
                 "title": researched.get("title", ""),
@@ -695,7 +939,6 @@ def create_app(
         steps_by_id = {s["id"]: s for s in trail["steps"]}
         parent = steps_by_id.get(body.parent_step_id) or (trail["steps"][-1] if trail["steps"] else None)
 
-        # Accumulate excluded titles across the whole trail so rerolls & branches stay fresh
         excluded: list[str] = []
         for s in trail["steps"]:
             for p in s.get("picks") or []:
@@ -710,7 +953,6 @@ def create_app(
         if body.reroll and parent and not steer_text:
             steer_text = parent.get("steer_prompt") or "Deal 4 fresh alternatives with the same vibe."
 
-        # Build concise trail lineage summary for continuity
         lineage_labels: list[str] = []
         cur = parent
         while cur is not None:
@@ -718,7 +960,11 @@ def create_app(
             cur = steps_by_id.get(cur.get("parent_step_id", ""))
         lineage_labels.reverse()
         lineage_context = " -> ".join(lineage_labels[-4:])
-        combined_steer = f"Previous trail: {lineage_context}. Next step: {steer_text}" if lineage_context and steer_text else (steer_text or lineage_context)
+        combined_steer = (
+            f"Previous trail: {lineage_context}. Next step: {steer_text}"
+            if lineage_context and steer_text
+            else (steer_text or lineage_context)
+        )
 
         use_admin_sub = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
         deal = await asyncio.to_thread(
@@ -815,7 +1061,7 @@ def create_app(
             result = await asyncio.to_thread(sync_mgr.pull_now, user["email"], full=False)
         return {"result": result, "sync": sync_mgr.get_status(user["email"])}
 
-    # ── AI Curator Split-Pane Advisor ─────────────────────────────────────────
+    # ── AI Curator Split-Pane Advisor (Shared ToolboxAgentRunner + Proposals v1) ──
 
     @app.get("/api/advisor/threads")
     def list_threads(user: dict[str, str] = Depends(current_user)) -> dict[str, Any]:
@@ -903,17 +1149,9 @@ def create_app(
                     conversation_id=str(thread.get("conversation_id") or ""),
                     model=model,
                     effort=effort,
+                    active_tab=body.active_tab or "explore",
                 ):
-                    etype = ev.get("type")
-                    if etype == "delta":
-                        yield _sse("delta", {"text": ev["text"]})
-                    elif etype == "proposal_building":
-                        yield _sse("proposal_building", {"building": True})
-                    elif etype == "step":
-                        yield _sse("step", {"step": ev["step"]})
-                    elif etype == "error":
-                        yield _sse("error", {"message": ev["message"]})
-                    elif etype == "done":
+                    if ev.get("type") == "done":
                         if ev.get("conversation_id"):
                             db.update_advisor_thread(
                                 user["email"],
@@ -923,14 +1161,16 @@ def create_app(
                         saved_msg = db.append_advisor_message(
                             thread_id,
                             role="assistant",
-                            content=ev.get("clean_text") or "",
-                            proposals=ev.get("proposals") or [],
-                            steps=ev.get("steps") or [],
+                            content=str(ev.get("clean_text") or ""),
+                            proposals=list(ev.get("proposals") or []),
+                            steps=list(ev.get("steps") or []),
                             model_used=str(ev.get("model") or model),
                         )
-                        yield _sse("done", {"message": saved_msg})
+                        yield format_sse_event({**ev, "message": saved_msg})
+                    else:
+                        yield format_sse_event(ev)
             except Exception as exc:
-                yield _sse("error", {"message": str(exc)})
+                yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
 
         return StreamingResponse(
             event_stream(),
@@ -938,44 +1178,156 @@ def create_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    def _remember_proposal(user_email: str, proposal: dict[str, Any]) -> None:
+        pid = str(proposal.get("id") or "")
+        if not pid:
+            return
+        db.replace_advisor_proposal(user_email, pid, proposal)
+        applied_proposals_cache[(user_email, pid)] = dict(proposal)
+        if len(applied_proposals_cache) > 400:
+            oldest_key = next(iter(applied_proposals_cache))
+            applied_proposals_cache.pop(oldest_key, None)
+
+    def _load_proposal_for_user(user_email: str, proposal_id: str) -> dict[str, Any] | None:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        found = db.find_advisor_proposal(user_email, pid)
+        if found is not None:
+            return found[1]
+        cached = applied_proposals_cache.get((user_email, pid))
+        return dict(cached) if cached is not None else None
+
     @app.post("/api/advisor/apply-proposal")
     def apply_proposal(
         body: ApplyProposalPayload,
         user: dict[str, str] = Depends(current_user),
     ) -> dict[str, Any]:
-        action = body.action.strip()
-        p = body.payload or {}
-        if action in ("save_want", "log_consumed"):
-            medium = str(p.get("medium") or "book")
-            if medium not in VALID_MEDIA:
-                medium = "book"
-            status = "want" if action == "save_want" else "consumed"
-            hook_active = sync_mgr.hook_path.is_file()
-            queue_wb = hook_active and status == "consumed"
-            item, created = db.upsert_item(
-                user["email"],
-                medium=medium,
-                title=str(p.get("title") or ""),
-                creator=str(p.get("creator") or ""),
-                translator=str(p.get("translator") or ""),
-                release_year=p.get("release_year"),
-                genres=p.get("genres") or [],
-                subgenre=str(p.get("subgenre") or ""),
-                description=str(p.get("description") or ""),
-                status=status,
-                rating=str(p.get("rating") or ""),
-                notes=str(p.get("notes") or ""),
-                source="advisor",
-                mark_consumed_sync_pending=queue_wb,
-            )
-            if queue_wb:
-                sync_mgr.schedule_push(user["email"])
-            return {"ok": True, "action": action, "item": item, "created": created}
-        if action == "start_trail":
-            return {"ok": True, "action": "start_trail", "payload": p}
-        raise HTTPException(status_code=400, detail=f"Unsupported proposal action: {action}")
+        lookup_id = (body.proposal_id or body.id or "").strip()
+        stored = _load_proposal_for_user(user["email"], lookup_id) if lookup_id else None
+        if stored is not None:
+            envelope = stored
+        else:
+            raw: dict[str, Any] = {
+                "action": body.action.strip(),
+                "payload": body.payload or {},
+            }
+            if lookup_id:
+                raw["id"] = lookup_id
+            if body.title.strip():
+                raw["title"] = body.title.strip()
+            if body.summary.strip():
+                raw["summary"] = body.summary.strip()
+            try:
+                envelope = normalize_proposal(raw)
+            except ProposalError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        ctx = PicksProposalContext(user_email=user["email"], db=db, sync_mgr=sync_mgr)
+        try:
+            res = proposal_registry.apply_one(envelope, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        applied_prop = res["proposal"]
+        _remember_proposal(user["email"], applied_prop)
+        extra_data = dict(res.get("data") or {})
+        return {
+            "ok": True,
+            "action": applied_prop["action"],
+            "proposal": applied_prop,
+            "summary": res.get("summary", ""),
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            **extra_data,
+        }
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def batch_apply_proposals(
+        body: BatchApplyProposalsPayload,
+        user: dict[str, str] = Depends(current_user),
+    ) -> dict[str, Any]:
+        targets: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for pid in body.proposal_ids:
+            clean_pid = str(pid or "").strip()
+            if not clean_pid or clean_pid in seen_ids:
+                continue
+            found = _load_proposal_for_user(user["email"], clean_pid)
+            if found is not None:
+                targets.append(found)
+                seen_ids.add(clean_pid)
+        for raw_prop in body.proposals:
+            if not isinstance(raw_prop, dict):
+                continue
+            pid = str(raw_prop.get("id") or "").strip()
+            if pid and pid in seen_ids:
+                continue
+            stored = _load_proposal_for_user(user["email"], pid) if pid else None
+            targets.append(stored if stored is not None else raw_prop)
+            if pid:
+                seen_ids.add(pid)
+
+        if not targets:
+            raise HTTPException(status_code=400, detail="No proposals provided to apply.")
+
+        ctx = PicksProposalContext(user_email=user["email"], db=db, sync_mgr=sync_mgr)
+        batch_res = proposal_registry.apply_batch(targets, context=ctx)
+        for prop in batch_res.get("applied") or []:
+            _remember_proposal(user["email"], prop)
+        for prop in batch_res.get("failed") or []:
+            if isinstance(prop, dict) and prop.get("id"):
+                _remember_proposal(user["email"], prop)
+        return batch_res
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def dismiss_proposals(
+        body: DismissProposalsPayload,
+        user: dict[str, str] = Depends(current_user),
+    ) -> dict[str, Any]:
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            stored = _load_proposal_for_user(user["email"], pid)
+            if stored is None or stored.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(stored, reason=body.reason)
+            updated = res["proposal"]
+            _remember_proposal(user["email"], updated)
+            dismissed.append(updated)
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def undo_proposal(
+        proposal_id: str,
+        user: dict[str, str] = Depends(current_user),
+    ) -> dict[str, Any]:
+        stored = _load_proposal_for_user(user["email"], proposal_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        ctx = PicksProposalContext(user_email=user["email"], db=db, sync_mgr=sync_mgr)
+        try:
+            res = proposal_registry.undo_applied(stored, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        updated = res["proposal"]
+        _remember_proposal(user["email"], updated)
+        return {
+            "ok": True,
+            "proposal": updated,
+            "summary": res.get("summary", ""),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
 
     return app
-
-
-app = create_app()

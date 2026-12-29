@@ -985,6 +985,49 @@ class Database:
             ).fetchone()
             return self._hydrate_video(row) if row else None
 
+    def get_video_by_youtube_id(
+        self,
+        user_id: str,
+        profile_id: str,
+        youtube_id: str,
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM videos WHERE user_id = ? AND profile_id = ? AND youtube_id = ?",
+                (user_id, profile_id, youtube_id.strip()[:32]),
+            ).fetchone()
+            return self._hydrate_video(row) if row else None
+
+    def restore_video_snapshot(
+        self,
+        user_id: str,
+        video_id: str,
+        snapshot: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """UPDATE videos
+                   SET title = ?, channel = ?, duration_sec = ?, thumbnail_url = ?,
+                       topic_tag = ?, dialect_tag = ?, cefr_estimate = ?, status = ?, updated_at = ?
+                   WHERE user_id = ? AND id = ?""",
+                (
+                    str(snapshot.get("title") or "")[:200],
+                    str(snapshot.get("channel") or "")[:120],
+                    max(0, int(snapshot.get("duration_sec") or 0)),
+                    str(snapshot.get("thumbnail_url") or "")[:300],
+                    str(snapshot.get("topic_tag") or "")[:60],
+                    str(snapshot.get("dialect_tag") or "")[:40],
+                    str(snapshot.get("cefr_estimate") or "")[:20],
+                    str(snapshot.get("status") or "queued"),
+                    utc_now(),
+                    user_id,
+                    video_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_video(user_id, video_id)
+
     def list_videos(
         self,
         user_id: str,
@@ -1122,6 +1165,14 @@ class Database:
             d["focus_sounds"] = _json_loads(d.pop("focus_sounds_json", "[]"), [])
             out.append(d)
         return out
+
+    def delete_speak_drill(self, user_id: str, drill_id: str) -> bool:
+        with self.connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM speak_drills WHERE user_id = ? AND id = ?",
+                (user_id, drill_id),
+            )
+            return cur.rowcount > 0
 
     def record_speaking_attempt(
         self,
@@ -1395,6 +1446,54 @@ class Database:
                 "UPDATE advisor_messages SET proposals_json = ? WHERE user_id = ? AND id = ?",
                 (json.dumps(proposals, ensure_ascii=False), user_id, message_id),
             )
+
+    def find_proposal(
+        self,
+        user_id: str,
+        proposal_id: str,
+        *,
+        message_id: str = "",
+    ) -> tuple[str, list[dict[str, Any]], int] | None:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        with self.connect() as conn:
+            if message_id:
+                rows = conn.execute(
+                    "SELECT id, proposals_json FROM advisor_messages WHERE user_id = ? AND id = ?",
+                    (user_id, message_id),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """SELECT id, proposals_json FROM advisor_messages
+                       WHERE user_id = ? AND proposals_json LIKE ?
+                       ORDER BY created_at DESC LIMIT 20""",
+                    (user_id, f"%{pid}%"),
+                ).fetchall()
+        for row in rows:
+            proposals = _json_loads(row["proposals_json"], [])
+            if not isinstance(proposals, list):
+                continue
+            for idx, item in enumerate(proposals):
+                if isinstance(item, dict) and str(item.get("id") or "") == pid:
+                    return str(row["id"]), proposals, idx
+        return None
+
+    def replace_proposal(
+        self,
+        user_id: str,
+        proposal_id: str,
+        updated: dict[str, Any],
+        *,
+        message_id: str = "",
+    ) -> bool:
+        found = self.find_proposal(user_id, proposal_id, message_id=message_id)
+        if found is None:
+            return False
+        mid, proposals, idx = found
+        proposals[idx] = updated
+        self.update_message_proposals(user_id, mid, proposals)
+        return True
 
     # ── Usage & Caps ──
 

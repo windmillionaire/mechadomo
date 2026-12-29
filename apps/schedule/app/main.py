@@ -4,16 +4,19 @@ import asyncio
 import json
 import logging
 import re
+from collections.abc import AsyncIterator
 from datetime import date, timedelta
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from app.agent_runner import DockerCoachRunner
+from app.agent_runner import ScheduleAgentRunner
 from app.auth import AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import ScheduleDB, new_id
@@ -25,12 +28,17 @@ from app.planner import (
     pack_tasks_into_days,
     summarize_day,
 )
-from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
+from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_with_malformed
+from app.proposals import PROPOSAL_FENCE_TAG, ScheduleProposalContext, build_proposal_registry
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
+from toolbox_core.agent_runner import format_sse_event
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
 
 logger = logging.getLogger("schedule.main")
 
@@ -166,6 +174,17 @@ class AdvisorMessageRequest(BaseModel):
     active_tab: str = ""
 
 
+class BatchApplyProposalsRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+    proposals: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DismissProposalsRequest(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 def _validate_date(raw: str) -> str:
     txt = str(raw or "").strip()
     if not txt:
@@ -179,9 +198,8 @@ def _validate_date(raw: str) -> str:
     return txt
 
 
-def _parse_backlog_ids_form(form: Any) -> list[str]:
+def _parse_backlog_ids_list(raw_items: list[str]) -> list[str]:
     ids: list[str] = []
-    raw_items = form.getlist("include_backlog_ids") if hasattr(form, "getlist") else []
     for item in raw_items:
         if not isinstance(item, str):
             continue
@@ -203,50 +221,73 @@ def _parse_backlog_ids_form(form: Any) -> list[str]:
     return ids
 
 
-def _sse_event(payload: dict[str, Any]) -> str:
-    return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
+async def _parse_form_or_multipart(
+    request: Request,
+) -> tuple[dict[str, list[str]], tuple[bytes, str, str] | None]:
+    """Parse multipart/form-data or application/x-www-form-urlencoded with stdlib fallback."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    fields: dict[str, list[str]] = {}
+    uploaded: tuple[bytes, str, str] | None = None
 
+    try:
+        form = await request.form()
+        for key, val in form.multi_items():
+            k = str(key or "").strip().lower()
+            if hasattr(val, "read"):
+                up_name = str(getattr(val, "filename", "") or "")
+                up_ct = str(getattr(val, "content_type", "") or "")
+                if (up_name or up_ct) and uploaded is None:
+                    raw = await val.read()
+                    uploaded = (raw, up_ct, up_name)
+            else:
+                fields.setdefault(k, []).append(str(val))
+        return fields, uploaded
+    except (RuntimeError, AssertionError) as exc:
+        if "python-multipart" not in str(exc):
+            raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
 
-def _resolve_task_id(tasks: list[dict[str, Any]], raw: Any) -> str:
-    if isinstance(raw, str):
-        val = raw.strip()
-        if any(t["id"] == val for t in tasks):
-            return val
-        low = val.lower()
-        for t in tasks:
-            if t["title"].strip().lower() == low:
-                return t["id"]
-        return ""
-    if isinstance(raw, dict):
-        tid = str(raw.get("task_id") or raw.get("id") or "").strip()
-        if tid and any(t["id"] == tid for t in tasks):
-            return tid
-        title = str(raw.get("task_title") or raw.get("title") or "").strip().lower()
-        if title:
-            for t in tasks:
-                if t["title"].strip().lower() == title:
-                    return t["id"]
-            for t in tasks:
-                if title in t["title"].strip().lower():
-                    return t["id"]
-    return ""
+    raw_body = await request.body()
+    if "multipart/form-data" in content_type:
+        raw_ct = request.headers.get("content-type") or ""
+        header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+        msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+        if msg.is_multipart():
+            for part in msg.iter_parts():
+                disp_name = (part.get_param("name", header="content-disposition") or "").strip().lower()
+                part_filename = part.get_filename() or ""
+                payload = part.get_payload(decode=True) or b""
+                if part_filename or disp_name in {"file", "image", "media"}:
+                    if uploaded is None:
+                        uploaded = (payload, part.get_content_type() or "", part_filename)
+                elif disp_name:
+                    fields.setdefault(disp_name, []).append(payload.decode("utf-8", errors="replace"))
+        return fields, uploaded
+
+    parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+    for k, vals in parsed.items():
+        fields[k.strip().lower()] = list(vals)
+    return fields, uploaded
 
 
 def create_schedule_app(
     settings: Settings | None = None,
     *,
-    coach_runner: DockerCoachRunner | None = None,
+    coach_runner: Any | None = None,
+    proposal_undo_window_seconds: float = 10.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = ScheduleDB(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
-    runner = coach_runner or DockerCoachRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    runner = coach_runner or ScheduleAgentRunner(cfg, proposal_registry=proposal_registry)
+    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
-    app = FastAPI(title="Schedule", version="0.1.0")
+    app = FastAPI(title="Schedule", version="0.2.0", docs_url=None, redoc_url=None)
+    mount_toolbox_ui(app)
     install_origin_csrf_middleware(app, get_allowed_origins=lambda: [cfg.app_origin])
 
     static_dir = Path(__file__).resolve().parent / "static"
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    static_url = mount_app_static(app, static_dir)
 
     def _current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(signer.cookie_name)
@@ -425,59 +466,68 @@ def create_schedule_app(
             if (app_tok > 0 and u["total_tokens"] >= app_tok) or (app_usd > 0 and u["estimated_usd"] >= app_usd):
                 raise HTTPException(status_code=429, detail="Monthly AI usage budget reached for this app.")
 
-    # ── Static & Health ──────────────────────────────────────────────────────
+    # ── Static, Content-Hashed Assets, PWA & Health ──────────────────────────
 
     @app.get("/healthz")
     def healthz() -> JSONResponse:
         return healthz_response("schedule", cfg.wake_origin)
 
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(static_dir / "index.html")
+    def index() -> HTMLResponse:
+        head_block = toolbox_ui_head_tags("schedule", include_advisor=True, include_importmap=True)
+        raw_html = (static_dir / "index.html").read_text(encoding="utf-8")
+        rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_block)
+        rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        rendered = rendered.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        return HTMLResponse(content=rendered, headers={"Cache-Control": "no-store"})
 
     @app.get("/manifest.json")
     def manifest() -> FileResponse:
-        return FileResponse(static_dir / "manifest.json", media_type="application/manifest+json")
-
-    @app.get("/sw.js")
-    def service_worker() -> FileResponse:
         return FileResponse(
-            static_dir / "sw.js",
-            media_type="application/javascript",
+            static_dir / "manifest.json",
+            media_type="application/manifest+json",
             headers={"Cache-Control": "no-cache"},
         )
 
-    # ── Auth ─────────────────────────────────────────────────────────────────
+    @app.get("/sw.js")
+    def service_worker() -> Response:
+        return sw_response(
+            "schedule",
+            app_static_dir=static_dir,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                static_url("styles.css"),
+                static_url("app.js"),
+            ],
+            extra_routes_js='self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/board", "/api/profile", "/api/presets"];',
+        )
 
-    @app.get("/api/auth/me")
-    def auth_me(request: Request) -> dict[str, Any]:
-        dev_enabled = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies)
-        token = request.cookies.get(signer.cookie_name)
-        user = None
-        if token:
-            try:
-                payload = signer.verify(token)
-                candidate = db.get_user(str(payload.get("uid") or ""))
-                if candidate and cfg.role_for_email(candidate["email"]):
-                    role = cfg.role_for_email(candidate["email"]) or candidate["role"]
-                    if role != candidate["role"]:
-                        candidate = db.upsert_user(candidate["email"], candidate["name"], candidate["picture"], role)
-                    user = candidate
-            except AuthError:
-                user = None
+    # ── Auth & Canonical Bootstrap (/api/bootstrap, /api/me, /api/auth/me) ───
 
-        if not user:
-            return {
-                "authenticated": False,
-                "google_client_id": cfg.google_oauth_client_id,
-                "dev_bypass": dev_enabled,
-                "sentry_dsn": cfg.sentry_frontend_dsn,
-                "sentry_environment": cfg.sentry_environment,
-                "sentry_release": cfg.sentry_release,
-            }
+    def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        role = str(user.get("role") or "member")
+        return {
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "admin_subscription_active": role == "admin" and cfg.admin_auth_mode != "api_key",
+            "dev_bypass": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
+        }
 
-        touch_activity(cfg.activity_touch_path)
-        suite_payload = get_suite_apps_for_user(
+    register_bootstrap_routes(
+        app,
+        app_key="schedule",
+        get_current_user=_current_user,
+        capabilities=_capabilities_for_user,
+        extra_builder=lambda user: {
+            "profile": db.get_profile(user["id"]),
+            "google_client_id": cfg.google_oauth_client_id,
+            "dev_bypass": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
+            "sentry_dsn": cfg.sentry_frontend_dsn,
+            "sentry_environment": cfg.sentry_environment,
+            "sentry_release": cfg.sentry_release,
+        },
+        suite_builder=lambda user: get_suite_apps_for_user(
             user["email"],
             cfg.allowlist_file,
             cfg.wake_origin,
@@ -485,20 +535,22 @@ def create_schedule_app(
             base_domain=cfg.base_domain,
             user_role=user["role"],
             root_dir=cfg.root_dir,
-        )
+        ),
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+        root_dir=cfg.root_dir,
+    )
+
+    @app.get("/api/public-config")
+    def public_config() -> dict[str, Any]:
         return {
-            "authenticated": True,
-            "user": {
-                "id": user["id"],
-                "email": user["email"],
-                "name": user["name"],
-                "picture": user["picture"],
-                "role": user["role"],
-            },
-            "profile": db.get_profile(user["id"]),
-            "suite": suite_payload,
+            "app_key": "schedule",
+            "app_name": "Schedule",
+            "google_oauth_client_id": cfg.google_oauth_client_id,
             "google_client_id": cfg.google_oauth_client_id,
-            "dev_bypass": dev_enabled,
+            "dev_bypass_active": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
             "sentry_dsn": cfg.sentry_frontend_dsn,
             "sentry_environment": cfg.sentry_environment,
             "sentry_release": cfg.sentry_release,
@@ -698,22 +750,41 @@ def create_schedule_app(
     @app.post("/api/tasks/extract")
     async def extract_task(
         request: Request,
-        text: str = Form(default=""),
-        today: str = Form(default=""),
-        file: UploadFile | None = File(default=None),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         _check_usage_budget(user)
+        content_type = (request.headers.get("content-type") or "").lower()
+        text = ""
+        today = ""
         media_bytes: bytes | None = None
         mime_type = ""
         filename = ""
-        if file is not None and (file.filename or file.content_type):
-            raw = await file.read()
-            if not raw:
-                raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-            media_bytes = raw
-            mime_type = file.content_type or ""
-            filename = file.filename or ""
+
+        if "application/json" in content_type or not content_type:
+            try:
+                raw_body = await request.json()
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+            if not isinstance(raw_body, dict):
+                raise HTTPException(status_code=400, detail="Expected a JSON object.")
+            text = str(raw_body.get("text") or "")
+            today = str(raw_body.get("today") or "")
+        elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+            fields, uploaded = await _parse_form_or_multipart(request)
+            text = (fields.get("text") or [""])[0]
+            today = (fields.get("today") or [""])[0]
+            if uploaded is not None:
+                raw, up_ct, up_name = uploaded
+                if not raw:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+                media_bytes = raw
+                mime_type = up_ct
+                filename = up_name
+        else:
+            raise HTTPException(
+                status_code=415,
+                detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
+            )
 
         clean_text = (text or "").strip()
         if not clean_text and not media_bytes:
@@ -739,7 +810,7 @@ def create_schedule_app(
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        return {"ok": True, "task": extracted, **extracted}
+        return {"ok": True, "task": extracted, "fields": extracted, **extracted}
 
     @app.post("/api/tasks/reorder")
     def reorder_tasks(
@@ -865,25 +936,21 @@ def create_schedule_app(
         mime_type = ""
         filename = ""
 
-        if "multipart/form-data" in content_type:
-            form = await request.form()
+        if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+            fields, uploaded = await _parse_form_or_multipart(request)
             for key in ("brain_dump", "text", "raw_dump"):
-                val = form.get(key)
-                if isinstance(val, str) and val.strip():
-                    brain_dump = val
+                vals = fields.get(key) or []
+                if vals and vals[0].strip():
+                    brain_dump = vals[0]
                     break
-            include_backlog_ids = _parse_backlog_ids_form(form)
-            upload = form.get("file")
-            if upload is not None and hasattr(upload, "read"):
-                up_name = getattr(upload, "filename", "") or ""
-                up_ct = getattr(upload, "content_type", "") or ""
-                if up_name or up_ct:
-                    raw = await upload.read()
-                    if not raw:
-                        raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-                    media_bytes = raw
-                    mime_type = up_ct
-                    filename = up_name
+            include_backlog_ids = _parse_backlog_ids_list(fields.get("include_backlog_ids") or [])
+            if uploaded is not None:
+                raw, up_ct, up_name = uploaded
+                if not raw:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+                media_bytes = raw
+                mime_type = up_ct
+                filename = up_name
         else:
             try:
                 raw_body = await request.json()
@@ -1216,7 +1283,7 @@ def create_schedule_app(
         snapshot_path = workspace_dir / "schedule_snapshot.json"
         snapshot_path.write_text(json.dumps(board, ensure_ascii=False, indent=2), encoding="utf-8")
 
-        custom_prompt = load_custom_prompt(cfg.data_dir / "custom_prompt.md")
+        custom_prompt = "" if isinstance(runner, ScheduleAgentRunner) else load_custom_prompt(cfg.data_dir / "custom_prompt.md")
         is_followup = bool(th.get("conversation_id"))
         prompt = build_advisor_prompt(
             user_message=req.message,
@@ -1237,9 +1304,78 @@ def create_schedule_app(
         auth_mode = runner.auth_mode_for_role(role)
         turn_id = new_id("trn")
 
-        async def _stream():
-            yield _sse_event({"type": "user_message", "message": user_msg})
-            sanitizer = StreamingProposalSanitizer("schedule-proposal")
+        async def _stream() -> AsyncIterator[str]:
+            yield format_sse_event({"type": "user_message", "message": user_msg})
+            if hasattr(runner, "stream_turn"):
+                try:
+                    async for ev in runner.stream_turn(
+                        user_id=uid,
+                        user_role=role,
+                        scope_id=scope_key,
+                        workspace_dir=workspace_dir,
+                        prompt=prompt,
+                        conversation_id=str(th.get("conversation_id") or ""),
+                        model=model,
+                        effort=effort,
+                        active_tab=req.active_tab or "today",
+                    ):
+                        ev_type = ev.get("type")
+                        if ev_type == "proposals":
+                            continue
+                        if ev_type == "done":
+                            if ev.get("cancelled"):
+                                yield format_sse_event(
+                                    {
+                                        "type": "cancelled",
+                                        "content": str(ev.get("clean_text") or "").strip(),
+                                        "duration_seconds": ev.get("duration_seconds", 0),
+                                    }
+                                )
+                                continue
+                            clean_md = str(ev.get("clean_text") or ev.get("content") or "")
+                            raw_proposals = list(ev.get("proposals") or [])
+                            malformed = list(ev.get("malformed") or [])
+                            steps = list(ev.get("steps") or [])
+                            final_model = str(ev.get("model") or model)
+                            msg = db.add_message(
+                                uid,
+                                thread_id,
+                                role="assistant",
+                                content=clean_md,
+                                steps=steps,
+                                model=final_model,
+                            )
+                            if ev.get("conversation_id"):
+                                db.update_thread(uid, thread_id, conversation_id=str(ev["conversation_id"]))
+                            saved_props = (
+                                db.create_proposals(uid, thread_id, msg["id"], raw_proposals) if raw_proposals else []
+                            )
+                            db.record_usage(
+                                uid,
+                                workflow="advisor_chat",
+                                model=final_model,
+                                auth_mode=str(ev.get("auth_mode") or auth_mode),
+                                usage=ev.get("usage"),
+                            )
+                            yield format_sse_event(
+                                {
+                                    **ev,
+                                    "type": "done",
+                                    "message": msg,
+                                    "proposals": saved_props,
+                                    "malformed": malformed,
+                                    "model": final_model,
+                                    "steps": steps,
+                                    "duration_seconds": ev.get("duration_seconds", 0),
+                                }
+                            )
+                        else:
+                            yield format_sse_event(ev)
+                except Exception as exc:
+                    yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
+                return
+
+            sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
             async for ev in runner.run_turn(
                 scope_key=scope_key,
                 turn_id=turn_id,
@@ -1254,12 +1390,12 @@ def create_schedule_app(
             ):
                 if ev["type"] == "delta":
                     safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                    yield _sse_event({"type": "delta", "content": safe_content})
+                    yield format_sse_event({"type": "delta", "content": safe_content})
                     if prop_ev:
-                        yield _sse_event({"type": "proposal_building", **prop_ev})
+                        yield format_sse_event({"type": "proposal_building", **prop_ev})
                 elif ev["type"] == "cancelled":
                     safe_partial, _ = sanitizer.feed_snapshot(ev.get("content") or "")
-                    yield _sse_event(
+                    yield format_sse_event(
                         {
                             "type": "cancelled",
                             "content": safe_partial.strip(),
@@ -1267,14 +1403,18 @@ def create_schedule_app(
                         }
                     )
                 elif ev["type"] == "done":
-                    clean_md, raw_proposals = extract_proposals_from_response(ev.get("content") or "")
+                    clean_md, raw_proposals, malformed = extract_proposals_with_malformed(
+                        ev.get("content") or "",
+                        fence_tag=PROPOSAL_FENCE_TAG,
+                    )
+                    final_model = str(ev.get("model") or model)
                     msg = db.add_message(
                         uid,
                         thread_id,
                         role="assistant",
                         content=clean_md,
                         steps=ev.get("steps") or [],
-                        model=str(ev.get("model") or model),
+                        model=final_model,
                     )
                     db.update_thread(uid, thread_id, conversation_id=str(ev.get("conversation_id") or ""))
                     saved_props = (
@@ -1283,22 +1423,120 @@ def create_schedule_app(
                     db.record_usage(
                         uid,
                         workflow="advisor_chat",
-                        model=str(ev.get("model") or model),
+                        model=final_model,
                         auth_mode=str(ev.get("auth_mode") or auth_mode),
                         usage=ev.get("usage"),
                     )
-                    yield _sse_event(
+                    yield format_sse_event(
                         {
                             "type": "done",
                             "message": msg,
                             "proposals": saved_props,
+                            "malformed": malformed,
+                            "model": final_model,
+                            "steps": ev.get("steps") or [],
                             "duration_seconds": ev.get("duration_seconds", 0),
                         }
                     )
                 else:
-                    yield _sse_event(ev)
+                    yield format_sse_event(ev)
 
-        return StreamingResponse(_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    def _load_proposal(uid: str, proposal_id: str) -> dict[str, Any] | None:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        found = db.get_proposal(uid, pid)
+        if found is not None:
+            return found
+        cached = applied_proposals_cache.get((uid, pid))
+        return dict(cached) if cached is not None else None
+
+    def _persist_proposal(
+        uid: str,
+        envelope: dict[str, Any],
+        applied_result: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        pid = str(envelope.get("id") or "").strip()
+        saved = db.save_proposal_envelope(uid, pid, envelope, applied_result=applied_result) if pid else None
+        out = saved if saved is not None else dict(envelope)
+        if pid:
+            applied_proposals_cache[(uid, pid)] = dict(out)
+            if len(applied_proposals_cache) > 400:
+                applied_proposals_cache.pop(next(iter(applied_proposals_cache)), None)
+        return out
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def batch_apply_proposals(
+        req: BatchApplyProposalsRequest,
+        request: Request,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        targets: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for pid in req.proposal_ids:
+            clean_pid = str(pid or "").strip()
+            if not clean_pid or clean_pid in seen_ids:
+                continue
+            stored = _load_proposal(uid, clean_pid)
+            if stored is not None:
+                targets.append(stored)
+                seen_ids.add(clean_pid)
+        for raw_prop in req.proposals:
+            if not isinstance(raw_prop, dict):
+                continue
+            pid = str(raw_prop.get("id") or "").strip()
+            if pid and pid in seen_ids:
+                continue
+            stored = _load_proposal(uid, pid) if pid else None
+            targets.append(stored if stored is not None else raw_prop)
+            if pid:
+                seen_ids.add(pid)
+
+        if not targets:
+            raise HTTPException(status_code=400, detail="No proposals provided to apply.")
+
+        today_iso = _user_today(request, uid)
+        ctx = ScheduleProposalContext(user_id=uid, db=db, today_iso=today_iso)
+        batch_res = proposal_registry.apply_batch(targets, context=ctx)
+        persisted_applied: list[dict[str, Any]] = []
+        for prop in batch_res.get("applied") or []:
+            if isinstance(prop, dict):
+                persisted_applied.append(_persist_proposal(uid, prop))
+        batch_res["applied"] = persisted_applied
+        for prop in batch_res.get("failed") or []:
+            if isinstance(prop, dict) and prop.get("id"):
+                _persist_proposal(uid, prop)
+        return batch_res
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def dismiss_proposals(
+        req: DismissProposalsRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        ids = [str(pid).strip() for pid in req.proposal_ids if str(pid).strip()]
+        if req.proposal_id.strip():
+            ids.insert(0, req.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            stored = _load_proposal(uid, pid)
+            if stored is None or stored.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(stored, reason=req.reason)
+            updated = _persist_proposal(uid, res["proposal"])
+            dismissed.append(updated)
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
     def apply_proposal(
@@ -1307,151 +1545,77 @@ def create_schedule_app(
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         uid = user["id"]
-        prop = db.get_proposal(uid, proposal_id)
+        prop = _load_proposal(uid, proposal_id)
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
         if prop["status"] == "applied":
-            return {"ok": True, "proposal": prop, "result": prop.get("applied_result", {})}
+            return {
+                "ok": True,
+                "proposal": prop,
+                "result": prop.get("applied_result", {}),
+                "summary": prop.get("summary", ""),
+                "undoable": bool((prop.get("meta") or {}).get("undoable")),
+                "refresh_hints": ["board"],
+            }
 
         today_iso = _user_today(request, uid)
-        action = prop["action_type"]
-        payload = prop.get("payload") or {}
-        result: dict[str, Any] = {}
+        ctx = ScheduleProposalContext(user_id=uid, db=db, today_iso=today_iso)
+        try:
+            res = proposal_registry.apply_one(prop, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        if action == "add_tasks":
-            raw_tasks = payload.get("tasks") if isinstance(payload.get("tasks"), list) else []
-            created = []
-            for item in raw_tasks:
-                if not isinstance(item, dict) or not str(item.get("title") or "").strip():
-                    continue
-                sdate = _validate_date(str(item.get("scheduled_date") or "")) if item.get("scheduled_date") else ""
-                ddate = _validate_date(str(item.get("due_date") or "")) if item.get("due_date") else ""
-                created.append(
-                    db.create_task(
-                        uid,
-                        title=str(item["title"]),
-                        notes=str(item.get("notes") or ""),
-                        tier=str(item.get("tier") or "should"),
-                        tag=str(item.get("tag") or ""),
-                        effort=str(item.get("effort") or "medium"),
-                        est_minutes=int(item.get("est_minutes") or 30),
-                        due_date=ddate,
-                        scheduled_date=sdate,
-                        time_slot=str(item.get("time_slot") or "anytime"),
-                    )
-                )
-            if not created:
-                raise HTTPException(status_code=400, detail="No valid tasks found in proposal.")
-            result = {"added_count": len(created), "tasks": created}
-
-        elif action == "break_down_task":
-            all_todo = db.list_tasks(uid, statuses=("todo",))
-            tid = _resolve_task_id(all_todo, payload)
-            chunks = payload.get("chunks") if isinstance(payload.get("chunks"), list) else []
-            if not chunks:
-                raise HTTPException(status_code=400, detail="Proposal missing chunks.")
-            if tid:
-                created = db.split_task(
-                    uid,
-                    tid,
-                    chunks,
-                    replace_original=bool(payload.get("replace_original", True)),
-                )
-            else:
-                created = []
-                for ch in chunks:
-                    if isinstance(ch, dict) and str(ch.get("title") or "").strip():
-                        sdate = _validate_date(str(ch.get("scheduled_date") or "")) if ch.get("scheduled_date") else ""
-                        created.append(
-                            db.create_task(
-                                uid,
-                                title=str(ch["title"]),
-                                notes=str(ch.get("notes") or ""),
-                                tier=str(ch.get("tier") or "should"),
-                                tag=str(ch.get("tag") or ""),
-                                effort=str(ch.get("effort") or "medium"),
-                                est_minutes=int(ch.get("est_minutes") or 30),
-                                scheduled_date=sdate,
-                                time_slot=str(ch.get("time_slot") or "anytime"),
-                            )
-                        )
-            if not created:
-                raise HTTPException(status_code=400, detail="Could not create breakdown chunks.")
-            result = {"source_task_id": tid, "created_count": len(created), "tasks": created}
-
-        elif action == "rebalance_days":
-            all_todo = db.list_tasks(uid, statuses=("todo",))
-            moves = payload.get("moves") if isinstance(payload.get("moves"), list) else []
-            moved = []
-            for mv in moves:
-                if not isinstance(mv, dict):
-                    continue
-                tid = _resolve_task_id(all_todo, mv)
-                if not tid:
-                    continue
-                updates: dict[str, Any] = {}
-                if "scheduled_date" in mv:
-                    updates["scheduled_date"] = _validate_date(str(mv["scheduled_date"])) if mv["scheduled_date"] else ""
-                if mv.get("time_slot"):
-                    updates["time_slot"] = str(mv["time_slot"])
-                if mv.get("est_minutes") is not None:
-                    updates["est_minutes"] = int(mv["est_minutes"])
-                if mv.get("tier"):
-                    updates["tier"] = str(mv["tier"])
-                if updates:
-                    upd = db.update_task(uid, tid, updates, today_iso=today_iso, count_rollover=False)
-                    if upd:
-                        moved.append(upd)
-            if not moved:
-                raise HTTPException(status_code=400, detail="No matching tasks found to rebalance.")
-            result = {"moved_count": len(moved), "tasks": moved}
-
-        elif action == "update_day_capacity":
-            days_list = payload.get("days") if isinstance(payload.get("days"), list) else []
-            updated_days = []
-            for d in days_list:
-                if not isinstance(d, dict) or not d.get("date"):
-                    continue
-                d_iso = _validate_date(str(d["date"]))
-                updated_days.append(
-                    db.upsert_day_setting(
-                        uid,
-                        d_iso,
-                        available_mins=int(d["available_mins"]) if d.get("available_mins") is not None else None,
-                        energy=str(d["energy"]) if d.get("energy") else None,
-                        anchors=d.get("anchors") if isinstance(d.get("anchors"), list) else None,
-                        note=str(d["note"]) if d.get("note") is not None else None,
-                    )
-                )
-            if not updated_days:
-                raise HTTPException(status_code=400, detail="No valid day capacity updates found.")
-            result = {"updated_days": updated_days}
-
-        elif action == "park_to_backlog":
-            all_todo = db.list_tasks(uid, statuses=("todo",))
-            raw_items = payload.get("tasks") or payload.get("task_ids") or []
-            park_action = "drop" if str(payload.get("action") or "backlog").lower() == "drop" else "backlog"
-            ids = [_resolve_task_id(all_todo, item) for item in raw_items]
-            valid_ids = [i for i in ids if i]
-            if not valid_ids:
-                raise HTTPException(status_code=400, detail="No matching tasks found to park.")
-            updated = db.rollover_tasks(uid, task_ids=valid_ids, action=park_action, today_iso=today_iso)
-            result = {"action": park_action, "updated_count": len(updated), "tasks": updated}
-
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported proposal action: {action}")
-
-        marked = db.mark_proposal(uid, proposal_id, "applied", result)
-        return {"ok": True, "proposal": marked, "result": result}
+        result_data = dict(res.get("data") or {})
+        saved = _persist_proposal(uid, res["proposal"], applied_result=result_data)
+        return {
+            "ok": True,
+            "proposal": saved,
+            "result": result_data,
+            "summary": res.get("summary", ""),
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or ["board"]),
+        }
 
     @app.post("/api/advisor/proposals/{proposal_id}/dismiss")
     def dismiss_proposal(
         proposal_id: str,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        marked = db.mark_proposal(user["id"], proposal_id, "dismissed", {})
-        if not marked:
+        uid = user["id"]
+        stored = _load_proposal(uid, proposal_id)
+        if not stored:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"ok": True, "proposal": marked}
+        res = proposal_registry.dismiss_one(stored)
+        saved = _persist_proposal(uid, res["proposal"])
+        return {"ok": True, "proposal": saved}
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def undo_proposal(
+        proposal_id: str,
+        request: Request,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        stored = _load_proposal(uid, proposal_id)
+        if not stored:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        today_iso = _user_today(request, uid)
+        ctx = ScheduleProposalContext(user_id=uid, db=db, today_iso=today_iso)
+        try:
+            res = proposal_registry.undo_applied(stored, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        saved = _persist_proposal(uid, res["proposal"])
+        return {
+            "ok": True,
+            "proposal": saved,
+            "summary": res.get("summary", ""),
+            "refresh_hints": list(res.get("refresh_hints") or ["board"]),
+            "data": dict(res.get("data") or {}),
+        }
 
     return app

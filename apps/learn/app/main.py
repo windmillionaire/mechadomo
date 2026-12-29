@@ -3,21 +3,23 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import random
 import re
 import shutil
 import uuid
+from collections.abc import AsyncIterator
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import LearnAgentRunner
 from app.auth import AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database
@@ -36,11 +38,16 @@ from app.learn_ai import (
     sanitize_svg,
 )
 from app.prompts import list_lesson_artifacts, write_workspace_context
+from app.proposals import LearnProposalContext, build_proposal_registry
 from app.recommendations import generate_recommendations
 from app.wikimedia import fetch_and_cache_wikimedia_media
+from toolbox_core.agent_runner import format_sse_event
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
 
 logger = logging.getLogger("learn.main")
 
@@ -193,14 +200,29 @@ class AdvisorChatRequest(BaseModel):
     artifact_context: str = Field(default="", max_length=600)
     build_artifact: bool = False
     model: str = "auto"
+    active_tab: str = Field(default="", max_length=40)
 
 
 class ProposalApplyRequest(BaseModel):
-    action: str = Field(
-        pattern="^(add_card|branch_lesson|save_shelf_item|generate_illustration|remove_illustration)$"
-    )
+    proposal_id: str = ""
+    id: str = ""
+    title: str = ""
+    action: str = ""
+    summary: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
     lesson_id: str | None = None
+
+
+class BatchApplyProposalsRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+    proposals: list[dict[str, Any]] = Field(default_factory=list)
+    lesson_id: str | None = None
+
+
+class DismissProposalsRequest(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
 
 
 class LessonShareCreateRequest(BaseModel):
@@ -211,23 +233,171 @@ class LessonShareCreateRequest(BaseModel):
     target_section_id: str = Field(default="", max_length=80)
 
 
+LEARN_SW_EXTRA_ROUTES_JS = """
+const MEDIA_CACHE = "learn-media-v1";
+self.__TOOLBOX_SW__.cacheableApiPaths = [
+  "/api/domains",
+  "/api/review/queue",
+  "/api/cards",
+  "/api/atlas",
+  "/api/shelf",
+  "/api/lessons",
+];
+self.__TOOLBOX_SW__.extraKeepCaches = [MEDIA_CACHE];
+self.__TOOLBOX_SW__.offlineHeader = "X-Learn-Offline-Cache";
+self.__TOOLBOX_SW__.offlineMessage = "Learn server is currently asleep or offline.";
+self.__TOOLBOX_SW__.extraFetchHandler = (event, ctx) => {
+  const url = new URL(event.request.url);
+  if (/^\\/api\\/lessons\\/[^/]+\\/media\\/[^/]+$/.test(url.pathname)) {
+    event.respondWith(
+      caches.open(MEDIA_CACHE).then(async (cache) => {
+        const hit = await cache.match(event.request);
+        if (hit) return hit;
+        const resp = await fetch(event.request);
+        if (resp.ok) cache.put(event.request, resp.clone());
+        return resp;
+      }),
+    );
+    return true;
+  }
+  if (/^\\/api\\/lessons\\/[^/]+$/.test(url.pathname)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(DATA_CACHE);
+        try {
+          const resp = await ctx.fetchWithTimeout(event.request);
+          if (resp.ok) {
+            cache.put(event.request, resp.clone());
+            return resp;
+          }
+          if (!ctx.isOriginUnavailable(resp)) return resp;
+        } catch {
+          // fall through to offline cache
+        }
+        const cached = await cache.match(event.request);
+        if (cached) {
+          const headers = new Headers(cached.headers);
+          headers.set("X-Learn-Offline-Cache", "1");
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers,
+          });
+        }
+        return new Response(
+          JSON.stringify({ detail: "Learn server is currently asleep or offline." }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        );
+      })(),
+    );
+    return true;
+  }
+  return false;
+};
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "CLEAR_USER_CACHES") {
+    event.waitUntil(caches.delete(MEDIA_CACHE));
+  }
+});
+""".strip()
+
+
+async def _parse_card_draft_form(
+    request: Request,
+    content_type: str,
+) -> tuple[str, str, bytes | None, str, str]:
+    """Parse multipart or urlencoded card autofill payloads with stdlib fallback."""
+    raw_text = ""
+    raw_lesson_id = ""
+    media_bytes: bytes | None = None
+    mime_type = ""
+    filename = ""
+
+    if "multipart/form-data" in content_type:
+        try:
+            form = await request.form()
+            cand = form.get("text")
+            if not isinstance(cand, str) or not cand.strip():
+                alt = form.get("source_text")
+                cand = alt if isinstance(alt, str) else ""
+            raw_text = cand
+            lid = form.get("lesson_id")
+            raw_lesson_id = lid if isinstance(lid, str) else ""
+            upload = form.get("file")
+            if upload is not None and not isinstance(upload, str):
+                filename = str(getattr(upload, "filename", "") or "").strip()
+                mime_type = str(getattr(upload, "content_type", "") or "").strip()
+                raw_bytes = await upload.read()
+                if raw_bytes:
+                    media_bytes = raw_bytes
+                elif filename:
+                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
+        except (RuntimeError, AssertionError):
+            body_bytes = await request.body()
+            header_ct = request.headers.get("content-type") or "multipart/form-data"
+            msg = BytesParser(policy=email_default_policy).parsebytes(
+                f"Content-Type: {header_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode() + body_bytes
+            )
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    name = (part.get_param("name", header="content-disposition") or "").strip()
+                    part_filename = part.get_filename()
+                    payload = part.get_payload(decode=True) or b""
+                    if name == "file" or part_filename:
+                        filename = str(part_filename or "").strip()
+                        mime_type = str(part.get_content_type() or "").strip()
+                        if payload:
+                            media_bytes = payload
+                        elif filename:
+                            raise HTTPException(status_code=400, detail="Uploaded file is empty.") from None
+                    elif name in {"text", "source_text"}:
+                        val = payload.decode("utf-8", errors="replace")
+                        if val.strip() and not raw_text.strip():
+                            raw_text = val
+                    elif name == "lesson_id":
+                        raw_lesson_id = payload.decode("utf-8", errors="replace")
+    else:
+        try:
+            form = await request.form()
+            cand = form.get("text")
+            if not isinstance(cand, str) or not cand.strip():
+                alt = form.get("source_text")
+                cand = alt if isinstance(alt, str) else ""
+            raw_text = cand
+            lid = form.get("lesson_id")
+            raw_lesson_id = lid if isinstance(lid, str) else ""
+        except (RuntimeError, AssertionError):
+            body_str = (await request.body()).decode("utf-8", errors="replace")
+            parsed = parse_qs(body_str, keep_blank_values=True)
+            raw_text = (parsed.get("text") or parsed.get("source_text") or [""])[0]
+            raw_lesson_id = (parsed.get("lesson_id") or [""])[0]
+
+    return raw_text.strip(), raw_lesson_id.strip(), media_bytes, mime_type, filename
+
+
 # ── App Factory ─────────────────────────────────────────────────────────────
 
 
-def create_learn_app(settings: Settings | None = None) -> FastAPI:
+def create_learn_app(
+    settings: Settings | None = None,
+    *,
+    proposal_undo_window_seconds: float = 10.0,
+    agent_runner: LearnAgentRunner | None = None,
+) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
-    runner = DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    runner = agent_runner or LearnAgentRunner(cfg, proposal_registry=proposal_registry)
+    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     app = FastAPI(title="Learn", docs_url=None, redoc_url=None)
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
     install_origin_csrf_middleware(
         app,
         get_allowed_origins=lambda: (cfg.app_origin, "http://127.0.0.1:8190", "http://localhost:8190"),
     )
-
-    if STATIC_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     # ── Helpers ─────────────────────────────────────────────────────────────
 
@@ -369,10 +539,16 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         return healthz_response()
 
     @app.get("/")
-    def index() -> Response:
-        resp = FileResponse(STATIC_DIR / "index.html", media_type="text/html")
-        resp.headers["Cache-Control"] = "no-store"
-        return resp
+    def index() -> HTMLResponse:
+        raw_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        head_tags = toolbox_ui_head_tags("learn", include_advisor=True, include_importmap=True)
+        rendered = (
+            raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags, 1)
+            .replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+            .replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+            .replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+        )
+        return HTMLResponse(content=rendered, headers={"Cache-Control": "no-store"})
 
     @app.get("/manifest.json")
     def manifest() -> Response:
@@ -382,18 +558,23 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/sw.js")
     def service_worker() -> Response:
-        resp = FileResponse(STATIC_DIR / "sw.js", media_type="application/javascript")
-        resp.headers["Cache-Control"] = "no-cache"
-        resp.headers["Service-Worker-Allowed"] = "/"
-        return resp
+        return sw_response(
+            "learn",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                static_url("styles.css"),
+                static_url("app.js"),
+                static_url("icon.svg"),
+            ],
+            extra_routes_js=LEARN_SW_EXTRA_ROUTES_JS,
+        )
 
-    # ── Auth & Suite ────────────────────────────────────────────────────────
+    # ── Auth, Public Config & Shared Bootstrap ──────────────────────────────
 
-    @app.get("/api/auth/me")
-    def auth_me(request: Request) -> dict[str, Any]:
-        user = _current_user_optional(request)
-        base_payload: dict[str, Any] = {
-            "authenticated": bool(user),
+    def _public_config_payload() -> dict[str, Any]:
+        return {
             "google_oauth_client_id": cfg.google_oauth_client_id,
             "dev_bypass_enabled": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
             "artifact_origin": cfg.artifact_origin,
@@ -402,10 +583,18 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             "sentry_environment": cfg.sentry_environment,
             "sentry_release": cfg.sentry_release,
         }
-        if not user:
-            return base_payload
 
-        suite = get_suite_apps_for_user(
+    def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        role = str(user.get("role") or "member")
+        return {
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "youtube_enabled": bool(cfg.youtube_api_key),
+            "admin_subscription_active": role == "admin" and cfg.admin_auth_mode != "api_key",
+            "interactive_artifacts": True,
+        }
+
+    def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return get_suite_apps_for_user(
             user["email"],
             cfg.allowlist_file,
             cfg.wake_origin,
@@ -413,27 +602,36 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             base_domain=cfg.base_domain,
             user_role=user["role"],
         )
+
+    def _bootstrap_extra_for_user(user: dict[str, Any]) -> dict[str, Any]:
         prefs = db.get_preferences(user["id"])
         due = db.get_due_queue(user["id"], limit=1)
         models = ADMIN_MODELS if user["role"] == "admin" else MEMBER_MODELS
-        base_payload.update(
-            {
-                "user": {
-                    "id": user["id"],
-                    "email": user["email"],
-                    "name": user["name"],
-                    "picture": user["picture"],
-                    "role": user["role"],
-                },
-                "suite": suite,
-                "preferences": prefs,
-                "continue_lesson": db.get_continue_lesson(user["id"]),
-                "due_count": due["due_count"],
-                "total_cards": due["total_cards"],
-                "models": [{"id": m[0], "label": m[1]} for m in models],
-            }
-        )
-        return base_payload
+        return {
+            **_public_config_payload(),
+            "preferences": prefs,
+            "continue_lesson": db.get_continue_lesson(user["id"]),
+            "due_count": due["due_count"],
+            "total_cards": due["total_cards"],
+            "models": [{"id": m[0], "label": m[1]} for m in models],
+        }
+
+    @app.get("/api/public-config")
+    def api_public_config() -> dict[str, Any]:
+        return _public_config_payload()
+
+    register_bootstrap_routes(
+        app,
+        app_key="learn",
+        get_current_user=require_user,
+        capabilities=_capabilities_for_user,
+        extra_builder=_bootstrap_extra_for_user,
+        suite_builder=_suite_for_user,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
 
     @app.post("/api/auth/google")
     def auth_google(body: GoogleAuthRequest, response: Response) -> dict[str, Any]:
@@ -451,6 +649,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         return {"ok": True, "user": user}
 
     @app.post("/api/auth/dev")
+    @app.post("/api/auth/dev-login")
     def auth_dev(response: Response) -> dict[str, Any]:
         if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies):
             raise HTTPException(status_code=403, detail="Local dev sign-in is disabled.")
@@ -620,48 +819,51 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
     ) -> dict[str, Any]:
         return {"lessons": db.list_lessons(user["id"], domain_key=domain_key, query=q)}
 
-    @app.post("/api/lessons")
-    async def api_create_lesson(
-        body: LessonCreateRequest,
-        user: dict[str, Any] = Depends(require_user),
-    ) -> dict[str, Any]:
-        if not body.force_new:
+    def _create_lesson_sync(
+        user: dict[str, Any],
+        *,
+        topic: str,
+        domain_key: str = "general",
+        domain_name: str = "",
+        parent_lesson_id: str | None = None,
+        parent_section_id: str = "",
+        deep: bool = False,
+        fast_mode: bool | None = None,
+        force_new: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        if not force_new:
             existing_id = db.find_existing_lesson_by_title(
                 user["id"],
-                body.topic,
-                parent_lesson_id=body.parent_lesson_id,
+                topic,
+                parent_lesson_id=parent_lesson_id,
             )
             if existing_id:
                 existing_bundle = db.get_lesson_bundle(user["id"], existing_id)
                 if existing_bundle:
                     db.touch_lesson_opened(user["id"], existing_id)
-                    return {
-                        "lesson": _enrich_lesson_response(user["id"], existing_bundle),
-                        "reused": True,
-                    }
+                    return _enrich_lesson_response(user["id"], existing_bundle), True
 
         _check_usage_caps(user)
         all_domains, prefs = _user_domains(user["id"])
-        d_key = (body.domain_key or "general").strip().lower()
+        d_key = (domain_key or "general").strip().lower()
         d_match = next((d for d in all_domains if d["key"] == d_key), None)
-        d_name = body.domain_name.strip() or (d_match["name"] if d_match else d_key.replace("_", " ").title())
+        d_name = domain_name.strip() or (d_match["name"] if d_match else d_key.replace("_", " ").title())
 
         parent_ctx = ""
-        if body.parent_lesson_id:
-            parent_row = db.get_lesson_row(user["id"], body.parent_lesson_id)
+        if parent_lesson_id:
+            parent_row = db.get_lesson_row(user["id"], parent_lesson_id)
             if parent_row:
                 parent_ctx = str(parent_row["title"])
 
-        use_fast = prefs["fast_mode"] if body.fast_mode is None else bool(body.fast_mode)
+        use_fast = prefs["fast_mode"] if fast_mode is None else bool(fast_mode)
         use_admin_sub = user.get("role") == "admin" and cfg.admin_auth_mode != "api_key"
-        generated, usage, model_used, auth_mode = await asyncio.to_thread(
-            generate_lesson,
+        generated, usage, model_used, auth_mode = generate_lesson(
             cfg,
-            topic=body.topic.strip(),
+            topic=topic.strip(),
             domain_key=d_key,
             domain_name=d_name,
             parent_context=parent_ctx,
-            deep=body.deep,
+            deep=deep,
             fast_mode=use_fast,
             use_admin_subscription=use_admin_sub,
             user_id=user["id"],
@@ -686,20 +888,39 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             key_takeaways=generated["key_takeaways"],
             threads=generated["threads"],
             sections=generated["sections"],
-            parent_lesson_id=body.parent_lesson_id,
-            parent_section_id=body.parent_section_id,
-            depth_mode="deep" if body.deep else "standard",
+            parent_lesson_id=parent_lesson_id,
+            parent_section_id=parent_section_id,
+            depth_mode="deep" if deep else "standard",
             model_used=model_used,
         )
         if generated.get("wikimedia_queries"):
-            await asyncio.to_thread(
-                _maybe_fetch_wikimedia,
-                user["id"],
-                bundle["id"],
-                generated["wikimedia_queries"],
-            )
+            _maybe_fetch_wikimedia(user["id"], bundle["id"], generated["wikimedia_queries"])
             bundle = db.get_lesson_bundle(user["id"], bundle["id"]) or bundle
-        return {"lesson": _enrich_lesson_response(user["id"], bundle), "reused": False}
+        return _enrich_lesson_response(user["id"], bundle), False
+
+    def _delete_lesson_workspace(user_id: str, lesson_id: str) -> None:
+        lesson_path = cfg.users_dir / user_id / "lessons" / lesson_id
+        if lesson_path.is_dir():
+            shutil.rmtree(lesson_path, ignore_errors=True)
+
+    @app.post("/api/lessons")
+    async def api_create_lesson(
+        body: LessonCreateRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        lesson, reused = await asyncio.to_thread(
+            _create_lesson_sync,
+            user,
+            topic=body.topic,
+            domain_key=body.domain_key,
+            domain_name=body.domain_name,
+            parent_lesson_id=body.parent_lesson_id,
+            parent_section_id=body.parent_section_id,
+            deep=body.deep,
+            fast_mode=body.fast_mode,
+            force_new=body.force_new,
+        )
+        return {"lesson": lesson, "reused": reused}
 
     @app.get("/api/lessons/{lesson_id}")
     def api_get_lesson(
@@ -948,7 +1169,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             except OSError:
                 pass
 
-    async def _generate_lesson_media(
+    def _generate_lesson_media_sync(
         user: dict[str, Any],
         lesson_id: str,
         *,
@@ -982,8 +1203,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         if clean_style not in {"diagram", "drawing", "painting", "photorealistic"}:
             clean_style = "diagram"
 
-        img_bytes, mime_type, caption, usage, model_used = await asyncio.to_thread(
-            generate_static_illustration,
+        img_bytes, mime_type, caption, usage, model_used = generate_static_illustration(
             cfg,
             lesson_bundle=bundle,
             section=section,
@@ -1022,6 +1242,25 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                 _unlink_media_file(user["id"], lesson_id, deleted.get("filename", ""))
         all_media = db.list_lesson_media(user["id"], lesson_id)
         return media, replaced_id, all_media
+
+    async def _generate_lesson_media(
+        user: dict[str, Any],
+        lesson_id: str,
+        *,
+        section_id: str = "",
+        prompt_hint: str = "",
+        style: str = "diagram",
+        replace_media_id: str = "",
+    ) -> tuple[dict[str, Any], str, list[dict[str, Any]]]:
+        return await asyncio.to_thread(
+            _generate_lesson_media_sync,
+            user,
+            lesson_id,
+            section_id=section_id,
+            prompt_hint=prompt_hint,
+            style=style,
+            replace_media_id=replace_media_id,
+        )
 
     @app.post("/api/lessons/{lesson_id}/media/generate")
     async def api_generate_media(
@@ -1243,15 +1482,9 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
         content_type = (request.headers.get("content-type") or "").lower()
 
         if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
-            form = await request.form()
-            raw_text = form.get("text")
-            if not isinstance(raw_text, str) or not raw_text.strip():
-                alt_text = form.get("source_text")
-                raw_text = alt_text if isinstance(alt_text, str) else ""
-            text = raw_text.strip()
-
-            raw_lesson_id = form.get("lesson_id")
-            lesson_id = raw_lesson_id.strip() if isinstance(raw_lesson_id, str) else ""
+            text, lesson_id, media_bytes, mime_type, filename = await _parse_card_draft_form(
+                request, content_type
+            )
             lesson_title = ""
             domain_name = ""
             if lesson_id:
@@ -1259,19 +1492,6 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                 if row:
                     lesson_title = str(row["title"])
                     domain_name = str(row["domain_name"])
-
-            upload = form.get("file")
-            media_bytes: bytes | None = None
-            mime_type = ""
-            filename = ""
-            if upload is not None and not isinstance(upload, str):
-                filename = str(getattr(upload, "filename", "") or "").strip()
-                mime_type = str(getattr(upload, "content_type", "") or "").strip()
-                raw_bytes = await upload.read()
-                if raw_bytes:
-                    media_bytes = raw_bytes
-                elif filename:
-                    raise HTTPException(status_code=400, detail="Uploaded file is empty.")
 
             if not text and not media_bytes:
                 raise HTTPException(
@@ -1655,7 +1875,7 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             )
         full_prompt = "\n".join(prompt_parts)
 
-        async def _sse():
+        async def _sse() -> AsyncIterator[str]:
             try:
                 async for ev in runner.stream_turn(
                     user_id=user["id"],
@@ -1666,16 +1886,19 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                     conversation_id=str(thread.get("conversation_id") or ""),
                     model=resolved_model,
                     effort=effort,
+                    active_tab=body.active_tab or ("explore" if lesson_bundle else ""),
                 ):
-                    if ev["type"] == "done":
-                        raw_text = str(ev.get("raw_text") or "")
+                    if ev.get("type") == "done":
+                        clean_text = str(ev.get("clean_text") or ev.get("content") or "")
+                        proposals_list = list(ev.get("proposals") or [])
                         final_model = str(ev.get("model") or resolved_model)
-                        db.add_advisor_message(
+                        saved_msg = db.add_advisor_message(
                             user["id"],
                             thread_id,
                             role="assistant",
-                            content=raw_text,
-                            steps=ev.get("steps") or [],
+                            content=clean_text,
+                            proposals=proposals_list,
+                            steps=list(ev.get("steps") or []),
                             model=final_model,
                         )
                         db.update_advisor_thread(
@@ -1699,15 +1922,18 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
                                     )
                                 ),
                             )
+                        done_ev = {**ev, "message": saved_msg}
                         if active_lesson_id and lesson_bundle:
                             arts = list_lesson_artifacts(workspace_dir)
-                            ev["artifacts"] = arts
-                            ev["artifact_token"] = signer.sign_artifact_scope(user["id"], active_lesson_id)
-                            ev["artifact_origin"] = cfg.artifact_origin
-                    yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                            done_ev["artifacts"] = arts
+                            done_ev["artifact_token"] = signer.sign_artifact_scope(user["id"], active_lesson_id)
+                            done_ev["artifact_origin"] = cfg.artifact_origin
+                        yield format_sse_event(done_ev)
+                    else:
+                        yield format_sse_event(ev)
             except Exception as exc:
                 logger.exception("Advisor stream failed")
-                yield f"data: {json.dumps({'type': 'error', 'message': str(exc)})}\n\n"
+                yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
 
         return StreamingResponse(
             _sse(),
@@ -1715,95 +1941,176 @@ def create_learn_app(settings: Settings | None = None) -> FastAPI:
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    def _remember_proposal(user_id: str, proposal: dict[str, Any]) -> None:
+        pid = str(proposal.get("id") or "")
+        if not pid:
+            return
+        db.replace_advisor_proposal(user_id, pid, proposal)
+        applied_proposals_cache[(user_id, pid)] = dict(proposal)
+        if len(applied_proposals_cache) > 400:
+            oldest_key = next(iter(applied_proposals_cache))
+            applied_proposals_cache.pop(oldest_key, None)
+
+    def _load_proposal_for_user(user_id: str, proposal_id: str) -> dict[str, Any] | None:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        found = db.find_advisor_proposal(user_id, pid)
+        if found is not None:
+            return found[1]
+        cached = applied_proposals_cache.get((user_id, pid))
+        return dict(cached) if cached is not None else None
+
+    def _make_proposal_ctx(user: dict[str, Any], lesson_id: str | None = None) -> LearnProposalContext:
+        return LearnProposalContext(
+            user=user,
+            db=db,
+            cfg=cfg,
+            lesson_id=lesson_id,
+            generate_media_sync=_generate_lesson_media_sync,
+            create_lesson_sync=_create_lesson_sync,
+            unlink_media_file=_unlink_media_file,
+            delete_lesson_workspace=_delete_lesson_workspace,
+        )
+
     @app.post("/api/proposals/apply")
+    @app.post("/api/advisor/proposals/apply")
     async def api_apply_proposal(
         body: ProposalApplyRequest,
         user: dict[str, Any] = Depends(require_user),
     ) -> dict[str, Any]:
-        payload = body.payload or {}
-        if body.action == "add_card":
-            front = str(payload.get("front") or "").strip()
-            back = str(payload.get("back") or "").strip()
-            if not front or not back:
-                raise HTTPException(status_code=400, detail="Proposal missing card front/back.")
-            card = db.create_card(
-                user["id"],
-                front=front,
-                back=back,
-                hint=str(payload.get("hint") or ""),
-                lesson_id=body.lesson_id,
-            )
-            return {"ok": True, "action": "add_card", "card": card}
-
-        if body.action == "save_shelf_item":
-            title = str(payload.get("title") or "").strip()
-            if not title:
-                raise HTTPException(status_code=400, detail="Proposal missing title.")
-            item = db.add_shelf_item(
-                user["id"],
-                kind="video" if payload.get("kind") == "video" else "book",
-                title=title,
-                creator=str(payload.get("creator") or ""),
-                why=str(payload.get("why") or ""),
-                url=str(payload.get("url") or ""),
-                lesson_id=body.lesson_id,
-            )
-            return {"ok": True, "action": "save_shelf_item", "item": item}
-
-        if body.action == "generate_illustration":
-            if not body.lesson_id:
-                raise HTTPException(status_code=400, detail="Proposal requires an active lesson.")
-            prompt_text = str(payload.get("prompt") or payload.get("prompt_hint") or "").strip()[:600]
-            style = str(payload.get("style") or "diagram").strip().lower()
-            section_id = str(payload.get("section_id") or "").strip()[:80]
-            replace_media_id = str(payload.get("replace_media_id") or "").strip()[:80]
-            media, replaced_id, all_media = await _generate_lesson_media(
-                user,
-                body.lesson_id,
-                section_id=section_id,
-                prompt_hint=prompt_text,
-                style=style,
-                replace_media_id=replace_media_id,
-            )
-            return {
-                "ok": True,
-                "action": "generate_illustration",
-                "media": media,
-                "replaced_media_id": replaced_id,
-                "all_media": all_media,
+        lookup_id = (body.proposal_id or body.id or "").strip()
+        stored = _load_proposal_for_user(user["id"], lookup_id) if lookup_id else None
+        if stored is not None:
+            envelope = stored
+        else:
+            raw: dict[str, Any] = {
+                "action": body.action.strip(),
+                "payload": body.payload or {},
             }
+            if lookup_id:
+                raw["id"] = lookup_id
+            if body.title.strip():
+                raw["title"] = body.title.strip()
+            if body.summary.strip():
+                raw["summary"] = body.summary.strip()
+            try:
+                envelope = normalize_proposal(raw)
+            except ProposalError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        if body.action == "remove_illustration":
-            if not body.lesson_id:
-                raise HTTPException(status_code=400, detail="Proposal requires an active lesson.")
-            media_id = str(payload.get("media_id") or "").strip()[:80]
-            if not media_id:
-                raise HTTPException(status_code=400, detail="Proposal missing media_id.")
-            deleted = db.delete_lesson_media(user["id"], body.lesson_id, media_id)
-            if not deleted:
-                raise HTTPException(status_code=404, detail="Illustration not found.")
-            _unlink_media_file(user["id"], body.lesson_id, deleted.get("filename", ""))
-            all_media = db.list_lesson_media(user["id"], body.lesson_id)
-            return {
-                "ok": True,
-                "action": "remove_illustration",
-                "removed_media_id": media_id,
-                "all_media": all_media,
-            }
+        ctx = _make_proposal_ctx(user, lesson_id=body.lesson_id)
+        try:
+            res = await asyncio.to_thread(
+                proposal_registry.apply_one,
+                envelope,
+                context=ctx,
+                raise_on_error=True,
+            )
+        except ProposalError as exc:
+            status = ctx.last_http_status or exc.status_code
+            raise HTTPException(status_code=status, detail=str(exc)) from exc
 
-        # branch_lesson
-        topic = str(payload.get("title") or "").strip()
-        if not topic:
-            raise HTTPException(status_code=400, detail="Proposal missing topic title.")
-        created = await api_create_lesson(
-            LessonCreateRequest(
-                topic=topic,
-                domain_key=str(payload.get("domain_key") or "general"),
-                parent_lesson_id=body.lesson_id,
-            ),
-            user=user,
-        )
-        return {"ok": True, "action": "branch_lesson", "lesson": created["lesson"]}
+        applied_prop = res["proposal"]
+        _remember_proposal(user["id"], applied_prop)
+        extra_data = dict(res.get("data") or {})
+        return {
+            "ok": True,
+            "action": applied_prop["action"],
+            "proposal": applied_prop,
+            "summary": res.get("summary", ""),
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            **extra_data,
+        }
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    async def api_batch_apply_proposals(
+        body: BatchApplyProposalsRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        targets: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for pid in body.proposal_ids:
+            clean_pid = str(pid or "").strip()
+            if not clean_pid or clean_pid in seen_ids:
+                continue
+            found = _load_proposal_for_user(user["id"], clean_pid)
+            if found is not None:
+                targets.append(found)
+                seen_ids.add(clean_pid)
+        for raw_prop in body.proposals:
+            if not isinstance(raw_prop, dict):
+                continue
+            pid = str(raw_prop.get("id") or "").strip()
+            if pid and pid in seen_ids:
+                continue
+            stored = _load_proposal_for_user(user["id"], pid) if pid else None
+            targets.append(stored if stored is not None else raw_prop)
+            if pid:
+                seen_ids.add(pid)
+
+        if not targets:
+            raise HTTPException(status_code=400, detail="No proposals provided to apply.")
+
+        ctx = _make_proposal_ctx(user, lesson_id=body.lesson_id)
+        batch_res = await asyncio.to_thread(proposal_registry.apply_batch, targets, context=ctx)
+        for prop in batch_res.get("applied") or []:
+            _remember_proposal(user["id"], prop)
+        for prop in batch_res.get("failed") or []:
+            if isinstance(prop, dict) and prop.get("id"):
+                _remember_proposal(user["id"], prop)
+        return batch_res
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def api_dismiss_proposals(
+        body: DismissProposalsRequest,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            stored = _load_proposal_for_user(user["id"], pid)
+            if stored is None or stored.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(stored, reason=body.reason)
+            updated = res["proposal"]
+            _remember_proposal(user["id"], updated)
+            dismissed.append(updated)
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    async def api_undo_proposal(
+        proposal_id: str,
+        user: dict[str, Any] = Depends(require_user),
+    ) -> dict[str, Any]:
+        stored = _load_proposal_for_user(user["id"], proposal_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        ctx = _make_proposal_ctx(user)
+        try:
+            res = await asyncio.to_thread(proposal_registry.undo_applied, stored, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        updated = res["proposal"]
+        _remember_proposal(user["id"], updated)
+        return {
+            "ok": True,
+            "proposal": updated,
+            "summary": res.get("summary", ""),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
 
     # ── Usage & Export ──────────────────────────────────────────────────────
 

@@ -1,0 +1,229 @@
+"""Unified authenticated bootstrap and session routes (``/api/bootstrap`` + ``/api/me``)."""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Callable, Mapping
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+from toolbox_core.config import build_suite_switcher_payload, get_catalog_app_meta
+
+
+def _get_ui_version_hash_lazy() -> str:
+    """Lazily resolve ``toolbox_core.ui.get_ui_version_hash()`` without hard import coupling."""
+    try:
+        from toolbox_core.ui import get_ui_version_hash  # type: ignore[import-not-found]
+
+        return str(get_ui_version_hash())
+    except Exception:
+        return ""
+
+
+def _invoke_optional_callback(fn: Callable[..., Any], user: Any, request: Request | None = None) -> Any:
+    sig = inspect.signature(fn)
+    params = list(sig.parameters.values())
+    positional = [
+        p
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    if has_varargs or len(positional) >= 2:
+        return fn(user, request)
+    if len(positional) == 1:
+        return fn(user)
+    return fn()
+
+
+def _extract_user_identity(user: Any) -> tuple[str, str, str, bool, dict[str, Any]]:
+    if user is None:
+        raise HTTPException(status_code=401, detail="Sign in required.")
+
+    if isinstance(user, Mapping):
+        raw_email = user.get("email")
+        raw_name = user.get("name")
+        raw_role = user.get("role")
+        raw_is_admin = user.get("is_admin")
+        extra = {
+            str(k): v
+            for k, v in user.items()
+            if k not in {"email", "name", "role", "is_admin"}
+        }
+    else:
+        raw_email = getattr(user, "email", None)
+        raw_name = getattr(user, "name", None)
+        raw_role = getattr(user, "role", None)
+        raw_is_admin = getattr(user, "is_admin", None)
+        extra = {}
+
+    email = str(raw_email or "").strip().lower()
+    if not email:
+        raise HTTPException(status_code=401, detail="Sign in required.")
+
+    role = str(raw_role or "").strip().lower()
+    if raw_is_admin is not None:
+        is_admin = bool(raw_is_admin)
+        if not role:
+            role = "admin" if is_admin else "member"
+    else:
+        is_admin = role == "admin"
+        if not role:
+            role = "member"
+
+    name = str(raw_name or "").strip() or (email.split("@")[0] if "@" in email else email)
+    return email, name, role, is_admin, extra
+
+
+def build_bootstrap_payload(
+    app_key: str,
+    user_email: str,
+    *,
+    is_admin: bool = False,
+    user_name: str = "",
+    user_role: str = "",
+    user_extra: Mapping[str, Any] | None = None,
+    suite: Mapping[str, Any] | None = None,
+    allowlist_file: Path | str | None = None,
+    allowlist_dir: Path | str | None = None,
+    wake_origin: str = "",
+    base_domain: str = "",
+    root_dir: Path | str | None = None,
+    capabilities: Mapping[str, Any] | None = None,
+    extra: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build the canonical authenticated bootstrap payload for a Personal Toolbox app."""
+    clean_key = (app_key or "").strip().lower()
+    clean_email = (user_email or "").strip().lower()
+    role = (user_role or "").strip().lower() or ("admin" if is_admin else "member")
+    effective_is_admin = bool(is_admin) or role == "admin"
+
+    meta = get_catalog_app_meta(clean_key, root_dir=root_dir)
+    app_info: dict[str, Any] = {
+        "key": clean_key,
+        "name": str(meta.get("name") or clean_key.replace("-", " ").title()),
+        "tagline": str(meta.get("tagline") or ""),
+        "accent": {
+            "light": str(meta.get("accent_light") or "#5c626b"),
+            "dark": str(meta.get("accent_dark") or "#9aa3b2"),
+        },
+        "group": str(meta.get("group") or "advisor"),
+    }
+
+    if suite is not None:
+        suite_payload = dict(suite)
+    else:
+        suite_payload = build_suite_switcher_payload(
+            clean_email,
+            clean_key,
+            allowlist_file=allowlist_file,
+            allowlist_dir=allowlist_dir,
+            wake_origin=wake_origin,
+            base_domain=base_domain,
+            root_dir=root_dir,
+            user_role=role,
+        )
+
+    final_is_admin = effective_is_admin or bool(suite_payload.get("is_admin"))
+    user_obj: dict[str, Any] = {
+        "email": clean_email,
+        "name": (user_name or "").strip() or (clean_email.split("@")[0] if "@" in clean_email else clean_email),
+        "role": "admin" if final_is_admin and not user_role else role,
+        "is_admin": final_is_admin,
+    }
+    if user_extra:
+        for k, v in user_extra.items():
+            user_obj.setdefault(str(k), v)
+
+    payload: dict[str, Any] = {
+        "authenticated": True,
+        "user": user_obj,
+        "suite": suite_payload,
+        "app": app_info,
+        "capabilities": dict(capabilities) if capabilities is not None else {},
+        "ui_version": _get_ui_version_hash_lazy(),
+    }
+    if extra:
+        for k, v in extra.items():
+            if k == "authenticated":
+                continue
+            payload[str(k)] = v
+
+    return payload
+
+
+def register_bootstrap_routes(
+    app: FastAPI,
+    *,
+    app_key: str,
+    get_current_user: Callable[..., Any],
+    capabilities: Mapping[str, Any] | Callable[..., Mapping[str, Any]] | None = None,
+    extra_builder: Callable[..., Mapping[str, Any] | None] | None = None,
+    suite_builder: Callable[..., Mapping[str, Any]] | None = None,
+    also_auth_me: bool = False,
+    allowlist_file: Path | str | None = None,
+    allowlist_dir: Path | str | None = None,
+    wake_origin: str = "",
+    base_domain: str = "",
+    root_dir: Path | str | None = None,
+) -> None:
+    """Mount strict ``401`` ``GET /api/bootstrap`` and ``GET /api/me`` (plus optional ``/api/auth/me``).
+
+    Unauthenticated callers ALWAYS receive ``HTTP 401`` and NEVER receive ``suite`` or ``user`` data.
+    """
+
+    def _build_response(request: Request, user: Any) -> JSONResponse:
+        email, name, role, is_admin, user_extra = _extract_user_identity(user)
+
+        if callable(capabilities):
+            resolved_caps = _invoke_optional_callback(capabilities, user, request) or {}
+        else:
+            resolved_caps = dict(capabilities) if capabilities is not None else {}
+
+        resolved_suite = (
+            _invoke_optional_callback(suite_builder, user, request)
+            if callable(suite_builder)
+            else None
+        )
+        resolved_extra = (
+            _invoke_optional_callback(extra_builder, user, request)
+            if callable(extra_builder)
+            else None
+        )
+
+        payload = build_bootstrap_payload(
+            app_key,
+            email,
+            is_admin=is_admin,
+            user_name=name,
+            user_role=role,
+            user_extra=user_extra,
+            suite=resolved_suite,
+            allowlist_file=allowlist_file,
+            allowlist_dir=allowlist_dir,
+            wake_origin=wake_origin,
+            base_domain=base_domain,
+            root_dir=root_dir,
+            capabilities=resolved_caps,
+            extra=resolved_extra,
+        )
+        return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+    user_dep = Depends(get_current_user)
+
+    @app.get("/api/bootstrap")
+    def api_bootstrap(request: Request, user: Any = user_dep) -> JSONResponse:
+        return _build_response(request, user)
+
+    @app.get("/api/me")
+    def api_me(request: Request, user: Any = user_dep) -> JSONResponse:
+        return _build_response(request, user)
+
+    if also_auth_me:
+
+        @app.get("/api/auth/me")
+        def api_auth_me(request: Request, user: Any = user_dep) -> JSONResponse:
+            return _build_response(request, user)

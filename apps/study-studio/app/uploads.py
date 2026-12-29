@@ -7,12 +7,19 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-import pillow_heif
-from PIL import Image, ImageOps
-
 from app.practice_tests import PRACTICE_TEST_KIND, summarize_test_weakness
 
-pillow_heif.register_heif_opener()
+_HEIF_REGISTERED = False
+
+
+def _ensure_heif_registered() -> None:
+    global _HEIF_REGISTERED
+    if _HEIF_REGISTERED:
+        return
+    import pillow_heif
+
+    pillow_heif.register_heif_opener()
+    _HEIF_REGISTERED = True
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_EDGE = 2400
@@ -43,6 +50,26 @@ def sanitize_filename(original: str) -> tuple[str, str]:
 
 
 def _process_image(raw: bytes, ext: str) -> tuple[bytes, str, str]:
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        if ext in CONVERT_TO_JPEG:
+            raise UploadError(
+                "HEIC/HEIF conversion is unavailable on this server. "
+                "Please upload PNG, JPEG, WebP, GIF, or PDF."
+            ) from exc
+        mime = mimetypes.guess_type(f"x{ext}")[0] or "application/octet-stream"
+        return raw, ext, mime
+
+    if ext in CONVERT_TO_JPEG:
+        try:
+            _ensure_heif_registered()
+        except ImportError as exc:
+            raise UploadError(
+                "HEIC/HEIF conversion is unavailable on this server. "
+                "Please upload PNG, JPEG, WebP, GIF, or PDF."
+            ) from exc
+
     with Image.open(BytesIO(raw)) as img:
         img = ImageOps.exif_transpose(img)
         w, h = img.size

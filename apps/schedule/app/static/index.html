@@ -9,7 +9,8 @@
   <title>Schedule</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=4">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -20,12 +21,12 @@
         <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
       <h1>Schedule</h1>
-      <p class="auth-sub">
+      <p class="auth-sub muted">
         Calm day-bucket planner for turning obligations, projects, and want-tos into realistic days.
       </p>
       <div id="google-signin-slot" class="google-signin-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
-        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary"><span>Continue as Local Dev</span></button>
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
@@ -41,86 +42,49 @@
           class="btn-icon advisor-toggle-btn"
           aria-expanded="false"
           aria-label="Open AI Advisor"
-          title="AI Advisor (Ctrl/⌘+. or A)"
+          title="AI Advisor (Ctrl/Cmd+. or A)"
         >
-          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-            <path d="M2.25 11v3.5M21.75 11v3.5"/>
-            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <path d="M9.5 15.6h5"/>
-          </svg>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
 
         <span class="brand-name">Schedule</span>
       </div>
 
       <div class="topbar-right">
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
     <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Resizable Left AI Advisor Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Schedule Advisor">
-        <div class="advisor-header">
-          <div class="advisor-header-title">
-            <strong>AI Advisor</strong>
+        <div class="advisor-head">
+          <div class="advisor-head-copy">
+            <span class="advisor-head-title">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>AI Advisor</span>
+            </span>
             <div id="advisor-context-subtitle" class="muted tiny">Estimates time, splits big tasks &amp; rebalances days</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New Chat</button>
-            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor" aria-label="Close AI Advisor"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>New Chat</span></button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor" aria-label="Close AI Advisor">
+              <tb-icon name="close"></tb-icon>
+            </button>
           </div>
         </div>
 
         <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
           <label for="chat-thread-select" class="visually-hidden">Saved threads</label>
           <select id="chat-thread-select" aria-label="Switch saved thread"></select>
-          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
 
-        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+        <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts"></div>
+        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
 
-        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Message AI Advisor">
+        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Advisor">
           <label for="advisor-input" class="visually-hidden">Message AI Advisor</label>
           <textarea
             id="advisor-input"
@@ -136,8 +100,8 @@
             data-form-type="other"
           ></textarea>
           <div class="advisor-composer-actions">
-            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>Stop</button>
-            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm">Send</button>
+            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm"><span>Send</span></button>
           </div>
         </form>
       </aside>
@@ -153,21 +117,21 @@
       <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
 
       <!-- Main Workspace -->
-      <main id="workspace-main" class="workspace-main">
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
         <div class="tabs-bar-wrap no-print">
-          <nav class="tabs-bar" aria-label="Sections">
-            <button type="button" class="tab-btn active" data-tab="today" aria-current="page">
+          <nav class="tabs-bar" role="tablist" aria-label="Sections">
+            <button type="button" class="tab-btn active" role="tab" data-tab="today" aria-selected="true">
               <span>Today</span>
-              <span id="tab-badge-today" class="tab-badge" hidden>0</span>
+              <span id="tab-badge-today" class="tb-count tb-count-accent" hidden><span>0</span></span>
             </button>
-            <button type="button" class="tab-btn" data-tab="days">
+            <button type="button" class="tab-btn" role="tab" data-tab="days" aria-selected="false">
               <span>Days</span>
-              <span id="tab-badge-backlog" class="tab-badge" hidden>0</span>
+              <span id="tab-badge-backlog" class="tb-count" hidden><span>0</span></span>
             </button>
-            <button type="button" class="tab-btn" data-tab="plan">
+            <button type="button" class="tab-btn" role="tab" data-tab="plan" aria-selected="false">
               <span>Plan</span>
             </button>
-            <button type="button" class="tab-btn" data-tab="routine">
+            <button type="button" class="tab-btn" role="tab" data-tab="routine" aria-selected="false">
               <span>Routine</span>
             </button>
           </nav>
@@ -175,12 +139,25 @@
 
         <div id="offline-banner" class="offline-banner no-print" role="status" hidden>
           <span id="offline-banner-text">Offline — changes will sync automatically when reconnected.</span>
-          <button type="button" id="offline-sync-btn" class="btn btn-secondary btn-sm">Retry sync</button>
+          <button type="button" id="offline-sync-btn" class="btn btn-secondary btn-sm"><span>Retry sync</span></button>
         </div>
 
         <!-- Tab 1: Today (Phone-First Focus View) -->
         <section id="tab-today" class="tab-panel" aria-label="Today">
           <div class="panel-container">
+            <!-- Initial Semantic Loading Skeleton -->
+            <div id="today-skeleton" class="today-skeleton" aria-hidden="true">
+              <div class="card tb-skeleton" aria-busy="true">
+                <h2>Loading today's schedule</h2>
+                <p>Checking routine capacity, open focus blocks, and carryover tasks.</p>
+                <div class="capacity-bar"></div>
+              </div>
+              <div class="card tb-skeleton" aria-busy="true">
+                <h3>Upcoming task placeholder</h3>
+                <p>Loading today's prioritized items and time estimates.</p>
+              </div>
+            </div>
+
             <!-- Calm Carryover Strip -->
             <section id="carryover-strip" class="carryover-strip" aria-label="Unfinished from earlier days" hidden>
               <div class="carryover-head">
@@ -189,9 +166,9 @@
                   <span id="carryover-count-note" class="muted tiny"></span>
                 </div>
                 <div class="carryover-head-actions">
-                  <button type="button" id="carryover-all-today-btn" class="btn btn-secondary btn-sm">Move all to Today</button>
+                  <button type="button" id="carryover-all-today-btn" class="btn btn-secondary btn-sm"><span>Move all to Today</span></button>
                   <button type="button" id="carryover-rebalance-btn" class="btn btn-ai btn-sm">
-                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <tb-icon name="robot"></tb-icon>
                     <span>Ask AI to Rebalance</span>
                   </button>
                 </div>
@@ -200,7 +177,7 @@
             </section>
 
             <!-- Today Header & Capacity Card -->
-            <section class="today-hero card">
+            <section id="today-hero-card" class="today-hero card" hidden>
               <div class="today-hero-top">
                 <div>
                   <div class="today-title-row">
@@ -210,9 +187,12 @@
                   <div id="today-anchors-row" class="muted tiny today-anchors-row"></div>
                 </div>
                 <div class="today-hero-actions">
-                  <button type="button" id="today-adjust-btn" class="btn btn-secondary btn-sm">Adjust Day</button>
+                  <button type="button" id="today-adjust-btn" class="btn btn-secondary btn-sm">
+                    <tb-icon name="settings" size="sm"></tb-icon>
+                    <span>Adjust Day</span>
+                  </button>
                   <button type="button" id="today-rebalance-btn" class="btn btn-ai btn-sm" hidden>
-                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <tb-icon name="robot"></tb-icon>
                     <span>Rebalance with AI</span>
                   </button>
                 </div>
@@ -239,6 +219,7 @@
                 <input
                   type="text"
                   id="quick-add-title"
+                  class="tb-input"
                   name="title"
                   placeholder="Add something for today..."
                   maxlength="240"
@@ -249,20 +230,20 @@
                   data-bwignore="true"
                   data-form-type="other"
                 >
-                <button type="submit" class="btn btn-primary btn-sm">Add</button>
+                <button type="submit" class="btn btn-primary btn-sm"><span>Add</span></button>
               </div>
               <div class="quick-add-meta">
-                <div class="chip-group" role="group" aria-label="Estimated duration">
-                  <button type="button" class="chip-btn" data-qa-mins="15">15m</button>
-                  <button type="button" class="chip-btn active" data-qa-mins="30">30m</button>
-                  <button type="button" class="chip-btn" data-qa-mins="45">45m</button>
-                  <button type="button" class="chip-btn" data-qa-mins="60">1h</button>
-                  <button type="button" class="chip-btn" data-qa-mins="90">1.5h</button>
+                <div class="tb-chip-bar" role="group" aria-label="Estimated duration">
+                  <button type="button" class="tb-chip" data-qa-mins="15" aria-pressed="false"><span>15m</span></button>
+                  <button type="button" class="tb-chip" data-qa-mins="30" aria-pressed="true"><span>30m</span></button>
+                  <button type="button" class="tb-chip" data-qa-mins="45" aria-pressed="false"><span>45m</span></button>
+                  <button type="button" class="tb-chip" data-qa-mins="60" aria-pressed="false"><span>1h</span></button>
+                  <button type="button" class="tb-chip" data-qa-mins="90" aria-pressed="false"><span>1.5h</span></button>
                 </div>
-                <div class="chip-group" role="group" aria-label="Priority tier">
-                  <button type="button" class="chip-btn" data-qa-tier="must">Must</button>
-                  <button type="button" class="chip-btn active" data-qa-tier="should">Should</button>
-                  <button type="button" class="chip-btn" data-qa-tier="want">Want</button>
+                <div class="tb-chip-bar" role="group" aria-label="Priority tier">
+                  <button type="button" class="tb-chip" data-qa-tier="must" aria-pressed="false"><span>Must</span></button>
+                  <button type="button" class="tb-chip" data-qa-tier="should" aria-pressed="true"><span>Should</span></button>
+                  <button type="button" class="tb-chip" data-qa-tier="want" aria-pressed="false"><span>Want</span></button>
                 </div>
                 <label for="quick-add-slot" class="visually-hidden">Time of day</label>
                 <select id="quick-add-slot" class="compact-select" aria-label="Time of day">
@@ -282,8 +263,8 @@
               <h3>Nothing scheduled for today yet</h3>
               <p class="muted">Add a quick item above, pull from Backlog, or walk through a 2-minute guided plan.</p>
               <div class="empty-actions">
-                <button type="button" id="today-start-plan-btn" class="btn btn-primary">Plan next few days</button>
-                <button type="button" id="today-open-days-btn" class="btn btn-secondary">Browse Days &amp; Backlog</button>
+                <button type="button" id="today-start-plan-btn" class="btn btn-primary"><span>Plan next few days</span></button>
+                <button type="button" id="today-open-days-btn" class="btn btn-secondary"><span>Browse Days &amp; Backlog</span></button>
               </div>
             </div>
 
@@ -299,23 +280,30 @@
         <section id="tab-days" class="tab-panel" aria-label="Multi-day board" hidden>
           <div class="days-toolbar no-print">
             <div class="days-toolbar-left">
-              <div class="segmented" role="group" aria-label="Number of days">
-                <button type="button" class="seg-btn active" data-board-span="3">3 Days</button>
-                <button type="button" class="seg-btn" data-board-span="5">5 Days</button>
-                <button type="button" class="seg-btn" data-board-span="7">7 Days</button>
+              <div class="tb-segmented" role="group" aria-label="Number of days">
+                <button type="button" data-board-span="3" aria-pressed="true"><span>3 Days</span></button>
+                <button type="button" data-board-span="5" aria-pressed="false"><span>5 Days</span></button>
+                <button type="button" data-board-span="7" aria-pressed="false"><span>7 Days</span></button>
               </div>
               <div class="days-nav">
-                <button type="button" id="board-prev-btn" class="btn-icon" aria-label="Earlier days" title="Shift earlier"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
-                <button type="button" id="board-today-btn" class="btn btn-ghost btn-sm">Today</button>
-                <button type="button" id="board-next-btn" class="btn-icon" aria-label="Later days" title="Shift later"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
+                <button type="button" id="board-prev-btn" class="btn-icon" aria-label="Earlier days" title="Shift earlier">
+                  <tb-icon name="arrow-left"></tb-icon>
+                </button>
+                <button type="button" id="board-today-btn" class="btn btn-ghost btn-sm"><span>Today</span></button>
+                <button type="button" id="board-next-btn" class="btn-icon" aria-label="Later days" title="Shift later">
+                  <tb-icon name="arrow-right"></tb-icon>
+                </button>
               </div>
             </div>
             <div class="days-toolbar-right">
               <button type="button" id="board-toggle-backlog-btn" class="btn btn-secondary btn-sm" aria-pressed="true">
                 <span>Backlog</span>
-                <span id="board-backlog-count" class="count-pill">0</span>
+                <span id="board-backlog-count" class="tb-count"><span>0</span></span>
               </button>
-              <button type="button" id="board-add-task-btn" class="btn btn-primary btn-sm">+ Task</button>
+              <button type="button" id="board-add-task-btn" class="btn btn-primary btn-sm">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Task</span>
+              </button>
             </div>
           </div>
 
@@ -330,11 +318,14 @@
                 <div>
                   <div class="day-col-title-row">
                     <h3>Backlog</h3>
-                    <span id="backlog-col-count" class="count-pill">0</span>
+                    <span id="backlog-col-count" class="tb-count"><span>0</span></span>
                   </div>
                   <p class="muted tiny">Unscheduled ideas &amp; later items</p>
                 </div>
-                <button type="button" id="backlog-quick-add-btn" class="btn btn-ghost btn-sm">+ Add</button>
+                <button type="button" id="backlog-quick-add-btn" class="btn btn-ghost btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add</span>
+                </button>
               </div>
               <div id="backlog-list" class="day-col-list" data-drop-date=""></div>
             </aside>
@@ -349,7 +340,7 @@
                 <h2>Guided Multi-Day Plan</h2>
                 <p class="muted tiny">Turn a messy list into realistic days without overstuffing.</p>
               </div>
-              <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm">Start Fresh</button>
+              <button type="button" id="plan-reset-btn" class="btn btn-ghost btn-sm"><span>Start Fresh</span></button>
             </div>
 
             <nav class="step-rail no-print" aria-label="Planning steps">
@@ -364,11 +355,11 @@
               <h3>How many days are you planning?</h3>
               <p class="muted tiny">Start with today and the next couple of days — you can always re-plan later.</p>
               <div class="horizon-picker">
-                <div class="segmented" role="group" aria-label="Planning horizon">
-                  <button type="button" class="seg-btn" data-horizon-days="1">Today</button>
-                  <button type="button" class="seg-btn active" data-horizon-days="3">Next 3 Days</button>
-                  <button type="button" class="seg-btn" data-horizon-days="5">Next 5 Days</button>
-                  <button type="button" class="seg-btn" data-horizon-days="7">7 Days</button>
+                <div class="tb-segmented" role="group" aria-label="Planning horizon">
+                  <button type="button" data-horizon-days="1" aria-pressed="false"><span>Today</span></button>
+                  <button type="button" data-horizon-days="3" aria-pressed="true"><span>Next 3 Days</span></button>
+                  <button type="button" data-horizon-days="5" aria-pressed="false"><span>Next 5 Days</span></button>
+                  <button type="button" data-horizon-days="7" aria-pressed="false"><span>7 Days</span></button>
                 </div>
                 <div class="horizon-start-wrap">
                   <label for="plan-start-date" class="tiny muted">Starting</label>
@@ -392,7 +383,10 @@
 
               <div class="plan-step-foot">
                 <span id="plan-step1-total" class="muted tiny num"></span>
-                <button type="button" id="plan-to-step2-btn" class="btn btn-primary"><span>Next: What's on your plate</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="plan-to-step2-btn" class="btn btn-primary">
+                  <span>Next: What's on your plate</span>
+                  <tb-icon name="arrow-right"></tb-icon>
+                </button>
               </div>
             </div>
 
@@ -403,11 +397,11 @@
                 List homework, obligations, errands, and fun/rest in plain English. The guide will estimate durations and flag anything worth splitting up.
               </p>
 
-              <div class="starter-chips" aria-label="Starter ideas">
-                <button type="button" class="chip-btn" data-dump-prompt="Homework or assignments due soon: ">+ Homework</button>
-                <button type="button" class="chip-btn" data-dump-prompt="Something fun or relaxing I want time for: ">+ Want-To / Fun</button>
-                <button type="button" class="chip-btn" data-dump-prompt="Errands or chores: ">+ Chores / Errands</button>
-                <button type="button" class="chip-btn" data-dump-prompt="Personal project or practice: ">+ Project / Hobby</button>
+              <div class="tb-chip-bar starter-chips" aria-label="Starter ideas">
+                <button type="button" class="tb-chip" data-dump-prompt="Homework or assignments due soon: "><span>+ Homework</span></button>
+                <button type="button" class="tb-chip" data-dump-prompt="Something fun or relaxing I want time for: "><span>+ Want-To / Fun</span></button>
+                <button type="button" class="tb-chip" data-dump-prompt="Errands or chores: "><span>+ Chores / Errands</span></button>
+                <button type="button" class="tb-chip" data-dump-prompt="Personal project or practice: "><span>+ Project / Hobby</span></button>
               </div>
 
               <div id="plan-dump-dropzone" class="plan-dump-box">
@@ -429,9 +423,17 @@
                     id="plan-dump-file"
                     class="visually-hidden"
                     accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+                    autocomplete="off"
+                    data-1p-ignore="true"
+                    data-lpignore="true"
+                    data-bwignore="true"
+                    data-form-type="other"
                   >
-                  <button type="button" id="plan-dump-pick-btn" class="btn btn-secondary btn-sm">Attach photo / PDF</button>
-                  <span class="muted tiny">or paste (Ctrl/⌘+V) or drop a whiteboard, assignment list, or syllabus</span>
+                  <button type="button" id="plan-dump-pick-btn" class="btn btn-secondary btn-sm">
+                    <tb-icon name="upload" size="sm"></tb-icon>
+                    <span>Attach photo / PDF</span>
+                  </button>
+                  <span class="muted tiny">or paste (Ctrl/Cmd+V) or drop a whiteboard, assignment list, or syllabus</span>
                 </div>
                 <div id="plan-dump-preview" class="attach-preview" hidden></div>
               </div>
@@ -442,11 +444,17 @@
               </div>
 
               <div class="plan-dump-actions">
-                <button type="button" id="plan-parse-btn" class="btn btn-ai">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-                  <span>Draft Tasks &amp; Estimates</span>
+                <button type="button" id="plan-parse-btn" class="btn btn-ai btn-loadable" data-loading="false">
+                  <span class="btn-content">
+                    <tb-icon name="robot"></tb-icon>
+                    <span>Draft Tasks &amp; Estimates</span>
+                  </span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Drafting tasks"></progress>
                 </button>
-                <button type="button" id="plan-add-manual-candidate-btn" class="btn btn-secondary">+ Add item manually</button>
+                <button type="button" id="plan-add-manual-candidate-btn" class="btn btn-secondary">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add item manually</span>
+                </button>
                 <span id="plan-parse-status" class="muted tiny" role="status"></span>
               </div>
 
@@ -454,8 +462,17 @@
               <div id="plan-candidates-list" class="plan-candidates-list"></div>
 
               <div class="plan-step-foot">
-                <button type="button" id="plan-back-step1-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Time</span></button>
-                <button type="button" id="plan-to-step3-btn" class="btn btn-primary"><span>Next: Reality Check</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="plan-back-step1-btn" class="btn btn-ghost">
+                  <tb-icon name="arrow-left"></tb-icon>
+                  <span>Time</span>
+                </button>
+                <button type="button" id="plan-to-step3-btn" class="btn btn-primary btn-loadable" data-loading="false">
+                  <span class="btn-content">
+                    <span>Next: Reality Check</span>
+                    <tb-icon name="arrow-right"></tb-icon>
+                  </span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Running reality check"></progress>
+                </button>
               </div>
             </div>
 
@@ -464,7 +481,7 @@
               <div class="reality-top">
                 <div>
                   <span class="eyebrow">Capacity Check</span>
-                  <h3 id="plan-reality-headline">Checking fit…</h3>
+                  <h3 id="plan-reality-headline">Checking fit...</h3>
                 </div>
                 <span id="plan-reality-badge" class="badge">Balanced</span>
               </div>
@@ -491,8 +508,17 @@
               <div id="plan-reality-list" class="plan-reality-list"></div>
 
               <div class="plan-step-foot">
-                <button type="button" id="plan-back-step2-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Edit List</span></button>
-                <button type="button" id="plan-to-step4-btn" class="btn btn-primary"><span>Build Draft Days</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="plan-back-step2-btn" class="btn btn-ghost">
+                  <tb-icon name="arrow-left"></tb-icon>
+                  <span>Edit List</span>
+                </button>
+                <button type="button" id="plan-to-step4-btn" class="btn btn-primary btn-loadable" data-loading="false">
+                  <span class="btn-content">
+                    <span>Build Draft Days</span>
+                    <tb-icon name="arrow-right"></tb-icon>
+                  </span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Building draft days"></progress>
+                </button>
               </div>
             </div>
 
@@ -504,7 +530,7 @@
                   <h3>Review &amp; tweak before locking in</h3>
                 </div>
                 <button type="button" id="plan-repack-btn" class="btn btn-ai btn-sm">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                  <tb-icon name="robot"></tb-icon>
                   <span>Auto-rebalance</span>
                 </button>
               </div>
@@ -518,8 +544,14 @@
               </div>
 
               <div class="plan-step-foot">
-                <button type="button" id="plan-back-step3-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Reality Check</span></button>
-                <button type="button" id="plan-apply-btn" class="btn btn-primary">Apply Plan to Schedule</button>
+                <button type="button" id="plan-back-step3-btn" class="btn btn-ghost">
+                  <tb-icon name="arrow-left"></tb-icon>
+                  <span>Reality Check</span>
+                </button>
+                <button type="button" id="plan-apply-btn" class="btn btn-primary btn-loadable" data-loading="false">
+                  <span class="btn-content"><span>Apply Plan to Schedule</span></span>
+                  <progress class="tb-spinner tb-spinner-sm" aria-label="Applying plan"></progress>
+                </button>
               </div>
             </div>
           </div>
@@ -534,7 +566,10 @@
                   <h3>Routine Presets</h3>
                   <p class="muted tiny">Switch between wide-open break days and structured school/work weeks in one tap.</p>
                 </div>
-                <button type="button" id="preset-new-btn" class="btn btn-secondary btn-sm">+ New Routine</button>
+                <button type="button" id="preset-new-btn" class="btn btn-secondary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>New Routine</span>
+                </button>
               </div>
               <div id="presets-grid" class="presets-grid"></div>
             </section>
@@ -606,8 +641,11 @@
                   ></textarea>
                 </div>
                 <div class="form-actions">
-                  <button type="submit" class="btn btn-primary btn-sm">Save Preferences</button>
-                  <a href="/api/export?format=json" class="btn btn-ghost btn-sm" download="schedule-export.json">Export JSON</a>
+                  <button type="submit" class="btn btn-primary btn-sm"><span>Save Preferences</span></button>
+                  <a href="/api/export?format=json" class="btn btn-ghost btn-sm" download="schedule-export.json">
+                    <tb-icon name="download" size="sm"></tb-icon>
+                    <span>Export JSON</span>
+                  </a>
                 </div>
               </form>
             </section>
@@ -617,35 +655,47 @@
     </div>
   </div>
 
-  <!-- Task Create / Edit Modal -->
-  <dialog id="task-dialog" class="modal-dialog" closedby="any" aria-labelledby="task-dialog-title">
-    <form id="task-dialog-form" class="modal-form" autocomplete="off">
-      <div class="modal-head">
-        <h1 id="task-dialog-title">Edit Task</h1>
-        <button type="button" id="task-dialog-close" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  <!-- Task Create / Edit Modal (Shared attachAutofillPane + Gliding .tb-segmented) -->
+  <dialog id="task-dialog" class="tb-dialog" closedby="any" aria-labelledby="task-dialog-title">
+    <form id="task-dialog-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="task-dialog-title" class="tb-dialog-title">New Task</h2>
+        <button type="button" id="task-dialog-close" class="btn-icon" commandfor="task-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <div class="modal-mode-bar">
-        <div class="segmented modal-mode-toggle" role="group" aria-label="Task entry mode">
-          <button type="button" id="td-mode-autofill" class="seg-btn seg-btn-ai active" aria-pressed="true">
-            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+      <div class="tb-dialog-body">
+        <input
+          type="hidden"
+          id="td-id"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
+
+        <div id="td-mode-bar" class="tb-segmented tb-segmented-full" role="group" aria-label="Task entry mode">
+          <button type="button" id="td-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
             <span>Autofill</span>
           </button>
-          <button type="button" id="td-mode-manual" class="seg-btn" aria-pressed="false">
+          <button type="button" id="td-mode-manual" data-autofill-mode="manual" aria-pressed="false">
             <span>Manual</span>
           </button>
         </div>
-      </div>
-      <div class="modal-body">
-        <input type="hidden" id="td-id">
+
+        <p id="td-af-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
 
         <!-- Autofill Pane -->
-        <div id="td-autofill-pane" class="autofill-pane">
+        <div id="td-autofill-pane" class="tb-modal-pane" data-pane="autofill">
           <div class="field">
             <label for="td-af-text">Paste email, assignment, or rough note</label>
             <textarea
               id="td-af-text"
               rows="4"
               maxlength="4000"
+              data-autofill-text="true"
               placeholder="e.g., AP Bio Lab 4 writeup due Friday 5pm, about 90 mins, deep focus — include graph from page 42"
               autocomplete="off"
               data-1p-ignore="true"
@@ -655,42 +705,43 @@
             ></textarea>
           </div>
 
-          <div id="td-af-dropzone" class="attach-dropzone">
+          <div id="td-af-dropzone" class="autofill-dropzone">
+            <div class="autofill-dropzone-copy">
+              <span class="autofill-dropzone-title">Attach screenshot, photo, or PDF</span>
+              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
+            </div>
+            <button type="button" id="td-af-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose file</span>
+            </button>
             <input
               type="file"
               id="td-af-file"
-              class="visually-hidden"
+              hidden
+              data-autofill-file="true"
               accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
             >
-            <div class="attach-dropzone-row">
-              <button type="button" id="td-af-pick-btn" class="btn btn-secondary btn-sm">Choose image / PDF</button>
-              <span class="muted tiny">or paste (Ctrl/⌘+V) or drop a screenshot, photo, or PDF</span>
-            </div>
-            <div id="td-af-preview" class="attach-preview" hidden></div>
           </div>
 
-          <p id="td-af-error" class="error-banner" role="alert" hidden></p>
+          <div id="td-af-chip-slot" data-autofill-chip-slot="true" hidden></div>
 
-          <div class="autofill-actions">
-            <button type="button" id="td-af-extract-btn" class="btn btn-primary">
-              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-              <span>Extract &amp; Fill</span>
-            </button>
-            <span id="td-af-status" class="muted tiny" role="status" aria-live="polite"></span>
-          </div>
+          <p class="muted tiny">
+            Extracts title, priority tier, duration, day, slot, and notes, then opens Manual so you can review and save.
+          </p>
         </div>
 
         <!-- Manual Fields Pane -->
-        <div id="td-manual-pane" class="manual-pane" hidden>
-          <div id="td-autofilled-banner" class="autofill-banner" role="status" hidden>
-            <span>Autofilled — review &amp; save</span>
-          </div>
+        <div id="td-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
           <div class="field">
             <label for="td-title">Title</label>
             <input
               type="text"
               id="td-title"
-              required
               maxlength="240"
               autocomplete="off"
               data-1p-ignore="true"
@@ -790,30 +841,42 @@
           </div>
         </div>
       </div>
-      <div class="modal-foot">
+      <div class="tb-dialog-foot tb-dialog-foot-split">
         <div class="modal-foot-left">
           <button type="button" id="td-split-ai-btn" class="btn btn-ai btn-sm" hidden>
-            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+            <tb-icon name="robot"></tb-icon>
             <span>Ask AI to Split</span>
           </button>
-          <button type="button" id="td-delete-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+          <button type="button" id="td-delete-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
         <div class="modal-foot-right">
-          <button type="button" id="td-cancel-btn" class="btn btn-ghost">Cancel</button>
-          <button type="submit" id="td-save-btn" class="btn btn-primary">Save</button>
+          <button type="button" id="td-cancel-btn" class="btn btn-ghost" commandfor="task-dialog" command="close"><span>Cancel</span></button>
+          <button type="button" id="td-af-extract-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+            <span class="btn-content">
+              <tb-icon name="robot"></tb-icon>
+              <span>Extract &amp; Fill</span>
+            </span>
+            <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting task"></progress>
+          </button>
+          <button type="submit" id="td-save-btn" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false" hidden>
+            <span class="btn-content"><span>Save</span></span>
+            <progress class="tb-spinner tb-spinner-sm" aria-label="Saving task"></progress>
+          </button>
         </div>
       </div>
     </form>
   </dialog>
 
   <!-- Quick Move Task Modal (Phone & Keyboard Friendly) -->
-  <dialog id="move-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="move-dialog-title">
-    <div class="modal-form">
-      <div class="modal-head">
-        <h1 id="move-dialog-title">Move Task</h1>
-        <button type="button" id="move-dialog-close" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  <dialog id="move-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="move-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="move-dialog-title" class="tb-dialog-title">Move Task</h2>
+        <button type="button" id="move-dialog-close" class="btn-icon" commandfor="move-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <div class="modal-body">
+      <div class="tb-dialog-body">
         <p id="move-task-label" class="muted tiny"></p>
         <div id="move-day-options" class="move-day-options"></div>
         <div class="field">
@@ -828,7 +891,7 @@
               data-bwignore="true"
               data-form-type="other"
             >
-            <button type="button" id="move-custom-date-btn" class="btn btn-secondary btn-sm">Move</button>
+            <button type="button" id="move-custom-date-btn" class="btn btn-secondary btn-sm"><span>Move</span></button>
           </div>
         </div>
         <div class="field">
@@ -841,32 +904,42 @@
           </select>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="move-backlog-btn" class="btn btn-ghost btn-sm">Move to Backlog</button>
-        <button type="button" id="move-cancel-btn" class="btn btn-secondary btn-sm">Close</button>
+      <div class="tb-dialog-foot tb-dialog-foot-split">
+        <button type="button" id="move-backlog-btn" class="btn btn-ghost btn-sm"><span>Move to Backlog</span></button>
+        <button type="button" id="move-cancel-btn" class="btn btn-secondary btn-sm" commandfor="move-dialog" command="close"><span>Close</span></button>
       </div>
     </div>
   </dialog>
 
   <!-- Adjust Day Capacity Modal -->
-  <dialog id="day-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="day-dialog-title">
-    <form id="day-dialog-form" class="modal-form" autocomplete="off">
-      <div class="modal-head">
-        <h1 id="day-dialog-title">Adjust Day</h1>
-        <button type="button" id="day-dialog-close" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  <dialog id="day-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="day-dialog-title">
+    <form id="day-dialog-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="day-dialog-title" class="tb-dialog-title">Adjust Day</h2>
+        <button type="button" id="day-dialog-close" class="btn-icon" commandfor="day-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <div class="modal-body">
-        <input type="hidden" id="dd-date">
+      <div class="tb-dialog-body">
+        <input
+          type="hidden"
+          id="dd-date"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
         <div class="field">
           <label>Open time (before buffer)</label>
-          <div id="dd-mins-chips" class="chip-group" role="group" aria-label="Open hours">
-            <button type="button" class="chip-btn" data-dd-mins="0">Off</button>
-            <button type="button" class="chip-btn" data-dd-mins="60">1h</button>
-            <button type="button" class="chip-btn" data-dd-mins="120">2h</button>
-            <button type="button" class="chip-btn" data-dd-mins="180">3h</button>
-            <button type="button" class="chip-btn" data-dd-mins="240">4h</button>
-            <button type="button" class="chip-btn" data-dd-mins="300">5h</button>
-            <button type="button" class="chip-btn" data-dd-mins="360">6h</button>
+          <div id="dd-mins-chips" class="tb-chip-bar" role="group" aria-label="Open hours">
+            <button type="button" class="tb-chip" data-dd-mins="0" aria-pressed="false"><span>Off</span></button>
+            <button type="button" class="tb-chip" data-dd-mins="60" aria-pressed="false"><span>1h</span></button>
+            <button type="button" class="tb-chip" data-dd-mins="120" aria-pressed="false"><span>2h</span></button>
+            <button type="button" class="tb-chip" data-dd-mins="180" aria-pressed="false"><span>3h</span></button>
+            <button type="button" class="tb-chip" data-dd-mins="240" aria-pressed="false"><span>4h</span></button>
+            <button type="button" class="tb-chip" data-dd-mins="300" aria-pressed="false"><span>5h</span></button>
+            <button type="button" class="tb-chip" data-dd-mins="360" aria-pressed="false"><span>6h</span></button>
           </div>
           <label for="dd-mins-input" class="tiny muted">Or exact minutes</label>
           <input
@@ -918,25 +991,35 @@
           >
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="dd-reset-btn" class="btn btn-ghost btn-sm">Use routine default</button>
+      <div class="tb-dialog-foot tb-dialog-foot-split">
+        <button type="button" id="dd-reset-btn" class="btn btn-ghost btn-sm"><span>Use routine default</span></button>
         <div class="modal-foot-right">
-          <button type="button" id="dd-cancel-btn" class="btn btn-ghost">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save</button>
+          <button type="button" id="dd-cancel-btn" class="btn btn-ghost" commandfor="day-dialog" command="close"><span>Cancel</span></button>
+          <button type="submit" class="btn btn-primary"><span>Save</span></button>
         </div>
       </div>
     </form>
   </dialog>
 
   <!-- Routine Preset Modal -->
-  <dialog id="preset-dialog" class="modal-dialog" closedby="any" aria-labelledby="preset-dialog-title">
-    <form id="preset-dialog-form" class="modal-form" autocomplete="off">
-      <div class="modal-head">
-        <h1 id="preset-dialog-title">Routine Preset</h1>
-        <button type="button" id="preset-dialog-close" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+  <dialog id="preset-dialog" class="tb-dialog" closedby="any" aria-labelledby="preset-dialog-title">
+    <form id="preset-dialog-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="preset-dialog-title" class="tb-dialog-title">Routine Preset</h2>
+        <button type="button" id="preset-dialog-close" class="btn-icon" commandfor="preset-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <div class="modal-body">
-        <input type="hidden" id="pd-id">
+      <div class="tb-dialog-body">
+        <input
+          type="hidden"
+          id="pd-id"
+          autocomplete="off"
+          data-1p-ignore="true"
+          data-lpignore="true"
+          data-bwignore="true"
+          data-form-type="other"
+        >
         <div class="form-grid-2">
           <div class="field">
             <label for="pd-name">Routine name</label>
@@ -1005,66 +1088,18 @@
           ></textarea>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="pd-delete-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+      <div class="tb-dialog-foot tb-dialog-foot-split">
+        <button type="button" id="pd-delete-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         <div class="modal-foot-right">
-          <button type="button" id="pd-cancel-btn" class="btn btn-ghost">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save Routine</button>
+          <button type="button" id="pd-cancel-btn" class="btn btn-ghost" commandfor="preset-dialog" command="close"><span>Cancel</span></button>
+          <button type="submit" class="btn btn-primary"><span>Save Routine</span></button>
         </div>
       </div>
     </form>
   </dialog>
 
-  <!-- Keyboard Shortcuts Modal -->
-  <dialog id="shortcuts-dialog" class="modal-dialog modal-sm shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="modal-form">
-      <div class="modal-head">
-        <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
-        <button type="button" id="shortcuts-dialog-close" class="btn-icon" aria-label="Close keyboard shortcuts">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <dl class="shortcuts-list">
-          <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
-          <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch tabs</dd></div>
-          <div><dt><kbd>n</kbd></dt><dd>Quick-add task</dd></div>
-          <div><dt><kbd>p</kbd></dt><dd>Open Guided Plan</dd></div>
-          <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
-          <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-        </dl>
-      </div>
-    </div>
-  </dialog>
+  <tb-toast-host id="toast-host"></tb-toast-host>
 
-  <!-- Confirmation Modal -->
-  <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-title">
-    <form method="dialog" class="modal-form" autocomplete="off">
-      <div class="modal-head">
-        <h1 id="confirm-title">Confirm</h1>
-      </div>
-      <div class="modal-body">
-        <p id="confirm-message"></p>
-      </div>
-      <div class="modal-foot">
-        <button type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
-        <button type="submit" value="confirm" id="confirm-ok-btn" class="btn btn-danger">Confirm</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Persistent Toast Notification (popover="manual") -->
-  <div role="region" aria-label="Notifications" class="toast-region">
-    <div id="undo-toast" class="toast" popover="manual">
-      <span id="toast-message" class="toast-message"></span>
-      <button type="button" id="toast-undo-btn" class="btn btn-secondary btn-sm" hidden>Undo</button>
-      <button type="button" id="toast-close-btn" class="btn-icon btn-icon-ghost" popovertarget="undo-toast" popovertargetaction="hide" aria-label="Dismiss notification"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-  </div>
-
-  <!-- Screen Reader Live Region -->
-  <div id="sr-live" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
-
-  <script type="module" src="/static/app.js?v=4"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

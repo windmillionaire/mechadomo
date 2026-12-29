@@ -288,6 +288,11 @@ class Database:
             cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_settings)").fetchall()}
             if "llc_label" not in cols:
                 conn.execute("ALTER TABLE user_settings ADD COLUMN llc_label TEXT NOT NULL DEFAULT 'LLC'")
+            pcols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_proposals)").fetchall()}
+            if "undo_payload_json" not in pcols:
+                conn.execute("ALTER TABLE chat_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
+            if "meta_json" not in pcols:
+                conn.execute("ALTER TABLE chat_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
 
     # ── Users & Defaults ──────────────────────────────────────────────────────
 
@@ -776,6 +781,94 @@ class Database:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM merchant_rules WHERE id = ? AND user_id = ?", (rule_id, user_id))
             return cur.rowcount > 0
+
+    def find_rule_by_key(
+        self,
+        user_id: str,
+        *,
+        pattern: str,
+        match_type: str = "contains",
+        account_scope: str = "any",
+    ) -> dict[str, Any] | None:
+        clean_pat = pattern.strip()
+        mtype = match_type if match_type in {"contains", "exact", "regex"} else "contains"
+        ascope = account_scope if account_scope in {"any", "personal", "llc"} else "any"
+        with self._conn() as conn:
+            row = conn.execute(
+                """
+                SELECT * FROM merchant_rules
+                WHERE user_id = ? AND LOWER(pattern) = LOWER(?) AND match_type = ? AND account_scope = ?
+                """,
+                (user_id, clean_pat, mtype, ascope),
+            ).fetchone()
+            return self._hydrate_rule(dict(row)) if row else None
+
+    def get_transactions_by_ids(self, user_id: str, tx_ids: list[str]) -> list[dict[str, Any]]:
+        clean_ids = [str(tid).strip() for tid in tx_ids if str(tid).strip()]
+        if not clean_ids:
+            return []
+        with self._conn() as conn:
+            placeholders = ",".join("?" for _ in clean_ids)
+            rows = conn.execute(
+                f"""
+                SELECT id, merchant_name, category_id, flow_kind, entity_scope,
+                       is_one_off, memo, triage_reviewed, manual_lock, categorized_by
+                FROM transactions
+                WHERE user_id = ? AND id IN ({placeholders})
+                """,
+                [user_id, *clean_ids],
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["is_one_off"] = bool(d.get("is_one_off"))
+                d["triage_reviewed"] = bool(d.get("triage_reviewed"))
+                d["manual_lock"] = bool(d.get("manual_lock"))
+                out.append(d)
+            return out
+
+    def restore_transaction_snapshots(self, user_id: str, snapshots: list[dict[str, Any]]) -> int:
+        if not snapshots:
+            return 0
+        now = utc_now()
+        restored = 0
+        with self._conn() as conn:
+            for snap in snapshots:
+                tid = str(snap.get("id") or "").strip()
+                if not tid:
+                    continue
+                cur = conn.execute(
+                    """
+                    UPDATE transactions
+                    SET merchant_name = ?,
+                        category_id = ?,
+                        flow_kind = ?,
+                        entity_scope = ?,
+                        is_one_off = ?,
+                        memo = ?,
+                        triage_reviewed = ?,
+                        manual_lock = ?,
+                        categorized_by = ?,
+                        updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        str(snap.get("merchant_name") or ""),
+                        snap.get("category_id"),
+                        str(snap.get("flow_kind") or "expense"),
+                        str(snap.get("entity_scope") or "personal"),
+                        1 if snap.get("is_one_off") else 0,
+                        str(snap.get("memo") or ""),
+                        1 if snap.get("triage_reviewed") else 0,
+                        1 if snap.get("manual_lock") else 0,
+                        str(snap.get("categorized_by") or "default"),
+                        now,
+                        tid,
+                        user_id,
+                    ),
+                )
+                restored += cur.rowcount
+        return restored
 
     # ── Imports & Transactions ────────────────────────────────────────────────
 
@@ -1903,6 +1996,36 @@ class Database:
             d["context"] = {}
         return d
 
+    @staticmethod
+    def _hydrate_proposal(d: dict[str, Any]) -> dict[str, Any]:
+        raw_payload = d.pop("payload_json", "{}")
+        try:
+            d["payload"] = json.loads(raw_payload or "{}")
+        except json.JSONDecodeError:
+            d["payload"] = {}
+        raw_undo = d.pop("undo_payload_json", "")
+        if raw_undo:
+            try:
+                parsed_undo = json.loads(raw_undo)
+                d["undo_payload"] = parsed_undo if isinstance(parsed_undo, dict) else None
+            except json.JSONDecodeError:
+                d["undo_payload"] = None
+        else:
+            d["undo_payload"] = None
+        raw_meta = d.pop("meta_json", "{}")
+        try:
+            parsed_meta = json.loads(raw_meta or "{}")
+            d["meta"] = parsed_meta if isinstance(parsed_meta, dict) else {}
+        except json.JSONDecodeError:
+            d["meta"] = {}
+        action = str(d.get("proposal_type") or d.get("action") or "").strip()
+        d["proposal_type"] = action
+        d["action"] = action
+        status = str(d.get("status") or "pending").strip().lower()
+        d["status"] = status
+        d["state"] = "ready" if status == "pending" else status
+        return d
+
     def list_chat_messages(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
         with self._conn() as conn:
             rows = conn.execute(
@@ -1916,11 +2039,7 @@ class Database:
             ).fetchall()
             by_msg: dict[str, list[dict[str, Any]]] = {}
             for p in props:
-                pd = dict(p)
-                try:
-                    pd["payload"] = json.loads(pd.pop("payload_json") or "{}")
-                except json.JSONDecodeError:
-                    pd["payload"] = {}
+                pd = self._hydrate_proposal(dict(p))
                 by_msg.setdefault(pd["message_id"], []).append(pd)
             for m in msgs:
                 m["proposals"] = by_msg.get(m["id"], [])
@@ -1932,25 +2051,40 @@ class Database:
         thread_id: str,
         message_id: str,
         *,
-        proposal_type: str,
+        proposal_type: str = "",
+        action: str = "",
         title: str,
         summary: str,
         payload: dict[str, Any],
+        meta: dict[str, Any] | None = None,
+        **_extra: Any,
     ) -> dict[str, Any]:
         now = utc_now()
         pid = new_id("prp")
+        resolved_type = (action or proposal_type or "").strip()
         with self._conn() as conn:
             conn.execute(
                 """
                 INSERT INTO chat_proposals (
-                    id, thread_id, message_id, user_id, proposal_type, title, summary, payload_json, status, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                    id, thread_id, message_id, user_id, proposal_type, title, summary,
+                    payload_json, undo_payload_json, meta_json, status, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'pending', ?)
                 """,
-                (pid, thread_id, message_id, user_id, proposal_type, title[:140], summary[:400], json.dumps(payload), now),
+                (
+                    pid,
+                    thread_id,
+                    message_id,
+                    user_id,
+                    resolved_type,
+                    title[:140],
+                    summary[:400],
+                    json.dumps(payload),
+                    json.dumps(meta or {}),
+                    now,
+                ),
             )
             row = dict(conn.execute("SELECT * FROM chat_proposals WHERE id = ?", (pid,)).fetchone())
-            row["payload"] = json.loads(row.pop("payload_json") or "{}")
-            return row
+            return self._hydrate_proposal(row)
 
     def get_chat_proposal(self, user_id: str, proposal_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -1959,9 +2093,7 @@ class Database:
             ).fetchone()
             if not row:
                 return None
-            d = dict(row)
-            d["payload"] = json.loads(d.pop("payload_json") or "{}")
-            return d
+            return self._hydrate_proposal(dict(row))
 
     def update_proposal_status(self, user_id: str, proposal_id: str, status: str) -> dict[str, Any] | None:
         now = utc_now()
@@ -1970,6 +2102,40 @@ class Database:
             conn.execute(
                 "UPDATE chat_proposals SET status = ?, applied_at = ? WHERE id = ? AND user_id = ?",
                 (status, applied_at, proposal_id, user_id),
+            )
+        return self.get_chat_proposal(user_id, proposal_id)
+
+    def update_proposal_state(
+        self,
+        user_id: str,
+        proposal_id: str,
+        *,
+        status: str,
+        applied_at: str | None = None,
+        undo_payload: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "SELECT applied_at, undo_payload_json, meta_json FROM chat_proposals WHERE id = ? AND user_id = ?",
+                (proposal_id, user_id),
+            ).fetchone()
+            if not cur:
+                return None
+            next_applied_at = cur["applied_at"] if applied_at is None else str(applied_at or "")
+            next_undo_json = (
+                cur["undo_payload_json"]
+                if undo_payload is None
+                else (json.dumps(undo_payload) if undo_payload else "")
+            )
+            next_meta_json = cur["meta_json"] if meta is None else json.dumps(meta)
+            conn.execute(
+                """
+                UPDATE chat_proposals
+                SET status = ?, applied_at = ?, undo_payload_json = ?, meta_json = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (status, next_applied_at, next_undo_json, next_meta_json, proposal_id, user_id),
             )
         return self.get_chat_proposal(user_id, proposal_id)
 

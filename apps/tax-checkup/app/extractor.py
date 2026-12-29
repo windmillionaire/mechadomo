@@ -502,3 +502,86 @@ def extract_tax_document(
         "extractor_mode": mode_used,
         "raw_file_purged": True,
     }
+
+
+_VALID_ENTITY_TYPES = frozenset({"single_member_llc", "multi_member_llc", "sole_prop"})
+_VALID_TAX_TREATMENTS = frozenset({"hobby_unreported", "hobby_sch1", "business_sch_c"})
+_VALID_CA_568_STATUSES = frozenset({"pending", "paid", "final_filed", "cancelled", "na"})
+
+ENTITY_EXTRACT_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "name": {"type": "STRING", "description": "Legal or DBA name of the LLC / side entity (no personal SSN/EIN)."},
+        "entity_type": {
+            "type": "STRING",
+            "enum": ["single_member_llc", "multi_member_llc", "sole_prop"],
+        },
+        "formation_state": {"type": "STRING", "description": "2-letter US state code like CA, DE, NY."},
+        "ca_nexus": {"type": "BOOLEAN", "description": "True if formed in CA, registered in CA, or managed by a CA resident."},
+        "ny_nexus": {"type": "BOOLEAN", "description": "True if formed in NY, registered in NY, or doing business in NY."},
+        "tax_treatment": {
+            "type": "STRING",
+            "enum": ["hobby_unreported", "hobby_sch1", "business_sch_c"],
+        },
+        "gross_revenue_usd": {"type": "NUMBER", "nullable": True},
+        "expenses_usd": {"type": "NUMBER", "nullable": True},
+        "ca_568_status": {
+            "type": "STRING",
+            "enum": ["pending", "paid", "final_filed", "cancelled", "na"],
+        },
+        "renewal_due_date": {"type": "STRING", "description": "YYYY-MM-DD renewal/filing due date if present, else empty."},
+        "notes": {"type": "STRING", "description": "Concise non-PII compliance summary (never include EIN/SSN/street address)."},
+    },
+    "required": ["name"],
+}
+
+ENTITY_EXTRACT_SYSTEM_PROMPT = (
+    "You extract US side-entity / LLC registration, CA Form 568 / Form 3522, Secretary of State Statement of "
+    "Information, or cancellation notice fields into strict JSON. "
+    "Privacy rule: NEVER include SSNs, EINs, full account numbers, phone numbers, email addresses, or home "
+    "street addresses in any output field. "
+    "Normalize formation_state to a 2-letter uppercase state code (e.g. CA, DE, NY). "
+    "If gross revenue is $0 and the entity is a personal/hobby LLC, set tax_treatment='hobby_unreported'. "
+    "Only populate renewal_due_date if an explicit calendar date is shown (YYYY-MM-DD)."
+)
+
+
+def postprocess_entity_extraction(raw: dict[str, Any]) -> dict[str, Any]:
+    """Scrub PII and normalize enums/dates/numbers from Gemini side-entity extraction."""
+    entity_type = str(raw.get("entity_type") or "single_member_llc").strip()
+    if entity_type not in _VALID_ENTITY_TYPES:
+        entity_type = "single_member_llc"
+
+    tax_treatment = str(raw.get("tax_treatment") or "hobby_unreported").strip()
+    if tax_treatment not in _VALID_TAX_TREATMENTS:
+        tax_treatment = "hobby_unreported"
+
+    ca_568 = str(raw.get("ca_568_status") or "pending").strip()
+    if ca_568 not in _VALID_CA_568_STATUSES:
+        ca_568 = "pending"
+
+    raw_state = scrub_text(str(raw.get("formation_state") or "CA")).upper()
+    formation_state = re.sub(r"[^A-Z]", "", raw_state)[:2] or "CA"
+
+    gross = _opt_num(raw.get("gross_revenue_usd"))
+    expenses = _opt_num(raw.get("expenses_usd"))
+    ca_nexus = bool(raw.get("ca_nexus")) if raw.get("ca_nexus") is not None else (formation_state == "CA")
+    ny_nexus = bool(raw.get("ny_nexus")) if raw.get("ny_nexus") is not None else (formation_state == "NY")
+
+    fields: dict[str, Any] = {
+        "name": scrub_text(str(raw.get("name") or ""))[:120],
+        "entity_type": entity_type,
+        "formation_state": formation_state,
+        "ca_nexus": ca_nexus,
+        "ny_nexus": ny_nexus,
+        "tax_treatment": tax_treatment,
+        "gross_revenue_usd": round(max(0.0, gross), 2) if gross is not None else 0.0,
+        "expenses_usd": round(max(0.0, expenses), 2) if expenses is not None else 0.0,
+        "ca_568_status": ca_568,
+        "renewal_due_date": _clean_iso_date(raw.get("renewal_due_date")),
+        "notes": scrub_text(str(raw.get("notes") or ""))[:600],
+    }
+    warnings: list[str] = []
+    if not fields["name"]:
+        warnings.append("Entity name could not be detected; enter it manually.")
+    return {"fields": fields, "warnings": warnings}

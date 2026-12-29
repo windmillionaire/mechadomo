@@ -23,9 +23,10 @@ from suite.dev_tools import (
     run_dev_server,
     run_push_setup,
     run_suite_tests,
+    run_ui_lab,
     run_wake_setup,
 )
-from suite.scaffold import scaffold_app
+from suite.scaffold import _JEWEL_PALETTE, scaffold_app
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -329,3 +330,113 @@ def test_extensible_docker_sandbox_and_toolbox_core_venv_install(
     assert "--no-deps" in install_cmds[0]
     assert "-e" in install_cmds[0]
     assert str(core_dir) in install_cmds[0]
+
+
+def test_jewel_palette_is_fresh_and_wcag_aa_compliant() -> None:
+    cat = load_catalog(REPO_ROOT)
+    used_lights = {s.accent_light.lower() for s in cat.apps.values() if s.accent_light}
+    used_darks = {s.accent_dark.lower() for s in cat.apps.values() if s.accent_dark}
+    assert len(_JEWEL_PALETTE) >= 8
+
+    def _lum(hx: str) -> float:
+        r, g, b = (int(hx[i : i + 2], 16) / 255.0 for i in (1, 3, 5))
+
+        def _lin(c: float) -> float:
+            return c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4
+
+        return 0.2126 * _lin(r) + 0.7152 * _lin(g) + 0.0722 * _lin(b)
+
+    def _contrast(a: str, b: str) -> float:
+        hi, lo = sorted((_lum(a), _lum(b)), reverse=True)
+        return (hi + 0.05) / (lo + 0.05)
+
+    for name, light, dark, dark_fg in _JEWEL_PALETTE:
+        assert light.lower() not in used_lights, f"{name} light {light} collides with catalog.json"
+        assert dark.lower() not in used_darks, f"{name} dark {dark} collides with catalog.json"
+        assert _contrast(light, "#ffffff") >= 4.5, f"{name} light fails WCAG AA on white"
+        assert _contrast(light, "#f8f7f4") >= 4.5, f"{name} light fails WCAG AA on warm paper"
+        assert _contrast(dark, "#1b1e23") >= 4.5, f"{name} dark fails WCAG AA on charcoal"
+        assert _contrast(dark, dark_fg) >= 4.5, f"{name} dark_fg fails WCAG AA on dark accent"
+
+
+@pytest.mark.parametrize("template", ["minimal", "advisor", "studio"])
+def test_scaffold_templates_generate_thin_contract_passing_apps(
+    tmp_path: Path, template: str
+) -> None:
+    root = _make_scaffold_repo(tmp_path)
+    key = f"demo-{template}"
+    res = scaffold_app(root, key, f"Demo {template.title()}", template=template)
+    assert res["ok"] is True
+    assert res["template"] == template
+
+    cat = load_catalog(root)
+    assert cat.get(key).group == ("studio" if template == "studio" else "advisor")
+
+    app_dir = root / "apps" / key
+    assert (app_dir / "app" / "static" / "manifest.json").is_file()
+    if template == "advisor":
+        assert (app_dir / "app" / "prompts.py").is_file()
+    else:
+        assert not (app_dir / "app" / "prompts.py").exists()
+
+    suite_res = run_suite_tests(root, app_keys=[key], include_root=False, include_core=False)
+    assert suite_res["ok"] is True, json.dumps(suite_res, indent=2)
+    checks = {c["name"]: c for c in suite_res["targets"]["apps"][key]["checks"]}
+    assert checks["pytest"]["ok"] is True
+    assert checks["ruff"]["ok"] is True
+    assert checks["node --check"]["ok"] is True
+
+
+def test_ui_lab_runner_and_cli_dispatch(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import suite.__main__ as suite_cli
+
+    # Direct run_ui_lab with dry_run
+    dry = run_ui_lab(REPO_ROOT, port=8311, open_browser=False, dry_run=True)
+    assert dry["ok"] is True
+    assert dry["status"] == "dry_run"
+    assert dry["port"] == 8311
+    assert dry["url"] == "http://127.0.0.1:8311/_toolbox/lab"
+
+    # Direct run_ui_lab invokes app_factory + uvicorn_runner cleanly
+    seen: dict[str, Any] = {}
+
+    def _fake_uvicorn(app: Any, *, host: str, port: int) -> None:
+        seen["app"] = app
+        seen["host"] = host
+        seen["port"] = port
+
+    res = run_ui_lab(
+        REPO_ROOT,
+        port=8312,
+        open_browser=False,
+        dry_run=False,
+        uvicorn_runner=_fake_uvicorn,
+    )
+    assert res["ok"] is True
+    assert seen["host"] == "127.0.0.1"
+    assert seen["port"] == 8312
+    assert seen["app"] is not None
+
+    # CLI dispatch `./setup.sh ui-lab --port 8315 --no-browser --dry-run --json`
+    rc = suite_cli.main(
+        ["ui-lab", "--port", "8315", "--no-browser", "--dry-run", "--json"],
+        root_dir=REPO_ROOT,
+    )
+    assert rc == 0
+    cli_out = json.loads(capsys.readouterr().out)
+    assert cli_out["ok"] is True
+    assert cli_out["port"] == 8315
+    assert cli_out["url"] == "http://127.0.0.1:8315/_toolbox/lab"
+
+    # CLI dispatch `./setup.sh scaffold --template minimal --json`
+    root = _make_scaffold_repo(tmp_path)
+    rc_sc = suite_cli.main(
+        ["scaffold", "notes", "--name", "Notes", "--template", "minimal", "--json"],
+        root_dir=root,
+    )
+    assert rc_sc == 0
+    sc_out = json.loads(capsys.readouterr().out)
+    assert sc_out["ok"] is True
+    assert sc_out["template"] == "minimal"

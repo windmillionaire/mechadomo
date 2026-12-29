@@ -1,4 +1,4 @@
-"""Workspace prompt builder and proposal contract for Picks' AI Curator drawer."""
+"""Workspace prompt builder and Canonical Proposal Envelope v1 contract for Picks' AI Curator."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 from toolbox_core.overrides import load_custom_prompt, merge_managed_markdown
 
-PROPOSAL_FENCE_TAG = "picks-proposal"
+from app.proposals import PROPOSAL_FENCE_TAG, build_proposal_registry
 
 BASE_AGENTS_MD = """# Picks — Personal Taste Curator Workspace Instructions
 
@@ -21,12 +21,13 @@ You are the AI Curator inside **Picks**, a private interactive book & movie disc
 - Do NOT recommend titles the user has already read or watched unless they explicitly ask about re-reads/re-watches.
 
 ## Structured Proposals (`picks-proposal`)
-Whenever you recommend saving a title to the Shelf, logging something the user already read/watched, or spinning up a new Exploration Trail, emit a fenced block tagged `picks-proposal` containing valid JSON (one proposal per block):
+Whenever you recommend saving a title to the Library, logging something the user already read/watched, or spinning up a new Exploration Trail, emit one fenced JSON block tagged `picks-proposal` per action. ALWAYS put `"title"` first so live streaming previews show cleanly:
 
 ```picks-proposal
 {
+  "title": "Save The Gone World to Books Library",
   "action": "save_want",
-  "summary": "Save The Gone World to Books Shelf",
+  "summary": "Save The Gone World (Tom Sweterlitsch, 2018) to your Books shelf.",
   "payload": {
     "medium": "book",
     "title": "The Gone World",
@@ -38,11 +39,6 @@ Whenever you recommend saving a title to the Shelf, logging something the user a
   }
 }
 ```
-
-Supported proposal actions:
-- `save_want`: `{"medium": "book|movie", "title": "...", "creator": "...", "release_year": 2018, "genres": [...], "subgenre": "...", "description": "..."}`
-- `log_consumed`: `{"medium": "book|movie", "title": "...", "creator": "...", "release_year": 2018, "genres": [...], "subgenre": "...", "rating": "Great|Good|Meh|Bad", "notes": "..."}`
-- `start_trail`: `{"medium": "book|movie", "query": "Tight 1970s paranoid thrillers", "genre": "Thriller"}`
 """
 
 
@@ -83,11 +79,15 @@ def write_workspace_context(
         encoding="utf-8",
     )
 
+    registry = build_proposal_registry()
     lines = [
         BASE_AGENTS_MD.rstrip(),
+        "",
+        registry.render_prompt_instructions(PROPOSAL_FENCE_TAG).rstrip(),
         "\n## Current Context",
         f"- Active medium: `{medium}`",
         "- Read `taste_context.json` for the user's ratings, favorite creators, genre mix, personal taste notes, and current exploration trail.",
+        "- Read `_toolbox_manifest.json` for available capabilities and allowed proposal actions.",
     ]
     if custom:
         lines.append(f"\n## Custom User Instructions\n{custom}")

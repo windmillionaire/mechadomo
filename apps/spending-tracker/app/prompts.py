@@ -4,6 +4,7 @@ import json
 import re
 from typing import Any
 
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer
 
 _PROPOSAL_FENCE_RE = re.compile(
@@ -244,20 +245,20 @@ Never guess or hallucinate totals — rely on the verified summary below and run
 - `/workspace/spending_state.json`: Full structured summary including accounts, categories, rules, and live Portfolio Planner context.
 
 ## Optional 1-Click Apply Proposals
-When the user asks you to clean up data, create/rename a category, create a merchant rule, recategorize transactions, flag one-offs, or save a life-planning note, emit one or more fenced `spending-proposal` JSON blocks at the end of your reply. Valid `proposal_type` values:
+When the user asks you to clean up data, create/rename a category, create a merchant rule, recategorize transactions, flag one-offs, or save a life-planning note, emit one or more fenced `spending-proposal` JSON blocks at the end of your reply. Always include `"title"` and `"action"` at the top level. Valid `"action"` values:
 1. `"create_category"`:
-   `{{"proposal_type": "create_category", "title": "...", "summary": "...", "payload": {{"name": "Gifts & Support", "entity_scope": "personal|llc", "color": "#65a30d", "slug": "gifts_support", "tx_ids": ["tx_..."], "merchant_keys": []}}}}`
+   `{{"title": "...", "action": "create_category", "summary": "...", "payload": {{"name": "Gifts & Support", "entity_scope": "personal|llc", "color": "#65a30d", "slug": "gifts_support", "tx_ids": ["tx_..."], "merchant_keys": []}}}}`
    (Keep category buckets broad and pragmatic; `tx_ids` / `merchant_keys` are optional and let you create the category AND move matching transactions into it in a single click.)
 2. `"rename_category"`:
-   `{{"proposal_type": "rename_category", "title": "...", "summary": "...", "payload": {{"category_slug": "giving", "new_name": "Gifts & Personal Support", "color": ""}}}}`
+   `{{"title": "...", "action": "rename_category", "summary": "...", "payload": {{"category_slug": "giving", "new_name": "Gifts & Personal Support", "color": ""}}}}`
 3. `"create_rule"`:
-   `{{"proposal_type": "create_rule", "title": "...", "summary": "...", "payload": {{"pattern": "SUBSTRING", "match_type": "contains", "account_scope": "any|personal|llc", "clean_merchant": "Optional Clean Name", "category_slug": "slug", "flow_kind": "expense|tax|transfer|income|refund", "entity_scope": "", "is_one_off": null, "apply_to_existing": true}}}}`
+   `{{"title": "...", "action": "create_rule", "summary": "...", "payload": {{"pattern": "SUBSTRING", "match_type": "contains", "account_scope": "any|personal|llc", "clean_merchant": "Optional Clean Name", "category_slug": "slug", "flow_kind": "expense|tax|transfer|income|refund", "entity_scope": "", "is_one_off": null, "apply_to_existing": true}}}}`
 4. `"recategorize_transactions"`:
-   `{{"proposal_type": "recategorize_transactions", "title": "...", "summary": "...", "payload": {{"tx_ids": ["tx_..."], "merchant_keys": [], "category_slug": "slug", "flow_kind": "expense", "entity_scope": "", "is_one_off": null, "memo": ""}}}}`
+   `{{"title": "...", "action": "recategorize_transactions", "summary": "...", "payload": {{"tx_ids": ["tx_..."], "merchant_keys": [], "category_slug": "slug", "flow_kind": "expense", "entity_scope": "", "is_one_off": null, "memo": ""}}}}`
 5. `"flag_one_offs"`:
-   `{{"proposal_type": "flag_one_offs", "title": "...", "summary": "...", "payload": {{"tx_ids": ["tx_..."], "is_one_off": true, "memo": "Optional note"}}}}`
+   `{{"title": "...", "action": "flag_one_offs", "summary": "...", "payload": {{"tx_ids": ["tx_..."], "is_one_off": true, "memo": "Optional note"}}}}`
 6. `"update_life_notes"`:
-   `{{"proposal_type": "update_life_notes", "title": "...", "summary": "...", "payload": {{"mode": "append|replace", "notes": "Concise bullet(s) to save"}}}}`
+   `{{"title": "...", "action": "update_life_notes", "summary": "...", "payload": {{"mode": "append|replace", "notes": "Concise bullet(s) to save"}}}}`
 
 Valid category slugs: {cat_slug_ref}
 {custom_block}
@@ -267,8 +268,7 @@ Valid category slugs: {cat_slug_ref}
 
 
 def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]]]:
-    """Strip ```spending-proposal``` fenced blocks from assistant markdown and return parsed proposals."""
-    proposals: list[dict[str, Any]] = []
+    """Strip ```spending-proposal``` fenced blocks via canonical toolbox_core.proposals."""
     valid_types = {
         "create_category",
         "rename_category",
@@ -277,36 +277,24 @@ def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]
         "flag_one_offs",
         "update_life_notes",
     }
-
-    def _replace(match: re.Match[str]) -> str:
-        raw = match.group(1).strip()
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            return match.group(0)
-        items = obj if isinstance(obj, list) else [obj]
-        kept_any = False
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            ptype = str(item.get("proposal_type") or "").strip()
-            if ptype not in valid_types:
-                continue
-            payload = item.get("payload")
-            if not isinstance(payload, dict):
-                continue
-            proposals.append(
-                {
-                    "proposal_type": ptype,
-                    "title": str(item.get("title") or ptype.replace("_", " ").title()).strip()[:140],
-                    "summary": str(item.get("summary") or "").strip()[:400],
-                    "payload": payload,
-                }
-            )
-            kept_any = True
-        return "" if kept_any else match.group(0)
-
-    cleaned = _PROPOSAL_FENCE_RE.sub(_replace, text or "").strip()
+    cleaned, raw_items, _malformed = extract_proposals_from_text(text or "", "spending-proposal")
+    proposals: list[dict[str, Any]] = []
+    for item in raw_items:
+        action = str(item.get("action") or "").strip()
+        if action not in valid_types:
+            continue
+        payload = item.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        proposals.append(
+            {
+                "proposal_type": action,
+                "action": action,
+                "title": str(item.get("title") or action.replace("_", " ").title()).strip()[:140],
+                "summary": str(item.get("summary") or "").strip()[:400],
+                "payload": payload,
+            }
+        )
     return cleaned, proposals
 
 

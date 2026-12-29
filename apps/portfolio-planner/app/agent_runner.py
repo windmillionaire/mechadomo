@@ -1,22 +1,19 @@
+"""Shared ToolboxAgentRunner wrapper for Portfolio Planner's AI Advisor & statement parser."""
+
 from __future__ import annotations
 
-import asyncio
-import json
-import os
 import shutil
 import tempfile
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from app.config import Settings
-from toolbox_core.sandbox import (
-    build_docker_sandbox_args,
-    load_suite_feedback,
-    prepare_isolated_oauth_dir,
-    summarize_tool_step,
-)
+from app.proposals import PROPOSAL_FENCE_TAG, build_proposal_registry
+from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.bridges import BridgeHub
+from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.sandbox import load_suite_feedback, summarize_tool_step
 
 
 def _load_suite_feedback() -> Any:
@@ -27,32 +24,39 @@ def _summarize_tool_step(step: dict[str, Any]) -> dict[str, Any]:
     return summarize_tool_step(step)
 
 
-class DockerAgyRunner:
-    def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self._active_containers: dict[str, dict[str, Any]] = {}
+class PortfolioAgentRunner(ToolboxAgentRunner):
+    """Portfolio Planner agent runner backed by shared ToolboxAgentRunner."""
 
-    def is_running(self, scope_key: str) -> bool:
-        return scope_key in self._active_containers
-
-    async def cancel(self, scope_key: str) -> bool:
-        info = self._active_containers.get(scope_key)
-        if not info:
-            return False
-        proc = await asyncio.create_subprocess_exec(
-            "docker",
-            "kill",
-            info["container"],
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        proposal_registry: ProposalRegistry | None = None,
+        bridge_hub: BridgeHub | None = None,
+    ) -> None:
+        registry = proposal_registry or build_proposal_registry()
+        app_root = Path(__file__).resolve().parents[1]
+        repo_root = app_root.parents[1] if len(app_root.parents) >= 2 else app_root
+        super().__init__(
+            app_key="portfolio",
+            settings=settings,
+            proposal_fence_tag=PROPOSAL_FENCE_TAG,
+            proposal_registry=registry,
+            bridge_hub=bridge_hub or BridgeHub("portfolio", settings=settings),
+            backend="docker",
+            enable_feedback=True,
+            inject_custom_prompt=True,
+            inject_proposal_instructions=False,
+            write_manifest=True,
+            default_timeout="8m",
+            repo_root=repo_root,
+            capabilities={
+                "gemini_configured": bool(settings.gemini_api_key),
+                "tiingo_configured": bool(settings.tiingo_api_key),
+                "custom_broker_parsers": True,
+                "internal_context_provider": bool(settings.internal_context_token),
+            },
         )
-        await proc.wait()
-        return True
-
-    def auth_mode_for_role(self, user_role: str) -> str:
-        if user_role == "admin" and self.settings.admin_auth_mode != "api_key":
-            return "subscription"
-        return "api_key"
 
     def _build_docker_cmd(
         self,
@@ -71,87 +75,27 @@ class DockerAgyRunner:
         isolate_gemini_dir: Path | None = None,
         feedback_dir: Path | None = None,
     ) -> tuple[list[str], Path | None, str]:
+        """Backwards-compatible wrapper delegating to ToolboxAgentRunner.build_docker_cmd."""
         use_admin_oauth = self.auth_mode_for_role(user_role) == "subscription"
-        env_file_path: Path | None = None
-
-        if use_admin_oauth:
-            src_gemini_dir = self.settings.admin_gemini_dir
-            src_gemini_dir.mkdir(parents=True, exist_ok=True)
-            gemini_dir = isolate_gemini_dir or (self.settings.users_dir / user_id / "gemini-state" / "admin")
-            prepare_isolated_oauth_dir(src_gemini_dir, gemini_dir)
-            agy_settings: dict[str, Any] = {
-                "showThinking": True,
-                "disableSlashCommands": True,
-            }
-        else:
-            if not self.settings.gemini_api_key:
-                raise RuntimeError("GEMINI_API_KEY is not configured on the server.")
-            gemini_dir = isolate_gemini_dir or (self.settings.users_dir / user_id / "gemini-state")
-            gemini_dir.mkdir(parents=True, exist_ok=True)
-            agy_settings = {
-                "modelProvider": "gemini",
-                "showThinking": True,
-                "disableSlashCommands": True,
-                "customModelsConfig": {
-                    "customModels": {
-                        f"gemini-helium-{tier}": {
-                            "modelName": "gemini-api://gemini-helium",
-                            "label": f"gemini-helium-{tier}",
-                        }
-                        for tier in ("low", "medium", "high", "xhigh")
-                    }
-                },
-            }
-            fd, tmp_name = tempfile.mkstemp(prefix="portfolio-env-", suffix=".env")
-            env_file_path = Path(tmp_name)
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(f"GEMINI_API_KEY={self.settings.gemini_api_key}\n")
-
-        workspace_dir.mkdir(parents=True, exist_ok=True)
-        mounts: list[tuple[Path, str]] = [
-            (workspace_dir, "/workspace"),
-            (gemini_dir, "/home/student/.gemini"),
-        ]
-        if feedback_dir is not None:
-            mounts.append((feedback_dir, "/feedback"))
-
-        cmd = build_docker_sandbox_args(
+        resolved_iso = isolate_gemini_dir
+        if use_admin_oauth and resolved_iso is None:
+            resolved_iso = self.settings.users_dir / user_id / "gemini-state" / "admin"
+        return self.build_docker_cmd(
             container_name=container_name,
-            image=self.settings.agent_image,
-            network=self.settings.sandbox_network,
+            user_id=user_id,
+            user_role=user_role,
+            scope_id="admin",
+            workspace_dir=workspace_dir,
+            prompt=prompt,
+            conversation_id=conversation_id,
+            model=model,
+            effort=effort,
+            timeout_str=timeout_str,
             memory=memory,
             cpus=cpus,
-            mounts=mounts,
-            env_file=env_file_path,
+            isolate_gemini_dir=resolved_iso,
+            feedback_dir=feedback_dir,
         )
-        cmd.extend(
-            [
-                "agy",
-                "-p",
-                prompt,
-                "--output-format",
-                "stream-json",
-                "--dangerously-skip-permissions",
-                "--disable-slash-commands",
-                "--print-timeout",
-                timeout_str,
-                "--settings",
-                json.dumps(agy_settings),
-            ]
-        )
-        if conversation_id:
-            cmd.extend(["--conversation", conversation_id])
-        if model:
-            cmd.extend(["--model", model])
-        is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
-        has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
-        if is_api_helium and has_tier_suffix:
-            cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
-        elif effort and not has_tier_suffix:
-            cmd.extend(["--effort", effort])
-
-        return cmd, env_file_path, ("subscription" if use_admin_oauth else "api_key")
 
     async def run_turn(
         self,
@@ -167,138 +111,84 @@ class DockerAgyRunner:
         effort: str = "high",
         active_tab: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
-        if scope_key in self._active_containers:
-            yield {"type": "error", "error": "Another AI task is already running for your workspace."}
-            return
-
-        container_name = f"app-run-portfolio-{turn_id}"
-        turn_started = time.monotonic()
-        self._active_containers[scope_key] = {
-            "container": container_name,
-            "turn_id": turn_id,
-        }
-        env_file_path: Path | None = None
+        """Execute a turn via ToolboxAgentRunner.stream_turn and adapt events for portfolio endpoints."""
         ephemeral_oauth_dir: Path | None = None
-        fb_mod = load_suite_feedback() if not scope_key.startswith("parse:") else None
-        feedback_dir: Path | None = None
-        resolved_model = model
+        isolate_dir: Path | None = None
+        if scope_key.startswith("parse:") and self.auth_mode_for_role(user_role) == "subscription":
+            ephemeral_oauth_dir = Path(tempfile.mkdtemp(prefix="portfolio-oauth-"))
+            isolate_dir = ephemeral_oauth_dir
+        elif self.auth_mode_for_role(user_role) == "subscription":
+            isolate_dir = self.settings.users_dir / user_id / "gemini-state" / "admin"
 
+        saw_init = False
         try:
-            effective_prompt = prompt
-            if fb_mod is not None:
-                feedback_dir = fb_mod.create_turn_feedback_dir()
-                effective_prompt = fb_mod.append_feedback_instructions(
-                    prompt,
-                    app_key="portfolio",
-                    is_followup=bool(conversation_id),
-                )
-            if scope_key.startswith("parse:") and self.auth_mode_for_role(user_role) == "subscription":
-                ephemeral_oauth_dir = Path(tempfile.mkdtemp(prefix="portfolio-oauth-"))
-
-            try:
-                cmd, env_file_path, _ = self._build_docker_cmd(
-                    container_name=container_name,
-                    user_id=user_id,
-                    user_role=user_role,
-                    workspace_dir=workspace_dir,
-                    prompt=effective_prompt,
-                    model=model,
-                    effort=effort,
-                    conversation_id=conversation_id,
-                    isolate_gemini_dir=ephemeral_oauth_dir,
-                    feedback_dir=feedback_dir,
-                )
-            except RuntimeError as exc:
-                yield {"type": "error", "error": str(exc)}
-                return
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-
-            stderr_chunks: list[str] = []
-
-            async def _drain_stderr() -> None:
-                assert proc.stderr is not None
-                while True:
-                    chunk = await proc.stderr.read(4096)
-                    if not chunk:
-                        break
-                    stderr_chunks.append(chunk.decode("utf-8", errors="replace"))
-
-            stderr_task = asyncio.create_task(_drain_stderr())
-            saw_result = False
-            assert proc.stdout is not None
-            while True:
-                raw_line = await proc.stdout.readline()
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-
-                kind = event.get("event")
-                if kind == "init":
-                    init_model = (event.get("init") or {}).get("model")
-                    if init_model:
-                        resolved_model = str(init_model)
-                    yield {
-                        "type": "init",
-                        "conversation_id": event.get("conversation_id", ""),
-                        "model": init_model or model,
-                    }
-                elif kind == "step_update":
-                    su = event.get("step_update") or {}
-                    step_type = su.get("step_type")
-                    if step_type == "agent_response" and su.get("text_delta"):
-                        yield {"type": "delta", "text": su["text_delta"]}
-                    elif step_type == "tool":
-                        yield {"type": "step", "step": summarize_tool_step(su)}
-                elif kind == "result":
-                    saw_result = True
-                    res = event.get("result") or {}
+            async for ev in self.stream_turn(
+                prompt=prompt,
+                scope_id=scope_key,
+                user_id=user_id,
+                user_role=user_role,
+                workspace_dir=workspace_dir,
+                conversation_id=conversation_id,
+                model=model,
+                effort=effort,
+                active_tab=active_tab,
+                turn_id=turn_id,
+                isolate_gemini_dir=isolate_dir,
+            ):
+                etype = ev.get("type")
+                if etype == "status":
+                    if ev.get("status") == "cancelled":
+                        yield {
+                            "type": "result",
+                            "conversation_id": ev.get("conversation_id", conversation_id),
+                            "status": "CANCELLED",
+                            "response": ev.get("content", ""),
+                            "error": "",
+                            "usage": {},
+                            "model": ev.get("model", model),
+                            "duration_seconds": float(ev.get("duration_seconds") or 0.0),
+                        }
+                    elif not saw_init:
+                        saw_init = True
+                        yield {
+                            "type": "init",
+                            "conversation_id": ev.get("conversation_id", conversation_id),
+                            "model": ev.get("model", model),
+                        }
+                elif etype == "text_delta":
+                    yield {"type": "delta", "text": str(ev.get("text") or "")}
+                elif etype == "proposal_building":
+                    yield {"type": "proposal_building", "titles": list(ev.get("titles") or [])}
+                elif etype in {"tool_start", "tool_end"}:
+                    step = dict(ev.get("step") or {})
+                    if not step:
+                        step = {
+                            "index": ev.get("index"),
+                            "tool": ev.get("tool", "tool"),
+                            "detail": ev.get("detail", ""),
+                            "state": "DONE" if etype == "tool_end" else "RUNNING",
+                            "duration": float(ev.get("duration") or 0.0),
+                            "has_error": bool(ev.get("has_error")),
+                        }
+                    yield {"type": "step", "step": step}
+                elif etype == "error":
+                    yield {"type": "error", "error": str(ev.get("error") or ev.get("message") or "Agent error")}
+                elif etype == "done":
                     yield {
                         "type": "result",
-                        "conversation_id": res.get("conversation_id", conversation_id),
-                        "status": res.get("status", "SUCCESS"),
-                        "response": res.get("response", ""),
-                        "error": res.get("error", ""),
-                        "usage": res.get("usage") or {},
-                        "duration_seconds": round(time.monotonic() - turn_started, 2),
+                        "conversation_id": ev.get("conversation_id", conversation_id),
+                        "status": "SUCCESS",
+                        "response": str(ev.get("clean_text") or ""),
+                        "proposals": list(ev.get("proposals") or []),
+                        "model": str(ev.get("model") or model),
+                        "error": "",
+                        "usage": dict(ev.get("usage") or {}),
+                        "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                     }
-
-            await stderr_task
-            rc = await proc.wait()
-            if not saw_result:
-                err_text = "".join(stderr_chunks).strip()[-600:] or f"Agent process exited with code {rc}."
-                yield {
-                    "type": "result",
-                    "conversation_id": conversation_id,
-                    "status": "ERROR",
-                    "response": "",
-                    "error": err_text,
-                    "usage": {},
-                    "duration_seconds": round(time.monotonic() - turn_started, 2),
-                }
         finally:
-            self._active_containers.pop(scope_key, None)
-            if fb_mod is not None and feedback_dir is not None:
-                fb_mod.ingest_turn_feedback(
-                    feedback_dir,
-                    app_key="portfolio",
-                    allowlist_file=self.settings.allowlist_file,
-                    release=self.settings.sentry_release,
-                    model=resolved_model,
-                    user_role=user_role,
-                    active_tab=active_tab,
-                )
-            if env_file_path is not None:
-                env_file_path.unlink(missing_ok=True)
             if ephemeral_oauth_dir is not None:
                 shutil.rmtree(ephemeral_oauth_dir, ignore_errors=True)
+
+
+# Backwards-compatible alias for tests and existing imports
+DockerAgyRunner = PortfolioAgentRunner

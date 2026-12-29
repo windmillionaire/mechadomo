@@ -6,6 +6,8 @@ import json
 import re
 import shutil
 from collections.abc import AsyncIterator, Callable
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
 
@@ -13,15 +15,12 @@ import sentry_sdk
 from fastapi import (
     Depends,
     FastAPI,
-    File,
     HTTPException,
     Query,
     Request,
     Response,
-    UploadFile,
 )
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from app.agent_runner import DockerAgyRunner
@@ -56,8 +55,16 @@ from app.prompts import (
 from app.tz import resolve_request_tz, today_iso_in_tz
 from app.uploads import UploadError, discover_artifacts, save_upload
 from toolbox_core.auth import healthz_response
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import register_extract_endpoint
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.ui import (
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
     ("gemini-4-neon-low", "Gemini Neon (Low)"),
@@ -91,6 +98,61 @@ _LEADING_FILLER_RE = re.compile(
     re.IGNORECASE,
 )
 _GENERIC_FILENAME_RE = re.compile(r"^(?:image|photo|img|screenshot|pasted[-_ ]?(?:image|note)?)[-_ ]*\d*$", re.IGNORECASE)
+
+_TOPIC_EXTRACT_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING"},
+        "level": {
+            "type": "STRING",
+            "enum": [lid for lid, _, _ in STUDY_LEVELS],
+        },
+        "description": {"type": "STRING"},
+    },
+    "required": ["title", "level", "description"],
+}
+
+_TOPIC_EXTRACT_PROMPT = (
+    "You extract a concise study topic outline from pasted syllabus text, homework or exam notes, "
+    "URLs, or an uploaded photo/PDF. Return JSON matching the schema with: "
+    "(1) title: clear, concise study topic title (max 80 characters, no surrounding quotes); "
+    "(2) level: best-matching academic level from elementary, middle, high_school, college, graduate; "
+    "(3) description: crisp 1-2 sentence study focus or goals summary (max 240 characters)."
+)
+
+
+async def _extract_multipart_uploads(request: Request) -> list[tuple[str, bytes]]:
+    """Parse multipart file uploads with stdlib fallback when ``python-multipart`` is absent."""
+    content_type = request.headers.get("content-type") or ""
+    if "multipart/form-data" not in content_type.lower():
+        raise HTTPException(status_code=400, detail="Expected multipart/form-data upload.")
+
+    items: list[tuple[str, bytes]] = []
+    try:
+        form = await request.form()
+        uploads = list(form.getlist("files")) or list(form.getlist("file"))
+        for up in uploads:
+            if hasattr(up, "read"):
+                raw = await up.read()
+                fname = str(getattr(up, "filename", "") or "upload")
+                items.append((fname, raw))
+    except (RuntimeError, AssertionError) as exc:
+        if "python-multipart" not in str(exc):
+            raise HTTPException(status_code=400, detail="Could not parse upload payload.") from exc
+        raw_body = await request.body()
+        header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+        msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+        if msg.is_multipart():
+            for part in msg.iter_parts():
+                disp_name = (part.get_param("name", header="content-disposition") or "").strip().lower()
+                part_filename = part.get_filename() or ""
+                if part_filename or disp_name in {"files", "file"}:
+                    payload = part.get_payload(decode=True) or b""
+                    items.append((part_filename or "upload", payload))
+
+    if not items:
+        raise HTTPException(status_code=400, detail="No files provided.")
+    return items
 
 
 def infer_topic_title(prompt: str = "", filenames: list[str] | None = None) -> str:
@@ -311,7 +373,8 @@ def create_studio_app(
     app = FastAPI(title="Study Studio", docs_url=None, redoc_url=None)
     static_dir = Path(__file__).resolve().parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, static_dir)
 
     def require_csrf(request: Request) -> None:
         if request.headers.get("X-Requested-With") == "StudyStudio":
@@ -363,6 +426,7 @@ def create_studio_app(
         if not index_file.is_file():
             return HTMLResponse("<h1>Study Studio</h1><p>UI not built yet.</p>")
         html = index_file.read_text(encoding="utf-8")
+        head_tags = toolbox_ui_head_tags("study", include_advisor=True, include_importmap=True)
         boot = json.dumps({
             "googleClientId": cfg.google_oauth_client_id,
             "studyOrigin": cfg.study_origin,
@@ -379,8 +443,34 @@ def create_studio_app(
             "sentryEnvironment": cfg.sentry_environment,
             "sentryRelease": cfg.sentry_release,
         }).replace("</", "<\\/")
+        html = html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+        html = html.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        html = html.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
         html = html.replace("__STUDIO_BOOT_JSON__", boot)
-        return HTMLResponse(html)
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
+
+    @app.get("/manifest.json")
+    def manifest_json() -> FileResponse:
+        return FileResponse(
+            static_dir / "manifest.json",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
+
+    @app.get("/sw.js")
+    def service_worker() -> Response:
+        return sw_response(
+            "study",
+            app_static_dir=static_dir,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                static_url("styles.css"),
+                static_url("app.js"),
+            ],
+            extra_routes_js='self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/topics"];',
+        )
 
     @app.post("/api/auth/google")
     def auth_google(body: GoogleAuthRequest, response: Response) -> dict[str, Any]:
@@ -429,15 +519,8 @@ def create_studio_app(
             return chosen
         return cfg.resolve_auto_model(user["role"], workflow)
 
-    @app.get("/api/me")
-    def get_me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-        usage = db.user_monthly_usage(user["id"])
-        limits = cfg.effective_limits()
-        model_defaults = {
-            k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
-        }
-        use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
-        suite = get_suite_apps_for_user(
+    def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
@@ -445,8 +528,16 @@ def create_studio_app(
             base_domain=cfg.base_domain,
             user_role=user.get("role", ""),
         )
+
+    def _bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
+        usage = db.user_monthly_usage(user["id"])
+        limits = cfg.effective_limits()
+        model_defaults = {
+            k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
+        }
+        use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
+        suite = _suite_for_user(user)
         return {
-            "user": user,
             "usage": usage,
             "monthly_limit": limits["member_monthly_token_limit"] if user["role"] == "member" else 0,
             "limits": limits,
@@ -462,13 +553,55 @@ def create_studio_app(
                 {"id": lid, "label": label}
                 for lid, label, _ in STUDY_LEVELS
             ],
-            "suite": suite,
             "suite_apps": suite["suite_apps"],
             "wake_origin": suite["wake_origin"],
             "base_domain": cfg.base_domain,
             "has_wake_hub": cfg.has_wake_hub,
             "is_admin": suite["is_admin"],
         }
+
+    register_bootstrap_routes(
+        app,
+        app_key="study",
+        get_current_user=current_user,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+        capabilities=lambda user: {
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "admin_subscription_active": user["role"] == "admin" and cfg.admin_auth_mode != "api_key",
+            "dual_port_artifacts": True,
+        },
+        suite_builder=_suite_for_user,
+        extra_builder=_bootstrap_extra,
+    )
+
+    def _extract_user(request: Request) -> dict[str, Any]:
+        user = current_user(request)
+        require_csrf(request)
+        return user
+
+    def _postprocess_topic_extract(raw_fields: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
+        user_default_level = normalize_study_level(user.get("default_level"))
+        title = " ".join(str(raw_fields.get("title") or "").split())[:120]
+        description = " ".join(str(raw_fields.get("description") or "").split())[:240]
+        level = normalize_study_level(raw_fields.get("level"), default=user_default_level)
+        return {
+            "title": title,
+            "level": level,
+            "description": description,
+        }
+
+    register_extract_endpoint(
+        app,
+        "/api/topics/extract",
+        schema=_TOPIC_EXTRACT_SCHEMA,
+        system_prompt=_TOPIC_EXTRACT_PROMPT,
+        get_current_user=_extract_user,
+        postprocess=_postprocess_topic_extract,
+        api_key_getter=lambda: cfg.gemini_api_key,
+    )
 
     @app.get("/api/topics")
     def list_topics(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
@@ -587,7 +720,7 @@ def create_studio_app(
     @app.post("/api/topics/{topic_id}/uploads", dependencies=[Depends(require_csrf)])
     async def upload_files(
         topic_id: str,
-        files: list[UploadFile] = File(...),
+        request: Request,
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, Any]:
         topic = db.get_topic(topic_id, user["id"])
@@ -601,17 +734,17 @@ def create_studio_app(
             topic_description=topic["description"],
             topic_level=topic.get("level") or DEFAULT_STUDY_LEVEL,
         )
+        incoming = await _extract_multipart_uploads(request)
         saved = []
-        for up in files:
-            raw = await up.read()
+        for original_name, raw in incoming:
             try:
-                filename, mime, size = save_upload(topic_dir, up.filename or "upload", raw)
+                filename, mime, size = save_upload(topic_dir, original_name, raw)
             except UploadError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             rec = db.add_upload(
                 topic_id=topic_id,
                 filename=filename,
-                original_name=up.filename or filename,
+                original_name=original_name or filename,
                 mime_type=mime,
                 size_bytes=size,
             )

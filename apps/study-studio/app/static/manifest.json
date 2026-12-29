@@ -1,0 +1,18 @@
+{
+  "name": "Study Studio",
+  "short_name": "Study",
+  "description": "Private AI study partner with interactive study tools, math verification, and graded practice tests.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f8f7f4",
+  "theme_color": "#1e4e79",
+  "icons": [
+    {
+      "src": "/static/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

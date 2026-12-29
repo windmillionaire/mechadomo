@@ -146,6 +146,9 @@ CREATE TABLE IF NOT EXISTS coach_proposals (
     payload_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'pending',
     applied_result_json TEXT NOT NULL DEFAULT '{}',
+    undo_payload_json TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
+    applied_at TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
@@ -451,6 +454,13 @@ class FocusDB:
                 conn.execute("ALTER TABLE user_profile ADD COLUMN facet_config_json TEXT NOT NULL DEFAULT ''")
             if "facet_history_json" not in prof_cols:
                 conn.execute("ALTER TABLE user_profile ADD COLUMN facet_history_json TEXT NOT NULL DEFAULT '[]'")
+            prop_cols = {row["name"] for row in conn.execute("PRAGMA table_info(coach_proposals)").fetchall()}
+            if "undo_payload_json" not in prop_cols:
+                conn.execute("ALTER TABLE coach_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
+            if "meta_json" not in prop_cols:
+                conn.execute("ALTER TABLE coach_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
+            if "applied_at" not in prop_cols:
+                conn.execute("ALTER TABLE coach_proposals ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self.db_path, timeout=30.0, check_same_thread=False)
@@ -684,6 +694,61 @@ class FocusDB:
                 """,
                 (json.dumps(stored_cfg), json.dumps(history), now, user_id),
             )
+        return self.get_facet_config(user_id)
+
+    def snapshot_facets_state(self, user_id: str, *, include_entries: bool = False) -> dict[str, Any]:
+        prof = self.get_profile(user_id)
+        snap: dict[str, Any] = {
+            "facet_config_json": str(prof.get("facet_config_json") or ""),
+            "facet_history_json": str(prof.get("facet_history_json") or "[]"),
+            "include_entries": bool(include_entries),
+        }
+        if include_entries:
+            with self._lock, self._connect() as conn:
+                snap["pulses"] = [
+                    {"id": r["id"], "focus": r["focus"], "mood": r["mood"], "energy": r["energy"]}
+                    for r in conn.execute(
+                        "SELECT id, focus, mood, energy FROM moment_pulses WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                ]
+                snap["daily_logs"] = [
+                    {"id": r["id"], "focus": r["focus"], "mood": r["mood"], "energy": r["energy"]}
+                    for r in conn.execute(
+                        "SELECT id, focus, mood, energy FROM daily_logs WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                ]
+        return snap
+
+    def restore_facets_state(self, user_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        self.get_profile(user_id)
+        now = utc_now_iso()
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE user_profile
+                SET facet_config_json = ?, facet_history_json = ?, updated_at = ?
+                WHERE user_id = ?
+                """,
+                (
+                    str(snapshot.get("facet_config_json") or ""),
+                    str(snapshot.get("facet_history_json") or "[]"),
+                    now,
+                    user_id,
+                ),
+            )
+            if snapshot.get("include_entries"):
+                for p in snapshot.get("pulses") or []:
+                    conn.execute(
+                        "UPDATE moment_pulses SET focus = ?, mood = ?, energy = ? WHERE id = ? AND user_id = ?",
+                        (p.get("focus"), p.get("mood"), p.get("energy"), p["id"], user_id),
+                    )
+                for d in snapshot.get("daily_logs") or []:
+                    conn.execute(
+                        "UPDATE daily_logs SET focus = ?, mood = ?, energy = ? WHERE id = ? AND user_id = ?",
+                        (d.get("focus"), d.get("mood"), d.get("energy"), d["id"], user_id),
+                    )
         return self.get_facet_config(user_id)
 
     # ── Daily Logs ───────────────────────────────────────────────────────────
@@ -1480,6 +1545,96 @@ class FocusDB:
             )
             return cur.rowcount > 0
 
+    def snapshot_tags_state(self, user_id: str, *, include_entries: bool = True) -> dict[str, Any]:
+        # Ensure defaults are seeded before snapshotting so undo never drops defaults
+        self.list_user_tags(user_id, include_inactive=True)
+        with self._lock, self._connect() as conn:
+            tag_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM user_tags WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            ]
+            dismissed_rows = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT * FROM dismissed_tag_suggestions WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            ]
+            snap: dict[str, Any] = {
+                "tags": tag_rows,
+                "dismissed": dismissed_rows,
+                "include_entries": bool(include_entries),
+            }
+            if include_entries:
+                snap["pulse_tags"] = [
+                    {"id": r["id"], "tags_json": r["tags_json"]}
+                    for r in conn.execute(
+                        "SELECT id, tags_json FROM moment_pulses WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                ]
+                snap["daily_tags"] = [
+                    {
+                        "id": r["id"],
+                        "context_tags_json": r["context_tags_json"],
+                        "med_feel_tags_json": r["med_feel_tags_json"],
+                    }
+                    for r in conn.execute(
+                        "SELECT id, context_tags_json, med_feel_tags_json FROM daily_logs WHERE user_id = ?",
+                        (user_id,),
+                    ).fetchall()
+                ]
+            return snap
+
+    def restore_tags_state(self, user_id: str, snapshot: dict[str, Any]) -> None:
+        with self._lock, self._connect() as conn:
+            conn.execute("DELETE FROM user_tags WHERE user_id = ?", (user_id,))
+            for row in snapshot.get("tags") or []:
+                conn.execute(
+                    """
+                    INSERT INTO user_tags (
+                        id, user_id, slug, label, category, source, active, sort_order, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        row["id"],
+                        user_id,
+                        row["slug"],
+                        row["label"],
+                        row.get("category", "context"),
+                        row.get("source", "user"),
+                        int(row.get("active", 1)),
+                        int(row.get("sort_order", 100)),
+                        row.get("created_at") or utc_now_iso(),
+                    ),
+                )
+            conn.execute("DELETE FROM dismissed_tag_suggestions WHERE user_id = ?", (user_id,))
+            for row in snapshot.get("dismissed") or []:
+                conn.execute(
+                    "INSERT OR IGNORE INTO dismissed_tag_suggestions (user_id, slug, created_at) VALUES (?, ?, ?)",
+                    (user_id, row["slug"], row.get("created_at") or utc_now_iso()),
+                )
+            if snapshot.get("include_entries"):
+                for p in snapshot.get("pulse_tags") or []:
+                    conn.execute(
+                        "UPDATE moment_pulses SET tags_json = ? WHERE id = ? AND user_id = ?",
+                        (p.get("tags_json", "[]"), p["id"], user_id),
+                    )
+                for d in snapshot.get("daily_tags") or []:
+                    conn.execute(
+                        "UPDATE daily_logs SET context_tags_json = ?, med_feel_tags_json = ? WHERE id = ? AND user_id = ?",
+                        (
+                            d.get("context_tags_json", "[]"),
+                            d.get("med_feel_tags_json", "[]"),
+                            d["id"],
+                            user_id,
+                        ),
+                    )
+
     def list_recent_activities(self, user_id: str, *, limit: int = 24) -> list[str]:
         with self._lock, self._connect() as conn:
             rows = conn.execute(
@@ -1703,6 +1858,49 @@ class FocusDB:
             )
             return cur.rowcount > 0
 
+    def get_custom_idea_by_key(self, user_id: str, key: str) -> dict[str, Any] | None:
+        base_key = slugify_tag(key)
+        if not base_key:
+            return None
+        norm_key = base_key if base_key.startswith("custom_") else f"custom_{base_key}"
+        with self._lock, self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM catalog_ideas WHERE user_id = ? AND key = ?",
+                (user_id, norm_key),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def restore_custom_idea_snapshot(self, user_id: str, previous: dict[str, Any]) -> dict[str, Any] | None:
+        iid = str(previous.get("id") or "").strip()
+        if not iid:
+            return None
+        with self._lock, self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE catalog_ideas
+                SET title = ?, rule_text = ?, why_it_helps = ?, goal = ?, effort = ?,
+                    target_days = ?, source = ?, archived = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    str(previous.get("title") or ""),
+                    str(previous.get("rule_text") or ""),
+                    str(previous.get("why_it_helps") or ""),
+                    str(previous.get("goal") or "custom"),
+                    str(previous.get("effort") or "low"),
+                    int(previous.get("target_days") or 7),
+                    str(previous.get("source") or "user"),
+                    int(previous.get("archived") or 0),
+                    iid,
+                    user_id,
+                ),
+            )
+            row = conn.execute(
+                "SELECT * FROM catalog_ideas WHERE id = ? AND user_id = ?",
+                (iid, user_id),
+            ).fetchone()
+            return dict(row) if row else None
+
     # ── Experiments & Playbook ───────────────────────────────────────────────
 
     def create_experiment(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
@@ -1896,6 +2094,53 @@ class FocusDB:
             )
             return cur.rowcount > 0
 
+    def restore_experiment_snapshot(
+        self,
+        user_id: str,
+        experiment_id: str,
+        previous: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        with self._lock, self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE experiments
+                SET title = ?, rule_text = ?, why_it_helps = ?, goal = ?, lift = ?,
+                    status = ?, start_date = ?, target_days = ?,
+                    verdict_helped = ?, verdict_effort = ?, verdict_note = ?,
+                    rotated_count = ?, rotate_after_date = ?,
+                    graduated_at = ?, shelved_at = ?, archived_at = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    str(previous.get("title") or ""),
+                    str(previous.get("rule_text") or ""),
+                    str(previous.get("why_it_helps") or ""),
+                    str(previous.get("goal") or "custom"),
+                    str(previous.get("lift") or "low"),
+                    str(previous.get("status") or "active"),
+                    str(previous.get("start_date") or ""),
+                    int(previous.get("target_days") or 7),
+                    str(previous.get("verdict_helped") or ""),
+                    str(previous.get("verdict_effort") or ""),
+                    str(previous.get("verdict_note") or ""),
+                    int(previous.get("rotated_count") or 0),
+                    str(previous.get("rotate_after_date") or ""),
+                    str(previous.get("graduated_at") or ""),
+                    str(previous.get("shelved_at") or ""),
+                    str(previous.get("archived_at") or ""),
+                    str(previous.get("updated_at") or utc_now_iso()),
+                    experiment_id,
+                    user_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute(
+                "SELECT * FROM experiments WHERE id = ? AND user_id = ?",
+                (experiment_id, user_id),
+            ).fetchone()
+            return dict(row) if row else None
+
     def upsert_experiment_checkin(
         self,
         user_id: str,
@@ -2057,6 +2302,22 @@ class FocusDB:
                 out.append(d)
             return out
 
+    @staticmethod
+    def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        action = str(d.get("action_type") or "").strip()
+        d["action"] = action
+        d["action_type"] = action
+        d["payload"] = _loads_json(d.pop("payload_json", "{}"), {})
+        d["applied_result"] = _loads_json(d.pop("applied_result_json", "{}"), {})
+        raw_undo = d.pop("undo_payload_json", "")
+        d["undo_payload"] = _loads_json(raw_undo, None) if raw_undo else None
+        meta = _loads_json(d.pop("meta_json", "{}"), {})
+        d["meta"] = meta if isinstance(meta, dict) else {}
+        applied_at = str(d.get("applied_at") or "").strip()
+        d["applied_at"] = applied_at or None
+        return d
+
     def create_proposals(
         self,
         user_id: str,
@@ -2068,27 +2329,46 @@ class FocusDB:
         saved: list[dict[str, Any]] = []
         with self._lock, self._connect() as conn:
             for item in proposals:
-                pid = new_id("prp")
-                action_type = str(item.get("action_type") or "start_experiment").strip()
+                raw_pid = str(item.get("id") or "").strip()
+                pid = raw_pid if raw_pid and not conn.execute("SELECT 1 FROM coach_proposals WHERE id = ?", (raw_pid,)).fetchone() else new_id("prp")
+                action_type = str(item.get("action") or item.get("action_type") or "start_experiment").strip()
                 title = str(item.get("title") or "Suggested experiment").strip()[:140]
                 summary = str(item.get("summary") or "").strip()[:360]
                 payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                undo_payload = item.get("undo_payload")
+                undo_json = json.dumps(undo_payload) if undo_payload is not None else ""
+                meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
+                status = str(item.get("status") or "pending").strip() or "pending"
+                applied_at = str(item.get("applied_at") or "").strip()
                 conn.execute(
                     """
                     INSERT INTO coach_proposals (
                         id, thread_id, message_id, user_id, action_type, title, summary,
-                        payload_json, status, applied_result_json, created_at, updated_at
+                        payload_json, status, applied_result_json,
+                        undo_payload_json, meta_json, applied_at, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '{}', ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?, ?, ?)
                     """,
-                    (pid, thread_id, message_id, user_id, action_type, title, summary, json.dumps(payload), now, now),
+                    (
+                        pid,
+                        thread_id,
+                        message_id,
+                        user_id,
+                        action_type,
+                        title,
+                        summary,
+                        json.dumps(payload),
+                        status,
+                        undo_json,
+                        json.dumps(meta),
+                        applied_at,
+                        now,
+                        now,
+                    ),
                 )
                 row = conn.execute("SELECT * FROM coach_proposals WHERE id = ?", (pid,)).fetchone()
                 if row:
-                    d = dict(row)
-                    d["payload"] = _loads_json(d.pop("payload_json", "{}"), {})
-                    d["applied_result"] = _loads_json(d.pop("applied_result_json", "{}"), {})
-                    saved.append(d)
+                    saved.append(self._row_to_proposal(row))
         return saved
 
     def list_proposals(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
@@ -2097,13 +2377,7 @@ class FocusDB:
                 "SELECT * FROM coach_proposals WHERE user_id = ? AND thread_id = ? ORDER BY created_at ASC",
                 (user_id, thread_id),
             ).fetchall()
-            out: list[dict[str, Any]] = []
-            for r in rows:
-                d = dict(r)
-                d["payload"] = _loads_json(d.pop("payload_json", "{}"), {})
-                d["applied_result"] = _loads_json(d.pop("applied_result_json", "{}"), {})
-                out.append(d)
-            return out
+            return [self._row_to_proposal(r) for r in rows]
 
     def get_proposal(self, user_id: str, proposal_id: str) -> dict[str, Any] | None:
         with self._lock, self._connect() as conn:
@@ -2113,10 +2387,7 @@ class FocusDB:
             ).fetchone()
             if not row:
                 return None
-            d = dict(row)
-            d["payload"] = _loads_json(d.pop("payload_json", "{}"), {})
-            d["applied_result"] = _loads_json(d.pop("applied_result_json", "{}"), {})
-            return d
+            return self._row_to_proposal(row)
 
     def mark_proposal(
         self,
@@ -2131,6 +2402,60 @@ class FocusDB:
                 "UPDATE coach_proposals SET status = ?, applied_result_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (status, json.dumps(applied_result or {}), now, proposal_id, user_id),
             )
+        return self.get_proposal(user_id, proposal_id)
+
+    def update_proposal_envelope(
+        self,
+        user_id: str,
+        proposal_id: str,
+        envelope: dict[str, Any],
+        *,
+        applied_result: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        undo_payload = envelope.get("undo_payload")
+        undo_json = json.dumps(undo_payload) if undo_payload is not None else ""
+        meta = envelope.get("meta") if isinstance(envelope.get("meta"), dict) else {}
+        status = str(envelope.get("status") or "pending").strip() or "pending"
+        applied_at = str(envelope.get("applied_at") or "").strip()
+        with self._lock, self._connect() as conn:
+            if applied_result is not None:
+                conn.execute(
+                    """
+                    UPDATE coach_proposals
+                    SET status = ?, applied_result_json = ?, undo_payload_json = ?,
+                        meta_json = ?, applied_at = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        status,
+                        json.dumps(applied_result),
+                        undo_json,
+                        json.dumps(meta),
+                        applied_at,
+                        now,
+                        proposal_id,
+                        user_id,
+                    ),
+                )
+            else:
+                conn.execute(
+                    """
+                    UPDATE coach_proposals
+                    SET status = ?, undo_payload_json = ?,
+                        meta_json = ?, applied_at = ?, updated_at = ?
+                    WHERE id = ? AND user_id = ?
+                    """,
+                    (
+                        status,
+                        undo_json,
+                        json.dumps(meta),
+                        applied_at,
+                        now,
+                        proposal_id,
+                        user_id,
+                    ),
+                )
         return self.get_proposal(user_id, proposal_id)
 
     def record_usage(

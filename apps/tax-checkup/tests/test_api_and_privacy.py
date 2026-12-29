@@ -399,17 +399,25 @@ def test_payment_edit_year_reassignment_bridge_dedupe_and_confirmation_parser(tm
     assert any(p["id"] == pay_id and p["payment_type"] == "estimated_q2" for p in pays_2025_after)
 
 
+def _minimal_png_bytes() -> bytes:
+    """Build a valid 1x1 RGB PNG byte string using stdlib only (no Pillow required)."""
+    import struct
+    import zlib
+
+    def _chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    idat = zlib.compress(b"\x00\x96\x23\x3a")
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", idat) + _chunk(b"IEND", b"")
+
+
 def test_advisor_screenshot_attachments_isolation_and_prompt(tmp_path: Path) -> None:
-    from io import BytesIO
-
-    from PIL import Image
-
     from app.prompts import build_advisor_prompt
     from app.tax_engine import compute_tax_return
 
-    buf = BytesIO()
-    Image.new("RGB", (32, 24), color=(150, 35, 58)).save(buf, format="PNG")
-    png_bytes = buf.getvalue()
+    png_bytes = _minimal_png_bytes()
 
     app = create_tax_app(_make_settings(tmp_path))
     c_alice = TestClient(app)
@@ -1004,6 +1012,261 @@ def test_documents_extract_preview_only_text_and_multimodal_across_entry_kinds(
     assert full_res.json()["extraction"]["pii_redactions"] == {"ssn": 1}
     assert captured[3]["media_bytes"] is None
     assert len(client.get("/api/overview?tax_year=2026").json()["documents"]) == 1
+
+
+def test_shared_ui_chassis_sw_and_strict_bootstrap(tmp_path: Path) -> None:
+    from toolbox_core.ui import get_ui_version_hash
+
+    al_dir = tmp_path / "allowlists"
+    al_dir.mkdir()
+    al_file = al_dir / "tax.json"
+    al_file.write_text(json.dumps({"admins": ["alice@example.com"], "members": []}), encoding="utf-8")
+
+    app = create_tax_app(_make_settings(tmp_path, allowlist_file=al_file))
+    client = TestClient(app)
+
+    # 1. Strict 401 on /api/bootstrap, /api/me, /api/auth/me when unauthenticated
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        r = client.get(path)
+        assert r.status_code == 401
+        assert "suite" not in r.text
+
+    # 2. Index HTML injects shared /_toolbox/ui/v/<hash>/ chassis, importmap, and hashed static URLs (zero ?v=)
+    ui_hash = get_ui_version_hash()
+    idx = client.get("/")
+    assert idx.status_code == 200
+    html = idx.text
+    assert f"/_toolbox/ui/v/{ui_hash}/tokens.css" in html
+    assert f"/_toolbox/ui/v/{ui_hash}/advisor.css" in html
+    assert '<script type="importmap">' in html
+    assert f'"toolbox-ui":"/_toolbox/ui/v/{ui_hash}/ui.js"' in html
+    assert "/static/v/" in html
+    assert "?v=" not in html
+
+    # 3. Versioned shared UI & app static assets return immutable cache headers
+    ui_css = client.get(f"/_toolbox/ui/v/{ui_hash}/tokens.css")
+    assert ui_css.status_code == 200
+    assert "immutable" in ui_css.headers.get("cache-control", "")
+
+    ui_js = client.get(f"/_toolbox/ui/v/{ui_hash}/ui.js")
+    assert ui_js.status_code == 200
+    assert "immutable" in ui_js.headers.get("cache-control", "")
+
+    # 4. Generated Wake-Portal-aware Service Worker
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+    assert "sw-runtime.js" in sw.text
+    assert "tax-shell-" in sw.text
+    assert "tax-data-v1" in sw.text
+    assert "/api/overview" in sw.text
+
+    # 5. Authenticated /api/bootstrap returns canonical envelope
+    _login(client, "alice@example.com")
+    boot = client.get("/api/bootstrap")
+    assert boot.status_code == 200
+    body = boot.json()
+    assert body["authenticated"] is True
+    assert body["app"]["key"] == "tax"
+    assert body["app"]["accent"]["light"] == "#96233a"
+    assert body["capabilities"]["proposal_undo"] is True
+    assert body["capabilities"]["entity_extract"] is True
+    assert body["ui_version"] == ui_hash
+    assert body["user"]["email"] == "alice@example.com"
+    assert body["suite"]["suite_apps"][0]["key"] == "tax"
+
+
+def test_entity_extract_endpoint_json_and_multipart(tmp_path: Path, monkeypatch) -> None:
+    import toolbox_core.gemini_extract as gex
+
+    captured: list[dict] = []
+
+    def fake_extract(**kwargs):
+        captured.append(kwargs)
+        return {
+            "name": "Atelier Hobby LLC (EIN 12-3456789)",
+            "entity_type": "single_member_llc",
+            "formation_state": "ca",
+            "ca_nexus": True,
+            "ny_nexus": False,
+            "tax_treatment": "hobby_unreported",
+            "gross_revenue_usd": 0,
+            "expenses_usd": 2450.5,
+            "ca_568_status": "pending",
+            "renewal_due_date": "2026-12-31",
+            "notes": "Contact owner@example.com about Form 568 ($800).",
+        }
+
+    monkeypatch.setattr(gex, "extract_structured_json", fake_extract)
+
+    app = create_tax_app(_make_settings(tmp_path))
+    client = TestClient(app)
+
+    # Unauthenticated blocked
+    assert client.post("/api/entities/extract", json={"text": "Atelier LLC"}).status_code == 401
+
+    _login(client, "alice@example.com")
+
+    # JSON extraction + PII scrubbing + enum normalization
+    r_json = client.post(
+        "/api/entities/extract",
+        json={"text": "CA SOS Statement of Information: Atelier Hobby LLC, $0 gross, $2,450.50 expenses"},
+    )
+    assert r_json.status_code == 200
+    data = r_json.json()
+    assert data["ok"] is True
+    fields = data["fields"]
+    assert "12-3456789" not in fields["name"]
+    assert "owner@example.com" not in fields["notes"]
+    assert fields["formation_state"] == "CA"
+    assert fields["entity_type"] == "single_member_llc"
+    assert fields["ca_568_status"] == "pending"
+    assert fields["expenses_usd"] == 2450.5
+    assert fields["renewal_due_date"] == "2026-12-31"
+
+    # Multipart image upload works cleanly without python-multipart installed
+    r_file = client.post(
+        "/api/entities/extract",
+        files={"file": ("ftb_568.png", _minimal_png_bytes(), "image/png")},
+        data={"text": "CA Form 568 notice"},
+    )
+    assert r_file.status_code == 200
+    assert r_file.json()["ok"] is True
+    assert captured[-1]["media_bytes"] is not None
+
+
+def test_canonical_proposal_registry_batch_dismiss_and_10s_undo(tmp_path: Path) -> None:
+    app = create_tax_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    user = _login(client, "alice@example.com")
+    uid = user["id"]
+    db = app.state.db
+
+    # Registry exposes all 17 reversible actions
+    actions = app.state.proposal_registry.list_actions()
+    assert len(actions) == 17
+    assert all(a["undoable"] is True for a in actions)
+
+    thr = db.get_or_create_active_thread(uid)
+    msg = db.add_chat_message(uid, thr["id"], role="assistant", content="Proposed tax actions.")
+
+    # 1. Apply + Undo add_income_item
+    p_inc = db.create_chat_proposal(
+        uid,
+        thr["id"],
+        msg["id"],
+        action="add_income_item",
+        title="Add Treasury Bill Interest",
+        summary="Log $12,000 SGOV interest",
+        payload={"tax_year": 2026, "category": "interest_treasury", "label": "SGOV Bills", "amount_usd": 12000.0},
+    )
+    ap = client.post("/api/advisor/apply-proposal", json={"proposal_id": p_inc["id"], "tax_year": 2026})
+    assert ap.status_code == 200
+    ap_body = ap.json()
+    assert ap_body["ok"] is True
+    assert ap_body["undoable"] is True
+    assert ap_body["proposal"]["status"] == "applied"
+    assert ap_body["proposal"]["meta"]["undo_expires_at"]
+    assert len(client.get("/api/overview?tax_year=2026").json()["income_items"]) == 1
+
+    # Undo within 10s deletes the added income item and marks status='undone'
+    un = client.post(f"/api/advisor/proposals/{p_inc['id']}/undo?tax_year=2026")
+    assert un.status_code == 200
+    assert un.json()["proposal"]["status"] == "undone"
+    assert client.get("/api/overview?tax_year=2026").json()["income_items"] == []
+
+    # 2. Apply + Undo update_profile restores prior residency_mode & tax_notes
+    p_prof = db.create_chat_proposal(
+        uid,
+        thr["id"],
+        msg["id"],
+        action="update_profile",
+        title="Switch 2026 to NY Full",
+        summary="Test profile mutation undo",
+        payload={"tax_year": 2026, "residency_mode": "ny_full", "tax_notes": "Temporary edit"},
+    )
+    assert client.post("/api/advisor/apply-proposal", json={"proposal_id": p_prof["id"], "tax_year": 2026}).status_code == 200
+    assert client.get("/api/overview?tax_year=2026").json()["profile"]["residency_mode"] == "ny_full"
+    assert client.post(f"/api/advisor/proposals/{p_prof['id']}/undo?tax_year=2026").status_code == 200
+    restored_prof = client.get("/api/overview?tax_year=2026").json()["profile"]
+    assert restored_prof["residency_mode"] == "ca_full"
+    assert restored_prof["tax_notes"] == ""
+
+    # 3. Batch Apply & Dismiss + Expired Undo returns 409
+    p_b1 = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        action="add_deduction_item",
+        title="Add HSA",
+        summary="Log HSA",
+        payload={"tax_year": 2026, "category": "hsa", "label": "Fidelity HSA", "amount_usd": 4400.0},
+    )
+    p_b2 = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        action="add_expected_document",
+        title="Track 1099-DIV",
+        summary="Expect Schwab 1099-DIV",
+        payload={"tax_year": 2026, "form_type": "1099-DIV", "issuer": "Schwab"},
+    )
+    p_dis = db.create_chat_proposal(
+        uid, thr["id"], msg["id"],
+        action="update_tax_notes",
+        title="Dismiss me",
+        summary="No-op",
+        payload={"tax_year": 2026, "tax_notes": "Ignored"},
+    )
+
+    batch = client.post(
+        "/api/advisor/proposals/batch-apply",
+        json={"proposal_ids": [p_b1["id"], p_b2["id"]], "tax_year": 2026},
+    )
+    assert batch.status_code == 200
+    assert batch.json()["count"] == 2
+    assert len(client.get("/api/overview?tax_year=2026").json()["deduction_items"]) == 1
+    assert len(client.get("/api/overview?tax_year=2026").json()["documents"]) == 1
+
+    dis = client.post("/api/advisor/proposals/dismiss", json={"proposal_id": p_dis["id"]})
+    assert dis.status_code == 200
+    assert dis.json()["proposal"]["status"] == "dismissed"
+
+    # Simulate elapsed >10s undo window -> must reject with HTTP 409
+    stored = db.get_proposal(uid, p_b1["id"])
+    assert stored is not None
+    db.update_proposal_state(
+        uid,
+        p_b1["id"],
+        status="applied",
+        applied_at="2020-01-01T00:00:00.000000Z",
+        undo_payload=stored["undo_payload"],
+        meta={**stored["meta"], "undo_expires_at": "2020-01-01T00:00:10.000000Z"},
+    )
+    expired = client.post(f"/api/advisor/proposals/{p_b1['id']}/undo?tax_year=2026")
+    assert expired.status_code == 409
+
+
+def test_runner_workspace_manifest_is_secret_free(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    cfg = replace(
+        _make_settings(tmp_path),
+        portfolio_bridge_url="http://127.0.0.1:8001/internal/context",
+        portfolio_bridge_token="super-secret-bridge-token-999999",
+    )
+    app = create_tax_app(cfg)
+    runner = app.state.runner
+    assert runner.enable_feedback is True
+
+    ws = tmp_path / "ws_manifest"
+    runner.prepare_workspace(ws, user_role="admin", active_tab="overview")
+    manifest_file = ws / "_toolbox_manifest.json"
+    assert manifest_file.is_file()
+    raw = manifest_file.read_text(encoding="utf-8")
+    assert "super-secret-bridge-token-999999" not in raw
+    assert "http://127.0.0.1:8001" not in raw
+    manifest = json.loads(raw)
+    assert manifest["app"]["key"] == "tax"
+    assert manifest["bridges"]["portfolio"]["configured"] is True
+    assert manifest["bridges"]["giving"]["configured"] is False
+    assert len(manifest["proposal_actions"]) == 17
 
 
 

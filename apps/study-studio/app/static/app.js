@@ -1,26 +1,23 @@
-import { renderMarkdown } from "/static/markdown.js?v=13";
-
-function makeUiIcon(kind, extraClass = "") {
-  const paths = {
-    close: "M4 4l8 8M12 4l-8 8",
-    "arrow-up-right": "M5 11L11 5M6 5h5v5",
-    "arrow-right": "M3 8h10M9 4l4 4-4 4",
-    "arrow-left": "M13 8H3M7 4L3 8l4 4",
-  };
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", paths[kind] || paths["arrow-up-right"]);
-  svg.append(p);
-  return svg;
-}
+import {
+  ariaNotify,
+  attachAutofillPane,
+  closeDialog,
+  confirmDialog,
+  copyText,
+  disableAutofill,
+  fetchBootstrap,
+  flushPendingUndoCommits,
+  initChatComposer,
+  initGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  openDialog,
+  purgeOnSignOut,
+  renderMarkdown,
+  showToast,
+  showUndoToast,
+  tbIcon,
+} from "toolbox-ui";
 
 const boot = JSON.parse(document.getElementById("studio-boot").textContent || "{}");
 
@@ -85,8 +82,7 @@ const els = {
   drawerScrim: $("drawer-scrim"),
   paneResizer: $("pane-resizer"),
   activeTopicTitle: $("active-topic-title"),
-  adminUsageBtn: $("admin-usage-btn"),
-  suiteShortcutsBtn: $("suite-shortcuts-btn"),
+  suiteMenu: $("suite-menu"),
   shortcutsDialog: $("shortcuts-dialog"),
   newTopicBtn: $("new-topic-btn"),
   mobileNewTopicBtn: $("mobile-new-topic-btn"),
@@ -160,7 +156,10 @@ const els = {
   mobileArtifactCount: $("mobile-artifact-count"),
   mobileFilesCount: $("mobile-files-count"),
   topicDialog: $("topic-dialog"),
+  topicForm: $("topic-form"),
   topicDialogTitle: $("topic-dialog-title"),
+  topicDialogClose: $("topic-dialog-close"),
+  topicCancelBtn: $("topic-cancel-btn"),
   topicTitleInput: $("topic-title-input"),
   topicLevelSelect: $("topic-level-select"),
   topicDescInput: $("topic-desc-input"),
@@ -171,232 +170,158 @@ const els = {
   testMixSelect: $("test-mix-select"),
   testFocusInput: $("test-focus-input"),
   usageDialog: $("usage-dialog"),
+  usageDialogClose: $("usage-dialog-close"),
   usageMonthSelect: $("usage-month-select"),
   usageExportCsvBtn: $("usage-export-csv-btn"),
   usageTableWrap: $("usage-table-wrap"),
-  confirmDialog: $("confirm-dialog"),
-  toastRegion: $("toast-region"),
-  toastSr: $("toast-sr"),
 };
 
-const NO_AUTOFILL_ATTRS = Object.freeze({
-  autocomplete: "off",
-  "data-1p-ignore": "true",
-  "data-lpignore": "true",
-  "data-bwignore": "true",
-  "data-form-type": "other",
-});
-
-function disableAutofill(el) {
-  if (!el) return el;
-  const tag = el.tagName?.toLowerCase();
-  if (tag === "form") {
-    el.setAttribute("autocomplete", "off");
-  } else if (tag === "input" || tag === "textarea") {
-    for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) {
-      el.setAttribute(k, v);
-    }
-  }
-  return el;
-}
-
-function initDialogClosedByFallback(dialog) {
-  if (!dialog || "closedBy" in HTMLDialogElement.prototype || dialog.dataset.closedByFallback === "1") {
-    return;
-  }
-  dialog.dataset.closedByFallback = "1";
-  const isOutside = (e) => {
-    const r = dialog.getBoundingClientRect();
-    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  };
-  let pressedOutside = false;
-  dialog.addEventListener("pointerdown", (e) => { pressedOutside = isOutside(e); });
-  dialog.addEventListener("pointerup", (e) => {
-    if (pressedOutside && isOutside(e)) dialog.close("");
-    pressedOutside = false;
-  });
-}
-
-for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-  initDialogClosedByFallback(dialog);
-}
-
-function confirmAction({
-  title = "Confirm action",
-  body = "",
-  confirmLabel = "Confirm",
-  cancelLabel = "Cancel",
-  danger = false,
-} = {}) {
-  const dialog = els.confirmDialog;
-  if (!dialog) return Promise.resolve(false);
-  initDialogClosedByFallback(dialog);
-
-  $("confirm-dialog-title").textContent = title;
-  $("confirm-dialog-body").textContent = body;
-  const cancelBtn = $("confirm-dialog-cancel");
-  const okBtn = $("confirm-dialog-ok");
-  cancelBtn.textContent = cancelLabel;
-  okBtn.textContent = confirmLabel;
-  okBtn.classList.toggle("btn-danger", Boolean(danger));
-  okBtn.classList.toggle("primary-btn", !danger);
-
-  return new Promise((resolve) => {
-    dialog.addEventListener(
-      "close",
-      () => {
-        const confirmed = dialog.returnValue === "confirm";
-        dialog.returnValue = "";
-        resolve(confirmed);
-      },
-      { once: true },
-    );
-    dialog.showModal();
-    cancelBtn.focus();
-  });
-}
-
-function initSuiteSwitcherFallbacks() {
-  const btn = $("suite-switcher-btn");
-  const pop = $("suite-switcher-popover");
-  if (!btn || !pop || pop.dataset.suiteWired === "1") return;
-  pop.dataset.suiteWired = "1";
-
-  const positionFallback = () => {
-    const r = btn.getBoundingClientRect();
-    const top = Math.min(r.bottom + 6, window.innerHeight - 120);
-    const right = Math.max(8, Math.round(window.innerWidth - r.right));
-    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-right", `${right}px`);
-  };
-
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    if (!CSS.supports("position-area: block-end")) {
-      pop.addEventListener("toggle", (e) => {
-        if (e.newState === "open") positionFallback();
-      });
-      window.addEventListener("resize", () => {
-        if (pop.matches(":popover-open")) positionFallback();
-      }, { passive: true });
-    }
-    return;
-  }
-
-  const setOpen = (open) => {
-    pop.classList.toggle(":popover-open", open);
-    btn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) positionFallback();
-  };
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setOpen(!pop.classList.contains(":popover-open"));
-  });
-  document.addEventListener("click", (e) => {
-    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
-      setOpen(false);
-    }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
-      setOpen(false);
-      btn.focus();
-    }
-  });
-}
-
-function closeSuiteSwitcherPopover() {
-  const pop = $("suite-switcher-popover");
-  if (!pop) return;
-  if (typeof pop.hidePopover === "function") {
-    try {
-      if (pop.matches(":popover-open")) pop.hidePopover();
-    } catch { /* ignore */ }
-  }
-  pop.classList.remove(":popover-open");
-  const btn = $("suite-switcher-btn");
-  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
-    btn.setAttribute("aria-expanded", "false");
-  }
-}
-
-function updateSuiteAccountUser(label = "") {
-  const el = $("suite-account-user");
+function setCountBadge(el, count) {
   if (!el) return;
-  const text = String(label || "").trim();
-  el.textContent = text;
-  el.hidden = !text;
+  const n = Math.max(0, Number(count) || 0);
+  const inner = el.querySelector("span");
+  if (inner) inner.textContent = String(n);
+  else el.textContent = String(n);
+  el.hidden = n === 0;
 }
 
-function renderSuiteSwitcher(suite) {
-  const btn = $("suite-switcher-btn");
-  const appsSection = $("suite-apps-section");
-  const list = $("suite-app-list");
-  const footer = $("suite-popover-footer");
-  if (!btn || !list || !footer) return;
+function setBtnLabel(btn, text) {
+  if (!btn) return;
+  const span = btn.querySelector("span");
+  if (span) span.textContent = text;
+  else btn.textContent = text;
+}
 
-  initSuiteSwitcherFallbacks();
+function renderStudyMarkdown(container, source) {
+  if (!container) return;
+  const tokens = [];
+  const pushToken = (item) => {
+    const idx = tokens.length;
+    tokens.push(item);
+    return `\uE000TBTOK${idx}\uE001`;
+  };
 
-  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
-  const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
-  const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
-  const isAdmin = Boolean(suite?.is_admin);
+  const raw = String(source || "").replace(/\r\n/g, "\n");
+  // Split around fenced code blocks so code content is never touched by math/link tokenizers
+  const fenceSplit = raw.split(/(```[\s\S]*?```|```[\s\S]*$)/g);
+  const tokenized = fenceSplit
+    .map((segment, segIdx) => {
+      if (segIdx % 2 === 1) return segment;
+      // Preserve inline code spans first
+      const codeSplit = segment.split(/(`[^`\n]+`)/g);
+      return codeSplit
+        .map((chunk, cIdx) => {
+          if (cIdx % 2 === 1) return chunk;
+          let s = chunk;
+          // Workspace file links: [label](file:///workspace/(uploads|artifacts)/...)
+          s = s.replace(
+            /\[([^\]\n]+)\]\(file:\/\/\/workspace\/((?:uploads|artifacts)\/[^)\s]+)\)/g,
+            (_, label, relPath) => pushToken({ type: "wslink", label: label.trim(), relPath: relPath.trim() }),
+          );
+          // Escaped dollar signs
+          s = s.replace(/\\\$/g, () => pushToken({ type: "dollar" }));
+          // Display math: $$...$$ and \[...\]
+          s = s.replace(/\$\$([\s\S]+?)\$\$/g, (_, tex) => pushToken({ type: "math", tex: tex.trim(), display: true }));
+          s = s.replace(/\\\[([\s\S]+?)\\\]/g, (_, tex) => pushToken({ type: "math", tex: tex.trim(), display: true }));
+          // Inline math: \(...\) and $...$
+          s = s.replace(/\\\(([^)\n]+?)\\\)/g, (_, tex) => pushToken({ type: "math", tex: tex.trim(), display: false }));
+          s = s.replace(/(?<!\$)\$(?!\s|\$)([^$\n]+?)(?<!\s|\$)\$(?!\$)/g, (_, tex) =>
+            pushToken({ type: "math", tex: tex.trim(), display: false }),
+          );
+          return s;
+        })
+        .join("");
+    })
+    .join("");
 
-  list.replaceChildren();
-  footer.replaceChildren();
+  const renderMath = (root) => {
+    if (tokens.length > 0) {
+      const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      const textNodes = [];
+      let node;
+      while ((node = walker.nextNode())) {
+        if (node.nodeValue && node.nodeValue.includes("\uE000TBTOK")) {
+          if (!node.parentElement?.closest("pre, code")) {
+            textNodes.push(node);
+          }
+        }
+      }
 
-  if (appsSection) appsSection.hidden = apps.length === 0;
+      const tokenRe = /\uE000TBTOK(\d+)\uE001/g;
+      for (const tn of textNodes) {
+        const val = tn.nodeValue || "";
+        tokenRe.lastIndex = 0;
+        const frag = document.createDocumentFragment();
+        let last = 0;
+        let m;
+        while ((m = tokenRe.exec(val)) !== null) {
+          if (m.index > last) {
+            frag.append(document.createTextNode(val.slice(last, m.index)));
+          }
+          const tok = tokens[Number(m[1])];
+          if (!tok) {
+            frag.append(document.createTextNode(m[0]));
+          } else if (tok.type === "dollar") {
+            frag.append(document.createTextNode("$"));
+          } else if (tok.type === "wslink") {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "inline-workspace-link";
+            btn.dataset.workspacePath = tok.relPath;
+            btn.textContent = tok.label || tok.relPath;
+            frag.append(btn);
+          } else if (tok.type === "math") {
+            const el = document.createElement(tok.display ? "div" : "span");
+            el.className = tok.display ? "math-block" : "math-inline";
+            if (window.katex && typeof window.katex.render === "function") {
+              try {
+                window.katex.render(tok.tex, el, {
+                  displayMode: Boolean(tok.display),
+                  throwOnError: false,
+                  strict: "ignore",
+                });
+              } catch {
+                el.textContent = tok.display ? `$$${tok.tex}$$` : `$${tok.tex}$`;
+              }
+            } else {
+              el.textContent = tok.display ? `$$${tok.tex}$$` : `$${tok.tex}$`;
+            }
+            frag.append(el);
+          }
+          last = tokenRe.lastIndex;
+        }
+        if (last < val.length) {
+          frag.append(document.createTextNode(val.slice(last)));
+        }
+        tn.replaceWith(frag);
+      }
 
-  for (const app of apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = app.url;
-    if (app.current) a.setAttribute("aria-current", "page");
-
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    dot.setAttribute("aria-hidden", "true");
-    dot.style.setProperty("--dot-light", app.color_light || app.accent || "#5c626b");
-    dot.style.setProperty("--dot-dark", app.color_dark || app.accent_dark || "#9aa3b2");
-
-    const name = document.createElement("span");
-    name.className = "suite-app-name";
-    name.textContent = app.name || app.key;
-
-    a.append(dot, name);
-    if (app.current) {
-      const check = document.createElement("span");
-      check.className = "suite-check";
-      check.setAttribute("aria-hidden", "true");
-      check.textContent = "✓";
-      a.append(check);
+      // Unwrap <p> elements whose only meaningful child is a block-level .math-block
+      for (const p of Array.from(root.querySelectorAll("p"))) {
+        const meaningful = Array.from(p.childNodes).filter(
+          (n) => n.nodeType !== Node.TEXT_NODE || (n.nodeValue || "").trim() !== "",
+        );
+        if (meaningful.length === 1 && meaningful[0].nodeType === Node.ELEMENT_NODE && meaningful[0].classList?.contains("math-block")) {
+          p.replaceWith(meaningful[0]);
+        }
+      }
     }
-    li.append(a);
-    list.append(li);
-  }
 
-  if (wakeOrigin) {
-    const hubLink = document.createElement("a");
-    hubLink.className = "suite-footer-link";
-    hubLink.href = wakeOrigin;
-    const hubLbl = document.createElement("span");
-    hubLbl.textContent = "Wake Hub";
-    hubLink.append(hubLbl, makeUiIcon("arrow-up-right"));
-    footer.append(hubLink);
-
-    if (isAdmin) {
-      const adminLink = document.createElement("a");
-      adminLink.className = "suite-footer-link";
-      adminLink.href = `${wakeOrigin}/admin`;
-      const admLbl = document.createElement("span");
-      admLbl.textContent = "Manage Allowlists";
-      adminLink.append(admLbl, makeUiIcon("arrow-up-right"));
-      footer.append(adminLink);
+    // Add responsive mobile card-stacking labels on wide tables (4+ columns)
+    for (const wrap of root.querySelectorAll(".table-wrapper")) {
+      const headers = Array.from(wrap.querySelectorAll("thead th")).map((th) => (th.textContent || "").trim());
+      if (headers.length >= 4) {
+        wrap.classList.add("stackable");
+        for (const tr of wrap.querySelectorAll("tbody tr")) {
+          Array.from(tr.querySelectorAll("td")).forEach((td, idx) => {
+            if (headers[idx]) td.dataset.label = headers[idx];
+          });
+        }
+      }
     }
-    footer.hidden = false;
-  } else {
-    footer.hidden = true;
-  }
+  };
+
+  renderMarkdown(container, tokenized, { renderMath });
 }
 
 function detectClientTimezone() {
@@ -519,8 +444,6 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
   const PCT_KEY = `${appPrefix}.chatPanePct`;
   const TABLET_BP = 1180;
   const MOBILE_BP = 960;
-  const MIN_PCT = 32;
-  const MAX_PCT = 68;
   const isTablet = () => window.innerWidth <= TABLET_BP;
   const isInlineFilesView = () => window.innerWidth <= MOBILE_BP && ws.dataset.mobileView === "files";
 
@@ -548,27 +471,10 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
     toggleBtn?.setAttribute("aria-expanded", next ? "true" : "false");
   };
 
-  const applyPct = (pct, { persist = false } = {}) => {
-    const clamped = Math.max(MIN_PCT, Math.min(MAX_PCT, Math.round(pct)));
-    ws.style.setProperty("--chat-pane-pct", String(clamped));
-    if (resizer) {
-      resizer.setAttribute("aria-valuemin", String(MIN_PCT));
-      resizer.setAttribute("aria-valuemax", String(MAX_PCT));
-      resizer.setAttribute("aria-valuenow", String(clamped));
-    }
-    if (persist) {
-      try { localStorage.setItem(PCT_KEY, String(clamped)); } catch { /* ignore */ }
-    }
-    return clamped;
-  };
-
   try {
-    const savedPct = parseInt(localStorage.getItem(PCT_KEY) || "", 10);
-    applyPct(Number.isFinite(savedPct) ? savedPct : defaultChatPct);
     const collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
     setSidebarOpen(isTablet() ? false : !collapsed, { persist: false });
   } catch {
-    applyPct(defaultChatPct);
     setSidebarOpen(!isTablet(), { persist: false });
   }
 
@@ -583,53 +489,42 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
   scrim?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
 
   if (resizer) {
-    let dragging = false;
-    const calcPctFromPointer = (clientX) => {
-      const wsRect = ws.getBoundingClientRect();
-      const sidebarW = isTablet() || ws.classList.contains("sidebar-collapsed") ? 0 : 260;
-      const avail = Math.max(1, wsRect.width - sidebarW - 1);
-      return ((clientX - wsRect.left - sidebarW) / avail) * 100;
+    // Subtract visible sidebar width so percent dragging matches the [chat | artifact] split cleanly
+    const resizerContainer = {
+      style: ws.style,
+      getBoundingClientRect() {
+        const wsRect = ws.getBoundingClientRect();
+        const sidebarHidden = isTablet() || ws.classList.contains("sidebar-collapsed");
+        const sidebarW = sidebarHidden ? 0 : (els.sidebar?.getBoundingClientRect().width || 272);
+        return {
+          left: wsRect.left + sidebarW,
+          width: Math.max(1, wsRect.width - sidebarW),
+        };
+      },
     };
-
+    initPaneResizer({
+      resizer,
+      container: resizerContainer,
+      cssVar: "--chat-pane-pct",
+      storageKey: PCT_KEY,
+      mode: "percent",
+      minPct: 32,
+      maxPct: 68,
+      defaultPct: defaultChatPct,
+    });
+    const setResizing = (active) => {
+      ws.classList.toggle("resizing", active);
+      document.body.style.cursor = active ? "col-resize" : "";
+      document.body.style.userSelect = active ? "none" : "";
+    };
     resizer.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || window.innerWidth <= MOBILE_BP) return;
-      dragging = true;
-      resizer.classList.add("dragging");
-      ws.classList.add("resizing");
-      resizer.setPointerCapture(e.pointerId);
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
+      if ((e.button === 0 || e.pointerType !== "mouse") && window.innerWidth > MOBILE_BP) {
+        setResizing(true);
+      }
     });
-    resizer.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      applyPct(calcPctFromPointer(e.clientX));
-    });
-    const endDrag = (e) => {
-      if (!dragging) return;
-      dragging = false;
-      resizer.classList.remove("dragging");
-      ws.classList.remove("resizing");
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      try { resizer.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-      const cur = parseInt(ws.style.getPropertyValue("--chat-pane-pct"), 10);
-      if (Number.isFinite(cur)) applyPct(cur, { persist: true });
-    };
-    resizer.addEventListener("pointerup", endDrag);
-    resizer.addEventListener("pointercancel", endDrag);
-    resizer.addEventListener("dblclick", () => {
-      try { localStorage.removeItem(PCT_KEY); } catch { /* ignore */ }
-      applyPct(defaultChatPct);
-    });
-    resizer.addEventListener("keydown", (e) => {
-      if (window.innerWidth <= MOBILE_BP) return;
-      const cur = parseInt(ws.style.getPropertyValue("--chat-pane-pct"), 10) || defaultChatPct;
-      const step = e.shiftKey ? 5 : 2;
-      if (e.key === "ArrowLeft")  { e.preventDefault(); applyPct(cur - step, { persist: true }); }
-      if (e.key === "ArrowRight") { e.preventDefault(); applyPct(cur + step, { persist: true }); }
-      if (e.key === "Home")       { e.preventDefault(); applyPct(MIN_PCT, { persist: true }); }
-      if (e.key === "End")        { e.preventDefault(); applyPct(MAX_PCT, { persist: true }); }
-    });
+    for (const ev of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      resizer.addEventListener(ev, () => setResizing(false));
+    }
   }
 
   document.addEventListener("keydown", (e) => {
@@ -670,29 +565,8 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
 
 wireStudioSplitPane("study", 50);
 
-const _darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
-
-function renderGoogleSignInButton(slotEl) {
-  if (!slotEl || !window.google?.accounts?.id) return;
-  slotEl.replaceChildren();
-  window.google.accounts.id.renderButton(slotEl, {
-    type: "standard",
-    size: "large",
-    width: 280,
-    theme: _darkSchemeMedia.matches ? "filled_black" : "outline",
-  });
-}
-
-function mountGoogleSignInButton(slotEl) {
-  renderGoogleSignInButton(slotEl);
-  if (!slotEl || slotEl.dataset.gsiThemeBound === "1") return;
-  slotEl.dataset.gsiThemeBound = "1";
-  _darkSchemeMedia.addEventListener("change", () => {
-    if (slotEl.isConnected && !slotEl.closest("[hidden]")) {
-      renderGoogleSignInButton(slotEl);
-    }
-  });
-}
+let _gsiCtrl = null;
+let _gsiPollTimer = null;
 
 function closePopover(pop) {
   if (!pop) return;
@@ -757,13 +631,13 @@ function wireAnchoredPopover(btn, pop, cssPrefix, { alignEnd = false, maxWidth =
 }
 
 function showAuthView(errorMsg = "") {
-  closeSuiteSwitcherPopover();
-  if (els.shortcutsDialog?.open) els.shortcutsDialog.close("");
-  updateSuiteAccountUser("");
+  els.suiteMenu?.close?.();
+  if (els.shortcutsDialog?.open) closeDialog(els.shortcutsDialog, "");
   selectTopicSeq += 1;
   stopRunningTopicPoll();
   state.user = null;
-  renderSuiteSwitcher(null);
+  els.suiteMenu?.setUtilities?.([]);
+  els.suiteMenu?.setSuite?.(null, null);
   state.searchResults = null;
   hideSelectionPopover();
   if (els.searchResultsPanel) {
@@ -790,14 +664,24 @@ function initGoogleButton() {
     els.authError.hidden = false;
     return;
   }
-  const render = () => {
+  if (_gsiPollTimer !== null) {
+    clearTimeout(_gsiPollTimer);
+    _gsiPollTimer = null;
+  }
+  const mount = () => {
     if (!window.google?.accounts?.id) {
-      setTimeout(render, 200);
+      _gsiPollTimer = setTimeout(mount, 200);
       return;
     }
-    window.google.accounts.id.initialize({
-      client_id: boot.googleClientId,
-      callback: async ({ credential }) => {
+    _gsiPollTimer = null;
+    if (_gsiCtrl) {
+      _gsiCtrl.render();
+      return;
+    }
+    _gsiCtrl = initGoogleSignIn({
+      slot: els.googleSlot,
+      clientId: boot.googleClientId,
+      onCredential: async (credential) => {
         try {
           els.authError.hidden = true;
           await api("/api/auth/google", {
@@ -810,9 +694,8 @@ function initGoogleButton() {
         }
       },
     });
-    mountGoogleSignInButton(els.googleSlot);
   };
-  render();
+  mount();
 }
 
 const VISIBLE_TOPICS_LIMIT = 5;
@@ -834,15 +717,15 @@ function formatRelativeTime(iso) {
 
 async function deleteTopicById(topicId, title) {
   if (!topicId) return;
-  const ok = await confirmAction({
+  const ok = await confirmDialog({
     title: "Delete topic?",
-    body: `Delete topic "${title || "this topic"}" and all its uploaded files and study tools? This cannot be undone.`,
+    message: `Delete topic "${title || "this topic"}" and all its uploaded files and study tools? This cannot be undone.`,
     confirmLabel: "Delete topic",
     cancelLabel: "Cancel",
     danger: true,
   });
   if (!ok) return;
-  await flushPendingToastCommit();
+  flushPendingUndoCommits({ keepalive: true });
   try {
     await api(`/api/topics/${topicId}`, { method: "DELETE" });
     const deletedActive = topicId === state.activeTopicId;
@@ -939,84 +822,48 @@ function isTypingTarget(el) {
   return Boolean(el.closest("input, textarea, select, [contenteditable='true'], [contenteditable='']"));
 }
 
-function initShortcutsDialog() {
-  const dlg = els.shortcutsDialog;
-  if (dlg) {
-    initDialogClosedByFallback(dlg);
-    dlg.addEventListener("close", () => { dlg.returnValue = ""; });
+const shortcutsCtrl = initShortcutsDialog({
+  dialog: els.shortcutsDialog,
+  appShell: els.appShell,
+  shortcuts: [
+    { keys: ["Ctrl/Cmd", "B"], description: "Toggle topics sidebar" },
+    { keys: ["/"], description: "Focus message or topic search" },
+    { keys: ["Enter"], description: "Send message" },
+    { keys: ["Shift", "Enter"], description: "New line in message" },
+    { keys: ["Esc"], description: "Close drawer or exit full screen" },
+    { keys: ["?"], description: "Show keyboard shortcuts" },
+  ],
+});
+
+els.suiteMenu?.addEventListener("tb-shortcuts", () => {
+  shortcutsCtrl.open();
+});
+els.suiteMenu?.addEventListener("tb-logout", () => {
+  handleLogout();
+});
+
+document.addEventListener("keydown", (e) => {
+  if (els.appShell.hidden) return;
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (isTypingTarget(e.target)) return;
+  if (document.querySelector("dialog:modal, dialog[open]")) return;
+
+  if (e.key === "/") {
+    e.preventDefault();
+    const inSidebar = Boolean(document.activeElement?.closest?.("#sidebar"));
+    if (inSidebar && els.topicSearchInput && !els.workspace.classList.contains("sidebar-collapsed")) {
+      els.topicSearchInput.focus();
+      els.topicSearchInput.select();
+    } else if (els.promptInput && !els.composer.hidden) {
+      els.promptInput.focus();
+    } else if (els.topicSearchInput) {
+      els.topicSearchInput.focus();
+    }
   }
-  els.suiteShortcutsBtn?.addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    if (dlg && !dlg.open) dlg.showModal();
-  });
+});
 
-  document.addEventListener("keydown", (e) => {
-    if (els.appShell.hidden) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (isTypingTarget(e.target)) return;
-
-    const openModal = document.querySelector("dialog:modal, dialog[open]");
-    if (e.key === "?") {
-      if (openModal && openModal !== dlg) return;
-      if (!dlg) return;
-      e.preventDefault();
-      if (dlg.open) {
-        dlg.close("");
-      } else {
-        closeSuiteSwitcherPopover();
-        dlg.showModal();
-      }
-      return;
-    }
-
-    if (openModal) return;
-
-    if (e.key === "/") {
-      e.preventDefault();
-      const inSidebar = Boolean(document.activeElement?.closest?.("#sidebar"));
-      if (inSidebar && els.topicSearchInput && !els.workspace.classList.contains("sidebar-collapsed")) {
-        els.topicSearchInput.focus();
-        els.topicSearchInput.select();
-      } else if (els.promptInput && !els.composer.hidden) {
-        els.promptInput.focus();
-      } else if (els.topicSearchInput) {
-        els.topicSearchInput.focus();
-      }
-    }
-  });
-}
-
-initShortcutsDialog();
 wireAnchoredPopover(els.pinnedTurnsBtn, els.pinnedTurnsPopover, "pinned-pop", { alignEnd: true, maxWidth: 360 });
 wireAnchoredPopover(els.newArtifactBtn, els.newArtifactPopover, "artifact-pop", { alignEnd: false, maxWidth: 300 });
-
-async function copyTextToClipboard(text) {
-  const value = String(text || "");
-  if (!value) return false;
-  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
-    try {
-      await navigator.clipboard.writeText(value);
-      return true;
-    } catch {
-      // Fallback below
-    }
-  }
-  try {
-    const ta = document.createElement("textarea");
-    disableAutofill(ta);
-    ta.value = value;
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    ta.style.pointerEvents = "none";
-    document.body.append(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 function formatModelLabel(modelId) {
   const clean = String(modelId || "").trim();
@@ -1227,7 +1074,12 @@ function renderSearchResults() {
       btn.className = "search-hit-btn";
       const topicEl = document.createElement("span");
       topicEl.className = "search-hit-topic";
-      topicEl.textContent = `${hit.is_pinned ? "★ " : ""}${hit.topic_title || "Topic"}`;
+      if (hit.is_pinned) {
+        topicEl.append(tbIcon("pin", "sm"));
+      }
+      const topicTxt = document.createElement("span");
+      topicTxt.textContent = hit.topic_title || "Topic";
+      topicEl.append(topicTxt);
       const snipEl = document.createElement("span");
       snipEl.className = "search-hit-snippet";
       appendHighlightedText(snipEl, cleanPreviewText(hit.snippet || ""), q);
@@ -1302,12 +1154,7 @@ function scheduleFullTextSearch(rawQuery) {
   const reqId = ++searchRequestSeq;
   state.searchResults = { query: trimmed, topics: [], turns: [], uploads: [], loading: true };
   renderTopicList();
-  searchDebounceTimer = setTimeoutsyncTimezoneCookie();
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") syncTimezoneCookie();
-});
-
-(async () => {
+  searchDebounceTimer = setTimeout(async () => {
     searchDebounceTimer = null;
     if (!state.user || reqId !== searchRequestSeq) return;
     try {
@@ -1340,8 +1187,7 @@ els.topicSearchInput?.addEventListener("input", () => {
 function renderUploads() {
   els.sidebarActiveTopicGroup.hidden = !state.activeTopicId;
   els.uploadList.replaceChildren();
-  els.mobileFilesCount.textContent = String(state.uploads.length);
-  els.mobileFilesCount.hidden = state.uploads.length === 0;
+  setCountBadge(els.mobileFilesCount, state.uploads.length);
 
   if (state.uploads.length === 0) {
     const emptyLi = document.createElement("li");
@@ -1384,7 +1230,7 @@ function renderUploads() {
     delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.title = "Delete file";
     delBtn.setAttribute("aria-label", `Delete ${u.filename}`);
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.addEventListener("click", () => {
       const topicId = state.activeTopicId;
       const origIdx = state.uploads.findIndex((x) => x.id === u.id);
@@ -1410,7 +1256,7 @@ function renderUploads() {
         renderPendingAttachments();
       };
 
-      showToast(`Deleted "${removedUpload.filename}"`, {
+      showUndoToast(`Deleted "${removedUpload.filename}"`, {
         undoLabel: "Undo",
         durationMs: 5000,
         tone: "warm",
@@ -1490,38 +1336,6 @@ function inferTopicTitle(promptText = "", filenames = []) {
   return "Study Session";
 }
 
-function htmlTableToMarkdown(html) {
-  if (!html || !/<table[\s>]/i.test(html)) return "";
-  try {
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    const tables = Array.from(doc.querySelectorAll("table"));
-    const mdBlocks = [];
-    for (const tbl of tables) {
-      const rows = Array.from(tbl.querySelectorAll("tr"))
-        .map((tr) =>
-          Array.from(tr.querySelectorAll("th, td")).map((cell) =>
-            (cell.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "/").trim(),
-          ),
-        )
-        .filter((cells) => cells.some((c) => c.length > 0));
-      if (rows.length < 2) continue;
-      const cols = Math.max(...rows.map((r) => r.length));
-      if (cols < 2) continue;
-      const pad = (r) => Array.from({ length: cols }, (_, i) => r[i] || "");
-      const head = pad(rows[0]);
-      const sep = Array.from({ length: cols }, () => "---");
-      const lines = [`| ${head.join(" | ")} |`, `| ${sep.join(" | ")} |`];
-      for (const r of rows.slice(1)) {
-        lines.push(`| ${pad(r).join(" | ")} |`);
-      }
-      mdBlocks.push(lines.join("\n"));
-    }
-    return mdBlocks.join("\n\n");
-  } catch {
-    return "";
-  }
-}
-
 function isImageFilename(name) {
   return /\.(?:png|jpe?g|webp|gif)$/i.test(String(name || ""));
 }
@@ -1552,7 +1366,7 @@ function renderPendingAttachments() {
     rm.type = "button";
     rm.className = "btn-chip-close btn-icon-danger";
     rm.setAttribute("aria-label", `Remove ${staged.name}`);
-    rm.append(makeUiIcon("close", "ui-icon-sm"));
+    rm.append(tbIcon("close", "sm"));
     rm.addEventListener("click", () => {
       if (staged.previewUrl) URL.revokeObjectURL(staged.previewUrl);
       state.stagedFiles = state.stagedFiles.filter((s) => s.id !== staged.id);
@@ -1583,7 +1397,7 @@ function renderPendingAttachments() {
     rm.type = "button";
     rm.className = "btn-chip-close btn-icon-danger";
     rm.setAttribute("aria-label", `Remove ${name}`);
-    rm.append(makeUiIcon("close", "ui-icon-sm"));
+    rm.append(tbIcon("close", "sm"));
     rm.addEventListener("click", () => {
       state.pendingAttachments = state.pendingAttachments.filter((n) => n !== name);
       renderPendingAttachments();
@@ -1597,9 +1411,9 @@ function renderPendingAttachments() {
 async function deleteArtifactOrTest(art) {
   if (!state.activeTopicId || !art || !art.slug) return;
   const isTest = art.kind === "practice-test";
-  const ok = await confirmAction({
+  const ok = await confirmDialog({
     title: isTest ? "Delete practice test?" : "Delete study artifact?",
-    body: `Permanently delete "${art.title || art.slug}" from this topic? This cannot be undone.`,
+    message: `Permanently delete "${art.title || art.slug}" from this topic? This cannot be undone.`,
     confirmLabel: "Delete",
     cancelLabel: "Cancel",
     danger: true,
@@ -1805,7 +1619,7 @@ function renderTestMasteryStrip(practiceTests) {
       if (count > 1) {
         const cnt = document.createElement("span");
         cnt.className = "weak-chip-count num";
-        cnt.textContent = `×${count}`;
+        cnt.textContent = `${count}x`;
         chip.append(cnt);
       }
       chip.addEventListener("click", () => {
@@ -1842,8 +1656,7 @@ function renderArtifacts() {
   }
   els.sidebarTestList.replaceChildren();
   els.sidebarArtifactList.replaceChildren();
-  els.mobileArtifactCount.textContent = String(state.artifacts.length);
-  els.mobileArtifactCount.hidden = state.artifacts.length === 0;
+  setCountBadge(els.mobileArtifactCount, state.artifacts.length);
 
   const practiceTests = state.artifacts.filter((a) => a.kind === "practice-test");
   const otherArtifacts = state.artifacts.filter((a) => a.kind !== "practice-test");
@@ -1904,7 +1717,7 @@ function renderArtifacts() {
     delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger artifact-del-btn";
     delBtn.title = "Delete practice test";
     delBtn.setAttribute("aria-label", `Delete ${art.title}`);
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
 
     li.append(sideBtn, delBtn);
@@ -1924,7 +1737,9 @@ function renderArtifacts() {
     upTab.type = "button";
     upTab.className = "artifact-tab active artifact-upload-tab";
     upTab.dataset.artifactPath = state.activePreviewPath;
-    upTab.textContent = `📎 ${fname}`;
+    const upName = document.createElement("span");
+    upName.textContent = fname;
+    upTab.append(tbIcon("upload", "sm"), upName);
     upTab.title = `Uploaded file: ${fname}`;
     upTab.addEventListener("click", () => { openPreview(state.activePreviewPath, fname); });
     els.artifactTabs.append(upTab);
@@ -1987,7 +1802,7 @@ function renderArtifacts() {
     delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger artifact-del-btn";
     delBtn.title = "Delete artifact";
     delBtn.setAttribute("aria-label", `Delete ${art.title}`);
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.addEventListener("click", () => deleteArtifactOrTest(art));
 
     li.append(sideBtn, delBtn);
@@ -2015,7 +1830,13 @@ function syncUploadPreviewActions() {
     if (isUpload) {
       const fname = state.activePreviewPath.slice("uploads/".length);
       const attached = state.pendingAttachments.includes(fname);
-      els.artifactAttachBtn.textContent = attached ? "Attached ✓" : "Attach to Chat";
+      const label = document.createElement("span");
+      label.textContent = attached ? "Attached" : "Attach to Chat";
+      if (attached) {
+        els.artifactAttachBtn.replaceChildren(tbIcon("check", "sm"), label);
+      } else {
+        els.artifactAttachBtn.replaceChildren(label);
+      }
       els.artifactAttachBtn.setAttribute("aria-pressed", attached ? "true" : "false");
     }
   }
@@ -2077,9 +1898,9 @@ async function confirmLeavePracticeTestIfNeeded(targetPath = "", { isReload = fa
   const body = photoCount > 0
     ? `Your typed answers are saved as a draft, but ${photoCount} attached photo(s) on this unsubmitted practice test will be lost if you leave now.`
     : "You have unsubmitted answers on this practice test (saved as a draft so you can return later). Switch away?";
-  return confirmAction({
+  return confirmDialog({
     title: photoCount > 0 ? "Leave test with attached photos?" : "Leave unsubmitted practice test?",
-    body,
+    message: body,
     confirmLabel: isReload ? "Reload anyway" : "Switch anyway",
     cancelLabel: "Stay on test",
     danger: photoCount > 0,
@@ -2119,7 +1940,9 @@ async function openPreview(relPath, label = "", cacheBust = "", { force = false,
       upTab.type = "button";
       upTab.className = "artifact-tab active artifact-upload-tab";
       upTab.dataset.artifactPath = relPath;
-      upTab.textContent = `📎 ${fname}`;
+      const upName = document.createElement("span");
+      upName.textContent = fname;
+      upTab.append(tbIcon("upload", "sm"), upName);
       upTab.title = `Uploaded file: ${fname}`;
       upTab.addEventListener("click", () => { openPreview(relPath, fname); });
       els.artifactTabs.prepend(upTab);
@@ -2239,19 +2062,19 @@ function sanitizeDefensiveStream(rawText, { isFinal = false } = {}) {
 
 function renderProseSafe(container, rawText, { isFinal = false } = {}) {
   const res = sanitizeDefensiveStream(rawText, { isFinal });
-  renderMarkdown(container, res.text);
+  renderStudyMarkdown(container, res.text);
 
   if (!isFinal && (res.buildingProposal || res.pendingProposals > 0)) {
     const card = document.createElement("div");
     card.className = "proposal-card proposal-pending";
     const head = document.createElement("div");
     head.className = "proposal-pending-head";
-    const dot = document.createElement("span");
-    dot.className = "pulse-dot";
-    dot.setAttribute("aria-hidden", "true");
+    const spinner = document.createElement("progress");
+    spinner.className = "tb-spinner tb-spinner-sm";
+    spinner.setAttribute("aria-label", "Preparing");
     const strong = document.createElement("strong");
     strong.textContent = res.titles[0] ? `Preparing ${res.titles[0]}…` : "Preparing study artifact…";
-    head.append(dot, strong);
+    head.append(spinner, strong);
     const sub = document.createElement("p");
     sub.textContent = "Formatting structured study data…";
     card.append(head, sub);
@@ -2337,13 +2160,10 @@ function renderTurnElement(turn) {
       chip.type = "button";
       chip.className = "file-chip";
       chip.title = f;
-      const iconSpan = document.createElement("span");
-      iconSpan.setAttribute("aria-hidden", "true");
-      iconSpan.textContent = "📎";
       const nameSpan = document.createElement("span");
       nameSpan.className = "file-chip-name";
       nameSpan.textContent = f;
-      chip.append(iconSpan, nameSpan);
+      chip.append(tbIcon("upload", "sm"), nameSpan);
       chip.addEventListener("click", async () => {
         const opened = await openPreview(`uploads/${f}`, f);
         if (opened) setMobileView("artifact");
@@ -2367,12 +2187,12 @@ function renderTurnElement(turn) {
   card.className = "assistant-card";
 
   const details = document.createElement("details");
-  details.className = "steps-details";
+  details.className = "tb-tool-trace";
   const summary = document.createElement("summary");
   let userToggledSteps = false;
   summary.addEventListener("click", () => { userToggledSteps = true; });
   const stepsList = document.createElement("ol");
-  stepsList.className = "steps-list";
+  stepsList.className = "tb-tool-body steps-list";
   details.append(summary, stepsList);
 
   const renderSteps = (steps) => {
@@ -2391,7 +2211,7 @@ function renderTurnElement(turn) {
       }
     }
     details.hidden = deduped.length === 0;
-    if (turn.status === "RUNNING" && deduped.length > 0 && !userToggledSteps) {
+    if (turn.status === "RUNNING" && deduped.length > 0 && !userToggledSteps && !(turn.response_md || "").trim()) {
       details.open = true;
     }
     summary.textContent = `Steps & tools (${deduped.length})`;
@@ -2409,8 +2229,8 @@ function renderTurnElement(turn) {
         : st.has_error
           ? " (error)"
           : st.duration
-            ? ` · ${st.duration}s ✓`
-            : " ✓";
+            ? ` · ${st.duration}s`
+            : "";
       li.textContent = `${base}${suffix}`;
       stepsList.append(li);
     }
@@ -2431,16 +2251,16 @@ function renderTurnElement(turn) {
   card.append(prose);
 
   const liveStatus = document.createElement("div");
-  liveStatus.className = "live-status";
+  liveStatus.className = "chat-live-activity";
   liveStatus.hidden = turn.status !== "RUNNING";
   const spinner = document.createElement("progress");
-  spinner.className = "loading-spinner";
+  spinner.className = "tb-spinner tb-spinner-sm";
   spinner.setAttribute("aria-label", "Working");
   const liveLabel = document.createElement("span");
   liveLabel.className = "live-status-text";
   liveLabel.textContent = turn.status === "RUNNING" ? "Thinking / working in background…" : "Thinking…";
   const liveElapsed = document.createElement("span");
-  liveElapsed.className = "live-elapsed";
+  liveElapsed.className = "chat-live-elapsed num";
   liveStatus.append(spinner, liveLabel, liveElapsed);
   card.append(liveStatus);
 
@@ -2449,7 +2269,8 @@ function renderTurnElement(turn) {
     if (label !== undefined) liveLabel.textContent = label;
     if (elapsed !== undefined) liveElapsed.textContent = elapsed;
   };
-  const collapseSteps = () => {
+  const collapseSteps = ({ respectUser = false } = {}) => {
+    if (respectUser && userToggledSteps) return;
     details.open = false;
   };
 
@@ -2458,36 +2279,43 @@ function renderTurnElement(turn) {
   const metaWrap = document.createElement("div");
   metaWrap.className = "turn-meta";
   const actionsWrap = document.createElement("div");
-  actionsWrap.className = "chat-actions";
+  actionsWrap.className = "chat-msg-actions";
 
   const copyBtn = document.createElement("button");
   copyBtn.type = "button";
-  copyBtn.className = "chat-action-btn";
-  copyBtn.textContent = "Copy";
+  copyBtn.className = "btn btn-ghost btn-sm";
   copyBtn.setAttribute("aria-label", "Copy response");
+  const setCopyVisual = (copied) => {
+    const span = document.createElement("span");
+    span.textContent = copied ? "Copied" : "Copy";
+    copyBtn.replaceChildren(tbIcon(copied ? "check" : "copy", "sm"), span);
+  };
+  setCopyVisual(false);
   let copyResetTimer = null;
   copyBtn.addEventListener("click", async () => {
     const clean = sanitizeDefensiveStream(turn.response_md || "", { isFinal: true }).text;
     const textToCopy = clean || turn.error || "";
     if (!textToCopy) return;
-    const ok = await copyTextToClipboard(textToCopy);
-    if (ok) {
-      copyBtn.textContent = "Copied ✓";
-      announceToast("Copied response to clipboard", false);
+    try {
+      await copyText(textToCopy);
+      setCopyVisual(true);
+      ariaNotify("Copied response to clipboard");
       clearTimeout(copyResetTimer);
-      copyResetTimer = setTimeout(() => { copyBtn.textContent = "Copy"; }, 1600);
-    } else {
+      copyResetTimer = setTimeout(() => setCopyVisual(false), 1600);
+    } catch {
       showToast("Could not copy to clipboard.", { tone: "warm" });
     }
   });
 
   const pinBtn = document.createElement("button");
   pinBtn.type = "button";
-  pinBtn.className = "chat-action-btn chat-pin-btn";
+  pinBtn.className = "btn btn-ghost btn-sm chat-pin-btn";
   const syncPinBtn = (isPinned) => {
     const pinned = Boolean(isPinned);
     pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
-    pinBtn.textContent = pinned ? "★ Pinned" : "☆ Pin";
+    const span = document.createElement("span");
+    span.textContent = pinned ? "Pinned" : "Pin";
+    pinBtn.replaceChildren(tbIcon("pin", "sm"), span);
     pinBtn.setAttribute("aria-label", pinned ? "Unpin this explanation" : "Pin this explanation");
     wrap.classList.toggle("is-pinned", pinned);
   };
@@ -2507,7 +2335,7 @@ function renderTurnElement(turn) {
       if (stored) stored.is_pinned = updatedPinned;
       syncPinBtn(updatedPinned);
       renderPinnedPopover();
-      announceToast(updatedPinned ? "Pinned explanation" : "Removed pin", false);
+      ariaNotify(updatedPinned ? "Pinned explanation" : "Removed pin");
     } catch (err) {
       showToast(err.message || "Could not update pin.", { tone: "danger" });
     } finally {
@@ -2517,8 +2345,10 @@ function renderTurnElement(turn) {
 
   const retryBtn = document.createElement("button");
   retryBtn.type = "button";
-  retryBtn.className = "chat-action-btn chat-retry-btn";
-  retryBtn.textContent = "Retry";
+  retryBtn.className = "btn btn-ghost btn-sm chat-retry-btn";
+  const retrySpan = document.createElement("span");
+  retrySpan.textContent = "Retry";
+  retryBtn.append(tbIcon("retry", "sm"), retrySpan);
   retryBtn.setAttribute("aria-label", "Retry this prompt");
   retryBtn.addEventListener("click", async () => {
     if (state.streaming || state.bgRunning) return;
@@ -2536,7 +2366,7 @@ function renderTurnElement(turn) {
     const modelLabel = formatModelLabel(t.model);
     if (modelLabel) {
       const modelPill = document.createElement("span");
-      modelPill.className = "turn-model-pill";
+      modelPill.className = "chat-model-pill";
       modelPill.textContent = modelLabel;
       metaWrap.append(modelPill);
     }
@@ -2716,7 +2546,7 @@ function startRunningTopicPoll(topicId, turns = []) {
   const updateElapsed = () => {
     const elapsedText = formatElapsed(Date.now() - startedAtMs);
     if (els.bgRunningElapsed) els.bgRunningElapsed.textContent = elapsedText;
-    const runningCardElapsed = els.turnList.querySelector(".turn-block:last-child .live-elapsed");
+    const runningCardElapsed = els.turnList.querySelector(".turn-block:last-child .chat-live-elapsed");
     if (runningCardElapsed) runningCardElapsed.textContent = elapsedText;
   };
 
@@ -2787,7 +2617,7 @@ async function selectTopic(topicId, { force = false, initialPreview = "", pushHi
     if (!ok) return false;
   }
   const reqSeq = ++selectTopicSeq;
-  await flushPendingToastCommit();
+  flushPendingUndoCommits({ keepalive: true });
   if (reqSeq !== selectTopicSeq || !state.user) return false;
   stopRunningTopicPoll();
   hideSelectionPopover();
@@ -2914,12 +2744,7 @@ async function ensureActiveTopicForComposer({ promptText = "", filenames = [] } 
   const model = els.modelSelect.value || "";
   const effort = els.effortSelect.value || "high";
 
-  _creatingTopicPromise = syncTimezoneCookie();
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") syncTimezoneCookie();
-});
-
-(async () => {
+  _creatingTopicPromise = (async () => {
     const res = await api("/api/topics", {
       method: "POST",
       body: JSON.stringify({
@@ -3002,152 +2827,9 @@ async function uploadFileList(fileList, { throwOnError = false } = {}) {
   }
 }
 
-let _activeToastDismiss = null;
-let _activeToastCommit = null;
-
-function flushPendingToastCommit() {
-  let pendingPromise = null;
-  if (typeof _activeToastCommit === "function") {
-    const commitFn = _activeToastCommit;
-    _activeToastCommit = null;
-    pendingPromise = Promise.resolve(commitFn());
-  }
-  if (typeof _activeToastDismiss === "function") {
-    _activeToastDismiss({ skipCommit: true });
-  }
-  return pendingPromise || Promise.resolve();
-}
-
-window.addEventListener("pagehide", () => {
-  flushPendingToastCommit();
-});
-
-function announceToast(message, hasAction = false) {
-  const text = hasAction ? `${message}. Actions available.` : message;
-  if (typeof document.ariaNotify === "function") {
-    document.ariaNotify(text, { priority: "normal" });
-    return;
-  }
-  const sr = els.toastSr;
-  if (!sr) return;
-  sr.textContent = "";
-  window.setTimeout(() => { sr.textContent = text; }, 20);
-}
-
-function showToast(
-  message,
-  { undoLabel = "Undo", onUndo = null, onCommit = null, durationMs = 5000, tone = "info" } = {},
-) {
-  const region = els.toastRegion;
-  if (!region) return;
-
-  const openModal = document.querySelector("dialog:modal");
-  if (openModal) {
-    openModal.addEventListener(
-      "close",
-      () => showToast(message, { undoLabel, onUndo, onCommit, durationMs, tone }),
-      { once: true },
-    );
-    return;
-  }
-
-  flushPendingToastCommit();
-
-  const priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const toast = document.createElement("div");
-  toast.className = "toast-item";
-  toast.dataset.tone = tone;
-  toast.setAttribute("popover", "manual");
-
-  const msgSpan = document.createElement("span");
-  msgSpan.className = "toast-msg";
-  msgSpan.textContent = message;
-  toast.append(msgSpan);
-
-  let remaining = typeof onUndo === "function" ? Math.max(durationMs, 5000) : durationMs;
-  let startedAt = Date.now();
-  let timer = null;
-  let closed = false;
-  let undone = false;
-  let committed = false;
-
-  const commitIfNeeded = () => {
-    if (undone || committed) return Promise.resolve();
-    committed = true;
-    if (_activeToastCommit === commitIfNeeded) _activeToastCommit = null;
-    if (typeof onCommit === "function") return Promise.resolve(onCommit());
-    return Promise.resolve();
-  };
-
-  const dismiss = ({ restoreFocus = false, skipCommit = false } = {}) => {
-    if (closed) return;
-    closed = true;
-    window.clearTimeout(timer);
-    const hadFocus = toast.contains(document.activeElement);
-    try { toast.hidePopover?.(); } catch { /* ignore */ }
-    toast.classList.remove(":popover-open");
-    toast.remove();
-    if (_activeToastDismiss === dismiss) _activeToastDismiss = null;
-    if (!skipCommit) commitIfNeeded();
-    if ((restoreFocus || hadFocus) && priorFocus?.isConnected) priorFocus.focus();
-  };
-
-  if (typeof onUndo === "function") {
-    const undoBtn = document.createElement("button");
-    undoBtn.type = "button";
-    undoBtn.className = "toast-undo-btn";
-    undoBtn.textContent = undoLabel;
-    undoBtn.addEventListener("click", async () => {
-      undone = true;
-      if (_activeToastCommit === commitIfNeeded) _activeToastCommit = null;
-      dismiss({ restoreFocus: true, skipCommit: true });
-      await onUndo();
-    });
-    toast.append(undoBtn);
-  }
-
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "btn-icon btn-icon-ghost toast-close-btn";
-  closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.append(makeUiIcon("close"));
-  closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true }));
-  toast.append(closeBtn);
-
-  const startTimer = () => {
-    if (closed || remaining <= 0) return;
-    startedAt = Date.now();
-    timer = window.setTimeout(() => dismiss(), remaining);
-  };
-  const pauseTimer = () => {
-    if (timer === null) return;
-    window.clearTimeout(timer);
-    timer = null;
-    remaining = Math.max(400, remaining - (Date.now() - startedAt));
-  };
-
-  toast.addEventListener("pointerenter", pauseTimer);
-  toast.addEventListener("pointerleave", startTimer);
-  toast.addEventListener("focusin", pauseTimer);
-  toast.addEventListener("focusout", (e) => {
-    if (!toast.contains(e.relatedTarget)) startTimer();
-  });
-
-  region.append(toast);
-  if (typeof toast.showPopover === "function") {
-    toast.showPopover();
-  } else {
-    toast.classList.add(":popover-open");
-  }
-  _activeToastDismiss = dismiss;
-  _activeToastCommit = typeof onCommit === "function" ? commitIfNeeded : null;
-  announceToast(message, typeof onUndo === "function");
-  startTimer();
-}
-
 function setArtifactExpanded(expanded) {
   els.appShell.classList.toggle("artifact-expanded", expanded);
-  els.artifactExpandBtn.textContent = expanded ? "Split view" : "Expand";
+  setBtnLabel(els.artifactExpandBtn, expanded ? "Split view" : "Expand");
   els.artifactExpandBtn.setAttribute("aria-pressed", String(expanded));
 }
 
@@ -3280,7 +2962,11 @@ async function streamTurnRequest({
             ui.promptText.textContent = payload.display_prompt;
           }
         } else if (evName === "delta") {
+          const hadProse = Boolean((liveTurn.response_md || "").trim());
           liveTurn.response_md += payload.text || "";
+          if (!hadProse && (liveTurn.response_md || "").trim()) {
+            ui.collapseSteps({ respectUser: true });
+          }
           refreshLiveStatus();
           scheduleLiveMarkdown();
         } else if (evName === "step") {
@@ -3428,7 +3114,7 @@ function openPracticeTestDialog(prefillFocus = "") {
   const title = state.activeTopic?.title || "this topic";
   els.practiceTestDialogTopic.textContent = `Uses the conversation and files in "${title}".`;
   els.testFocusInput.value = prefillFocus || "";
-  els.practiceTestDialog.showModal();
+  openDialog(els.practiceTestDialog);
 }
 
 async function generatePracticeTest({ questionCount, difficulty, questionMix, focus }) {
@@ -3538,7 +3224,7 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
   state.activeTestDraft = null;
   setArtifactExpanded(false);
   setMobileView("chat");
-  showToast(retry ? "Retrying grading → Chat" : "Submitted test for grading → Chat");
+  showToast(retry ? "Retrying grading in Chat" : "Submitted test for grading in Chat");
   await streamTurnRequest({
     url: `/api/topics/${state.activeTopicId}/tests/${encodeURIComponent(slug)}/submit`,
     body: {
@@ -3554,6 +3240,49 @@ async function submitPracticeTestFromIframe({ slug, answers = {}, photos = [], r
   });
 }
 
+const topicAutofillCtrl = attachAutofillPane(els.topicDialog, {
+  endpoint: "/api/topics/extract",
+  mode: "autofill",
+  buildRequest: ({ text, file, signal }) => {
+    if (file) {
+      const fd = new FormData();
+      if (text) fd.append("text", text);
+      fd.append("file", file);
+      return {
+        method: "POST",
+        credentials: "same-origin",
+        headers: tzHeaders({ "X-Requested-With": "StudyStudio" }),
+        body: fd,
+        signal,
+      };
+    }
+    return {
+      method: "POST",
+      credentials: "same-origin",
+      headers: tzHeaders({ "Content-Type": "application/json", "X-Requested-With": "StudyStudio" }),
+      body: JSON.stringify({ text }),
+      signal,
+    };
+  },
+  onExtracted: (data) => {
+    const fields = data?.fields || data || {};
+    const touched = [];
+    if (fields.title) {
+      els.topicTitleInput.value = String(fields.title).trim().slice(0, 120);
+      touched.push(els.topicTitleInput);
+    }
+    if (fields.level && Array.from(els.topicLevelSelect.options).some((o) => o.value === fields.level)) {
+      els.topicLevelSelect.value = fields.level;
+      touched.push(els.topicLevelSelect);
+    }
+    if (fields.description) {
+      els.topicDescInput.value = String(fields.description).trim().slice(0, 240);
+      touched.push(els.topicDescInput);
+    }
+    return touched;
+  },
+});
+
 function openTopicDialog(mode) {
   state.dialogMode = mode;
   els.topicDialogTitle.textContent = mode === "rename" ? "Edit Topic" : "New Topic";
@@ -3565,18 +3294,30 @@ function openTopicDialog(mode) {
   if (Array.from(els.topicLevelSelect.options).some((o) => o.value === chosenLevel)) {
     els.topicLevelSelect.value = chosenLevel;
   }
-  els.topicDialog.showModal();
+  topicAutofillCtrl.reset();
+  topicAutofillCtrl.open({ mode: mode === "rename" ? "manual" : "autofill" });
 }
 
-els.topicDialog.addEventListener("close", async () => {
-  const action = els.topicDialog.returnValue;
-  els.topicDialog.returnValue = "";
-  if (action !== "save") return;
+els.topicDialogClose?.addEventListener("click", () => closeDialog(els.topicDialog, "cancel"));
+els.topicCancelBtn?.addEventListener("click", () => closeDialog(els.topicDialog, "cancel"));
+
+els.topicForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const autofillPane = els.topicDialog.querySelector('[data-pane="autofill"]');
+  if (autofillPane && !autofillPane.hidden) {
+    topicAutofillCtrl.runExtract();
+    return;
+  }
   const title = els.topicTitleInput.value.trim();
   const description = els.topicDescInput.value.trim();
   const level = els.topicLevelSelect.value || state.defaultLevel || "college";
-  if (!title) return;
+  if (!title) {
+    els.topicTitleInput.focus();
+    topicAutofillCtrl.setStatus("Enter a topic or class name first.", { tone: "danger" });
+    return;
+  }
 
+  closeDialog(els.topicDialog, "save");
   try {
     if (state.dialogMode === "rename" && state.activeTopicId) {
       const res = await api(`/api/topics/${state.activeTopicId}`, {
@@ -3615,7 +3356,7 @@ els.topicDialog.addEventListener("close", async () => {
       await selectTopic(res.topic.id, { force: true });
     }
   } catch (err) {
-    showToast(err.message || "Could not save topic.");
+    showToast(err.message || "Could not save topic.", { tone: "danger" });
   }
 });
 
@@ -3760,28 +3501,7 @@ els.promptInput.addEventListener("focus", () => {
   }, 150);
 });
 
-els.promptInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    if (event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    els.composer.requestSubmit();
-  }
-});
-
-function syncComposerAutoGrowFallback() {
-  if (typeof CSS === "undefined" || !CSS.supports("field-sizing", "content")) {
-    els.promptInput.style.height = "auto";
-    els.promptInput.style.height = `${Math.min(els.promptInput.scrollHeight, 220)}px`;
-  }
-}
-
-if (typeof CSS === "undefined" || !CSS.supports("field-sizing", "content")) {
-  els.promptInput.addEventListener("input", syncComposerAutoGrowFallback);
-  els.composer.addEventListener("reset", () => window.requestAnimationFrame(syncComposerAutoGrowFallback));
-}
-
-els.composer.addEventListener("submit", async (event) => {
-  event.preventDefault();
+async function submitComposerPrompt() {
   const rawText = els.promptInput.value.trim();
   const hasAttachments = state.pendingAttachments.length > 0 || state.stagedFiles.length > 0;
   if (!rawText && !hasAttachments) return;
@@ -3792,21 +3512,40 @@ els.composer.addEventListener("submit", async (event) => {
 
   const effectiveText = rawText || "Review the attached material and explain the key concepts.";
   els.promptInput.value = "";
-  if (typeof CSS === "undefined" || !CSS.supports("field-sizing", "content")) {
-    els.promptInput.style.height = "auto";
-  }
+  composerCtrl.resize();
 
   if (!state.activeTopicId) {
     try {
       await ensureActiveTopicForComposer({ promptText: rawText });
     } catch (err) {
       els.promptInput.value = rawText;
-      syncComposerAutoGrowFallback();
+      composerCtrl.resize();
       showToast(err.message || "Could not create topic or upload files.", { tone: "danger" });
       return;
     }
   }
   await sendPrompt(effectiveText);
+}
+
+const composerCtrl = initChatComposer({
+  textarea: els.promptInput,
+  form: els.composer,
+  onSubmit: () => { submitComposerPrompt(); },
+  onPasteFiles: async (files) => {
+    await uploadFileList(files);
+  },
+  onTablePaste: (mdTable) => {
+    const start = els.promptInput.selectionStart ?? els.promptInput.value.length;
+    const end = els.promptInput.selectionEnd ?? els.promptInput.value.length;
+    const before = els.promptInput.value.slice(0, start);
+    const prefix = start > 0 && !before.endsWith("\n") ? "\n" : "";
+    const insert = `${prefix}${mdTable}\n`;
+    els.promptInput.value = before + insert + els.promptInput.value.slice(end);
+    const pos = start + insert.length;
+    els.promptInput.selectionStart = els.promptInput.selectionEnd = pos;
+    composerCtrl.resize();
+    showToast("Formatted pasted table as Markdown", { tone: "ok", durationMs: 2600 });
+  },
 });
 
 const ATTACHMENT_QUICK_PROMPTS = {
@@ -3876,52 +3615,6 @@ els.cameraInput.addEventListener("change", async () => {
 els.fileInput.addEventListener("change", async () => {
   await uploadFileList(els.fileInput.files);
   els.fileInput.value = "";
-});
-
-els.promptInput.addEventListener("paste", async (event) => {
-  const items = Array.from(event.clipboardData?.items || []);
-  const files = [];
-  for (const item of items) {
-    if (item.kind === "file") {
-      const f = item.getAsFile();
-      if (f) files.push(f);
-    }
-  }
-  if (files.length === 0 && event.clipboardData?.files?.length) {
-    files.push(...Array.from(event.clipboardData.files));
-  }
-
-  // Spreadsheets (Excel, Google Sheets, Numbers, Calc) put BOTH text/html <table>
-  // and a bitmap image/* fallback on the clipboard. Prioritize Markdown table
-  // conversion whenever an HTML table is present and clipboard files are absent
-  // or solely image/* bitmap fallbacks; real screenshots and PDFs still upload.
-  const hasOnlyImageFallbacks = files.every((f) => (f.type || "").startsWith("image/"));
-  if (files.length === 0 || hasOnlyImageFallbacks) {
-    const html = event.clipboardData?.getData("text/html") || "";
-    const mdTable = htmlTableToMarkdown(html);
-    if (mdTable) {
-      event.preventDefault();
-      const start = els.promptInput.selectionStart ?? els.promptInput.value.length;
-      const end = els.promptInput.selectionEnd ?? els.promptInput.value.length;
-      const before = els.promptInput.value.slice(0, start);
-      const prefix = start > 0 && !before.endsWith("\n") ? "\n" : "";
-      const insert = `${prefix}${mdTable}\n`;
-      els.promptInput.value = before + insert + els.promptInput.value.slice(end);
-      const pos = start + insert.length;
-      els.promptInput.selectionStart = els.promptInput.selectionEnd = pos;
-      syncComposerAutoGrowFallback();
-      showToast("Formatted pasted table as Markdown", { tone: "ok", durationMs: 2600 });
-      return;
-    }
-  }
-
-  if (files.length > 0) {
-    event.preventDefault();
-    await uploadFileList(files);
-    return;
-  }
-
-  setTimeout(syncComposerAutoGrowFallback, 0);
 });
 
 let composerDragDepth = 0;
@@ -4083,7 +3776,7 @@ function extractSelectionWithLatex(selection) {
   const wrapper = document.createElement("div");
   wrapper.append(frag);
 
-  for (const chrome of wrapper.querySelectorAll(".code-block-header, .code-copy-btn")) {
+  for (const chrome of wrapper.querySelectorAll(".copy-code-btn, button")) {
     chrome.remove();
   }
 
@@ -4130,7 +3823,7 @@ function selectionInsideAssistantProse(selection) {
   const startProse = startEl.closest("#turn-list .assistant-card .prose");
   const endProse = endEl.closest("#turn-list .assistant-card .prose");
   if (!startProse || !endProse || startProse !== endProse) return false;
-  if (startEl.closest(".code-block-header, button") && endEl.closest(".code-block-header, button")) {
+  if (startEl.closest(".copy-code-btn, button") && endEl.closest(".copy-code-btn, button")) {
     return false;
   }
   return true;
@@ -4252,7 +3945,7 @@ if (els.selectionAskPopover) {
         const cur = els.promptInput.value;
         const sep = cur && !cur.endsWith("\n") ? "\n\n" : "";
         els.promptInput.value = `${cur}${sep}${quoted}\n\n`;
-        syncComposerAutoGrowFallback();
+        composerCtrl.resize();
         els.promptInput.focus();
         const end = els.promptInput.value.length;
         els.promptInput.selectionStart = els.promptInput.selectionEnd = end;
@@ -4296,18 +3989,6 @@ if (els.selectionAskPopover) {
 }
 
 els.turnList.addEventListener("click", async (event) => {
-  const copyCodeBtn = event.target.closest(".code-copy-btn");
-  if (copyCodeBtn) {
-    const codeEl = copyCodeBtn.closest(".code-block-wrap")?.querySelector("pre code");
-    if (!codeEl) return;
-    const ok = await copyTextToClipboard(codeEl.textContent || "");
-    if (ok) {
-      copyCodeBtn.textContent = "Copied ✓";
-      announceToast("Copied code to clipboard", false);
-      setTimeout(() => { copyCodeBtn.textContent = "Copy"; }, 1600);
-    }
-    return;
-  }
   const btn = event.target.closest(".inline-workspace-link");
   if (!btn) return;
   const relPath = btn.dataset.workspacePath;
@@ -4429,7 +4110,7 @@ window.addEventListener("message", (event) => {
   if (!prompt || prompt.length > 4000) return;
   setArtifactExpanded(false);
   setMobileView("chat");
-  showToast("Follow-up sent from study tool → Chat");
+  showToast("Follow-up sent from study tool to Chat");
   sendPrompt(prompt, { fromArtifact: true });
 });
 
@@ -4438,9 +4119,9 @@ for (const btn of document.querySelectorAll("[data-mobile-panel]")) {
 }
 
 async function handleLogout() {
-  closeSuiteSwitcherPopover();
+  els.suiteMenu?.close?.();
   setDrawerOpen(false);
-  await flushPendingToastCommit();
+  flushPendingUndoCommits({ keepalive: true });
   stopRunningTopicPoll();
   clearStagedFiles();
   state.activeTestDraft = null;
@@ -4450,6 +4131,7 @@ async function handleLogout() {
   try {
     await api("/api/auth/logout", { method: "POST" });
   } catch { /* ignore */ }
+  await purgeOnSignOut({ dataCachePrefix: "study-data-" });
   state.user = null;
   window.Sentry?.setUser(null);
   showAuthView();
@@ -4458,7 +4140,7 @@ async function handleLogout() {
 async function openUsageDialog(selectedMonth = "") {
   setDrawerOpen(false);
   els.usageTableWrap.textContent = "Loading monthly usage…";
-  if (!els.usageDialog.open) els.usageDialog.showModal();
+  openDialog(els.usageDialog);
   try {
     const query = selectedMonth ? `?month=${encodeURIComponent(selectedMonth)}` : "";
     const data = await api(`/api/usage/summary${query}`);
@@ -4482,7 +4164,7 @@ async function openUsageDialog(selectedMonth = "") {
         : "/api/usage/export";
     }
     const scroller = document.createElement("div");
-    scroller.className = "usage-table-scroller";
+    scroller.className = "tb-table-wrapper stackable";
     scroller.tabIndex = 0;
     scroller.setAttribute("role", "region");
     scroller.setAttribute("aria-labelledby", "usage-dialog-title");
@@ -4531,7 +4213,7 @@ async function openUsageDialog(selectedMonth = "") {
         if (columns[idx].num) td.className = "num";
         if (idx === 1) {
           const pill = document.createElement("span");
-          pill.className = `usage-role-badge${u.role === "admin" ? " admin" : ""}`;
+          pill.className = u.role === "admin" ? "badge badge-accent" : "badge";
           pill.textContent = val;
           td.append(pill);
         } else {
@@ -4571,7 +4253,7 @@ async function openUsageDialog(selectedMonth = "") {
       adminLink.rel = "noopener noreferrer";
       const admLbl = document.createElement("span");
       admLbl.textContent = "Manage limits in Wake Hub Admin";
-      adminLink.append(admLbl, makeUiIcon("arrow-up-right"));
+      adminLink.append(admLbl, tbIcon("external", "sm"));
       limLine.append(adminLink);
     } else {
       limLine.append(document.createTextNode("configure limits in .env or allowlist JSON"));
@@ -4587,11 +4269,7 @@ async function openUsageDialog(selectedMonth = "") {
   }
 }
 
-$("suite-logout-btn")?.addEventListener("click", handleLogout);
-els.adminUsageBtn?.addEventListener("click", () => {
-  closeSuiteSwitcherPopover();
-  openUsageDialog("");
-});
+els.usageDialogClose?.addEventListener("click", () => closeDialog(els.usageDialog, "close"));
 els.usageMonthSelect?.addEventListener("change", () => {
   openUsageDialog(els.usageMonthSelect.value);
 });
@@ -4599,7 +4277,11 @@ els.usageMonthSelect?.addEventListener("change", () => {
 els.usageDialog.addEventListener("close", () => { els.usageDialog.returnValue = ""; });
 
 async function bootAuthenticated() {
-  const me = await api("/api/me");
+  const bootRes = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me"] });
+  if (!bootRes.authenticated || !bootRes.raw) {
+    throw new Error("Sign in required.");
+  }
+  const me = bootRes.raw;
   state.user = me.user;
   state.usage = me.usage || null;
   state.limits = me.limits || null;
@@ -4615,15 +4297,19 @@ async function bootAuthenticated() {
   };
   const rawWake = String(suite.wake_origin ?? "").trim().replace(/\/+$/, "");
   state.wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
-  renderSuiteSwitcher(suite);
+  const isAdmin = me.user.role === "admin";
+  // Must call setUtilities() BEFORE setSuite() because setUtilities recreates the internal menu controller
+  els.suiteMenu?.setUtilities?.(
+    isAdmin
+      ? [{ id: "admin-usage-btn", label: "Usage", icon: "info", onClick: () => openUsageDialog("") }]
+      : [],
+  );
+  els.suiteMenu?.setSuite?.(suite, me.user);
   renderModelOptions(me.available_models, state.defaultModel);
   renderLevelOptions(me.available_levels, state.defaultLevel);
   renderMemberQuota();
   els.authView.hidden = true;
   els.appShell.hidden = false;
-  updateSuiteAccountUser(me.user.email || me.user.name);
-  const isAdmin = me.user.role === "admin";
-  if (els.adminUsageBtn) els.adminUsageBtn.hidden = !isAdmin;
 
   const list = await api("/api/topics");
   state.topics = list.topics;
@@ -4658,6 +4344,10 @@ syncTimezoneCookie();
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") syncTimezoneCookie();
 });
+
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
 
 (async () => {
   try {

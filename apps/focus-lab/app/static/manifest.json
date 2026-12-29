@@ -1,12 +1,12 @@
 {
   "name": "Focus Lab",
   "short_name": "Focus Lab",
-  "description": "Low-friction personal focus, mood, and habit experiment notebook.",
+  "description": "Fast daily check-ins, simple 7-day habit experiments, and clear pattern charts.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#131518",
-  "theme_color": "#131518",
+  "background_color": "#f8f7f4",
+  "theme_color": "#4a3b96",
   "icons": [
     {
       "src": "/static/icon.svg",

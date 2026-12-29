@@ -13,6 +13,8 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import webbrowser
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -165,6 +167,11 @@ def run_suite_tests(
         ruff_cmd = _find_ruff_cmd(root, root_python)
         if ruff_cmd:
             core_checks.append(_run_check("ruff", [*ruff_cmd, "check", str(core_dir)], cwd=root))
+        core_ui_static = core_dir / "toolbox_core" / "ui" / "static"
+        core_js = sorted(core_ui_static.rglob("*.js")) if core_ui_static.is_dir() else []
+        core_js_res = _check_js_files(core_js, cwd=core_dir)
+        if core_js_res:
+            core_checks.append(core_js_res)
         if (core_dir / "tests").is_dir():
             core_checks.append(
                 _run_check(
@@ -357,6 +364,81 @@ def run_dev_server(
     finally:
         if tmp_dir is not None:
             shutil.rmtree(tmp_dir, ignore_errors=True)
+
+    return info
+
+
+# ── Living UI Component Lab Launcher (`./setup.sh ui-lab`) ───────────────────
+
+
+def _has_desktop_display() -> bool:
+    if sys.platform == "darwin":
+        return True
+    return bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
+
+
+def run_ui_lab(
+    root_dir: Path,
+    *,
+    port: int = 8299,
+    open_browser: bool = True,
+    dry_run: bool = False,
+    app_factory: Callable[[], Any] | None = None,
+    uvicorn_runner: Callable[..., Any] | None = None,
+) -> dict[str, Any]:
+    """Launch the live `/_toolbox/lab` Component Showcase via uvicorn on 127.0.0.1."""
+    root = root_dir.resolve()
+    chosen_port = int(port)
+    if not (1 <= chosen_port <= 65535):
+        raise ValueError(f"Invalid port: {port!r} (expected 1-65535).")
+
+    core_dir = root / "packages" / "toolbox-core"
+    if core_dir.is_dir() and str(core_dir) not in sys.path:
+        sys.path.insert(0, str(core_dir))
+
+    factory = app_factory
+    if factory is None:
+        from toolbox_core.ui import create_lab_app
+
+        factory = create_lab_app
+
+    url = f"http://127.0.0.1:{chosen_port}/_toolbox/lab"
+    will_open_browser = bool(open_browser and not dry_run and _has_desktop_display())
+    info: dict[str, Any] = {
+        "ok": True,
+        "status": "dry_run" if dry_run else "ok",
+        "dry_run": dry_run,
+        "host": "127.0.0.1",
+        "port": chosen_port,
+        "url": url,
+        "open_browser": will_open_browser,
+    }
+    if dry_run:
+        return info
+
+    app = factory()
+    timer: threading.Timer | None = None
+    if will_open_browser:
+        def _open() -> None:
+            with contextlib.suppress(Exception):
+                webbrowser.open(url)
+
+        timer = threading.Timer(0.6, _open)
+        timer.daemon = True
+        timer.start()
+
+    try:
+        if uvicorn_runner is not None:
+            uvicorn_runner(app, host="127.0.0.1", port=chosen_port)
+        else:
+            import uvicorn
+
+            uvicorn.run(app, host="127.0.0.1", port=chosen_port)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if timer is not None:
+            timer.cancel()
 
     return info
 

@@ -7,25 +7,27 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Feedback | Wake Hub</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="/static/feedback.js?v=2" defer></script>
+  <script type="module" src="/static/feedback.js"></script>
 </head>
 <body>
   <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
 
   <!-- Unauthenticated Sign-In View -->
-  <div id="signin-view" class="shell shell--narrow" hidden>
+  <div id="signin-view" class="portal-shell portal-shell-narrow" hidden>
     <main class="card center-card">
       <h1 id="signin-title">Feedback Sign-In</h1>
       <p class="muted">Sign in with a super-admin Google account to review agent feedback.</p>
       <div id="gsi-slot" class="gsi-slot"></div>
-      <div id="signin-error" class="banner banner--error" role="alert" hidden></div>
+      <div id="signin-error" class="banner" data-tone="danger" role="alert" hidden></div>
     </main>
   </div>
 
   <!-- Forbidden View -->
-  <div id="forbidden-view" class="shell shell--narrow" hidden>
+  <div id="forbidden-view" class="portal-shell portal-shell-narrow" hidden>
     <main class="card center-card">
       <h1>Access Denied</h1>
       <p class="muted">Your account does not have super-admin permissions.</p>
@@ -34,56 +36,59 @@
   </div>
 
   <!-- Feedback Triage View -->
-  <div id="feedback-view" class="shell shell--wide" hidden>
-    <header class="topbar">
-      <div class="topbar-brand">
+  <div id="feedback-view" class="portal-shell portal-shell-wide" hidden>
+    <header class="portal-topbar">
+      <div class="portal-topbar-brand">
         <h1 id="feedback-heading">Agent Feedback</h1>
-        <span id="feedback-user-email" class="topbar-user"></span>
+        <span id="feedback-user-email" class="portal-topbar-user"></span>
       </div>
-      <nav class="topbar-nav" aria-label="Primary">
-        <a class="btn btn--sm" href="/">Apps</a>
-        <a class="btn btn--sm" href="/admin">Allowlists</a>
-        <button id="signout-btn" type="button" class="btn btn--sm">Sign out</button>
+      <nav class="portal-topbar-nav" aria-label="Primary">
+        <a class="btn btn-sm" href="/">Apps</a>
+        <a class="btn btn-sm" href="/admin">Allowlists</a>
+        <button id="signout-btn" type="button" class="btn btn-sm">Sign out</button>
       </nav>
     </header>
 
     <main>
       <div id="feedback-banner" class="banner" role="status" hidden></div>
-      <div id="feedback-error" class="banner banner--error" role="alert" hidden></div>
+      <div id="feedback-error" class="banner" data-tone="danger" role="alert" hidden></div>
 
       <div class="fb-summary-strip">
-        <div id="status-pills" class="fb-pills" role="group" aria-label="Filter by status">
-          <button type="button" class="filter-pill" data-status="open" aria-pressed="true">
+        <div id="status-pills" class="tb-chip-bar" role="group" aria-label="Filter by status">
+          <button type="button" class="tb-chip" data-status="open" aria-pressed="true">
             <span>Open</span>
-            <span id="cnt-open" class="count-pill count-pill--muted">0</span>
+            <span id="cnt-open" class="tb-count"><span>0</span></span>
           </button>
-          <button type="button" class="filter-pill" data-status="new" aria-pressed="false">
+          <button type="button" class="tb-chip" data-status="new" aria-pressed="false">
             <span>New</span>
-            <span id="cnt-new" class="count-pill">0</span>
+            <span id="cnt-new" class="tb-count tb-count-accent"><span>0</span></span>
           </button>
-          <button type="button" class="filter-pill" data-status="planned" aria-pressed="false">
+          <button type="button" class="tb-chip" data-status="planned" aria-pressed="false">
             <span>Planned</span>
-            <span id="cnt-planned" class="count-pill count-pill--muted">0</span>
+            <span id="cnt-planned" class="tb-count"><span>0</span></span>
           </button>
-          <button type="button" class="filter-pill" data-status="done" aria-pressed="false">
+          <button type="button" class="tb-chip" data-status="done" aria-pressed="false">
             <span>Done</span>
-            <span id="cnt-done" class="count-pill count-pill--muted">0</span>
+            <span id="cnt-done" class="tb-count"><span>0</span></span>
           </button>
-          <button type="button" class="filter-pill" data-status="all" aria-pressed="false">
+          <button type="button" class="tb-chip" data-status="all" aria-pressed="false">
             <span>All</span>
-            <span id="cnt-all" class="count-pill count-pill--muted">0</span>
+            <span id="cnt-all" class="tb-count"><span>0</span></span>
           </button>
         </div>
 
         <div class="status-bar-actions">
           <span class="copy-wrap">
-            <button id="copy-visible-btn" type="button" class="btn btn--sm" hidden>Copy Visible as Prompt</button>
+            <button id="copy-visible-btn" type="button" class="btn btn-sm" hidden>
+              <tb-icon name="copy" size="sm"></tb-icon>
+              <span>Copy Visible as Prompt</span>
+            </button>
             <span class="copy-tip" role="status"></span>
           </span>
           <button
             id="toggle-all-btn"
             type="button"
-            class="btn btn--sm"
+            class="btn btn-sm"
             commandfor="feedback-list-container"
             command="--toggle-all"
             aria-expanded="false"
@@ -92,7 +97,7 @@
             <span class="expand-label">Expand all</span>
             <span class="collapse-label">Collapse all</span>
           </button>
-          <button id="refresh-btn" type="button" class="btn btn--sm">Refresh</button>
+          <button id="refresh-btn" type="button" class="btn btn-sm">Refresh</button>
         </div>
       </div>
 
@@ -142,13 +147,24 @@
   </div>
 
   <!-- Confirm Delete Feedback Item Dialog -->
-  <dialog id="delete-feedback-dialog" closedby="any" aria-labelledby="delete-feedback-title">
-    <h1 id="delete-feedback-title">Delete feedback item?</h1>
-    <p id="delete-feedback-message" class="muted"></p>
-    <form method="dialog" class="dialog-actions" autocomplete="off">
-      <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
-      <button type="submit" value="delete" class="btn btn--danger">Delete</button>
+  <dialog id="delete-feedback-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="delete-feedback-title">
+    <form method="dialog" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="delete-feedback-title" class="modal-title">Delete feedback item?</h2>
+        <button type="submit" value="cancel" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="delete-feedback-message" class="muted"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
+        <button type="submit" value="delete" class="btn btn-danger">Delete</button>
+      </div>
     </form>
   </dialog>
+
+  <tb-toast-host></tb-toast-host>
 </body>
 </html>

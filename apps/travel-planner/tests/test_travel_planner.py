@@ -1856,29 +1856,37 @@ def test_t6_manual_starter_prep_checklist_creation_and_offline_plan(tmp_path: Pa
     assert c1_in_plan["groups"][0]["items"][0]["checked"] is True
     assert c1_in_plan["groups"][0]["items"][1]["checked"] is False
 
-    # Verify static cache-busters & sw.js v17
+    # Verify Makita Battery content-hashed assets & generated /sw.js (zero ?v= strings)
     sw_text = alice.get("/sw.js").text
-    assert "travel-plan-shell-v17" in sw_text
-    assert "/static/travel_utils.js?v=17" in sw_text
-    assert not re.search(r"\?v=(?:[1-9]|1[0-6])\b", sw_text)
+    assert "travel-shell-" in sw_text
+    assert "/_toolbox/ui/v/" in sw_text
+    assert "sw-runtime.js" in sw_text
+    assert "CACHE_TRIP_PLAN" in sw_text
+    assert "X-Travel-Offline-Cache" in sw_text
+    assert not re.search(r"\?v=\d+", sw_text)
+    sw_runtime_m = re.search(r"/_toolbox/ui/v/[0-9a-f]+/sw-runtime\.js", sw_text)
+    assert sw_runtime_m, "Expected versioned sw-runtime.js import in /sw.js"
+    sw_runtime_text = alice.get(sw_runtime_m.group(0)).text
+    assert "530" in sw_runtime_text and "opaqueredirect" in sw_runtime_text
+
     index_html = alice.get("/").text
-    assert "/static/styles.css?v=17" in index_html
-    assert "/static/app.js?v=17" in index_html
-    assert not re.search(r"\?v=(?:[1-9]|1[0-6])\b", index_html)
+    assert "/_toolbox/ui/v/" in index_html
+    assert "/static/v/" in index_html
+    assert not re.search(r"\?v=\d+", index_html)
     assert '<header class="topbar no-print">' in index_html
-    assert 'id="shortcuts-dialog"' in index_html
-    assert 'id="suite-shortcuts-btn"' in index_html
-    assert 'id="suite-account-section"' in index_html
+    assert '<tb-suite-menu id="suite-menu">' in index_html
+    assert '<tb-toast-host id="toast-host">' in index_html
     assert 'id="user-badge"' not in index_html
     assert 'id="logout-btn"' not in index_html
     assert 'id="shortcuts-btn"' not in index_html
     assert 'id="shortcuts-popover"' not in index_html
-    assert "robot-icon" in index_html
+    assert '<tb-icon name="robot">' in index_html
     assert "btn-ai" in index_html
+
     plan_html = alice.get("/plan").text
-    assert "/static/plan.css?v=17" in plan_html
-    assert "/static/plan.js?v=17" in plan_html
-    assert not re.search(r"\?v=(?:[1-9]|1[0-6])\b", plan_html)
+    assert "/_toolbox/ui/v/" in plan_html
+    assert "/static/v/" in plan_html
+    assert not re.search(r"\?v=\d+", plan_html)
 
 
 def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
@@ -1954,7 +1962,7 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
             assert req_id in index_html, f"{req_id} missing from index.html"
 
     # Non-auth autofill suppression on #decision-form & its text/number/url/date inputs
-    assert '<form id="decision-form" method="dialog" autocomplete="off">' in dec_dialog_html
+    assert '<form id="decision-form" class="tb-dialog-shell" method="dialog" autocomplete="off">' in dec_dialog_html
     for inp_id in (
         "dec-title-input",
         "dec-summary-input",
@@ -2001,11 +2009,8 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
         styles_css,
         flags=re.DOTALL,
     ), ".field inputs/selects/textareas must set min-width: 0 and max-width: 100%"
-    assert re.search(
-        r"dialog\s*\{[^}]*overflow-x:\s*hidden;",
-        styles_css,
-        flags=re.DOTALL,
-    ), "dialog must prevent horizontal overflow"
+    assert 'id="decision-dialog" class="tb-dialog" closedby="any"' in index_html
+    assert 'class="tb-segmented modal-mode-toggle"' in dec_dialog_html
     assert ".decision-booking-details {" in styles_css
 
     # 3. JS progressive disclosure & extractor guards in openDecisionDialog / decisionDialog
@@ -2017,14 +2022,15 @@ def test_decision_dialog_progressive_disclosure_css_and_cache_busters() -> None:
     assert "decStartDateWrap.hidden = !decApplyLegsCheck.checked" in app_js
     assert 'zone.closest("[hidden]")' in app_js
 
-    # 4. Zero stale cache-busters (?v=1..16) across all static HTML/JS files
+    # 4. Zero manual ?v= cache-busters across all static HTML/JS/CSS files and legacy duplicates deleted
     for static_file in sorted(static_dir.iterdir()):
-        if static_file.suffix not in {".html", ".js"}:
+        if static_file.suffix not in {".html", ".js", ".css"}:
             continue
         text = static_file.read_text(encoding="utf-8")
-        stale = re.findall(r"\?v=(?:[1-9]|1[0-6])\b", text)
-        assert not stale, f"Stale cache-buster(s) {stale} in {static_file.name}"
-    assert "travel-plan-shell-v17" in (static_dir / "sw.js").read_text(encoding="utf-8")
+        stale = re.findall(r"\?v=\d+\b", text)
+        assert not stale, f"Manual cache-buster(s) {stale} in {static_file.name}"
+    assert not (static_dir / "sw.js").exists(), "Legacy static sw.js should be removed"
+    assert not (static_dir / "markdown.js").exists(), "Legacy static markdown.js should be removed"
 
 
 def test_helium_decision_prefill_endpoint_and_normalization(tmp_path: Path) -> None:
@@ -2391,5 +2397,53 @@ def test_docker_sandbox_runner_isolates_admin_oauth_and_uses_core_args(
     assert f"{isolated}:/home/student/.gemini" in cmd
     assert (isolated / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
     assert not (isolated / "antigravity-cli" / "conversation_summaries.db").exists()
+
+
+def test_makita_chassis_bootstrap_and_agent_kernel_contract(tmp_path: Path) -> None:
+    from app.agent_runner import TravelAgentRunner
+    from toolbox_core.agent_runner import ToolboxAgentRunner
+
+    cfg = _make_settings(tmp_path)
+    app = create_travel_app(cfg, runner=FakeRunner())
+
+    # 1. Strict 401 on /api/bootstrap, /api/me, /api/auth/me when unauthenticated
+    anon = TestClient(app)
+    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        r = anon.get(endpoint)
+        assert r.status_code == 401, f"{endpoint} must return strict 401 when unauthenticated"
+
+    # 2. Signed-in bootstrap payload includes canonical suite + Travel extras
+    admin = _sign_in_client(app, cfg, "admin@example.com", "Admin", "admin")
+    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        r = admin.get(endpoint)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["authenticated"] is True
+        assert body["user"]["email"] == "admin@example.com"
+        assert "suite" in body and isinstance(body["suite"], dict)
+        assert "available_models" in body
+        assert "templates" in body
+        assert "usage" in body and "limits" in body
+
+    # 3. Versioned Makita UI & app static assets return 200 with immutable caching
+    index_html = anon.get("/").text
+    ui_matches = re.findall(r"/_toolbox/ui/v/[0-9a-f]+/[a-zA-Z0-9._-]+", index_html)
+    static_matches = re.findall(r"/static/v/[0-9a-f]+/[a-zA-Z0-9._-]+", index_html)
+    assert ui_matches, "Expected content-hashed /_toolbox/ui/v/ URLs in index.html"
+    assert static_matches, "Expected content-hashed /static/v/ URLs in index.html"
+    for asset_url in set(ui_matches + static_matches):
+        resp = anon.get(asset_url)
+        assert resp.status_code == 200, f"Asset {asset_url} failed with {resp.status_code}"
+        assert "immutable" in resp.headers.get("cache-control", "")
+
+    # 4. TravelAgentRunner subclasses ToolboxAgentRunner with shared kernel flags
+    runner = TravelAgentRunner(cfg)
+    assert isinstance(runner, ToolboxAgentRunner)
+    assert runner.app_key == "travel"
+    assert runner.proposal_fence_tag == "travel-proposal"
+    assert runner.enable_feedback is True
+    assert runner.inject_custom_prompt is True
+    assert runner.write_manifest is True
+
 
 

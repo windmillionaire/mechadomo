@@ -1,36 +1,7 @@
 /* Lightweight, zero-dependency interactive SVG charts for Focus Lab. */
+import { makeUiIcon } from "toolbox-ui";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
-
-const UI_ICON_PATHS = {
-  "arrow-left": "M13 8H3M7 4L3 8l4 4",
-  "arrow-right": "M3 8h10M9 4l4 4-4 4",
-  "arrow-up": "M8 13V3M4 7l4-4 4 4",
-  "arrow-down": "M8 3v10M4 9l4 4 4-4",
-  "arrow-up-right": "M5 11L11 5M6 5h5v5",
-  "chevron-left": "M10 3.5L5.5 8 10 12.5",
-  "chevron-right": "M6 3.5L10.5 8 6 12.5",
-  close: "M4 4l8 8M12 4l-8 8",
-};
-
-export function makeUiIcon(kind, extraClass = "") {
-  const isSmall = String(extraClass || "").includes("ui-icon-sm");
-  const size = isSmall ? "12" : "14";
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
-  svg.setAttribute("width", size);
-  svg.setAttribute("height", size);
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
-  svg.append(path);
-  return svg;
-}
 
 function el(tag, attrs = {}, text = "") {
   const node = document.createElementNS(SVG_NS, tag);

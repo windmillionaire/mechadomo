@@ -1,0 +1,255 @@
+/* Personal Toolbox Shared UI Chassis — Wake-Portal-Aware Offline Service Worker Runtime */
+/* Classic Worker script (loaded via importScripts from generated /sw.js). */
+
+(function initToolboxSwRuntime(globalScope) {
+  "use strict";
+
+  async function fetchWithTimeout(request, timeoutMs) {
+    const limit = typeof timeoutMs === "number" && timeoutMs > 0 ? timeoutMs : 2800;
+    const controller = new AbortController();
+    const timer = setTimeout(function onTimeout() {
+      controller.abort();
+    }, limit);
+    try {
+      return await fetch(request, { redirect: "manual", signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  function isOriginUnavailable(resp) {
+    if (!resp) return true;
+    if (resp.type === "opaqueredirect") return true;
+    if (resp.status === 530 || resp.status >= 500 || resp.status === 0) return true;
+    return false;
+  }
+
+  async function clearUserCaches(dataCache, appKey) {
+    const prefix = appKey ? String(appKey) + "-data-" : "-data-";
+    const keys = await caches.keys();
+    await Promise.all(
+      keys
+        .filter(function matchKey(k) {
+          return k === dataCache || k.indexOf(prefix) !== -1;
+        })
+        .map(function delKey(k) {
+          return caches.delete(k);
+        }),
+    );
+  }
+
+  function init(config) {
+    globalScope.__TOOLBOX_SW_INITIALIZED__ = true;
+    const cfg = Object.assign(
+      {
+        appKey: "toolbox",
+        shellCache: "toolbox-shell-v1",
+        dataCache: "toolbox-data-v1",
+        uiPrefix: "/_toolbox/ui",
+        uiAssets: [],
+        extraPrecache: [],
+        cacheableApiPaths: [],
+        extraKeepCaches: [],
+        offlineHeader: "X-Toolbox-Offline-Cache",
+        offlineMessage: "Server asleep or offline; cached data unavailable.",
+        shellTimeoutMs: 2800,
+        apiTimeoutMs: 3200,
+        extraFetchHandler: null,
+        onPushSubscriptionChange: null,
+      },
+      config || {},
+    );
+
+    const uiPrefix = String(cfg.uiPrefix || "/_toolbox/ui").replace(/\/+$/, "");
+    const versionedUiPrefix = uiPrefix + "/v/";
+    const cacheableSet = new Set(cfg.cacheableApiPaths || []);
+    const keepSet = new Set([cfg.shellCache, cfg.dataCache].concat(cfg.extraKeepCaches || []));
+
+    globalScope.addEventListener("install", function onInstall(event) {
+      const uiAssets = Array.isArray(cfg.uiAssets) ? cfg.uiAssets : [];
+      const extraAssets = Array.isArray(cfg.extraPrecache) ? cfg.extraPrecache : [];
+      const allAssets = Array.from(new Set(uiAssets.concat(extraAssets)));
+      event.waitUntil(
+        caches
+          .open(cfg.shellCache)
+          .then(function precacheAll(cache) {
+            return Promise.allSettled(
+              allAssets.map(function addOne(assetUrl) {
+                return cache.add(assetUrl);
+              }),
+            );
+          })
+          .then(function skip() {
+            return globalScope.skipWaiting();
+          }),
+      );
+    });
+
+    globalScope.addEventListener("activate", function onActivate(event) {
+      event.waitUntil(
+        caches
+          .keys()
+          .then(function pruneOld(keys) {
+            return Promise.all(
+              keys
+                .filter(function isOld(k) {
+                  return !keepSet.has(k);
+                })
+                .map(function delOld(k) {
+                  return caches.delete(k);
+                }),
+            );
+          })
+          .then(function claimClients() {
+            return globalScope.clients.claim();
+          }),
+      );
+    });
+
+    globalScope.addEventListener("message", function onMessage(event) {
+      const msg = (event && event.data) || {};
+      if (msg.type === "CLEAR_USER_CACHES") {
+        event.waitUntil(clearUserCaches(cfg.dataCache, cfg.appKey));
+      } else if (msg.type === "SKIP_WAITING") {
+        globalScope.skipWaiting();
+      }
+    });
+
+    globalScope.addEventListener("pushsubscriptionchange", function onPushSubChange(event) {
+      if (typeof cfg.onPushSubscriptionChange === "function") {
+        event.waitUntil(Promise.resolve(cfg.onPushSubscriptionChange(event)));
+        return;
+      }
+      event.waitUntil(
+        globalScope.clients
+          .matchAll({ type: "window", includeUncontrolled: true })
+          .then(function notifyWindows(clients) {
+            clients.forEach(function postToClient(client) {
+              client.postMessage({
+                type: "TOOLBOX_PUSH_SUBSCRIPTION_CHANGED",
+                oldEndpoint: event.oldSubscription ? event.oldSubscription.endpoint : "",
+                newEndpoint: event.newSubscription ? event.newSubscription.endpoint : "",
+              });
+            });
+          }),
+      );
+    });
+
+    globalScope.addEventListener("fetch", function onFetch(event) {
+      if (typeof cfg.extraFetchHandler === "function") {
+        const handled = cfg.extraFetchHandler(event, {
+          cfg: cfg,
+          fetchWithTimeout: fetchWithTimeout,
+          isOriginUnavailable: isOriginUnavailable,
+        });
+        if (handled === true) return;
+      }
+
+      const req = event.request;
+      if (req.method !== "GET") return;
+      const url = new URL(req.url);
+      if (url.origin !== globalScope.location.origin) return;
+
+      const path = url.pathname;
+      // Strict bypass for healthz, exports, and Cloudflare Worker Push API (NEVER blocks /_toolbox/ui/)
+      if (path === "/healthz" || path === "/api/export" || path.startsWith("/_toolbox/push/")) {
+        return;
+      }
+
+      // 1. Immutable content-hashed shared UI assets -> Cache-First
+      if (path.startsWith(versionedUiPrefix)) {
+        event.respondWith(
+          (async function cacheFirstUi() {
+            const cache = await caches.open(cfg.shellCache);
+            const cached = await cache.match(req);
+            if (cached) return cached;
+            const resp = await fetch(req);
+            if (resp && resp.status === 200) {
+              cache.put(req, resp.clone());
+            }
+            return resp;
+          })(),
+        );
+        return;
+      }
+
+      // 2. App shell & static assets -> 2.8s Network-First with Wake-Portal offline fallback
+      if (
+        path === "/" ||
+        path === "/manifest.json" ||
+        path.startsWith("/static/") ||
+        path.startsWith(uiPrefix + "/")
+      ) {
+        event.respondWith(
+          (async function networkFirstShell() {
+            const cache = await caches.open(cfg.shellCache);
+            try {
+              const resp = await fetchWithTimeout(req, cfg.shellTimeoutMs);
+              if (!isOriginUnavailable(resp) && resp.status === 200) {
+                cache.put(path === "/" ? "/" : req, resp.clone());
+                return resp;
+              }
+            } catch {
+              // Offline or host sleeping behind Wake Portal
+            }
+            const cached =
+              (await cache.match(req)) ||
+              (await cache.match(req, { ignoreSearch: true })) ||
+              (path === "/" ? await cache.match("/") : null);
+            if (cached) return cached;
+            return fetch(req);
+          })(),
+        );
+        return;
+      }
+
+      // 3. Cacheable API GET routes -> Network-First with Wake-Portal fallback
+      if (cacheableSet.has(path)) {
+        event.respondWith(
+          (async function networkFirstApi() {
+            const cache = await caches.open(cfg.dataCache);
+            try {
+              const resp = await fetchWithTimeout(req, cfg.apiTimeoutMs);
+              if (!isOriginUnavailable(resp) && resp.status === 200) {
+                cache.put(req, resp.clone());
+                return resp;
+              }
+              if (resp && (resp.status === 401 || resp.status === 403)) {
+                return resp;
+              }
+            } catch {
+              // Offline or host sleeping behind Wake Portal
+            }
+            const cached = await cache.match(req);
+            if (cached) {
+              const headers = new Headers(cached.headers);
+              headers.set(cfg.offlineHeader, "1");
+              return new Response(cached.body, {
+                status: cached.status,
+                statusText: cached.statusText,
+                headers: headers,
+              });
+            }
+            return new Response(
+              JSON.stringify({ detail: cfg.offlineMessage, offline: true }),
+              {
+                status: 503,
+                headers: {
+                  "Content-Type": "application/json",
+                  [cfg.offlineHeader]: "miss",
+                },
+              },
+            );
+          })(),
+        );
+      }
+    });
+  }
+
+  globalScope.toolboxSw = {
+    init: init,
+    fetchWithTimeout: fetchWithTimeout,
+    isOriginUnavailable: isOriginUnavailable,
+    clearUserCaches: clearUserCaches,
+  };
+})(typeof self !== "undefined" ? self : globalThis);

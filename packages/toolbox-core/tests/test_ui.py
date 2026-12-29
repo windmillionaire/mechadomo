@@ -1,0 +1,728 @@
+"""Tests for packages/toolbox-core/toolbox_core/ui ("The Makita Battery")."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from toolbox_core.testing import (
+    audit_close_button_glyphs,
+    audit_dark_mode_google_signin,
+    audit_js_autofill,
+    audit_no_native_popups,
+)
+from toolbox_core.ui import (
+    UI_STATIC_DIR,
+    create_lab_app,
+    get_app_accent,
+    get_ui_version_hash,
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+    ui_asset_url,
+)
+
+EXPECTED_STATIC_FILES = {
+    "tokens.css",
+    "base.css",
+    "components.css",
+    "advisor.css",
+    "icons.svg",
+    "icons.js",
+    "suite.js",
+    "dialog.js",
+    "toast.js",
+    "autofill.js",
+    "advisor.js",
+    "markdown.js",
+    "auth.js",
+    "offline_queue.js",
+    "sw-runtime.js",
+    "ui.js",
+    "manifest.json",
+}
+
+EXPECTED_ICONS = {
+    "robot",
+    "close",
+    "grid",
+    "sidebar",
+    "plus",
+    "check",
+    "copy",
+    "retry",
+    "trash",
+    "edit",
+    "upload",
+    "download",
+    "pin",
+    "bookmark",
+    "chevron-down",
+    "chevron-right",
+    "arrow-left",
+    "arrow-right",
+    "external",
+    "info",
+    "alert",
+    "keyboard",
+    "logout",
+    "more",
+    "search",
+    "filter",
+    "undo",
+    "settings",
+}
+
+
+def test_static_files_exist_and_version_hash_is_deterministic() -> None:
+    actual = {p.name for p in UI_STATIC_DIR.iterdir() if p.is_file()}
+    missing = EXPECTED_STATIC_FILES - actual
+    assert not missing, f"Missing static chassis files: {sorted(missing)}"
+
+    h1 = get_ui_version_hash()
+    h2 = get_ui_version_hash()
+    assert h1 == h2
+    assert re.fullmatch(r"[0-9a-f]{12}", h1), f"Expected 12-char hex hash, got {h1!r}"
+    assert ui_asset_url("tokens.css") == f"/_toolbox/ui/v/{h1}/tokens.css"
+    assert ui_asset_url("/ui.js", prefix="/custom/ui/") == f"/custom/ui/v/{h1}/ui.js"
+
+
+def test_version_hash_refreshes_when_static_file_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import toolbox_core.ui as ui_mod
+
+    static_copy = tmp_path / "static"
+    static_copy.mkdir()
+    sample = static_copy / "tokens.css"
+    sample.write_text("/* v1 */\n", encoding="utf-8")
+
+    monkeypatch.setattr(ui_mod, "UI_STATIC_DIR", static_copy)
+    monkeypatch.setattr(ui_mod, "_HASH_CACHE", None)
+
+    h1 = ui_mod.get_ui_version_hash()
+    sample.write_text("/* v2 changed content */\n", encoding="utf-8")
+    os.utime(sample, ns=(sample.stat().st_atime_ns, sample.stat().st_mtime_ns + 10_000))
+    h2 = ui_mod.get_ui_version_hash()
+    assert h1 != h2
+
+
+def test_toolbox_ui_head_tags_and_catalog_accents() -> None:
+    ui_hash = get_ui_version_hash()
+    tags = toolbox_ui_head_tags("picks", include_advisor=True)
+    assert f'<meta name="toolbox-ui-base" content="/_toolbox/ui/v/{ui_hash}">' in tags
+    assert f'href="/_toolbox/ui/v/{ui_hash}/tokens.css"' in tags
+    assert f'href="/_toolbox/ui/v/{ui_hash}/base.css"' in tags
+    assert f'href="/_toolbox/ui/v/{ui_hash}/components.css"' in tags
+    assert f'href="/_toolbox/ui/v/{ui_hash}/advisor.css"' in tags
+    assert "--accent-light: #7a4424;" in tags
+    assert "--accent-dark: #e8a57d;" in tags
+    assert "--accent-fg-light: #ffffff;" in tags
+    assert "--accent-fg-dark: #291408;" in tags
+
+    minimal_tags = toolbox_ui_head_tags(None, include_advisor=False)
+    assert "advisor.css" not in minimal_tags
+    assert "<style>" not in minimal_tags
+
+    unknown_tags = toolbox_ui_head_tags("does-not-exist-app", include_advisor=False)
+    assert "<style>" not in unknown_tags
+    assert 'type="importmap"' not in tags
+    assert 'type="importmap"' not in minimal_tags
+
+
+def test_toolbox_ui_head_tags_optional_importmap() -> None:
+    ui_hash = get_ui_version_hash()
+    tags = toolbox_ui_head_tags("picks", include_advisor=True, include_importmap=True)
+    expected = (
+        '<script type="importmap">'
+        f'{{"imports":{{"toolbox-ui":"/_toolbox/ui/v/{ui_hash}/ui.js",'
+        f'"toolbox-ui/":"/_toolbox/ui/v/{ui_hash}/"}}}}'
+        "</script>"
+    )
+    assert expected in tags
+
+    custom_tags = toolbox_ui_head_tags(None, include_advisor=False, include_importmap=True, prefix="/custom/ui/")
+    m = re.search(r'<script type="importmap">([^<]+)</script>', custom_tags)
+    assert m is not None
+    parsed = json.loads(m.group(1))
+    assert parsed == {
+        "imports": {
+            "toolbox-ui": f"/custom/ui/v/{ui_hash}/ui.js",
+            "toolbox-ui/": f"/custom/ui/v/{ui_hash}/",
+        }
+    }
+
+
+def test_mount_app_static_versioned_immutable_etag_traversal_and_rotation(tmp_path: Path) -> None:
+    static_dir = tmp_path / "static"
+    (static_dir / "icons").mkdir(parents=True)
+    app_js = static_dir / "app.js"
+    styles_css = static_dir / "styles.css"
+    icon_svg = static_dir / "icons" / "logo.svg"
+    app_js.write_text("console.log('v1');\n", encoding="utf-8")
+    styles_css.write_text("body { color: inherit; }\n", encoding="utf-8")
+    icon_svg.write_text("<svg xmlns='http://www.w3.org/2000/svg'></svg>\n", encoding="utf-8")
+    outside_secret = tmp_path / "secret.txt"
+    outside_secret.write_text("top-secret", encoding="utf-8")
+
+    app = FastAPI()
+    static_url = mount_app_static(app, static_dir)
+    # Idempotent re-mount on the same app + prefix does not fail or duplicate routes
+    static_url_again = mount_app_static(app, static_dir)
+
+    url_js_1 = static_url("app.js")
+    assert url_js_1 == static_url_again("/app.js")
+    m = re.fullmatch(r"/static/v/([0-9a-f]{12})/app\.js", url_js_1)
+    assert m is not None
+    h1 = m.group(1)
+    assert static_url("icons/logo.svg") == f"/static/v/{h1}/icons/logo.svg"
+
+    client = TestClient(app)
+
+    # Current versioned asset -> immutable caching + ETag + 304 + HEAD
+    r_js = client.get(url_js_1)
+    assert r_js.status_code == 200
+    assert r_js.headers["content-type"].startswith("application/javascript")
+    assert r_js.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert r_js.headers["x-content-type-options"] == "nosniff"
+    etag = r_js.headers["etag"]
+    assert etag.startswith('W/"')
+
+    r_304 = client.get(url_js_1, headers={"If-None-Match": etag})
+    assert r_304.status_code == 304
+
+    r_head = client.head(url_js_1)
+    assert r_head.status_code == 200
+    assert r_head.content == b""
+    assert r_head.headers["cache-control"] == "public, max-age=31536000, immutable"
+
+    # Nested SVG asset
+    r_svg = client.get(static_url("icons/logo.svg"))
+    assert r_svg.status_code == 200
+    assert r_svg.headers["content-type"].startswith("image/svg+xml")
+
+    # Stale hash & unversioned fallback -> 200 OK with no-cache
+    r_stale = client.get("/static/v/000000000000/styles.css")
+    assert r_stale.status_code == 200
+    assert r_stale.headers["cache-control"] == "no-cache"
+
+    r_unversioned = client.get("/static/styles.css")
+    assert r_unversioned.status_code == 200
+    assert r_unversioned.headers["cache-control"] == "no-cache"
+
+    # Traversal and missing file rejection
+    assert client.get(f"/static/v/{h1}/..%2Fsecret.txt").status_code in {400, 404}
+    assert client.get("/static/..%2Fsecret.txt").status_code in {400, 404}
+    assert client.get(f"/static/v/{h1}/missing.js").status_code == 404
+
+    # Content change automatically rotates static_url hash and degrades old hash to no-cache
+    app_js.write_text("console.log('v2 updated');\n", encoding="utf-8")
+    os.utime(app_js, ns=(app_js.stat().st_atime_ns, app_js.stat().st_mtime_ns + 10_000))
+    url_js_2 = static_url("app.js")
+    assert url_js_2 != url_js_1
+    assert client.get(url_js_2).headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert client.get(url_js_1).headers["cache-control"] == "no-cache"
+
+
+def test_mount_app_static_prefix_guards_and_unversioned_opt_out(tmp_path: Path) -> None:
+    static_dir = tmp_path / "assets"
+    static_dir.mkdir()
+    (static_dir / "main.css").write_text("html {}\n", encoding="utf-8")
+
+    app = FastAPI()
+    with pytest.raises(ValueError, match="non-root"):
+        mount_app_static(app, static_dir, prefix="/")
+    with pytest.raises(ValueError, match="push"):
+        mount_app_static(app, static_dir, prefix="/_toolbox/push")
+
+    asset_url = mount_app_static(app, static_dir, prefix="/assets", mount_unversioned=False)
+    client = TestClient(app)
+    assert client.get(asset_url("main.css")).status_code == 200
+    assert client.get("/assets/main.css").status_code == 404
+
+
+def test_catalog_local_overlay_accent_supported(tmp_path: Path) -> None:
+    (tmp_path / "catalog.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "base": {
+                        "name": "Base App",
+                        "accent": {"light": "#1e663b", "dark": "#6ed494"},
+                        "ports": {"main": 8100},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "catalog.local.json").write_text(
+        json.dumps(
+            {
+                "apps": {
+                    "custom-tool": {
+                        "name": "Custom Tool",
+                        "accent": {"light": "#2b4d6f", "dark": "#8ac0f4"},
+                        "ports": {"main": 8250},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    accent = get_app_accent("custom-tool", root_dir=tmp_path)
+    assert accent is not None
+    assert accent["light"] == "#2b4d6f"
+    assert accent["dark"] == "#8ac0f4"
+    assert accent["fg_light"] == "#ffffff"
+    assert accent["fg_dark"] == "#111318"
+
+
+def test_mount_toolbox_ui_headers_etag_traversal_and_push_safety() -> None:
+    app = FastAPI()
+
+    @app.get("/_toolbox/push/status")
+    def push_status() -> dict[str, bool]:
+        return {"push": True}
+
+    ui_hash = mount_toolbox_ui(app)
+    assert ui_hash == get_ui_version_hash()
+
+    client = TestClient(app)
+
+    # Current versioned asset -> immutable caching + MIME type + ETag + 304
+    r_css = client.get(f"/_toolbox/ui/v/{ui_hash}/tokens.css")
+    assert r_css.status_code == 200
+    assert r_css.headers["content-type"].startswith("text/css")
+    assert r_css.headers["cache-control"] == "public, max-age=31536000, immutable"
+    etag = r_css.headers["etag"]
+    assert etag.startswith('W/"')
+
+    r_304 = client.get(f"/_toolbox/ui/v/{ui_hash}/tokens.css", headers={"If-None-Match": etag})
+    assert r_304.status_code == 304
+
+    # JS & SVG MIME types
+    r_js = client.get(f"/_toolbox/ui/v/{ui_hash}/ui.js")
+    assert r_js.status_code == 200
+    assert r_js.headers["content-type"].startswith("application/javascript")
+
+    r_svg = client.get(f"/_toolbox/ui/v/{ui_hash}/icons.svg")
+    assert r_svg.status_code == 200
+    assert r_svg.headers["content-type"].startswith("image/svg+xml")
+
+    # Stale version hash -> still 200 OK with no-cache so live reloads don't break open tabs
+    r_stale = client.get("/_toolbox/ui/v/000000000000/ui.js")
+    assert r_stale.status_code == 200
+    assert r_stale.headers["cache-control"] == "no-cache"
+
+    # Unversioned convenience fallback -> no-cache
+    r_fallback = client.get("/_toolbox/ui/components.css")
+    assert r_fallback.status_code == 200
+    assert r_fallback.headers["cache-control"] == "no-cache"
+
+    # Manifest JSON enriched with live hash & asset map
+    r_manifest = client.get("/_toolbox/ui/manifest.json")
+    assert r_manifest.status_code == 200
+    assert r_manifest.headers["content-type"].startswith("application/json")
+    assert r_manifest.headers["cache-control"] == "no-cache"
+    manifest = r_manifest.json()
+    assert manifest["ui_version"] == ui_hash
+    assert manifest["assets"]["tokens.css"] == f"/_toolbox/ui/v/{ui_hash}/tokens.css"
+    assert "sparkles" not in manifest["icons"]["allowed"]
+    assert "sparkles" in manifest["icons"]["forbidden"]
+
+    # Path traversal rejection (encoded and direct)
+    assert client.get(f"/_toolbox/ui/v/{ui_hash}/..%2F__init__.py").status_code in {400, 404}
+    assert client.get("/_toolbox/ui/..%2F__init__.py").status_code in {400, 404}
+    assert client.get(f"/_toolbox/ui/v/{ui_hash}/nonexistent.css").status_code == 404
+
+    # Never collides with Cloudflare Worker /_toolbox/push/*
+    r_push = client.get("/_toolbox/push/status")
+    assert r_push.status_code == 200
+    assert r_push.json() == {"push": True}
+
+    # Lab disabled by default when enable_lab=False and env unset
+    assert client.get("/_toolbox/lab").status_code == 404
+
+
+def test_mount_toolbox_ui_rejects_push_prefix_collision() -> None:
+    app = FastAPI()
+    with pytest.raises(ValueError, match="push"):
+        mount_toolbox_ui(app, prefix="/_toolbox/push")
+
+
+def test_mount_toolbox_ui_enables_lab_via_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TOOLBOX_UI_LAB", "1")
+    app = FastAPI()
+    mount_toolbox_ui(app, enable_lab=False)
+    client = TestClient(app)
+    r = client.get("/_toolbox/lab")
+    assert r.status_code == 200
+    assert "Personal Toolbox UI Lab" in r.text
+
+
+def test_create_lab_app_serves_showcase_and_mock_extract(tmp_path: Path) -> None:
+    from toolbox_core.testing import audit_static_html_autofill
+
+    app = create_lab_app()
+    client = TestClient(app)
+
+    r_root = client.get("/", follow_redirects=False)
+    assert r_root.status_code == 302
+    assert r_root.headers["location"] == "/_toolbox/lab"
+
+    r_health = client.get("/healthz")
+    assert r_health.status_code == 200
+    assert r_health.json()["ok"] is True
+
+    r_fav = client.get("/favicon.ico")
+    assert r_fav.status_code in {200, 204}
+
+    r_lab = client.get("/_toolbox/lab")
+    assert r_lab.status_code == 200
+    html_text = r_lab.text
+    assert '<link rel="icon" type="image/svg+xml"' in html_text
+    assert "tokens.css" in html_text
+    assert "components.css" in html_text
+    assert "advisor.css" in html_text
+    assert "tb-autofill-modal" in html_text
+    assert "tb-suite-menu" in html_text
+    assert "tb-toast-host" in html_text
+    assert "Run Mock SSE Stream" in html_text
+    assert "data-theme" not in html_text
+
+    # Audit generated lab HTML for autofill hygiene, close glyphs, and inline ES module syntax
+    lab_dir = tmp_path / "lab_static"
+    lab_dir.mkdir()
+    (lab_dir / "index.html").write_text(html_text, encoding="utf-8")
+    html_violations, _ = audit_static_html_autofill(lab_dir)
+    assert html_violations == []
+    assert audit_close_button_glyphs(lab_dir) == []
+
+    m_script = re.search(r'<script type="module">([\s\S]*?)</script>', html_text)
+    assert m_script is not None
+    inline_mjs = lab_dir / "lab_inline.mjs"
+    inline_mjs.write_text(m_script.group(1), encoding="utf-8")
+    res = subprocess.run(["node", "--check", str(inline_mjs)], capture_output=True, text=True)
+    assert res.returncode == 0, f"Lab inline module failed node --check: {res.stderr}"
+
+    r_ex = client.post("/_toolbox/lab/mock-extract", json={"text": "Coffee beans 18.50"})
+    assert r_ex.status_code == 200
+    payload = r_ex.json()
+    assert payload["title"] == "Coffee beans 18.50"
+
+
+def test_sw_response_caching_invalidation_and_wake_portal_runtime(tmp_path: Path) -> None:
+    app_static = tmp_path / "static"
+    app_static.mkdir()
+    app_js = app_static / "app.js"
+    app_js.write_text("console.log('v1');\n", encoding="utf-8")
+
+    ui_hash = get_ui_version_hash()
+    r1 = sw_response(
+        "picks",
+        app_static_dir=app_static,
+        extra_precache=["/", "/manifest.json", "/static/app.js"],
+        extra_routes_js="self.__TOOLBOX_SW__.cacheableApiPaths = ['/api/bootstrap'];",
+    )
+    assert r1.media_type == "application/javascript"
+    assert r1.headers["cache-control"] == "no-cache, no-store, must-revalidate"
+    body1 = r1.body.decode("utf-8")
+    assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in body1
+    assert f"/_toolbox/ui/v/{ui_hash}/tokens.css" in body1
+    assert '"/manifest.json"' in body1
+    assert "cacheableApiPaths" in body1
+
+    m1 = re.search(r'const SHELL_CACHE = "([^"]+)";', body1)
+    assert m1 is not None
+
+    # Mutating an app static file deterministically rotates SHELL_CACHE
+    app_js.write_text("console.log('v2 updated');\n", encoding="utf-8")
+    os.utime(app_js, ns=(app_js.stat().st_atime_ns, app_js.stat().st_mtime_ns + 10_000))
+    r2 = sw_response(
+        "picks",
+        app_static_dir=app_static,
+        extra_precache=["/", "/manifest.json", "/static/app.js"],
+        extra_routes_js="self.__TOOLBOX_SW__.cacheableApiPaths = ['/api/bootstrap'];",
+    )
+    body2 = r2.body.decode("utf-8")
+    m2 = re.search(r'const SHELL_CACHE = "([^"]+)";', body2)
+    assert m2 is not None
+    assert m1.group(1) != m2.group(1)
+
+    # Generated SW must pass node --check syntax check
+    sw_file = tmp_path / "generated_sw.js"
+    sw_file.write_text(body2, encoding="utf-8")
+    res = subprocess.run(["node", "--check", str(sw_file)], capture_output=True, text=True)
+    assert res.returncode == 0, f"Generated sw.js failed node --check: {res.stderr}"
+
+    # Verify sw-runtime.js handles Wake Portal 530/opaqueredirect, push bypass, and pushsubscriptionchange
+    runtime_src = (UI_STATIC_DIR / "sw-runtime.js").read_text(encoding="utf-8")
+    assert "opaqueredirect" in runtime_src
+    assert "530" in runtime_src
+    assert "/_toolbox/push/" in runtime_src
+    assert "pushsubscriptionchange" in runtime_src
+    assert "2800" in runtime_src
+
+
+def test_locked_design_contracts_in_css_and_icons_svg() -> None:
+    # D1-A: flat hairline cards, oklab, zero specular rim, zero resting card shadow
+    tokens_css = (UI_STATIC_DIR / "tokens.css").read_text(encoding="utf-8")
+    components_css = (UI_STATIC_DIR / "components.css").read_text(encoding="utf-8")
+    advisor_css = (UI_STATIC_DIR / "advisor.css").read_text(encoding="utf-8")
+    base_css = (UI_STATIC_DIR / "base.css").read_text(encoding="utf-8")
+
+    assert "@layer toolbox.tokens, toolbox.base, toolbox.components, toolbox.utilities, app;" in tokens_css
+    assert "color-mix(in oklab," in tokens_css
+    assert "--rim-top" not in tokens_css
+    assert "data-theme" not in tokens_css
+    assert "--shadow-overlay:" in tokens_css
+    assert "linear(" in tokens_css
+
+    # D1-A card shadow none & D8-A toast zero left stripe
+    assert "box-shadow: none;" in components_css
+    toast_block_match = re.search(r"\.tb-toast\s*\{([^}]+)\}", components_css)
+    assert toast_block_match is not None
+    toast_block = toast_block_match.group(1)
+    assert "border-inline-start" not in toast_block
+    assert "border-left" not in toast_block
+    assert "border: 1px solid var(--border);" in toast_block
+    assert "var(--shadow-overlay)" in toast_block
+    assert "animation-play-state: paused;" in components_css
+
+    # D5-A optically dead-center .tb-count
+    assert "display: inline-grid;" in components_css
+    assert "place-items: center;" in components_css
+    assert "block-size: 1.25rem;" in components_css
+    assert "text-box: trim-both cap alphabetic;" in components_css
+
+    # D6 explicit suite anchor positioning so programmatic .open() anchors cleanly
+    assert "anchor-name: --tb-suite;" in components_css
+    assert "anchor-scope: --tb-suite;" in components_css
+    assert "position-anchor: --tb-suite;" in components_css
+    suite_js = (UI_STATIC_DIR / "suite.js").read_text(encoding="utf-8")
+    assert "showPopover({ source })" in suite_js
+
+    # D9 advisor collapsed single-track guard & touch-action: none on resizer
+    assert ".workspace-layout.advisor-collapsed" in advisor_css
+    assert "touch-action: none;" in advisor_css
+    assert ".chat-live-activity:has(~ :not([hidden]):not(:empty))" in advisor_css
+    assert "> :empty" in advisor_css
+
+    # D10 iOS anti-zoom guard in base.css
+    assert "@media (pointer: fine)" in base_css
+    assert "font-size: max(1rem, 1em);" in base_css
+
+    # D3-A SVG sprite: exact 28 icons, ZERO sparkles/star
+    svg_text = (UI_STATIC_DIR / "icons.svg").read_text(encoding="utf-8")
+    assert "sparkle" not in svg_text.lower()
+    root = ET.fromstring(svg_text)
+    ns = {"svg": "http://www.w3.org/2000/svg"}
+    symbols = root.findall(".//svg:symbol", ns)
+    ids = {sym.attrib["id"] for sym in symbols}
+    expected_ids = {f"tb-icon-{name}" for name in EXPECTED_ICONS}
+    assert ids == expected_ids
+
+
+def test_all_static_js_files_pass_node_check_and_toolbox_hygiene() -> None:
+    js_files = sorted(UI_STATIC_DIR.glob("*.js"))
+    assert len(js_files) >= 11
+
+    for js_file in js_files:
+        res = subprocess.run(["node", "--check", str(js_file)], capture_output=True, text=True)
+        assert res.returncode == 0, f"{js_file.name} failed node --check:\n{res.stderr}"
+
+    # Verify our shared chassis itself passes every Toolbox UX hygiene audit!
+    assert audit_js_autofill(UI_STATIC_DIR) == []
+    assert audit_dark_mode_google_signin(UI_STATIC_DIR) == []
+    assert audit_no_native_popups(UI_STATIC_DIR) == []
+    assert audit_close_button_glyphs(UI_STATIC_DIR) == []
+
+
+def test_render_proposal_card_historical_undo_expiry_guard() -> None:
+    advisor_uri = (UI_STATIC_DIR / "advisor.js").as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+class MockElement {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.className = "";
+    this.dataset = {{}};
+    this.attributes = new Map();
+    this.children = [];
+    this.textContent = "";
+    this.styleProps = new Map();
+    this.style = {{
+      setProperty: (k, v) => this.styleProps.set(k, String(v)),
+      removeProperty: (k) => this.styleProps.delete(k),
+    }};
+    this.parent = null;
+    this.listeners = new Map();
+  }}
+  setAttribute(k, v) {{ this.attributes.set(k, String(v)); }}
+  setAttributeNS(_ns, k, v) {{ this.attributes.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attributes.get(k) ?? null; }}
+  append(...nodes) {{
+    for (const n of nodes) {{
+      if (n && typeof n === "object") {{
+        n.parent = this;
+        this.children.push(n);
+      }}
+    }}
+  }}
+  replaceChildren(...nodes) {{
+    this.children = [];
+    this.append(...nodes);
+  }}
+  remove() {{
+    if (this.parent) {{
+      this.parent.children = this.parent.children.filter((c) => c !== this);
+      this.parent = null;
+    }}
+  }}
+  addEventListener(type, fn) {{
+    const list = this.listeners.get(type) || [];
+    list.push(fn);
+    this.listeners.set(type, list);
+  }}
+  contains(node) {{
+    if (node === this) return true;
+    return this.children.some((c) => c.contains?.(node));
+  }}
+  findAll(pred, acc = []) {{
+    if (pred(this)) acc.push(this);
+    for (const c of this.children) c.findAll?.(pred, acc);
+    return acc;
+  }}
+  allText() {{
+    return [this.textContent, ...this.children.map((c) => c.allText?.() || "")].join(" ").trim();
+  }}
+}}
+
+const scheduled = [];
+globalThis.document = {{
+  createElement: (tag) => new MockElement(tag),
+  createElementNS: (_ns, tag) => new MockElement(tag),
+  querySelector: () => null,
+  addEventListener: () => {{}},
+  removeEventListener: () => {{}},
+}};
+globalThis.window = {{
+  setTimeout: (fn, ms) => {{
+    scheduled.push(ms);
+    return scheduled.length;
+  }},
+  clearTimeout: () => {{}},
+}};
+
+const {{ renderProposalCard }} = await import({json.dumps(advisor_uri)});
+const noopUndo = async () => {{}};
+
+function hasUndoButton(card) {{
+  return card.findAll((el) => el.tagName === "BUTTON" && el.allText().includes("Undo")).length > 0;
+}}
+function hasUndoBar(card) {{
+  return card.findAll((el) => el.className.includes("tb-proposal-undo-timer")).length > 0;
+}}
+
+// 1. Historical applied proposal with expired ISO timestamp -> [Applied] only, zero Undo/timer
+const expiredIso = renderProposalCard(
+  {{ id: "p-iso-old", action: "save_want", title: "Dune", status: "applied", meta: {{ undo_expires_at: "2020-01-01T00:00:10.000000Z" }} }},
+  {{ onUndo: noopUndo, undoWindowMs: 10000 }},
+);
+assert.equal(expiredIso.dataset.state, "applied");
+assert.match(expiredIso.allText(), /Applied/);
+assert.equal(hasUndoButton(expiredIso), false);
+assert.equal(hasUndoBar(expiredIso), false);
+assert.equal(scheduled.length, 0);
+
+// 2. Historical applied proposal with expired epoch seconds & epoch ms -> omits Undo
+const expiredEpochSec = renderProposalCard(
+  {{ id: "p-sec-old", action: "save_want", title: "Solaris", status: "applied", meta: {{ undo_expires_at: 1700000000 }} }},
+  {{ onUndo: noopUndo }},
+);
+assert.equal(hasUndoButton(expiredEpochSec), false);
+assert.equal(hasUndoBar(expiredEpochSec), false);
+
+const expiredEpochMs = renderProposalCard(
+  {{ id: "p-ms-old", action: "save_want", title: "Arrival", status: "applied", meta: {{ undo_expires_at: 1700000000000 }} }},
+  {{ onUndo: noopUndo }},
+);
+assert.equal(hasUndoButton(expiredEpochMs), false);
+assert.equal(hasUndoBar(expiredEpochMs), false);
+assert.equal(scheduled.length, 0);
+
+// 3. Applied proposal with meta.undoable === false -> omits Undo even without undo_expires_at
+const nonUndoable = renderProposalCard(
+  {{ id: "p-no-undo", action: "start_trail", title: "Explore Sci-Fi", status: "applied", meta: {{ undoable: false }} }},
+  {{ onUndo: noopUndo }},
+);
+assert.equal(hasUndoButton(nonUndoable), false);
+assert.equal(scheduled.length, 0);
+
+// 4. Recently-applied proposal with future ISO timestamp (~4s remaining) -> shows Undo with remaining ms
+const futureIso = renderProposalCard(
+  {{ id: "p-iso-live", action: "save_want", title: "Hyperion", status: "applied", meta: {{ undo_expires_at: new Date(Date.now() + 4000).toISOString() }} }},
+  {{ onUndo: noopUndo, undoWindowMs: 10000 }},
+);
+assert.equal(hasUndoButton(futureIso), true);
+assert.equal(hasUndoBar(futureIso), true);
+const cssMs = Number.parseInt(futureIso.styleProps.get("--undo-ms") || "0", 10);
+assert.ok(cssMs > 1000 && cssMs <= 4500, `Expected remaining --undo-ms near 4000, got ${{cssMs}}`);
+assert.equal(scheduled.length, 1);
+assert.ok(scheduled[0] > 1000 && scheduled[0] <= 4500);
+
+// 5. Future epoch seconds (~3s remaining) and epoch ms (~5s remaining)
+const futureSec = renderProposalCard(
+  {{ id: "p-sec-live", action: "save_want", title: "Neuromancer", status: "applied", meta: {{ undo_expires_at: Math.floor(Date.now() / 1000) + 3 }} }},
+  {{ onUndo: noopUndo }},
+);
+assert.equal(hasUndoButton(futureSec), true);
+const secCssMs = Number.parseInt(futureSec.styleProps.get("--undo-ms") || "0", 10);
+assert.ok(secCssMs > 500 && secCssMs <= 3500, `Expected epoch sec remaining near 3000, got ${{secCssMs}}`);
+
+const futureMs = renderProposalCard(
+  {{ id: "p-ms-live", action: "save_want", title: "Snow Crash", status: "applied", meta: {{ undo_expires_at: Date.now() + 5000 }} }},
+  {{ onUndo: noopUndo }},
+);
+assert.equal(hasUndoButton(futureMs), true);
+const msCssMs = Number.parseInt(futureMs.styleProps.get("--undo-ms") || "0", 10);
+assert.ok(msCssMs > 2000 && msCssMs <= 5500, `Expected epoch ms remaining near 5000, got ${{msCssMs}}`);
+
+// 6. Applied proposal without meta.undo_expires_at retains base undoWindowMs
+const noMeta = renderProposalCard(
+  {{ id: "p-plain", action: "save_want", title: "Foundation", status: "applied" }},
+  {{ onUndo: noopUndo, undoWindowMs: 10000 }},
+);
+assert.equal(hasUndoButton(noMeta), true);
+assert.equal(noMeta.styleProps.get("--undo-ms"), "10000ms");
+
+// 7. setProposalState("applied") respects updated proposal.meta.undo_expires_at
+const batchProp = {{ id: "p-batch", action: "save_want", title: "Contact", status: "pending", meta: {{}} }};
+const batchCard = renderProposalCard(batchProp, {{ onUndo: noopUndo, undoWindowMs: 10000 }});
+assert.equal(batchCard.dataset.state, "ready");
+batchProp.meta.undo_expires_at = "2020-01-01T00:00:00Z";
+batchCard.setProposalState("applied");
+assert.equal(batchCard.dataset.state, "applied");
+assert.equal(hasUndoButton(batchCard), false);
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"advisor.js renderProposalCard expiry test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_pyproject_packages_toolbox_core_ui() -> None:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    text = pyproject.read_text(encoding="utf-8")
+    assert "toolbox_core.ui" in text
+    assert "package-data" in text
+    # Verify Python 3.12+ import works cleanly
+    assert sys.version_info >= (3, 12)

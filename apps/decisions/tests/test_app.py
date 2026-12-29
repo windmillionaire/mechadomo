@@ -101,11 +101,17 @@ def test_healthz_unauth_boundary_and_csrf_guard(tmp_path: Path) -> None:
 
     assert client.get("/healthz").json() == {"ok": True, "app": "decisions"}
 
-    me = client.get("/api/auth/me")
-    assert me.status_code == 200
-    body = me.json()
-    assert body["authenticated"] is False
-    assert "suite" not in body
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    pub_body = pub.json()
+    assert pub_body["app_key"] == "decisions"
+    assert "suite" not in pub_body
+    assert "user" not in pub_body
+
+    # Strict 401 on all bootstrap / session identity endpoints when unauthenticated
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = client.get(path)
+        assert resp.status_code == 401, f"{path} should return 401 when unauthenticated"
 
     assert client.get("/api/decisions").status_code == 401
 
@@ -1061,6 +1067,221 @@ def test_find_priority_tensions_covers_all_conflicting_priorities_and_clarify_en
     assert patched.status_code == 200
     remaining = [s for s in patched.json()["decision"]["scores"] if s["criterion_id"] == cid]
     assert remaining == []
+
+
+def test_toolbox_ui_assets_importmap_and_sw(tmp_path: Path) -> None:
+    import re
+
+    cfg = _make_settings(tmp_path)
+    app = create_decisions_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+
+    home = client.get("/")
+    assert home.status_code == 200
+    html = home.text
+    assert "?v=" not in html
+    assert '<script type="importmap">' in html
+    assert '"toolbox-ui"' in html
+
+    ui_asset_match = re.search(r'/_toolbox/ui/v/[0-9a-f]+/ui\.js', html)
+    assert ui_asset_match is not None
+    ui_resp = client.get(ui_asset_match.group(0))
+    assert ui_resp.status_code == 200
+    assert "immutable" in (ui_resp.headers.get("cache-control") or "")
+
+    app_asset_match = re.search(r'/static/v/[0-9a-f]+/app\.js', html)
+    assert app_asset_match is not None
+    app_resp = client.get(app_asset_match.group(0))
+    assert app_resp.status_code == 200
+    assert "immutable" in (app_resp.headers.get("cache-control") or "")
+
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+    assert "sw-runtime.js" in sw.text
+    assert "decisions" in sw.text
+
+
+def test_proposal_apply_10s_undo_batch_and_expiry(tmp_path: Path) -> None:
+    import time
+
+    create_prop = {
+        "title": "Start Laptop Upgrade Decision",
+        "action": "create_decision",
+        "summary": "Create a new guided decision with two starter options.",
+        "payload": {
+            "title": "Laptop Upgrade",
+            "mode": "quick",
+            "options": [{"title": "Keep current laptop"}, {"title": "Buy new M4"}],
+            "criteria": [{"name": "Battery Life", "weight": 4}],
+        },
+    }
+    mutate_prop = {
+        "title": "Add Refurbished Option",
+        "action": "manage_options",
+        "summary": "Add a lower-cost middle option.",
+        "payload": {"add": [{"title": "Buy certified refurb"}]},
+    }
+    coach = FakeCoachRunner(
+        chunks=[
+            "Here are two starter proposals:\n```decisions-proposal\n"
+            + json.dumps(create_prop)
+            + "\n```\n```decisions-proposal\n"
+            + json.dumps(mutate_prop)
+            + "\n```"
+        ]
+    )
+    client = _client_authed(tmp_path, coach=coach)
+
+    # First verify create_decision apply + 10s compensating Undo deletes the created decision
+    th = client.post("/api/advisor/threads", json={"title": "Undo test"}).json()["thread"]
+    sse = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Help me decide on a laptop"})
+    assert sse.status_code == 200
+    thread_data = client.get(f"/api/advisor/threads/{th['id']}").json()
+    props = thread_data["proposals"]
+    assert len(props) == 2
+    p_create, p_mutate = props[0], props[1]
+
+    applied = client.post(f"/api/advisor/proposals/{p_create['id']}/apply")
+    assert applied.status_code == 200
+    applied_body = applied.json()
+    assert applied_body["undoable"] is True
+    created_dec_id = applied_body["result"]["decision"]["id"]
+    assert client.get(f"/api/decisions/{created_dec_id}").status_code == 200
+
+    undone = client.post(f"/api/advisor/proposals/{p_create['id']}/undo")
+    assert undone.status_code == 200
+    assert undone.json()["proposal"]["status"] == "undone"
+    assert client.get(f"/api/decisions/{created_dec_id}").status_code == 404
+
+    # Batch dismiss remaining proposal
+    batch_dis = client.post("/api/advisor/proposals/dismiss", json={"proposal_ids": [p_mutate["id"]]})
+    assert batch_dis.status_code == 200
+    assert batch_dis.json()["count"] == 1
+
+    # Verify bundle-restore Undo on an existing decision + batch-apply
+    existing_dec = client.post(
+        "/api/decisions",
+        json={"title": "Original Title", "mode": "quick", "options": [{"title": "Opt 1"}]},
+    ).json()["decision"]
+
+    coach2 = FakeCoachRunner(
+        chunks=[
+            "Updates:\n```decisions-proposal\n"
+            + json.dumps(
+                {
+                    "title": "Rename Decision",
+                    "action": "update_frame",
+                    "payload": {"title": "Renamed Title"},
+                }
+            )
+            + "\n```\n```decisions-proposal\n"
+            + json.dumps(
+                {
+                    "title": "Add Option 2",
+                    "action": "manage_options",
+                    "payload": {"add": [{"title": "Opt 2"}]},
+                }
+            )
+            + "\n```"
+        ]
+    )
+    cfg_short = _make_settings(tmp_path / "short_undo")
+    app_short = create_decisions_app(cfg_short, coach_runner=coach2, proposal_undo_window_seconds=10.0)
+    c2 = TestClient(app_short, base_url="http://127.0.0.1:8170")
+    assert c2.post("/api/auth/dev").status_code == 200
+    dec2 = c2.post(
+        "/api/decisions",
+        json={"title": "Original Title", "mode": "quick", "options": [{"title": "Opt 1"}]},
+    ).json()["decision"]
+    th2 = c2.post("/api/advisor/threads", json={"title": "Batch test", "decision_id": dec2["id"]}).json()["thread"]
+    c2.post(f"/api/advisor/threads/{th2['id']}/chat", json={"message": "Update board", "decision_id": dec2["id"]})
+    props2 = c2.get(f"/api/advisor/threads/{th2['id']}").json()["proposals"]
+    assert len(props2) == 2
+
+    batch_app = c2.post(
+        "/api/advisor/proposals/batch-apply",
+        json={"proposal_ids": [props2[0]["id"], props2[1]["id"]]},
+    )
+    assert batch_app.status_code == 200
+    assert batch_app.json()["count"] == 2
+    after_batch = c2.get(f"/api/decisions/{dec2['id']}").json()["decision"]
+    assert after_batch["title"] == "Renamed Title"
+    assert len(after_batch["options"]) == 2
+
+    # Undo the second proposal (restores options back to 1!)
+    undo_opt = c2.post(f"/api/advisor/proposals/{props2[1]['id']}/undo")
+    assert undo_opt.status_code == 200
+    assert len(undo_opt.json()["result"]["decision"]["options"]) == 1
+
+    # Verify 409 when undo window expires
+    cfg_exp = _make_settings(tmp_path / "exp_undo")
+    app_exp = create_decisions_app(cfg_exp, coach_runner=coach2, proposal_undo_window_seconds=0.05)
+    c3 = TestClient(app_exp, base_url="http://127.0.0.1:8170")
+    assert c3.post("/api/auth/dev").status_code == 200
+    dec3 = c3.post("/api/decisions", json={"title": "Exp Test", "mode": "quick"}).json()["decision"]
+    th3 = c3.post("/api/advisor/threads", json={"title": "Exp", "decision_id": dec3["id"]}).json()["thread"]
+    c3.post(f"/api/advisor/threads/{th3['id']}/chat", json={"message": "Update", "decision_id": dec3["id"]})
+    p_exp = c3.get(f"/api/advisor/threads/{th3['id']}").json()["proposals"][0]
+    assert c3.post(f"/api/advisor/proposals/{p_exp['id']}/apply").status_code == 200
+    time.sleep(0.08)
+    expired = c3.post(f"/api/advisor/proposals/{p_exp['id']}/undo")
+    assert expired.status_code == 409
+    assert existing_dec["id"]
+
+
+def test_decisions_extract_autofill_endpoint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    cfg = replace(_make_settings(tmp_path), gemini_api_key="test-gemini-key")
+    app = create_decisions_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+
+    # Unauthenticated returns 401
+    assert client.post("/api/decisions/extract", json={"text": "Offer A vs B"}).status_code == 401
+
+    assert client.post("/api/auth/dev").status_code == 200
+
+    def fake_extract(**kwargs: Any) -> dict[str, Any]:
+        assert "Offer A" in kwargs.get("text", "")
+        return {
+            "title": "Choose between Job Offer A and Staying",
+            "mode": "deep",
+            "reversibility": "costly",
+            "core_question": "Does the extra scope outweigh the commute?",
+            "deadline": "2026-06-15",
+            "brain_dump": "Offer A pays 15% more with a 35-minute commute.",
+            "options": [{"title": "Accept Offer A"}, {"title": "Stay in current role"}],
+            "criteria": [{"name": "Daily Commute", "weight": 5, "is_dealbreaker": False}],
+            "parked": [{"kind": "worry", "text": "Will the new manager be supportive?"}],
+        }
+
+    monkeypatch.setattr("toolbox_core.gemini_extract.extract_structured_json", fake_extract)
+
+    res = client.post("/api/decisions/extract", json={"text": "Offer A pays 15% more..."})
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True
+    fields = body["fields"]
+    assert fields["title"] == "Choose between Job Offer A and Staying"
+    assert fields["mode"] == "deep"
+    assert fields["reversibility"] == "costly"
+    assert len(fields["options"]) == 2
+    assert len(fields["criteria"]) == 1
+    assert len(fields["parked"]) == 1
+
+
+def test_decisions_agent_runner_inherits_shared_kernel(tmp_path: Path) -> None:
+    from app.agent_runner import DecisionsAgentRunner
+    from toolbox_core.agent_runner import ToolboxAgentRunner
+
+    cfg = _make_settings(tmp_path)
+    runner = DecisionsAgentRunner(cfg)
+    assert isinstance(runner, ToolboxAgentRunner)
+    assert runner.enable_feedback is True
+    assert runner.write_manifest is True
+    assert runner.proposal_fence_tag == "decisions-proposal"
+
 
 
 

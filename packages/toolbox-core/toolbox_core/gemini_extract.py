@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import inspect
 import json
 import logging
 import mimetypes
+import os
 import re
 import time
+from collections.abc import Callable, Mapping
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
 import requests
+from fastapi import Depends, FastAPI, HTTPException, Request
 
 logger = logging.getLogger("toolbox_core.gemini_extract")
 
@@ -65,6 +70,7 @@ __all__ = [
     "SUPPORTED_MEDIA_MIMES",
     "extract_structured_json",
     "prepare_media_part",
+    "register_extract_endpoint",
     "resolve_media_mime",
 ]
 
@@ -400,3 +406,232 @@ def extract_structured_json(
         ) from exc
 
     return _extract_response_json_dict(body)
+
+
+def _call_with_optional_user(fn: Callable[..., Any], *args: Any) -> Any:
+    sig = inspect.signature(fn)
+    params = list(sig.parameters.values())
+    positional = [
+        p
+        for p in params
+        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+    ]
+    has_varargs = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+    if has_varargs:
+        return fn(*args)
+    return fn(*args[: len(positional)])
+
+
+async def _parse_multipart_stdlib(request: Request) -> tuple[str, str, bytes | None, str, str]:
+    """Stdlib multipart/form-data fallback when ``python-multipart`` is not installed."""
+    from email.parser import BytesParser
+    from email.policy import default as email_default_policy
+
+    raw_body = await request.body()
+    content_type = request.headers.get("content-type") or ""
+    header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+    msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+
+    text = ""
+    url = ""
+    media_bytes: bytes | None = None
+    mime_type = ""
+    filename = ""
+    if msg.is_multipart():
+        for part in msg.iter_parts():
+            disp_name = (part.get_param("name", header="content-disposition") or "").strip().lower()
+            part_filename = part.get_filename() or ""
+            payload = part.get_payload(decode=True) or b""
+            if part_filename or disp_name in {"file", "image", "media"}:
+                if media_bytes is None and payload:
+                    media_bytes = payload
+                    mime_type = part.get_content_type() or ""
+                    filename = part_filename
+            elif disp_name == "text":
+                text = payload.decode("utf-8", errors="replace").strip()
+            elif disp_name == "url":
+                url = payload.decode("utf-8", errors="replace").strip()
+    return text, url, media_bytes, mime_type, filename
+
+
+async def _parse_extract_request(
+    request: Request,
+    *,
+    max_bytes: int,
+) -> tuple[str, bytes | None, str, str]:
+    content_type = (request.headers.get("content-type") or "").lower()
+    text = ""
+    url = ""
+    media_bytes: bytes | None = None
+    mime_type = ""
+    filename = ""
+
+    if "application/json" in content_type or not content_type:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if not isinstance(body, Mapping):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+        text = str(body.get("text") or "").strip()
+        url = str(body.get("url") or "").strip()
+        raw_b64 = body.get("media_base64")
+        if isinstance(raw_b64, str) and raw_b64.strip():
+            try:
+                media_bytes = base64.b64decode(raw_b64.strip(), validate=True)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail="Invalid base64 media payload.") from exc
+            mime_type = str(body.get("mime_type") or "").strip()
+            filename = str(body.get("filename") or "").strip()
+    elif "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            text = str(form.get("text") or "").strip()
+            url = str(form.get("url") or "").strip()
+            upload = form.get("file") or form.get("image") or form.get("media")
+            if upload is not None and hasattr(upload, "read"):
+                media_bytes = await upload.read()
+                mime_type = str(getattr(upload, "content_type", "") or "")
+                filename = str(getattr(upload, "filename", "") or "")
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" in str(exc):
+                if "multipart/form-data" in content_type:
+                    text, url, media_bytes, mime_type, filename = await _parse_multipart_stdlib(request)
+                else:
+                    from urllib.parse import parse_qs
+
+                    raw_qs = (await request.body()).decode("utf-8", errors="replace")
+                    parsed_qs = parse_qs(raw_qs, keep_blank_values=False)
+                    text = (parsed_qs.get("text") or [""])[0].strip()
+                    url = (parsed_qs.get("url") or [""])[0].strip()
+            else:
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+    else:
+        raise HTTPException(
+            status_code=415,
+            detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
+        )
+
+    if media_bytes is not None and len(media_bytes) > max_bytes:
+        limit_mib = max(1, round(max_bytes / (1024 * 1024)))
+        raise HTTPException(
+            status_code=413,
+            detail=f"File is too large for extraction ({limit_mib} MiB max).",
+        )
+
+    if url:
+        if not url.lower().startswith(("http://", "https://")):
+            raise HTTPException(status_code=400, detail="URL must start with http:// or https://.")
+        text = f"{text}\n\nReference URL: {url}".strip() if text else f"Reference URL: {url}"
+
+    if not text and not media_bytes:
+        raise HTTPException(
+            status_code=400,
+            detail="Provide text, a URL, or an image/PDF to extract.",
+        )
+
+    return text, media_bytes, mime_type, filename
+
+
+def register_extract_endpoint(
+    app: FastAPI,
+    path: str,
+    *,
+    schema: dict[str, Any],
+    system_prompt: str | Callable[..., str],
+    get_current_user: Callable[..., Any],
+    model: str | Callable[[], str] | None = None,
+    postprocess: Callable[..., dict[str, Any]] | None = None,
+    api_key: str | None = None,
+    api_key_getter: Callable[[], str] | None = None,
+    timeout: float = 45.0,
+    temperature: float = 0.1,
+    max_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
+    max_image_dim: int = DEFAULT_MAX_IMAGE_DIM,
+    thinking_level: str | None = "LOW",
+    max_retries: int = 1,
+) -> Callable[..., Any]:
+    """Register a standard multimodal ``🤖 Autofill | Manual`` extraction route on ``app``.
+
+    Accepts either ``application/json`` (``{text, url}``) or ``multipart/form-data``
+    (``file``/``image``/``media`` plus optional ``text``/``url``), delegates media conversion
+    (EXIF/HEIC/PDF) and structured JSON extraction to :func:`extract_structured_json`, and
+    returns ``{"ok": True, "fields": {...}, "warnings": [...], "model": "..."}``.
+    """
+
+    user_dep = Depends(get_current_user)
+
+    @app.post(path)
+    async def _extract_endpoint(
+        request: Request,
+        user: Any = user_dep,
+    ) -> dict[str, Any]:
+        if user is None:
+            raise HTTPException(status_code=401, detail="Sign in required.")
+
+        text, media_bytes, mime_type, filename = await _parse_extract_request(
+            request,
+            max_bytes=max_bytes,
+        )
+
+        resolved_key = (
+            str(api_key_getter() or "").strip()
+            if callable(api_key_getter)
+            else ((api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip())
+        )
+        resolved_model = (
+            str(model() or "").strip()
+            if callable(model)
+            else ((model or "").strip() or DEFAULT_GEMINI_MODEL)
+        )
+        resolved_prompt = (
+            str(_call_with_optional_user(system_prompt, user) or "")
+            if callable(system_prompt)
+            else str(system_prompt)
+        )
+
+        try:
+            raw_fields = await asyncio.to_thread(
+                extract_structured_json,
+                api_key=resolved_key,
+                system_prompt=resolved_prompt,
+                response_schema=schema,
+                text=text,
+                media_bytes=media_bytes,
+                mime_type=mime_type,
+                filename=filename,
+                model=resolved_model,
+                timeout=timeout,
+                temperature=temperature,
+                max_bytes=max_bytes,
+                max_image_dim=max_image_dim,
+                thinking_level=thinking_level,
+                max_retries=max_retries,
+            )
+        except ExtractionError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        warnings: list[str] = []
+        fields: dict[str, Any] = dict(raw_fields)
+        if postprocess is not None:
+            processed = _call_with_optional_user(postprocess, raw_fields, user)
+            if isinstance(processed, Mapping):
+                if (
+                    isinstance(processed.get("fields"), Mapping)
+                    and set(processed.keys()).issubset({"ok", "fields", "warnings", "redactions", "model"})
+                ):
+                    fields = dict(processed["fields"])
+                    raw_warnings = processed.get("warnings")
+                    if isinstance(raw_warnings, list):
+                        warnings = [str(w) for w in raw_warnings if str(w).strip()]
+                else:
+                    fields = dict(processed)
+
+        return {
+            "ok": True,
+            "fields": fields,
+            "warnings": warnings,
+            "model": resolved_model,
+        }
+
+    return _extract_endpoint

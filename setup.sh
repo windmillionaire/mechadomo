@@ -10,6 +10,20 @@ supported_python() {
         >/dev/null 2>&1
 }
 
+find_supported_python() {
+    CANDIDATES="python3.14 python3.13 python3.12 python3 python"
+    if [ -n "${1:-}" ]; then
+        CANDIDATES="python${1} $CANDIDATES"
+    fi
+    for CANDIDATE in $CANDIDATES; do
+        if command -v "$CANDIDATE" >/dev/null 2>&1 && supported_python "$CANDIDATE"; then
+            printf '%s\n' "$CANDIDATE"
+            return 0
+        fi
+    done
+    return 1
+}
+
 if [ ! -x "$VENV_PYTHON" ]; then
     printf '%s\n' "Preparing Personal Toolbox Python environment..." >&2
     PYTHON_PIN=""
@@ -18,22 +32,20 @@ if [ ! -x "$VENV_PYTHON" ]; then
     fi
     if command -v uv >/dev/null 2>&1; then
         if [ -n "$PYTHON_PIN" ]; then
-            uv venv --python "$PYTHON_PIN" "$REPO_ROOT/.venv" >&2
+            if ! uv venv --python "$PYTHON_PIN" "$REPO_ROOT/.venv" >&2; then
+                FALLBACK_PYTHON=$(find_supported_python "$PYTHON_PIN" || true)
+                if [ -n "$FALLBACK_PYTHON" ]; then
+                    printf '%s\n' "[i] Python $PYTHON_PIN unavailable via uv; falling back to $FALLBACK_PYTHON." >&2
+                    uv venv --python "$FALLBACK_PYTHON" "$REPO_ROOT/.venv" >&2
+                else
+                    uv venv "$REPO_ROOT/.venv" >&2
+                fi
+            fi
         else
             uv venv "$REPO_ROOT/.venv" >&2
         fi
     else
-        BOOTSTRAP_PYTHON=""
-        CANDIDATES="python3.14 python3.13 python3.12 python3 python"
-        if [ -n "$PYTHON_PIN" ]; then
-            CANDIDATES="python${PYTHON_PIN} $CANDIDATES"
-        fi
-        for CANDIDATE in $CANDIDATES; do
-            if command -v "$CANDIDATE" >/dev/null 2>&1 && supported_python "$CANDIDATE"; then
-                BOOTSTRAP_PYTHON="$CANDIDATE"
-                break
-            fi
-        done
+        BOOTSTRAP_PYTHON=$(find_supported_python "$PYTHON_PIN" || true)
 
         if [ -z "$BOOTSTRAP_PYTHON" ]; then
             printf '%s\n' \

@@ -956,6 +956,115 @@ class Database:
             )
         return self.get_org(user_id, org_id)
 
+    def delete_org_audit(self, user_id: str, audit_id: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM org_audits WHERE id = ? AND user_id = ?", (audit_id, user_id)
+            )
+            return cur.rowcount > 0
+
+    def restore_org_snapshot(
+        self, user_id: str, org_id: str, snapshot: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            existing = conn.execute(
+                "SELECT id FROM organizations WHERE id = ? AND user_id = ?", (org_id, user_id)
+            ).fetchone()
+            if not existing:
+                return None
+            cb_id = snapshot.get("cause_bucket_id") or None
+            if cb_id is not None:
+                found_cb = conn.execute(
+                    "SELECT id FROM cause_buckets WHERE id = ? AND user_id = ?", (cb_id, user_id)
+                ).fetchone()
+                if not found_cb:
+                    cb_id = None
+            conn.execute(
+                """
+                UPDATE organizations
+                SET name = ?, ein = ?, cause_bucket_id = ?, status = ?, verdict = ?,
+                    city = ?, state = ?, website = ?, summary_notes = ?,
+                    last_reviewed_at = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (
+                    str(snapshot.get("name") or "")[:160],
+                    normalize_ein(snapshot.get("ein")),
+                    cb_id,
+                    str(snapshot.get("status") or "active")
+                    if str(snapshot.get("status") or "active") in VALID_ORG_STATUSES
+                    else "active",
+                    str(snapshot.get("verdict") or "unreviewed")
+                    if str(snapshot.get("verdict") or "unreviewed") in VALID_VERDICTS
+                    else "unreviewed",
+                    str(snapshot.get("city") or "")[:80],
+                    str(snapshot.get("state") or "")[:16],
+                    str(snapshot.get("website") or "")[:240],
+                    str(snapshot.get("summary_notes") or "")[:2000],
+                    str(snapshot.get("last_reviewed_at") or ""),
+                    utc_now_iso(),
+                    org_id,
+                    user_id,
+                ),
+            )
+        return self.get_org(user_id, org_id)
+
+    def snapshot_causes_and_assignments(self, user_id: str) -> dict[str, Any]:
+        with self._conn() as conn:
+            self._ensure_user_defaults_conn(conn, user_id)
+            causes = [
+                dict(r)
+                for r in conn.execute(
+                    "SELECT id, slug, name, target_pct, color, description, sort_order, created_at "
+                    "FROM cause_buckets WHERE user_id = ? ORDER BY sort_order ASC, name ASC",
+                    (user_id,),
+                ).fetchall()
+            ]
+            org_causes = {
+                r["id"]: r["cause_bucket_id"]
+                for r in conn.execute(
+                    "SELECT id, cause_bucket_id FROM organizations WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            }
+            return {"causes": causes, "org_causes": org_causes}
+
+    def restore_causes_and_assignments(self, user_id: str, snapshot: dict[str, Any]) -> None:
+        causes = snapshot.get("causes") or []
+        org_causes = snapshot.get("org_causes") or {}
+        now = utc_now_iso()
+        with self._conn() as conn:
+            conn.execute("UPDATE organizations SET cause_bucket_id = NULL WHERE user_id = ?", (user_id,))
+            conn.execute("DELETE FROM cause_buckets WHERE user_id = ?", (user_id,))
+            for c in causes:
+                if not isinstance(c, dict) or not c.get("id") or not c.get("slug"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO cause_buckets
+                    (id, user_id, slug, name, target_pct, color, description, sort_order, created_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(c["id"]),
+                        user_id,
+                        str(c["slug"]),
+                        str(c.get("name") or c["slug"])[:80],
+                        float(c.get("target_pct") or 0.0),
+                        str(c.get("color") or "#4a6318"),
+                        str(c.get("description") or "")[:400],
+                        int(c.get("sort_order") or 100),
+                        str(c.get("created_at") or now),
+                    ),
+                )
+            valid_ids = {str(c["id"]) for c in causes if isinstance(c, dict) and c.get("id")}
+            for oid, cid in org_causes.items():
+                target_cid = str(cid) if cid and str(cid) in valid_ids else None
+                conn.execute(
+                    "UPDATE organizations SET cause_bucket_id = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                    (target_cid, now, str(oid), user_id),
+                )
+
     def add_org_document(
         self,
         user_id: str,
@@ -1855,6 +1964,36 @@ class Database:
                         p["status"] = status
                         if result_note:
                             p["result_note"] = result_note
+                        changed = True
+                if changed:
+                    conn.execute(
+                        "UPDATE advisor_messages SET proposals_json = ? WHERE id = ?",
+                        (json.dumps(props), r["id"]),
+                    )
+                    return True
+        return False
+
+    def replace_proposal(self, user_id: str, proposal_id: str, updated_proposal: dict[str, Any]) -> bool:
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.proposals_json FROM advisor_messages m
+                JOIN advisor_threads t ON t.id = m.thread_id
+                WHERE t.user_id = ? AND m.proposals_json LIKE ?
+                """,
+                (user_id, f"%{proposal_id}%"),
+            ).fetchall()
+            for r in rows:
+                try:
+                    props = json.loads(r["proposals_json"] or "[]")
+                except json.JSONDecodeError:
+                    continue
+                changed = False
+                for idx, p in enumerate(props):
+                    if p.get("id") == proposal_id:
+                        merged = dict(updated_proposal)
+                        merged["id"] = proposal_id
+                        props[idx] = merged
                         changed = True
                 if changed:
                     conn.execute(

@@ -1,5 +1,6 @@
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=17";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=17";
+import { disableAutofill as sharedDisableAutofill, tbIcon } from "toolbox-ui";
+import { formatDateRange, formatMoney, formatPlainDate } from "./dates.js";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "./map_view.js";
 import {
   flashCopyButtonState,
   flashTemporaryLabel,
@@ -9,15 +10,7 @@ import {
   formatTimeSlotLabel,
   makeRobotIcon,
   makeUiIcon,
-} from "/static/travel_utils.js?v=17";
-
-const NO_AUTOFILL_ATTRS = Object.freeze({
-  autocomplete: "off",
-  "data-1p-ignore": "true",
-  "data-lpignore": "true",
-  "data-bwignore": "true",
-  "data-form-type": "other",
-});
+} from "./travel_utils.js";
 
 const SKIP_AUTOFILL_INPUT_TYPES = new Set([
   "hidden",
@@ -34,14 +27,13 @@ const SKIP_AUTOFILL_INPUT_TYPES = new Set([
 function disableAutofill(node, attrs = {}) {
   if (!node || attrs?.["data-auth-form"] === "true") return node;
   const tag = node.tagName?.toLowerCase();
-  if (tag === "form") {
-    node.setAttribute("autocomplete", "off");
-  } else if (tag === "textarea") {
-    for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) node.setAttribute(k, v);
-  } else if (tag === "input") {
+  if (tag === "form" || tag === "textarea") {
+    return sharedDisableAutofill(node);
+  }
+  if (tag === "input") {
     const inputType = String(attrs?.type || "text").toLowerCase();
     if (!SKIP_AUTOFILL_INPUT_TYPES.has(inputType)) {
-      for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) node.setAttribute(k, v);
+      return sharedDisableAutofill(node);
     }
   }
   return node;
@@ -68,7 +60,7 @@ function el(tag, attrs = {}, ...children) {
 export function makeCopyTagButton({ value, display, ariaLabel, toastLabel = "", callbacks, className = "tag-chip copyable-chip" }) {
   const clean = String(value || "").trim();
   if (!clean) return null;
-  const icon = el("span", { className: "copy-chip-icon", "aria-hidden": "true", textContent: "⧉" });
+  const icon = el("span", { className: "copy-chip-icon", "aria-hidden": "true" }, tbIcon("copy", "sm"));
   const btn = el("button", {
     type: "button",
     className,
@@ -81,7 +73,10 @@ export function makeCopyTagButton({ value, display, ariaLabel, toastLabel = "", 
   btn.addEventListener("click", async () => {
     const ok = callbacks?.copyValue ? await callbacks.copyValue(clean, toastLabel) : false;
     flashCopyButtonState(btn, ok);
-    flashTemporaryLabel(icon, ok ? "✓" : "!", 1500);
+    icon.replaceChildren(tbIcon(ok ? "check" : "alert", "sm"));
+    window.setTimeout(() => {
+      if (icon.isConnected) icon.replaceChildren(tbIcon("copy", "sm"));
+    }, 1500);
   });
   return btn;
 }
@@ -102,15 +97,15 @@ export function makeCopyAddressButton({ value, display = "", label = "address", 
   btn.addEventListener("click", async () => {
     const ok = callbacks?.copyValue ? await callbacks.copyValue(clean, label) : false;
     flashCopyButtonState(btn, ok);
-    flashTemporaryLabel(badge, ok ? "Copied ✓" : "Failed", 1500);
+    flashTemporaryLabel(badge, ok ? "Copied" : "Failed", 1500);
   });
   return btn;
 }
 
 const VOTE_DEFS = [
-  { key: "yes", icon: "👍", label: "Yes" },
-  { key: "maybe", icon: "🤔", label: "Maybe" },
-  { key: "no", icon: "👎", label: "No" },
+  { key: "yes", label: "Yes", short: "Yes" },
+  { key: "maybe", label: "Maybe", short: "Maybe" },
+  { key: "no", label: "No", short: "No" },
 ];
 
 export function renderVoteControls({ approvals = [], currentUser, onVote, compact = false }) {
@@ -126,8 +121,8 @@ export function renderVoteControls({ approvals = [], currentUser, onVote, compac
     const active = myVote === def.key;
     const count = counts[def.key];
     const text = compact
-      ? `${def.icon}${count ? ` ${count}` : ""}`
-      : `${def.icon} ${def.label}${count ? ` (${count})` : ""}`;
+      ? `${def.short}${count ? ` ${count}` : ""}`
+      : `${def.label}${count ? ` (${count})` : ""}`;
     group.append(
       el("button", {
         type: "button",
@@ -149,9 +144,9 @@ export function renderVoteSummary(approvals = [], { emptyText = "No votes yet" }
     buckets[v].push(a.user_name || a.user_email);
   }
   const parts = [];
-  if (buckets.yes.length) parts.push(`👍 ${buckets.yes.join(", ")}`);
-  if (buckets.maybe.length) parts.push(`🤔 ${buckets.maybe.join(", ")}`);
-  if (buckets.no.length) parts.push(`👎 ${buckets.no.join(", ")}`);
+  if (buckets.yes.length) parts.push(`Yes: ${buckets.yes.join(", ")}`);
+  if (buckets.maybe.length) parts.push(`Maybe: ${buckets.maybe.join(", ")}`);
+  if (buckets.no.length) parts.push(`No: ${buckets.no.join(", ")}`);
   return el("div", {
     className: "approvers-line",
     textContent: parts.length ? parts.join(" · ") : emptyText,
@@ -194,7 +189,7 @@ export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }
     }
     box.append(presetRow);
   }
-  const input = el("input", { type: "text", placeholder, maxlength: 500, ...NO_AUTOFILL_ATTRS });
+  const input = el("input", { type: "text", placeholder, maxlength: 500 });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Escape") {
       event.stopPropagation();
@@ -215,8 +210,8 @@ export function renderQuickAskBox({ placeholder, presets = [], onAsk, onCancel }
     },
   },
     input,
-    el("button", { type: "submit", className: "primary-btn small btn-ai" }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
-    el("button", { type: "button", className: "ghost-btn small", textContent: "Cancel", onClick: onCancel }),
+    el("button", { type: "submit", className: "btn btn-primary btn-sm btn-ai" }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
+    el("button", { type: "button", className: "btn btn-ghost btn-sm", textContent: "Cancel", onClick: onCancel }),
   );
   box.append(form);
   setTimeout(() => input.focus(), 0);
@@ -254,7 +249,7 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
     }
     box.append(list);
   }
-  const input = el("input", { type: "text", placeholder, maxlength: 1000, ...NO_AUTOFILL_ATTRS });
+  const input = el("input", { type: "text", placeholder, maxlength: 1000 });
   input.addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
       if (event.isComposing || event.keyCode === 229) {
@@ -279,11 +274,11 @@ function renderCommentsBlock({ comments, currentUser, onSubmit, onDelete, onAskA
     },
   },
     input,
-    el("button", { type: "submit", className: "ghost-btn small", textContent: "Post" }),
+    el("button", { type: "submit", className: "btn btn-sm", textContent: "Post" }),
     onAskAI
       ? el("button", {
           type: "button",
-          className: "ghost-btn small btn-ai",
+          className: "btn btn-ai btn-sm",
           title: "Send this directly to the AI with board context",
           onClick: () => {
             const txt = input.value.trim();
@@ -476,13 +471,13 @@ export function renderStageBoard(container, state, callbacks) {
       el("div", { className: "stage-header-actions" },
         el("button", {
           type: "button",
-          className: "primary-btn small btn-ai",
+          className: "btn btn-primary btn-sm btn-ai",
           onClick: () => callbacks.openGenerateArtifact({ stage, templateType: stageMeta.defaultTemplate }),
         }, makeRobotIcon(), el("span", { textContent: "Generate Board" })),
         isAdmin
           ? el("button", {
               type: "button",
-              className: "ghost-btn small",
+              className: "btn btn-sm",
               textContent: "+ Save Manual Decision",
               onClick: () => callbacks.openDecisionDialog({ stage }),
             })
@@ -532,12 +527,11 @@ export function renderStageBoard(container, state, callbacks) {
           isAdmin
             ? el("button", {
                 type: "button",
-                className: "text-btn",
+                className: "btn-icon btn-icon-ghost",
                 title: "Edit stop",
                 "aria-label": `Edit ${leg.name}`,
-                textContent: "✎",
                 onClick: () => callbacks.openLegDialog(leg),
-              })
+              }, tbIcon("edit", "sm"))
             : null,
         ),
       );
@@ -546,7 +540,7 @@ export function renderStageBoard(container, state, callbacks) {
       legRow.append(
         el("button", {
           type: "button",
-          className: "ghost-btn small",
+          className: "btn btn-sm",
           textContent: "+ Add Stop",
           onClick: () => callbacks.openLegDialog(null),
         }),
@@ -581,20 +575,20 @@ export function renderStageBoard(container, state, callbacks) {
         dec.estimated_cost ? el("span", { className: "tag-chip num", textContent: formatMoney(dec.estimated_cost, dec.currency) }) : null,
         mapUrl ? el("a", { className: "tag-chip", href: mapUrl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Google Maps" }), makeUiIcon("arrow-up-right")) : null,
         dec.booking_url ? el("a", { className: "tag-chip", href: dec.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
-        dec.attachment_filename ? el("a", { className: "tag-chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(dec.attachment_filename)}`, target: "_blank", textContent: `📎 ${dec.attachment_filename}` }) : null,
+        dec.attachment_filename ? el("a", { className: "tag-chip", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(dec.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: dec.attachment_filename })) : null,
       );
       strip.append(
         el("article", { className: "decision-banner" },
           el("div", {},
-            el("div", {}, el("strong", { textContent: `✓ Decided: ${dec.title}` })),
+            el("div", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("strong", { textContent: `Decided: ${dec.title}` })),
             dec.summary ? el("div", { className: "muted-small", textContent: dec.summary }) : null,
             det.address ? makeCopyAddressButton({ value: det.address, label: "address", callbacks }) : null,
             meta,
           ),
           isAdmin
             ? el("div", { className: "stage-header-actions" },
-                el("button", { type: "button", className: "ghost-btn small", textContent: "Edit", onClick: () => callbacks.openDecisionDialog({ decision: dec }) }),
-                el("button", { type: "button", className: "ghost-btn small danger", textContent: "Unlock", onClick: () => callbacks.deleteDecision(dec.id) }),
+                el("button", { type: "button", className: "btn btn-sm", textContent: "Edit", onClick: () => callbacks.openDecisionDialog({ decision: dec }) }),
+                el("button", { type: "button", className: "btn btn-danger-ghost btn-sm", textContent: "Unlock", onClick: () => callbacks.deleteDecision(dec.id) }),
               )
             : null,
         ),
@@ -628,7 +622,7 @@ export function renderStageBoard(container, state, callbacks) {
         ),
         el("button", {
           type: "button",
-          className: "primary-btn small btn-ai",
+          className: "btn btn-primary btn-sm btn-ai",
           onClick: () => callbacks.openGenerateArtifact({ stage, templateType: stageMeta.defaultTemplate }),
         }, makeRobotIcon(), el("span", { textContent: "Generate Board" })),
       ),
@@ -666,20 +660,19 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       hasMap
         ? el("button", {
             type: "button",
-            className: "ghost-btn small",
-            textContent: viewMode === "map" ? "☰ Cards" : "🗺 Map",
+            className: "btn btn-sm",
             onClick: () => callbacks.toggleViewMode(viewMode === "map" ? "list" : "map"),
-          })
+          }, tbIcon(viewMode === "map" ? "grid" : "pin", "sm"), el("span", { textContent: viewMode === "map" ? "Cards" : "Map" }))
         : null,
       el("button", {
         type: "button",
-        className: "ghost-btn small btn-ai",
+        className: "btn btn-ai btn-sm",
         title: "Refine board with AI",
         onClick: () => callbacks.openGenerateArtifact({ artifact }),
       }, makeRobotIcon(), el("span", { textContent: "Refine" })),
       el("button", {
         type: "button",
-        className: "ghost-btn small btn-ai",
+        className: "btn btn-ai btn-sm",
         title: "Have the AI refine this board based on everyone's votes and comments",
         onClick: () => callbacks.sendQuickPrompt(
           `Update the board "${artifact.title}" (artifacts/${artifact.slug}/data.json) in place based on our current Yes/Maybe/No votes and comments in trip_state.json: drop or replace any "No" options with better alternatives, address questions raised in comments, and preserve the existing option IDs for options you keep.`,
@@ -689,7 +682,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       tpl !== "day_plan_proposal"
         ? el("button", {
             type: "button",
-            className: "ghost-btn small",
+            className: "btn btn-sm",
             textContent: tpl === "prep_checklist" ? "+ Item" : "+ Option",
             title: tpl === "prep_checklist" ? "Add checklist item" : "Add option manually",
             onClick: () => callbacks.openManualOptionDialog(artifact),
@@ -698,7 +691,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       canDeleteArt
         ? el("button", {
             type: "button",
-            className: "ghost-btn small danger",
+            className: "btn btn-danger-ghost btn-sm",
             textContent: "Delete",
             onClick: () => callbacks.deleteArtifact(artifact.id),
           })
@@ -821,12 +814,11 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
             el("div", { className: "checklist-item-actions" },
               el("button", {
                 type: "button",
-                className: "ghost-btn small",
+                className: "btn-icon",
                 title: "Edit checklist item",
                 "aria-label": `Edit ${item.text}`,
-                textContent: "✎",
                 onClick: () => callbacks.openManualOptionDialog(artifact, { groupId: grp.id, item }),
-              }),
+              }, tbIcon("edit", "sm")),
               el("button", {
                 type: "button",
                 className: "btn-icon btn-icon-danger",
@@ -846,12 +838,12 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         el("section", { className: "option-card all-scheduled-card" },
           el("div", { className: "option-head", style: "align-items:center" },
             el("div", {},
-              el("strong", { textContent: `✓ All ${totalItems} checklist items are done!` }),
+              el("strong", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("span", { textContent: `All ${totalItems} checklist items are done!` })),
               el("div", { className: "muted-small", textContent: "Toggle off 'Hide checked' above to review or uncheck items." }),
             ),
             el("button", {
               type: "button",
-              className: "ghost-btn small",
+              className: "btn btn-sm",
               textContent: "Show all items",
               onClick: () => callbacks.toggleChecklistHideChecked?.(),
             }),
@@ -864,7 +856,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
     const applyAllRow = el("div", { className: "stage-header-actions" },
       el("button", {
         type: "button",
-        className: "primary-btn small",
+        className: "btn btn-primary btn-sm",
         textContent: "Apply All Days to Schedule (Keep Booked)",
         onClick: () => callbacks.applyProposal(artifact.id, "", false),
       }),
@@ -882,7 +874,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
             day.leg_name ? el("span", { className: "tag-chip", textContent: day.leg_name }) : null,
             el("button", {
               type: "button",
-              className: "ghost-btn small",
+              className: "btn btn-sm",
               textContent: "+ Apply Day to Schedule",
               onClick: () => callbacks.applyProposal(artifact.id, day.id, false),
             }),
@@ -914,8 +906,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
                 linkedBlk
                   ? el("span", {
                       className: `tag-chip ${linkedBlk.booking_status === "booked" ? "ok" : ""}`,
-                      textContent: linkedBlk.booking_status === "booked" ? "✓ Booked" : "✓ On Schedule",
-                    })
+                    }, tbIcon("check", "sm"), el("span", { textContent: linkedBlk.booking_status === "booked" ? "Booked" : "On Schedule" }))
                   : null,
               ),
               el("div", { className: "option-actions" },
@@ -964,7 +955,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         el("section", { className: "option-card all-scheduled-card" },
           el("div", { className: "option-head", style: "align-items:center" },
             el("div", {},
-              el("strong", { textContent: "✓ Everything on this shortlist is now on your schedule" }),
+              el("strong", { className: "inline-icon-link" }, tbIcon("check", "sm"), el("span", { textContent: "Everything on this shortlist is now on your schedule" })),
               el("div", {
                 className: "muted-small",
                 textContent: `${handledShortlist.length} item${handledShortlist.length === 1 ? "" : "s"} moved to your Timeline or Ideas Pool. Expand below to review or edit.`,
@@ -972,7 +963,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
             ),
             el("button", {
               type: "button",
-              className: "primary-btn small",
+              className: "btn btn-primary btn-sm",
               onClick: () => callbacks.setScheduleSubTab("timeline"),
             }, el("span", { textContent: "Open Timeline" }), makeUiIcon("arrow-right")),
           ),
@@ -1013,12 +1004,12 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
 
       // Template-specific rich details
       const chips = el("div", { className: "meta-row" });
-      if (isDecided) chips.append(el("span", { className: "tag-chip ok", textContent: "✓ Selected Decision" }));
+      if (isDecided) chips.append(el("span", { className: "tag-chip ok" }, tbIcon("check", "sm"), el("span", { textContent: "Selected Decision" })));
       if (opt.suggested_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.suggested_days} Days` }));
       if (opt.total_days) chips.append(el("span", { className: "tag-chip num", textContent: `${opt.total_days} Days` }));
       if (opt.pacing) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.pacing) }));
-      if (opt.weather_summary) chips.append(el("span", { className: "tag-chip", textContent: `☀ ${opt.weather_summary}` }));
-      if (opt.estimated_flight_time) chips.append(el("span", { className: "tag-chip", textContent: `✈ ${opt.estimated_flight_time}` }));
+      if (opt.weather_summary) chips.append(el("span", { className: "tag-chip", textContent: `Weather: ${opt.weather_summary}` }));
+      if (opt.estimated_flight_time) chips.append(el("span", { className: "tag-chip", textContent: `Flight: ${opt.estimated_flight_time}` }));
       if (opt.mode) chips.append(el("span", { className: "tag-chip", textContent: formatBadgeTitleCase(opt.mode) }));
       if (opt.depart_time || opt.arrive_time) {
         chips.append(el("span", { className: "tag-chip num", textContent: `${opt.depart_time || ""} → ${opt.arrive_time || ""}`.trim() }));
@@ -1132,18 +1123,17 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         }),
         el("button", {
           type: "button",
-          className: "ghost-btn small btn-ai",
+          className: "btn btn-ai btn-sm",
           title: `Ask AI about ${titleText}`,
           onClick: toggleOptionAsk,
         }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
         el("button", {
           type: "button",
-          className: "ghost-btn small",
+          className: "btn btn-sm",
           title: `Edit ${titleText}`,
           "aria-label": `Edit ${titleText}`,
-          textContent: "✎ Edit",
           onClick: () => callbacks.openManualOptionDialog(artifact, { option: opt }),
-        }),
+        }, tbIcon("edit", "sm"), el("span", { textContent: "Edit" })),
         el("button", {
           type: "button",
           className: "btn-icon btn-icon-danger",
@@ -1157,7 +1147,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         actions.append(
           el("button", {
             type: "button",
-            className: "primary-btn small",
+            className: "btn btn-primary btn-sm",
             textContent: isDecided ? "Update Decision" : "Save as Decision",
             onClick: () => callbacks.openDecisionDialog({ stage: artifact.stage, artifact, option: opt }),
           }),
@@ -1167,7 +1157,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
         actions.append(
           el("button", {
             type: "button",
-            className: "primary-btn small",
+            className: "btn btn-primary btn-sm",
             textContent: "+ Schedule / Book",
             onClick: () => callbacks.openScheduleDialogFromOption(artifact, opt),
           }),
@@ -1202,7 +1192,7 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
       for (const { opt, item } of handledShortlist) {
         const isScheduled = Boolean(item.day_date || item.day_index !== null);
         const statusText = item.booking_status === "booked"
-          ? "✓ Booked"
+          ? "Booked"
           : (isScheduled ? "Scheduled" : "In Ideas Pool");
         const statusClass = item.booking_status === "booked"
           ? "ok"
@@ -1242,13 +1232,13 @@ export function renderArtifactDetail(container, artifact, { user, trip, legs, de
             el("div", { className: "option-actions" },
               el("button", {
                 type: "button",
-                className: "ghost-btn small",
+                className: "btn btn-sm",
                 textContent: isScheduled ? "View in Timeline" : "View in Pool",
                 onClick: () => callbacks.setScheduleSubTab(isScheduled ? "timeline" : "ideas"),
               }),
               el("button", {
                 type: "button",
-                className: "ghost-btn small",
+                className: "btn btn-sm",
                 "aria-label": `Edit ${itemLabel}`,
                 textContent: "Edit",
                 onClick: () => callbacks.openScheduleDialog(item),

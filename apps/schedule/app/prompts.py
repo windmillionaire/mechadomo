@@ -1,22 +1,21 @@
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
 from app.planner import format_minutes_short
+from app.proposals import PROPOSAL_FENCE_TAG, build_proposal_registry
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer
 
 __all__ = [
+    "PROPOSAL_FENCE_TAG",
     "StreamingProposalSanitizer",
     "build_advisor_prompt",
     "extract_proposals_from_response",
+    "extract_proposals_with_malformed",
 ]
 
-_PROPOSAL_RE = re.compile(
-    r"```schedule-proposal[ \t]*(?:\r?\n|(?=\{))(.*?)```",
-    re.DOTALL | re.IGNORECASE,
-)
+_VALID_ACTIONS = frozenset(build_proposal_registry().actions())
 
 
 def build_advisor_prompt(
@@ -99,15 +98,15 @@ Voice & Anti-Overwhelm Rules:
 - Never mention internal filenames, paths, JSON, or Python to the user. You may quietly inspect `/workspace/schedule_snapshot.json` if needed.
 - Safety: if the user expresses crisis or self-harm thoughts, respond calmly and directly with crisis resources (988 in US/Canada).
 
-Structured 1-click proposals:
-Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whenever proposing concrete schedule updates.
+Structured 1-click proposals (Canonical Envelope v1):
+Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whenever proposing concrete schedule updates. Always put `"title"` first so live streaming previews show cleanly.
 
 1) Add new tasks (`add_tasks`):
 ```schedule-proposal
 {
-  "action_type": "add_tasks",
-  "title": "Add 3 tasks across Tue–Wed",
-  "summary": "Adds Bio lab prep, guitar practice, and room tidy with realistic estimates.",
+  "title": "Add 2 tasks for Tuesday",
+  "action": "add_tasks",
+  "summary": "Adds Bio lab prep and guitar practice with realistic estimates.",
   "payload": {
     "tasks": [
       {
@@ -138,8 +137,8 @@ Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whene
 2) Break a large or stuck task into smaller chunks (`break_down_task`):
 ```schedule-proposal
 {
-  "action_type": "break_down_task",
   "title": "Split History Essay into 3 sessions",
+  "action": "break_down_task",
   "summary": "Replaces the 2h block with a 15m starter outline today plus two 45m sessions.",
   "payload": {
     "task_id": "tsk_...",
@@ -157,8 +156,8 @@ Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whene
 3) Reshuffle / rebalance tasks across days (`rebalance_days`):
 ```schedule-proposal
 {
-  "action_type": "rebalance_days",
   "title": "Lighten today by moving 2 tasks",
+  "action": "rebalance_days",
   "summary": "Shifts 75m of non-urgent work to tomorrow and Wednesday so today stays under 2h.",
   "payload": {
     "moves": [
@@ -172,8 +171,8 @@ Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whene
 4) Update available hours, energy, or fixed anchors on one or more days (`update_day_capacity`):
 ```schedule-proposal
 {
-  "action_type": "update_day_capacity",
   "title": "Set today to light mode (1h 30m)",
+  "action": "update_day_capacity",
   "summary": "Adjusts today's capacity for a late start and notes family dinner at 6pm.",
   "payload": {
     "days": [
@@ -186,8 +185,8 @@ Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whene
 5) Park lower-priority tasks to Backlog or drop them (`park_to_backlog`):
 ```schedule-proposal
 {
-  "action_type": "park_to_backlog",
   "title": "Park 2 optional tasks in Backlog",
+  "action": "park_to_backlog",
   "summary": "Clears 60m from the next two days without losing the ideas.",
   "payload": {
     "action": "backlog",
@@ -219,26 +218,21 @@ Emit 1–3 fenced `schedule-proposal` JSON blocks at the end of your reply whene
     )
 
 
+def extract_proposals_with_malformed(
+    raw_text: str,
+    *,
+    fence_tag: str = PROPOSAL_FENCE_TAG,
+) -> tuple[str, list[dict[str, Any]], list[str]]:
+    """Extract canonical v1 proposals + malformed fence blocks from assistant text."""
+    clean, normalized, malformed = extract_proposals_from_text(raw_text or "", fence_tag)
+    valid: list[dict[str, Any]] = []
+    for item in normalized:
+        if item.get("action") in _VALID_ACTIONS:
+            valid.append(item)
+    return clean, valid, malformed
+
+
 def extract_proposals_from_response(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
-    proposals: list[dict[str, Any]] = []
-    valid_actions = {
-        "add_tasks",
-        "break_down_task",
-        "rebalance_days",
-        "update_day_capacity",
-        "park_to_backlog",
-    }
-
-    def _collect(match: re.Match[str]) -> str:
-        body = (match.group(1) or "").strip()
-        try:
-            parsed = json.loads(body)
-        except json.JSONDecodeError:
-            return ""
-        if isinstance(parsed, dict) and parsed.get("action_type") in valid_actions:
-            proposals.append(parsed)
-        return ""
-
-    clean = _PROPOSAL_RE.sub(_collect, raw_text or "")
-    clean = re.sub(r"\n{3,}", "\n\n", clean).strip()
-    return clean, proposals
+    """Backwards-compatible wrapper returning ``(clean_text, normalized_proposals)``."""
+    clean, valid, _malformed = extract_proposals_with_malformed(raw_text)
+    return clean, valid

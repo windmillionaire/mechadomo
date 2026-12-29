@@ -1,4 +1,6 @@
 /* IndexedDB offline/asleep capture queue, shared-image cache pickup, and client-side image compression for Health Tracker PWA. */
+export { checkServerAwake } from "toolbox-ui";
+
 const DB_NAME = "health-tracker-offline-v1";
 const STORE_NAME = "pending_logs";
 export const SHARE_CACHE_NAME = "health-tracker-share-v1";
@@ -81,7 +83,7 @@ export async function clearPendingLogs() {
   });
 }
 
-// ── Pending Web Share Target Cache Helpers (written by sw.js) ────────────────
+// ── Pending Web Share Target Cache Helpers (written by /sw.js) ───────────────
 
 export async function listPendingShares() {
   if (typeof caches === "undefined") return [];
@@ -217,24 +219,4 @@ export async function compressImageToDataUrl(file, maxDim = 1600, quality = 0.84
     };
     img.src = url;
   });
-}
-
-export async function checkServerAwake(timeoutMs = 2500) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
-  try {
-    const resp = await fetch("/healthz", {
-      method: "GET",
-      cache: "no-store",
-      redirect: "manual",
-      signal: ctrl.signal,
-    });
-    if (resp.type === "opaqueredirect" || resp.status !== 200) return false;
-    const data = await resp.json().catch(() => null);
-    return Boolean(data && data.ok === true);
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-  }
 }

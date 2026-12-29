@@ -610,3 +610,111 @@ def test_portal_serves_dynamic_catalog_accents_and_local_overlay(tmp_path: Path)
     admin_js = (repo_root / "portal" / "static" / "admin.js").read_text(encoding="utf-8")
     assert "Antigravity subscription" not in admin_js
     assert "Admin OAuth / API key" in admin_js
+
+
+def test_portal_makita_ui_chassis_versioned_assets_and_contract(tmp_path: Path) -> None:
+    import base64
+    import hashlib
+    import re
+
+    from toolbox_core.testing import assert_toolbox_app_contract
+    from toolbox_core.ui import get_ui_version_hash
+
+    repo_root = Path(__file__).resolve().parents[1]
+    portal_dir = repo_root / "portal"
+    static_dir = portal_dir / "static"
+
+    # Cloud Run Dockerfile bundles toolbox-core with --no-deps
+    dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY packages/toolbox-core ./packages/toolbox-core" in dockerfile
+    assert "pip install --no-cache-dir --no-deps ./packages/toolbox-core" in dockerfile
+
+    # Full shared UI chassis contract (zero manual ?v=, zero raw chrome glyphs, iOS anti-zoom, etc.)
+    assert_toolbox_app_contract(
+        portal_dir,
+        app_key="portal",
+        strict_ui_chassis=True,
+        require_advisor=False,
+        require_pwa=False,
+        require_feedback=False,
+        allow_manual_v=False,
+    )
+
+    # Retired BEM classes, divergent token names, and ❌ emojis are completely gone
+    for asset in (*sorted(static_dir.glob("*.html")), *sorted(static_dir.glob("*.css")), *sorted(static_dir.glob("*.js"))):
+        text = asset.read_text(encoding="utf-8")
+        assert "❌" not in text, f"Forbidden emoji ❌ left in {asset.name}"
+        for retired in (
+            "btn--primary",
+            "btn--danger",
+            "btn--sm",
+            "badge--ok",
+            "badge--warn",
+            "badge--danger",
+            "badge--accent",
+            "--surface-muted",
+            "--text-muted",
+            "--accent-text",
+            "--warn:",
+        ):
+            assert retired not in text, f"Retired BEM/token {retired!r} left in {asset.name}"
+
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    client = TestClient(app)
+    ui_hash = get_ui_version_hash()
+
+    for route, script_name in (
+        ("/", "app.js"),
+        ("/admin", "admin.js"),
+        ("/feedback", "feedback.js"),
+    ):
+        resp = client.get(route)
+        assert resp.status_code == 200
+        html_text = resp.text
+        assert f"/_toolbox/ui/v/{ui_hash}/tokens.css" in html_text
+        assert f"/_toolbox/ui/v/{ui_hash}/base.css" in html_text
+        assert f"/_toolbox/ui/v/{ui_hash}/components.css" in html_text
+        assert "advisor.css" not in html_text
+        assert "?v=" not in html_text
+
+        # Inline importmap hash is whitelisted in strict Content-Security-Policy
+        im_match = re.search(r'<script type="importmap">([\s\S]*?)</script>', html_text)
+        assert im_match is not None, f"Missing importmap on {route}"
+        expected_hash = base64.b64encode(hashlib.sha256(im_match.group(1).encode("utf-8")).digest()).decode("ascii")
+        assert f"'sha256-{expected_hash}'" in resp.headers["Content-Security-Policy"]
+
+        css_match = re.search(r'href="(/static/v/[0-9a-f]{12}/styles\.css)"', html_text)
+        icon_match = re.search(r'href="(/static/v/[0-9a-f]{12}/icon\.svg)"', html_text)
+        js_match = re.search(rf'src="(/static/v/[0-9a-f]{{12}}/{re.escape(script_name)})"', html_text)
+        assert css_match is not None, f"Missing versioned styles.css on {route}"
+        assert icon_match is not None, f"Missing versioned icon.svg on {route}"
+        assert js_match is not None, f"Missing versioned {script_name} on {route}"
+
+        css_resp = client.get(css_match.group(1))
+        assert css_resp.status_code == 200
+        assert "immutable" in css_resp.headers["Cache-Control"]
+
+        icon_resp = client.get(icon_match.group(1))
+        assert icon_resp.status_code == 200
+        assert "image/svg+xml" in icon_resp.headers["content-type"]
+
+        js_resp = client.get(js_match.group(1))
+        assert js_resp.status_code == 200
+        assert "immutable" in js_resp.headers["Cache-Control"]
+
+    fav_resp = client.get("/favicon.ico")
+    assert fav_resp.status_code == 200
+    assert "image/svg+xml" in fav_resp.headers["content-type"]
+
+    ui_js_resp = client.get(f"/_toolbox/ui/v/{ui_hash}/ui.js")
+    assert ui_js_resp.status_code == 200
+    assert "immutable" in ui_js_resp.headers["Cache-Control"]
+
+    common_resp = client.get("/static/portal_common.js")
+    assert common_resp.status_code == 200

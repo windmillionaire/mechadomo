@@ -7,11 +7,15 @@ from typing import Any
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
-from toolbox_core.testing import assert_ux_and_autofill_hygiene
+from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.testing import assert_toolbox_app_contract
+from toolbox_core.ui import get_ui_version_hash
 
+from app.agent_runner import PicksAgentRunner, extract_proposals
 from app.config import Settings
-from app.main import create_app
+from app.main import create_app, get_app_static_hash
 from app.media_verify import verify_book_open_library, verify_movie_tmdb
+from app.prompts import write_workspace_context
 
 APP_DIR = Path(__file__).resolve().parents[1]
 
@@ -44,7 +48,15 @@ def _make_settings(tmp_path: Path, **overrides: Any) -> Settings:
 
 
 def test_ux_and_autofill_hygiene() -> None:
-    assert_ux_and_autofill_hygiene(APP_DIR, check_close_buttons=True)
+    assert_toolbox_app_contract(
+        APP_DIR,
+        app_key="picks",
+        strict_ui_chassis=True,
+        require_advisor=True,
+        require_pwa=True,
+        require_feedback=True,
+        allow_manual_v=False,
+    )
     static_dir = APP_DIR / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
@@ -703,3 +715,297 @@ def test_research_preview_text_and_multimodal_without_saving(tmp_path: Path) -> 
         files={"file": ("notes.txt", b"hello", "text/plain")},
     )
     assert bad_file.status_code == 400
+
+
+def test_shared_ui_chassis_and_immutable_static_assets(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path))
+    client = TestClient(app)
+
+    ui_hash = get_ui_version_hash()
+    app_hash = get_app_static_hash()
+
+    idx = client.get("/")
+    assert idx.status_code == 200
+    assert idx.headers.get("cache-control") == "no-store"
+    html_text = idx.text
+    assert f'content="/_toolbox/ui/v/{ui_hash}"' in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/tokens.css" in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/advisor.css" in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/ui.js" in html_text
+    assert "#7a4424" in html_text and "#e8a57d" in html_text
+    assert f"/static/v/{app_hash}/styles.css" in html_text
+    assert f"/static/v/{app_hash}/app.js" in html_text
+    assert "?v=" not in html_text
+
+    # Shared battery assets serve immutably under /_toolbox/ui/v/<ui_hash>/
+    for fname in ("tokens.css", "components.css", "advisor.css", "icons.svg", "ui.js", "sw-runtime.js"):
+        r = client.get(f"/_toolbox/ui/v/{ui_hash}/{fname}")
+        assert r.status_code == 200, f"Missing shared UI asset {fname}"
+        assert "immutable" in (r.headers.get("cache-control") or "")
+
+    # Versioned app assets serve immutably under /static/v/<app_hash>/
+    for fname in ("styles.css", "app.js"):
+        r = client.get(f"/static/v/{app_hash}/{fname}")
+        assert r.status_code == 200
+        assert "immutable" in (r.headers.get("cache-control") or "")
+
+
+def test_sw_wake_portal_530_resilience(tmp_path: Path) -> None:
+    app = create_app(settings=_make_settings(tmp_path))
+    client = TestClient(app)
+
+    ui_hash = get_ui_version_hash()
+    app_hash = get_app_static_hash()
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert "no-store" in (sw.headers.get("cache-control") or "")
+    assert "SHELL_CACHE" in sw.text
+    assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in sw.text
+    assert f"/static/v/{app_hash}/app.js" in sw.text
+    assert "self.toolboxSw.init" in sw.text
+
+    rt = client.get(f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js")
+    assert rt.status_code == 200
+    assert "530" in rt.text
+    assert "opaqueredirect" in rt.text
+    assert "/_toolbox/push/" in rt.text
+    assert 'startsWith("/_toolbox/")' not in rt.text
+
+
+def test_bootstrap_strict_401_and_authenticated_payload(tmp_path: Path) -> None:
+    anon_client = TestClient(create_app(settings=_make_settings(tmp_path / "anon")))
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = anon_client.get(path)
+        assert resp.status_code == 401
+        assert "suite" not in resp.text
+
+    authed_client = TestClient(
+        create_app(settings=_make_settings(tmp_path / "auth", dev_bypass_email="admin@example.com"))
+    )
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = authed_client.get(path)
+        assert resp.status_code == 200
+        assert resp.headers.get("cache-control") == "no-store"
+        body = resp.json()
+        assert body["authenticated"] is True
+        assert body["user"]["email"] == "admin@example.com"
+        assert body["user"]["is_admin"] is True
+        assert body["app"]["key"] == "picks"
+        assert "suite_apps" in body["suite"]
+        assert body["ui_version"] == get_ui_version_hash()
+        assert "sync" in body
+
+
+def test_advisor_runner_feedback_proposals_and_10s_undo(tmp_path: Path) -> None:
+    import time
+
+    settings = _make_settings(tmp_path, dev_bypass_email="admin@example.com")
+    runner = PicksAgentRunner(settings)
+    assert isinstance(runner, ToolboxAgentRunner)
+    assert runner.enable_feedback is True
+    assert runner.write_manifest is True
+    assert runner.proposal_fence_tag == "picks-proposal"
+
+    # Workspace prompt includes required "title" field in picks-proposal contract
+    ws = tmp_path / "ws"
+    agents_md = write_workspace_context(
+        ws,
+        data_dir=settings.data_dir,
+        medium="book",
+        taste_summary={"total": 0},
+    )
+    md_text = agents_md.read_text(encoding="utf-8")
+    assert '"title":' in md_text
+    assert "picks-proposal" in md_text
+    assert "save_want" in md_text
+
+    # extract_proposals normalizes to Canonical Proposal Envelope v1 with title
+    raw_out = (
+        "Try this classic.\n\n"
+        "```picks-proposal\n"
+        '{"action": "save_want", "summary": "Save Piranesi", "payload": {"medium": "book", "title": "Piranesi"}}\n'
+        "```"
+    )
+    clean, props = extract_proposals(raw_out)
+    assert clean == "Try this classic."
+    assert len(props) == 1
+    assert props[0]["title"]
+    assert props[0]["id"].startswith("prop_")
+    assert props[0]["status"] == "pending"
+
+    # Apply new save_want -> creates item -> 10s Undo deletes it cleanly
+    app = create_app(settings=settings)
+    client = TestClient(app)
+
+    apply_res = client.post(
+        "/api/advisor/apply-proposal",
+        json={
+            "title": "Save Piranesi to Books",
+            "action": "save_want",
+            "summary": "Save Piranesi to your Books shelf.",
+            "payload": {
+                "medium": "book",
+                "title": "Piranesi",
+                "creator": "Susanna Clarke",
+                "release_year": 2020,
+                "genres": ["Fantasy"],
+            },
+        },
+    )
+    assert apply_res.status_code == 200
+    applied = apply_res.json()
+    assert applied["ok"] is True
+    assert applied["undoable"] is True
+    assert applied["undo_window_seconds"] == 10.0
+    prop_id = applied["proposal"]["id"]
+    assert client.get("/api/library?medium=book").json()["total"] == 1
+
+    undo_res = client.post(f"/api/advisor/proposals/{prop_id}/undo")
+    assert undo_res.status_code == 200
+    assert undo_res.json()["proposal"]["status"] == "undone"
+    assert client.get("/api/library?medium=book").json()["total"] == 0
+
+    # Apply log_consumed over an EXISTING 'want' item -> Undo restores 'want' status & empty rating
+    seed = client.post(
+        "/api/library",
+        json={
+            "medium": "movie",
+            "title": "Thief",
+            "creator": "Michael Mann",
+            "status": "want",
+            "notes": "Watch on Friday",
+        },
+    ).json()["item"]
+
+    upd = client.post(
+        "/api/advisor/apply-proposal",
+        json={
+            "title": "Log Thief as Watched",
+            "action": "log_consumed",
+            "summary": "Mark Thief as Watched (Great).",
+            "payload": {
+                "medium": "movie",
+                "title": "Thief",
+                "creator": "Michael Mann",
+                "rating": "Great",
+                "notes": "Masterpiece",
+            },
+        },
+    )
+    assert upd.status_code == 200
+    upd_prop_id = upd.json()["proposal"]["id"]
+    assert upd.json()["item"]["status"] == "consumed"
+    assert upd.json()["item"]["rating"] == "Great"
+
+    undo_upd = client.post(f"/api/advisor/proposals/{upd_prop_id}/undo")
+    assert undo_upd.status_code == 200
+    restored = [it for it in client.get("/api/library?medium=movie").json()["items"] if it["id"] == seed["id"]][0]
+    assert restored["status"] == "want"
+    assert restored["rating"] == ""
+    assert restored["notes"] == "Watch on Friday"
+
+    # Batch Apply + Dismiss endpoints
+    batch = client.post(
+        "/api/advisor/proposals/batch-apply",
+        json={
+            "proposals": [
+                {
+                    "id": "prop_batch_1",
+                    "title": "Save The Gone World",
+                    "action": "save_want",
+                    "payload": {"medium": "book", "title": "The Gone World"},
+                },
+                {
+                    "id": "prop_batch_2",
+                    "title": "Save The Hot Rock",
+                    "action": "save_want",
+                    "payload": {"medium": "book", "title": "The Hot Rock"},
+                },
+            ]
+        },
+    )
+    assert batch.status_code == 200
+    assert batch.json()["count"] == 2
+    assert client.get("/api/library?medium=book").json()["total"] == 2
+
+    # Expired undo window returns 409 Conflict
+    short_app = create_app(
+        settings=_make_settings(tmp_path / "exp", dev_bypass_email="admin@example.com"),
+        proposal_undo_window_seconds=0.02,
+    )
+    short_client = TestClient(short_app)
+    exp_apply = short_client.post(
+        "/api/advisor/apply-proposal",
+        json={
+            "title": "Save Short Window Book",
+            "action": "save_want",
+            "payload": {"medium": "book", "title": "Short Window"},
+        },
+    )
+    assert exp_apply.status_code == 200
+    time.sleep(0.05)
+    exp_undo = short_client.post(f"/api/advisor/proposals/{exp_apply.json()['proposal']['id']}/undo")
+    assert exp_undo.status_code == 409
+
+
+def test_advisor_chat_sse_stream_persists_canonical_proposals_and_dismiss(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path, dev_bypass_email="admin@example.com")
+
+    class _FakeRunner(PicksAgentRunner):
+        async def stream_turn(self, **_kwargs: Any):
+            yield {"type": "status", "status": "running", "model": "mock-model"}
+            yield {"type": "text_delta", "text": "Here is a sharp noir pick."}
+            yield {"type": "proposal_building", "building": True, "count": 1, "titles": ["Save Thief"]}
+            prop = {
+                "id": "prop_sse_1",
+                "title": "Save Thief to Movies",
+                "action": "save_want",
+                "summary": "Save Thief (1981) to your Movies shelf.",
+                "payload": {"medium": "movie", "title": "Thief", "creator": "Michael Mann", "release_year": 1981},
+                "undo_payload": None,
+                "status": "pending",
+                "applied_at": None,
+                "meta": {"v": 1},
+            }
+            yield {"type": "proposals", "items": [prop], "malformed": [], "count": 1}
+            yield {
+                "type": "done",
+                "clean_text": "Here is a sharp noir pick.",
+                "content": "Here is a sharp noir pick.",
+                "proposals": [prop],
+                "malformed_proposals": [],
+                "conversation_id": "conv_123",
+                "model": "mock-model",
+                "steps": [{"tool": "read_file", "label": "read_file: taste_context.json", "duration": 0.2}],
+                "duration_seconds": 0.4,
+                "elapsed_ms": 400,
+            }
+
+    app = create_app(settings=settings, agent_runner=_FakeRunner(settings))
+    client = TestClient(app)
+
+    thr = client.post("/api/advisor/threads", json={"medium": "movie", "title": "Curator Chat"}).json()["thread"]
+    resp = client.post(
+        f"/api/advisor/threads/{thr['id']}/chat",
+        json={"message": "Recommend a neo-noir", "medium": "movie", "active_tab": "explore"},
+    )
+    assert resp.status_code == 200
+    assert "event: text_delta" in resp.text
+    assert "event: proposal_building" in resp.text
+    assert "event: proposals" in resp.text
+    assert "event: done" in resp.text
+    assert "mock-model" in resp.text
+
+    # Persisted thread has normalized proposal & dismiss persists across reloads
+    loaded = client.get(f"/api/advisor/threads/{thr['id']}").json()["thread"]
+    assistant_msg = [m for m in loaded["messages"] if m["role"] == "assistant"][0]
+    assert assistant_msg["model_used"] == "mock-model"
+    assert assistant_msg["proposals"][0]["id"] == "prop_sse_1"
+    assert assistant_msg["proposals"][0]["title"] == "Save Thief to Movies"
+
+    dis = client.post("/api/advisor/proposals/dismiss", json={"proposal_id": "prop_sse_1"})
+    assert dis.status_code == 200
+    assert dis.json()["count"] == 1
+    reloaded = client.get(f"/api/advisor/threads/{thr['id']}").json()["thread"]
+    reloaded_msg = [m for m in reloaded["messages"] if m["role"] == "assistant"][0]
+    assert reloaded_msg["proposals"][0]["status"] == "dismissed"

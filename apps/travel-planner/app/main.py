@@ -6,16 +6,18 @@ import mimetypes
 import shutil
 from collections.abc import AsyncIterator
 from datetime import date, timedelta
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
+from urllib.parse import parse_qs
 
 import sentry_sdk
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import TravelAgentRunner
 from app.auth import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
@@ -55,8 +57,237 @@ from app.templates import (
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
 from app.uploads import UploadError, save_upload
 from toolbox_core.auth import healthz_response
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
+
+_TRAVEL_SW_EXTRA_ROUTES_JS = r"""
+const UPLOAD_CACHE = "travel-plan-uploads-v1";
+self.__TOOLBOX_SW__.offlineHeader = "X-Travel-Offline-Cache";
+self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/plan/index"];
+self.__TOOLBOX_SW__.extraKeepCaches = [UPLOAD_CACHE];
+
+async function cacheTripPlan(tripId, uploadUrls) {
+  const shellCache = await caches.open(SHELL_CACHE);
+  const dataCache = await caches.open(DATA_CACHE);
+  const uploadCache = await caches.open(UPLOAD_CACHE);
+  const urls = Array.isArray(uploadUrls) ? uploadUrls : [];
+
+  await Promise.allSettled(
+    ["/plan", `/plan/${encodeURIComponent(tripId)}`].map((u) =>
+      fetch(u, { credentials: "same-origin" }).then((r) => {
+        if (r && r.ok) return shellCache.put(u, r.clone());
+      }),
+    ),
+  );
+  await Promise.allSettled(
+    ["/api/plan/index", `/api/trips/${encodeURIComponent(tripId)}/plan`].map((u) =>
+      fetch(u, { credentials: "same-origin" }).then((r) => {
+        if (r && r.ok) return dataCache.put(u, r.clone());
+      }),
+    ),
+  );
+
+  let savedUploads = 0;
+  let failedUploads = 0;
+  for (const u of urls) {
+    try {
+      const r = await fetch(u, { credentials: "same-origin" });
+      if (r && r.ok) {
+        await uploadCache.put(u, r.clone());
+        savedUploads += 1;
+      } else {
+        failedUploads += 1;
+      }
+    } catch {
+      failedUploads += 1;
+    }
+  }
+  return { ok: true, savedUploads, failedUploads };
+}
+
+self.addEventListener("message", (event) => {
+  const msg = (event && event.data) || {};
+  if (msg.type === "CACHE_TRIP_PLAN" && msg.tripId) {
+    event.waitUntil(
+      cacheTripPlan(msg.tripId, msg.uploadUrls || []).then((result) => {
+        if (event.ports && event.ports[0]) {
+          event.ports[0].postMessage(result);
+        }
+      }),
+    );
+  } else if (msg.type === "CLEAR_USER_CACHES") {
+    event.waitUntil(caches.delete(UPLOAD_CACHE));
+  }
+});
+
+self.__TOOLBOX_SW__.extraFetchHandler = (event, helpers) => {
+  const req = event.request;
+  if (req.method !== "GET") return false;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return false;
+  const path = url.pathname;
+
+  if (path === "/plan" || path.startsWith("/plan/")) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(SHELL_CACHE);
+        try {
+          const resp = await helpers.fetchWithTimeout(req, 2500);
+          if (!helpers.isOriginUnavailable(resp) && resp.status === 200) {
+            cache.put(req, resp.clone());
+            return resp;
+          }
+        } catch {
+          // Offline or host sleeping behind Wake Portal
+        }
+        return (await cache.match(req)) || (await cache.match("/plan")) || fetch(req);
+      })(),
+    );
+    return true;
+  }
+
+  if (/^\/api\/trips\/[^/]+\/plan$/.test(path)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(DATA_CACHE);
+        try {
+          const resp = await helpers.fetchWithTimeout(req, 3200);
+          if (!helpers.isOriginUnavailable(resp) && resp.status === 200) {
+            cache.put(req, resp.clone());
+            return resp;
+          }
+          if (resp && (resp.status === 401 || resp.status === 403)) {
+            return resp;
+          }
+        } catch {
+          // Offline or sleeping
+        }
+        const cached = await cache.match(req);
+        if (cached) {
+          const headers = new Headers(cached.headers);
+          headers.set("X-Travel-Offline-Cache", "1");
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers,
+          });
+        }
+        return new Response(
+          JSON.stringify({ detail: "Offline and no saved trip plan in cache yet." }),
+          {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json",
+              "X-Travel-Offline-Cache": "miss",
+            },
+          },
+        );
+      })(),
+    );
+    return true;
+  }
+
+  if (/^\/api\/trips\/[^/]+\/uploads\/[^/]+$/.test(path)) {
+    event.respondWith(
+      (async () => {
+        const cache = await caches.open(UPLOAD_CACHE);
+        try {
+          const resp = await fetch(req);
+          if (resp && resp.ok) {
+            const existing = await cache.match(req);
+            if (existing) cache.put(req, resp.clone());
+            return resp;
+          }
+        } catch {
+          // Offline
+        }
+        const cached = await cache.match(req);
+        if (cached) return cached;
+        return new Response("Offline: attachment was not saved for offline viewing.", {
+          status: 503,
+          headers: { "Content-Type": "text/plain" },
+        });
+      })(),
+    );
+    return true;
+  }
+
+  return false;
+};
+""".strip()
+
+
+async def _parse_request_form(
+    request: Request,
+) -> tuple[dict[str, str], list[tuple[str, str, str, bytes]]]:
+    """Parse multipart/urlencoded/JSON payloads even when ``python-multipart`` is unavailable."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    fields: dict[str, str] = {}
+    files: list[tuple[str, str, str, bytes]] = []
+
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if isinstance(body, dict):
+            for k, v in body.items():
+                if v is not None:
+                    fields[str(k)] = str(v)
+        return fields, files
+
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            for key, val in form.multi_items():
+                if hasattr(val, "read"):
+                    raw = await val.read()
+                    files.append(
+                        (
+                            str(key),
+                            str(getattr(val, "filename", "") or "upload"),
+                            str(getattr(val, "content_type", "") or ""),
+                            raw,
+                        )
+                    )
+                else:
+                    fields[str(key)] = str(val)
+            return fields, files
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" not in str(exc):
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+            if "application/x-www-form-urlencoded" in content_type:
+                raw_qs = (await request.body()).decode("utf-8", errors="replace")
+                for k, vals in parse_qs(raw_qs, keep_blank_values=True).items():
+                    if vals:
+                        fields[str(k)] = str(vals[0])
+                return fields, files
+
+            raw_body = await request.body()
+            ct_header = request.headers.get("content-type") or ""
+            header_bytes = f"Content-Type: {ct_header}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    name = (part.get_param("name", header="content-disposition") or "").strip()
+                    filename = part.get_filename()
+                    payload = part.get_payload(decode=True) or b""
+                    if filename is not None:
+                        files.append(
+                            (
+                                name,
+                                filename or "upload",
+                                part.get_content_type() or "",
+                                payload,
+                            )
+                        )
+                    elif name:
+                        fields[name] = payload.decode("utf-8", errors="replace")
+            return fields, files
+
+    return fields, files
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
     ("gemini-4-neon-low", "Gemini Neon (Low)"),
@@ -338,14 +569,15 @@ def create_travel_app(
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
-    agent_runner = runner or DockerAgyRunner(cfg)
+    agent_runner = runner or TravelAgentRunner(cfg)
     booking_extractor = extractor or GeminiBookingExtractor(cfg)
     event_hub = TripEventHub()
 
     app = FastAPI(title="Travel Planner", docs_url=None, redoc_url=None)
     static_dir = Path(__file__).resolve().parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, static_dir)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next: Any) -> Response:
@@ -486,7 +718,16 @@ def create_travel_app(
         index_file = static_dir / "index.html"
         if not index_file.is_file():
             return HTMLResponse("<h1>Travel Planner</h1><p>UI not built yet.</p>")
-        html = index_file.read_text(encoding="utf-8").replace("__TRAVEL_BOOT_JSON__", _boot_payload())
+        head_tags = toolbox_ui_head_tags("travel", include_advisor=True, include_importmap=True)
+        html = (
+            index_file.read_text(encoding="utf-8")
+            .replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+            .replace("__TRAVEL_BOOT_JSON__", _boot_payload())
+            .replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+            .replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+            .replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+            .replace('src="/static/icon.svg"', f'src="{static_url("icon.svg")}"')
+        )
         return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     @app.get("/plan", response_class=HTMLResponse)
@@ -495,27 +736,41 @@ def create_travel_app(
         plan_file = static_dir / "plan.html"
         if not plan_file.is_file():
             return HTMLResponse("<h1>Offline Travel Plan</h1><p>UI not built yet.</p>")
+        head_tags = toolbox_ui_head_tags("travel", include_advisor=False, include_importmap=True)
         boot = json.dumps({
             "wakeOrigin": cfg.wake_origin,
             "baseDomain": cfg.base_domain,
             "hasWakeHub": cfg.has_wake_hub,
             "travelOrigin": cfg.travel_origin,
         }).replace("</", "<\\/")
-        html = plan_file.read_text(encoding="utf-8").replace("__PLAN_BOOT_JSON__", boot)
+        html = (
+            plan_file.read_text(encoding="utf-8")
+            .replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+            .replace("__PLAN_BOOT_JSON__", boot)
+            .replace('href="/static/plan.css"', f'href="{static_url("plan.css")}"')
+            .replace('src="/static/plan.js"', f'src="{static_url("plan.js")}"')
+            .replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+        )
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
 
     @app.get("/sw.js")
     def service_worker() -> Response:
-        sw_file = static_dir / "sw.js"
-        if not sw_file.is_file():
-            raise HTTPException(status_code=404, detail="Service worker missing.")
-        return FileResponse(
-            sw_file,
-            media_type="application/javascript",
-            headers={
-                "Cache-Control": "no-cache",
-                "Service-Worker-Allowed": "/",
-            },
+        return sw_response(
+            "travel",
+            app_static_dir=static_dir,
+            extra_precache=[
+                "/",
+                "/plan",
+                "/manifest.json",
+                static_url("icon.svg"),
+                static_url("styles.css"),
+                static_url("app.js"),
+                static_url("dates.js"),
+                static_url("travel_utils.js"),
+                static_url("plan.css"),
+                static_url("plan.js"),
+            ],
+            extra_routes_js=_TRAVEL_SW_EXTRA_ROUTES_JS,
         )
 
     @app.get("/manifest.json")
@@ -558,15 +813,15 @@ def create_travel_app(
         response.delete_cookie(SESSION_COOKIE, path="/")
         return {"ok": True}
 
-    @app.get("/api/me")
-    def get_me(user: dict[str, Any] = Depends(current_user)) -> dict[str, Any]:
-        usage = db.user_monthly_usage(user["id"])
-        limits = cfg.effective_limits()
-        model_defaults = {
-            k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
+    def _travel_capabilities(user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "admin_subscription_active": user["role"] == "admin" and cfg.admin_auth_mode != "api_key",
+            "offline_pocket_plan": True,
         }
-        use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
-        suite = get_suite_apps_for_user(
+
+    def _travel_suite_builder(user: dict[str, Any]) -> dict[str, Any]:
+        return get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
@@ -574,9 +829,15 @@ def create_travel_app(
             base_domain=cfg.base_domain,
             user_role=user.get("role", ""),
         )
+
+    def _travel_bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
+        usage = db.user_monthly_usage(user["id"])
+        limits = cfg.effective_limits()
+        model_defaults = {
+            k: v for k, v in cfg.effective_model_defaults().items() if not k.startswith("_")
+        }
+        use_admin_models = user["role"] == "admin" and cfg.admin_auth_mode != "api_key"
         return {
-            "user": user,
-            "suite": suite,
             "base_domain": cfg.base_domain,
             "has_wake_hub": cfg.has_wake_hub,
             "usage": usage,
@@ -592,6 +853,19 @@ def create_travel_app(
             "templates": list_templates_metadata(),
             "stages": list(STAGES),
         }
+
+    register_bootstrap_routes(
+        app,
+        app_key="travel",
+        get_current_user=current_user,
+        capabilities=_travel_capabilities,
+        suite_builder=_travel_suite_builder,
+        extra_builder=_travel_bootstrap_extra,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
 
     @app.get("/api/allowlist")
     def get_allowlist(admin: dict[str, Any] = Depends(require_admin)) -> dict[str, Any]:
@@ -1623,16 +1897,18 @@ def create_travel_app(
     @app.post("/api/trips/{trip_id}/uploads", dependencies=[Depends(require_csrf)])
     async def upload_files(
         trip_id: str,
-        files: list[UploadFile] = File(...),
+        request: Request,
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, Any]:
         require_trip(trip_id, user)
+        _, uploaded_files = await _parse_request_form(request)
+        if not uploaded_files:
+            raise HTTPException(status_code=422, detail="At least one file is required.")
         trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
         saved = []
-        for up in files:
-            raw = await up.read()
+        for _field_name, orig_name, _ct, raw in uploaded_files:
             try:
-                filename, mime, size = save_upload(trip_dir, up.filename or "upload", raw)
+                filename, mime, size = save_upload(trip_dir, orig_name or "upload", raw)
             except UploadError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             rec = db.add_upload(
@@ -1640,7 +1916,7 @@ def create_travel_app(
                 uploaded_by_email=user["email"],
                 uploaded_by_name=user["name"],
                 filename=filename,
-                original_name=up.filename or filename,
+                original_name=orig_name or filename,
                 mime_type=mime,
                 size_bytes=size,
                 offline_include=mime == "application/pdf",
@@ -1705,27 +1981,30 @@ def create_travel_app(
     @app.post("/api/trips/{trip_id}/extract-booking", dependencies=[Depends(require_csrf)])
     async def extract_booking_from_screenshot(
         trip_id: str,
-        file: Annotated[UploadFile | None, File()] = None,
-        existing_filename: Annotated[str, Form()] = "",
-        snippet_text: Annotated[str, Form()] = "",
-        target: Annotated[str, Form()] = "schedule",
-        stage: Annotated[str, Form()] = "",
-        template_type: Annotated[str, Form()] = "",
-        existing_title: Annotated[str, Form()] = "",
+        request: Request,
         user: dict[str, Any] = Depends(current_user),
     ) -> dict[str, Any]:
         trip = require_trip(trip_id, user)
         _check_member_budget(user)
         trip_dir = ensure_trip_workspace(cfg.trips_dir, db, trip_id)
 
+        form_fields, form_files = await _parse_request_form(request)
+        existing_filename = form_fields.get("existing_filename", "")
+        snippet_text = form_fields.get("snippet_text") or form_fields.get("text") or ""
+        target = form_fields.get("target") or "schedule"
+        stage = form_fields.get("stage", "")
+        template_type = form_fields.get("template_type", "")
+        existing_title = form_fields.get("existing_title", "")
+        first_file = form_files[0] if form_files else None
+
         upload_record: dict[str, Any] | None = None
         file_bytes = b""
         mime = ""
         clean_snippet = snippet_text.strip()[:8000]
-        if file is not None and file.filename is not None:
-            raw = await file.read()
+        if first_file is not None:
+            _field_name, orig_name, _ct, raw = first_file
             try:
-                saved_name, mime, size = save_upload(trip_dir, file.filename or "screenshot.png", raw)
+                saved_name, mime, size = save_upload(trip_dir, orig_name or "screenshot.png", raw)
             except UploadError as exc:
                 raise HTTPException(status_code=400, detail=str(exc)) from exc
             if mime not in SUPPORTED_EXTRACT_MIMES:
@@ -1741,7 +2020,7 @@ def create_travel_app(
                 uploaded_by_email=user["email"],
                 uploaded_by_name=user["name"],
                 filename=saved_name,
-                original_name=file.filename or saved_name,
+                original_name=orig_name or saved_name,
                 mime_type=mime,
                 size_bytes=size,
                 offline_include=True,

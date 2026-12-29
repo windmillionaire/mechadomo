@@ -1,33 +1,37 @@
-import { renderMarkdown } from "/static/markdown.js?v=24";
+import {
+  attachAutofillPane,
+  closeDialog,
+  confirmDialog,
+  disableAutofill,
+  fetchBootstrap,
+  flashAutofilled,
+  flushPendingUndoCommits,
+  initAdvisorDrawer,
+  initChatAutoScroll,
+  initChatComposer,
+  initGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  openDialog,
+  purgeOnSignOut,
+  renderLiveActivity,
+  renderMarkdown,
+  renderProposalBatchBar,
+  renderProposalCard,
+  renderTurnFooter,
+  sanitizeStreamingProposals,
+  showToast,
+  showUndoToast,
+  syncPendingProposalPlaceholder,
+  tbIcon,
+} from "toolbox-ui";
 
 const $ = (id) => document.getElementById(id);
 
-const UI_ICON_PATHS = {
-  close: "M4 4l8 8M12 4l-8 8",
-  "arrow-left": "M13 8H3M7 4L3 8l4 4",
-  "arrow-right": "M3 8h10M9 4l4 4-4 4",
-  "arrow-up": "M8 13V3M4 7l4-4 4 4",
-  "arrow-down": "M8 3v10M4 9l4 4 4-4",
-  "arrow-up-right": "M5 11L11 5M6 5h5v5",
-  "chevron-left": "M10 3.5L5.5 8 10 12.5",
-  "chevron-right": "M6 3.5L10.5 8 6 12.5",
-};
-
 function makeUiIcon(kind, extraClass = "") {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
-  svg.append(path);
-  return svg;
+  const mapped = kind === "arrow-up-right" ? "external" : kind;
+  const size = extraClass.includes("sm") ? "sm" : extraClass.includes("md") ? "md" : extraClass.includes("lg") ? "lg" : "";
+  return tbIcon(mapped, size ? { size } : {});
 }
 
 function setLabelWithIcon(node, label, kind, position = "end") {
@@ -37,68 +41,44 @@ function setLabelWithIcon(node, label, kind, position = "end") {
   node.replaceChildren(...(position === "start" ? [icon, span] : [span, icon]));
 }
 
-function makeRobotIcon(size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "ui-icon robot-icon");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-
-  const ant = document.createElementNS(ns, "line");
-  ant.setAttribute("x1", "12");
-  ant.setAttribute("y1", "3.4");
-  ant.setAttribute("x2", "12");
-  ant.setAttribute("y2", "6.5");
-
-  const bulb = document.createElementNS(ns, "circle");
-  bulb.setAttribute("cx", "12");
-  bulb.setAttribute("cy", "2.9");
-  bulb.setAttribute("r", "1.25");
-  bulb.setAttribute("fill", "currentColor");
-  bulb.setAttribute("stroke", "none");
-
-  const head = document.createElementNS(ns, "rect");
-  head.setAttribute("x", "4.5");
-  head.setAttribute("y", "6.5");
-  head.setAttribute("width", "15");
-  head.setAttribute("height", "12.5");
-  head.setAttribute("rx", "3.5");
-
-  const ears = document.createElementNS(ns, "path");
-  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
-
-  const eyeL = document.createElementNS(ns, "circle");
-  eyeL.setAttribute("cx", "9.25");
-  eyeL.setAttribute("cy", "12");
-  eyeL.setAttribute("r", "1.25");
-  eyeL.setAttribute("fill", "currentColor");
-  eyeL.setAttribute("stroke", "none");
-
-  const eyeR = document.createElementNS(ns, "circle");
-  eyeR.setAttribute("cx", "14.75");
-  eyeR.setAttribute("cy", "12");
-  eyeR.setAttribute("r", "1.25");
-  eyeR.setAttribute("fill", "currentColor");
-  eyeR.setAttribute("stroke", "none");
-
-  const mouth = document.createElementNS(ns, "path");
-  mouth.setAttribute("d", "M9.5 15.6h5");
-
-  svg.append(ant, bulb, head, ears, eyeL, eyeR, mouth);
-  return svg;
-}
-
 function setLabelWithRobotIcon(node, label) {
   const span = document.createElement("span");
   span.textContent = label;
-  node.replaceChildren(makeRobotIcon(14), span);
+  node.replaceChildren(tbIcon("robot"), span);
+}
+
+function setCountBadge(el, count) {
+  if (!el) return;
+  const span = el.querySelector("span");
+  if (span) span.textContent = String(count);
+  else el.textContent = String(count);
+}
+
+function setBtnLoading(btn, loading) {
+  if (!btn) return;
+  btn.dataset.loading = String(Boolean(loading));
+  btn.setAttribute("aria-busy", String(Boolean(loading)));
+  if (loading) btn.setAttribute("aria-disabled", "true");
+  else btn.removeAttribute("aria-disabled");
+}
+
+function makeGeneratingCard(title, subtitle) {
+  const loading = document.createElement("div");
+  loading.className = "generating-card";
+  loading.setAttribute("aria-busy", "true");
+  const head = document.createElement("div");
+  head.className = "generating-card-head";
+  const sp = document.createElement("progress");
+  sp.className = "tb-spinner tb-spinner-sm";
+  sp.setAttribute("aria-label", "Loading");
+  const strong = document.createElement("strong");
+  strong.textContent = title;
+  head.append(sp, strong);
+  const p = document.createElement("p");
+  p.className = "muted tiny";
+  p.textContent = subtitle;
+  loading.append(head, p);
+  return loading;
 }
 
 const STORAGE_PREFIX = "decisions.";
@@ -215,26 +195,13 @@ const state = {
 let _advisorThreadsInFlight = null;
 let _saveFrameTimer = null;
 let _saveStressTimer = null;
-let _toastTimer = null;
-let _toastRemainingMs = 5000;
-let _toastStartedAt = 0;
-let _toastPaused = false;
-let _deferredToast = null;
-let _gsiInitialized = false;
-
-const darkMql = window.matchMedia("(prefers-color-scheme: dark)");
+let _gsiCtrl = null;
+let _advisorDrawer = null;
+let _chatAutoScroll = null;
+let _shortcutsCtrl = null;
+let _extractedGoodEnoughBar = "";
 
 // ── Hygiene & Accessibility Helpers ──────────────────────────────────────────
-
-function disableAutofill(el) {
-  if (!el) return el;
-  el.setAttribute("autocomplete", "off");
-  el.setAttribute("data-1p-ignore", "true");
-  el.setAttribute("data-lpignore", "true");
-  el.setAttribute("data-bwignore", "true");
-  el.setAttribute("data-form-type", "other");
-  return el;
-}
 
 function makeInput(type = "text", placeholder = "") {
   const el = document.createElement("input");
@@ -262,25 +229,6 @@ function makeForm(className = "") {
   return form;
 }
 
-function announceSR(text, hasActions = false) {
-  const msg = hasActions ? `${text} Actions available.` : text;
-  if (typeof document.ariaNotify === "function") {
-    try {
-      document.ariaNotify(msg);
-      return;
-    } catch {
-      // fall through to live region
-    }
-  }
-  const region = $("sr-live-region");
-  if (region) {
-    region.textContent = "";
-    window.requestAnimationFrame(() => {
-      region.textContent = msg;
-    });
-  }
-}
-
 function getClientTz() {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -299,23 +247,6 @@ function formatShortDate(iso) {
   if (!iso) return "";
   const m = String(iso).match(/^(\d{4}-\d{2}-\d{2})/);
   return m ? m[1] : String(iso).slice(0, 10);
-}
-
-function storeGet(key, fallback = null) {
-  try {
-    const val = window.localStorage.getItem(STORAGE_PREFIX + key);
-    return val === null ? fallback : val;
-  } catch {
-    return fallback;
-  }
-}
-
-function storeSet(key, value) {
-  try {
-    window.localStorage.setItem(STORAGE_PREFIX + key, String(value));
-  } catch {
-    // ignore storage failures
-  }
 }
 
 // ── API Client ───────────────────────────────────────────────────────────────
@@ -363,259 +294,40 @@ async function api(path, opts = {}) {
   return data;
 }
 
-// ── Native Dialog & Popover Fallbacks ────────────────────────────────────────
-
-function setupDialogLightDismissFallback(dialog) {
-  if (!dialog) return;
-  dialog.addEventListener("close", () => {
-    const prev = dialog.returnValue;
-    window.setTimeout(() => {
-      if (!dialog.open) dialog.returnValue = "";
-    }, 0);
-    if (_deferredToast && !document.querySelector("dialog:modal")) {
-      const next = _deferredToast;
-      _deferredToast = null;
-      showToast(next.message, next.options);
-    }
-    return prev;
-  });
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    dialog.addEventListener("click", (event) => {
-      if (event.target !== dialog) return;
-      const rect = dialog.getBoundingClientRect();
-      const inside =
-        rect.top <= event.clientY &&
-        event.clientY <= rect.top + rect.height &&
-        rect.left <= event.clientX &&
-        event.clientX <= rect.left + rect.width;
-      if (!inside) dialog.close("cancel");
-    });
-  }
-}
-
-function setupPopoverPositionFallback(triggerBtn, popoverEl) {
-  if (!triggerBtn || !popoverEl) return;
-  const updatePos = () => {
-    const r = triggerBtn.getBoundingClientRect();
-    popoverEl.style.setProperty("--suite-pop-top", `${Math.round(r.bottom + 6)}px`);
-    popoverEl.style.setProperty("--suite-pop-right", `${Math.max(8, Math.round(window.innerWidth - r.right))}px`);
-  };
-  popoverEl.addEventListener("toggle", (ev) => {
-    if (ev.newState === "open") updatePos();
-  });
-  window.addEventListener("resize", () => {
-    if (popoverEl.matches(":popover-open") || popoverEl.classList.contains(":popover-open")) {
-      updatePos();
-    }
-  });
-  if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
-    triggerBtn.addEventListener("click", (ev) => {
-      ev.preventDefault();
-      updatePos();
-      popoverEl.classList.toggle(":popover-open");
-    });
-    document.addEventListener("click", (ev) => {
-      if (
-        popoverEl.classList.contains(":popover-open") &&
-        !popoverEl.contains(ev.target) &&
-        !triggerBtn.contains(ev.target)
-      ) {
-        popoverEl.classList.remove(":popover-open");
-      }
-    });
-  }
-}
-
-function hidePopoverSafe(el) {
-  if (!el) return;
-  try {
-    if (typeof el.hidePopover === "function" && el.matches(":popover-open")) {
-      el.hidePopover();
-    } else {
-      el.classList.remove(":popover-open");
-    }
-  } catch {
-    el.classList.remove(":popover-open");
-  }
-}
-
-function showPopoverSafe(el) {
-  if (!el) return;
-  try {
-    if (typeof el.showPopover === "function") {
-      if (!el.matches(":popover-open")) el.showPopover();
-    } else {
-      el.classList.add(":popover-open");
-    }
-  } catch {
-    el.classList.add(":popover-open");
-  }
-}
-
-function confirmAction({ title = "Confirm Action", message = "Are you sure?", okLabel = "Confirm" }) {
-  return new Promise((resolve) => {
-    const dialog = $("confirm-dialog");
-    $("confirm-dialog-title").textContent = title;
-    $("confirm-dialog-message").textContent = message;
-    $("confirm-dialog-ok").textContent = okLabel;
-    const onClose = () => {
-      dialog.removeEventListener("close", onClose);
-      resolve(dialog.returnValue === "ok");
-    };
-    dialog.addEventListener("close", onClose);
-    dialog.showModal();
-  });
-}
-
-// ── 5-Second Undo Toast (popover="manual") ───────────────────────────────────
-
-function flushPendingDelete() {
-  const pending = state.pendingDelete;
-  if (!pending) return;
-  state.pendingDelete = null;
-  if (_toastTimer) {
-    clearTimeout(_toastTimer);
-    _toastTimer = null;
-  }
-  hidePopoverSafe($("undo-toast"));
-  pending.commit();
-}
-
-function clearToastTimer() {
-  if (_toastTimer) {
-    clearTimeout(_toastTimer);
-    _toastTimer = null;
-  }
-}
-
-function scheduleToastDismiss(ms) {
-  clearToastTimer();
-  _toastRemainingMs = ms;
-  _toastStartedAt = Date.now();
-  _toastTimer = window.setTimeout(() => {
-    const pending = state.pendingDelete;
-    state.pendingDelete = null;
-    hidePopoverSafe($("undo-toast"));
-    if (pending) pending.commit();
-  }, ms);
-}
-
-function showToast(message, options = {}) {
-  if (document.querySelector("dialog:modal")) {
-    _deferredToast = { message, options };
-    return;
-  }
-  if (state.pendingDelete && !options.preservePending) {
-    flushPendingDelete();
-  }
-  const toast = $("undo-toast");
-  const textEl = $("undo-toast-text");
-  const undoBtn = $("undo-toast-btn");
-  textEl.textContent = message;
-  const hasUndo = Boolean(options.onUndo);
-  undoBtn.hidden = !hasUndo;
-  undoBtn.onclick = () => {
-    clearToastTimer();
-    const undoFn = options.onUndo;
-    state.pendingDelete = null;
-    hidePopoverSafe(toast);
-    if (undoFn) undoFn();
-  };
-  showPopoverSafe(toast);
-  announceSR(message, hasUndo);
-  _toastPaused = false;
-  scheduleToastDismiss(options.durationMs || 5000);
-}
-
-function initToastEvents() {
-  const toast = $("undo-toast");
-  const pause = () => {
-    if (_toastPaused || !_toastTimer) return;
-    _toastPaused = true;
-    const elapsed = Date.now() - _toastStartedAt;
-    _toastRemainingMs = Math.max(800, _toastRemainingMs - elapsed);
-    clearToastTimer();
-  };
-  const resume = () => {
-    if (!_toastPaused) return;
-    _toastPaused = false;
-    if (toast.matches(":popover-open") || toast.classList.contains(":popover-open")) {
-      scheduleToastDismiss(_toastRemainingMs);
-    }
-  };
-  toast.addEventListener("mouseenter", pause);
-  toast.addEventListener("mouseleave", resume);
-  toast.addEventListener("focusin", pause);
-  toast.addEventListener("focusout", resume);
-  $("undo-toast-close").addEventListener("click", () => {
-    clearToastTimer();
-    const pending = state.pendingDelete;
-    state.pendingDelete = null;
-    hidePopoverSafe(toast);
-    if (pending) pending.commit();
-  });
-  window.addEventListener("beforeunload", () => {
-    if (state.pendingDelete) {
-      const pending = state.pendingDelete;
-      state.pendingDelete = null;
-      pending.commit(true);
-    }
-  });
-}
-
 // ── Auth & Dark-Mode Google Sign-In ──────────────────────────────────────────
 
-function renderGoogleButton() {
-  const slot = $("google-signin-slot");
-  if (!slot || !state.googleClientId || !window.google?.accounts?.id) return;
-  slot.replaceChildren();
-  window.google.accounts.id.renderButton(slot, {
-    type: "standard",
-    shape: "rectangular",
-    size: "large",
-    text: "signin_with",
-    theme: darkMql.matches ? "filled_black" : "outline",
-  });
-}
-
-function initGoogleSignIn() {
+function ensureGoogleSignIn() {
   if (!state.googleClientId) return;
-  const tryInit = () => {
-    if (!window.google?.accounts?.id) {
-      window.setTimeout(tryInit, 250);
-      return;
-    }
-    if (!_gsiInitialized) {
-      window.google.accounts.id.initialize({
-        client_id: state.googleClientId,
-        callback: async (response) => {
-          const errEl = $("auth-error");
-          errEl.hidden = true;
-          try {
-            const payload = await api("/api/auth/google", {
-              method: "POST",
-              body: { credential: response.credential },
-              allowUnauth: true,
-            });
-            await onAuthenticated(payload);
-          } catch (err) {
-            errEl.textContent = err.message || "Sign-in failed.";
-            errEl.hidden = false;
-          }
-        },
-      });
-      _gsiInitialized = true;
-    }
-    renderGoogleButton();
-  };
-  tryInit();
-}
-
-darkMql.addEventListener("change", () => {
-  if (!$("auth-view").hidden) {
-    renderGoogleButton();
+  if (!_gsiCtrl) {
+    _gsiCtrl = initGoogleSignIn({
+      slot: "google-signin-slot",
+      clientId: state.googleClientId,
+      onCredential: async (credential) => {
+        const errEl = $("auth-error");
+        errEl.hidden = true;
+        try {
+          const payload = await api("/api/auth/google", {
+            method: "POST",
+            body: { credential },
+            allowUnauth: true,
+          });
+          await onAuthenticated(payload);
+        } catch (err) {
+          errEl.textContent = err.message || "Sign-in failed.";
+          errEl.hidden = false;
+        }
+      },
+    });
   }
-});
+  let attempts = 0;
+  const tryRender = () => {
+    if ($("auth-view").hidden) return;
+    if (_gsiCtrl.render() || attempts >= 30) return;
+    attempts += 1;
+    window.setTimeout(tryRender, 180);
+  };
+  tryRender();
+}
 
 function showAuthGate() {
   state.user = null;
@@ -644,61 +356,9 @@ function showAuthGate() {
   _frameNoteTimers.clear();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
+  $("suite-menu")?.setSuite?.({}, null);
   $("dev-login-wrap").hidden = !state.devBypass;
-  initGoogleSignIn();
-}
-
-function renderSuiteSwitcher() {
-  const suite = state.suite;
-  const listEl = $("suite-app-list");
-  const footerEl = $("suite-popover-footer");
-  const appsSection = $("suite-apps-section");
-  listEl.replaceChildren();
-  footerEl.replaceChildren();
-
-  const apps = suite?.suite_apps || [];
-  appsSection.hidden = apps.length === 0;
-  for (const appItem of apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = appItem.url || "#";
-    if (appItem.is_current) {
-      a.setAttribute("aria-current", "page");
-    }
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    if (appItem.accent_light) dot.style.setProperty("--dot-light", appItem.accent_light);
-    if (appItem.accent_dark) dot.style.setProperty("--dot-dark", appItem.accent_dark);
-    const label = document.createElement("span");
-    label.textContent = appItem.name || appItem.key;
-    a.append(dot, label);
-    li.append(a);
-    listEl.append(li);
-  }
-
-  if (suite?.wake_origin) {
-    const wakeA = document.createElement("a");
-    wakeA.className = "suite-app-link";
-    wakeA.href = suite.wake_origin;
-    setLabelWithIcon(wakeA, "Wake Hub", "arrow-up-right");
-    footerEl.append(wakeA);
-    if (suite.is_admin) {
-      const adminA = document.createElement("a");
-      adminA.className = "suite-app-link";
-      adminA.href = `${suite.wake_origin.replace(/\/$/, "")}/admin`;
-      setLabelWithIcon(adminA, "Manage Allowlists", "arrow-up-right");
-      footerEl.append(adminA);
-    }
-    footerEl.hidden = false;
-  } else {
-    footerEl.hidden = true;
-  }
-
-  const email = state.user?.email || "";
-  const acctEl = $("suite-account-user");
-  acctEl.textContent = email;
-  acctEl.hidden = !email;
+  ensureGoogleSignIn();
 }
 
 // ── URL Hash State ───────────────────────────────────────────────────────────
@@ -749,11 +409,9 @@ function setActiveTab(tabKey, { skipHash = false } = {}) {
   document.querySelectorAll(".tab-btn").forEach((btn) => {
     const isActive = btn.dataset.tab === tabKey;
     btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-selected", String(isActive));
     if (isActive) {
-      btn.setAttribute("aria-current", "page");
       btn.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
-    } else {
-      btn.removeAttribute("aria-current");
     }
   });
   ["work", "list", "journal", "settings"].forEach((k) => {
@@ -769,10 +427,10 @@ function updateTabBadges() {
   const activeCount = state.decisions.filter((d) => d.status === "active").length;
   const dueCount = state.calibration?.counts?.revisit_due || 0;
   const activeBadge = $("tab-badge-active");
-  activeBadge.textContent = String(activeCount);
+  setCountBadge(activeBadge, activeCount);
   activeBadge.hidden = activeCount === 0;
   const dueBadge = $("tab-badge-due");
-  dueBadge.textContent = String(dueCount);
+  setCountBadge(dueBadge, dueCount);
   dueBadge.hidden = dueCount === 0;
 }
 
@@ -1035,7 +693,11 @@ function renderWorkbench() {
     }
     const numSpan = document.createElement("span");
     numSpan.className = "step-num";
-    numSpan.textContent = s.num < curStep ? "✓" : String(s.num);
+    if (s.num < curStep) {
+      numSpan.replaceChildren(tbIcon("check", "sm"));
+    } else {
+      numSpan.textContent = String(s.num);
+    }
     const lblSpan = document.createElement("span");
     lblSpan.textContent = s.title;
     btn.append(numSpan, lblSpan);
@@ -1157,7 +819,7 @@ function renderStepFrame(container, dec) {
   ]) {
     const chip = document.createElement("button");
     chip.type = "button";
-    chip.className = "helper-chip";
+    chip.className = "tb-chip";
     chip.textContent = chipLabel;
     chip.addEventListener("click", () => {
       const prefix = dumpTa.value.trim() ? `${dumpTa.value.trimEnd()}\n` : "";
@@ -1514,17 +1176,26 @@ function buildGuideCard(dec, step, renderBody, { title = "", refreshLabel = "" }
     const again = document.createElement("button");
     again.type = "button";
     again.className = "btn btn-ghost btn-sm";
-    again.textContent = loading ? "Looking…" : refreshLabel || "↻ Look again";
+    if (loading) {
+      again.textContent = "Looking…";
+    } else {
+      setLabelWithIcon(again, refreshLabel || "Look again", "retry", "start");
+    }
     again.disabled = loading;
     again.addEventListener("click", () => loadGuide(cur, step, { refresh: true }));
     head.append(eyebrow, again);
     card.append(head);
 
     if (loading && !data) {
-      const p = document.createElement("p");
+      const p = document.createElement("div");
       p.className = "guide-loading muted";
       p.setAttribute("aria-busy", "true");
-      p.textContent = guideLoadingText(step, cur);
+      const sp = document.createElement("progress");
+      sp.className = "tb-spinner tb-spinner-sm";
+      sp.setAttribute("aria-label", "Loading guide");
+      const txt = document.createElement("span");
+      txt.textContent = guideLoadingText(step, cur);
+      p.append(sp, txt);
       card.append(p);
       return;
     }
@@ -1558,7 +1229,7 @@ function buildGuideCard(dec, step, renderBody, { title = "", refreshLabel = "" }
 function makeChoiceChip(label, pressed, onClick) {
   const chip = document.createElement("button");
   chip.type = "button";
-  chip.className = "choice-chip";
+  chip.className = "tb-chip";
   chip.textContent = label;
   chip.setAttribute("aria-pressed", String(Boolean(pressed)));
   chip.addEventListener("click", onClick);
@@ -1809,7 +1480,7 @@ function renderGuidedOptionsStep(container, dec) {
         const fresh = (data.suggestions || []).filter((s) => !have.has(s.title.trim().toLowerCase()));
         for (const s of fresh) slot.append(buildSuggestionRow(cur, s.why, s.title, s.summary, "option"));
       },
-      { refreshLabel: opts.length > 0 ? "Spot what's missing" : "↻ Try again" },
+      { refreshLabel: opts.length > 0 ? "Spot what's missing" : "Try again" },
     ),
   );
   if (!initialDrafting) {
@@ -1832,7 +1503,7 @@ function renderGuidedPrioritiesStep(container, dec) {
         const fresh = (data.suggestions || []).filter((s) => !have.has(s.name.trim().toLowerCase()));
         for (const s of fresh) slot.append(buildSuggestionRow(cur, s.why, s.name, s.description, "criterion"));
       },
-      { refreshLabel: crits.length > 0 ? "Spot what's missing" : "↻ Try again" },
+      { refreshLabel: crits.length > 0 ? "Spot what's missing" : "Try again" },
     ),
   );
   if (!initialDrafting) {
@@ -2112,7 +1783,7 @@ function renderGuidedCheckStep(container, dec, analysis) {
           block.className = `guide-forced${done ? " answered" : ""}`;
           const count = document.createElement("span");
           count.className = "eyebrow";
-          count.textContent = `${idx + 1} of ${qs.length}${done ? " · ✓" : ""}`;
+          count.textContent = `${idx + 1} of ${qs.length}${done ? " · Done" : ""}`;
           const prompt = document.createElement("p");
           prompt.className = "guide-q-text";
           prompt.textContent = q.prompt;
@@ -2447,21 +2118,16 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
   card.append(topHead);
 
   if (isGeneratingScores) {
-    const loading = document.createElement("div");
-    loading.className = "generating-card";
-    const strong = document.createElement("strong");
-    strong.textContent =
-      scoredCount === 0
-        ? "Drafting tentative starting scores for you to react to…"
-        : "Drafting scores for unscored priorities…";
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent =
-      scoredCount === 0
-        ? "In a moment you can step through and tweak anything that feels off."
-        : "Your existing ratings stay intact — missing bubbles will fill in shortly.";
-    loading.append(strong, p);
-    card.append(loading);
+    card.append(
+      makeGeneratingCard(
+        scoredCount === 0
+          ? "Drafting tentative starting scores for you to react to…"
+          : "Drafting scores for unscored priorities…",
+        scoredCount === 0
+          ? "In a moment you can step through and tweak anything that feels off."
+          : "Your existing ratings stay intact — missing bubbles will fill in shortly.",
+      ),
+    );
     if (scoredCount === 0) {
       container.append(card);
       return;
@@ -2485,7 +2151,7 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
 
   if (state.scoreViewMode === "grid") {
     const wrap = document.createElement("div");
-    wrap.className = "table-wrapper";
+    wrap.className = "table-wrapper stackable";
     const table = document.createElement("table");
     table.className = "matrix-table";
     const thead = document.createElement("thead");
@@ -2510,6 +2176,7 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
       tr.append(rth);
       for (const c of criteria) {
         const td = document.createElement("td");
+        td.dataset.label = c.name;
         const existing = scoreLookup.get(`${o.id}:${c.id}`);
         const sel = document.createElement("select");
         sel.setAttribute("aria-label", `${o.title} on ${c.name}`);
@@ -2639,20 +2306,22 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
 
     const scale = quickScale
       ? [
-          { score: 1, label: "Weak", activeCls: "active-warm" },
-          { score: 3, label: "Okay", activeCls: "active" },
-          { score: 5, label: "Strong", activeCls: "active-ok" },
+          { score: 1, label: "Weak", tone: "warm" },
+          { score: 3, label: "Okay", tone: "" },
+          { score: 5, label: "Strong", tone: "ok" },
         ]
       : [
-          { score: 1, label: "1", activeCls: "active-warm" },
-          { score: 2, label: "2", activeCls: "active" },
-          { score: 3, label: "3", activeCls: "active" },
-          { score: 4, label: "4", activeCls: "active" },
-          { score: 5, label: "5", activeCls: "active-ok" },
+          { score: 1, label: "1", tone: "warm" },
+          { score: 2, label: "2", tone: "" },
+          { score: 3, label: "3", tone: "" },
+          { score: 4, label: "4", tone: "" },
+          { score: 5, label: "5", tone: "ok" },
         ];
 
     const seg = document.createElement("div");
-    seg.className = "seg-group";
+    seg.className = "tb-segmented";
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", `Score ${opt.title} on ${crit.name}`);
     const snappedExisting = existing
       ? quickScale
         ? Number(existing.score) <= 2
@@ -2666,8 +2335,8 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
       const b = document.createElement("button");
       b.type = "button";
       const isSelected = snappedExisting === item.score;
-      b.className = `seg-btn${isSelected ? ` ${item.activeCls}` : ""}`;
       b.setAttribute("aria-pressed", String(Boolean(isSelected)));
+      if (item.tone) b.dataset.tone = item.tone;
       const sp = document.createElement("span");
       sp.textContent = item.label;
       b.append(sp);
@@ -2684,7 +2353,16 @@ function renderOneCriterionScorer(container, dec, { quickScale = false, autoDraf
       failBtn.type = "button";
       const failed = Boolean(existing?.dealbreaker_failed);
       failBtn.className = `btn btn-sm ${failed ? "btn-danger" : "btn-ghost"}`;
-      failBtn.textContent = failed ? "Fails must-have ✕" : "Breaks must-have";
+      failBtn.setAttribute("aria-pressed", String(failed));
+      if (failed) {
+        const lbl = document.createElement("span");
+        lbl.textContent = "Fails must-have";
+        failBtn.append(tbIcon("close", "sm"), lbl);
+      } else {
+        const lbl = document.createElement("span");
+        lbl.textContent = "Breaks must-have";
+        failBtn.append(lbl);
+      }
       failBtn.title = "Mark this option as failing this Must-Have requirement (moves it below viable options in standings)";
       failBtn.addEventListener("click", () => {
         saveScore(opt.id, crit.id, existing?.score || 1, !failed, existing?.note || "");
@@ -2725,17 +2403,19 @@ function renderGutCheckCard(container, dec) {
     const title = document.createElement("strong");
     title.textContent = opt.title;
     const seg = document.createElement("div");
-    seg.className = "seg-group";
-    for (const [val, label, cls] of [
-      ["relief", "Relief", "active-ok"],
-      ["neutral", "Neutral", "active"],
-      ["dread", "Dread", "active-danger"],
+    seg.className = "tb-segmented tb-segmented-full";
+    seg.setAttribute("role", "group");
+    seg.setAttribute("aria-label", `Gut reaction for ${opt.title}`);
+    for (const [val, label, tone] of [
+      ["relief", "Relief", "ok"],
+      ["neutral", "Neutral", ""],
+      ["dread", "Dread", "danger"],
     ]) {
       const b = document.createElement("button");
       b.type = "button";
       const active = opt.gut_reaction === val;
-      b.className = `seg-btn${active ? ` ${cls}` : ""}`;
       b.setAttribute("aria-pressed", String(active));
+      if (tone) b.dataset.tone = tone;
       const sp = document.createElement("span");
       sp.textContent = label;
       b.append(sp);
@@ -2835,15 +2515,12 @@ function renderQuickCompareStep(container, dec, analysis) {
   optCard.append(optHead);
 
   if (isGenOpts && allOpts.length === 0) {
-    const loading = document.createElement("div");
-    loading.className = "generating-card";
-    const strong = document.createElement("strong");
-    strong.textContent = "Drafting starter options from your question & notes…";
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "You'll be able to edit, delete, or add your own in a moment.";
-    loading.append(strong, p);
-    optCard.append(loading);
+    optCard.append(
+      makeGeneratingCard(
+        "Drafting starter options from your question & notes…",
+        "You'll be able to edit, delete, or add your own in a moment.",
+      ),
+    );
   }
 
   if (allOpts.length > 0) {
@@ -3004,15 +2681,12 @@ function renderQuickCompareStep(container, dec, analysis) {
   critCard.append(critHead);
 
   if (isGenCrits && allCrits.length === 0) {
-    const loading = document.createElement("div");
-    loading.className = "generating-card";
-    const strong = document.createElement("strong");
-    strong.textContent = "Drafting key factors from your options…";
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "Delete any that don't fit or add your own below.";
-    loading.append(strong, p);
-    critCard.append(loading);
+    critCard.append(
+      makeGeneratingCard(
+        "Drafting key factors from your options…",
+        "Delete any that don't fit or add your own below.",
+      ),
+    );
   }
 
   if (allCrits.length > 0) {
@@ -3145,15 +2819,12 @@ function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
   card.append(head);
 
   if (isGenerating && allOpts.length === 0) {
-    const loading = document.createElement("div");
-    loading.className = "generating-card";
-    const strong = document.createElement("strong");
-    strong.textContent = "Drafting starter options from your question & notes…";
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "You'll be able to keep, edit, delete, or add your own in a moment.";
-    loading.append(strong, p);
-    card.append(loading);
+    card.append(
+      makeGeneratingCard(
+        "Drafting starter options from your question & notes…",
+        "You'll be able to keep, edit, delete, or add your own in a moment.",
+      ),
+    );
   }
 
   const renderOptBlock = (opt) => {
@@ -3314,7 +2985,7 @@ function renderDeepOptionsStep(container, dec, { guided = false } = {}) {
     ]) {
       const b = document.createElement("button");
       b.type = "button";
-      b.className = `helper-chip${activeKind === kind ? " active" : ""}`;
+      b.className = "tb-chip";
       b.textContent = label;
       b.title = tip;
       b.setAttribute("aria-pressed", String(activeKind === kind));
@@ -3530,7 +3201,12 @@ function renderCriterionClarifyPanel(dec, crit) {
     const p = document.createElement("p");
     p.className = "guide-loading muted tiny";
     p.setAttribute("aria-busy", "true");
-    p.textContent = "Checking what you mean by this so options get rated accurately…";
+    const sp = document.createElement("progress");
+    sp.className = "tb-spinner tb-spinner-sm";
+    sp.setAttribute("aria-label", "Loading");
+    const msg = document.createElement("span");
+    msg.textContent = "Checking what you mean by this so options get rated accurately…";
+    p.append(sp, msg);
     box.append(p);
     return box;
   }
@@ -3680,15 +3356,12 @@ function renderDeepCriteriaStep(container, dec, { guided = false } = {}) {
   card.append(head);
 
   if (isGenerating && criteria.length === 0) {
-    const loading = document.createElement("div");
-    loading.className = "generating-card";
-    const strong = document.createElement("strong");
-    strong.textContent = "Drafting tailored priorities from your options & notes…";
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "You'll be able to edit, delete, or add your own in a moment.";
-    loading.append(strong, p);
-    card.append(loading);
+    card.append(
+      makeGeneratingCard(
+        "Drafting tailored priorities from your options & notes…",
+        "You'll be able to edit, delete, or add your own in a moment.",
+      ),
+    );
   }
 
   // Generated / existing priorities list FIRST (editable inline!)
@@ -3802,7 +3475,16 @@ function renderDeepCriteriaStep(container, dec, { guided = false } = {}) {
       const dbBtn = document.createElement("button");
       dbBtn.type = "button";
       dbBtn.className = `btn btn-sm ${c.is_dealbreaker ? "btn-danger" : "btn-ghost"}`;
-      dbBtn.textContent = c.is_dealbreaker ? "Must-Have ✓" : "Must-Have";
+      dbBtn.setAttribute("aria-pressed", String(Boolean(c.is_dealbreaker)));
+      if (c.is_dealbreaker) {
+        const lbl = document.createElement("span");
+        lbl.textContent = "Must-Have";
+        dbBtn.append(tbIcon("check", "sm"), lbl);
+      } else {
+        const lbl = document.createElement("span");
+        lbl.textContent = "Must-Have";
+        dbBtn.append(lbl);
+      }
       dbBtn.addEventListener("click", async () => {
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}/criteria/${encodeURIComponent(c.id)}`, {
           method: "PATCH",
@@ -3917,7 +3599,7 @@ function openPairwiseDialog(dec, { advanceToStep = null } = {}) {
   }
   state.pairwise = { decisionId: dec.id, pairs, index: 0, advanceToStep };
   renderPairwiseStep();
-  $("pairwise-dialog").showModal();
+  openDialog($("pairwise-dialog"));
 }
 
 function renderPairwiseStep() {
@@ -4095,6 +3777,7 @@ function renderDeepScoreStep(container, dec, analysis) {
   const doneLbl = document.createElement("label");
   doneLbl.className = "checkbox-row";
   const doneChk = makeInput("checkbox");
+  doneChk.setAttribute("role", "switch");
   doneChk.checked = Boolean(st.info_check_done);
   doneChk.addEventListener("change", () => {
     st.info_check_done = doneChk.checked;
@@ -4176,6 +3859,7 @@ function renderCommitStep(container, dec, analysis) {
       const stepLbl = document.createElement("label");
       stepLbl.className = "checkbox-row card-subtle";
       const chk = makeInput("checkbox");
+      chk.setAttribute("role", "switch");
       chk.checked = Boolean(dec.first_step_done);
       chk.addEventListener("change", async () => {
         const data = await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
@@ -4248,15 +3932,12 @@ function renderCommitStep(container, dec, analysis) {
   card.append(h3, sub);
 
   if (isDraftingCommit && !state.commitDraft.decision_reason) {
-    const loading = document.createElement("div");
-    loading.className = "generating-card";
-    const strong = document.createElement("strong");
-    strong.textContent = "Drafting your closing memo & tiny first step…";
-    const p = document.createElement("p");
-    p.className = "muted tiny";
-    p.textContent = "You'll be able to edit or replace anything before committing.";
-    loading.append(strong, p);
-    card.append(loading);
+    card.append(
+      makeGeneratingCard(
+        "Drafting your closing memo & tiny first step…",
+        "You'll be able to edit or replace anything before committing.",
+      ),
+    );
   }
 
   const form = makeForm("stack-md");
@@ -4352,7 +4033,9 @@ function renderCommitStep(container, dec, analysis) {
   rvLbl.className = "field-label";
   rvLbl.textContent = "Check back in (stop overthinking until then)";
   const rvSeg = document.createElement("div");
-  rvSeg.className = "seg-group";
+  rvSeg.className = "tb-segmented tb-segmented-full";
+  rvSeg.setAttribute("role", "group");
+  rvSeg.setAttribute("aria-label", "Revisit cadence");
   const rvStatus = document.createElement("span");
   rvStatus.className = "muted tiny";
   rvStatus.textContent = state.commitDraft.revisit_date ? `Revisit date: ${state.commitDraft.revisit_date}` : "No revisit date set";
@@ -4367,7 +4050,7 @@ function renderCommitStep(container, dec, analysis) {
     qb.type = "button";
     const targetIso = days ? addDaysIso(state.today, days) : "";
     const isAct = (state.commitDraft.revisit_date || "") === targetIso;
-    qb.className = `seg-btn${isAct ? " active" : ""}`;
+    qb.setAttribute("aria-pressed", String(isAct));
     const sp = document.createElement("span");
     sp.textContent = label;
     qb.append(sp);
@@ -4375,7 +4058,7 @@ function renderCommitStep(container, dec, analysis) {
       state.commitDraft.revisit_date = targetIso;
       rvDate.value = targetIso;
       rvStatus.textContent = targetIso ? `Revisit date: ${targetIso}` : "No revisit date set";
-      rvSeg.querySelectorAll(".seg-btn").forEach((x) => x.classList.toggle("active", x === qb));
+      rvSeg.querySelectorAll("button").forEach((x) => x.setAttribute("aria-pressed", String(x === qb)));
     });
     rvSeg.append(qb);
   }
@@ -4406,17 +4089,19 @@ function renderCommitStep(container, dec, analysis) {
   cLbl.className = "field-label";
   cLbl.textContent = "Confidence (1–5)";
   const cSeg = document.createElement("div");
-  cSeg.className = "seg-group";
+  cSeg.className = "tb-segmented tb-segmented-full";
+  cSeg.setAttribute("role", "group");
+  cSeg.setAttribute("aria-label", "Confidence 1 to 5");
   for (let n = 1; n <= 5; n += 1) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = `seg-btn${Number(state.commitDraft.confidence) === n ? " active" : ""}`;
+    b.setAttribute("aria-pressed", String(Number(state.commitDraft.confidence) === n));
     const sp = document.createElement("span");
     sp.textContent = String(n);
     b.append(sp);
     b.addEventListener("click", () => {
       state.commitDraft.confidence = n;
-      cSeg.querySelectorAll(".seg-btn").forEach((x, i) => x.classList.toggle("active", i + 1 === n));
+      cSeg.querySelectorAll("button").forEach((x, i) => x.setAttribute("aria-pressed", String(i + 1 === n)));
     });
     cSeg.append(b);
   }
@@ -4589,34 +4274,30 @@ function renderDecisionsList() {
 }
 
 function scheduleDeleteDecision(dec) {
-  flushPendingDelete();
+  flushPendingUndoCommits({ keepalive: false });
   const wasCurrent = state.currentDecision?.id === dec.id;
   if (wasCurrent) {
     state.currentDecision = null;
     state.currentAnalysis = null;
   }
-  state.pendingDelete = {
-    decisionId: dec.id,
-    commit: async (useKeepalive = false) => {
-      try {
-        await api(`/api/decisions/${encodeURIComponent(dec.id)}`, {
-          method: "DELETE",
-          keepalive: useKeepalive,
-        });
-        if (!useKeepalive) await refreshDecisions();
-      } catch {
-        if (!useKeepalive) await refreshDecisions();
-      }
-    },
-  };
+  state.pendingDelete = { decisionId: dec.id };
   renderDecisionsList();
   renderWorkbench();
-  showToast(`Deleted "${dec.title}"`, {
-    preservePending: true,
+  showUndoToast(`Deleted "${dec.title}"`, {
+    durationMs: 5000,
+    tone: "danger",
+    keepaliveUrl: `/api/decisions/${encodeURIComponent(dec.id)}`,
+    keepaliveMethod: "DELETE",
     onUndo: () => {
-      state.pendingDelete = null;
+      if (state.pendingDelete?.decisionId === dec.id) state.pendingDelete = null;
       renderDecisionsList();
       if (wasCurrent) openDecision(dec.id);
+    },
+    onCommit: ({ keepalive } = {}) => {
+      if (state.pendingDelete?.decisionId === dec.id) state.pendingDelete = null;
+      if (!keepalive) {
+        refreshDecisions().catch(() => undefined);
+      }
     },
   });
 }
@@ -4757,16 +4438,12 @@ function openOutcomeDialog(dec) {
   $("outcome-decision-subtitle").textContent = dec.title;
   $("outcome-takeaway").value = "";
   document.querySelectorAll("[data-outcome-rating]").forEach((b) => {
-    const act = b.dataset.outcomeRating === "glad";
-    b.classList.toggle("active", act);
-    b.setAttribute("aria-pressed", String(act));
+    b.setAttribute("aria-pressed", String(b.dataset.outcomeRating === "glad"));
   });
   document.querySelectorAll("[data-worry-happened]").forEach((b) => {
-    const act = b.dataset.worryHappened === "no";
-    b.classList.toggle("active", act);
-    b.setAttribute("aria-pressed", String(act));
+    b.setAttribute("aria-pressed", String(b.dataset.worryHappened === "no"));
   });
-  $("outcome-dialog").showModal();
+  openDialog($("outcome-dialog"));
 }
 
 // ── Tab 4: Settings ──────────────────────────────────────────────────────────
@@ -4780,144 +4457,21 @@ function renderSettingsTab() {
 
 // ── AI Adviser Split-Pane & Zero-Leak Streaming ──────────────────────────────
 
-function isMobileViewport() {
-  return window.matchMedia("(max-width: 960px)").matches;
-}
+let _newDecisionAutofill = null;
 
 function setAdvisorOpen(open, { persist = true } = {}) {
   state.advisorOpen = Boolean(open);
-  const layout = $("workspace-layout");
-  layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
+  if (_advisorDrawer) {
+    _advisorDrawer.setOpen(state.advisorOpen, { persist });
+  }
   const advBtn = $("toggle-advisor-btn");
-  advBtn.setAttribute("aria-expanded", String(state.advisorOpen));
-  advBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Adviser" : "Open AI Adviser");
-  advBtn.title = state.advisorOpen ? "Close AI Adviser (Ctrl/⌘+. or A)" : "AI Adviser (Ctrl/⌘+. or A)";
-  const scrim = $("advisor-scrim");
-  scrim.hidden = !(state.advisorOpen && isMobileViewport());
-  if (persist && !isMobileViewport()) {
-    storeSet("advisorOpen", state.advisorOpen ? "1" : "0");
+  if (advBtn) {
+    advBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Adviser" : "Open AI Adviser");
+    advBtn.title = state.advisorOpen ? "Close AI Adviser (Ctrl/Cmd+. or A)" : "AI Adviser (Ctrl/Cmd+. or A)";
   }
   if (state.advisorOpen) {
     ensureAdvisorThreadsLoaded();
   }
-}
-
-function initAdvisorResizer() {
-  const resizer = $("advisor-resizer");
-  const layout = $("workspace-layout");
-  const savedW = parseInt(storeGet("advisorWidthPx", ""), 10);
-  if (Number.isFinite(savedW) && savedW >= 340) {
-    layout.style.setProperty("--advisor-width", `${savedW}px`);
-  }
-
-  const clampWidth = (px) => {
-    const W = window.innerWidth || 1280;
-    const maxW = Math.max(460, Math.min(Math.floor(0.72 * W), W - 360));
-    return Math.max(340, Math.min(maxW, Math.round(px)));
-  };
-
-  let dragging = false;
-  resizer.addEventListener("pointerdown", (e) => {
-    dragging = true;
-    resizer.classList.add("dragging");
-    resizer.setPointerCapture(e.pointerId);
-  });
-  resizer.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    const nextW = clampWidth(e.clientX);
-    layout.style.setProperty("--advisor-width", `${nextW}px`);
-    storeSet("advisorWidthPx", nextW);
-  });
-  const endDrag = (e) => {
-    if (!dragging) return;
-    dragging = false;
-    resizer.classList.remove("dragging");
-    try {
-      resizer.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-  };
-  resizer.addEventListener("pointerup", endDrag);
-  resizer.addEventListener("pointercancel", endDrag);
-  resizer.addEventListener("dblclick", () => {
-    layout.style.removeProperty("--advisor-width");
-    try {
-      window.localStorage.removeItem(`${STORAGE_PREFIX}advisorWidthPx`);
-    } catch {
-      // ignore
-    }
-  });
-  resizer.addEventListener("keydown", (e) => {
-    const curW = $("advisor-pane").getBoundingClientRect().width || 480;
-    let next = null;
-    if (e.key === "ArrowLeft") next = clampWidth(curW - 24);
-    else if (e.key === "ArrowRight") next = clampWidth(curW + 24);
-    else if (e.key === "Home") next = clampWidth(340);
-    else if (e.key === "End") next = clampWidth(640);
-    if (next !== null) {
-      e.preventDefault();
-      layout.style.setProperty("--advisor-width", `${next}px`);
-      storeSet("advisorWidthPx", next);
-    }
-  });
-}
-
-function sanitizeStreamingProposals(rawText, fenceTag = PROPOSAL_FENCE, { isFinal = false } = {}) {
-  const text = String(rawText || "");
-  const fullPrefix = `\`\`\`${fenceTag}`;
-  let out = "";
-  let pos = 0;
-  let buildingProposal = false;
-  let malformedBlocks = [];
-
-  while (pos < text.length) {
-    const fenceIdx = text.indexOf("```", pos);
-    if (fenceIdx === -1) {
-      // Hold back trailing 1-2 backticks while streaming
-      if (!isFinal) {
-        const trailing = text.match(/`{1,2}$/);
-        if (trailing) {
-          out += text.slice(pos, text.length - trailing[0].length);
-          break;
-        }
-      }
-      out += text.slice(pos);
-      break;
-    }
-
-    out += text.slice(pos, fenceIdx);
-    const tail = text.slice(fenceIdx);
-    const tailLower = tail.toLowerCase();
-
-    if (tailLower.startsWith(fullPrefix)) {
-      const afterHeader = tail.indexOf("\n");
-      const closeIdx = afterHeader !== -1 ? tail.indexOf("```", afterHeader + 1) : -1;
-      if (closeIdx === -1) {
-        if (isFinal) {
-          malformedBlocks.push(tail);
-        } else {
-          buildingProposal = true;
-        }
-        break;
-      }
-      if (isFinal) {
-        malformedBlocks.push(tail.slice(0, closeIdx + 3));
-      }
-      pos = fenceIdx + closeIdx + 3;
-      continue;
-    }
-
-    if (!isFinal && fullPrefix.startsWith(tailLower) && tail.length < fullPrefix.length) {
-      if (tail.length >= 5) buildingProposal = true;
-      break;
-    }
-
-    out += "```";
-    pos = fenceIdx + 3;
-  }
-
-  return { safeText: out.trim(), buildingProposal, malformedBlocks };
 }
 
 async function ensureAdvisorThreadsLoaded({ force = false } = {}) {
@@ -5031,43 +4585,24 @@ function renderAdvisorQuickChips() {
   for (const [label, prompt] of chips) {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = "starter-chip";
+    b.className = "tb-chip";
     b.textContent = label;
     b.addEventListener("click", () => sendAdvisorMessage(prompt));
     wrap.append(b);
   }
 }
 
-function buildProposalCard(prop) {
-  const card = document.createElement("div");
-  card.className = "proposal-card";
-  const head = document.createElement("div");
-  head.className = "proposal-head";
-  const title = document.createElement("span");
-  title.className = "proposal-title";
-  title.textContent = prop.title || prop.action_type;
-  const statusBadge = document.createElement("span");
-  statusBadge.className = `badge ${prop.status === "applied" ? "badge-ok" : prop.status === "dismissed" ? "" : "badge-accent"}`;
-  statusBadge.textContent = prop.status[0].toUpperCase() + prop.status.slice(1);
-  head.append(title, statusBadge);
-  card.append(head);
-
-  if (prop.summary) {
-    const sum = document.createElement("p");
-    sum.className = "muted tiny";
-    sum.textContent = prop.summary;
-    card.append(sum);
-  }
-
-  // Show concrete preview items so the user knows exactly what Apply will add
+function buildProposalPreviewItems(prop) {
+  const action = prop.action || prop.action_type || "";
   const payload = prop.payload || {};
   const previewItems = [];
-  if (prop.action_type === "manage_options" && Array.isArray(payload.add)) {
+
+  if (action === "manage_options" && Array.isArray(payload.add)) {
     for (const item of payload.add) {
       const lbl = typeof item === "string" ? item : item?.title;
       if (lbl) previewItems.push(`+ Option: ${lbl}`);
     }
-  } else if (prop.action_type === "manage_criteria") {
+  } else if (action === "manage_criteria") {
     const crits = state.currentDecision?.criteria || [];
     const critName = (ref) => {
       const id = typeof ref === "string" ? ref : ref?.criterion_id || ref?.id;
@@ -5082,21 +4617,21 @@ function buildProposalCard(prop) {
       if (!item || typeof item !== "object") continue;
       const cur = critName(item);
       const bits = [];
-      if (item.name && item.name !== cur) bits.push(`rename → ${item.name}`);
+      if (item.name && item.name !== cur) bits.push(`rename to ${item.name}`);
       if (item.description) bits.push(`meaning: ${item.description}`);
       if (item.weight != null) bits.push(`weight ${item.weight}/5`);
       if (item.is_dealbreaker != null) bits.push(item.is_dealbreaker ? "dealbreaker" : "not a dealbreaker");
-      if (bits.length) previewItems.push(`~ ${cur}: ${bits.join("; ")}`);
+      if (bits.length) previewItems.push(`Update ${cur}: ${bits.join("; ")}`);
     }
     for (const ref of Array.isArray(payload.remove) ? payload.remove : []) {
-      previewItems.push(`− Factor: ${critName(ref)}`);
+      previewItems.push(`Remove factor: ${critName(ref)}`);
     }
-  } else if (prop.action_type === "add_parked_thoughts") {
+  } else if (action === "add_parked_thoughts") {
     for (const item of Array.isArray(payload.items) ? payload.items : []) {
       const txt = typeof item === "string" ? item : item?.text;
       if (txt) previewItems.push(`+ Parked: ${txt}`);
     }
-  } else if (prop.action_type === "manage_parked") {
+  } else if (action === "manage_parked") {
     const parked = state.currentDecision?.parked || [];
     const parkedText = (ref) => {
       const id = typeof ref === "string" ? ref : ref?.parked_id || ref?.id;
@@ -5109,67 +4644,132 @@ function buildProposalCard(prop) {
     }
     for (const item of Array.isArray(payload.update) ? payload.update : []) {
       if (item && typeof item === "object" && (item.text || item.kind)) {
-        previewItems.push(`~ ${parkedText(item)} → ${item.text || parkedText(item)}${item.kind ? ` (${item.kind})` : ""}`);
+        previewItems.push(`Update ${parkedText(item)} to ${item.text || parkedText(item)}${item.kind ? ` (${item.kind})` : ""}`);
       }
     }
     for (const ref of Array.isArray(payload.resolve) ? payload.resolve : []) {
-      previewItems.push(`✓ Resolve: ${parkedText(ref)}`);
+      previewItems.push(`Resolve: ${parkedText(ref)}`);
     }
     for (const ref of Array.isArray(payload.reopen) ? payload.reopen : []) {
-      previewItems.push(`↺ Reopen: ${parkedText(ref)}`);
+      previewItems.push(`Reopen: ${parkedText(ref)}`);
     }
     for (const ref of Array.isArray(payload.remove) ? payload.remove : []) {
-      previewItems.push(`− Remove: ${parkedText(ref)}`);
+      previewItems.push(`Remove: ${parkedText(ref)}`);
     }
-  } else if (prop.action_type === "create_decision") {
+  } else if (action === "create_decision") {
     for (const o of payload.options || []) {
-      if (o?.title) previewItems.push(`+ Option: ${o.title}`);
+      const lbl = typeof o === "string" ? o : o?.title;
+      if (lbl) previewItems.push(`+ Option: ${lbl}`);
     }
     for (const c of payload.criteria || []) {
-      if (c?.name) previewItems.push(`+ Factor: ${c.name}`);
+      const lbl = typeof c === "string" ? c : c?.name;
+      if (lbl) previewItems.push(`+ Factor: ${lbl}`);
     }
   }
-  if (previewItems.length > 0) {
-    const ul = document.createElement("ul");
-    ul.className = "mini-list";
-    for (const txt of previewItems.slice(0, 6)) {
-      const li = document.createElement("li");
-      li.textContent = txt;
-      ul.append(li);
-    }
-    card.append(ul);
+  return previewItems;
+}
+
+function refreshBatchBarForMessage(messageId) {
+  const stack = document.querySelector(`.proposals-stack[data-message-id="${CSS.escape(String(messageId || ""))}"]`);
+  if (!stack) return;
+  const bar = stack.querySelector(".tb-proposal-batch");
+  if (!bar) return;
+  const remaining = state.advisorProposals.filter((p) => p.message_id === messageId && p.status === "pending");
+  if (remaining.length < 2) {
+    bar.remove();
+  } else {
+    const lbl = bar.querySelector("span");
+    if (lbl) lbl.textContent = `${remaining.length} proposed changes ready`;
   }
+}
+
+function buildProposalCard(prop) {
+  const normalized = {
+    ...prop,
+    action: prop.action || prop.action_type || "action",
+  };
+  const card = renderProposalCard(normalized, {
+    undoWindowMs: 10000,
+    onApply: async () => {
+      const resp = await api(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/apply`, { method: "POST" });
+      Object.assign(prop, resp.proposal);
+      Object.assign(normalized, resp.proposal, { action: resp.proposal.action || resp.proposal.action_type || normalized.action });
+      if (resp.result?.decision && resp.result?.analysis) {
+        setCurrentBundle(resp.result.decision, resp.result.analysis);
+        setActiveTab("work");
+        renderWorkbench();
+        renderAdvisorQuickChips();
+        syncUrlHash();
+      }
+      refreshBatchBarForMessage(prop.message_id);
+      await refreshDecisions();
+      showToast(`Applied: ${resp.proposal.title}`);
+    },
+    onDismiss: async () => {
+      const resp = await api(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/dismiss`, { method: "POST" });
+      Object.assign(prop, resp.proposal);
+      Object.assign(normalized, resp.proposal);
+      refreshBatchBarForMessage(prop.message_id);
+    },
+    onUndo: async () => {
+      try {
+        const resp = await api(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/undo`, { method: "POST" });
+        Object.assign(prop, resp.proposal);
+        Object.assign(normalized, resp.proposal);
+        if (resp.result?.deleted_decision_id) {
+          if (state.currentDecision?.id === resp.result.deleted_decision_id) {
+            state.currentDecision = null;
+            state.currentAnalysis = null;
+            renderWorkbench();
+            renderAdvisorQuickChips();
+            syncUrlHash();
+          }
+        } else if (resp.result?.decision && resp.result?.analysis) {
+          setCurrentBundle(resp.result.decision, resp.result.analysis);
+          renderWorkbench();
+          renderAdvisorQuickChips();
+        }
+        await refreshDecisions();
+        showToast(`Undid: ${resp.proposal.title}`);
+      } catch (err) {
+        showToast(err.message || "Could not undo proposal.");
+        throw err;
+      }
+    },
+  });
 
   if (prop.status === "pending") {
-    const acts = document.createElement("div");
-    acts.className = "proposal-actions";
-    const applyBtn = document.createElement("button");
-    applyBtn.type = "button";
-    applyBtn.className = "btn btn-primary btn-sm";
-    applyBtn.textContent = "Apply";
-    applyBtn.addEventListener("click", async () => {
-      applyBtn.disabled = true;
-      await applyProposalById(prop.id);
-    });
-    const dismissBtn = document.createElement("button");
-    dismissBtn.type = "button";
-    dismissBtn.className = "btn btn-ghost btn-sm";
-    dismissBtn.textContent = "Dismiss";
-    dismissBtn.addEventListener("click", async () => {
-      dismissBtn.disabled = true;
-      await dismissProposalById(prop.id);
-    });
-    acts.append(applyBtn, dismissBtn);
-    card.append(acts);
+    const previewItems = buildProposalPreviewItems(prop);
+    if (previewItems.length > 0) {
+      const ul = document.createElement("ul");
+      ul.className = "mini-list";
+      for (const txt of previewItems.slice(0, 6)) {
+        const li = document.createElement("li");
+        li.textContent = txt;
+        ul.append(li);
+      }
+      const actionsRow = card.querySelector(".tb-proposal-actions");
+      if (actionsRow) card.insertBefore(ul, actionsRow);
+      else card.append(ul);
+    }
   }
   return card;
 }
 
-async function applyProposalById(proposalId) {
+async function batchApplyProposals(messageId) {
+  const pendingIds = state.advisorProposals
+    .filter((p) => p.message_id === messageId && p.status === "pending")
+    .map((p) => p.id);
+  if (pendingIds.length === 0) return;
   try {
-    const resp = await api(`/api/advisor/proposals/${encodeURIComponent(proposalId)}/apply`, { method: "POST" });
-    const idx = state.advisorProposals.findIndex((p) => p.id === proposalId);
-    if (idx !== -1) state.advisorProposals[idx] = resp.proposal;
+    const resp = await api("/api/advisor/proposals/batch-apply", {
+      method: "POST",
+      body: { proposal_ids: pendingIds },
+    });
+    for (const updated of resp.applied || []) {
+      const idx = state.advisorProposals.findIndex((p) => p.id === updated.id);
+      if (idx !== -1) state.advisorProposals[idx] = updated;
+    }
     if (resp.result?.decision && resp.result?.analysis) {
       setCurrentBundle(resp.result.decision, resp.result.analysis);
       setActiveTab("work");
@@ -5179,20 +4779,29 @@ async function applyProposalById(proposalId) {
     }
     await refreshDecisions();
     renderAdvisorMessages();
-    showToast(`Applied: ${resp.proposal.title}`);
+    showToast(`Applied ${resp.count || pendingIds.length} proposals.`);
   } catch (err) {
-    showToast(err.message || "Could not apply proposal.");
+    showToast(err.message || "Could not apply all proposals.");
   }
 }
 
-async function dismissProposalById(proposalId) {
+async function batchDismissProposals(messageId) {
+  const pendingIds = state.advisorProposals
+    .filter((p) => p.message_id === messageId && p.status === "pending")
+    .map((p) => p.id);
+  if (pendingIds.length === 0) return;
   try {
-    const resp = await api(`/api/advisor/proposals/${encodeURIComponent(proposalId)}/dismiss`, { method: "POST" });
-    const idx = state.advisorProposals.findIndex((p) => p.id === proposalId);
-    if (idx !== -1) state.advisorProposals[idx] = resp.proposal;
+    const resp = await api("/api/advisor/proposals/dismiss", {
+      method: "POST",
+      body: { proposal_ids: pendingIds },
+    });
+    for (const updated of resp.dismissed || []) {
+      const idx = state.advisorProposals.findIndex((p) => p.id === updated.id);
+      if (idx !== -1) state.advisorProposals[idx] = updated;
+    }
     renderAdvisorMessages();
   } catch (err) {
-    showToast(err.message || "Could not dismiss proposal.");
+    showToast(err.message || "Could not dismiss proposals.");
   }
 }
 
@@ -5229,106 +4838,72 @@ function renderAdvisorMessages() {
     } else {
       if (msg.steps?.length) {
         const det = document.createElement("details");
-        det.className = "chat-steps";
+        det.className = "tb-tool-trace";
         const sum = document.createElement("summary");
         sum.textContent = `Checked ${msg.steps.length} context step${msg.steps.length === 1 ? "" : "s"}`;
         const ul = document.createElement("ul");
+        ul.className = "tb-tool-list";
         for (const st of msg.steps) {
           const li = document.createElement("li");
-          li.textContent = st.label || st.tool || "Step";
+          li.textContent = st.label || st.detail || st.tool || "Step";
           ul.append(li);
         }
         det.append(sum, ul);
         bubble.append(det);
       }
 
-      const { safeText, malformedBlocks } = sanitizeStreamingProposals(msg.content, PROPOSAL_FENCE, { isFinal: true });
+      const { text: safeText, malformedBlocks } = sanitizeStreamingProposals(msg.content, PROPOSAL_FENCE, {
+        isFinal: true,
+      });
       const md = document.createElement("div");
       md.className = "chat-md";
       renderMarkdown(md, safeText || "(Updated board proposals below)");
       bubble.append(md);
 
       for (const bad of malformedBlocks) {
-        const det = document.createElement("details");
-        det.className = "proposal-malformed";
-        const s = document.createElement("summary");
-        s.textContent = "Unparsed proposal draft";
-        const pre = document.createElement("pre");
-        pre.textContent = bad;
-        det.append(s, pre);
-        bubble.append(det);
+        bubble.append(
+          renderProposalCard({
+            state: "malformed",
+            title: "Unparsed proposal draft (click to inspect)",
+            malformedRaw: bad,
+          }),
+        );
       }
 
       const msgProps = propsByMsg.get(msg.id) || [];
       if (msgProps.length > 0) {
         const stack = document.createElement("div");
         stack.className = "proposals-stack";
+        stack.dataset.messageId = String(msg.id || "");
         const pending = msgProps.filter((p) => p.status === "pending");
         if (pending.length >= 2) {
-          const batchRow = document.createElement("div");
-          batchRow.className = "proposal-actions";
-          const allBtn = document.createElement("button");
-          allBtn.type = "button";
-          allBtn.className = "btn btn-primary btn-sm";
-          allBtn.textContent = `Apply All (${pending.length})`;
-          allBtn.addEventListener("click", async () => {
-            for (const p of pending) await applyProposalById(p.id);
-          });
-          const disAllBtn = document.createElement("button");
-          disAllBtn.type = "button";
-          disAllBtn.className = "btn btn-ghost btn-sm";
-          disAllBtn.textContent = "Dismiss All";
-          disAllBtn.addEventListener("click", async () => {
-            for (const p of pending) await dismissProposalById(p.id);
-          });
-          batchRow.append(allBtn, disAllBtn);
-          stack.append(batchRow);
+          stack.append(
+            renderProposalBatchBar(pending.length, {
+              onApplyAll: () => batchApplyProposals(msg.id),
+              onDismissAll: () => batchDismissProposals(msg.id),
+            }),
+          );
         }
         for (const p of msgProps) stack.append(buildProposalCard(p));
         bubble.append(stack);
       }
 
-      const foot = document.createElement("div");
-      foot.className = "chat-bubble-foot";
-      const modelSpan = document.createElement("span");
-      modelSpan.textContent = msg.model || "";
-      const acts = document.createElement("div");
-      acts.className = "chat-bubble-actions";
-      const copyBtn = document.createElement("button");
-      copyBtn.type = "button";
-      copyBtn.className = "btn btn-ghost btn-sm";
-      copyBtn.textContent = "Copy";
-      copyBtn.addEventListener("click", async () => {
-        try {
-          await navigator.clipboard.writeText(safeText);
-          copyBtn.textContent = "Copied ✓";
-          window.setTimeout(() => {
-            copyBtn.textContent = "Copy";
-          }, 1400);
-        } catch {
-          // ignore
-        }
-      });
-      acts.append(copyBtn);
-
-      if (i === state.advisorMessages.length - 1) {
-        const prevUser = [...state.advisorMessages].slice(0, i).reverse().find((m) => m.role === "user");
-        if (prevUser) {
-          const retryBtn = document.createElement("button");
-          retryBtn.type = "button";
-          retryBtn.className = "btn btn-ghost btn-sm";
-          retryBtn.textContent = "Retry";
-          retryBtn.addEventListener("click", () => sendAdvisorMessage(prevUser.content));
-          acts.append(retryBtn);
-        }
-      }
-      foot.append(modelSpan, acts);
-      bubble.append(foot);
+      const prevUser =
+        i === state.advisorMessages.length - 1
+          ? [...state.advisorMessages].slice(0, i).reverse().find((m) => m.role === "user")
+          : null;
+      bubble.append(
+        renderTurnFooter({
+          text: safeText,
+          model: msg.model || "",
+          onRetry: prevUser ? () => sendAdvisorMessage(prevUser.content) : null,
+        }),
+      );
     }
 
     wrap.append(bubble);
   }
-  wrap.scrollTop = wrap.scrollHeight;
+  _chatAutoScroll?.scrollToBottom(true);
 }
 
 async function openAdvisorWithPrompt(promptText) {
@@ -5357,71 +4932,68 @@ async function sendAdvisorMessage(rawMessage) {
 
   const liveBubble = document.createElement("div");
   liveBubble.className = "chat-bubble chat-bubble-assistant";
+
   const activityRow = document.createElement("div");
-  activityRow.className = "chat-live-activity";
-  const actLabel = document.createElement("span");
-  actLabel.textContent = "Thinking through this...";
-  const actTimer = document.createElement("span");
-  actTimer.className = "num";
-  actTimer.textContent = "0s";
-  activityRow.append(actLabel, actTimer);
+  const startedAt = performance.now();
+  let activityCtrl = renderLiveActivity(activityRow, {
+    text: "Thinking through this...",
+    startedAt,
+    active: true,
+  });
 
   const stepsDet = document.createElement("details");
-  stepsDet.className = "chat-steps";
+  stepsDet.className = "tb-tool-trace";
   stepsDet.hidden = true;
   const stepsSum = document.createElement("summary");
   stepsSum.textContent = "Working...";
   const stepsUl = document.createElement("ul");
+  stepsUl.className = "tb-tool-list";
   stepsDet.append(stepsSum, stepsUl);
 
   const mdDiv = document.createElement("div");
   mdDiv.className = "chat-md";
 
-  const pendingPropCard = document.createElement("div");
-  pendingPropCard.className = "proposal-card proposal-pending";
-  pendingPropCard.hidden = true;
-  pendingPropCard.textContent = "Preparing 1-click board proposal...";
+  const proposalSlot = document.createElement("div");
+  proposalSlot.className = "proposals-stack";
 
-  liveBubble.append(activityRow, stepsDet, mdDiv, pendingPropCard);
+  liveBubble.append(activityRow, stepsDet, mdDiv, proposalSlot);
   wrap.append(liveBubble);
-
-  let autoScroll = true;
-  const stopAutoScroll = () => {
-    autoScroll = false;
-  };
-  wrap.addEventListener("wheel", stopAutoScroll, { passive: true });
-  wrap.addEventListener("touchmove", stopAutoScroll, { passive: true });
-  wrap.scrollTop = wrap.scrollHeight;
-
-  const startedAt = Date.now();
-  const clockInterval = window.setInterval(() => {
-    actTimer.textContent = `${Math.floor((Date.now() - startedAt) / 1000)}s`;
-  }, 500);
+  _chatAutoScroll?.reset();
 
   let latestRaw = "";
   let pendingBuilding = false;
-  let lastPendingKey = "";
+  let pendingCountHint = 1;
+  let pendingTitlesHint = [];
   let throttleTimer = null;
+  const liveSteps = [];
+
+  const refreshLiveTrace = () => {
+    const items = liveSteps.filter(Boolean);
+    if (items.length === 0) return;
+    stepsDet.hidden = false;
+    stepsSum.textContent = `Checked ${items.length} context step${items.length === 1 ? "" : "s"}`;
+    stepsUl.replaceChildren();
+    for (const st of items) {
+      const li = document.createElement("li");
+      li.textContent = st.label || st.detail || st.tool || "Step";
+      stepsUl.append(li);
+    }
+  };
 
   const flushRender = () => {
     throttleTimer = null;
-    const { safeText, buildingProposal } = sanitizeStreamingProposals(latestRaw, PROPOSAL_FENCE, { isFinal: false });
-    if (safeText) {
+    const sanitized = sanitizeStreamingProposals(latestRaw, PROPOSAL_FENCE, { isFinal: false });
+    if (sanitized.text) {
       if (stepsDet.open) stepsDet.open = false;
-      renderMarkdown(mdDiv, safeText);
+      renderMarkdown(mdDiv, sanitized.text);
     }
-    const isBuilding = pendingBuilding || buildingProposal;
-    if (isBuilding) {
-      const key = `${pendingBuilding}:${buildingProposal}`;
-      if (key !== lastPendingKey) {
-        pendingPropCard.hidden = false;
-        lastPendingKey = key;
-      }
-    } else {
-      pendingPropCard.hidden = true;
-      lastPendingKey = "";
-    }
-    if (autoScroll) wrap.scrollTop = wrap.scrollHeight;
+    const titles = sanitized.titles?.length ? sanitized.titles : pendingTitlesHint;
+    syncPendingProposalPlaceholder(proposalSlot, {
+      buildingProposal: Boolean(pendingBuilding || sanitized.buildingProposal),
+      pendingCount: Math.max(sanitized.pendingCount || 0, pendingCountHint || 1),
+      titles,
+    });
+    _chatAutoScroll?.scrollToBottom();
   };
 
   const scheduleRender = () => {
@@ -5467,58 +5039,101 @@ async function sendAdvisorMessage(rawMessage) {
       buffer = chunks.pop() || "";
 
       for (const chunk of chunks) {
-        const dataLine = chunk
-          .split("\n")
-          .find((ln) => ln.startsWith("data:"));
-        if (!dataLine) continue;
+        let evName = "";
+        let evData = "";
+        for (const ln of chunk.split("\n")) {
+          if (ln.startsWith("event:")) evName = ln.slice(6).trim();
+          else if (ln.startsWith("data:")) evData += ln.slice(5).trim();
+        }
+        if (!evData) continue;
         let ev;
         try {
-          ev = JSON.parse(dataLine.slice(5).trim());
+          ev = JSON.parse(evData);
         } catch {
           continue;
         }
-        if (ev.type === "delta") {
-          latestRaw = ev.content || "";
-          actLabel.textContent = "Writing response...";
+        const kind = ev.type || evName;
+        if (kind === "text_delta") {
+          latestRaw += ev.text || "";
+          activityCtrl = renderLiveActivity(activityRow, {
+            text: "Writing response...",
+            startedAt,
+            active: true,
+          });
           scheduleRender();
-        } else if (ev.type === "proposal_building") {
+        } else if (kind === "delta") {
+          if (typeof ev.content === "string") latestRaw = ev.content;
+          else latestRaw += ev.text || "";
+          activityCtrl = renderLiveActivity(activityRow, {
+            text: "Writing response...",
+            startedAt,
+            active: true,
+          });
+          scheduleRender();
+        } else if (kind === "proposal_building") {
           pendingBuilding = Boolean(ev.building ?? true);
-          actLabel.textContent = "Drafting board update...";
+          if (ev.count) pendingCountHint = ev.count;
+          if (Array.isArray(ev.titles)) pendingTitlesHint = ev.titles;
+          activityCtrl = renderLiveActivity(activityRow, {
+            text: "Drafting board update...",
+            startedAt,
+            active: true,
+          });
           scheduleRender();
-        } else if (ev.type === "step" && ev.step) {
-          stepsDet.hidden = false;
-          stepsSum.textContent = ev.step.label || "Reviewing decision context...";
-          const li = document.createElement("li");
-          li.textContent = ev.step.label || ev.step.tool || "Step";
-          stepsUl.append(li);
-          actLabel.textContent = ev.step.label || "Reviewing context...";
-        } else if (ev.type === "done") {
+        } else if (kind === "tool_start" || kind === "tool_end" || kind === "step") {
+          const step = ev.step || { tool: ev.tool, label: ev.detail || ev.label || ev.tool };
+          const idx = typeof step.index === "number" ? step.index : liveSteps.length;
+          liveSteps[idx] = step;
+          if (!latestRaw) stepsDet.open = true;
+          refreshLiveTrace();
+          activityCtrl = renderLiveActivity(activityRow, {
+            text: step.label || step.detail || "Reviewing decision context...",
+            startedAt,
+            active: true,
+          });
+        } else if (kind === "status") {
+          if (ev.cancelled || ev.status === "cancelled") {
+            activityCtrl.stop();
+            renderLiveActivity(activityRow, { active: false });
+            syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
+            if (ev.content) renderMarkdown(mdDiv, ev.content);
+          } else if (ev.label || ev.message) {
+            activityCtrl = renderLiveActivity(activityRow, {
+              text: ev.label || ev.message,
+              startedAt,
+              active: true,
+            });
+          }
+        } else if (kind === "done") {
           if (throttleTimer) clearTimeout(throttleTimer);
+          activityCtrl.stop();
+          renderLiveActivity(activityRow, { active: false });
           await loadAdvisorThread(state.activeThreadId);
           const threadsData = await api("/api/advisor/threads");
           state.advisorThreads = threadsData.threads || state.advisorThreads;
           renderAdvisorThreadSelect();
-        } else if (ev.type === "cancelled") {
-          actLabel.textContent = "Stopped";
-          pendingPropCard.hidden = true;
-        } else if (ev.type === "error") {
-          actLabel.textContent = "Error";
-          pendingPropCard.hidden = true;
-          mdDiv.textContent = ev.error || "AI Adviser encountered an error.";
+        } else if (kind === "cancelled") {
+          activityCtrl.stop();
+          renderLiveActivity(activityRow, { active: false });
+          syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
+        } else if (kind === "error") {
+          activityCtrl.stop();
+          renderLiveActivity(activityRow, { active: false });
+          syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
+          mdDiv.textContent = ev.error || ev.message || "AI Adviser encountered an error.";
         }
       }
     }
   } catch (err) {
+    activityCtrl.stop();
+    renderLiveActivity(activityRow, { active: false });
+    syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
     if (err.name !== "AbortError") {
-      actLabel.textContent = "Error";
-      pendingPropCard.hidden = true;
       mdDiv.textContent = err.message || "Could not reach AI Adviser.";
     }
   } finally {
-    clearInterval(clockInterval);
+    activityCtrl.stop();
     if (throttleTimer) clearTimeout(throttleTimer);
-    wrap.removeEventListener("wheel", stopAutoScroll);
-    wrap.removeEventListener("touchmove", stopAutoScroll);
     state.advisorStreaming = false;
     state.advisorAbortController = null;
     $("advisor-send-btn").disabled = false;
@@ -5526,16 +5141,233 @@ async function sendAdvisorMessage(rawMessage) {
   }
 }
 
+// ── New Decision Dialog (Shared 🤖 Autofill | Manual) ────────────────────────
+
+function syncModalPace(mode) {
+  const target = ["guided", "quick", "deep"].includes(mode) ? mode : "guided";
+  $("new-dec-mode-input").value = target;
+  document.querySelectorAll("[data-modal-mode]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.modalMode === target));
+  });
+}
+
+function syncModalRev(rev) {
+  const target = ["two_way", "costly", "one_way"].includes(rev) ? rev : "two_way";
+  $("new-dec-rev-input").value = target;
+  document.querySelectorAll("[data-modal-rev]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.modalRev === target));
+  });
+}
+
+function openNewDecisionDialog({ mode = "autofill" } = {}) {
+  $("new-decision-modal-form").reset();
+  _extractedGoodEnoughBar = "";
+  syncModalPace(state.startMode || "guided");
+  syncModalRev("two_way");
+  _newDecisionAutofill?.reset();
+  _newDecisionAutofill?.open({ mode });
+}
+
+function initNewDecisionDialog() {
+  const dlg = $("new-decision-dialog");
+  if (!dlg) return;
+
+  document.querySelectorAll("[data-modal-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => syncModalPace(btn.dataset.modalMode));
+  });
+  document.querySelectorAll("[data-modal-rev]").forEach((btn) => {
+    btn.addEventListener("click", () => syncModalRev(btn.dataset.modalRev));
+  });
+
+  _newDecisionAutofill = attachAutofillPane(dlg, {
+    endpoint: "/api/decisions/extract",
+    mode: "autofill",
+    onExtracted: (data) => {
+      const f = data?.fields || data || {};
+      const filled = [];
+      if (f.title) {
+        $("new-dec-title").value = f.title;
+        filled.push($("new-dec-title"));
+      }
+      if (f.mode) syncModalPace(f.mode);
+      if (f.reversibility) syncModalRev(f.reversibility);
+      if (f.core_question) {
+        $("new-dec-question").value = f.core_question;
+        filled.push($("new-dec-question"));
+      }
+      if (f.deadline) {
+        $("new-dec-deadline").value = f.deadline;
+        filled.push($("new-dec-deadline"));
+      }
+      _extractedGoodEnoughBar = String(f.good_enough_bar || "").trim();
+      if (f.brain_dump) {
+        $("new-dec-dump").value = f.brain_dump;
+        filled.push($("new-dec-dump"));
+      }
+      if (Array.isArray(f.options) && f.options.length > 0) {
+        $("new-dec-options").value = f.options
+          .map((o) => (typeof o === "string" ? o : o?.title || ""))
+          .filter(Boolean)
+          .join("\n");
+        filled.push($("new-dec-options"));
+      }
+      if (Array.isArray(f.criteria) && f.criteria.length > 0) {
+        $("new-dec-criteria").value = f.criteria
+          .map((c) => (typeof c === "string" ? c : c?.name || ""))
+          .filter(Boolean)
+          .join("\n");
+        filled.push($("new-dec-criteria"));
+      }
+      if (Array.isArray(f.parked) && f.parked.length > 0) {
+        $("new-dec-parked").value = f.parked
+          .map((p) => (typeof p === "string" ? p : p?.text || ""))
+          .filter(Boolean)
+          .join("\n");
+        filled.push($("new-dec-parked"));
+      }
+      if (filled.length > 0) flashAutofilled(filled);
+      return filled;
+    },
+  });
+
+  $("new-decision-modal-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("new-dec-title").value.trim();
+    const dump = $("new-dec-dump").value.trim();
+    if (!title && !dump) {
+      $("new-dec-title").focus();
+      showToast("Add a decision title or context to continue.");
+      return;
+    }
+    const splitLines = (raw) =>
+      String(raw || "")
+        .split(/\r?\n/)
+        .map((ln) => ln.trim())
+        .filter(Boolean);
+    const options = splitLines($("new-dec-options").value).map((t) => ({ title: t }));
+    const criteria = splitLines($("new-dec-criteria").value).map((name) => ({ name, weight: 3 }));
+    const parked = splitLines($("new-dec-parked").value).map((text) => ({ kind: "worry", text }));
+
+    const createBtn = $("new-decision-create-btn");
+    setBtnLoading(createBtn, true);
+    try {
+      const data = await api("/api/decisions", {
+        method: "POST",
+        body: {
+          title,
+          mode: $("new-dec-mode-input").value || state.startMode || "guided",
+          reversibility: $("new-dec-rev-input").value || "two_way",
+          core_question: $("new-dec-question").value.trim(),
+          deadline: $("new-dec-deadline").value.trim(),
+          good_enough_bar: _extractedGoodEnoughBar,
+          brain_dump: dump,
+          options,
+          criteria,
+          parked,
+        },
+      });
+      closeDialog(dlg, "ok");
+      setCurrentBundle(data.decision, data.analysis);
+      await refreshDecisions();
+      setActiveTab("work");
+      renderWorkbench();
+      renderAdvisorQuickChips();
+      syncUrlHash();
+      showToast(`Started "${data.decision.title}"`);
+    } catch (err) {
+      showToast(err.message || "Could not create decision.");
+    } finally {
+      setBtnLoading(createBtn, false);
+    }
+  });
+}
+
 // ── Event Binding & Bootstrap ────────────────────────────────────────────────
 
+async function signOut() {
+  flushPendingUndoCommits({ keepalive: true });
+  try {
+    await api("/api/auth/logout", { method: "POST", allowUnauth: true });
+  } catch {
+    // ignore
+  }
+  await purgeOnSignOut({ dataCachePrefix: "decisions-data-" });
+  showAuthGate();
+}
+
 function bindEvents() {
-  setupDialogLightDismissFallback($("pairwise-dialog"));
-  setupDialogLightDismissFallback($("outcome-dialog"));
-  setupDialogLightDismissFallback($("confirm-dialog"));
-  setupDialogLightDismissFallback($("shortcuts-dialog"));
-  setupPopoverPositionFallback($("suite-switcher-btn"), $("suite-switcher-popover"));
-  initToastEvents();
-  initAdvisorResizer();
+  initNewDecisionDialog();
+
+  _shortcutsCtrl = initShortcutsDialog({
+    appShell: $("app-shell"),
+    shortcuts: [
+      { description: "Toggle AI Adviser", keys: ["Ctrl/Cmd", ".", "or", "a"] },
+      { description: "Switch tabs (Workbench / Decisions / Calibration / Settings)", keys: ["1", "2", "3", "4"] },
+      { description: "New Decision (Autofill / Manual)", keys: ["n"] },
+      { description: "Show keyboard shortcuts", keys: ["?"] },
+      { description: "Close dialog / drawer", keys: ["Esc"] },
+    ],
+  });
+
+  const suiteMenu = $("suite-menu");
+  if (suiteMenu) {
+    suiteMenu.setUtilities([
+      {
+        id: "suite-export-btn",
+        label: "Export JSON",
+        icon: "download",
+        onClick: () => {
+          window.location.href = "/api/export?format=json";
+        },
+      },
+    ]);
+    suiteMenu.addEventListener("tb-shortcuts", () => _shortcutsCtrl?.open());
+    suiteMenu.addEventListener("tb-logout", () => signOut());
+  }
+
+  initPaneResizer({
+    resizer: $("advisor-resizer"),
+    container: $("workspace-layout"),
+    cssVar: "--advisor-width",
+    storageKey: `${STORAGE_PREFIX}advisorWidthPx`,
+    minPx: 340,
+    maxRatio: 0.72,
+    minMainPx: 360,
+  });
+
+  _advisorDrawer = initAdvisorDrawer({
+    layout: $("workspace-layout"),
+    pane: $("advisor-pane"),
+    scrim: $("advisor-scrim"),
+    toggleBtn: $("toggle-advisor-btn"),
+    closeBtn: $("chat-close-btn"),
+    appShell: $("app-shell"),
+    storageKeyOpen: `${STORAGE_PREFIX}advisorOpen`,
+    breakpointPx: 960,
+    onOpen: () => {
+      state.advisorOpen = true;
+      ensureAdvisorThreadsLoaded();
+    },
+    onClose: () => {
+      state.advisorOpen = false;
+    },
+  });
+
+  _chatAutoScroll = initChatAutoScroll($("advisor-messages"));
+
+  initChatComposer({
+    textarea: $("advisor-input"),
+    form: $("advisor-form"),
+    onSubmit: (val) => {
+      const msg = String(val || "").trim();
+      if (!msg) return;
+      const input = $("advisor-input");
+      input.value = "";
+      if (!CSS.supports("field-sizing", "content")) input.style.height = "";
+      sendAdvisorMessage(msg);
+    },
+  });
+  disableAutofill($("advisor-input"));
 
   // Dev login
   $("dev-login-btn").addEventListener("click", async () => {
@@ -5549,47 +5381,10 @@ function bindEvents() {
     }
   });
 
-  // Sign out
-  const doLogout = async () => {
-    flushPendingDelete();
-    try {
-      if (navigator.serviceWorker?.controller) {
-        navigator.serviceWorker.controller.postMessage({ type: "CLEAR_USER_CACHES" });
-      }
-      await api("/api/auth/logout", { method: "POST", allowUnauth: true });
-    } catch {
-      // ignore
-    }
-    showAuthGate();
-  };
-  $("suite-logout-btn").addEventListener("click", () => {
-    hidePopoverSafe($("suite-switcher-popover"));
-    doLogout();
-  });
-
-  // Keyboard shortcuts dialog
-  $("suite-shortcuts-btn").addEventListener("click", () => {
-    hidePopoverSafe($("suite-switcher-popover"));
-    $("shortcuts-dialog").showModal();
-  });
-  $("shortcuts-dialog-close").addEventListener("click", () => $("shortcuts-dialog").close("cancel"));
-
-  // Topbar actions
-  $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
-  $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
-
-  const openStartScreen = () => {
-    state.currentDecision = null;
-    state.currentAnalysis = null;
-    setActiveTab("work");
-    renderWorkbench();
-    renderAdvisorQuickChips();
-    syncUrlHash();
-    $("start-dump")?.focus();
-  };
-  $("topbar-new-btn").addEventListener("click", openStartScreen);
-  $("list-new-btn").addEventListener("click", openStartScreen);
+  // Topbar & quick-start actions
+  $("topbar-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "autofill" }));
+  $("list-new-btn").addEventListener("click", () => openNewDecisionDialog({ mode: "autofill" }));
+  $("start-autofill-btn")?.addEventListener("click", () => openNewDecisionDialog({ mode: "autofill" }));
 
   // Tabs
   document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -5602,9 +5397,7 @@ function bindEvents() {
     btn.addEventListener("click", () => {
       state.startMode = btn.dataset.startMode;
       document.querySelectorAll("[data-start-mode]").forEach((b) => {
-        const act = b.dataset.startMode === state.startMode;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", String(act));
+        b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
       });
       renderTemplatesGrid();
     });
@@ -5626,7 +5419,9 @@ function bindEvents() {
           brain_dump: dump,
           mode: state.startMode,
           reversibility: state.startMode === "deep" ? "costly" : "two_way",
-          ...(state.startMode === "guided" && dump.length <= 160 && !dump.includes("\n") ? { title: dump, brain_dump: "" } : {}),
+          ...(state.startMode === "guided" && dump.length <= 160 && !dump.includes("\n")
+            ? { title: dump, brain_dump: "" }
+            : {}),
         },
       });
       $("start-dump").value = "";
@@ -5677,9 +5472,7 @@ function bindEvents() {
     btn.addEventListener("click", () => {
       state.listFilter = btn.dataset.listFilter;
       document.querySelectorAll("[data-list-filter]").forEach((b) => {
-        const act = b.dataset.listFilter === state.listFilter;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", String(act));
+        b.setAttribute("aria-pressed", String(b.dataset.listFilter === state.listFilter));
       });
       renderDecisionsList();
     });
@@ -5690,8 +5483,6 @@ function bindEvents() {
   });
 
   // Pairwise dialog controls
-  $("pairwise-close-btn").addEventListener("click", () => $("pairwise-dialog").close("cancel"));
-  $("pairwise-cancel-btn").addEventListener("click", () => $("pairwise-dialog").close("cancel"));
   $("pairwise-back-btn").addEventListener("click", () => {
     if (state.pairwise && state.pairwise.index > 0) {
       state.pairwise.index -= 1;
@@ -5713,7 +5504,7 @@ function bindEvents() {
       });
       setCurrentBundle(data.decision, data.analysis);
       const nextStep = pw.advanceToStep;
-      $("pairwise-dialog").close("ok");
+      closeDialog($("pairwise-dialog"), "ok");
       if (nextStep) {
         await goToStep(nextStep, { bypassPairwiseGuard: true });
         showToast("Priorities ranked — now compare options one factor at a time.");
@@ -5727,31 +5518,25 @@ function bindEvents() {
   });
 
   // Outcome check-in dialog
-  $("outcome-close-btn").addEventListener("click", () => $("outcome-dialog").close("cancel"));
-  $("outcome-cancel-btn").addEventListener("click", () => $("outcome-dialog").close("cancel"));
   document.querySelectorAll("[data-outcome-rating]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-outcome-rating]").forEach((b) => {
-        const act = b === btn;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", String(act));
+        b.setAttribute("aria-pressed", String(b === btn));
       });
     });
   });
   document.querySelectorAll("[data-worry-happened]").forEach((btn) => {
     btn.addEventListener("click", () => {
       document.querySelectorAll("[data-worry-happened]").forEach((b) => {
-        const act = b === btn;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", String(act));
+        b.setAttribute("aria-pressed", String(b === btn));
       });
     });
   });
   $("outcome-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const decId = $("outcome-decision-id").value;
-    const ratingBtn = document.querySelector("[data-outcome-rating].active");
-    const worryBtn = document.querySelector("[data-worry-happened].active");
+    const ratingBtn = document.querySelector('[data-outcome-rating][aria-pressed="true"]');
+    const worryBtn = document.querySelector('[data-worry-happened][aria-pressed="true"]');
     try {
       const data = await api(`/api/decisions/${encodeURIComponent(decId)}/outcomes`, {
         method: "POST",
@@ -5765,7 +5550,7 @@ function bindEvents() {
         setCurrentBundle(data.decision, data.analysis);
       }
       state.calibration = data.calibration;
-      $("outcome-dialog").close("ok");
+      closeDialog($("outcome-dialog"), "ok");
       await refreshDecisions();
       renderCalibrationTab();
       showToast("Check-in saved to Calibration Journal.");
@@ -5792,9 +5577,7 @@ function bindEvents() {
       state.profile = data.profile;
       state.startMode = data.profile.default_mode || "guided";
       document.querySelectorAll("[data-start-mode]").forEach((b) => {
-        const act = b.dataset.startMode === state.startMode;
-        b.classList.toggle("active", act);
-        b.setAttribute("aria-pressed", String(act));
+        b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
       });
       renderTemplatesGrid();
       $("settings-saved-msg").textContent = "Saved.";
@@ -5806,7 +5589,7 @@ function bindEvents() {
     }
   });
 
-  // Advisor thread controls & composer
+  // Advisor thread controls & cancel
   $("chat-reset-btn").addEventListener("click", async () => {
     if (state.advisorMessages.length === 0) {
       $("advisor-input").focus();
@@ -5826,10 +5609,11 @@ function bindEvents() {
   $("chat-thread-select").addEventListener("change", (e) => loadAdvisorThread(e.target.value));
   $("chat-delete-thread-btn").addEventListener("click", async () => {
     if (!state.activeThreadId || state.advisorThreads.length <= 1) return;
-    const ok = await confirmAction({
+    const ok = await confirmDialog({
       title: "Delete Thread",
       message: "Delete this AI Adviser conversation?",
-      okLabel: "Delete",
+      confirmLabel: "Delete",
+      danger: true,
     });
     if (!ok) return;
     await api(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}`, { method: "DELETE" });
@@ -5841,68 +5625,25 @@ function bindEvents() {
   $("advisor-cancel-btn").addEventListener("click", async () => {
     state.advisorAbortController?.abort();
     try {
-      await api("/api/advisor/cancel", { method: "POST" });
+      const url = state.activeThreadId
+        ? `/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}/cancel`
+        : "/api/advisor/cancel";
+      await api(url, { method: "POST" });
     } catch {
       // ignore
     }
   });
-  $("advisor-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const input = $("advisor-input");
-    const msg = input.value.trim();
-    if (!msg) return;
-    input.value = "";
-    if (!CSS.supports("field-sizing", "content")) input.style.height = "";
-    sendAdvisorMessage(msg);
-  });
 
-  // IME-safe Enter to send + fallback height auto-grow when field-sizing unsupported
-  const advInput = $("advisor-input");
-  advInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      if (e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      $("advisor-form").requestSubmit();
-    }
-  });
-  if (!CSS.supports("field-sizing", "content")) {
-    advInput.addEventListener("input", () => {
-      advInput.style.height = "auto";
-      advInput.style.height = `${Math.min(220, advInput.scrollHeight)}px`;
-    });
-  }
-
-  // Global keyboard shortcuts (guarded!)
+  // Global keyboard shortcuts (guarded — advisor a / Cmd+. and ? handled by shared controllers)
   document.addEventListener("keydown", (e) => {
     const appShell = $("app-shell");
     if (appShell?.hidden) return;
     const tag = (e.target?.tagName || "").toLowerCase();
     const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
-    const shortcutsDialog = $("shortcuts-dialog");
-    if (e.key === "?" && !inEditable && !e.metaKey && !e.ctrlKey && !e.altKey && shortcutsDialog?.open) {
-      e.preventDefault();
-      shortcutsDialog.close("cancel");
-      return;
-    }
     if (document.querySelector("dialog:modal")) return;
+    if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
-    if ((e.metaKey || e.ctrlKey) && e.key === ".") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-      return;
-    }
-    if (e.key === "Escape" && state.advisorOpen && isMobileViewport()) {
-      setAdvisorOpen(false);
-      return;
-    }
-
-    if (inEditable) return;
-    if (e.metaKey || e.ctrlKey || e.altKey) return;
-
-    if (e.key === "a") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-    } else if (e.key === "1") {
+    if (e.key === "1") {
       setActiveTab("work");
     } else if (e.key === "2") {
       setActiveTab("list");
@@ -5912,42 +5653,42 @@ function bindEvents() {
       setActiveTab("settings");
     } else if (e.key === "n") {
       e.preventDefault();
-      openStartScreen();
-    } else if (e.key === "?") {
-      e.preventDefault();
-      hidePopoverSafe($("suite-switcher-popover"));
-      shortcutsDialog?.showModal();
+      openNewDecisionDialog({ mode: "autofill" });
     }
   });
 
   window.addEventListener("hashchange", () => applyUrlHash({ resetDefaults: true }));
 }
 
-async function onAuthenticated(mePayload) {
-  state.user = mePayload.user;
-  state.profile = mePayload.profile || {};
-  state.suite = mePayload.suite || null;
-  state.today = mePayload.today || new Date().toISOString().slice(0, 10);
+async function onAuthenticated(payload) {
+  const raw = payload?.raw && typeof payload.raw === "object" ? payload.raw : payload || {};
+  state.user = payload?.user || raw.user || null;
+  state.profile = payload?.profile || raw.profile || {};
+  state.suite = payload?.suite || raw.suite || null;
+  state.today = payload?.today || raw.today || new Date().toISOString().slice(0, 10);
   state.startMode = state.profile.default_mode || "guided";
 
   document.querySelectorAll("[data-start-mode]").forEach((b) => {
-    const act = b.dataset.startMode === state.startMode;
-    b.classList.toggle("active", act);
-    b.setAttribute("aria-pressed", String(act));
+    b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
   });
 
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  renderSuiteSwitcher();
+
+  const suiteMenu = $("suite-menu");
+  if (suiteMenu && typeof suiteMenu.setSuite === "function") {
+    suiteMenu.setSuite(state.suite || {}, state.user);
+  }
 
   const [tplData] = await Promise.all([api("/api/templates"), refreshDecisions()]);
   state.templates = tplData.templates || [];
   renderTemplatesGrid();
   renderAdvisorQuickChips();
 
-  // Restore saved advisor pane open state on desktop (closed by default on mobile)
-  const wantOpen = !isMobileViewport() && storeGet("advisorOpen", "0") === "1";
-  setAdvisorOpen(wantOpen, { persist: false });
+  state.advisorOpen = Boolean(_advisorDrawer?.isOpen());
+  if (state.advisorOpen) {
+    ensureAdvisorThreadsLoaded();
+  }
 
   await applyUrlHash({ resetDefaults: false });
   renderWorkbench();
@@ -5959,11 +5700,16 @@ async function bootstrap() {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
   try {
-    const me = await api("/api/auth/me", { allowUnauth: true });
-    state.googleClientId = me.google_client_id || "";
-    state.devBypass = Boolean(me.dev_bypass);
-    if (me.authenticated) {
-      await onAuthenticated(me);
+    const pub = await api("/api/public-config", { allowUnauth: true });
+    state.googleClientId = pub.google_oauth_client_id || pub.google_client_id || "";
+    state.devBypass = Boolean(pub.dev_bypass_active ?? pub.dev_bypass);
+  } catch {
+    // fallback if offline
+  }
+  try {
+    const boot = await fetchBootstrap();
+    if (boot.authenticated) {
+      await onAuthenticated(boot);
     } else {
       showAuthGate();
     }

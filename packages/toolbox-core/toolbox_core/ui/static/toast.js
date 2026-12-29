@@ -1,0 +1,382 @@
+/* Personal Toolbox Shared UI Chassis — D8-A Fingernail-Free Clean Contrast Toasts & 5s Undo */
+
+import { tbIcon } from "./icons.js";
+
+const HAS_NATIVE_POPOVER =
+  typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
+
+const TONE_ICONS = {
+  accent: "info",
+  ok: "check",
+  warm: "alert",
+  danger: "alert",
+};
+
+const _pendingCommits = new Map();
+let _liveRegion = null;
+let _lastAnnouncement = "";
+let _pagehideWired = false;
+
+function ensureLiveRegion() {
+  if (_liveRegion && _liveRegion.isConnected) return _liveRegion;
+  _liveRegion = document.createElement("div");
+  _liveRegion.className = "visually-hidden";
+  _liveRegion.setAttribute("aria-live", "polite");
+  _liveRegion.setAttribute("aria-atomic", "true");
+  document.body.append(_liveRegion);
+  return _liveRegion;
+}
+
+/** Announce a status message via native ariaNotify() or a polite visually-hidden live region. */
+export function ariaNotify(message, priority = "normal") {
+  const clean = String(message || "").trim();
+  if (!clean || typeof document === "undefined") return;
+  if (typeof document.ariaNotify === "function") {
+    try {
+      document.ariaNotify(clean, { priority });
+      return;
+    } catch {
+      // fall through to live region
+    }
+  }
+  const region = ensureLiveRegion();
+  // Append NBSP when identical to previous announcement so VoiceOver re-announces reliably
+  const next = clean === _lastAnnouncement ? `${clean}\u00a0` : clean;
+  _lastAnnouncement = next;
+  region.textContent = "";
+  queueMicrotask(() => {
+    region.textContent = next;
+  });
+}
+
+function showHost(host) {
+  if (!host) return;
+  if (HAS_NATIVE_POPOVER && typeof host.showPopover === "function") {
+    try {
+      if (!host.matches(":popover-open")) host.showPopover();
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  host.classList.add(":popover-open");
+}
+
+function hideHost(host) {
+  if (!host) return;
+  if (HAS_NATIVE_POPOVER && typeof host.hidePopover === "function") {
+    try {
+      if (host.matches(":popover-open")) host.hidePopover();
+      return;
+    } catch {
+      // fall through
+    }
+  }
+  host.classList.remove(":popover-open");
+}
+
+function ensureToastHost(customHost = null) {
+  if (customHost) return customHost;
+  const elem = document.querySelector("tb-toast-host");
+  if (elem && typeof elem.getHostElement === "function") {
+    return elem.getHostElement();
+  }
+  let existing = document.getElementById("tb-toast-host");
+  if (!existing) {
+    existing = document.createElement("div");
+    existing.id = "tb-toast-host";
+    existing.className = "tb-toast-host";
+    existing.setAttribute("popover", "manual");
+    existing.setAttribute("role", "region");
+    existing.setAttribute("aria-label", "Notifications");
+    document.body.append(existing);
+  }
+  return existing;
+}
+
+function wirePagehideFlush() {
+  if (_pagehideWired || typeof window === "undefined") return;
+  _pagehideWired = true;
+  window.addEventListener("pagehide", () => {
+    flushPendingUndoCommits({ keepalive: true });
+  });
+}
+
+/**
+ * Snapshot & clear all pending undo commits BEFORE dismissing toasts and flush them
+ * (using fetch(..., { keepalive: true }) when keepaliveUrl is provided).
+ */
+export function flushPendingUndoCommits({ keepalive = true } = {}) {
+  const entries = Array.from(_pendingCommits.entries());
+  _pendingCommits.clear();
+  for (const [, entry] of entries) {
+    entry.cancelTimer();
+    entry.dismissEl();
+    if (entry.keepaliveUrl) {
+      try {
+        fetch(entry.keepaliveUrl, {
+          method: entry.keepaliveMethod || "DELETE",
+          credentials: "same-origin",
+          keepalive: Boolean(keepalive),
+        }).catch(() => undefined);
+      } catch {
+        // ignore network errors during unload
+      }
+    }
+    if (typeof entry.onCommit === "function") {
+      try {
+        entry.onCommit({ keepalive: Boolean(keepalive) });
+      } catch {
+        // ignore callback errors during unload
+      }
+    }
+  }
+}
+
+/**
+ * Show a D8-A fingernail-free clean contrast toast with flush 2px bottom countdown bar,
+ * hover/focus timer pause, modal-dialog deferral, and ariaNotify() announcements.
+ */
+export function showToast(
+  message,
+  {
+    tone = "accent",
+    durationMs = 4500,
+    undoLabel = "",
+    onUndo = null,
+    onCommit = null,
+    onDismiss = null,
+    keepaliveUrl = "",
+    keepaliveMethod = "DELETE",
+    host = null,
+  } = {},
+) {
+  wirePagehideFlush();
+  const hostEl = ensureToastHost(host);
+  const safeTone = tone in TONE_ICONS ? tone : "accent";
+  const effectiveDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 4500;
+
+  const toast = document.createElement("div");
+  toast.className = "tb-toast";
+  toast.dataset.tone = safeTone;
+  toast.style.setProperty("--toast-ms", `${effectiveDuration}ms`);
+
+  const msgWrap = document.createElement("div");
+  msgWrap.className = "tb-toast-msg";
+  const ico = tbIcon(TONE_ICONS[safeTone], { className: "tb-toast-ico" });
+  const textSpan = document.createElement("span");
+  textSpan.textContent = String(message || "");
+  msgWrap.append(ico, textSpan);
+
+  const actions = document.createElement("div");
+  actions.className = "tb-toast-actions";
+
+  let finished = false;
+  let timerId = null;
+  let remainingMs = effectiveDuration;
+  let startedAt = 0;
+  let hovered = false;
+  let focused = false;
+  const commitKey = Symbol("tb-toast-commit");
+
+  const cancelTimer = () => {
+    if (timerId !== null) {
+      window.clearTimeout(timerId);
+      timerId = null;
+    }
+  };
+
+  const cleanupHostIfEmpty = () => {
+    if (hostEl.childElementCount === 0) {
+      hideHost(hostEl);
+    }
+  };
+
+  const removeEl = () => {
+    toast.remove();
+    cleanupHostIfEmpty();
+  };
+
+  const commitAndDismiss = (fromManualClose = false) => {
+    if (finished) return;
+    finished = true;
+    cancelTimer();
+    _pendingCommits.delete(commitKey);
+    removeEl();
+
+    if (keepaliveUrl) {
+      fetch(keepaliveUrl, {
+        method: keepaliveMethod || "DELETE",
+        credentials: "same-origin",
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+    if (typeof onCommit === "function") onCommit({ manual: fromManualClose });
+    if (typeof onDismiss === "function") onDismiss({ undone: false, manual: fromManualClose });
+  };
+
+  const triggerUndo = () => {
+    if (finished) return;
+    finished = true;
+    cancelTimer();
+    _pendingCommits.delete(commitKey);
+    removeEl();
+    if (typeof onUndo === "function") onUndo();
+    if (typeof onDismiss === "function") onDismiss({ undone: true, manual: true });
+    ariaNotify("Action undone.");
+  };
+
+  if (undoLabel && typeof onUndo === "function") {
+    const undoBtn = document.createElement("button");
+    undoBtn.type = "button";
+    undoBtn.className = "tb-toast-undo";
+    const uSpan = document.createElement("span");
+    uSpan.textContent = undoLabel;
+    undoBtn.append(uSpan);
+    undoBtn.addEventListener("click", triggerUndo);
+    actions.append(undoBtn);
+  }
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "btn-icon btn-icon-ghost";
+  closeBtn.setAttribute("aria-label", "Dismiss notification");
+  closeBtn.append(tbIcon("close"));
+  closeBtn.addEventListener("click", () => commitAndDismiss(true));
+  actions.append(closeBtn);
+
+  const timerBar = document.createElement("div");
+  timerBar.className = "tb-toast-timer";
+  timerBar.setAttribute("aria-hidden", "true");
+
+  toast.append(msgWrap, actions, timerBar);
+
+  if (typeof onCommit === "function" || keepaliveUrl) {
+    _pendingCommits.set(commitKey, {
+      keepaliveUrl,
+      keepaliveMethod,
+      onCommit,
+      cancelTimer,
+      dismissEl: removeEl,
+    });
+  }
+
+  const pause = () => {
+    if (finished || timerId === null) return;
+    cancelTimer();
+    const elapsed = performance.now() - startedAt;
+    remainingMs = Math.max(250, remainingMs - elapsed);
+  };
+
+  const schedule = () => {
+    if (finished || hovered || focused) return;
+    cancelTimer();
+    startedAt = performance.now();
+    timerId = window.setTimeout(() => {
+      timerId = null;
+      if (document.querySelector("dialog:modal")) {
+        remainingMs = 800;
+        schedule();
+        return;
+      }
+      commitAndDismiss(false);
+    }, remainingMs);
+  };
+
+  toast.addEventListener("mouseenter", () => {
+    hovered = true;
+    pause();
+  });
+  toast.addEventListener("mouseleave", () => {
+    hovered = false;
+    schedule();
+  });
+  toast.addEventListener("focusin", () => {
+    focused = true;
+    pause();
+  });
+  toast.addEventListener("focusout", (e) => {
+    if (!toast.contains(e.relatedTarget)) {
+      focused = false;
+      schedule();
+    }
+  });
+
+  hostEl.append(toast);
+  showHost(hostEl);
+  schedule();
+
+  ariaNotify(undoLabel ? `${message}. Actions available.` : message);
+
+  return {
+    el: toast,
+    dismiss: () => commitAndDismiss(true),
+    undo: triggerUndo,
+  };
+}
+
+/**
+ * Convenience helper for destructive 5-second Undo toasts with keepalive flush support.
+ */
+export function showUndoToast(
+  message,
+  {
+    onUndo,
+    onCommit = null,
+    durationMs = 5000,
+    undoLabel = "Undo",
+    tone = "accent",
+    keepaliveUrl = "",
+    keepaliveMethod = "DELETE",
+    host = null,
+  } = {},
+) {
+  return showToast(message, {
+    tone,
+    durationMs,
+    undoLabel,
+    onUndo,
+    onCommit,
+    keepaliveUrl,
+    keepaliveMethod,
+    host,
+  });
+}
+
+const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+
+/** Light-DOM Custom Element: <tb-toast-host></tb-toast-host> */
+export class TbToastHostElement extends BaseElement {
+  connectedCallback() {
+    if (!this._host) {
+      const host = document.createElement("div");
+      host.className = "tb-toast-host";
+      host.setAttribute("popover", "manual");
+      host.setAttribute("role", "region");
+      host.setAttribute("aria-label", "Notifications");
+      this._host = host;
+      this.append(host);
+    }
+  }
+
+  getHostElement() {
+    if (!this._host) this.connectedCallback();
+    return this._host;
+  }
+
+  show(message, opts = {}) {
+    return showToast(message, { ...opts, host: this.getHostElement() });
+  }
+
+  showUndo(message, opts = {}) {
+    return showUndoToast(message, { ...opts, host: this.getHostElement() });
+  }
+}
+
+export function registerToastHostElement() {
+  if (typeof customElements !== "undefined" && !customElements.get("tb-toast-host")) {
+    customElements.define("tb-toast-host", TbToastHostElement);
+  }
+}
+
+registerToastHostElement();

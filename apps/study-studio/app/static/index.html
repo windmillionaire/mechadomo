@@ -7,8 +7,10 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Study Studio</title>
-  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e4e79'/%3E%3Ctext x='16' y='22' text-anchor='middle' font-family='system-ui,sans-serif' font-size='19' font-weight='700' fill='%23ffffff'%3ES%3C/text%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/static/styles.css?v=13">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script
@@ -22,11 +24,13 @@
   <script id="studio-boot" type="application/json">__STUDIO_BOOT_JSON__</script>
 
   <!-- Sign-in Gate -->
-  <main id="auth-view" class="auth-view" hidden>
+  <main id="auth-view" class="auth-gate" hidden>
     <section class="auth-card">
-      <div class="brand-mark" aria-hidden="true">S</div>
+      <div class="brand-mark-lg" aria-hidden="true">
+        <img src="/static/icon.svg" alt="" width="48" height="48">
+      </div>
       <h1>Study Studio</h1>
-      <p class="auth-subtitle">Research workbench, graded-test review, and interactive study tools.</p>
+      <p class="auth-sub muted">Research workbench, graded-test review, and interactive study tools.</p>
       <div id="google-signin-slot" class="google-slot"></div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </section>
@@ -44,10 +48,7 @@
           aria-expanded="true"
           title="Toggle sidebar (Ctrl/Cmd+B)"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <rect x="2" y="2.5" width="12" height="11" rx="2"/>
-            <line x1="6" y1="2.5" x2="6" y2="13.5"/>
-          </svg>
+          <tb-icon name="sidebar" size="md"></tb-icon>
         </button>
         <span class="brand-title">Study Studio</span>
         <span id="active-topic-title" class="topbar-topic"></span>
@@ -61,67 +62,37 @@
           aria-label="New Topic"
           title="New Topic"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" aria-hidden="true">
-            <path d="M8 3.25v9.5M3.25 8h9.5"/>
-          </svg>
+          <tb-icon name="plus" size="md"></tb-icon>
         </button>
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="admin-usage-btn" type="button" class="suite-action-row" hidden>
-              <span>Usage</span>
-            </button>
-            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
-                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
-                <path d="M13.5 8H6"/>
-              </svg>
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
-    <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
-      <button type="button" class="tab-btn active" data-mobile-panel="chat" aria-current="page">Chat</button>
-      <button type="button" class="tab-btn" data-mobile-panel="artifact">Study Tool <span id="mobile-artifact-count" class="count-pill" hidden>0</span></button>
-      <button type="button" class="tab-btn" data-mobile-panel="files">Files <span id="mobile-files-count" class="count-pill" hidden>0</span></button>
+    <nav class="mobile-tabs mobile-only no-print" aria-label="Workspace panels">
+      <button type="button" class="tab-btn active" data-mobile-panel="chat" aria-current="page">
+        <span>Chat</span>
+      </button>
+      <button type="button" class="tab-btn" data-mobile-panel="artifact">
+        <span>Study Tool</span>
+        <span id="mobile-artifact-count" class="tb-count" hidden><span>0</span></span>
+      </button>
+      <button type="button" class="tab-btn" data-mobile-panel="files">
+        <span>Files</span>
+        <span id="mobile-files-count" class="tb-count" hidden><span>0</span></span>
+      </button>
     </nav>
 
     <div class="workspace artifact-collapsed" data-mobile-view="chat">
       <!-- Left Sidebar -->
-      <aside id="sidebar" class="sidebar" aria-label="Topics and files">
+      <aside id="sidebar" class="sidebar studio-sidebar no-print" aria-label="Topics and files">
         <div class="sidebar-header">
-          <button id="new-topic-btn" type="button" class="primary-btn full-width">+ New Topic</button>
-          <button id="drawer-close" type="button" class="btn-icon tablet-drawer-only" aria-label="Close topics"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+          <button id="new-topic-btn" type="button" class="btn btn-primary full-width">
+            <tb-icon name="plus" size="sm"></tb-icon>
+            <span>New Topic</span>
+          </button>
+          <button id="drawer-close" type="button" class="btn-icon tablet-drawer-only" aria-label="Close topics">
+            <tb-icon name="close"></tb-icon>
+          </button>
         </div>
 
         <section class="sidebar-section">
@@ -132,7 +103,7 @@
               id="topic-search-input"
               type="search"
               class="topic-search-input"
-              placeholder="Search topics, Q&As, files…"
+              placeholder="Search topics, Q&amp;As, files…"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -150,10 +121,10 @@
             <strong id="sidebar-active-topic-name" class="sidebar-topic-group-name"></strong>
             <p id="sidebar-active-topic-desc" class="sidebar-topic-group-desc" hidden></p>
             <div class="sidebar-topic-actions">
-              <button id="rename-topic-btn" type="button" class="ghost-btn small">Rename</button>
-              <button id="export-topic-btn" type="button" class="ghost-btn small" title="Download chat transcript as Markdown">Export .md</button>
-              <button id="print-topic-btn" type="button" class="ghost-btn small" title="Print conversation transcript">Print</button>
-              <button id="delete-topic-btn" type="button" class="ghost-btn small danger">Delete</button>
+              <button id="rename-topic-btn" type="button" class="btn btn-ghost btn-sm"><span>Rename</span></button>
+              <button id="export-topic-btn" type="button" class="btn btn-ghost btn-sm" title="Download chat transcript as Markdown"><span>Export .md</span></button>
+              <button id="print-topic-btn" type="button" class="btn btn-ghost btn-sm" title="Print conversation transcript"><span>Print</span></button>
+              <button id="delete-topic-btn" type="button" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
             </div>
           </div>
 
@@ -171,8 +142,8 @@
               <h2 class="section-label">Artifacts</h2>
               <button id="new-artifact-btn" type="button" class="text-btn" popovertarget="new-artifact-popover">+ New</button>
             </div>
-            <div id="new-artifact-popover" class="suite-popover new-artifact-popover" popover="auto" aria-label="Create study artifact">
-              <div class="suite-popover-header">Create Study Tool</div>
+            <div id="new-artifact-popover" class="study-popover new-artifact-popover" popover="auto" aria-label="Create study artifact">
+              <div class="study-popover-header">Create Study Tool</div>
               <div class="new-artifact-list">
                 <button type="button" class="new-artifact-option" data-create-tool="formula-sheet">
                   <strong>Formula / Cheat Sheet</strong>
@@ -217,7 +188,7 @@
 
       <!-- Center Chat Pane -->
       <main class="chat-pane">
-        <div id="topic-bar" class="topic-bar" hidden>
+        <div id="topic-bar" class="topic-bar no-print" hidden>
           <div class="topic-controls">
             <label class="inline-control" for="model-select">
               <span class="control-label">Model</span>
@@ -245,27 +216,33 @@
             <button
               id="pinned-turns-btn"
               type="button"
-              class="ghost-btn small pinned-turns-btn"
+              class="btn btn-ghost btn-sm pinned-turns-btn"
               popovertarget="pinned-turns-popover"
               aria-label="Pinned explanations"
               title="Jump to pinned explanations or export pinned cheat sheet"
               hidden
-            ><span aria-hidden="true">★</span><span class="pinned-btn-text"><span class="pinned-btn-label">Pinned </span>(<span id="pinned-turns-count" class="num">0</span>)</span></button>
-            <div id="pinned-turns-popover" class="suite-popover pinned-popover" popover="auto" aria-label="Pinned explanations">
+            >
+              <tb-icon name="pin" size="sm"></tb-icon>
+              <span class="pinned-btn-text"><span class="pinned-btn-label">Pinned </span>(<span id="pinned-turns-count" class="num">0</span>)</span>
+            </button>
+            <div id="pinned-turns-popover" class="study-popover pinned-popover" popover="auto" aria-label="Pinned explanations">
               <div class="pinned-popover-header">
-                <span class="suite-popover-header">Pinned Explanations</span>
+                <span class="study-popover-header">Pinned Explanations</span>
                 <button id="export-pinned-btn" type="button" class="text-btn">Export .md</button>
               </div>
               <ul id="pinned-turns-list" class="pinned-turns-list"></ul>
             </div>
-            <button id="open-study-tools-btn" type="button" class="ghost-btn small desktop-only open-tools-btn">Study Tools ▸</button>
+            <button id="open-study-tools-btn" type="button" class="btn btn-ghost btn-sm desktop-only open-tools-btn">
+              <span>Study Tools</span>
+              <tb-icon name="chevron-right" size="sm"></tb-icon>
+            </button>
           </div>
         </div>
 
         <div id="empty-state" class="empty-state">
           <h2>Start studying right away</h2>
           <p>Ask a question, paste a screenshot, or drop an exam photo or PDF below — Study Studio will automatically create a topic for you.</p>
-          <button id="empty-new-topic-btn" type="button" class="ghost-btn">New Topic with Notes…</button>
+          <button id="empty-new-topic-btn" type="button" class="btn btn-secondary"><span>New Topic with Notes…</span></button>
         </div>
 
         <div id="chat-scroll" class="chat-scroll" hidden>
@@ -285,23 +262,32 @@
               </button>
             </div>
             <div id="turn-list" class="turn-list"></div>
-            <div id="bg-running-banner" class="bg-running-banner" role="status" aria-live="polite" hidden>
-              <progress class="loading-spinner" aria-label="Working in background"></progress>
+            <div id="bg-running-banner" class="chat-live-activity bg-running-banner" role="status" aria-live="polite" hidden>
+              <progress class="tb-spinner tb-spinner-sm" aria-label="Working in background"></progress>
               <span id="bg-running-text" class="live-status-text">Thinking / working in background…</span>
-              <span id="bg-running-elapsed" class="live-elapsed"></span>
+              <span id="bg-running-elapsed" class="chat-live-elapsed num"></span>
             </div>
           </div>
         </div>
 
-        <form id="composer" class="composer" autocomplete="off">
+        <form id="composer" class="composer no-print" autocomplete="off">
           <div class="composer-inner">
             <div id="composer-drop-hint" class="composer-drop-hint" aria-hidden="true">Drop images or PDFs to attach</div>
             <div id="pending-attachments" class="attachment-chips" hidden></div>
             <div id="attachment-quick-actions" class="attachment-quick-actions" hidden>
               <span class="attachment-quick-label">Quick start:</span>
-              <button type="button" class="attachment-action-chip btn-ai" data-attach-action="explain"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Explain</span></button>
-              <button type="button" class="attachment-action-chip btn-ai" data-attach-action="practice-test"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Generate Practice Test</span></button>
-              <button type="button" class="attachment-action-chip btn-ai" data-attach-action="review"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Review Missed Work</span></button>
+              <button type="button" class="btn btn-sm btn-ai attachment-action-chip" data-attach-action="explain">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Explain</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ai attachment-action-chip" data-attach-action="practice-test">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Generate Practice Test</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ai attachment-action-chip" data-attach-action="review">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Review Missed Work</span>
+              </button>
             </div>
             <div class="composer-row">
               <label for="prompt-input" class="visually-hidden">Message</label>
@@ -318,15 +304,21 @@
             </div>
             <div class="composer-toolbar">
               <div class="composer-left">
-                <button id="camera-btn" type="button" class="ghost-btn small" title="Take or pick a photo"><span aria-hidden="true">📷</span> Photo</button>
-                <button id="attach-btn" type="button" class="ghost-btn small" title="Upload PDF, notes, CSV, or images"><span aria-hidden="true">📎</span> File / PDF</button>
+                <button id="camera-btn" type="button" class="btn btn-ghost btn-sm" title="Take or pick a photo">
+                  <tb-icon name="upload" size="sm"></tb-icon>
+                  <span>Photo</span>
+                </button>
+                <button id="attach-btn" type="button" class="btn btn-ghost btn-sm" title="Upload PDF, notes, CSV, or images">
+                  <tb-icon name="upload" size="sm"></tb-icon>
+                  <span>File / PDF</span>
+                </button>
                 <input id="camera-input" type="file" accept="image/*" capture="environment" multiple hidden>
                 <input id="file-input" type="file" accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json,.py,.js,.ts,.tex,.docx,.xlsx" multiple hidden>
                 <span id="upload-status" class="muted-note" role="status" aria-live="polite"></span>
               </div>
               <div class="composer-right">
-                <button id="stop-btn" type="button" class="danger-btn small" hidden>Stop</button>
-                <button id="send-btn" type="submit" class="primary-btn small">Send</button>
+                <button id="stop-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+                <button id="send-btn" type="submit" class="btn btn-primary btn-sm"><span>Send</span></button>
               </div>
             </div>
           </div>
@@ -335,7 +327,7 @@
 
       <div
         id="pane-resizer"
-        class="pane-resizer"
+        class="pane-resizer no-print"
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize chat and study tool panes"
@@ -347,16 +339,16 @@
       ></div>
 
       <!-- Right Artifact & File Preview Pane -->
-      <section class="artifact-pane" aria-label="Study artifact preview">
+      <section class="artifact-pane studio-right-pane no-print" aria-label="Study artifact preview">
         <div class="artifact-header">
           <div id="artifact-tabs" class="artifact-tabs"></div>
           <div class="artifact-actions">
-            <button id="artifact-attach-btn" type="button" class="ghost-btn small" title="Attach this uploaded file to your next chat message" hidden>Attach to Chat</button>
-            <a id="artifact-download-btn" class="ghost-btn small" download hidden>Download</a>
-            <button id="artifact-print-btn" type="button" class="ghost-btn small" title="Print current study tool" hidden>Print</button>
-            <button id="artifact-expand-btn" type="button" class="ghost-btn small desktop-only" aria-pressed="false" hidden>Expand</button>
-            <button id="artifact-reload-btn" type="button" class="ghost-btn small" hidden>Reload</button>
-            <button id="artifact-collapse-btn" type="button" class="ghost-btn small desktop-only" title="Collapse Study Tool pane">Hide</button>
+            <button id="artifact-attach-btn" type="button" class="btn btn-ghost btn-sm" title="Attach this uploaded file to your next chat message" hidden><span>Attach to Chat</span></button>
+            <a id="artifact-download-btn" class="btn btn-ghost btn-sm" download hidden><span>Download</span></a>
+            <button id="artifact-print-btn" type="button" class="btn btn-ghost btn-sm" title="Print current study tool" hidden><span>Print</span></button>
+            <button id="artifact-expand-btn" type="button" class="btn btn-ghost btn-sm desktop-only" aria-pressed="false" hidden><span>Expand</span></button>
+            <button id="artifact-reload-btn" type="button" class="btn btn-ghost btn-sm" hidden><span>Reload</span></button>
+            <button id="artifact-collapse-btn" type="button" class="btn btn-ghost btn-sm desktop-only" title="Collapse Study Tool pane"><span>Hide</span></button>
           </div>
         </div>
         <div id="artifact-empty" class="artifact-empty">
@@ -364,11 +356,26 @@
           <div id="artifact-create-chips" class="artifact-create-chips" hidden>
             <span class="artifact-create-kicker">Create from this topic…</span>
             <div class="artifact-create-grid">
-              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="practice-test"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Practice Test</span></button>
-              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="formula-sheet"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Formula / Cheat Sheet</span></button>
-              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="flashcards"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Flashcards</span></button>
-              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="study-guide"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Study Guide</span></button>
-              <button type="button" class="artifact-chip-btn btn-ai" data-create-tool="visualizer"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Visualizer</span></button>
+              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="practice-test">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Practice Test</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="formula-sheet">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Formula / Cheat Sheet</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="flashcards">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Flashcards</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="study-guide">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Study Guide</span>
+              </button>
+              <button type="button" class="btn btn-sm btn-ai artifact-chip-btn" data-create-tool="visualizer">
+                <tb-icon name="robot" size="sm"></tb-icon>
+                <span>Visualizer</span>
+              </button>
             </div>
           </div>
         </div>
@@ -382,8 +389,8 @@
         ></iframe>
       </section>
     </div>
-    <div id="drawer-scrim" class="drawer-scrim" hidden></div>
-    <div id="selection-ask-popover" class="selection-ask-popover" role="toolbar" focusgroup="toolbar wrap" aria-label="Ask tutor about selection" hidden>
+    <div id="drawer-scrim" class="drawer-scrim no-print" hidden></div>
+    <div id="selection-ask-popover" class="selection-ask-popover no-print" role="toolbar" focusgroup="toolbar wrap" aria-label="Ask tutor about selection" hidden>
       <button type="button" class="selection-ask-btn" data-sel-action="simpler">Explain simpler</button>
       <button type="button" class="selection-ask-btn" data-sel-action="example">Example</button>
       <button type="button" class="selection-ask-btn" data-sel-action="quiz">Quiz me</button>
@@ -391,126 +398,171 @@
     </div>
   </div>
 
-  <!-- Native New/Rename Topic Dialog -->
-  <dialog id="topic-dialog" closedby="any" aria-labelledby="topic-dialog-title">
-    <h1 id="topic-dialog-title">New Topic</h1>
-    <form id="topic-form" method="dialog" autocomplete="off">
-      <label class="field" for="topic-title-input">
-        <span>Topic or class name</span>
-        <input id="topic-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Organic Chem Exam 2" autofocus autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <label class="field" for="topic-level-select">
-        <span>Level</span>
-        <select id="topic-level-select" name="level">
-          <option value="college">College</option>
-        </select>
-      </label>
-      <label class="field" for="topic-desc-input">
-        <span>Notes / focus (optional)</span>
-        <input id="topic-desc-input" name="description" type="text" maxlength="240" placeholder="e.g. Chapters 4-6 reaction mechanisms" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <div class="dialog-actions">
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button type="submit" value="save" class="primary-btn">Save</button>
+  <!-- Native New/Rename Topic Dialog (Canonical [ Robot Autofill | Manual ]) -->
+  <dialog id="topic-dialog" class="tb-dialog" closedby="any" aria-labelledby="topic-dialog-title">
+    <form id="topic-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="topic-dialog-title" class="tb-dialog-title">New Topic</h2>
+        <button id="topic-dialog-close" type="button" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="topic-mode-switch" class="tb-segmented tb-segmented-full" role="group" aria-label="Topic entry mode">
+          <button type="button" data-autofill-mode="autofill" data-ai="true" aria-pressed="true">
+            <tb-icon name="robot" size="sm"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
+        <div class="autofill-status" data-autofill-status role="status" aria-live="polite" hidden></div>
+
+        <div class="tb-modal-pane" data-pane="autofill">
+          <label class="field" for="topic-autofill-text">
+            <span>Paste syllabus, notes, or assignment prompt</span>
+            <textarea
+              id="topic-autofill-text"
+              data-autofill-text
+              rows="3"
+              placeholder="Paste a course outline, exam topics, URL, or screenshot (Ctrl/Cmd+V)…"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </label>
+          <div class="autofill-dropzone">
+            <span>Drop or pick a syllabus photo, screenshot, or PDF</span>
+            <button type="button" class="btn btn-secondary btn-sm" data-autofill-pick>
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose file</span>
+            </button>
+            <input
+              type="file"
+              data-autofill-file
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+              hidden
+            >
+          </div>
+          <div data-autofill-chip-slot hidden></div>
+        </div>
+
+        <div class="tb-modal-pane" data-pane="manual" hidden>
+          <label class="field" for="topic-title-input">
+            <span>Topic or class name</span>
+            <input id="topic-title-input" name="title" type="text" maxlength="120" placeholder="e.g. Organic Chem Exam 2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="field" for="topic-level-select">
+            <span>Level</span>
+            <select id="topic-level-select" name="level">
+              <option value="college">College</option>
+            </select>
+          </label>
+          <label class="field" for="topic-desc-input">
+            <span>Notes / focus (optional)</span>
+            <input id="topic-desc-input" name="description" type="text" maxlength="240" placeholder="e.g. Chapters 4-6 reaction mechanisms" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button id="topic-cancel-btn" type="button" class="btn btn-ghost"><span>Cancel</span></button>
+        <button type="button" class="btn btn-ai" data-pane-action="autofill" data-autofill-submit>
+          <tb-icon name="robot" size="sm"></tb-icon>
+          <span>Extract &amp; Fill</span>
+        </button>
+        <button id="topic-save-btn" type="submit" value="save" class="btn btn-primary" data-pane-action="manual" hidden><span>Save</span></button>
       </div>
     </form>
   </dialog>
 
   <!-- Native New Practice Test Dialog -->
-  <dialog id="practice-test-dialog" closedby="any" aria-labelledby="practice-test-dialog-title">
-    <h1 id="practice-test-dialog-title">Generate Practice Test</h1>
-    <p id="practice-test-dialog-topic" class="dialog-subtitle"></p>
-    <form id="practice-test-form" method="dialog" autocomplete="off">
-      <label class="field" for="test-count-select">
-        <span>Number of questions</span>
-        <select id="test-count-select" name="question_count" autofocus>
-          <option value="5" selected>5 questions (Quick check)</option>
-          <option value="8">8 questions (Standard)</option>
-          <option value="12">12 questions (Full exam)</option>
-        </select>
-      </label>
-      <label class="field" for="test-difficulty-select">
-        <span>Difficulty</span>
-        <select id="test-difficulty-select" name="difficulty">
-          <option value="match" selected>Match conversation level</option>
-          <option value="foundational">Foundational</option>
-          <option value="exam">Exam-level</option>
-          <option value="challenge">Challenge</option>
-        </select>
-      </label>
-      <label class="field" for="test-mix-select">
-        <span>Question mix</span>
-        <select id="test-mix-select" name="question_mix">
-          <option value="mixed" selected>Mixed (MC, short answer, free response)</option>
-          <option value="free_response">Free response &amp; derivations (great for photos)</option>
-          <option value="objective">Multiple choice &amp; short answer</option>
-        </select>
-      </label>
-      <label class="field" for="test-focus-input">
-        <span>Focus / notes (optional)</span>
-        <input id="test-focus-input" name="focus" type="text" maxlength="300" placeholder="e.g. Concepts I missed last time, Chapter 4" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <div class="dialog-actions">
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button type="submit" value="generate" class="primary-btn btn-ai"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Generate Test</span></button>
+  <dialog id="practice-test-dialog" class="tb-dialog" closedby="any" aria-labelledby="practice-test-dialog-title">
+    <form id="practice-test-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="practice-test-dialog-title" class="tb-dialog-title">Generate Practice Test</h2>
+        <button type="submit" value="cancel" class="btn-icon" formnovalidate aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <p id="practice-test-dialog-topic" class="muted tiny"></p>
+        <label class="field" for="test-count-select">
+          <span>Number of questions</span>
+          <select id="test-count-select" name="question_count" autofocus>
+            <option value="5" selected>5 questions (Quick check)</option>
+            <option value="8">8 questions (Standard)</option>
+            <option value="12">12 questions (Full exam)</option>
+          </select>
+        </label>
+        <label class="field" for="test-difficulty-select">
+          <span>Difficulty</span>
+          <select id="test-difficulty-select" name="difficulty">
+            <option value="match" selected>Match conversation level</option>
+            <option value="foundational">Foundational</option>
+            <option value="exam">Exam-level</option>
+            <option value="challenge">Challenge</option>
+          </select>
+        </label>
+        <label class="field" for="test-mix-select">
+          <span>Question mix</span>
+          <select id="test-mix-select" name="question_mix">
+            <option value="mixed" selected>Mixed (MC, short answer, free response)</option>
+            <option value="free_response">Free response &amp; derivations (great for photos)</option>
+            <option value="objective">Multiple choice &amp; short answer</option>
+          </select>
+        </label>
+        <label class="field" for="test-focus-input">
+          <span>Focus / notes (optional)</span>
+          <input id="test-focus-input" name="focus" type="text" maxlength="300" placeholder="e.g. Concepts I missed last time, Chapter 4" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </label>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" formnovalidate><span>Cancel</span></button>
+        <button type="submit" value="generate" class="btn btn-ai">
+          <tb-icon name="robot" size="sm"></tb-icon>
+          <span>Generate Test</span>
+        </button>
       </div>
     </form>
   </dialog>
 
   <!-- Native Admin Usage Dialog -->
-  <dialog id="usage-dialog" closedby="any" aria-labelledby="usage-dialog-title">
-    <div class="usage-dialog-header">
-      <h1 id="usage-dialog-title">Monthly Usage</h1>
-      <div class="usage-toolbar">
-        <label class="inline-control" for="usage-month-select">
-          <span>Month</span>
-          <select id="usage-month-select"></select>
-        </label>
-        <a id="usage-export-csv-btn" class="ghost-btn small" href="/api/usage/export" download>Export CSV</a>
+  <dialog id="usage-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="usage-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="usage-dialog-title" class="tb-dialog-title">Monthly Usage</h2>
+        <div class="usage-toolbar">
+          <label class="inline-control" for="usage-month-select">
+            <span class="control-label">Month</span>
+            <select id="usage-month-select"></select>
+          </label>
+          <a id="usage-export-csv-btn" class="btn btn-ghost btn-sm" href="/api/usage/export" download><span>Export CSV</span></a>
+          <button id="usage-dialog-close" type="button" class="btn-icon" aria-label="Close monthly usage">
+            <tb-icon name="close"></tb-icon>
+          </button>
+        </div>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="usage-table-wrap" class="usage-table-wrap"></div>
+      </div>
+      <div class="tb-dialog-foot">
+        <form method="dialog" autocomplete="off">
+          <button type="submit" value="close" class="btn btn-primary" autofocus><span>Close</span></button>
+        </form>
       </div>
     </div>
-    <div id="usage-table-wrap" class="usage-table-wrap"></div>
-    <form method="dialog" autocomplete="off" class="dialog-actions">
-      <button type="submit" value="close" class="primary-btn" autofocus>Close</button>
-    </form>
   </dialog>
 
-  <!-- Native Keyboard Shortcuts Dialog -->
-  <dialog id="shortcuts-dialog" class="modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="shortcuts-dialog-header">
-      <h1 id="shortcuts-dialog-title">Keyboard Shortcuts</h1>
-      <form method="dialog" autocomplete="off">
-        <button type="submit" value="close" class="btn-icon" aria-label="Close keyboard shortcuts" autofocus><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-      </form>
-    </div>
-    <dl class="shortcuts-list">
-      <div class="shortcut-row"><dt><kbd>Ctrl/⌘</kbd> + <kbd>B</kbd></dt><dd>Toggle sidebar</dd></div>
-      <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus message or topic search</dd></div>
-      <div class="shortcut-row"><dt><kbd>Enter</kbd></dt><dd>Send message</dd></div>
-      <div class="shortcut-row"><dt><kbd>Shift</kbd> + <kbd>Enter</kbd></dt><dd>New line</dd></div>
-      <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer or exit full screen</dd></div>
-      <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle this cheatsheet</dd></div>
-    </dl>
-    <form method="dialog" autocomplete="off" class="dialog-actions">
-      <button type="submit" value="close" class="primary-btn">Done</button>
-    </form>
-  </dialog>
+  <!-- Native Keyboard Shortcuts Dialog (populated by toolbox-ui initShortcutsDialog) -->
+  <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-dialog-title"></dialog>
 
-  <!-- Shared Native Confirmation Dialog -->
-  <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
-    <form method="dialog" autocomplete="off" class="suite-dialog-form">
-      <h1 id="confirm-dialog-title" class="suite-dialog-title">Confirm action</h1>
-      <p id="confirm-dialog-body" class="suite-dialog-body"></p>
-      <div class="suite-dialog-actions">
-        <button id="confirm-dialog-cancel" type="submit" value="cancel" class="ghost-btn" autofocus>Cancel</button>
-        <button id="confirm-dialog-ok" type="submit" value="confirm" class="primary-btn">Confirm</button>
-      </div>
-    </form>
-  </dialog>
+  <!-- Shared D8-A Toast Host -->
+  <tb-toast-host id="toast-host"></tb-toast-host>
 
-  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
-  <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
-
-  <script type="module" src="/static/app.js?v=13"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

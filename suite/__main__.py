@@ -47,6 +47,7 @@ from suite.dev_tools import (
     run_dev_server,
     run_push_setup,
     run_suite_tests,
+    run_ui_lab,
     run_wake_setup,
 )
 from suite.doctor import run_doctor
@@ -93,6 +94,7 @@ _SUBCOMMANDS = frozenset(
         "scaffold",
         "test",
         "dev",
+        "ui-lab",
         "wake-setup",
         "push-setup",
         "deploy",
@@ -761,12 +763,18 @@ def _build_parser() -> _JSONArgumentParser:
     p_scaffold = subparsers.add_parser(
         "scaffold",
         parents=[json_parent],
-        help="Scaffold a new minimal toolbox_core-backed app and register it in catalog.local.json.",
+        help="Scaffold a new toolbox_core-backed app (advisor|studio|minimal) and register it in catalog.local.json.",
     )
     p_scaffold.add_argument("key", help="Lowercase app key slug (e.g. notes, meals).")
     p_scaffold.add_argument("--name", required=True, help="Human display name for the app.")
     p_scaffold.add_argument("--tagline", default="", help="Short description/tagline for the app.")
     p_scaffold.add_argument("--category", default="personal", help="Catalog category (default: personal).")
+    p_scaffold.add_argument(
+        "--template",
+        choices=("advisor", "studio", "minimal"),
+        default="advisor",
+        help="Starter app template: advisor (AI Advisor + Autofill + PWA, default), studio (3-pane workbench), or minimal.",
+    )
     p_scaffold.add_argument("--port", type=int, default=None, help="Explicit loopback port (default: next >= 8170).")
     p_scaffold.add_argument("--accent-light", default=None, help="Light-mode jewel accent hex (#RRGGBB).")
     p_scaffold.add_argument("--accent-dark", default=None, help="Dark-mode jewel accent hex (#RRGGBB).")
@@ -821,6 +829,31 @@ def _build_parser() -> _JSONArgumentParser:
         action="store_true",
         default=False,
         help="Return launch config without starting the server process.",
+    )
+
+    # ui-lab [--port 8299] [--no-browser] [--dry-run]
+    p_uilab = subparsers.add_parser(
+        "ui-lab",
+        parents=[json_parent],
+        help="Launch the live /_toolbox/lab UI Component Showcase on 127.0.0.1.",
+    )
+    p_uilab.add_argument(
+        "--port",
+        type=int,
+        default=8299,
+        help="Loopback port for /_toolbox/lab (default: 8299).",
+    )
+    p_uilab.add_argument(
+        "--no-browser",
+        action="store_true",
+        default=False,
+        help="Do not auto-open /_toolbox/lab in a browser.",
+    )
+    p_uilab.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="Return launch config without starting uvicorn.",
     )
 
     # wake-setup [--write-sync-env PATH] [--dry-run]
@@ -1738,6 +1771,7 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             accent_dark=args.accent_dark,
             accent_name=args.accent_name,
             register_local=not args.no_register,
+            template=args.template,
         )
         return _status_to_exit_code(payload), payload, False
 
@@ -1757,6 +1791,15 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             port=args.port,
             ephemeral=args.ephemeral,
             email=args.email,
+            dry_run=args.dry_run,
+        )
+        return _status_to_exit_code(payload), payload, False
+
+    if cmd == "ui-lab":
+        payload = run_ui_lab(
+            root,
+            port=args.port,
+            open_browser=not args.no_browser,
             dry_run=args.dry_run,
         )
         return _status_to_exit_code(payload), payload, False
@@ -1888,7 +1931,18 @@ def _render_human(args: argparse.Namespace, payload: dict[str, Any]) -> None:
             _print_feedback_resolve_human(payload)
         else:
             _print_feedback_list_human(payload)
-    elif cmd in {"backup", "restore", "update", "customize", "scaffold", "test", "dev", "wake-setup", "push-setup"}:
+    elif cmd in {
+        "backup",
+        "restore",
+        "update",
+        "customize",
+        "scaffold",
+        "test",
+        "dev",
+        "ui-lab",
+        "wake-setup",
+        "push-setup",
+    }:
         emit_agent_result(payload, json_output=True)
     else:
         emit_agent_result(payload, json_output=False)

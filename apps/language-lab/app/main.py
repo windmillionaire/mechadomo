@@ -1,3 +1,5 @@
+"""FastAPI entrypoint for Language Lab (backed by toolbox_core shared UI chassis & agent kernel)."""
+
 from __future__ import annotations
 
 import asyncio
@@ -8,25 +10,17 @@ import re
 import time
 import uuid
 from collections.abc import AsyncIterator
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import (
-    Depends,
-    FastAPI,
-    File,
-    Form,
-    HTTPException,
-    Query,
-    Request,
-    Response,
-    UploadFile,
-)
-from fastapi.responses import FileResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
+from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import DockerAgyRunner, LanguageAgentRunner
 from app.audio_coach import (
     MIME_TO_EXT,
     AudioCoachError,
@@ -48,19 +42,102 @@ from app.fsrs import parse_iso_utc
 from app.prompts import (
     StreamingProposalSanitizer,
     export_tutor_workspace,
-    extract_proposals,
+    extract_proposals_with_malformed,
+)
+from app.proposals import (
+    VALID_PROPOSAL_ACTIONS,
+    LanguageProposalContext,
+    build_proposal_registry,
 )
 from app.starter_decks import PRESET_CATALOG, get_placement_items
 from app.tz import resolve_request_tz, today_iso_in_tz
 from app.youtube import YouTubeCurator, YouTubeError, extract_youtube_id
+from toolbox_core.agent_runner import ToolboxAgentRunner, format_sse_event
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
+from toolbox_core.ui import (
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,120}$")
 _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 _RECORDING_RETENTION_SECONDS = 30 * 24 * 3600
+
+
+async def _parse_form_or_json(
+    request: Request,
+) -> tuple[dict[str, str], dict[str, tuple[bytes, str, str]]]:
+    """Parse JSON, form-urlencoded, or multipart requests with stdlib fallback when python-multipart is absent."""
+    raw_ct = request.headers.get("content-type") or ""
+    content_type = raw_ct.lower()
+    fields: dict[str, str] = {}
+    files: dict[str, tuple[bytes, str, str]] = {}
+
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+        for k, v in body.items():
+            if v is not None:
+                fields[str(k)] = str(v)
+        return fields, files
+
+    if not content_type:
+        return fields, files
+
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            for key, val in form.multi_items():
+                if hasattr(val, "read"):
+                    raw_bytes = await val.read()
+                    mime = str(getattr(val, "content_type", "") or "")
+                    fname = str(getattr(val, "filename", "") or "")
+                    files[str(key)] = (raw_bytes, mime, fname)
+                else:
+                    fields[str(key)] = str(val)
+            return fields, files
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" not in str(exc):
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+
+        raw_body = await request.body()
+        if "multipart/form-data" in content_type:
+            header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    disp_name = str(part.get_param("name", header="content-disposition") or "").strip()
+                    part_filename = part.get_filename() or ""
+                    payload = part.get_payload(decode=True) or b""
+                    if part_filename or disp_name.lower() in {"file", "audio", "image", "media"}:
+                        if disp_name:
+                            files[disp_name] = (payload, part.get_content_type() or "", part_filename)
+                    elif disp_name:
+                        fields[disp_name] = payload.decode("utf-8", errors="replace")
+        else:
+            parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+            for k, vals in parsed.items():
+                if vals:
+                    fields[k] = vals[0]
+        return fields, files
+
+    raise HTTPException(
+        status_code=415,
+        detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
+    )
 
 
 class GoogleLoginPayload(BaseModel):
@@ -153,7 +230,7 @@ class DrillCreatePayload(BaseModel):
     difficulty: str = "A2"
     prompt: str
     target_phrase: str = ""
-    focus_sounds: list[str] = []
+    focus_sounds: list[str] = Field(default_factory=list)
 
 
 class TroubleUpdatePayload(BaseModel):
@@ -201,8 +278,10 @@ class TutorTurnPayload(BaseModel):
 
 
 class ProposalActionPayload(BaseModel):
-    message_id: str
-    proposal_id: str
+    message_id: str = ""
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
 
 
 def _touch_activity(settings: Settings) -> None:
@@ -226,6 +305,7 @@ def create_language_app(
     tts_client: GeminiTTSClient | None = None,
     youtube_curator: YouTubeCurator | None = None,
     runner: DockerAgyRunner | None = None,
+    proposal_undo_window_seconds: float = 10.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
@@ -233,12 +313,27 @@ def create_language_app(
     coach = audio_coach or GeminiAudioCoach(cfg)
     tts = tts_client or GeminiTTSClient(cfg)
     yt = youtube_curator or YouTubeCurator(cfg)
-    agy_runner = runner or DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    agy_runner: Any = runner or LanguageAgentRunner(cfg, proposal_registry=proposal_registry)
 
     app = FastAPI(title="Language Lab", docs_url=None, redoc_url=None)
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR, prefix="/static")
     install_origin_csrf_middleware(app, get_allowed_origins=lambda: (cfg.language_origin,))
-    static_dir = Path(__file__).resolve().parent / "static"
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
+
+    def _public_cfg_dict() -> dict[str, Any]:
+        dev_enabled = bool(not cfg.secure_cookies and cfg.dev_bypass_email)
+        return {
+            "app": "language-lab",
+            "app_key": "language",
+            "app_name": "Language Lab",
+            "google_oauth_client_id": cfg.google_oauth_client_id,
+            "dev_bypass_enabled": dev_enabled,
+            "dev_bypass_active": dev_enabled,
+            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
+            "sentry_environment": cfg.sentry_environment,
+            "sentry_release": cfg.sentry_release,
+        }
 
     def _set_session_cookie(response: Response, user: dict[str, Any]) -> None:
         token = signer.sign_session(user["id"], user["email"], user["role"])
@@ -272,6 +367,50 @@ def create_language_app(
         _touch_activity(cfg)
         return user
 
+    def _capabilities_for_user(_user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "youtube_search_configured": bool(cfg.youtube_api_key),
+            "accent_model": cfg.accent_model,
+            "fast_accent_model": cfg.fast_accent_model,
+            "tts_model": cfg.tts_model,
+        }
+
+    def _bootstrap_extra_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        profile = db.get_active_profile(user["id"])
+        profiles = db.list_profiles(user["id"])
+        return {
+            "config": _public_cfg_dict(),
+            "profile": profile,
+            "profiles": profiles,
+            "presets": list(PRESET_CATALOG.values()),
+        }
+
+    def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return get_suite_apps_for_user(
+            user["email"],
+            cfg.allowlist_file,
+            cfg.wake_origin,
+            "language",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
+        )
+
+    # ── Shared Strict-401 Bootstrap & Auth Boundaries (/api/bootstrap, /api/me, /api/auth/me) ──
+
+    register_bootstrap_routes(
+        app,
+        app_key="language",
+        get_current_user=_current_user,
+        capabilities=_capabilities_for_user,
+        extra_builder=_bootstrap_extra_for_user,
+        suite_builder=_suite_for_user,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
+
     def _enforce_usage_caps(user: dict[str, Any]) -> None:
         limits = cfg.effective_limits()
         app_tok_lim = int(limits.get("app_monthly_token_limit") or 0)
@@ -293,38 +432,83 @@ def create_language_app(
                 if mem_usd_lim > 0 and u_usage["estimated_usd"] >= mem_usd_lim:
                     raise HTTPException(status_code=429, detail="Monthly member spending limit reached.")
 
-    # ── Public Shell & Health ──
+    # ── Public Shell, PWA & Health ──
 
     @app.get("/healthz")
     def healthz() -> Response:
         return healthz_response("language-lab", wake_origin=cfg.wake_origin)
 
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(static_dir / "index.html", headers={"Cache-Control": "no-cache"})
+    def index() -> HTMLResponse:
+        head_tags = toolbox_ui_head_tags("language", include_advisor=True, include_importmap=True)
+        raw_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+        rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        rendered = rendered.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        return HTMLResponse(content=rendered, headers={"Cache-Control": "no-store"})
 
     @app.get("/manifest.json")
     def manifest() -> FileResponse:
-        return FileResponse(static_dir / "manifest.json", media_type="application/manifest+json")
+        return FileResponse(
+            STATIC_DIR / "manifest.json",
+            media_type="application/manifest+json",
+            headers={"Cache-Control": "no-cache"},
+        )
 
     @app.get("/sw.js")
-    def service_worker() -> FileResponse:
-        return FileResponse(
-            static_dir / "sw.js",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    def service_worker() -> Response:
+        extra_routes_js = """
+self.__TOOLBOX_SW__.cacheableApiPaths = [
+  "/api/review/queue",
+  "/api/cards",
+  "/api/speak/drills",
+  "/api/videos",
+  "/api/profiles"
+];
+self.__TOOLBOX_SW__.extraKeepCaches = ["language-data-audio-v1"];
+self.__TOOLBOX_SW__.offlineHeader = "X-Language-Offline-Cache";
+self.__TOOLBOX_SW__.offlineMessage = "Server asleep or offline; review grades will queue locally.";
+self.__TOOLBOX_SW__.extraFetchHandler = function handleLanguageTtsCache(event) {
+  const req = event.request;
+  if (req.method !== "GET") return false;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin || !url.pathname.startsWith("/api/tts/card/")) {
+    return false;
+  }
+  event.respondWith((async () => {
+    const cache = await caches.open("language-data-audio-v1");
+    const cached = await cache.match(req);
+    if (cached) return cached;
+    try {
+      const resp = await fetch(req);
+      if (resp && resp.status === 200) cache.put(req, resp.clone());
+      return resp;
+    } catch {
+      return new Response(JSON.stringify({ error: "Audio unavailable offline." }), {
+        status: 503,
+        headers: { "Content-Type": "application/json" }
+      });
+    }
+  })());
+  return true;
+};
+""".strip()
+        return sw_response(
+            "language",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                static_url("styles.css"),
+                static_url("app.js"),
+            ],
+            extra_routes_js=extra_routes_js,
         )
 
     @app.get("/api/public-config")
     def public_config() -> dict[str, Any]:
-        return {
-            "app": "language-lab",
-            "google_oauth_client_id": cfg.google_oauth_client_id,
-            "dev_bypass_enabled": bool(not cfg.secure_cookies and cfg.dev_bypass_email),
-            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
-            "sentry_environment": cfg.sentry_environment,
-            "sentry_release": cfg.sentry_release,
-        }
+        return _public_cfg_dict()
 
     # ── Auth ──
 
@@ -359,66 +543,6 @@ def create_language_app(
     def auth_logout(response: Response) -> dict[str, Any]:
         response.delete_cookie(SESSION_COOKIE, path="/")
         return {"ok": True}
-
-    @app.get("/api/auth/me")
-    def auth_me(request: Request) -> dict[str, Any]:
-        public_cfg = {
-            "app": "language-lab",
-            "google_oauth_client_id": cfg.google_oauth_client_id,
-            "dev_bypass_enabled": bool(not cfg.secure_cookies and cfg.dev_bypass_email),
-            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
-            "sentry_environment": cfg.sentry_environment,
-            "sentry_release": cfg.sentry_release,
-        }
-        token = request.cookies.get(SESSION_COOKIE) or ""
-        payload = signer.verify_session(token) if token else None
-        if not payload:
-            return {"authenticated": False, "user": None, "config": public_cfg}
-        user = db.get_user(str(payload["uid"]))
-        if not user:
-            return {"authenticated": False, "user": None, "config": public_cfg}
-        live_role = cfg.role_for_email(user["email"])
-        if not live_role and not (
-            not cfg.secure_cookies and cfg.dev_bypass_email and user["email"] == cfg.dev_bypass_email
-        ):
-            return {"authenticated": False, "user": None, "config": public_cfg}
-        if live_role and live_role != user["role"]:
-            user = db.upsert_user(
-                email=user["email"], name=user["name"], picture=user["picture"], role=live_role
-            )
-        _touch_activity(cfg)
-        profile = db.get_active_profile(user["id"])
-        profiles = db.list_profiles(user["id"])
-        suite = get_suite_apps_for_user(
-            user["email"],
-            cfg.allowlist_file,
-            cfg.wake_origin,
-            "language",
-            base_domain=cfg.base_domain,
-            user_role=str(user.get("role") or ""),
-        )
-        return {
-            "authenticated": True,
-            "config": public_cfg,
-            "user": {
-                "id": user["id"],
-                "email": user["email"],
-                "name": user["name"],
-                "role": user["role"],
-                "accent_mode": user.get("accent_mode") or "neon",
-            },
-            "profile": profile,
-            "profiles": profiles,
-            "presets": list(PRESET_CATALOG.values()),
-            "suite": suite,
-            "capabilities": {
-                "gemini_configured": bool(cfg.gemini_api_key),
-                "youtube_search_configured": bool(cfg.youtube_api_key),
-                "accent_model": cfg.accent_model,
-                "fast_accent_model": cfg.fast_accent_model,
-                "tts_model": cfg.tts_model,
-            },
-        }
 
     @app.patch("/api/preferences")
     def update_preferences(
@@ -638,21 +762,18 @@ def create_language_app(
 
     @app.post("/api/cards/extract")
     async def extract_cards_route(
-        text: str = Form(default=""),
-        profile_id: str = Form(default=""),
-        file: UploadFile | None = File(default=None),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         _enforce_usage_caps(user)
-        pid = profile_id.strip()
+        fields, files = await _parse_form_or_json(request)
+        text = fields.get("text", "")
+        pid = fields.get("profile_id", "").strip()
         prof = (db.get_profile(user["id"], pid) if pid else None) or db.get_active_profile(user["id"])
-        media_bytes: bytes | None = None
-        mime_type = ""
-        filename = ""
-        if file is not None:
-            media_bytes = await file.read()
-            mime_type = file.content_type or ""
-            filename = file.filename or ""
+        media_tuple = files.get("file") or files.get("image") or files.get("media")
+        media_bytes = media_tuple[0] if media_tuple else None
+        mime_type = media_tuple[1] if media_tuple else ""
+        filename = media_tuple[2] if media_tuple else ""
         try:
             extracted = await asyncio.to_thread(
                 extract_cards,
@@ -699,9 +820,7 @@ def create_language_app(
         card = db.get_card(user["id"], card_id)
         if not card:
             raise HTTPException(status_code=404, detail="Card not found.")
-        # Pick the spoken phrase in target language: for listen/sign cards use front or example/back appropriately
         if card["card_type"] == "listen":
-            # Extract quoted target text from front if present, else example
             quoted = re.search(r"«([^»]+)»", card["front"])
             spoken_text = quoted.group(1) if quoted else (card["example"] or card["front"])
         elif card["card_type"] == "sign":
@@ -768,20 +887,29 @@ def create_language_app(
 
     @app.post("/api/speak/evaluate")
     async def speak_evaluate(
-        audio: UploadFile = File(...),
-        prompt_text: str = Form(default=""),
-        target_text: str = Form(default=""),
-        card_id: str = Form(default=""),
-        video_id: str = Form(default=""),
-        drill_id: str = Form(default=""),
-        duration_sec: float = Form(default=0.0),
-        mode: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         _enforce_usage_caps(user)
+        fields, files = await _parse_form_or_json(request)
+        audio_tuple = files.get("audio") or files.get("file")
+        if audio_tuple is None or not audio_tuple[0]:
+            raise HTTPException(status_code=400, detail="Audio recording is required.")
+        raw_bytes, raw_mime_part, _ = audio_tuple
+        raw_mime = raw_mime_part or "audio/webm"
+
+        prompt_text = fields.get("prompt_text", "")
+        target_text = fields.get("target_text", "")
+        card_id = fields.get("card_id", "")
+        video_id = fields.get("video_id", "")
+        drill_id = fields.get("drill_id", "")
+        try:
+            duration_sec = float(fields.get("duration_sec") or 0.0)
+        except ValueError:
+            duration_sec = 0.0
+        mode = fields.get("mode", "")
+
         prof = db.get_active_profile(user["id"])
-        raw_bytes = await audio.read()
-        raw_mime = audio.content_type or "audio/webm"
         eval_mode = mode.strip().lower() or user.get("accent_mode") or "neon"
 
         try:
@@ -885,21 +1013,18 @@ def create_language_app(
 
     @app.post("/api/drills/extract")
     async def extract_drill_route(
-        text: str = Form(default=""),
-        profile_id: str = Form(default=""),
-        file: UploadFile | None = File(default=None),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
         _enforce_usage_caps(user)
-        pid = profile_id.strip()
+        fields, files = await _parse_form_or_json(request)
+        text = fields.get("text", "")
+        pid = fields.get("profile_id", "").strip()
         prof = (db.get_profile(user["id"], pid) if pid else None) or db.get_active_profile(user["id"])
-        media_bytes: bytes | None = None
-        mime_type = ""
-        filename = ""
-        if file is not None:
-            media_bytes = await file.read()
-            mime_type = file.content_type or ""
-            filename = file.filename or ""
+        media_tuple = files.get("file") or files.get("image") or files.get("media")
+        media_bytes = media_tuple[0] if media_tuple else None
+        mime_type = media_tuple[1] if media_tuple else ""
+        filename = media_tuple[2] if media_tuple else ""
         try:
             extracted = await asyncio.to_thread(
                 extract_drill,
@@ -1177,7 +1302,7 @@ def create_language_app(
             raise HTTPException(status_code=404, detail="Video not found.")
         return {"ok": True}
 
-    # ── AI Tutor Drawer (Sandboxed agy + Zero-Leak Proposals) ──
+    # ── AI Tutor Drawer (Shared ToolboxAgentRunner + Canonical Proposals v1 & 10s Undo) ──
 
     @app.get("/api/tutor/threads")
     def list_tutor_threads(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
@@ -1238,7 +1363,6 @@ def create_language_app(
         prof = db.get_active_profile(user["id"])
         db.add_message(user["id"], thread_id, role="user", content=msg_text)
 
-        # Auto-title fresh thread from first message
         existing_msgs = db.list_messages(user["id"], thread_id)
         if len(existing_msgs) <= 1 and thread["title"].endswith("Tutor"):
             short_title = msg_text.splitlines()[0][:52].strip()
@@ -1264,56 +1388,104 @@ def create_language_app(
         chosen_model = body.model.strip() or cfg.resolve_auto_model(user["role"], workflow="chat")
         turn_id = uuid.uuid4().hex[:10]
 
+        def _finalize_assistant_message(ev: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+            raw_proposals = ev.get("proposals")
+            malformed: list[str] = list(ev.get("malformed_proposals") or [])
+            if isinstance(raw_proposals, list) and "clean_text" in ev:
+                clean_prose = str(ev.get("clean_text") or "")
+                proposals: list[dict[str, Any]] = []
+                for p in raw_proposals:
+                    if not isinstance(p, dict):
+                        continue
+                    act = str(p.get("action") or p.get("kind") or "").strip().lower()
+                    if act not in VALID_PROPOSAL_ACTIONS:
+                        malformed.append(json.dumps(p, ensure_ascii=False))
+                        continue
+                    item = dict(p)
+                    item["action"] = act
+                    item["kind"] = act
+                    proposals.append(item)
+            else:
+                raw_out = str(ev.get("raw_text") or ev.get("content") or "")
+                clean_prose, proposals, parsed_malformed = extract_proposals_with_malformed(raw_out)
+                malformed.extend(parsed_malformed)
+
+            saved_msg = db.add_message(
+                user["id"],
+                thread_id,
+                role="assistant",
+                content=clean_prose,
+                proposals=proposals,
+                steps=list(ev.get("steps") or []),
+                model=str(ev.get("model") or chosen_model),
+                duration_seconds=float(ev.get("duration_seconds") or 0.0),
+            )
+            if ev.get("conversation_id"):
+                db.update_thread(user["id"], thread_id, conversation_id=str(ev["conversation_id"]))
+            usage = ev.get("usage") or {}
+            db.log_usage(
+                user_id=user["id"],
+                workflow="tutor_chat",
+                model=str(ev.get("model") or chosen_model),
+                auth_mode=str(ev.get("auth_mode") or "api_key"),
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                cached_tokens=usage.get("cached_tokens", 0),
+            )
+            return saved_msg, malformed
+
         async def _sse() -> AsyncIterator[str]:
             sanitizer = StreamingProposalSanitizer()
-            async for ev in agy_runner.run_turn(
-                scope_key=user["id"],
-                turn_id=turn_id,
-                user_id=user["id"],
-                user_role=user["role"],
-                workspace_dir=ws,
-                prompt=turn_prompt,
-                conversation_id=thread.get("conversation_id") or "",
-                model=chosen_model,
-                active_tab=body.active_tab,
-            ):
-                kind = ev.get("type")
-                if kind == "delta":
-                    safe_text, prop_ev = sanitizer.feed_snapshot(str(ev.get("content") or ""))
-                    yield f"data: {json.dumps({'type': 'delta', 'content': safe_text})}\n\n"
-                    if prop_ev is not None:
-                        yield f"data: {json.dumps({'type': 'proposal_building', **prop_ev})}\n\n"
-                elif kind == "step":
-                    yield f"data: {json.dumps({'type': 'step', 'step': ev['step']})}\n\n"
-                elif kind == "error":
-                    yield f"data: {json.dumps({'type': 'error', 'error': ev['error']})}\n\n"
-                    return
-                elif kind == "done":
-                    raw_out = str(ev.get("content") or "")
-                    clean_prose, proposals = extract_proposals(raw_out)
-                    saved_msg = db.add_message(
-                        user["id"],
-                        thread_id,
-                        role="assistant",
-                        content=clean_prose,
-                        proposals=proposals,
-                        steps=ev.get("steps") or [],
-                        model=str(ev.get("model") or chosen_model),
-                        duration_seconds=float(ev.get("duration_seconds") or 0.0),
-                    )
-                    if ev.get("conversation_id"):
-                        db.update_thread(user["id"], thread_id, conversation_id=str(ev["conversation_id"]))
-                    usage = ev.get("usage") or {}
-                    db.log_usage(
-                        user_id=user["id"],
-                        workflow="tutor_chat",
-                        model=str(ev.get("model") or chosen_model),
-                        auth_mode=str(ev.get("auth_mode") or "api_key"),
-                        input_tokens=usage.get("input_tokens", 0),
-                        output_tokens=usage.get("output_tokens", 0),
-                        cached_tokens=usage.get("cached_tokens", 0),
-                    )
-                    yield f"data: {json.dumps({'type': 'done', 'message': saved_msg})}\n\n"
+            if isinstance(agy_runner, ToolboxAgentRunner):
+                stream_iter = agy_runner.stream_turn(
+                    scope_id=user["id"],
+                    turn_id=turn_id,
+                    user_id=user["id"],
+                    user_role=user["role"],
+                    workspace_dir=ws,
+                    prompt=turn_prompt,
+                    conversation_id=thread.get("conversation_id") or "",
+                    model=chosen_model,
+                    effort=cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort,
+                    active_tab=body.active_tab,
+                )
+            else:
+                stream_iter = agy_runner.run_turn(
+                    scope_key=user["id"],
+                    turn_id=turn_id,
+                    user_id=user["id"],
+                    user_role=user["role"],
+                    workspace_dir=ws,
+                    prompt=turn_prompt,
+                    conversation_id=thread.get("conversation_id") or "",
+                    model=chosen_model,
+                    active_tab=body.active_tab,
+                )
+
+            try:
+                async for ev in stream_iter:
+                    kind = ev.get("type")
+                    if kind == "delta":
+                        safe_text, prop_ev = sanitizer.feed_snapshot(str(ev.get("content") or ""))
+                        yield format_sse_event({"type": "delta", "content": safe_text})
+                        if prop_ev is not None:
+                            yield format_sse_event({"type": "proposal_building", **prop_ev})
+                    elif kind == "done":
+                        saved_msg, malformed = _finalize_assistant_message(ev)
+                        yield format_sse_event(
+                            {
+                                **ev,
+                                "type": "done",
+                                "clean_text": saved_msg["content"],
+                                "proposals": saved_msg["proposals"],
+                                "malformed_proposals": malformed,
+                                "message": saved_msg,
+                            }
+                        )
+                    else:
+                        yield format_sse_event(ev)
+            except Exception as exc:
+                yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
 
         return StreamingResponse(
             _sse(),
@@ -1321,91 +1493,149 @@ def create_language_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    def _find_proposal(user_id: str, message_id: str, proposal_id: str) -> tuple[dict[str, Any], list[dict[str, Any]], dict[str, Any]]:
-        with db.connect() as conn:
-            row = conn.execute(
-                "SELECT * FROM advisor_messages WHERE user_id = ? AND id = ?",
-                (user_id, message_id),
-            ).fetchone()
-        if not row:
-            raise HTTPException(status_code=404, detail="Tutor message not found.")
-        proposals = json.loads(row["proposals_json"] or "[]")
-        target = next((p for p in proposals if p.get("id") == proposal_id), None)
-        if not target:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
-        return dict(row), proposals, target
-
     @app.post("/api/tutor/proposals/apply")
     def apply_proposal(
         body: ProposalActionPayload,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        _, proposals, target = _find_proposal(user["id"], body.message_id, body.proposal_id)
+        found = db.find_proposal(user["id"], body.proposal_id, message_id=body.message_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        mid, proposals, idx = found
+        target = proposals[idx]
         if target.get("status") == "applied":
             return {"ok": True, "already_applied": True, "proposal": target}
 
         prof = db.get_active_profile(user["id"])
-        kind = target.get("kind")
-        payload = target.get("payload") or {}
-        applied_summary = ""
+        ctx = LanguageProposalContext(user_id=user["id"], profile_id=prof["id"], db=db)
+        try:
+            res = proposal_registry.apply_one(target, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        if kind == "add_cards":
-            cards_raw = payload.get("cards") if isinstance(payload.get("cards"), list) else []
-            created = db.add_cards_bulk(user["id"], prof["id"], cards_raw, source="tutor")
-            applied_summary = f"Added {len(created)} flashcard(s)."
-        elif kind == "add_speak_drill":
-            db.add_speak_drill(
-                user["id"],
-                prof["id"],
-                title=str(payload.get("title") or target.get("title") or "Tutor Drill"),
-                category=str(payload.get("category") or "scenario"),
-                difficulty=str(payload.get("difficulty") or prof["cefr_level"]),
-                prompt=str(payload.get("prompt") or target.get("summary") or "Practice speaking clearly."),
-                target_phrase=str(payload.get("target_phrase") or ""),
-                focus_sounds=list(payload.get("focus_sounds") or []),
-                source="tutor",
-            )
-            applied_summary = "Added speaking drill to Speak Lab."
-        elif kind == "queue_videos":
-            vids = payload.get("videos") if isinstance(payload.get("videos"), list) else []
-            added = 0
-            for v in vids[:10]:
-                if not isinstance(v, dict):
-                    continue
-                raw_id = str(v.get("youtube_id") or v.get("url") or "").strip()
-                try:
-                    yt_id = extract_youtube_id(raw_id)
-                except YouTubeError:
-                    continue
-                db.upsert_video(
+        updated = dict(res["proposal"])
+        updated["kind"] = updated["action"]
+        updated["applied_summary"] = res.get("summary", "")
+        proposals[idx] = updated
+        db.update_message_proposals(user["id"], mid, proposals)
+        return {
+            "ok": True,
+            "summary": res.get("summary", ""),
+            "proposal": updated,
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
+
+    @app.post("/api/tutor/proposals/batch-apply")
+    def batch_apply_proposals(
+        body: ProposalActionPayload,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_ids provided to apply.")
+
+        prof = db.get_active_profile(user["id"])
+        ctx = LanguageProposalContext(user_id=user["id"], profile_id=prof["id"], db=db)
+
+        targets: list[tuple[str, dict[str, Any]]] = []
+        for pid in ids:
+            found = db.find_proposal(user["id"], pid, message_id=body.message_id)
+            if found is not None:
+                mid, proposals, idx = found
+                targets.append((mid, proposals[idx]))
+
+        if not targets:
+            raise HTTPException(status_code=404, detail="No matching proposals found.")
+
+        batch_res = proposal_registry.apply_batch([p for _, p in targets], context=ctx)
+        mid_by_pid = {str(p.get("id") or ""): mid for mid, p in targets}
+        for prop in [*(batch_res.get("applied") or []), *(batch_res.get("failed") or [])]:
+            if isinstance(prop, dict) and prop.get("id"):
+                updated = dict(prop)
+                updated["kind"] = updated.get("action") or updated.get("kind") or ""
+                if updated.get("meta", {}).get("result_summary"):
+                    updated["applied_summary"] = updated["meta"]["result_summary"]
+                db.replace_proposal(
                     user["id"],
-                    prof["id"],
-                    youtube_id=yt_id,
-                    title=str(v.get("title") or f"YouTube Video ({yt_id})"),
-                    channel=str(v.get("channel") or ""),
-                    topic_tag=str(v.get("topic_tag") or "Tutor Pick"),
-                    dialect_tag=prof["listening_dialect"],
+                    str(updated["id"]),
+                    updated,
+                    message_id=mid_by_pid.get(str(updated["id"]), body.message_id),
                 )
-                added += 1
-            applied_summary = f"Queued {added} video(s) in Watch."
-        elif kind == "update_profile":
-            db.update_profile(user["id"], prof["id"], payload)
-            applied_summary = "Updated language profile."
-
-        target["status"] = "applied"
-        target["applied_summary"] = applied_summary
-        db.update_message_proposals(user["id"], body.message_id, proposals)
-        return {"ok": True, "summary": applied_summary, "proposal": target}
+        return batch_res
 
     @app.post("/api/tutor/proposals/dismiss")
     def dismiss_proposal(
         body: ProposalActionPayload,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        _, proposals, target = _find_proposal(user["id"], body.message_id, body.proposal_id)
-        target["status"] = "dismissed"
-        db.update_message_proposals(user["id"], body.message_id, proposals)
-        return {"ok": True, "proposal": target}
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            found = db.find_proposal(user["id"], pid, message_id=body.message_id)
+            if found is None:
+                if len(ids) == 1:
+                    raise HTTPException(status_code=404, detail="Proposal not found.")
+                continue
+            mid, proposals, idx = found
+            target = proposals[idx]
+            if target.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(target, reason=body.reason)
+            updated = dict(res["proposal"])
+            updated["kind"] = updated["action"]
+            proposals[idx] = updated
+            db.update_message_proposals(user["id"], mid, proposals)
+            dismissed.append(updated)
+
+        return {
+            "ok": True,
+            "proposal": dismissed[0] if dismissed else None,
+            "dismissed": dismissed,
+            "count": len(dismissed),
+        }
+
+    @app.post("/api/tutor/proposals/{proposal_id}/undo")
+    def undo_proposal(
+        proposal_id: str,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        found = db.find_proposal(user["id"], proposal_id)
+        if found is None:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        mid, proposals, idx = found
+        target = proposals[idx]
+        prof = db.get_active_profile(user["id"])
+        ctx = LanguageProposalContext(user_id=user["id"], profile_id=prof["id"], db=db)
+        try:
+            res = proposal_registry.undo_applied(target, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        updated = dict(res["proposal"])
+        updated["kind"] = updated["action"]
+        proposals[idx] = updated
+        db.update_message_proposals(user["id"], mid, proposals)
+        return {
+            "ok": True,
+            "proposal": updated,
+            "summary": res.get("summary", ""),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
 
     # ── Export & Admin Usage ──
 

@@ -92,21 +92,14 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     r_sw = client.get("/sw.js")
     assert r_sw.status_code == 200
     assert "javascript" in r_sw.headers["content-type"]
-    assert r_sw.headers["cache-control"] == "no-cache"
+    assert "no-cache" in r_sw.headers["cache-control"]
     assert r_sw.headers["service-worker-allowed"] == "/"
     sw_text = r_sw.text
-    assert "spending-tracker-shell-v33" in sw_text
-    assert "spending-tracker-data-v29" in sw_text
-    assert "CLEAR_USER_CACHES" in sw_text
-    assert "opaqueredirect" in sw_text
-    assert "530" in sw_text
-    for asset in (
-        "/static/styles.css?v=33",
-        "/static/markdown.js?v=33",
-        "/static/charts.js?v=33",
-        "/static/offline_queue.js?v=33",
-        "/static/app.js?v=33",
-    ):
+    assert "spending-shell-" in sw_text
+    assert "spending-data-v1" in sw_text
+    assert "/_toolbox/ui/v/" in sw_text
+    assert "sw-runtime.js" in sw_text
+    for asset in ("styles.css", "charts.js", "app.js"):
         assert asset in sw_text
 
     r_manifest = client.get("/manifest.json")
@@ -117,22 +110,13 @@ def test_pwa_manifest_and_service_worker_routes(tmp_path: Path) -> None:
     assert manifest["name"] == "Spending Tracker"
     assert manifest["start_url"] == "/"
     assert manifest["scope"] == "/"
+    assert manifest["background_color"] == "#f8f7f4"
+    assert manifest["theme_color"] == "#7d2e5c"
     assert manifest["icons"][0]["src"] == "/static/icon.svg"
 
     r_icon = client.get("/static/icon.svg")
     assert r_icon.status_code == 200
     assert "<svg" in r_icon.text
-
-    r_queue = client.get("/static/offline_queue.js")
-    assert r_queue.status_code == 200
-    for fn in (
-        "enqueueOfflineAction",
-        "listOfflineActions",
-        "removeOfflineActions",
-        "clearOfflineActions",
-        "checkServerAwake",
-    ):
-        assert fn in r_queue.text
 
 
 def test_extract_receipt_auth_missing_key_and_validation(tmp_path: Path) -> None:
@@ -341,19 +325,22 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
     js = (static_dir / "app.js").read_text(encoding="utf-8")
     charts = (static_dir / "charts.js").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
-    sw = (static_dir / "sw.js").read_text(encoding="utf-8")
 
-    # Cache-bust bumped cleanly to ?v=33 with zero stale ?v=19..32
-    for stale in (
-        "?v=19", "?v=20", "?v=21", "?v=22", "?v=23", "?v=24", "?v=25",
-        "?v=26", "?v=27", "?v=28", "?v=29", "?v=30", "?v=31", "?v=32",
-    ):
-        assert stale not in html
-        assert stale not in js
-        assert stale not in sw
-    assert "/static/styles.css?v=33" in html
-    assert "/static/app.js?v=33" in html
+    # Zero manual ?v= cache-busting; Makita Battery shared UI head placeholder & clean imports
+    assert "?v=" not in html
+    assert "?v=" not in js
+    assert "<!-- TOOLBOX_UI_HEAD -->" in html
+    assert 'href="/static/styles.css"' in html
+    assert 'src="/static/app.js"' in html
     assert 'rel="manifest" href="/manifest.json"' in html
+    assert not (static_dir / "sw.js").exists()
+    assert not (static_dir / "markdown.js").exists()
+    assert not (static_dir / "offline_queue.js").exists()
+
+    # Core UI chassis custom elements & modal/autofill hooks
+    assert "<tb-suite-menu" in html
+    assert "<tb-toast-host" in html
+    assert '<tb-icon name="robot"' in html
     assert 'id="tx-nl-input"' in html
     assert 'id="tx-receipt-dropzone"' in html
     assert 'id="tx-mode-toggle"' in html
@@ -363,11 +350,7 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
     assert audit_close_button_glyphs(static_dir) == []
     assert 'id="offline-queue-banner"' in html
     assert 'id="scope-filter-bar"' in html
-    assert 'id="shortcuts-dialog"' in html
-    assert 'id="suite-shortcuts-btn"' in html
-    assert 'id="suite-account-section"' in html
     assert 'class="btn-icon advisor-toggle-btn"' in html
-    assert 'class="robot-icon"' in html
     assert 'id="overview-ask-advisor-btn"' not in html
     assert 'id="tx-ask-advisor-btn"' not in html
     assert 'id="topbar-spend-pill"' not in html
@@ -376,21 +359,10 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
     assert 'id="user-pill"' not in html
     assert 'id="logout-btn"' not in html
 
-    # Editorial Badge & Pill Contract (§1): crisp 6px badges, restrained semantic tints, 999px counters only
-    assert "padding: 0.36rem 0.6rem" not in css
-    assert "padding: 0.2rem 0.5rem;" in css
-    assert "border-radius: 6px;" in css
-    assert "min-height: auto;" in css
-    assert "padding-block: 0.28rem;" in css
-    assert "padding-block: 0.22rem;" in css
-    assert "text-box: trim-both cap alphabetic;" in css
-    assert ".pill > span:not(.badge-dot):not(.swatch)" in css
-    assert ".tx-total-chip > span" in css
-    for tok in ("--accent", "--ok", "--warm", "--danger", "--llc"):
-        assert f"color-mix(in srgb, var({tok}) 12%, var(--surface))" in css
-        assert f"color-mix(in srgb, var({tok}) 32%, var(--border))" in css
-    # Only scrollbar thumb and Type C .tab-badge use 999px
-    assert css.count("border-radius: 999px") == 2
+    # Shared @layer app CSS cascade, oklab tints, flat surfaces
+    assert "@layer app" in css
+    assert "color-mix(in srgb," not in css
+    assert "color-mix(in oklab," in css
 
     # S1-S7 key DOM hooks
     for dom_id in (
@@ -421,11 +393,7 @@ def test_stage3_frontend_contracts_and_v24_assets() -> None:
     assert '"aria-describedby": tooltipId' in charts
     assert 'popover' in charts
 
-    # Autofill pulse & print suppression
-    assert ".autofilled-flash" in css
-    assert "@keyframes autofill-pulse" in css
-
     # No native confirm/alert/prompt calls in static JS
-    for fname in ("app.js", "charts.js", "markdown.js", "offline_queue.js", "sw.js"):
+    for fname in ("app.js", "charts.js"):
         src = (static_dir / fname).read_text(encoding="utf-8")
         assert not re.search(r"\b(?:window\.)?(?:confirm|alert|prompt)\s*\(", src), f"Native dialog call in {fname}"

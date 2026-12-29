@@ -260,6 +260,8 @@ CREATE TABLE IF NOT EXISTS advisor_proposals (
     title TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     payload_json TEXT NOT NULL DEFAULT '{}',
+    undo_payload_json TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     applied_at TEXT NOT NULL DEFAULT ''
@@ -369,6 +371,19 @@ def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
 def _row_to_proposal(row: sqlite3.Row) -> dict[str, Any]:
     d = dict(row)
     d["payload"] = _json_loads(d.pop("payload_json", "{}"), {})
+    raw_undo = d.pop("undo_payload_json", "")
+    if raw_undo:
+        try:
+            parsed_undo = json.loads(raw_undo)
+        except (ValueError, TypeError):
+            parsed_undo = None
+        d["undo_payload"] = parsed_undo if isinstance(parsed_undo, dict) else None
+    else:
+        d["undo_payload"] = None
+    raw_meta = d.pop("meta_json", "{}")
+    parsed_meta = _json_loads(raw_meta, {})
+    d["meta"] = parsed_meta if isinstance(parsed_meta, dict) else {}
+    d["meta"].setdefault("v", 1)
     return d
 
 
@@ -478,6 +493,11 @@ class Database:
                 conn.execute("ALTER TABLE advisor_threads ADD COLUMN checkin_date TEXT NOT NULL DEFAULT ''")
             if "checkin_completed_at" not in thr_cols:
                 conn.execute("ALTER TABLE advisor_threads ADD COLUMN checkin_completed_at TEXT NOT NULL DEFAULT ''")
+            prop_cols = {r["name"] for r in conn.execute("PRAGMA table_info(advisor_proposals)").fetchall()}
+            if "undo_payload_json" not in prop_cols:
+                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
+            if "meta_json" not in prop_cols:
+                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
             for tbl in _SAMPLE_TABLES:
                 cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
                 if "is_sample" not in cols:
@@ -793,6 +813,15 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
             return [_row_to_vital(r) for r in rows]
+
+    def get_daily_checkin(self, user_id: str, local_date: str) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM vitals WHERE user_id = ? AND vital_type = 'checkin' AND local_date = ? "
+                "ORDER BY created_at DESC LIMIT 1",
+                (user_id, local_date[:10]),
+            ).fetchone()
+            return _row_to_vital(row) if row else None
 
     def upsert_daily_checkin(
         self,
@@ -1449,6 +1478,16 @@ class Database:
             ).fetchone()
             return dict(row)
 
+    def get_intervention_checkin(
+        self, user_id: str, intervention_id: str, local_date: str
+    ) -> dict[str, Any] | None:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM intervention_checkins WHERE user_id = ? AND intervention_id = ? AND local_date = ?",
+                (user_id, intervention_id, local_date[:10]),
+            ).fetchone()
+            return dict(row) if row else None
+
     def delete_intervention_checkin(self, user_id: str, intervention_id: str, local_date: str) -> bool:
         with self.connect() as conn:
             cur = conn.execute(
@@ -1866,12 +1905,20 @@ class Database:
         created: list[dict[str, Any]] = []
         with self.connect() as conn:
             for p in proposals:
-                pid = new_id("prop")
+                raw_id = str(p.get("id") or "").strip()
+                pid = raw_id if raw_id else new_id("prop")
+                exists = conn.execute("SELECT 1 FROM advisor_proposals WHERE id = ?", (pid,)).fetchone()
+                if exists:
+                    pid = new_id("prop")
+                meta = dict(p.get("meta") or {}) if isinstance(p.get("meta"), dict) else {}
+                meta.setdefault("v", 1)
+                undo_payload = p.get("undo_payload") if isinstance(p.get("undo_payload"), dict) else None
                 conn.execute(
                     """
                     INSERT INTO advisor_proposals (
-                        id, thread_id, message_id, user_id, action, title, summary, payload_json, status, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+                        id, thread_id, message_id, user_id, action, title, summary,
+                        payload_json, undo_payload_json, meta_json, status, created_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
                     """,
                     (
                         pid,
@@ -1882,6 +1929,8 @@ class Database:
                         str(p.get("title") or "Suggested change")[:160],
                         str(p.get("summary") or "")[:400],
                         _json_dumps(p.get("payload") or {}),
+                        _json_dumps(undo_payload) if undo_payload is not None else "",
+                        _json_dumps(meta),
                         now,
                     ),
                 )
@@ -1910,6 +1959,34 @@ class Database:
             cur = conn.execute(
                 "UPDATE advisor_proposals SET status = ?, applied_at = ? WHERE id = ? AND user_id = ?",
                 (status, now, proposal_id, user_id),
+            )
+            if cur.rowcount == 0:
+                return None
+            row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (proposal_id,)).fetchone()
+            return _row_to_proposal(row)
+
+    def update_proposal_record(
+        self,
+        user_id: str,
+        proposal_id: str,
+        *,
+        status: str,
+        applied_at: str | None = None,
+        undo_payload: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        applied_str = str(applied_at or "") if applied_at is not None else ""
+        undo_str = _json_dumps(undo_payload) if isinstance(undo_payload, dict) else ""
+        meta_obj = dict(meta or {}) if isinstance(meta, dict) else {}
+        meta_obj.setdefault("v", 1)
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE advisor_proposals
+                SET status = ?, applied_at = ?, undo_payload_json = ?, meta_json = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (status, applied_str, undo_str, _json_dumps(meta_obj), proposal_id, user_id),
             )
             if cur.rowcount == 0:
                 return None

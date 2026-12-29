@@ -101,9 +101,14 @@ def test_auth_boundary_and_healthz(tmp_path: Path) -> None:
 
     assert client.get("/healthz").json() == {"ok": True}
 
-    me_anon = client.get("/api/auth/me").json()
-    assert me_anon["authenticated"] is False
-    assert "suite" not in me_anon
+    for ep in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        anon = client.get(ep)
+        assert anon.status_code == 401
+        assert "suite" not in anon.text
+
+    pub = client.get("/api/public-config").json()
+    assert pub["dev_bypass_enabled"] is True
+    assert "suite" not in pub and "user" not in pub
 
     assert client.get("/api/domains").status_code == 401
 
@@ -115,7 +120,7 @@ def test_auth_boundary_and_healthz(tmp_path: Path) -> None:
     assert "suite" in me_authed
 
     assert client.post("/api/auth/logout").status_code == 200
-    assert client.get("/api/auth/me").json()["authenticated"] is False
+    assert client.get("/api/auth/me").status_code == 401
 
 
 def test_end_to_end_discovery_rabbit_holes_quiz_cards_and_atlas(tmp_path: Path) -> None:
@@ -447,20 +452,22 @@ def test_proposals_apply_card_and_shelf(tmp_path: Path) -> None:
 def test_css_hidden_rule_and_cache_bust_parity() -> None:
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
-    assert "[hidden]" in css and "display: none !important;" in css
-
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     js = (static_dir / "app.js").read_text(encoding="utf-8")
-    sw = (static_dir / "sw.js").read_text(encoding="utf-8")
-    assert "styles.css?v=24" in html and "styles.css?v=24" in sw
-    assert "app.js?v=22" in html and "app.js?v=22" in sw
-    assert "learn-shell-v26" in sw
-    assert "markdown.js?v=10" in js and "markdown.js?v=10" in sw
-    assert "offline_queue.js?v=10" in js and "offline_queue.js?v=10" in sw
-    assert "viewBox=\"0 0 12 12\"" not in html and "M2.5 2.5l7 7" not in js
+
+    # Shared UI chassis & zero manual ?v=N cache busting
+    assert "@layer app" in css
+    assert "<!-- TOOLBOX_UI_HEAD -->" in html
+    assert "?v=" not in html and "?v=" not in js
+    assert 'from "toolbox-ui"' in js
+    assert not (static_dir / "sw.js").exists()
+    assert not (static_dir / "markdown.js").exists()
+    assert not (static_dir / "offline_queue.js").exists()
+
+    assert 'viewBox="0 0 12 12"' not in html and "M2.5 2.5l7 7" not in js
     assert 'id="card-mode-toggle"' in html and 'id="card-autofill-pane"' in html
     assert 'id="card-autofill-dropzone"' in html and 'id="card-autofill-submit"' in html
-    assert ".btn-chip-close" in css and ".entry-mode-toggle" in css
+    assert "tb-segmented" in html and "attachAutofillPane" in js
     assert "makeUiIcon(" in js and "runCardAutofill" in js
     assert "katex.min.css" in html and "katex.min.js" in html
     assert 'id="share-dialog"' in html and 'id="topbar-new-btn"' in html and 'id="shortcuts-dialog"' in html
@@ -473,8 +480,7 @@ def test_css_hidden_rule_and_cache_bust_parity() -> None:
     assert 'id="illustration-section-select"' in html and 'id="illustration-prompt-input"' in html
     assert 'id="illustration-replace-check"' in html and 'id="lightbox-delete-btn"' in html and 'id="lightbox-replace-btn"' in html
     assert "openIllustrationDialog" in js and "remove_illustration" in js and "generate_illustration" in js
-    md_js = (static_dir / "markdown.js").read_text(encoding="utf-8")
-    assert "renderMathNode" in md_js and "renderInlineMarkdown" in md_js
+    assert "renderMathNode" in js and "renderInlineMarkdown" in js
 
     # Ensure UI stays plain/anodyne with zero model names, gimmicky phrasing, or misaligned Unicode arrows
     combined_ui = (html + "\n" + js).lower()
@@ -1169,13 +1175,15 @@ def test_agent_runner_parses_agy_stream_json_and_effort_flags(
         return out
 
     events = asyncio.run(_collect())
-    step_events = [e for e in events if e["type"] == "step"]
-    delta_events = [e for e in events if e["type"] == "delta"]
+    tool_events = [e for e in events if e["type"] in {"tool_end", "step"}]
+    delta_events = [e for e in events if e["type"] in {"text_delta", "delta"}]
     done_events = [e for e in events if e["type"] == "done"]
 
-    assert len(step_events) == 1
-    assert "write_file" in step_events[0]["step"]["label"]
-    assert "artifacts/demo/index.html" in step_events[0]["step"]["label"]
+    assert runner.enable_feedback is True
+    assert len(tool_events) == 1
+    tool_summary = tool_events[0].get("summary") or tool_events[0].get("step", {}).get("label", "")
+    assert "write_file" in tool_summary
+    assert "artifacts/demo/index.html" in tool_summary
     assert "".join(e["text"] for e in delta_events).strip() == "Built your interactive visual."
     assert len(done_events) == 1
     done = done_events[0]

@@ -39,6 +39,10 @@ WEAK_APP_SECRETS: frozenset[str] = frozenset(
         "dev-only-language-secret",
         "dev-only-travel-secret",
         "dev-only-study-secret",
+        "dev-only-decisions-secret",
+        "dev-only-schedule-secret",
+        "dev-only-learn-secret",
+        "dev-only-picks-secret",
         "dev-only-secret",
         "replace-me",
         "change-me",
@@ -49,24 +53,27 @@ WEAK_APP_SECRETS: frozenset[str] = frozenset(
 )
 
 _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
-    "focus": {
-        "name": "Focus Lab",
-        "accent_light": "#4a3b96",
-        "accent_dark": "#a89cf2",
-        "subdomain": "focus",
-        "port": 8130,
+    "study": {
+        "name": "Study Studio",
+        "group": "studio",
+        "accent_light": "#1e4e79",
+        "accent_dark": "#6cb2eb",
+        "subdomain": "study",
+        "port": 8080,
         "order": 1,
     },
-    "health": {
-        "name": "Health Tracker",
-        "accent_light": "#11645c",
-        "accent_dark": "#5cd3c5",
-        "subdomain": "health",
-        "port": 8120,
+    "travel": {
+        "name": "Travel Planner",
+        "group": "studio",
+        "accent_light": "#a84624",
+        "accent_dark": "#f09471",
+        "subdomain": "travel",
+        "port": 8090,
         "order": 2,
     },
     "portfolio": {
         "name": "Portfolio Planner",
+        "group": "advisor",
         "accent_light": "#1e663b",
         "accent_dark": "#6ed494",
         "subdomain": "portfolio",
@@ -75,30 +82,34 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "spending": {
         "name": "Spending Tracker",
+        "group": "advisor",
         "accent_light": "#7d2e5c",
         "accent_dark": "#e38ec0",
         "subdomain": "spending",
         "port": 8110,
         "order": 4,
     },
-    "study": {
-        "name": "Study Studio",
-        "accent_light": "#1e4e79",
-        "accent_dark": "#6cb2eb",
-        "subdomain": "study",
-        "port": 8080,
+    "health": {
+        "name": "Health Tracker",
+        "group": "advisor",
+        "accent_light": "#11645c",
+        "accent_dark": "#5cd3c5",
+        "subdomain": "health",
+        "port": 8120,
         "order": 5,
     },
-    "travel": {
-        "name": "Travel Planner",
-        "accent_light": "#a84624",
-        "accent_dark": "#f09471",
-        "subdomain": "travel",
-        "port": 8090,
+    "focus": {
+        "name": "Focus Lab",
+        "group": "advisor",
+        "accent_light": "#4a3b96",
+        "accent_dark": "#a89cf2",
+        "subdomain": "focus",
+        "port": 8130,
         "order": 6,
     },
     "language": {
         "name": "Language Lab",
+        "group": "advisor",
         "accent_light": "#8f510c",
         "accent_dark": "#f0b35c",
         "subdomain": "language",
@@ -107,6 +118,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "giving": {
         "name": "Giving Planner",
+        "group": "advisor",
         "accent_light": "#4a6318",
         "accent_dark": "#add468",
         "subdomain": "giving",
@@ -115,11 +127,48 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "tax": {
         "name": "Tax Checkup",
+        "group": "advisor",
         "accent_light": "#96233a",
         "accent_dark": "#f08da0",
         "subdomain": "tax",
         "port": 8160,
         "order": 9,
+    },
+    "decisions": {
+        "name": "Decisions",
+        "group": "advisor",
+        "accent_light": "#0e6478",
+        "accent_dark": "#67d4ec",
+        "subdomain": "decisions",
+        "port": 8170,
+        "order": 10,
+    },
+    "schedule": {
+        "name": "Schedule",
+        "group": "advisor",
+        "accent_light": "#1d4ed8",
+        "accent_dark": "#8ab4ff",
+        "subdomain": "schedule",
+        "port": 8180,
+        "order": 11,
+    },
+    "learn": {
+        "name": "Learn",
+        "group": "advisor",
+        "accent_light": "#7c2d8f",
+        "accent_dark": "#df9bf0",
+        "subdomain": "learn",
+        "port": 8190,
+        "order": 12,
+    },
+    "picks": {
+        "name": "Picks",
+        "group": "advisor",
+        "accent_light": "#7a4424",
+        "accent_dark": "#e8a57d",
+        "subdomain": "picks",
+        "port": 8200,
+        "order": 13,
     },
 }
 
@@ -239,11 +288,22 @@ def load_catalog_suite_apps(root_dir: Path | str | None = None) -> list[dict[str
         runtime_dir = str(entry.get("runtime_dir") or service_name).strip()
         port = _parse_port(ports.get("main"))
         subdomain = str(subdomains.get("main") or key).strip().lower()
+        provides_bridge = (
+            dict(entry["provides_bridge"]) if isinstance(entry.get("provides_bridge"), dict) else None
+        )
+        raw_consumes = entry.get("consumes_bridges")
+        consumes_bridges = (
+            [dict(item) for item in raw_consumes if isinstance(item, dict)]
+            if isinstance(raw_consumes, list)
+            else []
+        )
         descriptors.append(
             {
                 "key": key,
                 "name": str(entry.get("name") or key.replace("-", " ").title()).strip(),
                 "tagline": str(entry.get("tagline") or "").strip(),
+                "group": str(entry.get("group") or "advisor").strip().lower(),
+                "accent_name": str(accent.get("name") or "").strip(),
                 "accent_light": str(accent.get("light") or "#5c626b").strip(),
                 "accent_dark": str(accent.get("dark") or "#9aa3b2").strip(),
                 "subdomain": subdomain,
@@ -255,6 +315,8 @@ def load_catalog_suite_apps(root_dir: Path | str | None = None) -> list[dict[str
                 "dev_bypass_env": str(
                     entry.get("dev_bypass_env") or f"{env_prefix}_DEV_BYPASS_EMAIL"
                 ).strip(),
+                "provides_bridge": provides_bridge,
+                "consumes_bridges": consumes_bridges,
             }
         )
 
@@ -262,6 +324,33 @@ def load_catalog_suite_apps(root_dir: Path | str | None = None) -> list[dict[str
         _CATALOG_CACHE[root] = (sig, descriptors)
 
     return [dict(item) for item in descriptors]
+
+
+def get_catalog_app_meta(app_key: str, *, root_dir: Path | str | None = None) -> dict[str, Any]:
+    """Return catalog metadata for ``app_key`` with graceful fallback to ``_FALLBACK_APP_META``."""
+    clean_key = (app_key or "").strip().lower()
+    for entry in load_catalog_suite_apps(root_dir):
+        if entry.get("key") == clean_key:
+            return entry
+    fb = _FALLBACK_APP_META.get(clean_key) or {}
+    return {
+        "key": clean_key,
+        "name": str(fb.get("name") or clean_key.replace("-", " ").title() or "Toolbox App"),
+        "tagline": "",
+        "group": str(fb.get("group") or "advisor"),
+        "accent_name": "",
+        "accent_light": str(fb.get("accent_light") or "#5c626b"),
+        "accent_dark": str(fb.get("accent_dark") or "#9aa3b2"),
+        "subdomain": str(fb.get("subdomain") or clean_key),
+        "port": fb.get("port"),
+        "port_env": "",
+        "runtime_dir": clean_key,
+        "service_name": clean_key,
+        "path": "",
+        "dev_bypass_env": "",
+        "provides_bridge": None,
+        "consumes_bridges": [],
+    }
 
 
 def _read_non_secret_env_keys(env_path: Path, keys: Iterable[str]) -> dict[str, str]:

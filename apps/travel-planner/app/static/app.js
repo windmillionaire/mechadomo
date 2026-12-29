@@ -7,11 +7,10 @@ import {
   getTripTimingStatus,
   parsePlainDate,
   syncTimezoneCookie,
-} from "/static/dates.js?v=17";
-import { renderMarkdown } from "/static/markdown.js?v=17";
-import { invalidateMapSize } from "/static/map_view.js?v=17";
-import { renderStageBoard } from "/static/boards.js?v=17";
-import { renderScheduleStage } from "/static/schedule.js?v=17";
+} from "./dates.js";
+import { invalidateMapSize } from "./map_view.js";
+import { renderStageBoard } from "./boards.js";
+import { renderScheduleStage } from "./schedule.js";
 import {
   buildItineraryDigest,
   buildStarterChecklistPayload,
@@ -19,7 +18,28 @@ import {
   flashCopyButtonState,
   flashTemporaryLabel,
   makeUiIcon,
-} from "/static/travel_utils.js?v=17";
+} from "./travel_utils.js";
+import {
+  ariaNotify,
+  closeDialog,
+  confirmDialog,
+  disableAutofill,
+  fetchBootstrap,
+  flashAutofilled,
+  flushPendingUndoCommits,
+  initChatAutoScroll,
+  initChatComposer,
+  initGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  openDialog,
+  purgeOnSignOut,
+  renderMarkdown,
+  renderTurnFooter,
+  showToast as sharedShowToast,
+  showUndoToast,
+  tbIcon,
+} from "toolbox-ui";
 
 const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
@@ -34,6 +54,7 @@ if (BOOT.sentryDsn && window.Sentry) {
 
 const state = {
   me: null,
+  suite: null,
   trips: [],
   activeTripId: "",
   tripDetail: null,
@@ -69,11 +90,8 @@ const activeTripTitleEl = document.getElementById("active-trip-title");
 const stageBar = document.getElementById("stage-bar");
 const mobileStageBar = document.getElementById("mobile-stage-bar");
 const offlinePlanLink = document.getElementById("offline-plan-link");
-const topbarQuotaPill = document.getElementById("topbar-quota-pill");
-const suiteQuotaWrap = document.getElementById("suite-quota-wrap");
-const adminUsageBtn = document.getElementById("admin-usage-btn");
-const suiteShortcutsBtn = document.getElementById("suite-shortcuts-btn");
-const shortcutsDialog = document.getElementById("shortcuts-dialog");
+const suiteMenu = document.getElementById("suite-menu");
+const studioSplitEl = document.getElementById("studio-split");
 
 const sidebar = document.getElementById("sidebar");
 const sidebarScrim = document.getElementById("sidebar-scrim");
@@ -127,151 +145,47 @@ function resetBoardScroll() {
   if (boardPaneScroll) boardPaneScroll.scrollTop = 0;
 }
 
-// ── 5-Second Undo Toast (§5.4) & Native Confirm Dialog (§5.3) ───────────
-let _activeToastDismiss = null;
-let _pendingCommitFn = null;
-
+// ── 5-Second Undo Toast & Canonical Confirm Dialog ──────────────────────
 function flushPendingToastCommit() {
-  if (typeof _pendingCommitFn === "function") {
-    const fn = _pendingCommitFn;
-    _pendingCommitFn = null;
-    if (_activeToastDismiss) _activeToastDismiss({ commit: false });
-    try {
-      return Promise.resolve(fn({ keepalive: true }));
-    } catch {
-      return Promise.resolve();
-    }
-  }
+  flushPendingUndoCommits({ keepalive: true });
   return Promise.resolve();
 }
-window.addEventListener("pagehide", () => { flushPendingToastCommit(); });
 
 function announceToast(message, hasAction = false) {
-  const text = hasAction ? `${message}. Actions available.` : message;
-  if (typeof document.ariaNotify === "function") {
-    document.ariaNotify(text, { priority: "normal" });
-    return;
-  }
-  const sr = document.getElementById("toast-sr");
-  if (!sr) return;
-  sr.textContent = "";
-  window.setTimeout(() => { sr.textContent = text; }, 20);
+  ariaNotify(hasAction ? `${message}. Actions available.` : message);
 }
 
 function showToast(
   message,
   { undoLabel = "Undo", onUndo = null, onCommit = null, durationMs = 5000, tone = "info" } = {},
 ) {
-  const region = document.getElementById("toast-region");
-  if (!region) return;
-
-  const openModal = document.querySelector("dialog:modal");
-  if (openModal) {
-    openModal.addEventListener(
-      "close",
-      () => showToast(message, { undoLabel, onUndo, onCommit, durationMs, tone }),
-      { once: true },
-    );
-    return;
-  }
-
-  if (_activeToastDismiss) _activeToastDismiss({ commit: true });
-
-  const priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const toast = document.createElement("div");
-  toast.className = "toast-item";
-  toast.dataset.tone = tone;
-  toast.setAttribute("popover", "manual");
-
-  const msgSpan = document.createElement("span");
-  msgSpan.className = "toast-msg";
-  msgSpan.textContent = message;
-  toast.append(msgSpan);
-
-  let remaining = typeof onUndo === "function" ? Math.max(durationMs, 5000) : durationMs;
-  let startedAt = Date.now();
-  let timer = null;
-  let closed = false;
-  let committedOrUndone = false;
-
-  const runCommit = (opts = {}) => {
-    if (committedOrUndone) return Promise.resolve();
-    committedOrUndone = true;
-    if (_pendingCommitFn === runCommit) _pendingCommitFn = null;
-    if (typeof onCommit === "function") {
-      return Promise.resolve(onCommit(opts)).catch((err) => {
-        if (err?.message) showToast(err.message, { tone: "danger" });
+  const mappedTone = tone === "info" ? "accent" : tone;
+  const safeCommit = typeof onCommit === "function"
+    ? (opts = {}) => {
+      Promise.resolve(onCommit(opts)).catch((err) => {
+        if (err?.message) sharedShowToast(err.message, { tone: "danger" });
       });
     }
-    return Promise.resolve();
-  };
-  if (typeof onCommit === "function") {
-    _pendingCommitFn = runCommit;
-  }
-
-  const dismiss = ({ restoreFocus = false, commit = true } = {}) => {
-    if (closed) return;
-    closed = true;
-    window.clearTimeout(timer);
-    const hadFocus = toast.contains(document.activeElement);
-    try { toast.hidePopover?.(); } catch { /* ignore */ }
-    toast.classList.remove(":popover-open");
-    toast.remove();
-    if (_activeToastDismiss === dismiss) _activeToastDismiss = null;
-    if (commit) runCommit();
-    if ((restoreFocus || hadFocus) && priorFocus?.isConnected) priorFocus.focus();
-  };
+    : null;
 
   if (typeof onUndo === "function") {
-    const undoBtn = document.createElement("button");
-    undoBtn.type = "button";
-    undoBtn.className = "toast-undo-btn";
-    undoBtn.textContent = undoLabel;
-    undoBtn.addEventListener("click", async () => {
-      committedOrUndone = true;
-      if (_pendingCommitFn === runCommit) _pendingCommitFn = null;
-      dismiss({ restoreFocus: true, commit: false });
-      await onUndo();
+    return showUndoToast(message, {
+      tone: mappedTone,
+      durationMs: Math.max(durationMs, 5000),
+      undoLabel,
+      onUndo: () => {
+        Promise.resolve(onUndo()).catch((err) => {
+          if (err?.message) sharedShowToast(err.message, { tone: "danger" });
+        });
+      },
+      onCommit: safeCommit,
     });
-    toast.append(undoBtn);
   }
-
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "btn-icon btn-icon-ghost";
-  closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.append(makeUiIcon("close"));
-  closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true, commit: true }));
-  toast.append(closeBtn);
-
-  const startTimer = () => {
-    if (closed || remaining <= 0) return;
-    startedAt = Date.now();
-    timer = window.setTimeout(() => dismiss({ commit: true }), remaining);
-  };
-  const pauseTimer = () => {
-    if (timer === null) return;
-    window.clearTimeout(timer);
-    timer = null;
-    remaining = Math.max(400, remaining - (Date.now() - startedAt));
-  };
-
-  toast.addEventListener("pointerenter", pauseTimer);
-  toast.addEventListener("pointerleave", startTimer);
-  toast.addEventListener("focusin", pauseTimer);
-  toast.addEventListener("focusout", (e) => {
-    if (!toast.contains(e.relatedTarget)) startTimer();
+  return sharedShowToast(message, {
+    tone: mappedTone,
+    durationMs,
+    onCommit: safeCommit,
   });
-
-  region.append(toast);
-  if (typeof toast.showPopover === "function") {
-    toast.showPopover();
-  } else {
-    toast.classList.add(":popover-open");
-  }
-  _activeToastDismiss = dismiss;
-  announceToast(message, typeof onUndo === "function");
-  startTimer();
 }
 
 function confirmAction({
@@ -281,35 +195,52 @@ function confirmAction({
   cancelLabel = "Cancel",
   danger = false,
 } = {}) {
-  const dialog = document.getElementById("confirm-dialog");
-  if (!dialog) return Promise.resolve(false);
-
-  document.getElementById("confirm-dialog-title").textContent = title;
-  document.getElementById("confirm-dialog-body").textContent = body;
-  const cancelBtn = document.getElementById("confirm-dialog-cancel");
-  const okBtn = document.getElementById("confirm-dialog-ok");
-  cancelBtn.textContent = cancelLabel;
-  okBtn.textContent = confirmLabel;
-  okBtn.classList.toggle("btn-danger", Boolean(danger));
-  okBtn.classList.toggle("primary-btn", !danger);
-
-  return new Promise((resolve) => {
-    dialog.addEventListener(
-      "close",
-      () => {
-        const confirmed = dialog.returnValue === "confirm";
-        dialog.returnValue = "";
-        resolve(confirmed);
-      },
-      { once: true },
-    );
-    dialog.showModal();
-    cancelBtn.focus();
+  return confirmDialog({
+    title,
+    message: body,
+    confirmLabel,
+    cancelLabel,
+    danger,
   });
 }
 
 function copyTextToClipboard(text) {
   return copyText(text);
+}
+
+function setMobileChatCount(count) {
+  if (!mobileChatCount) return;
+  const inner = mobileChatCount.querySelector("span") || mobileChatCount;
+  inner.textContent = String(count);
+  mobileChatCount.hidden = count === 0;
+}
+
+const ARTIFACT_LINK_SENTINEL = "https://travel-artifact.invalid/";
+
+function renderTravelMarkdown(container, source) {
+  if (!container) return;
+  const raw = String(source || "");
+  // Convert [Label](artifact://slug) and [Label](artifacts/slug[/data.json]) outside fenced code blocks
+  const parts = raw.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  const rewritten = parts
+    .map((segment, idx) => {
+      if (idx % 2 === 1) return segment;
+      return segment.replace(
+        /\[([^\]\n]+)\]\(((?:artifact:\/\/|(?:file:\/\/\/workspace\/)?artifacts\/)([a-z0-9_-]+)(?:\/data\.json)?)\)/gi,
+        (_, label, _href, slug) => `[${label}](${ARTIFACT_LINK_SENTINEL}${encodeURIComponent(slug)})`,
+      );
+    })
+    .join("");
+  renderMarkdown(container, rewritten);
+  for (const link of container.querySelectorAll(`a[href^="${ARTIFACT_LINK_SENTINEL}"]`)) {
+    const slug = decodeURIComponent(link.getAttribute("href").slice(ARTIFACT_LINK_SENTINEL.length));
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "inline-artifact-link";
+    btn.dataset.artifactSlug = slug;
+    btn.textContent = link.textContent || slug;
+    link.replaceWith(btn);
+  }
 }
 
 // ── URL Hash Persistence (§5.5) ─────────────────────────────────────────
@@ -360,60 +291,6 @@ function syncUrlHash({ replace = true } = {}) {
   writeHashState(next, { replace });
 }
 
-function wireAnchoredPopoverFallbacks(btnId, popId, { alignEnd = false } = {}) {
-  const btn = document.getElementById(btnId);
-  const pop = document.getElementById(popId);
-  if (!btn || !pop || pop.dataset.popWired === "1") return;
-  pop.dataset.popWired = "1";
-
-  const positionFallback = () => {
-    const r = btn.getBoundingClientRect();
-    const top = Math.min(r.bottom + 6, window.innerHeight - 140);
-    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    if (alignEnd) {
-      const right = Math.max(8, Math.round(window.innerWidth - r.right));
-      pop.style.setProperty("--suite-pop-right", `${right}px`);
-    } else {
-      const popW = Math.min(280, window.innerWidth - 16);
-      const left = Math.max(8, Math.min(r.left, window.innerWidth - popW - 8));
-      pop.style.setProperty("--suite-pop-left", `${Math.round(left)}px`);
-    }
-  };
-
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    if (!CSS.supports("position-area: block-end")) {
-      pop.addEventListener("toggle", (e) => {
-        if (e.newState === "open") positionFallback();
-      });
-      window.addEventListener("resize", () => {
-        if (pop.matches(":popover-open")) positionFallback();
-      }, { passive: true });
-    }
-    return;
-  }
-
-  const setOpen = (open) => {
-    pop.classList.toggle(":popover-open", open);
-    btn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) positionFallback();
-  };
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setOpen(!pop.classList.contains(":popover-open"));
-  });
-  document.addEventListener("click", (e) => {
-    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
-      setOpen(false);
-    }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
-      setOpen(false);
-      btn.focus();
-    }
-  });
-}
-
 function setCurrencySelectValue(sel, currencyCode) {
   if (!sel) return;
   const code = String(currencyCode || "USD").trim().toUpperCase().slice(0, 8) || "USD";
@@ -421,25 +298,6 @@ function setCurrencySelectValue(sel, currencyCode) {
     sel.append(new Option(code, code));
   }
   sel.value = code;
-}
-
-// Safari fallback for <dialog closedby="any">
-function installDialogLightDismissFallback() {
-  if ("closedBy" in HTMLDialogElement.prototype) return;
-  const isOutside = (event, dialog) => {
-    const r = dialog.getBoundingClientRect();
-    return event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom;
-  };
-  for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-    let pressedOutside = false;
-    dialog.addEventListener("pointerdown", (event) => {
-      pressedOutside = isOutside(event, dialog);
-    });
-    dialog.addEventListener("pointerup", (event) => {
-      if (pressedOutside && isOutside(event, dialog)) dialog.close("cancel");
-      pressedOutside = false;
-    });
-  }
 }
 
 async function apiFetch(url, options = {}) {
@@ -475,112 +333,28 @@ async function apiJson(url, options = {}) {
   return resp.json();
 }
 
-function initSuiteSwitcherFallbacks() {
-  wireAnchoredPopoverFallbacks("suite-switcher-btn", "suite-switcher-popover", { alignEnd: true });
-}
+let shortcutsCtrl = null;
+let googleSignInCtrl = null;
 
-function closeSuiteSwitcherPopover() {
-  const pop = document.getElementById("suite-switcher-popover");
-  if (!pop) return;
-  if (typeof pop.hidePopover === "function") {
-    try {
-      if (pop.matches(":popover-open")) pop.hidePopover();
-    } catch {
-      // ignore
-    }
-  }
-  pop.classList.remove(":popover-open");
-  const btn = document.getElementById("suite-switcher-btn");
-  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
-    btn.setAttribute("aria-expanded", "false");
-  }
-}
-
-function updateSuiteAccountUser(label = "") {
-  const el = document.getElementById("suite-account-user");
-  if (!el) return;
-  const text = String(label || "").trim();
-  el.textContent = text;
-  el.hidden = !text;
-}
-
-function renderSuiteSwitcher(suite) {
-  const btn = document.getElementById("suite-switcher-btn");
-  const appsSection = document.getElementById("suite-apps-section");
-  const list = document.getElementById("suite-app-list");
-  const footer = document.getElementById("suite-popover-footer");
-  if (!btn || !list || !footer) return;
-
-  initSuiteSwitcherFallbacks();
-
-  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
-  const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
-  const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
-  const isAdmin = Boolean(suite?.is_admin);
-
-  list.replaceChildren();
-  footer.replaceChildren();
-
-  if (appsSection) appsSection.hidden = apps.length === 0;
-
-  for (const app of apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = app.url;
-    if (app.current) a.setAttribute("aria-current", "page");
-
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    dot.setAttribute("aria-hidden", "true");
-    dot.style.setProperty("--dot-light", app.color_light || app.accent || "#5c626b");
-    dot.style.setProperty("--dot-dark", app.color_dark || app.accent_dark || "#9aa3b2");
-
-    const name = document.createElement("span");
-    name.className = "suite-app-name";
-    name.textContent = app.name || app.key;
-
-    a.append(dot, name);
-    if (app.current) {
-      const check = document.createElement("span");
-      check.className = "suite-check";
-      check.setAttribute("aria-hidden", "true");
-      check.textContent = "✓";
-      a.append(check);
-    }
-    li.append(a);
-    list.append(li);
-  }
-
-  if (wakeOrigin) {
-    const hubLink = document.createElement("a");
-    hubLink.className = "suite-footer-link";
-    hubLink.href = wakeOrigin;
-    const hubLabel = document.createElement("span");
-    hubLabel.textContent = "Wake Hub";
-    hubLink.append(hubLabel, makeUiIcon("arrow-up-right"));
-    footer.append(hubLink);
-
-    if (isAdmin) {
-      const adminLink = document.createElement("a");
-      adminLink.className = "suite-footer-link";
-      adminLink.href = `${wakeOrigin}/admin`;
-      const adminLabel = document.createElement("span");
-      adminLabel.textContent = "Manage Allowlists";
-      adminLink.append(adminLabel, makeUiIcon("arrow-up-right"));
-      footer.append(adminLink);
-    }
-    footer.hidden = false;
-  } else {
-    footer.hidden = true;
-  }
+function renderSuiteMenu() {
+  if (!suiteMenu) return;
+  const user = state.me?.user || null;
+  const isAdmin = user?.role === "admin";
+  suiteMenu.setUtilities(
+    isAdmin
+      ? [{ id: "admin-usage-btn", label: "Usage", icon: "info", onClick: openUsageDialog }]
+      : [],
+  );
+  suiteMenu.setSuite(state.suite || state.me?.suite || null, user);
 }
 
 function showAuthView(message = "") {
-  closeSuiteSwitcherPopover();
-  if (shortcutsDialog?.open) shortcutsDialog.close("");
-  updateSuiteAccountUser("");
-  renderSuiteSwitcher(null);
+  state.me = null;
+  state.suite = null;
+  suiteMenu?.close();
+  suiteMenu?.setUtilities([]);
+  suiteMenu?.setSuite(null, null);
+  shortcutsCtrl?.close();
   closeEventSource();
   clearStreamingControllers();
   appShell.hidden = true;
@@ -594,23 +368,6 @@ function showAuthView(message = "") {
   renderGoogleButton();
 }
 
-const darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
-let googleButtonInitialized = false;
-
-function paintGoogleButton() {
-  if (!window.google?.accounts?.id || authView.hidden) return;
-  googleSlot.replaceChildren();
-  window.google.accounts.id.renderButton(googleSlot, {
-    theme: darkSchemeMedia.matches ? "filled_black" : "outline",
-    size: "large",
-    width: 280,
-  });
-}
-
-darkSchemeMedia.addEventListener("change", () => {
-  if (!authView.hidden) paintGoogleButton();
-});
-
 function renderGoogleButton() {
   if (!BOOT.googleClientId) {
     authError.textContent = "Google Sign-In Client ID is not configured on this server.";
@@ -618,18 +375,20 @@ function renderGoogleButton() {
     return;
   }
   if (!window.google?.accounts?.id) {
-    setTimeout(renderGoogleButton, 250);
+    window.setTimeout(renderGoogleButton, 250);
     return;
   }
-  if (!googleButtonInitialized) {
-    window.google.accounts.id.initialize({
-      client_id: BOOT.googleClientId,
-      callback: async (response) => {
+  if (!googleSignInCtrl) {
+    googleSignInCtrl = initGoogleSignIn({
+      slot: googleSlot,
+      clientId: BOOT.googleClientId,
+      width: 280,
+      onCredential: async (credential) => {
         try {
           authError.hidden = true;
           await apiJson("/api/auth/google", {
             method: "POST",
-            body: JSON.stringify({ credential: response.credential }),
+            body: JSON.stringify({ credential }),
           });
           await bootstrapApp();
         } catch (err) {
@@ -638,13 +397,13 @@ function renderGoogleButton() {
         }
       },
     });
-    googleButtonInitialized = true;
+  } else {
+    googleSignInCtrl.render();
   }
-  paintGoogleButton();
 }
 
 async function logout() {
-  closeSuiteSwitcherPopover();
+  suiteMenu?.close();
   await flushPendingToastCommit();
   try {
     await apiJson("/api/auth/logout", { method: "POST" });
@@ -653,15 +412,20 @@ async function logout() {
   }
   // Clear cached private trip plans & offline checklist overrides on sign-out
   try {
-    localStorage.removeItem("travel_offline_saved_trips_v1");
-    localStorage.removeItem("travel_plan_checklist_state_v1");
-    localStorage.removeItem("travel_plan_checklist_queue_v1");
+    await purgeOnSignOut({
+      localStorageKeys: [
+        "travel_offline_saved_trips_v1",
+        "travel_plan_checklist_state_v1",
+        "travel_plan_checklist_queue_v1",
+      ],
+    });
     const reg = await navigator.serviceWorker?.ready;
     (reg?.active || navigator.serviceWorker?.controller)?.postMessage({ type: "CLEAR_USER_CACHES" });
   } catch {
     // ignore
   }
   state.me = null;
+  state.suite = null;
   state.trips = [];
   state.tripDetail = null;
   state.activeTripId = "";
@@ -704,12 +468,10 @@ function formatCompactTokens(n) {
 }
 
 function renderMemberQuota() {
-  if (!memberQuotaCard || !topbarQuotaPill) return;
+  if (!memberQuotaCard) return;
   const me = state.me;
   if (!me || me.user?.role === "admin") {
     memberQuotaCard.hidden = true;
-    topbarQuotaPill.hidden = true;
-    if (suiteQuotaWrap) suiteQuotaWrap.hidden = true;
     return;
   }
   const usage = me.usage || {};
@@ -721,15 +483,12 @@ function renderMemberQuota() {
 
   let pct = 0;
   let detailText = "";
-  let topbarText = "";
   if (usdCap > 0) {
     pct = Math.min(100, Math.round((usedUsd / usdCap) * 100));
     detailText = `$${usedUsd.toFixed(2)} / $${usdCap.toFixed(2)} this month (${formatCompactTokens(usedTokens)} tok)`;
-    topbarText = `Quota $${usedUsd.toFixed(2)}/$${usdCap.toFixed(2)}`;
   } else if (tokCap > 0) {
     pct = Math.min(100, Math.round((usedTokens / tokCap) * 100));
     detailText = `${formatCompactTokens(usedTokens)} / ${formatCompactTokens(tokCap)} tokens this month`;
-    topbarText = `Quota ${pct}%`;
   } else {
     detailText = `${formatCompactTokens(usedTokens)} tokens · $${usedUsd.toFixed(2)} this month`;
   }
@@ -740,23 +499,12 @@ function renderMemberQuota() {
   memberQuotaFill.className = `quota-bar-fill ${tone}`.trim();
   memberQuotaDetail.textContent = detailText;
   memberQuotaCard.hidden = false;
-
-  if (topbarText) {
-    topbarQuotaPill.textContent = topbarText;
-    topbarQuotaPill.className = `tag-chip num ${tone}`.trim();
-    topbarQuotaPill.title = detailText;
-    topbarQuotaPill.hidden = false;
-    if (suiteQuotaWrap) suiteQuotaWrap.hidden = false;
-  } else {
-    topbarQuotaPill.hidden = true;
-    if (suiteQuotaWrap) suiteQuotaWrap.hidden = true;
-  }
 }
 
 async function refreshMemberQuota() {
   if (!state.me || state.me.user?.role === "admin") return;
   try {
-    const fresh = await apiJson("/api/me");
+    const fresh = await apiJson("/api/bootstrap");
     state.me.usage = fresh.usage;
     state.me.limits = fresh.limits;
     state.me.monthly_limit = fresh.monthly_limit;
@@ -767,19 +515,18 @@ async function refreshMemberQuota() {
 }
 
 async function bootstrapApp() {
-  try {
-    state.me = await apiJson("/api/me");
-  } catch {
+  const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me"] });
+  if (!boot.authenticated || !boot.raw) {
     showAuthView();
     return;
   }
+  state.me = boot.raw;
+  state.suite = boot.suite || boot.raw.suite || null;
   authView.hidden = true;
   appShell.hidden = false;
 
   const u = state.me.user;
   const isAdmin = u.role === "admin";
-  updateSuiteAccountUser(u.email || u.name);
-  if (adminUsageBtn) adminUsageBtn.hidden = !isAdmin;
   newTripBtn.hidden = !isAdmin;
   emptyNewTripBtn.hidden = !isAdmin;
   editTripBtn.hidden = !isAdmin;
@@ -788,7 +535,7 @@ async function bootstrapApp() {
     emptyStateCopy.textContent = "Trips your admin invites you to will appear in the sidebar. Select one to explore, chat, comment, and approve options together.";
   }
 
-  renderSuiteSwitcher(state.me.suite);
+  renderSuiteMenu();
   renderMemberQuota();
   populateModels();
   await loadTrips();
@@ -1234,8 +981,10 @@ function renderPendingUpdates() {
     if (isAdmin) {
       const approveBtn = document.createElement("button");
       approveBtn.type = "button";
-      approveBtn.className = "primary-btn small";
-      approveBtn.textContent = "✓ Approve & Apply";
+      approveBtn.className = "btn btn-primary btn-sm";
+      const approveLbl = document.createElement("span");
+      approveLbl.textContent = "Approve & Apply";
+      approveBtn.append(tbIcon("check", "sm"), approveLbl);
       approveBtn.addEventListener("click", async () => {
         approveBtn.disabled = true;
         try {
@@ -1261,7 +1010,7 @@ function renderPendingUpdates() {
 
       const dismissBtn = document.createElement("button");
       dismissBtn.type = "button";
-      dismissBtn.className = "ghost-btn small";
+      dismissBtn.className = "btn btn-sm";
       dismissBtn.textContent = "Dismiss";
       dismissBtn.addEventListener("click", async () => {
         dismissBtn.disabled = true;
@@ -1320,7 +1069,10 @@ function renderPendingUpdates() {
         a.className = "tag-chip";
         a.href = `/api/trips/${encodeURIComponent(tid)}/uploads/${encodeURIComponent(dec.attachment_filename)}`;
         a.target = "_blank";
-        a.textContent = `📎 ${dec.attachment_filename}`;
+        a.rel = "noopener noreferrer";
+        const aLbl = document.createElement("span");
+        aLbl.textContent = dec.attachment_filename;
+        a.append(tbIcon("download", "sm"), aLbl);
         li.append(document.createTextNode(" "), a);
       }
       itemsUl.append(li);
@@ -1423,7 +1175,7 @@ function renderStageBar() {
     btn.classList.toggle("decided", isDecided);
     const statusEl = btn.querySelector(`[data-stage-status="${st}"]`);
     if (statusEl) {
-      statusEl.textContent = isDecided ? "✓" : "";
+      statusEl.replaceChildren(...(isDecided ? [tbIcon("check", "sm")] : []));
     }
   }
 }
@@ -1515,7 +1267,10 @@ function renderUploads() {
     const offlineBtn = document.createElement("button");
     offlineBtn.type = "button";
     offlineBtn.className = `upload-offline-btn ${u.offline_include ? "is-saved" : ""}`;
-    offlineBtn.textContent = u.offline_include ? "Saved Offline ✓" : "Save Offline";
+    const offlineLbl = document.createElement("span");
+    offlineLbl.textContent = u.offline_include ? "Saved Offline" : "Save Offline";
+    if (u.offline_include) offlineBtn.append(tbIcon("check", "sm"), offlineLbl);
+    else offlineBtn.append(offlineLbl);
     offlineBtn.setAttribute("aria-pressed", String(Boolean(u.offline_include)));
     offlineBtn.title = u.offline_include
       ? "Included in offline /plan cache (click to remove)"
@@ -1654,26 +1409,6 @@ function narrateToolStep(step) {
   return "Researching trip details…";
 }
 
-function attachScrollYieldingAutoScroll(scrollerEl) {
-  let autoScroll = true;
-  const disable = () => { autoScroll = false; };
-  scrollerEl.addEventListener("wheel", disable, { passive: true });
-  scrollerEl.addEventListener("touchmove", disable, { passive: true });
-  return {
-    scrollToBottomIfActive() {
-      if (!autoScroll) return;
-      scrollerEl.scrollTop = scrollerEl.scrollHeight;
-    },
-    reset() {
-      autoScroll = true;
-    },
-    detach() {
-      scrollerEl.removeEventListener("wheel", disable);
-      scrollerEl.removeEventListener("touchmove", disable);
-    },
-  };
-}
-
 function createLiveTurnController(renderBubbleFn) {
   const startedAt = Date.now();
   let renderTimer = null;
@@ -1713,7 +1448,7 @@ function clearStreamingControllers() {
   }
   state.streamingTurns.clear();
   if (state.scrollController) {
-    state.scrollController.detach();
+    state.scrollController.destroy();
     state.scrollController = null;
   }
 }
@@ -1721,7 +1456,7 @@ function clearStreamingControllers() {
 function renderAssistantContent(mdWrap, pendingHost, rawMarkdown, { isFinal = false } = {}) {
   const { text, buildingStructured, collapsedBlocks } = sanitizeTravelStreamMarkdown(rawMarkdown, { isFinal });
   if (text) {
-    renderMarkdown(mdWrap, text);
+    renderTravelMarkdown(mdWrap, text);
   } else {
     mdWrap.replaceChildren();
   }
@@ -1729,17 +1464,20 @@ function renderAssistantContent(mdWrap, pendingHost, rawMarkdown, { isFinal = fa
   if (pendingHost) {
     pendingHost.replaceChildren();
     if (!isFinal && buildingStructured) {
-      const card = document.createElement("div");
-      card.className = "proposal-card proposal-pending";
+      const card = document.createElement("article");
+      card.className = "tb-proposal proposal-card proposal-pending";
+      card.dataset.state = "building";
       const head = document.createElement("div");
-      head.className = "proposal-pending-head";
-      const dot = document.createElement("span");
-      dot.className = "pulse-dot";
-      dot.setAttribute("aria-hidden", "true");
+      head.className = "tb-proposal-head";
+      const spinner = document.createElement("progress");
+      spinner.className = "tb-spinner tb-spinner-sm";
+      spinner.setAttribute("aria-label", "Formatting structured travel data");
       const label = document.createElement("strong");
+      label.className = "tb-proposal-title";
       label.textContent = "Formatting structured travel data…";
-      head.append(dot, label);
+      head.append(spinner, label);
       const hint = document.createElement("p");
+      hint.className = "tb-proposal-summary";
       hint.textContent = "Structured updates apply cleanly once the turn finishes.";
       card.append(head, hint);
       pendingHost.append(card);
@@ -1749,7 +1487,7 @@ function renderAssistantContent(mdWrap, pendingHost, rawMarkdown, { isFinal = fa
   if (isFinal && collapsedBlocks.length) {
     for (const block of collapsedBlocks) {
       const det = document.createElement("details");
-      det.className = "proposal-malformed";
+      det.className = "proposal-malformed tb-proposal-malformed";
       const sum = document.createElement("summary");
       sum.textContent = "Structured data block (hidden)";
       const pre = document.createElement("pre");
@@ -1766,7 +1504,7 @@ function renderAssistantContent(mdWrap, pendingHost, rawMarkdown, { isFinal = fa
 
 function attachStreamingTurnRecord(turnId, elNode, initialBuffer = "", initialSteps = []) {
   if (!state.scrollController) {
-    state.scrollController = attachScrollYieldingAutoScroll(chatScroll);
+    state.scrollController = initChatAutoScroll(chatScroll);
   } else {
     state.scrollController.reset();
   }
@@ -1776,8 +1514,8 @@ function attachStreamingTurnRecord(turnId, elNode, initialBuffer = "", initialSt
   const liveActivityEl = elNode.querySelector(".chat-live-activity");
   const liveTextEl = elNode.querySelector(".chat-live-text");
   const liveElapsedEl = elNode.querySelector(".chat-live-elapsed");
-  const stepsDetails = elNode.querySelector(".steps-details");
-  const stepsSummary = elNode.querySelector(".steps-details summary");
+  const stepsDetails = elNode.querySelector(".tb-tool-trace");
+  const stepsSummary = elNode.querySelector(".tb-tool-trace summary");
   const stepsList = elNode.querySelector(".step-list");
 
   const rec = {
@@ -1813,7 +1551,7 @@ function attachStreamingTurnRecord(turnId, elNode, initialBuffer = "", initialSt
     if (hasVisibleText && rec.stepsDetails && rec.stepsDetails.open) {
       rec.stepsDetails.open = false;
     }
-    state.scrollController?.scrollToBottomIfActive();
+    state.scrollController?.scrollToBottom();
   });
 
   controller.startElapsed((sec) => {
@@ -1830,8 +1568,7 @@ function renderTurns() {
   clearStreamingControllers();
   const turns = state.tripDetail?.turns || [];
   starterCards.hidden = turns.length > 0;
-  mobileChatCount.textContent = String(turns.length);
-  mobileChatCount.hidden = turns.length === 0;
+  setMobileChatCount(turns.length);
 
   turns.forEach((t, idx) => {
     const elNode = createTurnElement(t, { isLatest: idx === turns.length - 1 });
@@ -1872,7 +1609,9 @@ function createTurnElement(turn, { isLatest = false } = {}) {
       link.href = `/api/trips/${encodeURIComponent(state.activeTripId)}/uploads/${encodeURIComponent(fname)}`;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
-      link.textContent = `📎 ${fname}`;
+      const lbl = document.createElement("span");
+      lbl.textContent = fname;
+      link.append(tbIcon("download", "sm"), lbl);
       attachRow.append(link);
     }
     userBubble.append(attachRow);
@@ -1889,15 +1628,15 @@ function createTurnElement(turn, { isLatest = false } = {}) {
     liveBar.setAttribute("aria-live", "polite");
     const liveMain = document.createElement("span");
     liveMain.className = "chat-live-main";
-    const dot = document.createElement("span");
-    dot.className = "pulse-dot";
-    dot.setAttribute("aria-hidden", "true");
+    const spinner = document.createElement("progress");
+    spinner.className = "tb-spinner tb-spinner-sm";
+    spinner.setAttribute("aria-label", "Working");
     const liveText = document.createElement("span");
     liveText.className = "chat-live-text";
     liveText.textContent = (turn.steps && turn.steps.length)
       ? narrateToolStep(turn.steps[turn.steps.length - 1])
       : "Thinking…";
-    liveMain.append(dot, liveText);
+    liveMain.append(spinner, liveText);
     const liveElapsed = document.createElement("span");
     liveElapsed.className = "muted-small num chat-live-elapsed";
     liveElapsed.textContent = "0s";
@@ -1906,7 +1645,7 @@ function createTurnElement(turn, { isLatest = false } = {}) {
   }
 
   const stepsWrap = document.createElement("details");
-  stepsWrap.className = "steps-details";
+  stepsWrap.className = "tb-tool-trace";
   stepsWrap.hidden = !(turn.steps && turn.steps.length);
   if (turn.status === "RUNNING" && turn.steps?.length && !turn.response_md) {
     stepsWrap.open = true;
@@ -1914,7 +1653,7 @@ function createTurnElement(turn, { isLatest = false } = {}) {
   const summary = document.createElement("summary");
   summary.textContent = `Research steps (${(turn.steps || []).length})`;
   const ul = document.createElement("ul");
-  ul.className = "step-list";
+  ul.className = "tb-tool-body step-list";
   for (const s of turn.steps || []) {
     const li = document.createElement("li");
     li.className = "step-row";
@@ -1924,7 +1663,7 @@ function createTurnElement(turn, { isLatest = false } = {}) {
   stepsWrap.append(summary, ul);
 
   const mdWrap = document.createElement("div");
-  mdWrap.className = "md-body";
+  mdWrap.className = "md-body chat-md";
   const pendingHost = document.createElement("div");
   pendingHost.className = "pending-proposal-host";
 
@@ -1959,69 +1698,49 @@ async function retryTurn(turn) {
 
 function renderTurnFooterAndActions(asstEl, turn, { isLatest = false } = {}) {
   if (!asstEl || !turn) return;
-  asstEl.querySelector(".turn-footer-row")?.remove();
+  asstEl.querySelector(".chat-msg-actions")?.remove();
 
   const cleanText = turn.response_md
     ? sanitizeTravelStreamMarkdown(turn.response_md, { isFinal: true }).text
     : "";
   const canCopy = Boolean(cleanText);
   const canRetry = Boolean(turn.user_prompt) && (isLatest || turn.status === "ERROR" || Boolean(turn.error));
-  const hasMeta = Boolean(turn.model || turn.duration_seconds);
+  const modelLabel = turn.model ? modelLabelFor(turn.model) : "";
+  const hasMeta = Boolean(modelLabel || turn.duration_seconds);
 
   if (!canCopy && !canRetry && !hasMeta) return;
 
-  const row = document.createElement("div");
-  row.className = "turn-footer-row";
+  const bar = renderTurnFooter({
+    text: cleanText,
+    model: modelLabel,
+    onCopy: async (txt) => {
+      await copyTextToClipboard(txt);
+      announceToast("Copied response to clipboard", false);
+    },
+    onRetry: canRetry ? () => retryTurn(turn) : null,
+  });
 
-  const meta = document.createElement("div");
-  meta.className = "turn-model-meta";
-  if (turn.model) {
-    const pill = document.createElement("span");
-    pill.className = "tag-chip";
-    pill.textContent = modelLabelFor(turn.model);
-    meta.append(pill);
+  const buttons = bar.querySelectorAll("button");
+  if (!canCopy && buttons[0]) {
+    buttons[0].remove();
+  }
+  const retryBtn = canRetry ? bar.querySelectorAll("button")[canCopy ? 1 : 0] : null;
+  if (retryBtn) {
+    retryBtn.classList.add("chat-retry-btn");
+    retryBtn.dataset.turnError = (turn.status === "ERROR" || turn.error) ? "1" : "0";
+    retryBtn.disabled = sendBtn.disabled;
+    retryBtn.setAttribute("aria-label", "Retry this prompt");
   }
   if (turn.duration_seconds) {
     const dur = document.createElement("span");
     dur.className = "muted-small num";
     dur.textContent = `${turn.duration_seconds}s`;
-    meta.append(dur);
+    const pill = bar.querySelector(".chat-model-pill");
+    if (pill) bar.insertBefore(dur, pill);
+    else bar.append(dur);
   }
 
-  const actions = document.createElement("div");
-  actions.className = "chat-actions";
-
-  if (canCopy) {
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.className = "chat-action-btn";
-    copyBtn.textContent = "Copy";
-    copyBtn.setAttribute("aria-label", "Copy response");
-    copyBtn.addEventListener("click", async () => {
-      await copyTextToClipboard(cleanText);
-      copyBtn.textContent = "Copied ✓";
-      announceToast("Copied response to clipboard", false);
-      window.setTimeout(() => {
-        if (copyBtn.isConnected) copyBtn.textContent = "Copy";
-      }, 1600);
-    });
-    actions.append(copyBtn);
-  }
-
-  if (canRetry) {
-    const retryBtn = document.createElement("button");
-    retryBtn.type = "button";
-    retryBtn.className = "chat-action-btn chat-retry-btn";
-    retryBtn.dataset.turnError = (turn.status === "ERROR" || turn.error) ? "1" : "0";
-    retryBtn.textContent = "Retry";
-    retryBtn.disabled = sendBtn.disabled;
-    retryBtn.setAttribute("aria-label", "Retry this prompt");
-    retryBtn.addEventListener("click", () => retryTurn(turn));
-    actions.append(retryBtn);
-  }
-
-  row.append(meta, actions);
-  asstEl.append(row);
+  asstEl.append(bar);
 }
 
 function updateRunningState(activeTurn) {
@@ -2064,13 +1783,12 @@ function handleTurnStarted(payload, { isMine }) {
     status: "RUNNING",
   };
   state.tripDetail.turns.push(turnStub);
-  mobileChatCount.textContent = String(state.tripDetail.turns.length);
-  mobileChatCount.hidden = false;
+  setMobileChatCount(state.tripDetail.turns.length);
 
   const elNode = createTurnElement(turnStub);
   turnListEl.append(elNode);
   attachStreamingTurnRecord(payload.turn_id, elNode, "", []);
-  state.scrollController?.scrollToBottomIfActive();
+  state.scrollController?.scrollToBottom();
 
   if (isMine) state.liveTurnId = payload.turn_id;
   updateRunningState({
@@ -2113,7 +1831,7 @@ function handleTurnStep(payload) {
   if (rec.liveTextEl && !rec.hasProse) {
     rec.liveTextEl.textContent = narrateToolStep(s);
   }
-  state.scrollController?.scrollToBottomIfActive();
+  state.scrollController?.scrollToBottom();
 }
 
 function handleTurnDone(payload) {
@@ -2174,18 +1892,17 @@ function handleTurnDone(payload) {
       { isLatest: true },
     );
     state.streamingTurns.delete(payload.turn_id);
-    state.scrollController?.scrollToBottomIfActive();
+    state.scrollController?.scrollToBottom();
   }
   if (state.streamingTurns.size === 0 && state.scrollController) {
-    state.scrollController.detach();
+    state.scrollController.destroy();
     state.scrollController = null;
   }
   if (state.liveTurnId === payload.turn_id) state.liveTurnId = "";
 
   if (state.tripDetail) {
     if (!rec) renderTurns();
-    mobileChatCount.textContent = String(state.tripDetail.turns.length);
-    mobileChatCount.hidden = state.tripDetail.turns.length === 0;
+    setMobileChatCount(state.tripDetail.turns.length);
     if (Array.isArray(payload.artifacts)) {
       state.tripDetail.artifacts = payload.artifacts;
       renderSidebarArtifacts();
@@ -2429,7 +2146,7 @@ const boardCallbacks = {
     if (triggerBtn) {
       flashCopyButtonState(triggerBtn, ok);
       if (ok) {
-        flashTemporaryLabel(triggerBtn, "Copied ✓", 1600);
+        flashTemporaryLabel(triggerBtn, "Copied", 1600);
       }
     }
     showToast(
@@ -2961,7 +2678,7 @@ async function openTripDialog(existingTrip = null) {
 
   const checklist = document.getElementById("trip-members-checklist");
   checklist.replaceChildren("Loading allowlist…");
-  tripDialog.showModal();
+  openDialog(tripDialog);
 
   try {
     const { entries } = await apiJson("/api/allowlist");
@@ -2994,6 +2711,7 @@ async function openTripDialog(existingTrip = null) {
       const row = document.createElement("label");
       row.className = "member-check-row";
       const cb = document.createElement("input");
+      disableAutofill(cb);
       cb.type = "checkbox";
       cb.name = "member_email";
       cb.value = entry.email;
@@ -3076,7 +2794,7 @@ function openArtifactDialog({ stage = state.activeStage, templateType = "", arti
   const artSubmitLabel = document.getElementById("art-submit-label");
   if (artSubmitLabel) artSubmitLabel.textContent = artifact ? "Refine with AI" : "Generate with AI";
   document.getElementById("art-focus-input").value = "";
-  artifactDialog.showModal();
+  openDialog(artifactDialog);
 }
 
 function updateArtTemplateMeta() {
@@ -3095,7 +2813,7 @@ for (const presetBtn of document.querySelectorAll("[data-checklist-preset]")) {
   presetBtn.addEventListener("click", () => {
     const presetKey = presetBtn.dataset.checklistPreset;
     if (!presetKey) return;
-    artifactDialog.close("cancel");
+    closeDialog(artifactDialog, "cancel");
     boardCallbacks.createStarterChecklist(presetKey);
   });
 }
@@ -3193,7 +2911,7 @@ function openManualOptionDialog(artifact, { option = null, groupId = "", item = 
   }
   optExtractor.reset();
   optExtractor.setMode(isEdit ? "manual" : "autofill");
-  optionDialog.showModal();
+  openDialog(optionDialog);
   if (isEdit) {
     document.getElementById("opt-name-input").focus();
   } else {
@@ -3344,15 +3062,6 @@ function normalizeScreenshotFile(file, titleHint = "") {
     return new File([file], name, { type: file.type || "image/png" });
   } catch {
     return file;
-  }
-}
-
-function flashAutofilled(elements) {
-  for (const el of elements) {
-    if (!el) continue;
-    el.classList.remove("autofilled-flash");
-    void el.offsetWidth;
-    el.classList.add("autofilled-flash");
   }
 }
 
@@ -3579,8 +3288,8 @@ function createScreenshotExtractor({
       const labels = filled.map((f) => f.label).filter(Boolean);
       const attachNote = res.upload?.filename ? ` · Attached ${res.upload.filename}` : "";
       const summaryText = labels.length
-        ? `✓ Autofilled — review & save (${labels.join(", ")}${attachNote})`
-        : `✓ Read by Gemini Helium${attachNote} — review & save`;
+        ? `Autofilled — review & save (${labels.join(", ")}${attachNote})`
+        : `Read by Gemini Helium${attachNote} — review & save`;
       showBanner(summaryText, { tone: "ok" });
       setMode("manual");
       flashAutofilled(filled.map((f) => f.el));
@@ -3595,7 +3304,7 @@ function createScreenshotExtractor({
     }
   }
 
-  closeBtn?.addEventListener("click", () => dialog.close("cancel"));
+  closeBtn?.addEventListener("click", () => closeDialog(dialog, "cancel"));
   autofillModeBtn?.addEventListener("click", () => setMode("autofill", { focus: true }));
   manualModeBtn?.addEventListener("click", () => setMode("manual", { focus: true }));
 
@@ -4081,8 +3790,8 @@ async function runDecisionHeliumPrefill({ force = false, flipToManual = false } 
     if (decPrefillBar) decPrefillBar.classList.add("is-ready");
     if (decPrefillDot) decPrefillDot.hidden = true;
     const statusText = labels.length
-      ? `✓ Autofilled from trip chat — review & save (${labels.join(", ")})`
-      : "✓ Verified from trip context — review & save";
+      ? `Autofilled from trip chat — review & save (${labels.join(", ")})`
+      : "Verified from trip context — review & save";
     if (decPrefillStatus) decPrefillStatus.textContent = statusText;
     if (decPrefillBtn) {
       decPrefillBtn.disabled = false;
@@ -4212,7 +3921,7 @@ function openDecisionDialog({ stage = state.activeStage, artifact = null, option
   decExtractor.reset();
   const initialDecMode = (!decision && !option) ? "autofill" : "manual";
   decExtractor.setMode(initialDecMode);
-  decisionDialog.showModal();
+  openDialog(decisionDialog);
 
   if (decPrefillBar) {
     decPrefillBar.hidden = false;
@@ -4415,7 +4124,7 @@ function openLegDialog(leg) {
   legNightsInput.value = leg?.nights ?? 3;
   document.getElementById("leg-notes-input").value = leg?.notes || "";
   legDeleteBtn.hidden = !leg;
-  legDialog.showModal();
+  openDialog(legDialog);
 }
 
 legDialog.addEventListener("close", async () => {
@@ -4615,7 +4324,7 @@ function openScheduleDialog(itemOrDefaults = null) {
   schedExtractor.reset();
   const initialSchedMode = (isExisting || Boolean(scheduleSeedMeta.title)) ? "manual" : "autofill";
   schedExtractor.setMode(initialSchedMode);
-  scheduleDialog.showModal();
+  openDialog(scheduleDialog);
   if (initialSchedMode === "autofill") {
     document.getElementById("sched-snippet-input").focus();
   } else {
@@ -4707,7 +4416,7 @@ const usageDialog = document.getElementById("usage-dialog");
 async function openUsageDialog() {
   const wrap = document.getElementById("usage-table-wrap");
   wrap.textContent = "Loading…";
-  usageDialog.showModal();
+  openDialog(usageDialog);
   try {
     const data = await apiJson("/api/usage/summary");
     const users = data.users || [];
@@ -4742,28 +4451,49 @@ async function openUsageDialog() {
       note.textContent = `${prefixText}Configure limits in .env or allowlist JSON.`;
     }
 
+    const tableWrap = document.createElement("div");
+    tableWrap.className = "table-wrapper";
     const table = document.createElement("table");
-    table.innerHTML = "<thead><tr><th>User</th><th>Role</th><th>Turns</th><th>In</th><th>Out</th><th>Est. API USD</th></tr></thead>";
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    for (const heading of ["User", "Role", "Turns", "In", "Out", "Est. API USD"]) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = heading;
+      headRow.append(th);
+    }
+    thead.append(headRow);
     const tbody = document.createElement("tbody");
     for (const u of users) {
       const tr = document.createElement("tr");
-      for (const val of [u.name || u.email, u.role, u.turns, u.input_tokens.toLocaleString(), u.output_tokens.toLocaleString(), `$${u.estimated_cost_usd.toFixed(2)}`]) {
+      const cells = [
+        { val: u.name || u.email, num: false },
+        { val: u.role, num: false },
+        { val: u.turns, num: true },
+        { val: u.input_tokens.toLocaleString(), num: true },
+        { val: u.output_tokens.toLocaleString(), num: true },
+        { val: `$${u.estimated_cost_usd.toFixed(2)}`, num: true },
+      ];
+      for (const cell of cells) {
         const td = document.createElement("td");
-        td.textContent = String(val);
+        if (cell.num) td.className = "num";
+        td.textContent = String(cell.val);
         tr.append(td);
       }
       tbody.append(tr);
     }
-    table.append(tbody);
-    wrap.replaceChildren(note, table);
+    table.append(thead, tbody);
+    tableWrap.append(table);
+    wrap.replaceChildren(note, tableWrap);
   } catch (err) {
     wrap.textContent = err.message;
   }
 }
 
-// Flexible Group B Studio Split-Pane (Collapsible Sidebar + Draggable Resizer + Tablet Drawer)
+// Flexible Group B Studio Split-Pane (Collapsible Sidebar + Shared Hairline Resizer + Tablet Drawer)
 function wireStudioSplitPane(appPrefix, defaultChatPct) {
   const ws = workspaceEl;
+  const splitContainer = studioSplitEl || ws;
   const resizer = document.getElementById("pane-resizer");
   const toggleBtn = sidebarToggleBtn;
   const scrim = sidebarScrim;
@@ -4777,6 +4507,18 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
   const MAX_PCT = 68;
   const isTablet = () => window.innerWidth <= TABLET_BP;
   const isMobileFilesView = () => window.innerWidth <= MOBILE_BP && ws.dataset.mobileView === "files";
+
+  const resizerCtrl = initPaneResizer({
+    resizer,
+    container: splitContainer,
+    cssVar: "--chat-pane-pct",
+    storageKey: PCT_KEY,
+    mode: "percent",
+    minPct: MIN_PCT,
+    maxPct: MAX_PCT,
+    defaultPct: defaultChatPct,
+    onResize: () => invalidateMapSize(),
+  });
 
   const setSidebarOpen = (open, { persist = true } = {}) => {
     const next = Boolean(open);
@@ -4812,32 +4554,11 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
     if (isTablet()) setSidebarOpen(false, { persist: false });
   };
 
-  const applyPct = (pct, { persist = false } = {}) => {
-    const clamped = Math.max(MIN_PCT, Math.min(MAX_PCT, Math.round(pct)));
-    ws.style.setProperty("--chat-pane-pct", String(clamped));
-    if (resizer) {
-      resizer.setAttribute("aria-valuemin", String(MIN_PCT));
-      resizer.setAttribute("aria-valuemax", String(MAX_PCT));
-      resizer.setAttribute("aria-valuenow", String(clamped));
-    }
-    if (persist) {
-      try {
-        localStorage.setItem(PCT_KEY, String(clamped));
-      } catch {
-        // ignore
-      }
-    }
-    return clamped;
-  };
-
-  // Restore saved preferences
+  // Restore saved sidebar preference
   try {
-    const savedPct = parseInt(localStorage.getItem(PCT_KEY) || "", 10);
-    applyPct(Number.isFinite(savedPct) ? savedPct : defaultChatPct);
     const collapsed = localStorage.getItem(SIDEBAR_KEY) === "1";
     setSidebarOpen(isTablet() ? false : !collapsed, { persist: false });
   } catch {
-    applyPct(defaultChatPct);
     setSidebarOpen(!isTablet(), { persist: false });
   }
 
@@ -4854,66 +4575,6 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
     setSidebarOpen(!openNow);
   });
   scrim?.addEventListener("click", () => setSidebarOpen(false, { persist: false }));
-
-  if (resizer) {
-    let dragging = false;
-    const calcPctFromPointer = (clientX) => {
-      const wsRect = ws.getBoundingClientRect();
-      const sidebarW = isTablet() || ws.classList.contains("sidebar-collapsed")
-        ? 0
-        : (sidebar?.getBoundingClientRect().width || 265);
-      const avail = Math.max(1, wsRect.width - sidebarW - 1);
-      return ((clientX - wsRect.left - sidebarW) / avail) * 100;
-    };
-
-    resizer.addEventListener("pointerdown", (e) => {
-      if (e.button !== 0 || window.innerWidth <= MOBILE_BP) return;
-      dragging = true;
-      resizer.classList.add("dragging");
-      resizer.setPointerCapture(e.pointerId);
-      document.body.style.cursor = "col-resize";
-      document.body.style.userSelect = "none";
-    });
-    resizer.addEventListener("pointermove", (e) => {
-      if (!dragging) return;
-      applyPct(calcPctFromPointer(e.clientX));
-    });
-    const endDrag = (e) => {
-      if (!dragging) return;
-      dragging = false;
-      resizer.classList.remove("dragging");
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      try {
-        resizer.releasePointerCapture(e.pointerId);
-      } catch {
-        // ignore
-      }
-      const cur = parseInt(ws.style.getPropertyValue("--chat-pane-pct"), 10);
-      if (Number.isFinite(cur)) applyPct(cur, { persist: true });
-      invalidateMapSize();
-    };
-    resizer.addEventListener("pointerup", endDrag);
-    resizer.addEventListener("pointercancel", endDrag);
-    resizer.addEventListener("dblclick", () => {
-      try {
-        localStorage.removeItem(PCT_KEY);
-      } catch {
-        // ignore
-      }
-      applyPct(defaultChatPct);
-      invalidateMapSize();
-    });
-    resizer.addEventListener("keydown", (e) => {
-      if (window.innerWidth <= MOBILE_BP) return;
-      const cur = parseInt(ws.style.getPropertyValue("--chat-pane-pct"), 10) || defaultChatPct;
-      const step = e.shiftKey ? 5 : 2;
-      if (e.key === "ArrowLeft") { e.preventDefault(); applyPct(cur - step, { persist: true }); invalidateMapSize(); }
-      if (e.key === "ArrowRight") { e.preventDefault(); applyPct(cur + step, { persist: true }); invalidateMapSize(); }
-      if (e.key === "Home") { e.preventDefault(); applyPct(MIN_PCT, { persist: true }); invalidateMapSize(); }
-      if (e.key === "End") { e.preventDefault(); applyPct(MAX_PCT, { persist: true }); invalidateMapSize(); }
-    });
-  }
 
   document.addEventListener("keydown", (e) => {
     if (appShell.hidden || document.querySelector("dialog:modal, dialog[open]")) return;
@@ -4952,7 +4613,7 @@ function wireStudioSplitPane(appPrefix, defaultChatPct) {
     }
   }, { passive: true });
 
-  return { setSidebarOpen, closeDrawer, applyPct };
+  return { setSidebarOpen, closeDrawer, applyPct: (v) => resizerCtrl.setValue(v) };
 }
 
 const studioSplit = wireStudioSplitPane("travel", 42);
@@ -4972,18 +4633,19 @@ function setMobilePanel(panel) {
 
 // ── Event Listeners ─────────────────────────────────────────────────────
 
-document.getElementById("suite-logout-btn")?.addEventListener("click", logout);
-adminUsageBtn?.addEventListener("click", () => {
-  closeSuiteSwitcherPopover();
-  openUsageDialog();
+shortcutsCtrl = initShortcutsDialog({
+  appShell,
+  shortcuts: [
+    { keys: ["Ctrl/⌘", "B"], description: "Toggle sidebar" },
+    { keys: ["/"], description: "Focus chat composer" },
+    { keys: ["1–4"], description: "Switch trip stage" },
+    { keys: ["Esc"], description: "Close drawer / popover / split" },
+    { keys: ["?"], description: "Toggle this shortcuts guide" },
+  ],
 });
-suiteShortcutsBtn?.addEventListener("click", () => {
-  closeSuiteSwitcherPopover();
-  if (shortcutsDialog && !shortcutsDialog.open) shortcutsDialog.showModal();
-});
-shortcutsDialog?.addEventListener("close", () => {
-  shortcutsDialog.returnValue = "";
-});
+
+suiteMenu?.addEventListener("tb-logout", logout);
+suiteMenu?.addEventListener("tb-shortcuts", () => shortcutsCtrl.open());
 
 newTripBtn.addEventListener("click", () => { closeDrawer(); openTripDialog(null); });
 emptyNewTripBtn.addEventListener("click", () => openTripDialog(null));
@@ -5068,87 +4730,6 @@ for (const card of document.querySelectorAll(".starter-card")) {
   });
 }
 
-// Textarea auto-grow fallback when CSS field-sizing: content is unsupported (§5.7)
-function syncPromptHeight() {
-  if (CSS.supports?.("field-sizing", "content")) return;
-  promptInput.style.height = "auto";
-  promptInput.style.height = `${Math.min(promptInput.scrollHeight, 220)}px`;
-}
-promptInput.addEventListener("input", syncPromptHeight);
-
-// Convert copied HTML tables into clean Markdown tables for the trip AI chat
-function htmlTableToMarkdown(html) {
-  if (!html || !/<table[\s>]/i.test(html)) return "";
-  try {
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    const tables = Array.from(doc.querySelectorAll("table"));
-    const mdBlocks = [];
-    for (const tbl of tables) {
-      const rows = Array.from(tbl.querySelectorAll("tr"))
-        .map((tr) =>
-          Array.from(tr.querySelectorAll("th, td")).map((cell) =>
-            (cell.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "/").trim(),
-          ),
-        )
-        .filter((cells) => cells.some((c) => c.length > 0));
-      if (rows.length < 2) continue;
-      const cols = Math.max(...rows.map((r) => r.length));
-      if (cols < 2) continue;
-      const pad = (r) => Array.from({ length: cols }, (_, i) => r[i] || "");
-      const head = pad(rows[0]);
-      const sep = Array.from({ length: cols }, () => "---");
-      const lines = [`| ${head.join(" | ")} |`, `| ${sep.join(" | ")} |`];
-      for (const r of rows.slice(1)) {
-        lines.push(`| ${pad(r).join(" | ")} |`);
-      }
-      mdBlocks.push(lines.join("\n"));
-    }
-    return mdBlocks.join("\n\n");
-  } catch {
-    return "";
-  }
-}
-
-// Paste screenshots OR copied HTML tables (Ctrl/Cmd+V) directly into chat composer
-promptInput.addEventListener("paste", async (event) => {
-  if (!state.activeTripId || document.querySelector("dialog[open]")) return;
-  const dt = event.clipboardData;
-  if (!dt) return;
-
-  const html = dt.getData("text/html") || "";
-  const mdTable = htmlTableToMarkdown(html);
-  if (mdTable) {
-    event.preventDefault();
-    const start = promptInput.selectionStart ?? promptInput.value.length;
-    const end = promptInput.selectionEnd ?? promptInput.value.length;
-    const prefix = start > 0 && !promptInput.value.slice(0, start).endsWith("\n") ? "\n" : "";
-    const insert = `${prefix}${mdTable}\n`;
-    promptInput.value = promptInput.value.slice(0, start) + insert + promptInput.value.slice(end);
-    const pos = start + insert.length;
-    promptInput.selectionStart = promptInput.selectionEnd = pos;
-    syncPromptHeight();
-    showToast("Formatted pasted table as Markdown.");
-    return;
-  }
-
-  const files = [];
-  for (const item of dt.items || []) {
-    if (item.kind === "file") {
-      const f = item.getAsFile();
-      if (f) files.push(f);
-    }
-  }
-  if (!files.length && dt.files?.length) {
-    for (const f of dt.files) files.push(f);
-  }
-  if (files.length) {
-    event.preventDefault();
-    await handleFileUpload(files, { attachToComposer: true });
-    return;
-  }
-  window.setTimeout(syncPromptHeight, 0);
-});
-
 function wireFileDropzone(targetEl, { attachToComposer = true } = {}) {
   if (!targetEl) return;
   let depth = 0;
@@ -5182,36 +4763,46 @@ function wireFileDropzone(targetEl, { attachToComposer = true } = {}) {
 wireFileDropzone(composerForm, { attachToComposer: true });
 wireFileDropzone(document.getElementById("sidebar-uploads-section"), { attachToComposer: false });
 
-// IME-safe Enter-to-submit on chat composer
-promptInput.addEventListener("keydown", (event) => {
-  if (event.key === "Enter" && !event.shiftKey) {
-    if (event.isComposing || event.keyCode === 229) return;
-    event.preventDefault();
-    composerForm.requestSubmit();
-  }
-});
-
-composerForm.addEventListener("submit", async (ev) => {
-  ev.preventDefault();
-  if (!state.activeTripId) return;
-  const prompt = promptInput.value.trim();
-  if (!prompt) return;
-  const attachments = [...state.pendingAttachments];
-  promptInput.value = "";
-  syncPromptHeight();
-  state.pendingAttachments = [];
-  renderPendingAttachments();
-  try {
-    await consumeSsePost(`/api/trips/${encodeURIComponent(state.activeTripId)}/turns`, {
-      prompt,
-      attachments,
-      stage_context: state.activeStage,
-      viewing_context: getViewingContext(),
-      model: modelSelect.value || null,
-    });
-  } catch (err) {
-    showToast(err.message);
-  }
+const composerCtrl = initChatComposer({
+  textarea: promptInput,
+  form: composerForm,
+  onSubmit: async () => {
+    if (!state.activeTripId) return;
+    const prompt = promptInput.value.trim();
+    if (!prompt) return;
+    const attachments = [...state.pendingAttachments];
+    promptInput.value = "";
+    composerCtrl.resize();
+    state.pendingAttachments = [];
+    renderPendingAttachments();
+    try {
+      await consumeSsePost(`/api/trips/${encodeURIComponent(state.activeTripId)}/turns`, {
+        prompt,
+        attachments,
+        stage_context: state.activeStage,
+        viewing_context: getViewingContext(),
+        model: modelSelect.value || null,
+      });
+    } catch (err) {
+      showToast(err.message);
+    }
+  },
+  onTablePaste: (mdTable) => {
+    if (!state.activeTripId || document.querySelector("dialog[open]")) return;
+    const start = promptInput.selectionStart ?? promptInput.value.length;
+    const end = promptInput.selectionEnd ?? promptInput.value.length;
+    const prefix = start > 0 && !promptInput.value.slice(0, start).endsWith("\n") ? "\n" : "";
+    const insert = `${prefix}${mdTable}\n`;
+    promptInput.value = promptInput.value.slice(0, start) + insert + promptInput.value.slice(end);
+    const pos = start + insert.length;
+    promptInput.selectionStart = promptInput.selectionEnd = pos;
+    composerCtrl.resize();
+    showToast("Formatted pasted table as Markdown.");
+  },
+  onPasteFiles: async (files) => {
+    if (!state.activeTripId || document.querySelector("dialog[open]")) return;
+    await handleFileUpload(files, { attachToComposer: true });
+  },
 });
 
 stopBtn.addEventListener("click", async () => {
@@ -5252,18 +4843,6 @@ const STAGE_ORDER = ["destinations", "flights", "accommodations", "schedule"];
 window.addEventListener("keydown", (event) => {
   if (appShell.hidden) return;
   const openModal = document.querySelector("dialog:modal, dialog[open]");
-  if (event.key === "?" && !event.ctrlKey && !event.metaKey && !event.altKey && !isTypingInField(event.target)) {
-    if (openModal && openModal !== shortcutsDialog) return;
-    if (!shortcutsDialog) return;
-    event.preventDefault();
-    if (shortcutsDialog.open) {
-      shortcutsDialog.close("");
-    } else {
-      closeSuiteSwitcherPopover();
-      shortcutsDialog.showModal();
-    }
-    return;
-  }
   if (openModal) return;
   if (event.key === "Escape") {
     if (workspaceEl.classList.contains("drawer-open")) return;
@@ -5307,5 +4886,4 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") syncTimezoneCookie();
 });
 window.addEventListener("hashchange", applyHashState);
-installDialogLightDismissFallback();
 bootstrapApp();

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from app.fsrs import preview_intervals, schedule_review
+from toolbox_core.proposals import extract_proposals_from_text, normalize_proposal
 
 MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
     ("gemini-4-carbon", (4.00, 20.00, 0.20)),
@@ -307,6 +308,7 @@ class Database:
                     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                     role TEXT NOT NULL,
                     content TEXT NOT NULL,
+                    proposals_json TEXT NOT NULL DEFAULT '[]',
                     steps_json TEXT NOT NULL DEFAULT '[]',
                     model TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
@@ -385,6 +387,14 @@ class Database:
             ):
                 if col_name not in existing_cols:
                     conn.execute(f"ALTER TABLE lessons ADD COLUMN {col_name} {col_def}")
+            advisor_msg_cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(advisor_messages)").fetchall()
+            }
+            if "proposals_json" not in advisor_msg_cols:
+                conn.execute(
+                    "ALTER TABLE advisor_messages ADD COLUMN proposals_json TEXT NOT NULL DEFAULT '[]'"
+                )
 
     # ── Users & Preferences ────────────────────────────────────────────────
 
@@ -1582,6 +1592,24 @@ class Database:
             updated = conn.execute("SELECT * FROM shelf_items WHERE id = ?", (item_id,)).fetchone()
         return self._serialize_shelf_item(updated)
 
+    def find_shelf_item_id(
+        self,
+        user_id: str,
+        *,
+        kind: str,
+        title: str,
+        url: str = "",
+    ) -> str | None:
+        clean_kind = "video" if kind == "video" else "book"
+        with self.connect() as conn:
+            row = conn.execute(
+                """SELECT id FROM shelf_items
+                   WHERE user_id = ? AND kind = ? AND (LOWER(title) = LOWER(?) OR (url != '' AND url = ?))
+                   LIMIT 1""",
+                (user_id, clean_kind, title.strip(), url.strip()),
+            ).fetchone()
+        return str(row["id"]) if row else None
+
     def delete_shelf_item(self, user_id: str, item_id: str) -> bool:
         with self.connect() as conn:
             cur = conn.execute(
@@ -1718,17 +1746,34 @@ class Database:
                 (thread_id,),
             ).fetchall()
         out = dict(row)
-        out["messages"] = [
-            {
-                "id": str(m["id"]),
-                "role": str(m["role"]),
-                "content": str(m["content"]),
-                "steps": _loads_json(m["steps_json"], []),
-                "model": str(m["model"] or ""),
-                "created_at": str(m["created_at"]),
-            }
-            for m in msgs
-        ]
+        messages: list[dict[str, Any]] = []
+        for m in msgs:
+            content = str(m["content"])
+            stored_props = _loads_json(m["proposals_json"], []) if "proposals_json" in m.keys() else []
+            proposals: list[dict[str, Any]] = []
+            for p in stored_props if isinstance(stored_props, list) else []:
+                if isinstance(p, dict):
+                    try:
+                        proposals.append(normalize_proposal(p))
+                    except Exception:
+                        continue
+            # Cleanly migrate legacy raw learn-proposal markdown fences on read
+            if str(m["role"]) == "assistant" and not proposals and "```learn-proposal" in content.lower():
+                clean_content, extracted, _malformed = extract_proposals_from_text(content, "learn-proposal")
+                content = clean_content
+                proposals = extracted
+            messages.append(
+                {
+                    "id": str(m["id"]),
+                    "role": str(m["role"]),
+                    "content": content,
+                    "proposals": proposals,
+                    "steps": _loads_json(m["steps_json"], []),
+                    "model": str(m["model"] or ""),
+                    "created_at": str(m["created_at"]),
+                }
+            )
+        out["messages"] = messages
         return out
 
     def update_advisor_thread(
@@ -1768,17 +1813,29 @@ class Database:
         *,
         role: str,
         content: str,
+        proposals: list[dict[str, Any]] | None = None,
         steps: list[Any] | None = None,
         model: str = "",
     ) -> dict[str, Any]:
         mid = new_id("msg")
         now = utc_now_iso()
+        clean_props = list(proposals or [])
         with self.connect() as conn:
             conn.execute(
                 """INSERT INTO advisor_messages
-                   (id, thread_id, user_id, role, content, steps_json, model, created_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (mid, thread_id, user_id, role, content, json.dumps(steps or []), model[:80], now),
+                   (id, thread_id, user_id, role, content, proposals_json, steps_json, model, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (
+                    mid,
+                    thread_id,
+                    user_id,
+                    role,
+                    content,
+                    json.dumps(clean_props, ensure_ascii=False),
+                    json.dumps(steps or [], ensure_ascii=False),
+                    model[:80],
+                    now,
+                ),
             )
             conn.execute(
                 "UPDATE advisor_threads SET updated_at = ? WHERE id = ? AND user_id = ?",
@@ -1788,10 +1845,72 @@ class Database:
             "id": mid,
             "role": role,
             "content": content,
+            "proposals": clean_props,
             "steps": steps or [],
             "model": model,
             "created_at": now,
         }
+
+    def find_advisor_proposal(
+        self,
+        user_id: str,
+        proposal_id: str,
+    ) -> tuple[str, dict[str, Any]] | None:
+        pid = str(proposal_id or "").strip()
+        if not pid:
+            return None
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT id, proposals_json FROM advisor_messages
+                   WHERE user_id = ? AND role = 'assistant' AND proposals_json != '[]'
+                   ORDER BY created_at DESC LIMIT 200""",
+                (user_id,),
+            ).fetchall()
+        for row in rows:
+            props = _loads_json(row["proposals_json"], [])
+            if not isinstance(props, list):
+                continue
+            for item in props:
+                if isinstance(item, dict) and str(item.get("id") or "") == pid:
+                    try:
+                        return str(row["id"]), normalize_proposal(item)
+                    except Exception:
+                        return str(row["id"]), dict(item)
+        return None
+
+    def replace_advisor_proposal(
+        self,
+        user_id: str,
+        proposal_id: str,
+        updated_proposal: dict[str, Any],
+    ) -> bool:
+        pid = str(proposal_id or "").strip()
+        if not pid:
+            return False
+        with self.connect() as conn:
+            rows = conn.execute(
+                """SELECT id, proposals_json FROM advisor_messages
+                   WHERE user_id = ? AND role = 'assistant' AND proposals_json != '[]'
+                   ORDER BY created_at DESC LIMIT 200""",
+                (user_id,),
+            ).fetchall()
+            for row in rows:
+                props = _loads_json(row["proposals_json"], [])
+                if not isinstance(props, list):
+                    continue
+                replaced = False
+                for idx, item in enumerate(props):
+                    if isinstance(item, dict) and str(item.get("id") or "") == pid:
+                        props[idx] = dict(updated_proposal)
+                        replaced = True
+                        break
+                if replaced:
+                    conn.execute(
+                        "UPDATE advisor_messages SET proposals_json = ? WHERE id = ? AND user_id = ?",
+                        (json.dumps(props, ensure_ascii=False), str(row["id"]), user_id),
+                    )
+                    return True
+        return False
 
     def delete_advisor_thread(self, user_id: str, thread_id: str) -> bool:
         with self.connect() as conn:

@@ -6,46 +6,53 @@ import logging
 import mimetypes
 import re
 from datetime import UTC, date, datetime
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from io import BytesIO
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
-from PIL import Image, ImageOps
-
-try:
-    import pillow_heif
-
-    pillow_heif.register_heif_opener()
-except ImportError:
-    pass
-
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import DockerAgyRunner, TaxAgentRunner
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
-from app.bridges import fetch_all_bridges
+from app.bridges import create_bridge_hub, fetch_all_bridges
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database, new_id
-from app.extractor import ExtractionError, extract_tax_document
+from app.extractor import (
+    ENTITY_EXTRACT_SCHEMA,
+    ENTITY_EXTRACT_SYSTEM_PROMPT,
+    ExtractionError,
+    extract_tax_document,
+    postprocess_entity_extraction,
+)
 from app.privacy import scrub_text
 from app.prompts import (
-    StreamingProposalSanitizer,
     build_advisor_prompt,
     export_advisor_workspace,
-    extract_proposals_from_response,
 )
+from app.proposals import TaxProposalContext, build_proposal_registry
 from app.tax_engine import (
     compute_tax_return,
     list_supported_tax_years,
     run_what_if_scenario,
     simulate_daf_bunching,
 )
+from toolbox_core.agent_runner import format_sse_event
 from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
-from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.gemini_extract import register_extract_endpoint
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError
+from toolbox_core.ui import (
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
 logger = logging.getLogger("tax_checkup.main")
 
@@ -64,6 +71,18 @@ CHAT_ATTACHMENT_MIME_TO_EXT = {
     "image/heif": ".heif",
 }
 _SAFE_ATT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def _looks_like_valid_image(raw: bytes, ext: str) -> bool:
+    if ext == ".png":
+        return raw.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext in {".jpg", ".jpeg"}:
+        return raw.startswith(b"\xff\xd8\xff")
+    if ext == ".gif":
+        return raw.startswith((b"GIF87a", b"GIF89a"))
+    if ext == ".webp":
+        return len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP"
+    return False
 
 
 def _save_chat_attachment(att_dir: Path, original_name: str, raw: bytes, content_type: str = "") -> dict[str, Any]:
@@ -85,36 +104,57 @@ def _save_chat_attachment(att_dir: Path, original_name: str, raw: bytes, content
         )
 
     stem = _SAFE_ATT_NAME_RE.sub("-", Path(base).stem).strip(".-_")[:64] or "screenshot"
-    out_ext = ext
+    out_ext = ".jpg" if ext == ".jpeg" else ext
     payload = raw
-    out_mime = CHAT_ATTACHMENT_MIME_TO_EXT.get(clean_mime) and clean_mime or (mimetypes.guess_type(f"x{ext}")[0] or "image/png")
+    out_mime = CHAT_ATTACHMENT_MIME_TO_EXT.get(clean_mime) and clean_mime or (mimetypes.guess_type(f"x{out_ext}")[0] or "image/png")
 
+    pil_available = False
     try:
-        with Image.open(BytesIO(raw)) as img:
-            img = ImageOps.exif_transpose(img)
-            needs_resize = max(img.size) > CHAT_ATTACHMENT_MAX_EDGE
-            if needs_resize:
-                img.thumbnail((CHAT_ATTACHMENT_MAX_EDGE, CHAT_ATTACHMENT_MAX_EDGE), Image.Resampling.LANCZOS)
-            if ext in {".heic", ".heif"} or (ext in {".jpg", ".jpeg"} and needs_resize):
-                buf = BytesIO()
-                img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
-                payload, out_ext, out_mime = buf.getvalue(), ".jpg", "image/jpeg"
-            elif ext == ".png" and needs_resize:
-                buf = BytesIO()
-                img.save(buf, format="PNG", optimize=True)
-                payload, out_ext, out_mime = buf.getvalue(), ".png", "image/png"
-            elif ext == ".webp" and needs_resize:
-                buf = BytesIO()
-                img.save(buf, format="WEBP", quality=88)
-                payload, out_ext, out_mime = buf.getvalue(), ".webp", "image/webp"
-            elif ext == ".jpeg":
-                out_ext, out_mime = ".jpg", "image/jpeg"
-            else:
-                out_mime = mimetypes.guess_type(f"x{out_ext}")[0] or "image/png"
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Could not decode attached image.") from exc
+        try:
+            import pillow_heif  # type: ignore[import-not-found]
+
+            pillow_heif.register_heif_opener()
+        except ImportError:
+            pass
+        from PIL import Image, ImageOps  # type: ignore[import-not-found]
+
+        pil_available = True
+    except ImportError:
+        Image = None  # type: ignore[assignment]
+        ImageOps = None  # type: ignore[assignment]
+
+    if pil_available:
+        try:
+            with Image.open(BytesIO(raw)) as img:
+                img = ImageOps.exif_transpose(img)
+                needs_resize = max(img.size) > CHAT_ATTACHMENT_MAX_EDGE
+                if needs_resize:
+                    img.thumbnail((CHAT_ATTACHMENT_MAX_EDGE, CHAT_ATTACHMENT_MAX_EDGE), Image.Resampling.LANCZOS)
+                if ext in {".heic", ".heif"} or (ext in {".jpg", ".jpeg"} and needs_resize):
+                    buf = BytesIO()
+                    img.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
+                    payload, out_ext, out_mime = buf.getvalue(), ".jpg", "image/jpeg"
+                elif ext == ".png" and needs_resize:
+                    buf = BytesIO()
+                    img.save(buf, format="PNG", optimize=True)
+                    payload, out_ext, out_mime = buf.getvalue(), ".png", "image/png"
+                elif ext == ".webp" and needs_resize:
+                    buf = BytesIO()
+                    img.save(buf, format="WEBP", quality=88)
+                    payload, out_ext, out_mime = buf.getvalue(), ".webp", "image/webp"
+                elif ext == ".jpeg":
+                    out_ext, out_mime = ".jpg", "image/jpeg"
+                else:
+                    out_mime = mimetypes.guess_type(f"x{out_ext}")[0] or "image/png"
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Could not decode attached image.") from exc
+    else:
+        if ext in {".heic", ".heif"}:
+            raise HTTPException(status_code=400, detail="HEIC conversion requires Pillow on this server.")
+        if not _looks_like_valid_image(raw, ext):
+            raise HTTPException(status_code=400, detail="Could not decode attached image.")
 
     att_dir.mkdir(parents=True, exist_ok=True)
     candidate = f"{stem}{out_ext}"
@@ -130,6 +170,93 @@ def _save_chat_attachment(att_dir: Path, original_name: str, raw: bytes, content
         "size_bytes": len(payload),
         "url": f"/api/chat/attachments/{candidate}",
     }
+
+
+async def _parse_form_and_files(request: Request) -> tuple[dict[str, str], list[tuple[str, str, bytes, str]]]:
+    """Parse multipart/form-data or x-www-form-urlencoded cleanly with stdlib fallback (no python-multipart required).
+
+    Returns ``(fields_dict, files_list)`` where each file tuple is
+    ``(field_name, filename, raw_bytes, content_type)``.
+    """
+    content_type = (request.headers.get("content-type") or "").strip()
+    low_ct = content_type.lower()
+    fields: dict[str, str] = {}
+    files: list[tuple[str, str, bytes, str]] = []
+
+    if "application/json" in low_ct:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if isinstance(body, dict):
+            for k, v in body.items():
+                if v is not None:
+                    fields[str(k)] = str(v)
+        return fields, files
+
+    if "multipart/form-data" in low_ct or "application/x-www-form-urlencoded" in low_ct:
+        try:
+            form = await request.form()
+            for key, value in form.multi_items():
+                if hasattr(value, "read"):
+                    raw = await value.read()
+                    files.append(
+                        (
+                            str(key),
+                            str(getattr(value, "filename", "") or ""),
+                            raw,
+                            str(getattr(value, "content_type", "") or ""),
+                        )
+                    )
+                else:
+                    fields[str(key)] = str(value)
+            return fields, files
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" not in str(exc):
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+
+        raw_body = await request.body()
+        if "multipart/form-data" in low_ct:
+            header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    disp_name = (part.get_param("name", header="content-disposition") or "").strip()
+                    part_filename = part.get_filename() or ""
+                    payload = part.get_payload(decode=True) or b""
+                    if part_filename or disp_name in {"file", "files", "image", "media"}:
+                        files.append(
+                            (
+                                disp_name,
+                                part_filename,
+                                payload,
+                                part.get_content_type() or "",
+                            )
+                        )
+                    elif disp_name:
+                        fields[disp_name] = payload.decode("utf-8", errors="replace")
+            return fields, files
+
+        parsed_qs = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+        for k, vals in parsed_qs.items():
+            if vals:
+                fields[str(k)] = vals[0]
+        return fields, files
+
+    return fields, files
+
+
+def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
+    if raw is None:
+        return default
+    if isinstance(raw, bool):
+        return raw
+    s = str(raw).strip().lower()
+    if s in {"1", "true", "yes", "on"}:
+        return True
+    if s in {"0", "false", "no", "off", ""}:
+        return False
+    return default
 
 
 def _resolve_chat_attachment(att_dir: Path, filename: str) -> Path | None:
@@ -372,15 +499,27 @@ class ChatStreamRequest(BaseModel):
     context: dict[str, Any] = Field(default_factory=dict)
 
 
+class ProposalApplyRequest(BaseModel):
+    proposal_id: str = Field(..., min_length=1, max_length=120)
+    tax_year: int = Field(default=2026, ge=2024, le=2030)
+
+
+class ProposalBatchApplyRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+    tax_year: int = Field(default=2026, ge=2024, le=2030)
+
+
+class ProposalDismissRequest(BaseModel):
+    proposal_id: str | None = None
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = Field(default="", max_length=300)
+
+
 # ── Helpers ──────────────────────────────────────────────────────────────────
 
 
 def _touch_activity(settings: Settings) -> None:
     touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
-
-
-def _sse(event_type: str, payload: dict[str, Any]) -> str:
-    return f"event: {event_type}\ndata: {json.dumps(payload)}\n\n"
 
 
 def _build_ics_reminders(
@@ -456,15 +595,34 @@ def create_tax_app(
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
-    agy_runner = runner or DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry()
+    bridge_hub = create_bridge_hub(cfg)
+    tax_capabilities: dict[str, Any] = {
+        "advisor": True,
+        "proposals": True,
+        "proposal_undo": True,
+        "multimodal_extract": True,
+        "entity_extract": True,
+        "bridges": ["portfolio", "giving", "spending"],
+    }
+    agy_runner = runner or TaxAgentRunner(
+        cfg,
+        proposal_registry=proposal_registry,
+        bridge_hub=bridge_hub,
+        capabilities=tax_capabilities,
+    )
     get_bridges = bridge_fetcher or (lambda email, yr: fetch_all_bridges(cfg, email, yr))
 
-    app = FastAPI(title="Tax Checkup", version="0.1.0")
+    app = FastAPI(title="Tax Checkup", version="0.2.0")
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = agy_runner
+    app.state.proposal_registry = proposal_registry
+    app.state.bridge_hub = bridge_hub
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.tax_origin,))
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
 
     def get_current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE)
@@ -720,23 +878,59 @@ def create_tax_app(
         )
 
     @app.get("/sw.js")
-    def service_worker_js() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "sw.js",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    def service_worker_js() -> Response:
+        return sw_response(
+            "tax",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                static_url("styles.css"),
+                static_url("app.js"),
+                static_url("charts.js"),
+            ],
+            extra_routes_js=(
+                'self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/overview", "/api/public-config"];'
+            ),
         )
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> HTMLResponse:
+        head_tags = toolbox_ui_head_tags("tax", include_advisor=True, include_importmap=True)
+        html_doc = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        html_doc = html_doc.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+        html_doc = html_doc.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        html_doc = html_doc.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
         return HTMLResponse(
-            (STATIC_DIR / "index.html").read_text(encoding="utf-8"),
+            html_doc,
             headers={"Cache-Control": "no-store"},
         )
 
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
-
     # ── Auth & Session ───────────────────────────────────────────────────────
+
+    register_bootstrap_routes(
+        app,
+        app_key="tax",
+        get_current_user=get_current_user,
+        capabilities=tax_capabilities,
+        extra_builder=lambda _u: {"config": _public_boot_config()},
+        suite_builder=_suite_for_user,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
+
+    register_extract_endpoint(
+        app,
+        "/api/entities/extract",
+        schema=ENTITY_EXTRACT_SCHEMA,
+        system_prompt=ENTITY_EXTRACT_SYSTEM_PROMPT,
+        get_current_user=get_current_user,
+        postprocess=postprocess_entity_extraction,
+        api_key_getter=lambda: cfg.gemini_api_key,
+    )
 
     @app.get("/api/public-config")
     @app.get("/api/config")
@@ -776,20 +970,6 @@ def create_tax_app(
     def auth_logout(response: Response) -> dict[str, bool]:
         response.delete_cookie(key=SESSION_COOKIE, path="/")
         return {"ok": True}
-
-    @app.get("/api/me")
-    def get_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        return {
-            "user": {
-                "id": user["id"],
-                "email": user["email"],
-                "name": user["name"],
-                "picture": user["picture"],
-                "role": user["role"],
-            },
-            "suite": _suite_for_user(user),
-            "config": _public_boot_config(),
-        }
 
     # ── Overview, Profile & Bridges ──────────────────────────────────────────
 
@@ -1088,20 +1268,26 @@ def create_tax_app(
 
     @app.post("/api/documents/extract")
     async def extract_document_upload(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
-        tax_year: int = Form(default=2026),
-        preview_only: bool = Form(default=False),
-        entry_kind: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        fields, files = await _parse_form_and_files(request)
+        text = str(fields.get("text") or "")
+        try:
+            tax_year = int(fields.get("tax_year") or 2026)
+        except ValueError:
+            tax_year = 2026
+        preview_only = _parse_bool_flag(fields.get("preview_only"), default=False)
+        entry_kind = str(fields.get("entry_kind") or "")
+
         raw: bytes | None = None
         mime_type = ""
         filename = ""
-        if file is not None:
-            raw = await file.read()
-            mime_type = file.content_type or ""
-            filename = file.filename or "document.pdf"
+        if files:
+            _field, up_name, up_raw, up_mime = files[0]
+            raw = up_raw
+            mime_type = up_mime
+            filename = up_name or "document.pdf"
         try:
             extracted = await asyncio.to_thread(
                 extract_tax_document,
@@ -1447,18 +1633,18 @@ def create_tax_app(
 
     @app.post("/api/chat/attachments")
     async def upload_chat_attachments(
-        files: list[UploadFile] = File(...),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        _fields, files = await _parse_form_and_files(request)
         if not files:
             raise HTTPException(status_code=400, detail="No files uploaded.")
         if len(files) > 8:
             raise HTTPException(status_code=400, detail="Attach up to 8 screenshots per message.")
         att_dir = cfg.user_workspace_dir(user["id"]) / "attachments"
         saved = []
-        for up in files:
-            raw = await up.read()
-            saved.append(_save_chat_attachment(att_dir, up.filename or "screenshot.png", raw, up.content_type or ""))
+        for _field, up_name, up_raw, up_mime in files:
+            saved.append(_save_chat_attachment(att_dir, up_name or "screenshot.png", up_raw, up_mime))
         return {"attachments": saved}
 
     @app.get("/api/chat/attachments/{filename}")
@@ -1597,71 +1783,116 @@ def create_tax_app(
             bridges=state["bridges"],
             client_context=body.context,
             attachments=valid_attachments,
-            custom_prompt=load_custom_prompt(cfg.data_dir),
+            custom_prompt="",
         )
         model, effort = cfg.effective_models_for_role(role)
         turn_id = new_id("turn")[-8:]
         active_tab = str((body.context or {}).get("active_tab") or "")
+        bridges_summary = bridge_hub.manifest_summary(state["bridges"])
 
         async def event_gen():
-            yield _sse("meta", {"thread_id": tid, "model": model})
-            sanitizer = StreamingProposalSanitizer("tax-proposal")
-            async for ev in agy_runner.run_turn(
-                scope_key=f"tax:{uid}",
+            yield format_sse_event(
+                {
+                    "type": "status",
+                    "status": "starting",
+                    "thread_id": tid,
+                    "model": model,
+                }
+            )
+            async for ev in agy_runner.stream_turn(
+                prompt=prompt,
+                scope_id=f"tax:{uid}",
                 turn_id=turn_id,
                 user_id=uid,
                 user_role=role,
                 workspace_dir=ws_dir,
-                prompt=prompt,
                 conversation_id=thr.get("agy_conversation_id") or "",
                 model=model,
                 effort=effort,
                 active_tab=active_tab,
+                bridges_status=bridges_summary,
+                capabilities=tax_capabilities,
             ):
                 etype = ev.get("type")
-                if etype == "delta":
-                    safe_md, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                    if prop_ev:
-                        yield _sse("proposal_building", prop_ev)
-                    yield _sse("delta", {"content": safe_md})
-                elif etype == "step":
-                    yield _sse("step", ev["step"])
+                if etype == "status":
+                    yield format_sse_event({**ev, "thread_id": tid})
+                elif etype in {"text_delta", "tool_start", "tool_end", "proposal_building"}:
+                    yield format_sse_event(ev)
                 elif etype == "error":
-                    yield _sse("error", {"error": ev.get("error") or "Advisor failed."})
+                    yield format_sse_event({**ev, "thread_id": tid})
                     return
                 elif etype == "done":
-                    raw_text = ev.get("content") or ""
-                    clean_md, parsed_props = extract_proposals_from_response(raw_text)
+                    clean_md = str(ev.get("clean_text") or ev.get("content") or "").strip()
+                    raw_props = list(ev.get("proposals") or [])
+                    malformed = list(ev.get("malformed_proposals") or [])
                     if ev.get("conversation_id"):
-                        db.update_thread(uid, tid, agy_conversation_id=ev["conversation_id"])
+                        db.update_thread(uid, tid, agy_conversation_id=str(ev["conversation_id"]))
+                    resolved_model = str(ev.get("model") or model)
+                    duration_s = float(ev.get("duration_seconds") or 0.0)
                     msg = db.add_chat_message(
                         uid,
                         tid,
                         role="assistant",
                         content=clean_md,
-                        steps=ev.get("steps") or [],
-                        model=ev.get("model") or model,
-                        duration_seconds=float(ev.get("duration_seconds") or 0.0),
+                        steps=list(ev.get("steps") or []),
+                        model=resolved_model,
+                        duration_seconds=duration_s,
                     )
-                    saved_props = [
-                        db.create_chat_proposal(uid, tid, msg["id"], **p)
-                        for p in parsed_props
-                    ]
+                    saved_props: list[dict[str, Any]] = []
+                    for prop in raw_props:
+                        action = str(prop.get("action") or prop.get("proposal_type") or "").strip()
+                        if not proposal_registry.has(action):
+                            continue
+                        payload = prop.get("payload")
+                        if not isinstance(payload, dict):
+                            continue
+                        saved_props.append(
+                            db.create_chat_proposal(
+                                uid,
+                                tid,
+                                msg["id"],
+                                action=action,
+                                title=str(prop.get("title") or action.replace("_", " ").title()),
+                                summary=str(prop.get("summary") or ""),
+                                payload=payload,
+                                meta=dict(prop.get("meta") or {}),
+                            )
+                        )
                     msg["proposals"] = saved_props
                     usage = ev.get("usage") or {}
                     db.record_usage(
                         user_id=uid,
                         email=user["email"],
                         user_role=role,
-                        auth_mode=ev.get("auth_mode") or "api_key",
+                        auth_mode=str(ev.get("auth_mode") or "api_key"),
                         workflow="advisor",
-                        model=ev.get("model") or model,
+                        model=resolved_model,
                         input_tokens=int(usage.get("input_tokens") or 0),
                         output_tokens=int(usage.get("output_tokens") or 0),
                         cached_tokens=int(usage.get("cached_tokens") or 0),
-                        duration_seconds=float(ev.get("duration_seconds") or 0.0),
+                        duration_seconds=duration_s,
                     )
-                    yield _sse("done", {"message": msg, "thread_id": tid})
+                    if saved_props or malformed:
+                        yield format_sse_event(
+                            {
+                                "type": "proposals",
+                                "items": saved_props,
+                                "malformed": malformed,
+                                "count": len(saved_props),
+                                "thread_id": tid,
+                            }
+                        )
+                    yield format_sse_event(
+                        {
+                            "type": "done",
+                            "message": msg,
+                            "thread_id": tid,
+                            "model": resolved_model,
+                            "duration_seconds": duration_s,
+                            "proposals": saved_props,
+                            "malformed_proposals": malformed,
+                        }
+                    )
 
         return StreamingResponse(
             event_gen(),
@@ -1669,8 +1900,163 @@ def create_tax_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.post("/api/chat/proposals/{proposal_id}/apply")
-    def apply_proposal(
+    def _apply_persisted_proposal(uid: str, proposal_id: str, tax_year: int) -> dict[str, Any]:
+        prop = db.get_proposal(uid, proposal_id)
+        if not prop:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        if prop["status"] == "applied":
+            return {
+                "ok": True,
+                "proposal": prop,
+                "detail": "Already applied.",
+                "summary": "Already applied.",
+                "undoable": bool(prop.get("undo_payload") is not None),
+                "refresh_hints": list((prop.get("meta") or {}).get("refresh_hints") or []),
+            }
+
+        ctx = TaxProposalContext(
+            user_id=uid,
+            tax_year=tax_year,
+            db=db,
+            proposal_title=str(prop.get("title") or ""),
+            proposal_summary=str(prop.get("summary") or ""),
+        )
+        try:
+            res = proposal_registry.apply_one(prop, context=ctx)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        updated_prop = res["proposal"]
+        persisted = db.update_proposal_state(
+            uid,
+            proposal_id,
+            status=updated_prop["status"],
+            applied_at=updated_prop.get("applied_at"),
+            undo_payload=updated_prop.get("undo_payload"),
+            meta=updated_prop.get("meta"),
+        )
+        if not res.get("ok"):
+            err_msg = str(res.get("error") or "Failed to apply proposal.")
+            code = 404 if "not found" in err_msg.lower() else 400
+            raise HTTPException(status_code=code, detail=err_msg)
+
+        summary = str(res.get("summary") or "Applied.")
+        return {
+            "ok": True,
+            "proposal": persisted,
+            "detail": summary,
+            "summary": summary,
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+        }
+
+    def _dismiss_persisted_proposals(
+        uid: str,
+        proposal_ids: list[str],
+        *,
+        reason: str = "",
+    ) -> dict[str, Any]:
+        props = db.list_proposals_by_ids(uid, proposal_ids)
+        if not props:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        batch = proposal_registry.dismiss_batch(props, reason=reason)
+        persisted: list[dict[str, Any]] = []
+        for item in batch["dismissed"]:
+            row = db.update_proposal_state(
+                uid,
+                item["id"],
+                status=item["status"],
+                applied_at=item.get("applied_at"),
+                undo_payload=item.get("undo_payload"),
+                meta=item.get("meta"),
+            )
+            if row:
+                persisted.append(row)
+        return {
+            "ok": True,
+            "proposal": persisted[0] if persisted else props[0],
+            "dismissed": persisted,
+            "skipped": batch["skipped"],
+            "count": len(persisted),
+        }
+
+    @app.post("/api/advisor/apply-proposal")
+    def advisor_apply_proposal(
+        body: ProposalApplyRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return _apply_persisted_proposal(user["id"], body.proposal_id, body.tax_year)
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def advisor_batch_apply_proposals(
+        body: ProposalBatchApplyRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        props = db.list_proposals_by_ids(uid, body.proposal_ids)
+        applied: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        hints: list[str] = []
+        for prop in props:
+            if prop["status"] != "pending":
+                skipped.append(prop)
+                continue
+            ctx = TaxProposalContext(
+                user_id=uid,
+                tax_year=body.tax_year,
+                db=db,
+                proposal_title=str(prop.get("title") or ""),
+                proposal_summary=str(prop.get("summary") or ""),
+            )
+            try:
+                res = proposal_registry.apply_one(prop, context=ctx)
+            except ProposalError as exc:
+                failed.append({**prop, "status": "failed", "error": str(exc)})
+                continue
+            updated = res["proposal"]
+            persisted = (
+                db.update_proposal_state(
+                    uid,
+                    prop["id"],
+                    status=updated["status"],
+                    applied_at=updated.get("applied_at"),
+                    undo_payload=updated.get("undo_payload"),
+                    meta=updated.get("meta"),
+                )
+                or updated
+            )
+            if res.get("ok"):
+                applied.append(persisted)
+                for h in res.get("refresh_hints") or ():
+                    if h not in hints:
+                        hints.append(h)
+            else:
+                failed.append(persisted)
+        return {
+            "ok": len(failed) == 0,
+            "applied": applied,
+            "failed": failed,
+            "skipped": skipped,
+            "count": len(applied),
+            "refresh_hints": hints,
+        }
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def advisor_dismiss_proposals(
+        body: ProposalDismissRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ids = list(body.proposal_ids)
+        if body.proposal_id and body.proposal_id not in ids:
+            ids.insert(0, body.proposal_id)
+        if not ids:
+            raise HTTPException(status_code=400, detail="Provide proposal_id or proposal_ids.")
+        return _dismiss_persisted_proposals(user["id"], ids, reason=body.reason)
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def advisor_undo_proposal(
         proposal_id: str,
         tax_year: int = Query(default=2026, ge=2024, le=2030),
         user: dict[str, Any] = Depends(get_current_user),
@@ -1679,115 +2065,48 @@ def create_tax_app(
         prop = db.get_proposal(uid, proposal_id)
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        if prop["status"] == "applied":
-            return {"proposal": prop, "detail": "Already applied."}
+        ctx = TaxProposalContext(
+            user_id=uid,
+            tax_year=tax_year,
+            db=db,
+            proposal_title=str(prop.get("title") or ""),
+            proposal_summary=str(prop.get("summary") or ""),
+        )
+        try:
+            res = proposal_registry.undo_applied(prop, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
-        ptype = prop["proposal_type"]
-        pl = prop["payload"]
-        yr = int(pl.get("tax_year") or tax_year)
-        detail = "Applied."
+        updated = res["proposal"]
+        persisted = db.update_proposal_state(
+            uid,
+            proposal_id,
+            status=updated["status"],
+            applied_at=updated.get("applied_at"),
+            undo_payload=updated.get("undo_payload"),
+            meta=updated.get("meta"),
+        )
+        summary = str(res.get("summary") or "Undone.")
+        return {
+            "ok": True,
+            "proposal": persisted,
+            "detail": summary,
+            "summary": summary,
+            "refresh_hints": list(res.get("refresh_hints") or []),
+        }
 
-        if ptype == "add_income_item":
-            db.create_income(uid, yr, pl)
-            detail = f"Added income item for {yr}."
-        elif ptype == "update_income_item":
-            iid = str(pl.get("item_id") or pl.get("id") or "")
-            if not iid or not db.update_income(uid, iid, pl):
-                raise HTTPException(status_code=404, detail="Income item not found to update.")
-            detail = "Updated income item."
-        elif ptype == "delete_income_item":
-            iid = str(pl.get("item_id") or pl.get("id") or "")
-            deleted = bool(iid and db.delete_income(uid, iid))
-            detail = "Removed income item." if deleted else "Income item already removed."
-        elif ptype == "add_deduction_item":
-            db.create_deduction(uid, yr, pl)
-            detail = f"Added deduction item for {yr}."
-        elif ptype == "update_deduction_item":
-            did = str(pl.get("item_id") or pl.get("id") or "")
-            if not did or not db.update_deduction(uid, did, pl):
-                raise HTTPException(status_code=404, detail="Deduction item not found to update.")
-            detail = "Updated deduction item."
-        elif ptype == "delete_deduction_item":
-            did = str(pl.get("item_id") or pl.get("id") or "")
-            deleted = bool(did and db.delete_deduction(uid, did))
-            detail = "Removed deduction item." if deleted else "Deduction item already removed."
-        elif ptype == "add_tax_payment":
-            db.create_payment(uid, yr, pl)
-            detail = f"Logged tax payment for {yr}."
-        elif ptype == "update_tax_payment":
-            pid = str(pl.get("payment_id") or pl.get("id") or "")
-            updated_pay = db.update_payment(uid, pid, pl) if pid else None
-            if not updated_pay:
-                raise HTTPException(status_code=404, detail="Tax payment not found to update.")
-            detail = f"Updated tax payment ({updated_pay['tax_year']})."
-        elif ptype == "delete_tax_payment":
-            pid = str(pl.get("payment_id") or pl.get("id") or "")
-            deleted = bool(pid and db.delete_payment(uid, pid))
-            detail = "Removed tax payment." if deleted else "Tax payment already removed."
-        elif ptype == "add_checklist_item":
-            step = db.create_move_step(uid, {**pl, "title": pl.get("title") or prop["title"]})
-            due_note = f" (due {step['due_date']})" if step.get("due_date") else ""
-            detail = f"Added checklist task{due_note}."
-        elif ptype == "update_checklist_item":
-            updated_step = None
-            for ref in (pl.get("step_id"), pl.get("step_key"), pl.get("id")):
-                if ref:
-                    updated_step = db.update_move_step(uid, str(ref), pl)
-                    if updated_step:
-                        break
-            if not updated_step:
-                # If the referenced step was deleted or regenerated, create it cleanly so Apply / Apply All succeeds
-                updated_step = db.create_move_step(
-                    uid,
-                    {
-                        **pl,
-                        "title": pl.get("title") or prop["title"],
-                        "detail": pl.get("detail") or prop["summary"],
-                    },
-                )
-            due_note = f" (due {updated_step['due_date']})" if updated_step.get("due_date") else ""
-            detail = f"Saved checklist task{due_note}."
-        elif ptype == "delete_checklist_item":
-            ref = str(pl.get("step_id") or pl.get("step_key") or pl.get("id") or "")
-            deleted = bool(ref and db.delete_move_step(uid, ref))
-            detail = "Removed checklist task." if deleted else "Checklist task already removed."
-        elif ptype == "add_expected_document":
-            db.create_document(uid, yr, {**pl, "status": pl.get("status") or "expected"})
-            detail = f"Added expected form for {yr}."
-        elif ptype == "update_profile":
-            db.update_profile(uid, yr, pl)
-            detail = f"Updated {yr} tax profile."
-        elif ptype == "update_side_entity":
-            eid = str(pl.get("entity_id") or "")
-            ents = db.list_side_entities(uid)
-            target_id = eid if any(e["id"] == eid for e in ents) else (ents[0]["id"] if ents else "")
-            if target_id:
-                db.update_side_entity(uid, target_id, pl)
-                detail = "Updated side entity."
-            else:
-                db.create_side_entity(uid, pl)
-                detail = "Created side entity."
-        elif ptype == "save_scenario":
-            db.create_scenario(uid, yr, str(pl.get("name") or prop["title"]), pl.get("params") or {}, str(pl.get("notes") or ""))
-            detail = f"Saved scenario for {yr}."
-        elif ptype == "update_tax_notes":
-            prof = db.get_or_create_profile(uid, yr)
-            existing = str(prof.get("tax_notes") or "").strip()
-            incoming = str(pl.get("tax_notes") or "").strip()
-            new_notes = f"{existing}\n\n{incoming}".strip() if (pl.get("mode") == "append" and existing) else incoming
-            db.update_profile(uid, yr, {"tax_notes": new_notes})
-            detail = f"Updated {yr} tax notes."
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported proposal_type: {ptype}")
-
-        updated = db.mark_proposal_status(uid, proposal_id, "applied")
-        return {"proposal": updated, "detail": detail}
+    @app.post("/api/chat/proposals/{proposal_id}/apply")
+    def apply_proposal(
+        proposal_id: str,
+        tax_year: int = Query(default=2026, ge=2024, le=2030),
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return _apply_persisted_proposal(user["id"], proposal_id, tax_year)
 
     @app.post("/api/chat/proposals/{proposal_id}/dismiss")
     def dismiss_proposal(proposal_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        updated = db.mark_proposal_status(user["id"], proposal_id, "dismissed")
-        if not updated:
-            raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"proposal": updated}
+        return _dismiss_persisted_proposals(user["id"], [proposal_id])
 
     return app

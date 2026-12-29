@@ -1,3 +1,4 @@
+import { disableAutofill as sharedDisableAutofill, tbIcon } from "toolbox-ui";
 import {
   formatDateRange,
   formatMoney,
@@ -6,8 +7,8 @@ import {
   getTripTimingStatus,
   parseNextDayOffset,
   parseTimeMinutes,
-} from "/static/dates.js?v=17";
-import { destroyMap, googleMapsUrl, renderLeafletMap } from "/static/map_view.js?v=17";
+} from "./dates.js";
+import { destroyMap, googleMapsUrl, renderLeafletMap } from "./map_view.js";
 import {
   dayColor,
   formatBookingStatusLabel,
@@ -18,7 +19,7 @@ import {
   haversineKm,
   makeRobotIcon,
   makeUiIcon,
-} from "/static/travel_utils.js?v=17";
+} from "./travel_utils.js";
 import {
   authorColor,
   countUnscheduledShortlistOptions,
@@ -28,15 +29,7 @@ import {
   renderQuickAskBox,
   renderVoteControls,
   renderVoteSummary,
-} from "/static/boards.js?v=17";
-
-const NO_AUTOFILL_ATTRS = Object.freeze({
-  autocomplete: "off",
-  "data-1p-ignore": "true",
-  "data-lpignore": "true",
-  "data-bwignore": "true",
-  "data-form-type": "other",
-});
+} from "./boards.js";
 
 const SKIP_AUTOFILL_INPUT_TYPES = new Set([
   "hidden",
@@ -53,14 +46,13 @@ const SKIP_AUTOFILL_INPUT_TYPES = new Set([
 function disableAutofill(node, attrs = {}) {
   if (!node || attrs?.["data-auth-form"] === "true") return node;
   const tag = node.tagName?.toLowerCase();
-  if (tag === "form") {
-    node.setAttribute("autocomplete", "off");
-  } else if (tag === "textarea") {
-    for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) node.setAttribute(k, v);
-  } else if (tag === "input") {
+  if (tag === "form" || tag === "textarea") {
+    return sharedDisableAutofill(node);
+  }
+  if (tag === "input") {
     const inputType = String(attrs?.type || "text").toLowerCase();
     if (!SKIP_AUTOFILL_INPUT_TYPES.has(inputType)) {
-      for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) node.setAttribute(k, v);
+      return sharedDisableAutofill(node);
     }
   }
   return node;
@@ -156,7 +148,7 @@ function buildScheduleMapData(days, ideasPool, { selectedDay = "all", showStays 
           points.push({
             lat: det.lat,
             lng: det.lng,
-            label: `🏨 ${stay.title}`,
+            label: `Stay: ${stay.title}`,
             subtitle: day.leg_name || "Stay",
             address: det.address,
             kind: "stay",
@@ -204,7 +196,7 @@ function buildScheduleMapData(days, ideasPool, { selectedDay = "all", showStays 
         points.push({
           lat: it.lat,
           lng: it.lng,
-          label: `💡 ${it.title}`,
+          label: `Idea: ${it.title}`,
           subtitle: "Ideas Pool",
           address: it.address,
           kind: "experience",
@@ -280,16 +272,16 @@ function analyzeDaySchedule(day) {
 
     let hasOverlap = false;
     if (cur.startMins === prev.startMins) {
-      addWarning(cur.item.id, "danger", `⚠ Overlaps "${prev.item.title}" (same start time)`);
+      addWarning(cur.item.id, "danger", `Overlaps "${prev.item.title}" (same start time)`);
       hasOverlap = true;
     } else if (prev.endMins !== null && cur.startMins < prev.endMins) {
       const overlap = prev.endMins - cur.startMins;
-      addWarning(cur.item.id, "danger", `⚠ Overlaps "${prev.item.title}" by ${formatShortDuration(overlap)}`);
+      addWarning(cur.item.id, "danger", `Overlaps "${prev.item.title}" by ${formatShortDuration(overlap)}`);
       hasOverlap = true;
     }
     if (maxEndEntry && maxEndEntry !== prev && cur.startMins < maxEndEntry.endMins) {
       const spanOverlap = maxEndEntry.endMins - cur.startMins;
-      addWarning(cur.item.id, "danger", `⚠ Overlaps "${maxEndEntry.item.title}" by ${formatShortDuration(spanOverlap)}`);
+      addWarning(cur.item.id, "danger", `Overlaps "${maxEndEntry.item.title}" by ${formatShortDuration(spanOverlap)}`);
       hasOverlap = true;
     }
 
@@ -297,16 +289,16 @@ function analyzeDaySchedule(day) {
       if (prev.endMins !== null) {
         const gap = cur.startMins - prev.endMins;
         if (gap >= 0 && gap <= 25) {
-          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(gap)} gap after "${prev.item.title}"${distSuffix}`);
+          addWarning(cur.item.id, "warm", `${formatShortDuration(gap)} gap after "${prev.item.title}"${distSuffix}`);
         } else if (gap > 25 && gap <= 60 && distKm !== null && distKm >= 4) {
-          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(gap)} gap${distSuffix}`);
+          addWarning(cur.item.id, "warm", `${formatShortDuration(gap)} gap${distSuffix}`);
         }
       } else {
         const delta = cur.startMins - prev.startMins;
         if (delta > 0 && delta <= 25) {
-          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(delta)} after "${prev.item.title}"${distSuffix}`);
+          addWarning(cur.item.id, "warm", `${formatShortDuration(delta)} after "${prev.item.title}"${distSuffix}`);
         } else if (delta > 25 && delta <= 45 && distKm !== null && distKm >= 4) {
-          addWarning(cur.item.id, "warm", `⏱ ${formatShortDuration(delta)} after "${prev.item.title}"${distSuffix}`);
+          addWarning(cur.item.id, "warm", `${formatShortDuration(delta)} after "${prev.item.title}"${distSuffix}`);
         }
       }
     }
@@ -344,10 +336,10 @@ function analyzeDaySchedule(day) {
       const itStart = entry.startMins;
       const itEnd = entry.endMins !== null ? entry.endMins : itStart + 60;
       if (itStart < trEnd && itEnd > trStart) {
-        addWarning(entry.item.id, "danger", `⚠ Conflicts with ${tr.title} (${trTimeLabel})`);
+        addWarning(entry.item.id, "danger", `Conflicts with ${tr.title} (${trTimeLabel})`);
       } else if (!isArrivalDay && mode === "flight" && itEnd <= trStart && (trStart - itEnd) < 60) {
         const beforeGap = trStart - itEnd;
-        addWarning(entry.item.id, "warm", `⏱ Ends ${formatShortDuration(beforeGap)} before ${tr.title} (${det.depart_time})`);
+        addWarning(entry.item.id, "warm", `Ends ${formatShortDuration(beforeGap)} before ${tr.title} (${det.depart_time})`);
       }
     }
   }
@@ -717,12 +709,12 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
           : null,
         el("button", {
           type: "button",
-          className: "ghost-btn small btn-ai",
+          className: "btn btn-ai btn-sm",
           onClick: toggleItemAsk,
         }, makeRobotIcon(), el("span", { textContent: "Ask AI" })),
         el("button", {
           type: "button",
-          className: "ghost-btn small",
+          className: "btn btn-sm",
           textContent: item.day_date || item.day_index !== null ? "Edit" : "Schedule / Book",
           "aria-label": `${item.day_date || item.day_index !== null ? "Edit" : "Schedule / Book"} ${item.title}`,
           onClick: () => callbacks.openScheduleDialog(item),
@@ -745,7 +737,7 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
     card.append(
       el("div", { className: "sched-warnings-row" },
         ...warnings.map((w) =>
-          el("span", { className: `sched-warning-chip ${w.tone}`, textContent: w.text }),
+          el("span", { className: `sched-warning-chip ${w.tone}` }, tbIcon("alert", "sm"), el("span", { textContent: w.text })),
         ),
       ),
     );
@@ -769,15 +761,14 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
         className: "tag-chip",
         href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(item.attachment_filename)}`,
         target: "_blank",
-        textContent: `📎 ${item.attachment_filename}`,
-      }),
+      }, tbIcon("download", "sm"), el("span", { textContent: item.attachment_filename })),
     );
   }
   // Quick Move-to-Day dropdown for unscheduled ideas or quick rescheduling
   if (days.length) {
     const moveSel = el("select", {
+      className: "sched-move-select",
       "aria-label": "Move to day",
-      style: "font-size:0.78rem;padding:0.15rem 0.35rem;border-radius:6px;border:1px solid var(--border);background:var(--surface);color:var(--text)",
       onChange: (ev) => {
         const val = ev.target.value;
         if (!val) return;
@@ -864,7 +855,7 @@ function renderScheduleItemCard(item, { user, trip, days, callbacks, reorderCont
         },
       },
         input,
-        el("button", { type: "submit", className: "ghost-btn small", textContent: "Post" }),
+        el("button", { type: "submit", className: "btn btn-sm", textContent: "Post" }),
       ),
     );
     card.append(box);
@@ -977,19 +968,18 @@ export function renderScheduleStage(container, state, callbacks) {
   const schedMoreBtn = el("button", {
     id: "sched-more-btn",
     type: "button",
-    className: "icon-btn sched-more-btn",
+    className: "btn-icon sched-more-btn",
     popovertarget: schedMorePopoverId,
     "aria-label": "More schedule tools and exports",
     title: "Generate board, checklist, copy itinerary, or export .ics",
-    textContent: "⋯",
-  });
+  }, tbIcon("more"));
   const schedMorePopover = el("div", {
     id: schedMorePopoverId,
     className: "suite-popover sched-more-popover",
     popover: "auto",
     "aria-label": "Schedule tools and exports",
   },
-    el("div", { className: "suite-popover-header", textContent: "Schedule Tools" }),
+    el("div", { className: "suite-label", textContent: "Schedule Tools" }),
     el("button", {
       type: "button",
       className: "sched-popover-item btn-ai-item",
@@ -1001,12 +991,11 @@ export function renderScheduleStage(container, state, callbacks) {
     el("button", {
       type: "button",
       className: "sched-popover-item",
-      textContent: "☑ Prep & Packing Checklist",
       onClick: () => {
         closeSchedPopover();
         callbacks.openGenerateArtifact({ stage: "schedule", templateType: "prep_checklist" });
       },
-    }),
+    }, tbIcon("check", "sm"), el("span", { textContent: "Prep & Packing Checklist" })),
     el("div", { className: "sched-popover-divider" }),
     el("button", {
       type: "button",
@@ -1058,12 +1047,12 @@ export function renderScheduleStage(container, state, callbacks) {
       el("div", { className: "stage-header-actions schedule-primary-actions" },
         el("button", {
           type: "button",
-          className: "primary-btn small",
+          className: "btn btn-primary btn-sm",
           textContent: "+ Add Activity",
           onClick: () => callbacks.openScheduleDialog(null),
         }),
         el("a", {
-          className: "ghost-btn small pocket-plan-cta",
+          className: "btn btn-sm pocket-plan-cta",
           href: `/plan/${encodeURIComponent(trip.id)}`,
         }, el("span", { textContent: "Pocket /plan" }), makeUiIcon("arrow-up-right")),
         schedMoreBtn,
@@ -1109,12 +1098,12 @@ export function renderScheduleStage(container, state, callbacks) {
   const readinessStrip = el("nav", { className: "readiness-strip", "aria-label": "Pre-trip readiness summary" });
   if (timing) {
     const tone = timing.mode === "active" ? "accent" : (timing.mode === "upcoming" ? "accent" : "ok");
+    const timingIcon = timing.mode === "active" ? "pin" : (timing.mode === "upcoming" ? "info" : "check");
     readinessStrip.append(
       el("button", {
         type: "button",
         className: `readiness-pill num ${tone}`,
         title: timing.longLabel,
-        textContent: timing.mode === "active" ? `📍 ${timing.longLabel}` : (timing.mode === "upcoming" ? `🕒 ${timing.label}` : `✓ ${timing.label}`),
         onClick: () => {
           callbacks.setScheduleSubTab("timeline");
           if (timing.todayDay) {
@@ -1125,14 +1114,13 @@ export function renderScheduleStage(container, state, callbacks) {
             }, 30);
           }
         },
-      }),
+      }, tbIcon(timingIcon, "sm"), el("span", { textContent: timing.mode === "active" ? timing.longLabel : timing.label })),
     );
   } else if (legs.length) {
     readinessStrip.append(
       el("button", {
         type: "button",
         className: "readiness-pill warm",
-        textContent: "📅 Set Trip Dates",
         onClick: () => {
           const disc = container.querySelector(".shift-dates-disclosure");
           if (disc) disc.open = true;
@@ -1140,7 +1128,7 @@ export function renderScheduleStage(container, state, callbacks) {
           if (inp) inp.focus();
           else if (isAdmin) callbacks.openLegDialog(legs[0]);
         },
-      }),
+      }, tbIcon("plus", "sm"), el("span", { textContent: "Set Trip Dates" })),
     );
   }
 
@@ -1152,11 +1140,15 @@ export function renderScheduleStage(container, state, callbacks) {
         title: missingStayLegs.length
           ? `Missing stays: ${missingStayLegs.map((l) => l.name).join(", ")}`
           : "All trip stops have a locked stay",
-        textContent: missingStayLegs.length
-          ? `🏨 ${missingStayLegs.length} Stop${missingStayLegs.length === 1 ? "" : "s"} Missing Stay`
-          : `🏨 Stays Locked (${legs.length}/${legs.length})`,
         onClick: () => callbacks.goToStage?.("accommodations"),
-      }),
+      },
+        tbIcon(missingStayLegs.length ? "alert" : "bookmark", "sm"),
+        el("span", {
+          textContent: missingStayLegs.length
+            ? `${missingStayLegs.length} Stop${missingStayLegs.length === 1 ? "" : "s"} Missing Stay`
+            : `Stays Locked (${legs.length}/${legs.length})`,
+        }),
+      ),
     );
   }
 
@@ -1167,7 +1159,6 @@ export function renderScheduleStage(container, state, callbacks) {
       title: totalToBook
         ? `${toBookDecs.length} decision(s) + ${toBookSched.length} schedule item(s) marked to book`
         : "Nothing marked To Book",
-      textContent: totalToBook ? `📋 ${totalToBook} To Book` : "✓ 0 To Book",
       onClick: () => {
         if (toBookSched.length > 0) {
           const anyOnTimeline = toBookSched.some((it) => it.day_date || it.day_index !== null);
@@ -1180,7 +1171,10 @@ export function renderScheduleStage(container, state, callbacks) {
           callbacks.setScheduleFilter("all");
         }
       },
-    }),
+    },
+      tbIcon(totalToBook ? "alert" : "check", "sm"),
+      el("span", { textContent: totalToBook ? `${totalToBook} To Book` : "0 To Book" }),
+    ),
   );
 
   if (totalMissingConf > 0) {
@@ -1189,7 +1183,6 @@ export function renderScheduleStage(container, state, callbacks) {
         type: "button",
         className: "readiness-pill num warm",
         title: "Booked items without a confirmation code yet — click to add",
-        textContent: `🔑 ${totalMissingConf} Missing Ref`,
         onClick: () => {
           if (missingConfSched.length > 0) {
             callbacks.openScheduleDialog(missingConfSched[0]);
@@ -1198,7 +1191,7 @@ export function renderScheduleStage(container, state, callbacks) {
             else callbacks.goToStage?.(missingConfDecs[0].stage);
           }
         },
-      }),
+      }, tbIcon("info", "sm"), el("span", { textContent: `${totalMissingConf} Missing Ref` })),
     );
   }
 
@@ -1209,13 +1202,12 @@ export function renderScheduleStage(container, state, callbacks) {
         type: "button",
         className: `readiness-pill num ${prepDoneAll ? "ok" : ""}`,
         title: `Open "${firstIncompleteChecklist?.title || "Prep Checklist"}"`,
-        textContent: `☑ Prep ${prepDone}/${prepTotal}`,
         onClick: () => {
           if (firstIncompleteChecklist) {
             callbacks.setScheduleSubTab(`art:${firstIncompleteChecklist.id}`, firstIncompleteChecklist.id);
           }
         },
-      }),
+      }, tbIcon("check", "sm"), el("span", { textContent: `Prep ${prepDone}/${prepTotal}` })),
     );
   } else {
     readinessStrip.append(
@@ -1271,28 +1263,27 @@ export function renderScheduleStage(container, state, callbacks) {
             }, makeUiIcon("arrow-right"))
           : null,
         isAdmin
-          ? el("button", { type: "button", className: "text-btn", title: "Edit stop", "aria-label": `Edit ${leg.name}`, textContent: "✎", onClick: () => callbacks.openLegDialog(leg) })
+          ? el("button", { type: "button", className: "btn-icon btn-icon-ghost", title: "Edit stop", "aria-label": `Edit ${leg.name}`, onClick: () => callbacks.openLegDialog(leg) }, tbIcon("edit", "sm"))
           : null,
       ),
     );
   });
   if (isAdmin) {
     legBar.append(
-      el("button", { type: "button", className: "ghost-btn small", textContent: "+ Add Stop", onClick: () => callbacks.openLegDialog(null) }),
+      el("button", { type: "button", className: "btn btn-sm", textContent: "+ Add Stop", onClick: () => callbacks.openLegDialog(null) }),
     );
     if (legs.length) {
       const dateInput = el("input", {
         type: "date",
+        className: "shift-date-input",
         value: legs[0]?.start_date || "",
         "aria-label": "Set trip start date",
-        ...NO_AUTOFILL_ATTRS,
-        style: "font-size:0.8rem;padding:0.2rem 0.45rem;border-radius:7px;border:1px solid var(--border);background:var(--surface);color:var(--text)",
       });
       const hasDatedItems = scheduleItems.some((it) => Boolean(it.day_date));
       const shiftItemsCheck = el("input", { type: "checkbox" });
       shiftItemsCheck.checked = hasDatedItems;
       const shiftDisclosure = el("details", { className: "shift-dates-disclosure" },
-        el("summary", { className: "ghost-btn small", textContent: "Shift dates" }),
+        el("summary", { className: "btn btn-sm", textContent: "Shift dates" }),
         el("div", { className: "shift-date-controls" },
           dateInput,
           hasDatedItems
@@ -1300,7 +1291,7 @@ export function renderScheduleStage(container, state, callbacks) {
             : null,
           el("button", {
             type: "button",
-            className: "primary-btn small",
+            className: "btn btn-primary btn-sm",
             textContent: "Apply",
             onClick: () => {
               if (dateInput.value) callbacks.shiftTripStartDate(dateInput.value, hasDatedItems && shiftItemsCheck.checked);
@@ -1348,23 +1339,23 @@ export function renderScheduleStage(container, state, callbacks) {
     el("button", {
       type: "button",
       className: `board-tab ${scheduleSubTab === "map" ? "active" : ""}`,
-      textContent: "🗺 Trip Map",
       onClick: () => callbacks.setScheduleSubTab("map"),
-    }),
+    }, tbIcon("pin", "sm"), el("span", { textContent: "Trip Map" })),
     ...scheduleArtifacts.map((art) => {
-      const prefix = art.template_type === "prep_checklist" ? "☑ " : "";
-      let tabLabel = `${prefix}${art.title}`;
+      let tabLabel = art.title;
       if (art.template_type === "activity_food_shortlist" && (art.data?.options || []).length) {
         const rem = countUnscheduledShortlistOptions(art, scheduleItems);
-        tabLabel = `${art.title} (${rem ? `${rem}` : "✓"})`;
+        tabLabel = `${art.title} (${rem ? `${rem}` : "Done"})`;
       }
       return el("button", {
         type: "button",
         className: `board-tab ${scheduleSubTab === `art:${art.id}` ? "active" : ""}`,
         title: art.title,
-        textContent: tabLabel,
         onClick: () => callbacks.setScheduleSubTab(`art:${art.id}`, art.id),
-      });
+      },
+        art.template_type === "prep_checklist" ? tbIcon("check", "sm") : null,
+        el("span", { textContent: tabLabel }),
+      );
     }),
   );
   container.append(subTabs);
@@ -1435,16 +1426,14 @@ export function renderScheduleStage(container, state, callbacks) {
         type: "button",
         className: `filter-pill ${scheduleMapShowStays ? "active" : ""}`,
         "aria-pressed": String(Boolean(scheduleMapShowStays)),
-        textContent: "🏨 Stays",
         onClick: () => callbacks.setScheduleMapOptions?.({ showStays: !scheduleMapShowStays }),
-      }),
+      }, tbIcon("bookmark", "sm"), el("span", { textContent: "Stays" })),
       el("button", {
         type: "button",
         className: `filter-pill ${scheduleMapShowIdeas ? "active" : ""}`,
         "aria-pressed": String(Boolean(scheduleMapShowIdeas)),
-        textContent: `💡 Ideas (${ideasPool.length})`,
         onClick: () => callbacks.setScheduleMapOptions?.({ showIdeas: !scheduleMapShowIdeas }),
-      }),
+      }, tbIcon("pin", "sm"), el("span", { textContent: `Ideas (${ideasPool.length})` })),
     );
 
     controlsCard.append(dayFilterRow, toggleRow);
@@ -1472,7 +1461,7 @@ export function renderScheduleStage(container, state, callbacks) {
             ),
             activeSum.routeUrl
               ? el("a", {
-                  className: "primary-btn small",
+                  className: "btn btn-primary btn-sm",
                   href: activeSum.routeUrl,
                   target: "_blank",
                   rel: "noopener noreferrer",
@@ -1558,11 +1547,10 @@ export function renderScheduleStage(container, state, callbacks) {
       placeholder: "Quick add: Day 2 7:30pm dinner at Osteria booked #ABC $120",
       "aria-label": "Quick add schedule item in natural language",
       maxlength: 240,
-      ...NO_AUTOFILL_ATTRS,
     });
     const quickPreview = el("div", { className: "quick-add-preview", hidden: true });
-    const quickSaveBtn = el("button", { type: "submit", className: "primary-btn small", textContent: "Quick Add", disabled: true });
-    const quickEditBtn = el("button", { type: "button", className: "ghost-btn small", textContent: "Edit details", disabled: true, hidden: true });
+    const quickSaveBtn = el("button", { type: "submit", className: "btn btn-primary btn-sm", textContent: "Quick Add", disabled: true });
+    const quickEditBtn = el("button", { type: "button", className: "btn btn-sm", textContent: "Edit details", disabled: true, hidden: true });
 
     const renderQuickPreview = () => {
       const parsed = parseScheduleQuickAdd(quickInput.value, days);
@@ -1765,7 +1753,8 @@ export function renderScheduleStage(container, state, callbacks) {
       for (const s of day.stays) {
         ctx.append(
           el("span", { className: "day-context-entry" },
-            el("span", { textContent: `🏨 ${s.title}` }),
+            tbIcon("bookmark", "sm"),
+            el("span", { textContent: `Stay: ${s.title}` }),
             s.confirmation_code
               ? makeCopyTagButton({
                   value: s.confirmation_code,
@@ -1779,14 +1768,15 @@ export function renderScheduleStage(container, state, callbacks) {
         );
       }
     } else {
-      ctx.append(el("span", { textContent: "🏨 No accommodation locked for this stop yet" }));
+      ctx.append(el("span", { className: "day-context-entry" }, tbIcon("bookmark", "sm"), el("span", { textContent: "No accommodation locked for this stop yet" })));
     }
     for (const tr of day.transit || []) {
       const det = tr.details || {};
       const tInfo = det.depart_time ? ` (${det.depart_time}${det.arrive_time ? `→${det.arrive_time}` : ""})` : "";
       ctx.append(
         el("span", { className: "day-context-entry" },
-          el("span", { textContent: `✈️ ${tr.title}${tInfo}` }),
+          tbIcon("pin", "sm"),
+          el("span", { textContent: `Transit: ${tr.title}${tInfo}` }),
           tr.confirmation_code
             ? makeCopyTagButton({
                 value: tr.confirmation_code,
@@ -1833,30 +1823,29 @@ export function renderScheduleStage(container, state, callbacks) {
           el("strong", { textContent: dayTitle }),
           el("span", { className: "tag-chip ok", textContent: locBadge }),
           dayAnalysis.conflictCount > 0
-            ? el("span", { className: "tag-chip danger num", textContent: `⚠ ${dayAnalysis.conflictCount} Conflict${dayAnalysis.conflictCount === 1 ? "" : "s"}` })
+            ? el("span", { className: "tag-chip danger num" }, tbIcon("alert", "sm"), el("span", { textContent: `${dayAnalysis.conflictCount} Conflict${dayAnalysis.conflictCount === 1 ? "" : "s"}` }))
             : null,
           dayAnalysis.gapCount > 0
-            ? el("span", { className: "tag-chip warm num", textContent: `⏱ ${dayAnalysis.gapCount} Tight Gap${dayAnalysis.gapCount === 1 ? "" : "s"}` })
+            ? el("span", { className: "tag-chip warm num" }, tbIcon("alert", "sm"), el("span", { textContent: `${dayAnalysis.gapCount} Tight Gap${dayAnalysis.gapCount === 1 ? "" : "s"}` }))
             : null,
         ),
         el("div", { className: "option-actions" },
           dayAnalysis.isOutOfTimeOrder && scheduleFilter === "all"
             ? el("button", {
                 type: "button",
-                className: "ghost-btn small sort-time-btn",
+                className: "btn btn-sm sort-time-btn",
                 title: "Items on this day are out of start-time order — click to sort chronologically",
-                textContent: "⇅ Sort day by time",
                 onClick: () => callbacks.reorderScheduleItems(dayAnalysis.sortedIds),
-              })
+              }, tbIcon("filter", "sm"), el("span", { textContent: "Sort day by time" }))
             : null,
           el("button", {
             type: "button",
-            className: "ghost-btn small btn-ai",
+            className: "btn btn-ai btn-sm",
             onClick: () => callbacks.suggestForDay(day),
           }, makeRobotIcon(), el("span", { textContent: "Suggest for Day" })),
           el("button", {
             type: "button",
-            className: "ghost-btn small",
+            className: "btn btn-sm",
             textContent: "+ Add",
             onClick: () => callbacks.openScheduleDialog({
               day_date: day.day_date,

@@ -347,6 +347,8 @@ class Database:
                     title TEXT NOT NULL,
                     summary TEXT NOT NULL DEFAULT '',
                     payload_json TEXT NOT NULL DEFAULT '{}',
+                    undo_payload_json TEXT NOT NULL DEFAULT '',
+                    meta_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'pending',
                     applied_at TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL
@@ -376,6 +378,11 @@ class Database:
             chk_cols = {r["name"] for r in conn.execute("PRAGMA table_info(move_checklist)").fetchall()}
             if "due_date" not in chk_cols:
                 conn.execute("ALTER TABLE move_checklist ADD COLUMN due_date TEXT NOT NULL DEFAULT ''")
+            prop_cols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_proposals)").fetchall()}
+            if "undo_payload_json" not in prop_cols:
+                conn.execute("ALTER TABLE chat_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
+            if "meta_json" not in prop_cols:
+                conn.execute("ALTER TABLE chat_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
 
     # ── Users ─────────────────────────────────────────────────────────────────
 
@@ -509,6 +516,45 @@ class Database:
                 conn.execute(f"UPDATE tax_profiles SET {', '.join(sets)} WHERE id = ?", vals)
         return self.get_or_create_profile(user_id, tax_year)
 
+    def restore_profile(self, user_id: str, tax_year: int, snapshot: dict[str, Any]) -> dict[str, Any]:
+        prof = self.get_or_create_profile(user_id, tax_year)
+        fields = (
+            "filing_status",
+            "residency_mode",
+            "nyc_resident",
+            "move_date",
+            "ca_days",
+            "ny_days",
+            "prior_year_fed_agi",
+            "prior_year_fed_tax",
+            "prior_year_ca_tax",
+            "prior_year_ny_tax",
+            "capital_loss_carryforward_usd",
+            "charitable_carryforward_usd",
+            "nyc_pied_a_terre_enabled",
+            "nyc_property_class",
+            "nyc_dof_market_value_usd",
+            "nyc_exempt_reason",
+            "tax_notes",
+            "is_sample",
+        )
+        sets: list[str] = []
+        vals: list[Any] = []
+        for k in fields:
+            if k not in snapshot:
+                continue
+            v = snapshot[k]
+            if k in {"nyc_resident", "nyc_pied_a_terre_enabled", "is_sample"}:
+                v = 1 if bool(v) else 0
+            sets.append(f"{k} = ?")
+            vals.append(v)
+        if sets:
+            sets.append("updated_at = ?")
+            vals.extend([str(snapshot.get("updated_at") or utc_now_iso()), prof["id"]])
+            with self._conn() as conn:
+                conn.execute(f"UPDATE tax_profiles SET {', '.join(sets)} WHERE id = ?", vals)
+        return self.get_or_create_profile(user_id, tax_year)
+
     def list_available_years(self, user_id: str) -> list[int]:
         with self._conn() as conn:
             rows = conn.execute(
@@ -623,6 +669,56 @@ class Database:
             cur = conn.execute("DELETE FROM income_items WHERE id = ? AND user_id = ?", (item_id, user_id))
             return cur.rowcount > 0
 
+    def get_income(self, user_id: str, item_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM income_items WHERE id = ? AND user_id = ?",
+                (item_id, user_id),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
+
+    def restore_income(self, user_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        iid = str(snapshot.get("id") or new_id("inc"))
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO income_items (
+                    id, user_id, tax_year, category, label, payer, amount_usd,
+                    fed_withheld_usd, ca_withheld_usd, ny_withheld_usd, nyc_withheld_usd,
+                    state_source, event_date, source_doc_id, memo, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    iid,
+                    user_id,
+                    int(snapshot.get("tax_year") or 2026),
+                    str(snapshot.get("category") or "other"),
+                    str(snapshot.get("label") or "Income")[:140],
+                    str(snapshot.get("payer") or "")[:100],
+                    round(float(snapshot.get("amount_usd") or 0.0), 2),
+                    round(max(0.0, float(snapshot.get("fed_withheld_usd") or 0.0)), 2),
+                    round(max(0.0, float(snapshot.get("ca_withheld_usd") or 0.0)), 2),
+                    round(max(0.0, float(snapshot.get("ny_withheld_usd") or 0.0)), 2),
+                    round(max(0.0, float(snapshot.get("nyc_withheld_usd") or 0.0)), 2),
+                    str(snapshot.get("state_source") or "auto"),
+                    str(snapshot.get("event_date") or "")[:10],
+                    str(snapshot.get("source_doc_id") or ""),
+                    str(snapshot.get("memo") or "")[:400],
+                    1 if snapshot.get("is_sample") else 0,
+                    str(snapshot.get("created_at") or now),
+                    str(snapshot.get("updated_at") or now),
+                ),
+            )
+            row = conn.execute("SELECT * FROM income_items WHERE id = ?", (iid,)).fetchone()
+        d = dict(row)
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
+
     # ── Deductions ────────────────────────────────────────────────────────────
 
     def list_deductions(self, user_id: str, tax_year: int) -> list[dict[str, Any]]:
@@ -723,6 +819,57 @@ class Database:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM deduction_items WHERE id = ? AND user_id = ?", (item_id, user_id))
             return cur.rowcount > 0
+
+    def get_deduction(self, user_id: str, item_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM deduction_items WHERE id = ? AND user_id = ?",
+                (item_id, user_id),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["receipt_verified"] = bool(d.get("receipt_verified"))
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
+
+    def restore_deduction(self, user_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        did = str(snapshot.get("id") or new_id("ded"))
+        cb = snapshot.get("cost_basis_usd")
+        cb_val = round(max(0.0, float(cb)), 2) if cb not in (None, "") else None
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO deduction_items (
+                    id, user_id, tax_year, category, label, recipient, amount_usd,
+                    cost_basis_usd, event_date, receipt_verified, source_origin, memo,
+                    is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    did,
+                    user_id,
+                    int(snapshot.get("tax_year") or 2026),
+                    str(snapshot.get("category") or "other_itemized"),
+                    str(snapshot.get("label") or "Deduction")[:140],
+                    str(snapshot.get("recipient") or "")[:100],
+                    round(max(0.0, float(snapshot.get("amount_usd") or 0.0)), 2),
+                    cb_val,
+                    str(snapshot.get("event_date") or "")[:10],
+                    1 if snapshot.get("receipt_verified") else 0,
+                    str(snapshot.get("source_origin") or "manual")[:32],
+                    str(snapshot.get("memo") or "")[:400],
+                    1 if snapshot.get("is_sample") else 0,
+                    str(snapshot.get("created_at") or now),
+                    str(snapshot.get("updated_at") or now),
+                ),
+            )
+            row = conn.execute("SELECT * FROM deduction_items WHERE id = ?", (did,)).fetchone()
+        d = dict(row)
+        d["receipt_verified"] = bool(d.get("receipt_verified"))
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
 
     def replace_bridge_deductions(self, user_id: str, tax_year: int, origin: str, items: list[dict[str, Any]]) -> int:
         with self._conn() as conn:
@@ -850,6 +997,49 @@ class Database:
         with self._conn() as conn:
             cur = conn.execute("DELETE FROM tax_payments WHERE id = ? AND user_id = ?", (payment_id, user_id))
             return cur.rowcount > 0
+
+    def get_payment(self, user_id: str, payment_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM tax_payments WHERE id = ? AND user_id = ?",
+                (payment_id, user_id),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
+
+    def restore_payment(self, user_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        pid = str(snapshot.get("id") or new_id("pay"))
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO tax_payments (
+                    id, user_id, tax_year, jurisdiction, payment_type, pay_date,
+                    amount_usd, memo, source_origin, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pid,
+                    user_id,
+                    int(snapshot.get("tax_year") or 2026),
+                    str(snapshot.get("jurisdiction") or "federal").lower(),
+                    str(snapshot.get("payment_type") or "estimated_q1").lower(),
+                    str(snapshot.get("pay_date") or "")[:10],
+                    round(max(0.0, float(snapshot.get("amount_usd") or 0.0)), 2),
+                    str(snapshot.get("memo") or "")[:300],
+                    str(snapshot.get("source_origin") or "manual")[:32],
+                    1 if snapshot.get("is_sample") else 0,
+                    str(snapshot.get("created_at") or now),
+                    str(snapshot.get("updated_at") or now),
+                ),
+            )
+            row = conn.execute("SELECT * FROM tax_payments WHERE id = ?", (pid,)).fetchone()
+        d = dict(row)
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
 
     def replace_bridge_payments(self, user_id: str, tax_year: int, origin: str, items: list[dict[str, Any]]) -> int:
         with self._conn() as conn:
@@ -1043,6 +1233,54 @@ class Database:
             cur = conn.execute("DELETE FROM side_entities WHERE id = ? AND user_id = ?", (entity_id, user_id))
             return cur.rowcount > 0
 
+    def get_side_entity(self, user_id: str, entity_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM side_entities WHERE id = ? AND user_id = ?",
+                (entity_id, user_id),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["ca_nexus"] = bool(d.get("ca_nexus"))
+        d["ny_nexus"] = bool(d.get("ny_nexus"))
+        d["is_sample"] = bool(d.get("is_sample"))
+        return d
+
+    def restore_side_entity(self, user_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        eid = str(snapshot.get("id") or new_id("ent"))
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO side_entities (
+                    id, user_id, name, entity_type, formation_state, ca_nexus, ny_nexus,
+                    tax_treatment, gross_revenue_usd, expenses_usd, ca_568_status,
+                    ca_sos_cancelled_date, renewal_due_date, notes, is_sample, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    eid,
+                    user_id,
+                    str(snapshot.get("name") or "Hobby LLC")[:120],
+                    str(snapshot.get("entity_type") or "single_member_llc"),
+                    str(snapshot.get("formation_state") or "CA")[:20],
+                    1 if snapshot.get("ca_nexus", True) else 0,
+                    1 if snapshot.get("ny_nexus", False) else 0,
+                    str(snapshot.get("tax_treatment") or "hobby_unreported"),
+                    round(max(0.0, float(snapshot.get("gross_revenue_usd") or 0.0)), 2),
+                    round(max(0.0, float(snapshot.get("expenses_usd") or 0.0)), 2),
+                    str(snapshot.get("ca_568_status") or "pending"),
+                    str(snapshot.get("ca_sos_cancelled_date") or "")[:10],
+                    str(snapshot.get("renewal_due_date") or "")[:10],
+                    str(snapshot.get("notes") or "")[:600],
+                    1 if snapshot.get("is_sample") else 0,
+                    str(snapshot.get("created_at") or now),
+                    str(snapshot.get("updated_at") or now),
+                ),
+            )
+        return self.get_side_entity(user_id, eid) or {}
+
     # ── Move Checklist ────────────────────────────────────────────────────────
 
     def list_move_checklist(self, user_id: str) -> list[dict[str, Any]]:
@@ -1152,6 +1390,51 @@ class Database:
                 (user_id, step_ref, step_ref),
             )
             return cur.rowcount > 0
+
+    def get_move_step(self, user_id: str, step_ref: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            self._ensure_move_checklist_in_tx(conn, user_id, utc_now_iso())
+            row = conn.execute(
+                "SELECT * FROM move_checklist WHERE user_id = ? AND (id = ? OR step_key = ?)",
+                (user_id, step_ref, step_ref),
+            ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        d["completed"] = bool(d.get("completed"))
+        d["is_sample"] = bool(d.get("is_sample"))
+        d["due_date"] = str(d.get("due_date") or "")[:10]
+        return d
+
+    def restore_move_step(self, user_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        cid = str(snapshot.get("id") or new_id("chk"))
+        step_key = str(snapshot.get("step_key") or f"custom_{cid[-8:]}")[:60]
+        with self._conn() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO move_checklist (
+                    id, user_id, step_key, category, title, detail, due_date,
+                    completed, completed_date, notes, sort_order, is_sample, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    cid,
+                    user_id,
+                    step_key,
+                    str(snapshot.get("category") or "domicile")[:40],
+                    str(snapshot.get("title") or "Tax Action Item")[:160],
+                    str(snapshot.get("detail") or "")[:500],
+                    str(snapshot.get("due_date") or "")[:10],
+                    1 if snapshot.get("completed") else 0,
+                    str(snapshot.get("completed_date") or "")[:10],
+                    str(snapshot.get("notes") or "")[:500],
+                    int(snapshot.get("sort_order") or 20),
+                    1 if snapshot.get("is_sample") else 0,
+                    str(snapshot.get("updated_at") or now),
+                ),
+            )
+        return self.get_move_step(user_id, cid) or {}
 
     # ── Scenarios ─────────────────────────────────────────────────────────────
 
@@ -1277,39 +1560,78 @@ class Database:
             "proposals": [],
         }
 
+    @staticmethod
+    def _deserialize_proposal(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        try:
+            d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
+        except json.JSONDecodeError:
+            d["payload"] = {}
+        raw_undo = d.pop("undo_payload_json", "") or ""
+        if raw_undo:
+            try:
+                parsed_undo = json.loads(raw_undo)
+                d["undo_payload"] = parsed_undo if isinstance(parsed_undo, dict) else None
+            except json.JSONDecodeError:
+                d["undo_payload"] = None
+        else:
+            d["undo_payload"] = None
+        try:
+            parsed_meta = json.loads(d.pop("meta_json", "{}") or "{}")
+            d["meta"] = parsed_meta if isinstance(parsed_meta, dict) else {}
+        except json.JSONDecodeError:
+            d["meta"] = {}
+        action = str(d.get("proposal_type") or "")
+        d["action"] = action
+        d["applied_at"] = d.get("applied_at") or None
+        return d
+
     def create_chat_proposal(
         self,
         user_id: str,
         thread_id: str,
         message_id: str,
         *,
-        proposal_type: str,
+        proposal_type: str = "",
+        action: str = "",
         title: str,
-        summary: str,
-        payload: dict[str, Any],
+        summary: str = "",
+        payload: dict[str, Any] | None = None,
+        undo_payload: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+        proposal_id: str | None = None,
     ) -> dict[str, Any]:
         now = utc_now_iso()
-        pid = new_id("prp")
+        pid = (proposal_id or "").strip() or new_id("prp")
+        resolved_action = (action or proposal_type or "").strip()
+        clean_payload = dict(payload or {})
+        clean_meta = dict(meta or {})
+        undo_json = json.dumps(undo_payload) if isinstance(undo_payload, dict) else ""
         with self._conn() as conn:
             conn.execute(
                 """
-                INSERT INTO chat_proposals (id, thread_id, message_id, user_id, proposal_type, title, summary, payload_json, status, applied_at, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?)
+                INSERT INTO chat_proposals (
+                    id, thread_id, message_id, user_id, proposal_type, title, summary,
+                    payload_json, undo_payload_json, meta_json, status, applied_at, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '', ?)
                 """,
-                (pid, thread_id, message_id, user_id, proposal_type, title[:140], summary[:400], json.dumps(payload), now),
+                (
+                    pid,
+                    thread_id,
+                    message_id,
+                    user_id,
+                    resolved_action,
+                    title[:160],
+                    summary[:400],
+                    json.dumps(clean_payload),
+                    undo_json,
+                    json.dumps(clean_meta),
+                    now,
+                ),
             )
-        return {
-            "id": pid,
-            "thread_id": thread_id,
-            "message_id": message_id,
-            "proposal_type": proposal_type,
-            "title": title[:140],
-            "summary": summary[:400],
-            "payload": payload,
-            "status": "pending",
-            "applied_at": "",
-            "created_at": now,
-        }
+            row = conn.execute("SELECT * FROM chat_proposals WHERE id = ?", (pid,)).fetchone()
+        return self._deserialize_proposal(row)
 
     def list_thread_messages(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
         with self._conn() as conn:
@@ -1323,11 +1645,7 @@ class Database:
             ).fetchall()
         props_by_msg: dict[str, list[dict[str, Any]]] = {}
         for p in props:
-            pd = dict(p)
-            try:
-                pd["payload"] = json.loads(pd.pop("payload_json", "{}") or "{}")
-            except json.JSONDecodeError:
-                pd["payload"] = {}
+            pd = self._deserialize_proposal(p)
             props_by_msg.setdefault(pd["message_id"], []).append(pd)
         out = []
         for m in msgs:
@@ -1352,12 +1670,46 @@ class Database:
             ).fetchone()
         if not row:
             return None
-        d = dict(row)
-        try:
-            d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
-        except json.JSONDecodeError:
-            d["payload"] = {}
-        return d
+        return self._deserialize_proposal(row)
+
+    def list_proposals_by_ids(self, user_id: str, proposal_ids: list[str]) -> list[dict[str, Any]]:
+        clean_ids = [str(pid).strip() for pid in proposal_ids if str(pid).strip()]
+        if not clean_ids:
+            return []
+        placeholders = ",".join("?" for _ in clean_ids)
+        with self._conn() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM chat_proposals WHERE user_id = ? AND id IN ({placeholders})",
+                [user_id, *clean_ids],
+            ).fetchall()
+        by_id = {r["id"]: self._deserialize_proposal(r) for r in rows}
+        return [by_id[pid] for pid in clean_ids if pid in by_id]
+
+    def update_proposal_state(
+        self,
+        user_id: str,
+        proposal_id: str,
+        *,
+        status: str,
+        applied_at: str | None = None,
+        undo_payload: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        applied_str = str(applied_at or "")
+        undo_json = json.dumps(undo_payload) if isinstance(undo_payload, dict) else ""
+        meta_json = json.dumps(meta or {})
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                UPDATE chat_proposals
+                SET status = ?, applied_at = ?, undo_payload_json = ?, meta_json = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (status, applied_str, undo_json, meta_json, proposal_id, user_id),
+            )
+            if cur.rowcount == 0:
+                return None
+        return self.get_proposal(user_id, proposal_id)
 
     def mark_proposal_status(self, user_id: str, proposal_id: str, status: str) -> dict[str, Any] | None:
         now = utc_now_iso() if status == "applied" else ""

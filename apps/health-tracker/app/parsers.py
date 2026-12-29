@@ -6,8 +6,6 @@ import re
 from datetime import datetime, timedelta
 from typing import Any
 
-from pypdf import PdfReader
-
 from app import tz as _tz_mod
 
 _JSON_OBJ_FENCE_RE = re.compile(r"```(?:json)?\s*\n(\{.*?\})\n```", re.DOTALL)
@@ -129,6 +127,10 @@ def scrub_lab_text(raw: str) -> str:
 
 
 def extract_pdf_text(data: bytes, max_chars: int = 24000) -> str:
+    try:
+        from pypdf import PdfReader
+    except ImportError as exc:
+        raise RuntimeError("PDF text extraction requires 'pypdf' to be installed in the app environment.") from exc
     reader = PdfReader(io.BytesIO(data))
     parts: list[str] = []
     total = 0

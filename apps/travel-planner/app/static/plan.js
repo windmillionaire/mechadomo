@@ -1,3 +1,4 @@
+import { showToast as sharedShowToast, tbIcon } from "toolbox-ui";
 import {
   currentLocalMinutes,
   currentMinutesInTz,
@@ -13,7 +14,7 @@ import {
   resolveActiveTripTimezone,
   syncTimezoneCookie,
   tzHeaders,
-} from "/static/dates.js?v=17";
+} from "./dates.js";
 import {
   buildItineraryDigest,
   copyText,
@@ -27,7 +28,7 @@ import {
   googleMapsSearchUrl,
   haversineKm,
   makeUiIcon,
-} from "/static/travel_utils.js?v=17";
+} from "./travel_utils.js";
 
 const BOOT = JSON.parse(document.getElementById("plan-boot")?.textContent || "{}");
 const LOCAL_INDEX_KEY = "travel_offline_saved_trips_v1";
@@ -47,23 +48,12 @@ const icsLink = document.getElementById("plan-ics-link");
 const tripSwitcher = document.getElementById("plan-trip-switcher");
 const wakeLink = document.getElementById("wake-sync-link");
 const printBtn = document.getElementById("print-btn");
-const toastEl = document.getElementById("plan-toast");
 
 let currentPlan = null;
-let toastTimer = null;
-let lastToastMessage = "";
 let stickyObserver = null;
 
-function showToast(msg) {
-  let out = String(msg || "");
-  if (out === lastToastMessage) out += "\u00A0";
-  lastToastMessage = out;
-  toastEl.textContent = out;
-  toastEl.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    toastEl.hidden = true;
-  }, 3200);
+function showToast(msg, tone = "accent") {
+  sharedShowToast(String(msg || ""), { tone, durationMs: 3200 });
 }
 
 function closeMorePopover() {
@@ -124,7 +114,7 @@ function wireMorePopoverFallback() {
 }
 
 function syncStickyHeaderHeight() {
-  const headerH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 50;
+  const headerH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 54;
   const navWrap = document.querySelector(".plan-quick-nav-wrap");
   const navH = navWrap ? Math.round(navWrap.getBoundingClientRect().height) : 0;
   if (headerH > 0) {
@@ -142,7 +132,7 @@ function observeQuickNavStuck(navWrap) {
   const sentinel = document.createElement("div");
   sentinel.style.cssText = "height:1px;margin-top:-1px;pointer-events:none;";
   navWrap.parentElement?.insertBefore(sentinel, navWrap);
-  const headerH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 50;
+  const headerH = headerEl ? Math.round(headerEl.getBoundingClientRect().height) : 54;
   stickyObserver = new IntersectionObserver(
     ([entry]) => {
       navWrap.classList.toggle("is-stuck", !entry.isIntersecting);
@@ -169,6 +159,7 @@ function el(tag, attrs = {}, ...children) {
 }
 
 function makeCopyChip({ value, display, ariaLabel, className = "code-pill copyable-chip", toastLabel = "" }) {
+  const iconWrap = el("span", { className: "copy-chip-icon", "aria-hidden": "true" }, tbIcon("copy", "sm"));
   const btn = el("button", {
     type: "button",
     className,
@@ -176,16 +167,16 @@ function makeCopyChip({ value, display, ariaLabel, className = "code-pill copyab
     "aria-label": ariaLabel || `Copy ${value}`,
   },
     el("span", { className: "copy-chip-text", textContent: display || value }),
-    el("span", { className: "copy-chip-icon", "aria-hidden": "true", textContent: "⧉" }),
+    iconWrap,
   );
   btn.addEventListener("click", async () => {
     const ok = await copyText(value);
     flashCopyButtonState(btn, ok);
-    const icon = btn.querySelector(".copy-chip-icon");
-    if (icon) {
-      flashTemporaryLabel(icon, ok ? "✓" : "!", 1500);
-    }
-    showToast(ok ? `Copied ${toastLabel ? `${toastLabel}: ` : ""}${value}` : "Copy failed — please select and copy manually.");
+    iconWrap.replaceChildren(tbIcon(ok ? "check" : "alert", "sm"));
+    window.setTimeout(() => {
+      if (iconWrap.isConnected) iconWrap.replaceChildren(tbIcon("copy", "sm"));
+    }, 1500);
+    showToast(ok ? `Copied ${toastLabel ? `${toastLabel}: ` : ""}${value}` : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
   });
   return btn;
 }
@@ -207,9 +198,9 @@ function makeCopyAddressButton(addressText, { display = "", label = "address" } 
     flashCopyButtonState(btn, ok);
     const badge = btn.querySelector(".copy-addr-badge");
     if (badge) {
-      flashTemporaryLabel(badge, ok ? "Copied ✓" : "Failed", 1500);
+      flashTemporaryLabel(badge, ok ? "Copied" : "Failed", 1500);
     }
-    showToast(ok ? `Copied ${label}.` : "Copy failed — please select and copy manually.");
+    showToast(ok ? `Copied ${label}.` : "Copy failed — please select and copy manually.", ok ? "ok" : "danger");
   });
   return btn;
 }
@@ -581,7 +572,7 @@ function renderTripIndex(trips, isOffline) {
             ? "No offline trip itineraries have been cached on this device yet. Connect online once and open a trip's /plan page."
             : "No trips yet. Create a trip in the main workspace first.",
         }),
-        el("a", { className: "primary-btn", href: "/", textContent: "Go to Travel Workspace" }),
+        el("a", { className: "btn btn-primary", href: "/", textContent: "Go to Travel Workspace" }),
       ),
     );
     return;
@@ -718,11 +709,11 @@ function renderTripDossier(plan) {
       ),
       el("div", { className: "today-spotlight-actions no-print" },
         nextDirUrl
-          ? el("a", { className: "ghost-btn small", href: nextDirUrl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Directions" }), makeUiIcon("arrow-up-right"))
+          ? el("a", { className: "btn btn-secondary btn-sm", href: nextDirUrl, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Directions" }), makeUiIcon("arrow-up-right"))
           : null,
         el("button", {
           type: "button",
-          className: "primary-btn small",
+          className: "btn btn-primary btn-sm",
           onClick: () => scrollToSection(`plan-day-${todayDay.day_index}`),
         }, el("span", { textContent: `Day ${todayDay.day_index}` }), makeUiIcon("arrow-down")),
       ),
@@ -836,7 +827,7 @@ function renderTripDossier(plan) {
       ].filter(Boolean).join(" · ");
       const flLinks = el("div", { className: "item-links-row" },
         fl.booking_url ? el("a", { className: "quiet-link", href: fl.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
-        fl.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(fl.attachment_filename)}`, target: "_blank", textContent: `📎 ${fl.attachment_filename}` }) : null,
+        fl.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(fl.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: fl.attachment_filename })) : null,
       );
       grid.append(
         el("article", { className: "sub-card" },
@@ -883,7 +874,7 @@ function renderTripDossier(plan) {
       const stayLinks = el("div", { className: "item-links-row" },
         ...placeLinks,
         st.booking_url ? el("a", { className: "quiet-link", href: st.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Booking" }), makeUiIcon("arrow-up-right")) : null,
-        st.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(st.attachment_filename)}`, target: "_blank", textContent: `📎 ${st.attachment_filename}` }) : null,
+        st.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(st.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: st.attachment_filename })) : null,
       );
       grid.append(
         el("article", { className: "sub-card" },
@@ -938,7 +929,8 @@ function renderTripDossier(plan) {
       if (day.stays?.length) {
         for (const s of day.stays) {
           const itemWrap = el("span", { className: "day-context-entry" },
-            el("span", { textContent: `🏨 ${s.title}` }),
+            tbIcon("bookmark", "sm"),
+            el("span", { textContent: `Stay: ${s.title}` }),
             s.confirmation_code
               ? makeCopyChip({
                   value: s.confirmation_code,
@@ -957,7 +949,8 @@ function renderTripDossier(plan) {
           const det = tr.details || {};
           const timePart = det.depart_time ? ` (${det.depart_time}${det.arrive_time ? `→${det.arrive_time}` : ""})` : "";
           const itemWrap = el("span", { className: "day-context-entry" },
-            el("span", { textContent: `✈️ ${tr.title}${timePart}` }),
+            tbIcon("pin", "sm"),
+            el("span", { textContent: `Transit: ${tr.title}${timePart}` }),
             tr.confirmation_code
               ? makeCopyChip({
                   value: tr.confirmation_code,
@@ -998,7 +991,7 @@ function renderTripDossier(plan) {
           const linksEl = el("div", { className: "item-links-row" },
             ...placeLinks,
             it.booking_url ? el("a", { className: "quiet-link", href: it.booking_url, target: "_blank", rel: "noopener noreferrer" }, el("span", { textContent: "Link" }), makeUiIcon("arrow-up-right")) : null,
-            it.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(it.attachment_filename)}`, target: "_blank", textContent: `📎 ${it.attachment_filename}` }) : null,
+            it.attachment_filename ? el("a", { className: "quiet-link", href: `/api/trips/${encodeURIComponent(trip.id)}/uploads/${encodeURIComponent(it.attachment_filename)}`, target: "_blank" }, tbIcon("download", "sm"), el("span", { textContent: it.attachment_filename })) : null,
           );
 
           ul.append(
@@ -1123,7 +1116,7 @@ function renderTripDossier(plan) {
 
     const allDoneNote = el("p", {
       className: "small-text muted",
-      textContent: "All checklist items checked ✓ — turn off 'Hide Checked' to review.",
+      textContent: "All checklist items checked — turn off 'Hide Checked' to review.",
       hidden: true,
     });
 
@@ -1224,8 +1217,7 @@ function renderTripDossier(plan) {
           className: "chip",
           href: u.url,
           target: "_blank",
-          textContent: `📎 ${u.original_name || u.filename}`,
-        }),
+        }, tbIcon("download", "sm"), el("span", { textContent: u.original_name || u.filename })),
       );
     }
     rootEl.append(
@@ -1314,7 +1306,7 @@ async function init() {
           el("section", { className: "card" },
             el("h2", { textContent: "Sign in to load your trips" }),
             el("p", { className: "muted", textContent: "Sign in once on Travel Planner, then open /plan to save itineraries offline on this device." }),
-            el("a", { className: "primary-btn", href: "/", textContent: "Sign In" }),
+            el("a", { className: "btn btn-primary", href: "/", textContent: "Sign In" }),
           ),
         );
         return;
@@ -1341,7 +1333,7 @@ async function init() {
       rootEl.replaceChildren(
         el("section", { className: "card" },
           el("h2", { textContent: "Sign in required" }),
-          el("a", { className: "primary-btn", href: "/", textContent: "Go to Sign In" }),
+          el("a", { className: "btn btn-primary", href: "/", textContent: "Go to Sign In" }),
         ),
       );
       return;
@@ -1367,8 +1359,8 @@ async function init() {
         el("h2", { textContent: "Trip not cached on this device yet" }),
         el("p", { className: "muted", textContent: "Reconnect (or wake the server) and open this page once to store a full offline copy." }),
         el("div", { className: "meta-chips" },
-          el("a", { className: "ghost-btn", href: "/plan", textContent: "View Cached Trips" }),
-          BOOT.wakeOrigin ? el("a", { className: "primary-btn", href: `${BOOT.wakeOrigin}/?next=travel`, textContent: "Wake Server" }) : null,
+          el("a", { className: "btn btn-secondary", href: "/plan", textContent: "View Cached Trips" }),
+          BOOT.wakeOrigin ? el("a", { className: "btn btn-primary", href: `${BOOT.wakeOrigin}/?next=travel`, textContent: "Wake Server" }) : null,
         ),
       ),
     );

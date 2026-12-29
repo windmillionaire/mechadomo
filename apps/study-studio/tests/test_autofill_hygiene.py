@@ -4,7 +4,11 @@ from html.parser import HTMLParser
 from pathlib import Path
 
 from app.practice_tests import render_practice_test_html
-from toolbox_core.testing import REQUIRED_INPUT_ATTRS, SKIP_INPUT_TYPES, assert_ux_and_autofill_hygiene
+from toolbox_core.testing import (
+    REQUIRED_INPUT_ATTRS,
+    SKIP_INPUT_TYPES,
+    assert_toolbox_app_contract,
+)
 
 
 class _AutofillAuditParser(HTMLParser):
@@ -37,7 +41,15 @@ class _AutofillAuditParser(HTMLParser):
 
 
 def test_static_html_disables_autofill_on_non_auth_forms() -> None:
-    assert_ux_and_autofill_hygiene(Path(__file__).resolve().parents[1])
+    assert_toolbox_app_contract(
+        Path(__file__).resolve().parents[1],
+        app_key="study",
+        strict_ui_chassis=True,
+        require_advisor=False,
+        require_pwa=True,
+        require_feedback=True,
+        allow_manual_v=False,
+    )
 
 
 def test_practice_test_html_disables_autofill_on_static_and_dynamic_inputs() -> None:

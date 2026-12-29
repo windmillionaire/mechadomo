@@ -1,30 +1,5 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-const UI_ICON_PATHS = {
-  "close": "M4 4l8 8M12 4l-8 8",
-  "arrow-up-right": "M5 11L11 5M6 5h5v5",
-};
-
-export function makeUiIcon(kind, extraClass = "") {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  const cls = extraClass ? `ui-icon ${extraClass}` : "ui-icon";
-  const size = cls.split(/\s+/).includes("ui-icon-sm") ? "12" : "14";
-  svg.setAttribute("class", cls);
-  svg.setAttribute("width", size);
-  svg.setAttribute("height", size);
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["close"]);
-  svg.append(path);
-  return svg;
-}
-
 let _lastPointerType = "mouse";
 if (typeof window !== "undefined") {
   window.addEventListener("pointerdown", (e) => {

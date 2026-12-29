@@ -7,7 +7,11 @@ from pathlib import Path
 from typing import Any
 
 from fastapi.testclient import TestClient
-from PIL import Image
+
+try:
+    from PIL import Image
+except ImportError:  # pragma: no cover - optional in minimal root test venv
+    Image = None  # type: ignore[assignment]
 
 from app.artifact_server import create_artifact_app
 from app.auth import SESSION_COOKIE, TokenSigner
@@ -113,7 +117,21 @@ def auth_cookie(settings: Settings, db_user: dict[str, Any]) -> dict[str, str]:
     return {SESSION_COOKIE: signer.sign_session(db_user["id"], db_user["email"], db_user["role"])}
 
 
+# Minimal valid 1x1 JPEG used when Pillow is absent from the test environment
+_MINIMAL_JPEG = (
+    b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
+    b"\xff\xdb\x00C\x00\x08\x06\x06\x07\x06\x05\x08\x07\x07\x07\t\t\x08\n\x0c"
+    b"\x14\r\x0c\x0b\x0b\x0c\x19\x12\x13\x0f\x14\x1d\x1a\x1f\x1e\x1d\x1a\x1c"
+    b"\x1c $.' \",#\x1c\x1c(7),01444\x1f'9=82<.342\xff\xc0\x00\x0b\x08\x00\x01"
+    b"\x00\x01\x01\x01\x11\x00\xff\xc4\x00\x1f\x00\x00\x01\x05\x01\x01\x01\x01"
+    b"\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x01\x02\x03\x04\x05\x06\x07\x08"
+    b"\t\n\x0b\xff\xda\x00\x08\x01\x01\x00\x00?\x00\xfb\xd4\xff\xd9"
+)
+
+
 def make_jpeg(w: int, h: int) -> bytes:
+    if Image is None:
+        return _MINIMAL_JPEG
     buf = BytesIO()
     Image.new("RGB", (w, h), color=(40, 80, 120)).save(buf, format="JPEG")
     return buf.getvalue()
@@ -205,8 +223,11 @@ def test_uploads_streaming_turn_artifacts_and_preview_isolation(tmp_path: Path) 
     assert "/" not in uploaded_name and ".." not in uploaded_name
 
     saved_path = settings.users_dir / son["id"] / "topics" / topic_id / "uploads" / uploaded_name
-    with Image.open(saved_path) as im:
-        assert max(im.size) <= 2400
+    if Image is not None:
+        with Image.open(saved_path) as im:
+            assert max(im.size) <= 2400
+    else:
+        assert saved_path.is_file() and saved_path.stat().st_size > 0
 
     turn_resp = studio_client.post(
         f"/api/topics/{topic_id}/turns",
@@ -1297,22 +1318,27 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     assert t2.status_code == 200
     assert t2.json()["topic"]["title"] == "Physics Ch4 Kinematics"
 
-    # Stage 3+ asset version & UI smoke check
+    # Shared Makita UI chassis, content-hashed assets & UI smoke check
     idx = client.get("/")
     assert idx.status_code == 200
-    assert "/static/styles.css?v=13" in idx.text
-    assert "/static/app.js?v=13" in idx.text
+    assert "/_toolbox/ui/v/" in idx.text
+    assert "/static/v/" in idx.text
+    assert "/styles.css" in idx.text
+    assert "/app.js" in idx.text
+    assert "?v=" not in idx.text
+    assert 'href="/manifest.json"' in idx.text
+    assert 'href="/static/icon.svg"' in idx.text
     assert '<header class="topbar no-print">' in idx.text
     assert 'id="shortcuts-dialog"' in idx.text
-    assert 'id="suite-shortcuts-btn"' in idx.text
-    assert 'id="suite-account-section"' in idx.text
+    assert '<tb-suite-menu id="suite-menu">' in idx.text
+    assert '<tb-toast-host id="toast-host">' in idx.text
     assert 'id="user-badge"' not in idx.text
     assert 'id="logout-btn"' not in idx.text
     assert 'id="shortcuts-btn"' not in idx.text
     assert 'id="shortcuts-popover"' not in idx.text
-    assert "robot-icon" in idx.text
+    assert '<tb-icon name="robot"' in idx.text
     assert "btn-ai" in idx.text
-    assert 'id="composer" class="composer" autocomplete="off">' in idx.text
+    assert 'id="composer" class="composer no-print" autocomplete="off">' in idx.text
     assert 'id="attachment-quick-actions"' in idx.text
     assert 'id="sidebar-test-mastery"' in idx.text
     assert 'id="new-artifact-popover"' in idx.text
@@ -1322,6 +1348,7 @@ def test_auto_topic_title_inference_and_stage3_smoke(tmp_path: Path) -> None:
     assert 'id="search-results-panel"' in idx.text
     assert 'id="artifact-attach-btn"' in idx.text
     assert 'id="artifact-download-btn"' in idx.text
+    assert 'data-autofill-mode="autofill"' in idx.text
 
 
 def test_st1_retake_missed_and_all_zero_token_and_ownership(tmp_path: Path) -> None:
@@ -1946,5 +1973,136 @@ def test_docker_sandbox_runner_isolates_admin_oauth_and_uses_core_args(
     assert f"{isolated}:/home/student/.gemini" in cmd
     assert (isolated / "antigravity-cli" / "antigravity-oauth-token-unified").is_file()
     assert not (isolated / "antigravity-cli" / "conversation_summaries.db").exists()
+
+
+def test_bootstrap_routes_and_strict_401_contract(tmp_path: Path) -> None:
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+
+    # Strict 401 when unauthenticated across all canonical bootstrap/session routes
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = client.get(path)
+        assert resp.status_code == 401, f"Expected 401 for unauthenticated {path}"
+        assert "suite" not in resp.text
+
+    db = Database(settings.db_path)
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+    cookies = auth_cookie(settings, admin)
+
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = client.get(path, cookies=cookies)
+        assert resp.status_code == 200
+        assert "no-store" in (resp.headers.get("cache-control") or "")
+        body = resp.json()
+        assert body["authenticated"] is True
+        assert body["user"]["email"] == "admin@example.com"
+        assert body["user"]["is_admin"] is True
+        assert body["app"]["key"] == "study"
+        assert body["app"]["accent"]["light"] == "#1e4e79"
+        assert body["capabilities"]["dual_port_artifacts"] is True
+        assert body["capabilities"]["admin_subscription_active"] is True
+        assert body["ui_version"]
+        assert isinstance(body["suite"]["suite_apps"], list)
+        assert isinstance(body["available_models"], list) and len(body["available_models"]) > 0
+        assert isinstance(body["available_levels"], list) and len(body["available_levels"]) == 5
+
+
+def test_topic_extract_endpoint_json_and_multipart(tmp_path: Path, monkeypatch) -> None:
+    import toolbox_core.gemini_extract as gextract
+    from app.db import Database
+
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+    db = Database(settings.db_path)
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    cookies = auth_cookie(settings, son)
+    hdrs = {"X-Requested-With": "StudyStudio"}
+
+    # Unauthenticated -> 401; authenticated missing CSRF -> 403
+    assert client.post("/api/topics/extract", json={"text": "AP Calc BC syllabus"}).status_code == 401
+    assert client.post("/api/topics/extract", json={"text": "AP Calc BC syllabus"}, cookies=cookies).status_code == 403
+
+    captured: list[dict[str, Any]] = []
+
+    def _fake_extract(**kwargs: Any) -> dict[str, Any]:
+        captured.append(kwargs)
+        return {
+            "title": "AP Calculus BC — Series & Polar Curves",
+            "level": "HIGH_SCHOOL",
+            "description": "Taylor series, convergence tests, parametric and polar calculus.",
+        }
+
+    monkeypatch.setattr(gextract, "extract_structured_json", _fake_extract)
+
+    res_json = client.post(
+        "/api/topics/extract",
+        json={"text": "AP Calculus BC Unit 10: Taylor Series and Polar Curves"},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert res_json.status_code == 200
+    payload = res_json.json()
+    assert payload["ok"] is True
+    assert payload["fields"]["title"] == "AP Calculus BC — Series & Polar Curves"
+    assert payload["fields"]["level"] == "high_school"
+    assert "Taylor series" in payload["fields"]["description"]
+
+    res_mp = client.post(
+        "/api/topics/extract",
+        data={"text": "Organic Chem syllabus photo"},
+        files={"file": ("syllabus.jpg", make_jpeg(64, 64), "image/jpeg")},
+        cookies=cookies,
+        headers=hdrs,
+    )
+    assert res_mp.status_code == 200
+    assert res_mp.json()["ok"] is True
+    assert captured[-1]["filename"] == "syllabus.jpg"
+    assert captured[-1]["media_bytes"]
+
+
+def test_pwa_manifest_sw_and_versioned_static_assets(tmp_path: Path) -> None:
+    import re
+
+    settings = make_settings(tmp_path)
+    client = TestClient(create_studio_app(settings, runner=FakeAgentRunner()))
+
+    manifest = client.get("/manifest.json")
+    assert manifest.status_code == 200
+    mdata = manifest.json()
+    assert mdata["name"] == "Study Studio"
+    assert mdata["start_url"] == "/"
+    assert mdata["theme_color"] == "#1e4e79"
+
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+    assert "/_toolbox/ui/v/" in sw.text
+    assert "sw-runtime.js" in sw.text
+    assert '"/api/topics"' in sw.text
+
+    idx = client.get("/")
+    assert idx.status_code == 200
+    m_css = re.search(r'href="(/static/v/[0-9a-f]+/styles\.css)"', idx.text)
+    assert m_css is not None
+    css_url = m_css.group(1)
+    r_css = client.get(css_url)
+    assert r_css.status_code == 200
+    assert "immutable" in (r_css.headers.get("cache-control") or "")
+    etag = r_css.headers.get("etag")
+    assert etag
+    assert client.get(css_url, headers={"If-None-Match": etag}).status_code == 304
+
+    # Path traversal blocked
+    assert client.get("/static/v/deadbeef/..%2Fmain.py").status_code in {400, 404}
+
+    # Shared UI chassis asset served immutable
+    m_ui = re.search(r'"toolbox-ui":"(/_toolbox/ui/v/[0-9a-f]+/ui\.js)"', idx.text)
+    assert m_ui is not None
+    r_ui = client.get(m_ui.group(1))
+    assert r_ui.status_code == 200
+    assert "immutable" in (r_ui.headers.get("cache-control") or "")
+
 
 

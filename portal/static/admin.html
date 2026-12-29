@@ -7,25 +7,27 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Allowlists | Wake Hub</title>
-  <link rel="stylesheet" href="/static/styles.css?v=8">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
-  <script src="/static/admin.js?v=8" defer></script>
+  <script type="module" src="/static/admin.js"></script>
 </head>
 <body>
   <div id="live-announcer" class="visually-hidden" aria-live="polite"></div>
 
   <!-- Unauthenticated Sign-In View -->
-  <div id="signin-view" class="shell shell--narrow" hidden>
+  <div id="signin-view" class="portal-shell portal-shell-narrow" hidden>
     <main class="card center-card">
       <h1 id="signin-title">Admin Sign-In</h1>
       <p class="muted">Sign in with a super-admin Google account to manage apps and allowlists.</p>
       <div id="gsi-slot" class="gsi-slot"></div>
-      <div id="signin-error" class="banner banner--error" role="alert" hidden></div>
+      <div id="signin-error" class="banner" data-tone="danger" role="alert" hidden></div>
     </main>
   </div>
 
   <!-- Forbidden View -->
-  <div id="forbidden-view" class="shell shell--narrow" hidden>
+  <div id="forbidden-view" class="portal-shell portal-shell-narrow" hidden>
     <main class="card center-card">
       <h1>Access Denied</h1>
       <p class="muted">Your account does not have super-admin permissions.</p>
@@ -34,25 +36,25 @@
   </div>
 
   <!-- Admin Dashboard View -->
-  <div id="admin-view" class="shell shell--wide" hidden>
-    <header class="topbar">
-      <div class="topbar-brand">
+  <div id="admin-view" class="portal-shell portal-shell-wide" hidden>
+    <header class="portal-topbar">
+      <div class="portal-topbar-brand">
         <h1 id="admin-heading">Allowlists &amp; Apps</h1>
-        <span id="admin-user-email" class="topbar-user"></span>
+        <span id="admin-user-email" class="portal-topbar-user"></span>
       </div>
-      <nav class="topbar-nav" aria-label="Primary">
-        <a class="btn btn--sm" href="/">Apps</a>
-        <a id="admin-feedback-link" class="btn btn--sm" href="/feedback">
+      <nav class="portal-topbar-nav" aria-label="Primary">
+        <a class="btn btn-sm" href="/">Apps</a>
+        <a id="admin-feedback-link" class="btn btn-sm" href="/feedback">
           <span>Feedback</span>
-          <span id="admin-feedback-count" class="count-pill" hidden></span>
+          <span id="admin-feedback-count" class="tb-count tb-count-accent" hidden><span>0</span></span>
         </a>
-        <button id="signout-btn" type="button" class="btn btn--sm">Sign out</button>
+        <button id="signout-btn" type="button" class="btn btn-sm">Sign out</button>
       </nav>
     </header>
 
     <main>
       <div id="admin-banner" class="banner" role="status" hidden></div>
-      <div id="admin-error" class="banner banner--error" role="alert" hidden></div>
+      <div id="admin-error" class="banner" data-tone="danger" role="alert" hidden></div>
 
       <div class="status-bar">
         <div class="status-bar-left">
@@ -66,7 +68,7 @@
           <button
             id="toggle-all-btn"
             type="button"
-            class="btn btn--sm"
+            class="btn btn-sm"
             commandfor="admin-apps-list"
             command="--toggle-all"
             aria-expanded="false"
@@ -75,9 +77,12 @@
             <span class="expand-label">Expand all</span>
             <span class="collapse-label">Collapse all</span>
           </button>
-          <button id="wake-vm-btn" type="button" class="btn btn--sm" hidden>Wake VM</button>
-          <button id="refresh-status-btn" type="button" class="btn btn--sm">Refresh</button>
-          <button id="add-app-btn" type="button" class="btn btn--primary btn--sm">Add App</button>
+          <button id="wake-vm-btn" type="button" class="btn btn-sm" hidden>Wake VM</button>
+          <button id="refresh-status-btn" type="button" class="btn btn-sm">Refresh</button>
+          <button id="add-app-btn" type="button" class="btn btn-primary btn-sm">
+            <tb-icon name="plus" size="sm"></tb-icon>
+            <span>Add App</span>
+          </button>
         </div>
       </div>
 
@@ -89,151 +94,174 @@
 
       <div class="footer-actions">
         <div>
-          <span id="unsaved-badge" class="badge badge--warn" hidden>Unsaved changes</span>
+          <span id="unsaved-badge" class="badge badge-warm" hidden>Unsaved changes</span>
           <span id="meta-info" class="meta-note"></span>
         </div>
         <div class="status-bar-actions">
           <button id="reload-config-btn" type="button" class="btn">Reload</button>
-          <button id="save-config-btn" type="button" class="btn btn--primary">Save Changes</button>
+          <button id="save-config-btn" type="button" class="btn btn-primary">Save Changes</button>
         </div>
       </div>
     </main>
   </div>
 
   <!-- Add App Modal Dialog -->
-  <dialog id="add-app-dialog" closedby="any" aria-labelledby="add-app-title">
-    <h1 id="add-app-title">Add App</h1>
-    <form id="add-app-form" class="stack" autocomplete="off" novalidate>
-      <div class="field">
-        <label for="new-app-key">App key (slug) <span aria-hidden="true">*</span></label>
-        <span id="new-app-key-hint" class="hint">Lowercase letters, digits, hyphens (e.g. study, notes). Used in ?next= and sync filenames.</span>
-        <input
-          id="new-app-key"
-          name="key"
-          type="text"
-          required
-          pattern="[a-z0-9][a-z0-9-]{0,31}"
-          maxlength="32"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-          aria-invalid="false"
-          aria-describedby="new-app-key-hint"
-          data-error="new-app-key-error"
-          autofocus
-        >
-        <div id="new-app-key-error" class="error-msg">
-          <span role="img" aria-label="Error">❌</span> Use 1–32 lowercase letters, numbers, or hyphens starting with a letter or number.
+  <dialog id="add-app-dialog" class="tb-dialog" closedby="any" aria-labelledby="add-app-title">
+    <form id="add-app-form" class="modal-shell" autocomplete="off" novalidate>
+      <div class="modal-head">
+        <h2 id="add-app-title" class="modal-title">Add App</h2>
+        <button id="add-app-close" type="button" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+
+      <div class="modal-body">
+        <div class="field">
+          <label for="new-app-key">App key (slug) <span aria-hidden="true">*</span></label>
+          <span id="new-app-key-hint" class="hint">Lowercase letters, digits, hyphens (e.g. study, notes). Used in ?next= and sync filenames.</span>
+          <input
+            id="new-app-key"
+            name="key"
+            type="text"
+            required
+            pattern="[a-z0-9][a-z0-9-]{0,31}"
+            maxlength="32"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-invalid="false"
+            aria-describedby="new-app-key-hint"
+            data-error="new-app-key-error"
+            autofocus
+          >
+          <div id="new-app-key-error" class="error-msg">
+            <tb-icon name="alert" size="sm"></tb-icon>
+            <span>Use 1–32 lowercase letters, numbers, or hyphens starting with a letter or number.</span>
+          </div>
         </div>
-      </div>
 
-      <div class="field">
-        <label for="new-app-name">Display name <span aria-hidden="true">*</span></label>
-        <input
-          id="new-app-name"
-          name="name"
-          type="text"
-          required
-          maxlength="80"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-          aria-invalid="false"
-          data-error="new-app-name-error"
-        >
-        <div id="new-app-name-error" class="error-msg">
-          <span role="img" aria-label="Error">❌</span> Enter a display name for this app.
+        <div class="field">
+          <label for="new-app-name">Display name <span aria-hidden="true">*</span></label>
+          <input
+            id="new-app-name"
+            name="name"
+            type="text"
+            required
+            maxlength="80"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+            aria-invalid="false"
+            data-error="new-app-name-error"
+          >
+          <div id="new-app-name-error" class="error-msg">
+            <tb-icon name="alert" size="sm"></tb-icon>
+            <span>Enter a display name for this app.</span>
+          </div>
         </div>
-      </div>
 
-      <div class="field">
-        <label for="new-app-desc">Description</label>
-        <input
-          id="new-app-desc"
-          name="description"
-          type="text"
-          maxlength="240"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
-      </div>
-
-      <div class="field">
-        <label for="new-app-url">App URL <span aria-hidden="true">*</span></label>
-        <span id="new-app-url-hint" class="hint">Format: https://app.example.com</span>
-        <input
-          id="new-app-url"
-          name="url"
-          type="url"
-          required
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-          aria-invalid="false"
-          aria-describedby="new-app-url-hint"
-          data-error="new-app-url-error"
-        >
-        <div id="new-app-url-error" class="error-msg">
-          <span role="img" aria-label="Error">❌</span> Enter a valid URL starting with https://.
+        <div class="field">
+          <label for="new-app-desc">Description</label>
+          <input
+            id="new-app-desc"
+            name="description"
+            type="text"
+            maxlength="240"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
         </div>
-      </div>
 
-      <div class="field">
-        <label for="new-app-health">Health URL (optional)</label>
-        <span id="new-app-health-hint" class="hint">Defaults to &lt;App URL&gt;/healthz if left blank.</span>
-        <input
-          id="new-app-health"
-          name="health_url"
-          type="url"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-          autocorrect="off"
-          autocapitalize="none"
-          spellcheck="false"
-          aria-invalid="false"
-          aria-describedby="new-app-health-hint"
-          data-error="new-app-health-error"
-        >
-        <div id="new-app-health-error" class="error-msg">
-          <span role="img" aria-label="Error">❌</span> Leave blank or enter a valid https:// URL.
+        <div class="field">
+          <label for="new-app-url">App URL <span aria-hidden="true">*</span></label>
+          <span id="new-app-url-hint" class="hint">Format: https://app.example.com</span>
+          <input
+            id="new-app-url"
+            name="url"
+            type="url"
+            required
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-invalid="false"
+            aria-describedby="new-app-url-hint"
+            data-error="new-app-url-error"
+          >
+          <div id="new-app-url-error" class="error-msg">
+            <tb-icon name="alert" size="sm"></tb-icon>
+            <span>Enter a valid URL starting with https://.</span>
+          </div>
         </div>
+
+        <div class="field">
+          <label for="new-app-health">Health URL (optional)</label>
+          <span id="new-app-health-hint" class="hint">Defaults to &lt;App URL&gt;/healthz if left blank.</span>
+          <input
+            id="new-app-health"
+            name="health_url"
+            type="url"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+            autocorrect="off"
+            autocapitalize="none"
+            spellcheck="false"
+            aria-invalid="false"
+            aria-describedby="new-app-health-hint"
+            data-error="new-app-health-error"
+          >
+          <div id="new-app-health-error" class="error-msg">
+            <tb-icon name="alert" size="sm"></tb-icon>
+            <span>Leave blank or enter a valid https:// URL.</span>
+          </div>
+        </div>
+
+        <div id="add-app-form-error" class="banner" data-tone="danger" role="alert" hidden></div>
       </div>
 
-      <div id="add-app-form-error" class="banner banner--error" role="alert" hidden></div>
-
-      <div class="dialog-actions">
-        <button id="add-app-cancel" type="button" class="btn">Cancel</button>
-        <button type="submit" class="btn btn--primary">Add App</button>
+      <div class="modal-foot">
+        <button id="add-app-cancel" type="button" class="btn btn-ghost">Cancel</button>
+        <button type="submit" class="btn btn-primary">Add App</button>
       </div>
     </form>
   </dialog>
 
   <!-- Confirm Delete App Modal Dialog -->
-  <dialog id="delete-app-dialog" closedby="any" aria-labelledby="delete-app-title">
-    <h1 id="delete-app-title">Remove app?</h1>
-    <p id="delete-app-message" class="muted"></p>
-    <form method="dialog" class="dialog-actions" autocomplete="off">
-      <button type="submit" value="cancel" class="btn" autofocus>Cancel</button>
-      <button type="submit" value="delete" class="btn btn--danger">Remove App</button>
+  <dialog id="delete-app-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="delete-app-title">
+    <form method="dialog" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="delete-app-title" class="modal-title">Remove app?</h2>
+        <button type="submit" value="cancel" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p id="delete-app-message" class="muted"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
+        <button type="submit" value="delete" class="btn btn-danger">Remove App</button>
+      </div>
     </form>
   </dialog>
+
+  <tb-toast-host></tb-toast-host>
 </body>
 </html>

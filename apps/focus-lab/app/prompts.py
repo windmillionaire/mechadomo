@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
+from app.proposals import PROPOSAL_FENCE_TAG
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer
 
 __all__ = [
@@ -11,11 +11,6 @@ __all__ = [
     "build_advisor_prompt",
     "extract_proposals_from_response",
 ]
-
-_PROPOSAL_RE = re.compile(
-    r"```focus-proposal[ \t]*(?:\r?\n|(?=\{))(.*?)```",
-    re.DOTALL | re.IGNORECASE,
-)
 
 
 def build_advisor_prompt(
@@ -125,8 +120,8 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
 1) Customize button bars (`update_facets`):
 ```focus-proposal
 {
-  "action_type": "update_facets",
   "title": "Relabel Focus bar: Foggy / Meh / Sharp",
+  "action": "update_facets",
   "summary": "Updates the Focus button labels while keeping your existing history mapped.",
   "payload": {
     "facets": {
@@ -148,8 +143,8 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
 - `remove`: hide a tag from the picker without touching past entries (only when it is simply no longer wanted, not a duplicate).
 ```focus-proposal
 {
-  "action_type": "manage_tags",
   "title": "Clean up tags: merge Moved + Excercised into Exercised",
+  "action": "manage_tags",
   "summary": "Combines the overlapping tags (fixing the typo) and keeps all past entries under one tag.",
   "payload": {
     "add": [{"label": "Morning exercise", "category": "context"}],
@@ -163,8 +158,8 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
 3) Start a simple 7-day experiment (`start_experiment`), save an idea for later (`add_catalog_idea`), or move an existing experiment (`graduate_experiment` -> Habits, `shelve_experiment` -> Paused, `archive_experiment` with `"experiment_id"` in `payload`):
 ```focus-proposal
 {
-  "action_type": "start_experiment",
   "title": "Morning exercise",
+  "action": "start_experiment",
   "summary": "7-day low-pressure test to see if morning movement helps focus later.",
   "payload": {
     "title": "Morning exercise",
@@ -199,18 +194,11 @@ Emit 1–3 fenced `focus-proposal` JSON blocks at the end of your reply when pro
 
 
 def extract_proposals_from_response(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
-    proposals: list[dict[str, Any]] = []
-
-    def _collect(match: re.Match[str]) -> str:
-        block = match.group(1).strip()
-        try:
-            parsed = json.loads(block)
-            if isinstance(parsed, dict) and parsed.get("action_type"):
-                proposals.append(parsed)
-                return ""
-        except ValueError:
-            pass
-        return match.group(0)
-
-    cleaned = _PROPOSAL_RE.sub(_collect, raw_text or "").strip()
-    return cleaned, proposals
+    """Extract canonical v1 proposals (preserving legacy ``action_type`` alias) from raw LLM output."""
+    cleaned, canonical, _malformed = extract_proposals_from_text(raw_text or "", PROPOSAL_FENCE_TAG)
+    out: list[dict[str, Any]] = []
+    for item in canonical:
+        enriched = dict(item)
+        enriched.setdefault("action_type", str(enriched.get("action") or ""))
+        out.append(enriched)
+    return cleaned, out

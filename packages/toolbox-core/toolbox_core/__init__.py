@@ -1,7 +1,15 @@
-"""Shared backend plumbing for Personal Toolbox web applications."""
+"""Shared backend plumbing, agent kernel, and UI chassis for Personal Toolbox web applications."""
 
 from __future__ import annotations
 
+import importlib
+from typing import Any
+
+from toolbox_core.agent_runner import (
+    CANONICAL_SSE_EVENTS,
+    ToolboxAgentRunner,
+    format_sse_event,
+)
 from toolbox_core.auth import (
     DEFAULT_SESSION_MAX_AGE,
     AuthError,
@@ -11,12 +19,23 @@ from toolbox_core.auth import (
     is_dev_bypass_allowed,
     verify_google_id_token,
 )
+from toolbox_core.bootstrap import (
+    build_bootstrap_payload,
+    register_bootstrap_routes,
+)
 from toolbox_core.bridges import (
+    DEFAULT_BRIDGE_TIMEOUT,
     FORBIDDEN_PROXY_HEADERS,
     INTERNAL_TOKEN_HEADER,
     LOOPBACK_HOSTS,
+    WORKSPACE_MANIFEST_FILENAME,
+    BridgeHub,
+    BridgeSpec,
+    build_context_envelope,
     fetch_internal_bridge,
+    sanitize_manifest_value,
     verify_internal_bridge_request,
+    write_workspace_manifest,
 )
 from toolbox_core.config import (
     DEFAULT_MODEL_DEFAULTS,
@@ -27,6 +46,7 @@ from toolbox_core.config import (
     default_activity_file,
     derive_suite_app_url,
     find_monorepo_root,
+    get_catalog_app_meta,
     get_suite_apps_for_user,
     load_catalog_suite_apps,
     touch_activity,
@@ -39,6 +59,7 @@ from toolbox_core.gemini_extract import (
     ExtractionError,
     extract_structured_json,
     prepare_media_part,
+    register_extract_endpoint,
     resolve_media_mime,
 )
 from toolbox_core.overrides import (
@@ -48,6 +69,20 @@ from toolbox_core.overrides import (
     load_custom_json,
     load_custom_prompt,
     merge_managed_markdown,
+)
+from toolbox_core.proposals import (
+    DEFAULT_UNDO_WINDOW_SECONDS,
+    LEGACY_ACTION_KEYS,
+    PROPOSAL_SCHEMA_VERSION,
+    VALID_PROPOSAL_STATUSES,
+    ProposalApplyResult,
+    ProposalEnvelope,
+    ProposalError,
+    ProposalHandler,
+    ProposalRegistry,
+    ProposalUndoExpiredError,
+    extract_proposals_from_text,
+    normalize_proposal,
 )
 from toolbox_core.runtime import (
     detect_git_release,
@@ -65,6 +100,7 @@ from toolbox_core.sandbox import (
     summarize_tool_step,
 )
 from toolbox_core.testing import (
+    assert_toolbox_app_contract,
     assert_ux_and_autofill_hygiene,
     audit_close_button_glyphs,
 )
@@ -85,10 +121,47 @@ from toolbox_core.tz import (
     zoneinfo_or_default,
 )
 
-__version__ = "0.1.0"
+_UI_EXPORTS: frozenset[str] = frozenset(
+    {
+        "create_lab_app",
+        "get_ui_version_hash",
+        "mount_toolbox_ui",
+        "sw_response",
+        "toolbox_ui_head_tags",
+        "ui_asset_url",
+    }
+)
+
+try:
+    from toolbox_core.ui import (  # type: ignore[import-not-found]
+        create_lab_app,
+        get_ui_version_hash,
+        mount_toolbox_ui,
+        sw_response,
+        toolbox_ui_head_tags,
+        ui_asset_url,
+    )
+except ImportError:  # pragma: no cover - resolved dynamically via __getattr__ once toolbox_core.ui exists
+    pass
+
+
+def __getattr__(name: str) -> Any:
+    if name in _UI_EXPORTS:
+        ui_mod = importlib.import_module("toolbox_core.ui")
+        val = getattr(ui_mod, name)
+        globals()[name] = val
+        return val
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+__version__ = "0.2.0"
 
 __all__ = [
     "__version__",
+    # agent_runner
+    "CANONICAL_SSE_EVENTS",
+    "ToolboxAgentRunner",
+    "format_sse_event",
     # auth
     "AuthError",
     "DEFAULT_SESSION_MAX_AGE",
@@ -97,12 +170,22 @@ __all__ = [
     "install_origin_csrf_middleware",
     "is_dev_bypass_allowed",
     "verify_google_id_token",
+    # bootstrap
+    "build_bootstrap_payload",
+    "register_bootstrap_routes",
     # bridges
+    "BridgeHub",
+    "BridgeSpec",
+    "DEFAULT_BRIDGE_TIMEOUT",
     "FORBIDDEN_PROXY_HEADERS",
     "INTERNAL_TOKEN_HEADER",
     "LOOPBACK_HOSTS",
+    "WORKSPACE_MANIFEST_FILENAME",
+    "build_context_envelope",
     "fetch_internal_bridge",
+    "sanitize_manifest_value",
     "verify_internal_bridge_request",
+    "write_workspace_manifest",
     # config
     "AllowlistPolicy",
     "AllowlistPolicyCache",
@@ -112,6 +195,7 @@ __all__ = [
     "default_activity_file",
     "derive_suite_app_url",
     "find_monorepo_root",
+    "get_catalog_app_meta",
     "get_suite_apps_for_user",
     "load_catalog_suite_apps",
     "touch_activity",
@@ -123,6 +207,7 @@ __all__ = [
     "ExtractionError",
     "extract_structured_json",
     "prepare_media_part",
+    "register_extract_endpoint",
     "resolve_media_mime",
     # overrides
     "DEFAULT_USER_NOTES_MARKER",
@@ -131,6 +216,19 @@ __all__ = [
     "load_custom_json",
     "load_custom_prompt",
     "merge_managed_markdown",
+    # proposals
+    "DEFAULT_UNDO_WINDOW_SECONDS",
+    "LEGACY_ACTION_KEYS",
+    "PROPOSAL_SCHEMA_VERSION",
+    "ProposalApplyResult",
+    "ProposalEnvelope",
+    "ProposalError",
+    "ProposalHandler",
+    "ProposalRegistry",
+    "ProposalUndoExpiredError",
+    "VALID_PROPOSAL_STATUSES",
+    "extract_proposals_from_text",
+    "normalize_proposal",
     # runtime
     "detect_git_release",
     "init_sentry",
@@ -145,6 +243,7 @@ __all__ = [
     "prepare_isolated_oauth_dir",
     "summarize_tool_step",
     # testing
+    "assert_toolbox_app_contract",
     "assert_ux_and_autofill_hygiene",
     "audit_close_button_glyphs",
     # tz
@@ -162,4 +261,11 @@ __all__ = [
     "utc_iso_to_local_date",
     "validate_tz",
     "zoneinfo_or_default",
+    # ui (re-exported from toolbox_core.ui)
+    "create_lab_app",
+    "get_ui_version_hash",
+    "mount_toolbox_ui",
+    "sw_response",
+    "toolbox_ui_head_tags",
+    "ui_asset_url",
 ]

@@ -1,18 +1,12 @@
 from __future__ import annotations
 
 import json
-import re
-import uuid
 from pathlib import Path
 from typing import Any
 
+from app.proposals import PROPOSAL_FENCE_TAG, VALID_PROPOSAL_ACTIONS
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
-
-PROPOSAL_FENCE_TAG = "language-proposal"
-_PROPOSAL_FENCE_RE = re.compile(
-    r"```language-proposal[ \t]*(?:\r?\n|(?=\{))(.*?)```",
-    re.DOTALL | re.IGNORECASE,
-)
 
 
 class StreamingProposalSanitizer(_CoreStreamingProposalSanitizer):
@@ -22,38 +16,25 @@ class StreamingProposalSanitizer(_CoreStreamingProposalSanitizer):
         super().__init__(fence_tag)
 
 
+def extract_proposals_with_malformed(raw_text: str) -> tuple[str, list[dict[str, Any]], list[str]]:
+    """Extract canonical v1 ``language-proposal`` blocks and separate any malformed blocks."""
+    cleaned, raw_proposals, malformed = extract_proposals_from_text(raw_text or "", PROPOSAL_FENCE_TAG)
+    valid: list[dict[str, Any]] = []
+    for prop in raw_proposals:
+        action = str(prop.get("action") or "").strip().lower()
+        if action not in VALID_PROPOSAL_ACTIONS:
+            malformed.append(json.dumps(prop, ensure_ascii=False))
+            continue
+        item = dict(prop)
+        item["action"] = action
+        item["kind"] = action
+        valid.append(item)
+    return cleaned, valid, malformed
+
+
 def extract_proposals(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
     """Extract validated ```language-proposal JSON blocks and return (clean_prose, proposals)."""
-    proposals: list[dict[str, Any]] = []
-    valid_kinds = {"add_cards", "add_speak_drill", "queue_videos", "update_profile"}
-
-    for match in _PROPOSAL_FENCE_RE.finditer(raw_text or ""):
-        body = (match.group(1) or "").strip()
-        try:
-            obj = json.loads(body)
-        except json.JSONDecodeError:
-            continue
-        if not isinstance(obj, dict):
-            continue
-        kind = str(obj.get("kind") or "").strip().lower()
-        if kind not in valid_kinds:
-            continue
-        title = str(obj.get("title") or kind.replace("_", " ").title()).strip()[:120]
-        summary = str(obj.get("summary") or "").strip()[:300]
-        payload = obj.get("payload") if isinstance(obj.get("payload"), dict) else {}
-        proposals.append(
-            {
-                "id": f"prop_{uuid.uuid4().hex[:10]}",
-                "kind": kind,
-                "title": title,
-                "summary": summary,
-                "payload": payload,
-                "status": "pending",
-            }
-        )
-
-    cleaned = _PROPOSAL_FENCE_RE.sub("", raw_text or "").strip()
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    cleaned, proposals, _malformed = extract_proposals_with_malformed(raw_text)
     return cleaned, proposals
 
 
@@ -73,14 +54,14 @@ Read the JSON context files under `context/` before giving tailored recommendati
 - When running interactive dialogue practice, give ONE concise conversational turn at a time and wait for the learner's reply.
 
 ## Actionable Proposal Cards (`language-proposal`)
-Whenever the learner asks for new flashcards, a custom speaking drill, YouTube videos, or profile updates — or when you see a clear trouble spot worth drilling — emit one or more structured ```language-proposal JSON blocks at the END of your response (never dump raw JSON in prose).
+Whenever the learner asks for new flashcards, a custom speaking drill, YouTube videos, or profile updates — or when you see a clear trouble spot worth drilling — emit one or more structured ```language-proposal JSON blocks at the END of your response (never dump raw JSON in prose). Always put `"title"` first so live streaming previews display cleanly.
 
-Supported `kind` values:
+Supported `action` values:
 1. `add_cards`:
 ```language-proposal
 {
-  "kind": "add_cards",
   "title": "Add 5 Barcelona Tapas & Allergy Cards",
+  "action": "add_cards",
   "summary": "Practical speaking and listening cards tailored to El Born tapas bars.",
   "payload": {
     "cards": [
@@ -100,8 +81,8 @@ Supported `kind` values:
 2. `add_speak_drill`:
 ```language-proposal
 {
-  "kind": "add_speak_drill",
   "title": "Minimal-Pair Drill: Crisp R vs L",
+  "action": "add_speak_drill",
   "summary": "Short targeted drill addressing your recent single-tap R trouble spot.",
   "payload": {
     "title": "Single-Tap R Clarity Drill",
@@ -116,8 +97,8 @@ Supported `kind` values:
 3. `queue_videos` (ONLY include real, verified public YouTube video IDs/URLs — never invent IDs!):
 ```language-proposal
 {
-  "kind": "queue_videos",
   "title": "Queue 2 Barcelona Street-Food Vlogs",
+  "action": "queue_videos",
   "summary": "Natural Spain Spanish listening clips around 5–8 minutes.",
   "payload": {
     "videos": [
@@ -129,8 +110,8 @@ Supported `kind` values:
 4. `update_profile`:
 ```language-proposal
 {
-  "kind": "update_profile",
   "title": "Update CEFR Level to B1",
+  "action": "update_profile",
   "summary": "Reflect recent conversational progress.",
   "payload": {
     "cefr_level": "B1",

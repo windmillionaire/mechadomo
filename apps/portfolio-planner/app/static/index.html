@@ -7,7 +7,10 @@
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Portfolio Planner</title>
-  <link rel="stylesheet" href="/static/styles.css?v=15">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -44,61 +47,14 @@
           aria-label="Open AI Portfolio Advisor"
           title="AI Advisor (Ctrl/⌘+. or A)"
         >
-          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-            <path d="M2.25 11v3.5M21.75 11v3.5"/>
-            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <path d="M9.5 15.6h5"/>
-          </svg>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
 
         <div class="brand-title">Portfolio Planner</div>
       </div>
 
       <div class="topbar-right">
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="suite-shortcuts-btn" type="button" class="suite-util-action">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
-                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
-                <path d="M13.5 8H6"/>
-              </svg>
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
@@ -113,31 +69,31 @@
     <div id="workspace-layout" class="workspace-layout">
       <!-- Collapsible & Resizable Left AI Advisor Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane" aria-label="AI Portfolio Advisor">
-        <div class="advisor-header">
+        <div class="advisor-head">
           <div class="advisor-header-title">
             <strong style="font-size:0.95rem;">AI Portfolio Advisor</strong>
             <div id="advisor-model-subtitle" class="muted" style="font-size:0.76rem;">Sandboxed agy · Live context</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New Thread</button>
-            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor panel" aria-label="Close AI Advisor panel"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor panel" aria-label="Close AI Advisor panel"><tb-icon name="close"></tb-icon></button>
           </div>
         </div>
 
         <div class="advisor-thread-bar">
           <select id="chat-thread-select" aria-label="Switch saved advisor thread"></select>
-          <button type="button" id="chat-delete-thread-btn" class="btn btn-ghost btn-sm text-danger" title="Delete current thread" aria-label="Delete current thread" hidden>Delete</button>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" title="Delete current thread" aria-label="Delete current thread" hidden>Delete</button>
         </div>
 
-        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+        <div id="advisor-messages" class="chat-messages advisor-messages" aria-live="polite"></div>
 
         <div class="advisor-prompts">
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves."><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Explain drift</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I need to raise some cash right now — ask me how much I need and any remaining capital-gains tax headroom for the year, then compare using cash/maturing Treasuries vs. loss lots vs. Legacy attrition vs. overweight Core sleeves."><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Raise cash</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have idle cash to deploy — review my uninvested cash across Taxable, Roth/HSA, and IRA/401(k) accounts against my Cash target, and suggest the cleanest tax-aware buys to close my underweight target sleeves."><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Deploy cash</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are."><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Review bonds</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules."><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Formalize plan</span></button>
-          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Review What-If</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Summarize my current drift and tell me the cleanest tax-aware order of moves."><tb-icon name="robot"></tb-icon><span>Explain drift</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I need to raise some cash right now — ask me how much I need and any remaining capital-gains tax headroom for the year, then compare using cash/maturing Treasuries vs. loss lots vs. Legacy attrition vs. overweight Core sleeves."><tb-icon name="robot"></tb-icon><span>Raise cash</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have idle cash to deploy — review my uninvested cash across Taxable, Roth/HSA, and IRA/401(k) accounts against my Cash target, and suggest the cleanest tax-aware buys to close my underweight target sleeves."><tb-icon name="robot"></tb-icon><span>Deploy cash</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my fixed-income holdings (individual bonds vs bond ETFs) against my target bond sleeves and tell me where my gaps are."><tb-icon name="robot"></tb-icon><span>Review bonds</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="I have a rough allocation plan in mind — help me formalize my target buckets and Investment Policy rules."><tb-icon name="robot"></tb-icon><span>Formalize plan</span></button>
+          <button type="button" class="btn btn-ai btn-sm" data-quick-prompt="Review my active What-If flyer scenario: is the sizing sensible, what am I overlooking, and should it go in Roth or Taxable?"><tb-icon name="robot"></tb-icon><span>Review What-If</span></button>
         </div>
 
         <form id="advisor-form" class="advisor-composer" autocomplete="off">
@@ -161,7 +117,7 @@
               <span id="advisor-status" class="muted" style="font-size:0.78rem;">Ready</span>
             </div>
             <div class="row-inline">
-              <button type="button" id="chat-cancel-btn" class="btn btn-danger btn-sm" hidden>Stop</button>
+              <button type="button" id="chat-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>Stop</button>
               <button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm">Send</button>
             </div>
           </div>
@@ -182,32 +138,34 @@
       ></div>
 
       <main id="workspace-main" class="workspace-main main-pane">
-        <nav class="tabs-bar" role="tablist" aria-label="Portfolio sections">
-          <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-selected="true">
-            Overview
-          </button>
-          <button type="button" role="tab" id="tab-holdings" data-tab="holdings" aria-selected="false">
-            Holdings &amp; Import
-            <span id="badge-imports" class="tab-badge" hidden>0</span>
-          </button>
-          <button type="button" role="tab" id="tab-targets" data-tab="targets" aria-selected="false">
-            Targets &amp; Policy
-          </button>
-          <button type="button" role="tab" id="tab-rebalance" data-tab="rebalance" aria-selected="false">
-            Rebalance To-Do
-            <span id="badge-rebalance-todo" class="tab-badge num" hidden>0</span>
-          </button>
-          <button type="button" role="tab" id="tab-whatif" data-tab="whatif" aria-selected="false">
-            What-If / Flyer Lab
-          </button>
-        </nav>
+        <div class="tabs-bar-wrap no-print">
+          <nav class="tabs-bar" role="tablist" aria-label="Portfolio sections">
+            <button type="button" role="tab" id="tab-overview" data-tab="overview" aria-selected="true">
+              Overview
+            </button>
+            <button type="button" role="tab" id="tab-holdings" data-tab="holdings" aria-selected="false">
+              Holdings &amp; Import
+              <span id="badge-imports" class="tb-count tab-badge is-accent" hidden><span>0</span></span>
+            </button>
+            <button type="button" role="tab" id="tab-targets" data-tab="targets" aria-selected="false">
+              Targets &amp; Policy
+            </button>
+            <button type="button" role="tab" id="tab-rebalance" data-tab="rebalance" aria-selected="false">
+              Rebalance To-Do
+              <span id="badge-rebalance-todo" class="tb-count tab-badge is-accent num" hidden><span>0</span></span>
+            </button>
+            <button type="button" role="tab" id="tab-whatif" data-tab="whatif" aria-selected="false">
+              What-If / Flyer Lab
+            </button>
+          </nav>
+        </div>
 
         <div id="valuation-bar" class="valuation-bar no-print" role="region" aria-label="Portfolio pricing mode">
           <div class="valuation-bar-group">
             <span class="valuation-bar-label">Pricing</span>
-            <div class="segmented" role="group" aria-label="Pricing mode">
-              <button id="mode-statement-btn" type="button" aria-pressed="true">Statement</button>
-              <button id="mode-live-btn" type="button" aria-pressed="false">Live Prices</button>
+            <div class="tb-segmented" role="group" aria-label="Pricing mode">
+              <button id="mode-statement-btn" type="button" aria-pressed="true"><span>Statement</span></button>
+              <button id="mode-live-btn" type="button" aria-pressed="false"><span>Live Prices</span></button>
             </div>
           </div>
           <button id="refresh-prices-btn" type="button" class="btn btn-sm">Refresh Prices</button>
@@ -228,7 +186,12 @@
             </div>
           </div>
 
-          <div class="kpi-grid" id="overview-kpis"></div>
+          <div class="kpi-grid tb-skeleton" id="overview-kpis" aria-busy="true">
+            <div class="kpi-card"><h4 class="kpi-label">Statement Value</h4><p class="kpi-val num">$0</p><p class="kpi-sub">Loading portfolio…</p></div>
+            <div class="kpi-card"><h4 class="kpi-label">Drift Status</h4><p class="kpi-val num">Loading</p><p class="kpi-sub">Checking bands…</p></div>
+            <div class="kpi-card"><h4 class="kpi-label">Unrealized G/L</h4><p class="kpi-val num">$0</p><p class="kpi-sub">Calculating basis…</p></div>
+            <div class="kpi-card"><h4 class="kpi-label">Tax-Advantaged</h4><p class="kpi-val num">0%</p><p class="kpi-sub">Loading accounts…</p></div>
+          </div>
           <div id="overview-runway-card" class="card" hidden></div>
           <div id="overview-legacy-card" class="card" hidden></div>
           <div id="overview-callouts" class="callout-list"></div>
@@ -258,11 +221,11 @@
             <div id="overview-tax-card" class="card">
               <div class="card-header">
                 <h3>Tax-Bucket Placement</h3>
-                <div class="segmented" role="group" aria-label="Tax-bucket placement view">
-                  <button id="tax-view-summary-btn" type="button" aria-pressed="true">Summary</button>
+                <div class="tb-segmented" role="group" aria-label="Tax-bucket placement view">
+                  <button id="tax-view-summary-btn" type="button" aria-pressed="true"><span>Summary</span></button>
                   <button id="tax-view-matrix-btn" type="button" aria-pressed="false">
-                    Location Matrix
-                    <span id="tax-misplaced-badge" class="tab-badge num" hidden>0</span>
+                    <span>Location Matrix</span>
+                    <span id="tax-misplaced-badge" class="tb-count tab-badge is-accent num" hidden><span>0</span></span>
                   </button>
                 </div>
               </div>
@@ -304,7 +267,7 @@
                 </p>
               </div>
               <div class="row-inline">
-                <button type="button" id="reset-all-data-btn" class="btn btn-danger btn-sm" hidden>Reset All Data</button>
+                <button type="button" id="reset-all-data-btn" class="btn btn-danger-ghost btn-sm" hidden>Reset All Data</button>
                 <button type="button" id="open-add-account-btn" class="btn btn-primary btn-sm">+ Add Account</button>
               </div>
             </div>
@@ -316,8 +279,8 @@
               <button type="button" id="choose-file-btn" class="btn btn-sm">Choose File(s)</button>
             </div>
 
-            <label class="row-inline" style="font-size:0.86rem; cursor:pointer;">
-              <input type="checkbox" id="delete-raw-default" checked>
+            <label class="row-inline tb-switch-inline" style="font-size:0.86rem; cursor:pointer;">
+              <input type="checkbox" role="switch" id="delete-raw-default" checked>
               <span>Delete raw statement file from disk automatically after confirming import (keep structured holdings only)</span>
             </label>
 
@@ -345,7 +308,7 @@
                 <span id="quick-paste-preview" class="muted" style="font-size:0.82rem;">Paste rows or a screenshot to stage into Review &amp; Confirm.</span>
                 <div class="row-inline">
                   <input id="quick-paste-shot-input" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.heic,.heif" hidden>
-                  <button type="button" id="quick-paste-shot-btn" class="btn btn-ai btn-sm"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Extract Screenshot</span></button>
+                  <button type="button" id="quick-paste-shot-btn" class="btn btn-ai btn-sm"><tb-icon name="robot"></tb-icon><span>Extract Screenshot</span></button>
                   <button type="button" id="quick-paste-stage-btn" class="btn btn-primary btn-sm" disabled>Stage Pasted Rows</button>
                 </div>
               </div>
@@ -357,9 +320,9 @@
           <div id="holdings-toolbar" class="card holdings-toolbar" hidden>
             <div class="row-between">
               <div class="row-inline">
-                <div class="segmented" role="group" aria-label="Holdings view mode">
-                  <button id="holdings-view-account-btn" type="button" aria-pressed="true">By Account</button>
-                  <button id="holdings-view-consolidated-btn" type="button" aria-pressed="false">Consolidated</button>
+                <div class="tb-segmented" role="group" aria-label="Holdings view mode">
+                  <button id="holdings-view-account-btn" type="button" aria-pressed="true"><span>By Account</span></button>
+                  <button id="holdings-view-consolidated-btn" type="button" aria-pressed="false"><span>Consolidated</span></button>
                 </div>
                 <span id="holdings-filter-summary" class="muted" style="font-size:0.82rem;"></span>
               </div>
@@ -436,7 +399,7 @@
               <div class="row-inline">
                 <span id="targets-sum-pill" class="pill num">Sum: 100.0%</span>
                 <span id="dirty-targets-pill" class="pill pill-warm" hidden>Unsaved</span>
-                <button type="button" id="ask-ai-targets-btn" class="btn btn-ai btn-sm" title="Draft target buckets &amp; policy plan with AI Advisor"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Draft Plan</span></button>
+                <button type="button" id="ask-ai-targets-btn" class="btn btn-ai btn-sm" title="Draft target buckets &amp; policy plan with AI Advisor"><tb-icon name="robot"></tb-icon><span>Draft Plan</span></button>
                 <button type="button" id="add-bucket-btn" class="btn btn-sm">+ Add Bucket</button>
                 <button type="button" id="save-targets-btn" class="btn btn-primary btn-sm">Save Targets</button>
               </div>
@@ -574,7 +537,7 @@
                 <p class="muted">Build and refine trades with the AI Advisor, What-If Lab, or + Add Trade. Check off trades as you execute at your broker and optionally apply them as an interim snapshot.</p>
               </div>
               <div class="row-inline">
-                <button type="button" id="plan-with-ai-btn" class="btn btn-ai btn-sm" title="Generate tax-aware trades with AI Advisor"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Plan Trades</span></button>
+                <button type="button" id="plan-with-ai-btn" class="btn btn-ai btn-sm" title="Generate tax-aware trades with AI Advisor"><tb-icon name="robot"></tb-icon><span>Plan Trades</span></button>
                 <button type="button" id="new-empty-plan-btn" class="btn btn-sm">+ New Checklist</button>
                 <button type="button" id="print-rebalance-btn" class="btn btn-sm">Print Checklist</button>
               </div>
@@ -585,7 +548,7 @@
               <div class="row-inline">
                 <button type="button" id="add-trade-btn" class="btn btn-sm" hidden>+ Add Trade</button>
                 <button type="button" id="apply-interim-btn" class="btn btn-primary btn-sm" hidden>Apply Completed as Interim Snapshot</button>
-                <button type="button" id="delete-plan-btn" class="btn btn-danger btn-sm" hidden>Delete Plan</button>
+                <button type="button" id="delete-plan-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete Plan</button>
               </div>
             </div>
 
@@ -604,7 +567,7 @@
                 </p>
               </div>
               <div class="row-inline">
-                <button type="button" id="whatif-discuss-btn" class="btn btn-ai btn-sm" title="Discuss this scenario with AI Advisor"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Discuss</span></button>
+                <button type="button" id="whatif-discuss-btn" class="btn btn-ai btn-sm" title="Discuss this scenario with AI Advisor"><tb-icon name="robot"></tb-icon><span>Discuss</span></button>
                 <button type="button" id="whatif-save-btn" class="btn btn-sm">Save Scenario</button>
                 <button type="button" id="whatif-promote-btn" class="btn btn-primary btn-sm">Add to Action To-Do List</button>
               </div>
@@ -640,11 +603,11 @@
                 </select>
               </div>
               <div class="field" style="justify-content:flex-end;">
-                <button type="button" id="wif-analyze-btn" class="btn btn-ai"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Ticker</span></button>
+                <button type="button" id="wif-analyze-btn" class="btn btn-ai"><tb-icon name="robot"></tb-icon><span>Analyze Ticker</span></button>
               </div>
             </div>
 
-            <div class="card" style="background:var(--surface-2); box-shadow:none; padding:0.85rem;">
+            <div class="card-well" style="display:flex; flex-direction:column; gap:0.65rem;">
               <div class="row-between">
                 <label for="wif-slider" class="strong">Position Size: <span id="wif-slider-readout" class="num">1.5%</span></label>
                 <div class="row-inline">
@@ -670,7 +633,7 @@
                 <h3>Saved Scenarios Comparison</h3>
                 <p class="muted" style="font-size:0.82rem;">Compare sizing, overlap, volatility impact, -50% drawdown stress, and guardrail status side-by-side.</p>
               </div>
-              <button type="button" id="whatif-compare-advisor-btn" class="btn btn-ai btn-sm" hidden><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Compare Saved</span></button>
+              <button type="button" id="whatif-compare-advisor-btn" class="btn btn-ai btn-sm" hidden><tb-icon name="robot"></tb-icon><span>Compare Saved</span></button>
             </div>
             <div id="whatif-saved-list"></div>
           </div>
@@ -681,13 +644,13 @@
   </div>
 
   <!-- Native Modal Dialog: Add / Edit Account -->
-  <dialog id="account-dialog" closedby="any" aria-labelledby="account-dialog-title">
-    <div class="dialog-head">
-      <h1 id="account-dialog-title">Add Account</h1>
-      <button type="button" class="btn-icon" data-close-dialog="account-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="account-form" autocomplete="off">
-      <div class="dialog-body">
+  <dialog id="account-dialog" class="tb-dialog" closedby="any" aria-labelledby="account-dialog-title">
+    <form id="account-form" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="account-dialog-title" class="modal-title">Add Account</h2>
+        <button type="button" class="btn-icon" data-close-dialog="account-dialog" aria-label="Close"><tb-icon name="close"></tb-icon></button>
+      </div>
+      <div class="modal-body">
         <input type="hidden" id="acc-edit-id">
         <div class="field">
           <label for="acc-name">Account Name</label>
@@ -727,8 +690,8 @@
             </select>
           </div>
         </div>
-        <label class="row-inline" style="cursor:pointer; font-size:0.88rem;">
-          <input type="checkbox" id="acc-auto-rebalancing">
+        <label class="row-inline tb-switch-inline" style="cursor:pointer; font-size:0.88rem;">
+          <input type="checkbox" role="switch" id="acc-auto-rebalancing">
           <span>Auto-rebalancing / managed account (include in allocation totals, exclude from manual Buy/Sell trades)</span>
         </label>
         <div class="field">
@@ -736,41 +699,42 @@
           <input id="acc-notes" type="text" placeholder="Optional notes" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
       </div>
-      <div class="dialog-foot">
+      <div class="modal-foot">
         <button type="button" class="btn" data-close-dialog="account-dialog">Cancel</button>
         <button type="submit" class="btn btn-primary">Save Account</button>
       </div>
     </form>
   </dialog>
 
-  <!-- Native Modal Dialog: Add / Edit Holding -->
-  <dialog id="holding-dialog" closedby="any" aria-labelledby="holding-dialog-title">
-    <div class="dialog-head">
-      <h1 id="holding-dialog-title">Add Holding</h1>
-      <button type="button" class="btn-icon" data-close-dialog="holding-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="modal-mode-bar">
-      <div class="segmented modal-mode-toggle" role="group" aria-label="Holding entry mode">
-        <button type="button" id="hld-mode-autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" id="hld-mode-manual" aria-pressed="false">
-          <span>Manual</span>
-        </button>
+  <!-- Native Modal Dialog: Add / Edit Holding (Canonical [ 🤖 Autofill | Manual ]) -->
+  <dialog id="holding-dialog" class="tb-dialog" closedby="any" aria-labelledby="holding-dialog-title">
+    <form id="holding-form" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="holding-dialog-title" class="modal-title">Add Holding</h2>
+        <button type="button" class="btn-icon" data-close-dialog="holding-dialog" aria-label="Close"><tb-icon name="close"></tb-icon></button>
       </div>
-    </div>
-    <form id="holding-form" autocomplete="off">
-      <div class="dialog-body">
+      <div class="modal-mode-bar">
+        <div class="tb-segmented modal-mode-toggle" role="group" aria-label="Holding entry mode">
+          <button type="button" id="hld-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="hld-mode-manual" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+      </div>
+      <div class="modal-body">
         <input type="hidden" id="hld-edit-id">
         <input type="hidden" id="hld-account-id">
         <input type="hidden" id="hld-snapshot-id">
 
-        <div id="hld-autofill-pane" class="autofill-pane">
+        <div id="hld-autofill-pane" class="autofill-pane tb-modal-pane" data-pane="autofill">
           <div class="field">
             <label for="hld-autofill-text">Paste holding text, ticker row, or brokerage snippet</label>
             <textarea
               id="hld-autofill-text"
+              data-autofill-text
               rows="3"
               placeholder="e.g. 'VTI 120 shares @ $285, value $34,200, cost basis $24,000' — or press Ctrl/⌘+V to paste a brokerage screenshot..."
               autocomplete="off"
@@ -781,26 +745,26 @@
             ></textarea>
           </div>
           <div id="hld-autofill-dropzone" class="autofill-dropzone">
-            <input id="hld-autofill-file" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf" hidden>
+            <input id="hld-autofill-file" data-autofill-file type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf" hidden>
             <div class="autofill-dropzone-row">
               <div class="autofill-dropzone-copy">
                 <strong>Screenshot, photo, or PDF</strong>
                 <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse (PNG, JPEG, WebP, GIF, HEIC, PDF)</span>
               </div>
-              <button type="button" id="hld-autofill-browse-btn" class="btn btn-sm">Choose File</button>
+              <button type="button" id="hld-autofill-browse-btn" data-autofill-pick class="btn btn-sm">Choose File</button>
             </div>
-            <div id="hld-autofill-chip-slot" class="autofill-chip-slot" hidden></div>
+            <div id="hld-autofill-chip-slot" data-autofill-chip-slot class="autofill-chip-slot" hidden></div>
           </div>
           <div class="autofill-actions">
-            <span id="hld-autofill-status" class="muted autofill-status" role="status" aria-live="polite"></span>
-            <button type="button" id="hld-autofill-submit-btn" class="btn btn-primary btn-sm">
-              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-              <span>Autofill Fields</span>
+            <span id="hld-autofill-status" data-autofill-status class="autofill-status" role="status" aria-live="polite" hidden></span>
+            <button type="button" id="hld-autofill-submit-btn" data-autofill-submit class="btn btn-primary btn-sm btn-loadable">
+              <span class="btn-content"><tb-icon name="robot"></tb-icon><span>Autofill Fields</span></span>
+              <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
             </button>
           </div>
         </div>
 
-        <div id="hld-manual-pane" class="manual-pane" hidden>
+        <div id="hld-manual-pane" class="manual-pane tb-modal-pane" data-pane="manual" hidden>
           <div id="hld-autofill-banner" class="autofill-review-banner" role="status" aria-live="polite" hidden>
             <span id="hld-autofill-banner-text">Autofilled — review &amp; save</span>
           </div>
@@ -845,37 +809,37 @@
               </select>
             </div>
           </div>
-          <div class="row-inline">
-            <label class="row-inline" style="cursor:pointer;">
-              <input type="checkbox" id="hld-daf-priority">
+          <div class="row-inline" style="gap:0.75rem 1.15rem;">
+            <label class="row-inline tb-switch-inline" style="cursor:pointer;">
+              <input type="checkbox" role="switch" id="hld-daf-priority">
               <span>Prefer for DAF Gifting / Cash Attrition</span>
             </label>
-            <label class="row-inline" style="cursor:pointer;">
-              <input type="checkbox" id="hld-is-cash">
+            <label class="row-inline tb-switch-inline" style="cursor:pointer;">
+              <input type="checkbox" role="switch" id="hld-is-cash">
               <span>Cash / Money Market</span>
             </label>
-            <label class="row-inline" style="cursor:pointer;">
-              <input type="checkbox" id="hld-short-term">
+            <label class="row-inline tb-switch-inline" style="cursor:pointer;">
+              <input type="checkbox" role="switch" id="hld-short-term">
               <span>Has short-term lots (&lt; 1 yr)</span>
             </label>
           </div>
         </div>
       </div>
-      <div class="dialog-foot">
+      <div class="modal-foot">
         <button type="button" class="btn" data-close-dialog="holding-dialog">Cancel</button>
-        <button type="submit" id="hld-save-btn" class="btn btn-primary" hidden>Save Holding</button>
+        <button type="submit" id="hld-save-btn" data-pane-action="manual" class="btn btn-primary" hidden>Save Holding</button>
       </div>
     </form>
   </dialog>
 
   <!-- Native Modal Dialog: Look-Through Classification Editor -->
-  <dialog id="classify-dialog" closedby="any" aria-labelledby="classify-dialog-title">
-    <div class="dialog-head">
-      <h1 id="classify-dialog-title">Edit Look-Through Asset Classification</h1>
-      <button type="button" class="btn-icon" data-close-dialog="classify-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="classify-form" autocomplete="off">
-      <div class="dialog-body">
+  <dialog id="classify-dialog" class="tb-dialog" closedby="any" aria-labelledby="classify-dialog-title">
+    <form id="classify-form" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="classify-dialog-title" class="modal-title">Edit Look-Through Asset Classification</h2>
+        <button type="button" class="btn-icon" data-close-dialog="classify-dialog" aria-label="Close"><tb-icon name="close"></tb-icon></button>
+      </div>
+      <div class="modal-body">
         <input type="hidden" id="cls-symbol-key">
         <div class="form-grid">
           <div class="field">
@@ -902,7 +866,7 @@
         <div class="row-between">
           <div class="row-inline">
             <strong>Target Bucket Look-Through Splits</strong>
-            <span id="cls-sum-pill" class="pill num">Sum: 100.0% ✓</span>
+            <span id="cls-sum-pill" class="pill num">Sum: 100.0%</span>
           </div>
           <div class="row-inline">
             <button type="button" id="cls-normalize-btn" class="btn btn-sm">Normalize to 100%</button>
@@ -911,7 +875,7 @@
         </div>
         <div id="cls-splits-rows" style="display:flex; flex-direction:column; gap:0.5rem;"></div>
       </div>
-      <div class="dialog-foot">
+      <div class="modal-foot">
         <button type="button" class="btn" data-close-dialog="classify-dialog">Cancel</button>
         <button type="submit" class="btn btn-primary">Save Classification</button>
       </div>
@@ -919,13 +883,13 @@
   </dialog>
 
   <!-- Native Modal Dialog: Add / Edit Manual Rebalance Trade -->
-  <dialog id="trade-dialog" closedby="any" aria-labelledby="trade-dialog-title">
-    <div class="dialog-head">
-      <h1 id="trade-dialog-title">Add Trade to Checklist</h1>
-      <button type="button" class="btn-icon" data-close-dialog="trade-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="trade-form" autocomplete="off">
-      <div class="dialog-body">
+  <dialog id="trade-dialog" class="tb-dialog" closedby="any" aria-labelledby="trade-dialog-title">
+    <form id="trade-form" class="modal-shell" autocomplete="off">
+      <div class="modal-head">
+        <h2 id="trade-dialog-title" class="modal-title">Add Trade to Checklist</h2>
+        <button type="button" class="btn-icon" data-close-dialog="trade-dialog" aria-label="Close"><tb-icon name="close"></tb-icon></button>
+      </div>
+      <div class="modal-body">
         <input type="hidden" id="trd-edit-id">
         <div class="form-grid">
           <div class="field">
@@ -968,7 +932,7 @@
           <input id="trd-notes" type="text" placeholder="Order #, limit price..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
       </div>
-      <div class="dialog-foot">
+      <div class="modal-foot">
         <button type="button" class="btn" data-close-dialog="trade-dialog">Cancel</button>
         <button type="submit" class="btn btn-primary">Save Trade</button>
       </div>
@@ -976,78 +940,57 @@
   </dialog>
 
   <!-- Native Modal Dialog: Account Snapshot History -->
-  <dialog id="snapshots-dialog" class="dialog-wide" closedby="any" aria-labelledby="snapshots-dialog-title">
-    <div class="dialog-head">
-      <h1 id="snapshots-dialog-title">Account Snapshot History</h1>
-      <button type="button" class="btn-icon" data-close-dialog="snapshots-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="dialog-body">
-      <p id="snapshots-dialog-sub" class="muted" style="font-size:0.86rem;"></p>
-      <div id="snapshots-history-wrap"></div>
-      <div id="snapshots-diff-wrap" hidden></div>
-    </div>
-    <div class="dialog-foot">
-      <button type="button" class="btn" data-close-dialog="snapshots-dialog">Close</button>
-    </div>
-  </dialog>
-
-  <!-- Native Modal Dialog: Keyboard Shortcuts -->
-  <dialog id="shortcuts-dialog" class="modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="dialog-head">
-      <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
-      <button type="button" class="btn-icon" data-close-dialog="shortcuts-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="dialog-body">
-      <dl class="shortcuts-list">
-        <div class="shortcut-row"><dt><kbd>Ctrl/⌘</kbd> + <kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
-        <div class="shortcut-row"><dt><kbd>/</kbd></dt><dd>Focus Holdings search</dd></div>
-        <div class="shortcut-row"><dt><kbd>1</kbd> – <kbd>5</kbd></dt><dd>Switch primary tabs</dd></div>
-        <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle keyboard shortcuts</dd></div>
-        <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-      </dl>
-    </div>
-  </dialog>
-
-  <!-- Shared Native Confirmation Dialog (§5.3) -->
-  <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
-    <form method="dialog" autocomplete="off" class="suite-dialog-form">
-      <h1 id="confirm-dialog-title" class="suite-dialog-title">Confirm action</h1>
-      <p id="confirm-dialog-body" class="suite-dialog-body"></p>
-      <div class="suite-dialog-actions">
-        <button id="confirm-dialog-cancel" type="submit" value="cancel" class="btn btn-ghost" autofocus>Cancel</button>
-        <button id="confirm-dialog-ok" type="submit" value="confirm" class="btn btn-primary">Confirm</button>
+  <dialog id="snapshots-dialog" class="tb-dialog tb-dialog-lg dialog-wide" closedby="any" aria-labelledby="snapshots-dialog-title">
+    <div class="modal-shell">
+      <div class="modal-head">
+        <h2 id="snapshots-dialog-title" class="modal-title">Account Snapshot History</h2>
+        <button type="button" class="btn-icon" data-close-dialog="snapshots-dialog" aria-label="Close"><tb-icon name="close"></tb-icon></button>
       </div>
-    </form>
+      <div class="modal-body">
+        <p id="snapshots-dialog-sub" class="muted" style="font-size:0.86rem;"></p>
+        <div id="snapshots-history-wrap"></div>
+        <div id="snapshots-diff-wrap" hidden></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn" data-close-dialog="snapshots-dialog">Close</button>
+      </div>
+    </div>
   </dialog>
 
-  <!-- Shared Native Prompt Dialog (replaces window.prompt) -->
-  <dialog id="prompt-dialog" class="suite-dialog" closedby="any" aria-labelledby="prompt-dialog-title">
-    <form method="dialog" autocomplete="off" class="suite-dialog-form">
-      <h1 id="prompt-dialog-title" class="suite-dialog-title">Enter value</h1>
-      <div class="field" style="margin-bottom:1rem;">
-        <label id="prompt-dialog-label" for="prompt-dialog-input">Name</label>
-        <input
-          id="prompt-dialog-input"
-          type="text"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
+  <!-- Native Modal Dialog: Keyboard Shortcuts (populated by initShortcutsDialog) -->
+  <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-dialog-title"></dialog>
+
+  <!-- Native Prompt Dialog (replaces window.prompt) -->
+  <dialog id="prompt-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="prompt-dialog-title">
+    <form method="dialog" autocomplete="off" class="modal-shell">
+      <div class="modal-head">
+        <h2 id="prompt-dialog-title" class="modal-title">Enter value</h2>
+        <button type="submit" value="cancel" class="btn-icon" aria-label="Close"><tb-icon name="close"></tb-icon></button>
       </div>
-      <div class="suite-dialog-actions">
+      <div class="modal-body">
+        <div class="field">
+          <label id="prompt-dialog-label" for="prompt-dialog-input">Name</label>
+          <input
+            id="prompt-dialog-input"
+            type="text"
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+      </div>
+      <div class="modal-foot">
         <button id="prompt-dialog-cancel" type="submit" value="cancel" class="btn btn-ghost">Cancel</button>
         <button id="prompt-dialog-ok" type="submit" value="confirm" class="btn btn-primary">Save</button>
       </div>
     </form>
   </dialog>
 
-  <!-- 5-Second Undo Toast Region (§5.4) -->
-  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
-  <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
+  <tb-toast-host></tb-toast-host>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>
-  <script type="module" src="/static/app.js?v=15"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

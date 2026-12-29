@@ -1,13 +1,35 @@
-/* Learn — Mobile-First Micro-Learning PWA */
+/* Learn — Mobile-First Micro-Learning PWA (Shared Toolbox UI Chassis) */
 
-import { renderMarkdown, renderInlineMarkdown } from "./markdown.js?v=10";
 import {
+  attachAutofillPane,
+  attachBackdropDismiss,
   checkServerAwake,
-  clearPendingReviews,
-  enqueuePendingReview,
-  listPendingReviews,
-  removePendingReview,
-} from "./offline_queue.js?v=10";
+  closeDialog,
+  confirmDialog,
+  createOfflineQueue,
+  disableAutofill,
+  fetchBootstrap,
+  flushPendingUndoCommits,
+  initAdvisorDrawer,
+  initChatAutoScroll,
+  initChatComposer,
+  initGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  openDialog,
+  purgeOnSignOut,
+  renderInlineMarkdown as renderSharedInlineMarkdown,
+  renderLiveActivity,
+  renderMarkdown as renderSharedMarkdown,
+  renderProposalBatchBar,
+  renderProposalCard,
+  renderTurnFooter,
+  sanitizeStreamingProposals,
+  showToast,
+  showUndoToast,
+  syncPendingProposalPlaceholder,
+  tbIcon,
+} from "toolbox-ui";
 
 const $ = (id) => document.getElementById(id);
 
@@ -16,6 +38,119 @@ const STORAGE_KEYS = {
   advisorWidth: "learn.advisorWidthPx",
   advisorOpen: "learn.advisorOpen",
 };
+
+const offlineReviewQueue = createOfflineQueue("learn-offline-v1", "pending_reviews");
+
+async function enqueuePendingReview(payload) {
+  const id = payload?.client_review_id || `lrev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return offlineReviewQueue.enqueue("review_grade", { ...payload, client_review_id: id }, id);
+}
+
+async function listPendingReviews() {
+  const records = await offlineReviewQueue.list();
+  return records.map((rec) => ({
+    ...(rec.payload || {}),
+    client_review_id: rec.payload?.client_review_id || rec.client_id,
+  }));
+}
+
+async function removePendingReview(clientReviewId) {
+  if (!clientReviewId) return;
+  await offlineReviewQueue.remove([clientReviewId]);
+}
+
+// ── KaTeX Math Rendering Post-Hook on Shared Markdown ───────────────────────
+
+const MATH_TOKEN_RE = /(\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\((?:\\.|[^\\)\n])+?\\\)|\$(?!\s)(?:\\.|[^$\\\n])+?(?<!\s)\$)/g;
+
+function renderMathNode(tex, displayMode = false) {
+  const clean = String(tex || "").trim();
+  const host = document.createElement(displayMode ? "div" : "span");
+  host.className = displayMode ? "math-block" : "math-inline";
+  if (typeof window !== "undefined" && window.katex && typeof window.katex.render === "function") {
+    try {
+      window.katex.render(clean, host, {
+        displayMode,
+        throwOnError: false,
+        strict: false,
+        trust: false,
+      });
+      return host;
+    } catch {
+      // fall through to clean code fallback
+    }
+  }
+  const code = document.createElement("code");
+  code.textContent = clean;
+  host.append(code);
+  return host;
+}
+
+function renderMathInContainer(container) {
+  if (!container) return;
+  const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+  const textNodes = [];
+  let node;
+  while ((node = walker.nextNode())) {
+    const val = node.nodeValue || "";
+    if (!val.includes("$") && !val.includes("\\(") && !val.includes("\\[")) continue;
+    const parent = node.parentElement;
+    if (!parent || parent.closest("code, pre, script, style, .katex, .math-block, .math-inline")) {
+      continue;
+    }
+    textNodes.push(node);
+  }
+  for (const textNode of textNodes) {
+    const src = textNode.nodeValue || "";
+    MATH_TOKEN_RE.lastIndex = 0;
+    let last = 0;
+    let match;
+    const frag = document.createDocumentFragment();
+    let changed = false;
+    while ((match = MATH_TOKEN_RE.exec(src)) !== null) {
+      const token = match[0];
+      if (match.index > last) {
+        frag.append(document.createTextNode(src.slice(last, match.index)));
+      }
+      let displayMode = false;
+      let inner = "";
+      if (token.startsWith("$$") && token.endsWith("$$")) {
+        displayMode = true;
+        inner = token.slice(2, -2);
+      } else if (token.startsWith("\\[") && token.endsWith("\\]")) {
+        displayMode = true;
+        inner = token.slice(2, -2);
+      } else if (token.startsWith("\\(") && token.endsWith("\\)")) {
+        displayMode = false;
+        inner = token.slice(2, -2);
+      } else if (token.startsWith("$") && token.endsWith("$")) {
+        displayMode = false;
+        inner = token.slice(1, -1);
+      }
+      if (inner.trim()) {
+        frag.append(renderMathNode(inner, displayMode));
+        changed = true;
+      } else {
+        frag.append(document.createTextNode(token));
+      }
+      last = MATH_TOKEN_RE.lastIndex;
+    }
+    if (!changed) continue;
+    if (last < src.length) {
+      frag.append(document.createTextNode(src.slice(last)));
+    }
+    textNode.parentNode?.replaceChild(frag, textNode);
+  }
+}
+
+function renderMarkdown(container, source) {
+  renderSharedMarkdown(container, source, { renderMath: renderMathInContainer });
+}
+
+function renderInlineMarkdown(container, text) {
+  renderSharedInlineMarkdown(container, text);
+  renderMathInContainer(container);
+}
 
 const state = {
   user: null,
@@ -62,7 +197,6 @@ const state = {
   advisorThreads: [],
   activeThreadId: null,
   advisorStreaming: false,
-  advisorAutoScroll: true,
   artifactContext: "",
   activeArtifact: null,
   activeArtifactLesson: null,
@@ -70,9 +204,6 @@ const state = {
   activeLightboxLesson: null,
   illustrationContext: null,
   editingCardId: null,
-  cardModalMode: "autofill",
-  cardAutofillFile: null,
-  cardAutofillBusy: false,
   offlineMode: false,
   pendingSyncCount: 0,
   quizLoading: false,
@@ -80,14 +211,14 @@ const state = {
 };
 
 let _advisorThreadsInFlight = null;
-let _darkSchemeMql = null;
+let _gisCtrl = null;
 let _gisInitTimer = null;
-let _pendingDeletes = [];
-let _toastTimer = null;
-let _toastPaused = false;
-let _toastRemainingMs = 5000;
-let _toastStartedAt = 0;
-let _cardAutofillPreviewUrl = "";
+let _shortcutsCtrl = null;
+let _advisorDrawerCtrl = null;
+let _advisorResizerCtrl = null;
+let _advisorScrollCtrl = null;
+let _advisorComposerCtrl = null;
+let _cardAutofillCtrl = null;
 
 // ── DOM References ──────────────────────────────────────────────────────────
 
@@ -98,21 +229,11 @@ const els = {
   devLoginBtn: $("dev-login-btn"),
   authError: $("auth-error"),
   appShell: $("app-shell"),
-  suiteSwitcherBtn: $("suite-switcher-btn"),
-  suitePopover: $("suite-switcher-popover"),
-  suiteAppsSection: $("suite-apps-section"),
-  suiteAppList: $("suite-app-list"),
-  suitePopoverFooter: $("suite-popover-footer"),
-  suiteAccountUser: $("suite-account-user"),
-  suiteDomainsBtn: $("suite-domains-btn"),
-  suiteExportBtn: $("suite-export-btn"),
-  suiteShortcutsBtn: $("suite-shortcuts-btn"),
-  suiteLogoutBtn: $("suite-logout-btn"),
+  suiteMenu: $("suite-menu"),
   toggleAdvisorBtn: $("toggle-advisor-btn"),
   topbarShareBtn: $("topbar-share-btn"),
   topbarNewBtn: $("topbar-new-btn"),
   shortcutsDialog: $("shortcuts-dialog"),
-  shortcutsDialogClose: $("shortcuts-dialog-close"),
   workspaceLayout: $("workspace-layout"),
   workspaceMain: $("workspace-main"),
   scrollJumpControls: $("scroll-jump-controls"),
@@ -239,12 +360,7 @@ const els = {
   shelfStatusFilters: $("shelf-status-filters"),
   shelfList: $("shelf-list"),
   mobileBottomNav: $("mobile-bottom-nav"),
-  // Dialogs & Toast
-  confirmDialog: $("confirm-dialog"),
-  confirmDialogTitle: $("confirm-dialog-title"),
-  confirmDialogMessage: $("confirm-dialog-message"),
-  confirmDialogOk: $("confirm-dialog-ok"),
-  confirmDialogClose: $("confirm-dialog-close"),
+  // Dialogs
   lightboxDialog: $("lightbox-dialog"),
   lightboxTitle: $("lightbox-title"),
   lightboxImg: $("lightbox-img"),
@@ -314,7 +430,6 @@ const els = {
   cardAutofillFile: $("card-autofill-file"),
   cardAutofillBrowseBtn: $("card-autofill-browse-btn"),
   cardAutofillFileChipWrap: $("card-autofill-file-chip-wrap"),
-  cardAutofillError: $("card-autofill-error"),
   cardAutofillSubmit: $("card-autofill-submit"),
   cardManualPane: $("card-manual-pane"),
   cardAutofillStatus: $("card-autofill-status"),
@@ -322,22 +437,9 @@ const els = {
   cardFrontInput: $("card-front-input"),
   cardBackInput: $("card-back-input"),
   cardHintInput: $("card-hint-input"),
-  toastPopover: $("toast-popover"),
-  toastText: $("toast-text"),
-  toastUndoBtn: $("toast-undo-btn"),
 };
 
 // ── Hygiene & Platform Helpers ──────────────────────────────────────────────
-
-function disableAutofill(el) {
-  if (!el) return el;
-  el.setAttribute("autocomplete", "off");
-  el.setAttribute("data-1p-ignore", "true");
-  el.setAttribute("data-lpignore", "true");
-  el.setAttribute("data-bwignore", "true");
-  el.setAttribute("data-form-type", "other");
-  return el;
-}
 
 function safeExternalUrl(raw) {
   try {
@@ -360,7 +462,6 @@ function renderSafeSvg(container, svgMarkup) {
     if (!svg || svg.nodeName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) {
       return false;
     }
-    // Strip any unexpected script/event attributes defensively client-side too
     svg.querySelectorAll("script, foreignObject, iframe, object, embed").forEach((n) => n.remove());
     svg.querySelectorAll("*").forEach((node) => {
       for (const attr of Array.from(node.attributes)) {
@@ -376,170 +477,18 @@ function renderSafeSvg(container, svgMarkup) {
   }
 }
 
-function wireDialogLightDismiss(dialog) {
-  if (!dialog) return;
-  dialog.addEventListener("close", () => {
-    dialog.returnValue = "";
-  });
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    let pressedOutside = false;
-    const isOutside = (event) => {
-      const rect = dialog.getBoundingClientRect();
-      return (
-        event.clientX < rect.left ||
-        event.clientX > rect.right ||
-        event.clientY < rect.top ||
-        event.clientY > rect.bottom
-      );
-    };
-    dialog.addEventListener("pointerdown", (event) => {
-      pressedOutside = event.target === dialog && isOutside(event);
-    });
-    dialog.addEventListener("pointerup", (event) => {
-      if (pressedOutside && isOutside(event)) {
-        dialog.close("cancel");
-      }
-      pressedOutside = false;
-    });
-  }
-}
-
 function openConfirmDialog({ title, message, confirmLabel = "Delete", danger = true }) {
-  return new Promise((resolve) => {
-    els.confirmDialogTitle.textContent = title;
-    els.confirmDialogMessage.textContent = message;
-    els.confirmDialogOk.textContent = confirmLabel;
-    els.confirmDialogOk.className = danger ? "btn btn-danger" : "btn btn-primary";
-    const onClose = () => {
-      const accepted = els.confirmDialog.returnValue === "confirm";
-      els.confirmDialog.returnValue = "";
-      resolve(accepted);
-    };
-    els.confirmDialog.addEventListener("close", onClose, { once: true });
-    els.confirmDialog.showModal();
-  });
-}
-
-function wireAnchoredPopover(triggerBtn, popoverEl) {
-  if (!triggerBtn || !popoverEl) return;
-  const hasNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
-  const updateFallbackPos = () => {
-    if (CSS.supports("position-area: block-end")) return;
-    const rect = triggerBtn.getBoundingClientRect();
-    popoverEl.style.setProperty("--suite-pop-top", `${Math.round(rect.bottom + 6)}px`);
-    popoverEl.style.setProperty("--suite-pop-right", `${Math.max(8, Math.round(window.innerWidth - rect.right))}px`);
-  };
-
-  if (hasNativePopover) {
-    popoverEl.addEventListener("toggle", (ev) => {
-      if (ev.newState === "open") updateFallbackPos();
-    });
-  } else {
-    triggerBtn.addEventListener("click", (ev) => {
-      ev.stopPropagation();
-      const opening = !popoverEl.classList.contains(":popover-open");
-      popoverEl.classList.toggle(":popover-open", opening);
-      if (opening) updateFallbackPos();
-    });
-    document.addEventListener("click", (ev) => {
-      if (!popoverEl.contains(ev.target) && ev.target !== triggerBtn) {
-        popoverEl.classList.remove(":popover-open");
-      }
-    });
-  }
-  window.addEventListener("resize", updateFallbackPos, { passive: true });
-}
-
-function closePopoverSafe(popoverEl) {
-  if (!popoverEl) return;
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    try {
-      popoverEl.hidePopover();
-    } catch {
-      // ignore if already hidden
-    }
-  } else {
-    popoverEl.classList.remove(":popover-open");
-  }
-}
-
-// ── 5-Second Undo & Status Toast ────────────────────────────────────────────
-
-function showToast(text, { undoLabel = "", onUndo = null, durationMs = 5000 } = {}) {
-  if (_toastTimer) {
-    clearTimeout(_toastTimer);
-    _toastTimer = null;
-  }
-  els.toastText.textContent = text;
-  els.toastUndoBtn.hidden = !onUndo;
-  if (undoLabel) els.toastUndoBtn.textContent = undoLabel;
-  els.toastUndoBtn.onclick = onUndo
-    ? () => {
-        dismissToast();
-        onUndo();
-      }
-    : null;
-
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    try {
-      els.toastPopover.showPopover();
-    } catch {
-      // ignore
-    }
-  } else {
-    els.toastPopover.classList.add(":popover-open");
-  }
-
-  _toastPaused = false;
-  _toastRemainingMs = durationMs;
-  scheduleToastDismiss();
-}
-
-function scheduleToastDismiss() {
-  if (_toastTimer) clearTimeout(_toastTimer);
-  _toastStartedAt = Date.now();
-  _toastTimer = setTimeout(() => {
-    if (_toastPaused || document.querySelector("dialog:modal")) {
-      _toastRemainingMs = 1200;
-      scheduleToastDismiss();
-      return;
-    }
-    flushPendingDeletes();
-    dismissToast();
-  }, _toastRemainingMs);
-}
-
-function dismissToast() {
-  if (_toastTimer) {
-    clearTimeout(_toastTimer);
-    _toastTimer = null;
-  }
-  closePopoverSafe(els.toastPopover);
+  return confirmDialog({ title, message, confirmLabel, danger });
 }
 
 function queueUndoableDelete({ label, commit, undo }) {
-  flushPendingDeletes();
-  const entry = { commit, undo, committed: false };
-  _pendingDeletes.push(entry);
-  showToast(label, {
-    undoLabel: "Undo",
+  flushPendingUndoCommits();
+  showUndoToast(label, {
     durationMs: 5000,
-    onUndo: () => {
-      _pendingDeletes = _pendingDeletes.filter((item) => item !== entry);
-      undo();
-    },
+    undoLabel: "Undo",
+    onUndo: undo,
+    onCommit: () => commit(),
   });
-}
-
-function flushPendingDeletes() {
-  const snapshot = _pendingDeletes.slice();
-  _pendingDeletes = [];
-  for (const item of snapshot) {
-    if (!item.committed) {
-      item.committed = true;
-      item.commit();
-    }
-  }
 }
 
 // ── API Fetch Wrapper ───────────────────────────────────────────────────────
@@ -597,7 +546,7 @@ function setOfflineBanner(isOffline) {
 // ── Auth Gate & Dark-Mode Google Sign-In ────────────────────────────────────
 
 function showAuthGate(errorMsg = "") {
-  flushPendingDeletes();
+  flushPendingUndoCommits();
   state.user = null;
   state.suite = null;
   els.appShell.hidden = true;
@@ -605,60 +554,39 @@ function showAuthGate(errorMsg = "") {
   els.devLoginWrap.hidden = !state.devBypassEnabled;
   els.authError.hidden = !errorMsg;
   els.authError.textContent = errorMsg;
-  initGoogleSignIn();
+  mountGoogleSignIn();
   scheduleScrollJumpSync();
 }
 
-function renderGoogleButton() {
-  if (!state.googleClientId || !window.google?.accounts?.id || !els.googleSlot) return;
-  els.googleSlot.replaceChildren();
-  const isDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-  window.google.accounts.id.initialize({
-    client_id: state.googleClientId,
-    callback: async (resp) => {
-      try {
-        els.authError.hidden = true;
-        await apiJson("/api/auth/google", {
-          method: "POST",
-          body: { credential: resp.credential },
-        });
-        await bootstrapApp();
-      } catch (err) {
-        els.authError.textContent = err.message || "Google sign-in failed.";
-        els.authError.hidden = false;
-      }
-    },
-  });
-  window.google.accounts.id.renderButton(els.googleSlot, {
-    type: "standard",
-    size: "large",
-    shape: "rectangular",
-    theme: isDark ? "filled_black" : "outline",
-    text: "signin_with",
-    width: 280,
-  });
-}
-
-function initGoogleSignIn() {
-  if (!state.googleClientId) return;
-  if (!_darkSchemeMql) {
-    _darkSchemeMql = window.matchMedia("(prefers-color-scheme: dark)");
-    _darkSchemeMql.addEventListener("change", () => {
-      if (!els.authView.hidden) renderGoogleButton();
+function mountGoogleSignIn() {
+  if (!state.googleClientId || !els.googleSlot) return;
+  if (!_gisCtrl) {
+    _gisCtrl = initGoogleSignIn({
+      slot: els.googleSlot,
+      clientId: state.googleClientId,
+      onCredential: async (credential) => {
+        try {
+          els.authError.hidden = true;
+          await apiJson("/api/auth/google", {
+            method: "POST",
+            body: { credential },
+          });
+          await bootstrapApp();
+        } catch (err) {
+          els.authError.textContent = err.message || "Google sign-in failed.";
+          els.authError.hidden = false;
+        }
+      },
     });
   }
-  if (window.google?.accounts?.id) {
-    renderGoogleButton();
-    return;
-  }
+  if (_gisCtrl.render()) return;
   if (_gisInitTimer) clearInterval(_gisInitTimer);
   let tries = 0;
   _gisInitTimer = setInterval(() => {
     tries += 1;
-    if (window.google?.accounts?.id) {
+    if (!els.authView.hidden && _gisCtrl?.render()) {
       clearInterval(_gisInitTimer);
       _gisInitTimer = null;
-      if (!els.authView.hidden) renderGoogleButton();
     } else if (tries > 40) {
       clearInterval(_gisInitTimer);
       _gisInitTimer = null;
@@ -667,100 +595,25 @@ function initGoogleSignIn() {
 }
 
 function renderSuiteSwitcher() {
-  els.suiteAppList.replaceChildren();
-  const suite = state.suite || {};
-  const apps = Array.isArray(suite.suite_apps) ? suite.suite_apps : [];
-  if (els.suiteAppsSection) els.suiteAppsSection.hidden = apps.length === 0;
-  for (const app of apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = app.url || "#";
-    if (app.is_current || app.key === "learn") {
-      a.setAttribute("aria-current", "page");
-    }
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    if (app.accent_light) dot.style.setProperty("--dot-light", app.accent_light);
-    if (app.accent_dark) dot.style.setProperty("--dot-dark", app.accent_dark);
-    const label = document.createElement("span");
-    label.textContent = app.name || app.key;
-    a.append(dot, label);
-    li.append(a);
-    els.suiteAppList.append(li);
-  }
-
-  els.suitePopoverFooter.replaceChildren();
-  if (suite.wake_origin) {
-    els.suitePopoverFooter.hidden = false;
-    const hub = document.createElement("a");
-    hub.className = "suite-app-link";
-    hub.href = suite.wake_origin;
-    hub.target = "_blank";
-    hub.rel = "noopener noreferrer";
-    const hubLbl = document.createElement("span");
-    hubLbl.textContent = "Wake Hub";
-    hub.append(hubLbl, makeUiIcon("arrow-up-right"));
-    els.suitePopoverFooter.append(hub);
-    if (suite.is_admin) {
-      const admin = document.createElement("a");
-      admin.className = "suite-app-link";
-      admin.href = `${suite.wake_origin.replace(/\/$/, "")}/admin`;
-      admin.target = "_blank";
-      admin.rel = "noopener noreferrer";
-      const adminLbl = document.createElement("span");
-      adminLbl.textContent = "Manage Allowlists";
-      admin.append(adminLbl, makeUiIcon("arrow-up-right"));
-      els.suitePopoverFooter.append(admin);
-    }
-  } else {
-    els.suitePopoverFooter.hidden = true;
-  }
-
-  if (state.user) {
-    els.suiteAccountUser.textContent = state.user.email || "";
-    els.suiteAccountUser.hidden = !state.user.email;
-  }
+  els.suiteMenu?.setSuite({ suite: state.suite, user: state.user }, state.user);
 }
 
-// ── Tabs & URL Hash State Persistence ───────────────────────────────────────
+// ── Tabs, Icons & URL Hash State Persistence ────────────────────────────────
 
 let _applyingHistory = false;
 
+const ICON_ALIAS = {
+  "arrow-up-right": "external",
+  x: "close",
+  "corner-down-right": "arrow-right",
+};
+
 function makeUiIcon(kind, extraClass = "") {
-  const paths = {
-    close: "M4 4l8 8M12 4l-8 8",
-    check: "M3.2 8.4 L6.5 11.7 L12.8 4.6",
-    x: "M4 4l8 8M12 4l-8 8",
-    bookmark: "M4 2.5h8v11L8 10.7 4 13.5z",
-    "arrow-right": "M3 8h10M9 4l4 4-4 4",
-    "arrow-left": "M13 8H3M7 4L3 8l4 4",
-    "arrow-up-right": "M5 11L11 5M6 5h5v5",
-    "chevron-right": "M6 3.5L10.5 8 6 12.5",
-    "corner-down-right": "M4 3v6h8M9 6l3 3-3 3",
-  };
-  const isSm = /\bui-icon-sm\b/.test(extraClass);
-  const size = isSm ? "12" : "14";
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
-  svg.setAttribute("width", size);
-  svg.setAttribute("height", size);
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", kind === "check" ? "2.2" : "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", paths[kind] || paths["arrow-right"]);
-  svg.append(path);
-  return svg;
+  return tbIcon(ICON_ALIAS[kind] || kind, { className: extraClass });
 }
 
 function makeCheckSvg() {
-  return makeUiIcon("check", "check-icon");
+  return tbIcon("check", { className: "check-icon" });
 }
 
 function setButtonWithCheck(btn, label) {
@@ -771,67 +624,13 @@ function setButtonWithCheck(btn, label) {
 }
 
 function setTileLabel(btn, text) {
-  const span = btn.querySelector("span");
+  const span = btn.querySelector("span:last-of-type") || btn.querySelector("span");
   if (span) span.textContent = text;
   else btn.textContent = text;
 }
 
 function makeRobotIcon(size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", "ui-icon robot-icon");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-
-  const ant = document.createElementNS(ns, "line");
-  ant.setAttribute("x1", "12");
-  ant.setAttribute("y1", "3.4");
-  ant.setAttribute("x2", "12");
-  ant.setAttribute("y2", "6.5");
-
-  const bulb = document.createElementNS(ns, "circle");
-  bulb.setAttribute("cx", "12");
-  bulb.setAttribute("cy", "2.9");
-  bulb.setAttribute("r", "1.25");
-  bulb.setAttribute("fill", "currentColor");
-  bulb.setAttribute("stroke", "none");
-
-  const head = document.createElementNS(ns, "rect");
-  head.setAttribute("x", "4.5");
-  head.setAttribute("y", "6.5");
-  head.setAttribute("width", "15");
-  head.setAttribute("height", "12.5");
-  head.setAttribute("rx", "3.5");
-
-  const ears = document.createElementNS(ns, "path");
-  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
-
-  const eyeL = document.createElementNS(ns, "circle");
-  eyeL.setAttribute("cx", "9.25");
-  eyeL.setAttribute("cy", "12");
-  eyeL.setAttribute("r", "1.25");
-  eyeL.setAttribute("fill", "currentColor");
-  eyeL.setAttribute("stroke", "none");
-
-  const eyeR = document.createElementNS(ns, "circle");
-  eyeR.setAttribute("cx", "14.75");
-  eyeR.setAttribute("cy", "12");
-  eyeR.setAttribute("r", "1.25");
-  eyeR.setAttribute("fill", "currentColor");
-  eyeR.setAttribute("stroke", "none");
-
-  const mouth = document.createElementNS(ns, "path");
-  mouth.setAttribute("d", "M9.5 15.6h5");
-
-  svg.append(ant, bulb, head, ears, eyeL, eyeR, mouth);
-  return svg;
+  return tbIcon("robot", { size });
 }
 
 function setLabelWithRobotIcon(btn, label) {
@@ -938,6 +737,9 @@ async function switchTab(tab, { skipHash = false, pushHistory = true } = {}) {
   document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
     const active = btn.dataset.tab === tab;
     btn.classList.toggle("active", active);
+    if (btn.getAttribute("role") === "tab") {
+      btn.setAttribute("aria-selected", String(active));
+    }
     if (active) {
       btn.setAttribute("aria-current", "page");
     } else {
@@ -1048,9 +850,13 @@ function syncTopbarShareVisibility() {
 function updateDueBadges() {
   const n = Math.max(0, Number(state.dueCount || 0));
   const txt = n > 99 ? "99+" : String(n);
-  els.desktopDueBadge.textContent = txt;
+  const deskSpan = els.desktopDueBadge.querySelector("span");
+  if (deskSpan) deskSpan.textContent = txt;
+  else els.desktopDueBadge.textContent = txt;
   els.desktopDueBadge.hidden = n === 0;
-  els.mobileDueBadge.textContent = txt;
+  const mobSpan = els.mobileDueBadge.querySelector("span");
+  if (mobSpan) mobSpan.textContent = txt;
+  else els.mobileDueBadge.textContent = txt;
   els.mobileDueBadge.hidden = n === 0;
   renderHomeQuickBanners();
 }
@@ -1610,7 +1416,7 @@ function openLightbox(media, lesson = null) {
   els.lightboxCaption.textContent = media.caption || "";
   els.lightboxAttribution.textContent = media.attribution || "";
   els.lightboxFoot.hidden = !(state.activeLightboxLesson && media?.id);
-  els.lightboxDialog.showModal();
+  openDialog(els.lightboxDialog);
 }
 
 const ILLUSTRATION_STYLE_NOUNS = {
@@ -1633,7 +1439,6 @@ function setIllustrationStyle(style) {
   state.illustrationContext.style = clean;
   els.illustrationStyleChips.querySelectorAll("[data-style]").forEach((btn) => {
     const active = btn.dataset.style === clean;
-    btn.classList.toggle("selected", active);
     btn.setAttribute("aria-pressed", String(active));
   });
   syncIllustrationModalUi();
@@ -1717,7 +1522,7 @@ function openIllustrationDialog({ lesson, replaceMedia = null } = {}) {
 
   els.illustrationSubmitBtn.disabled = false;
   setIllustrationStyle("diagram");
-  els.illustrationDialog.showModal();
+  openDialog(els.illustrationDialog);
 }
 
 function renderLessonSections(lsn) {
@@ -2085,7 +1890,7 @@ function openArtifactDialog(lsn, art) {
   els.artifactFrame.src = url;
   els.artifactAskInput.value = "";
   state.artifactContext = art.title ? `Viewing interactive visual: ${art.title}` : "";
-  els.artifactDialog.showModal();
+  openDialog(els.artifactDialog);
 }
 
 async function copyShareUrlText(url) {
@@ -2109,13 +1914,13 @@ async function copyShareUrlText(url) {
 function updateShareSubmitLabel() {
   const count = state.shareSelectedEmails.size;
   if (count === 0) {
-    els.shareSubmitBtn.textContent = "Copy Link";
+    setTileLabel(els.shareSubmitBtn, "Copy Link");
   } else if (count === 1) {
     const onlyEmail = Array.from(state.shareSelectedEmails)[0];
     const match = (state.shareRecipients || []).find((r) => r.email === onlyEmail);
-    els.shareSubmitBtn.textContent = match ? `Send to ${match.name}` : "Send";
+    setTileLabel(els.shareSubmitBtn, match ? `Send to ${match.name}` : "Send");
   } else {
-    els.shareSubmitBtn.textContent = `Send (${count})`;
+    setTileLabel(els.shareSubmitBtn, `Send (${count})`);
   }
 }
 
@@ -2127,10 +1932,12 @@ function renderShareRecipientChips() {
     const btn = document.createElement("button");
     btn.type = "button";
     const selected = state.shareSelectedEmails.has(r.email);
-    btn.className = `share-recipient-chip${selected ? " selected" : ""}`;
+    btn.className = "tb-chip";
     btn.setAttribute("aria-pressed", String(selected));
     btn.title = r.email;
-    btn.textContent = r.name || r.email;
+    const span = document.createElement("span");
+    span.textContent = r.name || r.email;
+    btn.append(span);
     btn.addEventListener("click", () => {
       if (state.shareSelectedEmails.has(r.email)) {
         state.shareSelectedEmails.delete(r.email);
@@ -2169,7 +1976,7 @@ async function openShareDialog({ lesson, artifact = null } = {}) {
   }
 
   updateShareSubmitLabel();
-  els.shareDialog.showModal();
+  openDialog(els.shareDialog);
 
   try {
     const data = await apiJson("/api/share/recipients");
@@ -3032,8 +2839,11 @@ function renderReviewDomainFilters() {
 
   const allBtn = document.createElement("button");
   allBtn.type = "button";
-  allBtn.className = `filter-pill${!state.reviewDomainFilter ? " active" : ""}`;
-  allBtn.textContent = "All domains";
+  allBtn.className = "tb-chip";
+  allBtn.setAttribute("aria-pressed", String(!state.reviewDomainFilter));
+  const allSpan = document.createElement("span");
+  allSpan.textContent = "All domains";
+  allBtn.append(allSpan);
   allBtn.addEventListener("click", () => {
     state.reviewDomainFilter = "";
     loadReviewData();
@@ -3043,8 +2853,11 @@ function renderReviewDomainFilters() {
   for (const [key, name] of domainMap.entries()) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `filter-pill${state.reviewDomainFilter === key ? " active" : ""}`;
-    btn.textContent = name;
+    btn.className = "tb-chip";
+    btn.setAttribute("aria-pressed", String(state.reviewDomainFilter === key));
+    const span = document.createElement("span");
+    span.textContent = name;
+    btn.append(span);
     btn.addEventListener("click", () => {
       state.reviewDomainFilter = key;
       loadReviewData();
@@ -3219,209 +3032,8 @@ function renderDeckBrowser() {
   }
 }
 
-const CARD_AUTOFILL_MAX_BYTES = 12 * 1024 * 1024;
-const CARD_AUTOFILL_ALLOWED_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-  "image/gif",
-  "image/heic",
-  "image/heif",
-  "application/pdf",
-]);
-const CARD_AUTOFILL_PREVIEW_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-  "image/gif",
-]);
-const CARD_AUTOFILL_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
-
-function formatCompactFileSize(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function setCardAutofillError(msg = "") {
-  const clean = String(msg || "").trim();
-  els.cardAutofillError.textContent = clean;
-  els.cardAutofillError.hidden = !clean;
-}
-
-function clearCardAutofillFile() {
-  state.cardAutofillFile = null;
-  if (_cardAutofillPreviewUrl) {
-    URL.revokeObjectURL(_cardAutofillPreviewUrl);
-    _cardAutofillPreviewUrl = "";
-  }
-  if (els.cardAutofillFile) {
-    els.cardAutofillFile.value = "";
-  }
-  els.cardAutofillFileChipWrap.replaceChildren();
-  els.cardAutofillFileChipWrap.hidden = true;
-}
-
-function renderCardAutofillFileChip() {
-  els.cardAutofillFileChipWrap.replaceChildren();
-  if (_cardAutofillPreviewUrl) {
-    URL.revokeObjectURL(_cardAutofillPreviewUrl);
-    _cardAutofillPreviewUrl = "";
-  }
-  const file = state.cardAutofillFile;
-  if (!file) {
-    els.cardAutofillFileChipWrap.hidden = true;
-    return;
-  }
-  const chip = document.createElement("div");
-  chip.className = "autofill-file-chip";
-
-  const mime = String(file.type || "").toLowerCase();
-  const name = file.name || "attached-file";
-  if (CARD_AUTOFILL_PREVIEW_MIMES.has(mime)) {
-    _cardAutofillPreviewUrl = URL.createObjectURL(file);
-    const thumb = document.createElement("img");
-    thumb.className = "autofill-chip-thumb";
-    thumb.src = _cardAutofillPreviewUrl;
-    thumb.alt = "";
-    chip.append(thumb);
-  } else {
-    const extBadge = document.createElement("span");
-    extBadge.className = "badge";
-    extBadge.textContent =
-      mime === "application/pdf" || /\.pdf$/i.test(name)
-        ? "PDF"
-        : mime === "image/heic" || mime === "image/heif" || /\.heic$|\.heif$/i.test(name)
-          ? "HEIC"
-          : "File";
-    chip.append(extBadge);
-  }
-
-  const nameSpan = document.createElement("span");
-  nameSpan.className = "autofill-chip-name";
-  nameSpan.textContent = name;
-  chip.append(nameSpan);
-
-  const sizeLabel = formatCompactFileSize(file.size);
-  if (sizeLabel) {
-    const sizeSpan = document.createElement("span");
-    sizeSpan.className = "muted tiny num";
-    sizeSpan.textContent = sizeLabel;
-    chip.append(sizeSpan);
-  }
-
-  const removeBtn = document.createElement("button");
-  removeBtn.type = "button";
-  removeBtn.className = "btn-chip-close btn-icon-danger";
-  removeBtn.setAttribute("aria-label", `Remove ${name}`);
-  removeBtn.title = "Remove file";
-  removeBtn.append(makeUiIcon("close", "ui-icon-sm"));
-  removeBtn.addEventListener("click", () => {
-    clearCardAutofillFile();
-    setCardAutofillError("");
-  });
-  chip.append(removeBtn);
-
-  els.cardAutofillFileChipWrap.append(chip);
-  els.cardAutofillFileChipWrap.hidden = false;
-}
-
-function setCardAutofillFile(file) {
-  if (!file) return;
-  const mime = String(file.type || "").toLowerCase();
-  const name = String(file.name || "");
-  if (!CARD_AUTOFILL_ALLOWED_MIMES.has(mime) && !CARD_AUTOFILL_EXT_RE.test(name)) {
-    setCardAutofillError("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.");
-    return;
-  }
-  if (file.size <= 0) {
-    setCardAutofillError("Attached file is empty.");
-    return;
-  }
-  if (file.size > CARD_AUTOFILL_MAX_BYTES) {
-    setCardAutofillError("File is too large (12 MB max).");
-    return;
-  }
-  setCardAutofillError("");
-  state.cardAutofillFile = file;
-  renderCardAutofillFileChip();
-}
-
-function setCardModalMode(mode, { focusField = false, preserveStatus = false } = {}) {
-  const isAutofill = mode === "autofill";
-  state.cardModalMode = isAutofill ? "autofill" : "manual";
-
-  els.cardModeAutofillBtn.classList.toggle("active", isAutofill);
-  els.cardModeAutofillBtn.setAttribute("aria-pressed", isAutofill ? "true" : "false");
-  els.cardModeManualBtn.classList.toggle("active", !isAutofill);
-  els.cardModeManualBtn.setAttribute("aria-pressed", isAutofill ? "false" : "true");
-
-  els.cardAutofillPane.hidden = !isAutofill;
-  els.cardManualPane.hidden = isAutofill;
-  els.cardAutofillSubmit.hidden = !isAutofill;
-  els.cardSaveBtn.hidden = isAutofill;
-
-  els.cardFrontInput.required = !isAutofill;
-  els.cardBackInput.required = !isAutofill;
-
-  if (!isAutofill) {
-    setCardAutofillError("");
-  } else if (!preserveStatus) {
-    els.cardAutofillStatus.hidden = true;
-    els.cardAutofillStatus.textContent = "";
-  }
-
-  if (focusField) {
-    if (isAutofill) {
-      els.cardAutofillText.focus();
-    } else {
-      els.cardFrontInput.focus();
-    }
-  }
-}
-
-async function runCardAutofill() {
-  if (state.cardAutofillBusy) return;
-  const text = els.cardAutofillText.value.trim();
-  const file = state.cardAutofillFile;
-  if (!text && !file) {
-    setCardAutofillError("Paste an excerpt, URL, or concept, or attach an image or PDF.");
-    els.cardAutofillText.focus();
-    return;
-  }
-
-  setCardAutofillError("");
-  state.cardAutofillBusy = true;
-  els.cardAutofillSubmit.disabled = true;
-  setTileLabel(els.cardAutofillSubmit, "Extracting...");
-
-  try {
-    const fd = new FormData();
-    if (text) fd.append("text", text);
-    if (file) fd.append("file", file, file.name || "pasted-media");
-    const res = await apiJson("/api/cards/draft", {
-      method: "POST",
-      body: fd,
-    });
-    const draft = res.draft || {};
-    els.cardFrontInput.value = draft.front || "";
-    els.cardBackInput.value = draft.back || "";
-    els.cardHintInput.value = draft.hint || "";
-
-    setCardModalMode("manual", { preserveStatus: true });
-    els.cardAutofillStatus.hidden = false;
-    els.cardAutofillStatus.textContent = "Autofilled — review & save";
-    els.cardFrontInput.focus();
-  } catch (err) {
-    setCardAutofillError(err.message || "Could not extract flashcard right now.");
-  } finally {
-    state.cardAutofillBusy = false;
-    els.cardAutofillSubmit.disabled = false;
-    setTileLabel(els.cardAutofillSubmit, "Extract & Fill");
-  }
+function runCardAutofill() {
+  return _cardAutofillCtrl?.runExtract();
 }
 
 function openCardEditDialog(card = null) {
@@ -3430,13 +3042,8 @@ function openCardEditDialog(card = null) {
   els.cardFrontInput.value = card ? card.front : "";
   els.cardBackInput.value = card ? card.back : "";
   els.cardHintInput.value = card ? card.hint || "" : "";
-  els.cardAutofillText.value = "";
-  clearCardAutofillFile();
-  setCardAutofillError("");
-  els.cardAutofillStatus.hidden = true;
-  els.cardAutofillStatus.textContent = "";
-  setCardModalMode(card ? "manual" : "autofill");
-  els.cardEditDialog.showModal();
+  _cardAutofillCtrl?.reset();
+  _cardAutofillCtrl?.open({ mode: card ? "manual" : "autofill" });
   if (card) {
     els.cardFrontInput.focus();
   } else {
@@ -4028,8 +3635,11 @@ function renderAtlasDomainFilters() {
 
   const allBtn = document.createElement("button");
   allBtn.type = "button";
-  allBtn.className = `filter-pill${!state.atlasDomainFilter ? " active" : ""}`;
-  allBtn.textContent = `All (${totalLessons})`;
+  allBtn.className = "tb-chip";
+  allBtn.setAttribute("aria-pressed", String(!state.atlasDomainFilter));
+  const allSpan = document.createElement("span");
+  allSpan.textContent = `All (${totalLessons})`;
+  allBtn.append(allSpan);
   allBtn.addEventListener("click", () => {
     state.atlasDomainFilter = "";
     state.atlasPageLimit = 40;
@@ -4041,8 +3651,11 @@ function renderAtlasDomainFilters() {
   for (const dom of domains) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = `filter-pill${state.atlasDomainFilter === dom.domain_key ? " active" : ""}`;
-    btn.textContent = `${dom.domain_name} (${dom.lesson_count})`;
+    btn.className = "tb-chip";
+    btn.setAttribute("aria-pressed", String(state.atlasDomainFilter === dom.domain_key));
+    const span = document.createElement("span");
+    span.textContent = `${dom.domain_name} (${dom.lesson_count})`;
+    btn.append(span);
     btn.addEventListener("click", () => {
       state.atlasDomainFilter = dom.domain_key;
       state.atlasPageLimit = 40;
@@ -4291,7 +3904,7 @@ function renderShelfList() {
 
 function openDomainsDialog() {
   renderDomainsManageList();
-  els.domainsDialog.showModal();
+  openDialog(els.domainsDialog);
 }
 
 function renderDomainsManageList() {
@@ -4344,79 +3957,13 @@ async function saveDomainPrefs(patch) {
   }
 }
 
-// ── Group A AI Guide Split-Pane, Zero-Leak Proposal Streaming & Resizer ─────
-
-function sanitizeStreamingProposals(rawText, fenceTag = PROPOSAL_FENCE_TAG, { isFinal = false } = {}) {
-  const openFence = "```" + fenceTag;
-  const proposals = [];
-  const malformed = [];
-  let out = "";
-  let buildingProposal = false;
-  let pos = 0;
-
-  while (pos < rawText.length) {
-    const idx = rawText.indexOf("```", pos);
-    if (idx === -1) {
-      out += rawText.slice(pos);
-      break;
-    }
-    const tail = rawText.slice(idx);
-    if (tail.startsWith(openFence)) {
-      out += rawText.slice(pos, idx);
-      const nl = rawText.indexOf("\n", idx + openFence.length);
-      if (nl === -1) {
-        buildingProposal = !isFinal;
-        break;
-      }
-      const closeIdx = rawText.indexOf("```", nl + 1);
-      if (closeIdx === -1) {
-        if (!isFinal) {
-          buildingProposal = true;
-        } else {
-          malformed.push(rawText.slice(nl + 1).trim());
-        }
-        break;
-      }
-      const blockBody = rawText.slice(nl + 1, closeIdx).trim();
-      try {
-        const parsed = JSON.parse(blockBody);
-        if (parsed && typeof parsed === "object" && parsed.action) {
-          proposals.push(parsed);
-        } else {
-          malformed.push(blockBody);
-        }
-      } catch {
-        malformed.push(blockBody);
-      }
-      pos = closeIdx + 3;
-      continue;
-    }
-    // Partial trailing prefix check while streaming
-    if (!isFinal && openFence.startsWith(tail)) {
-      out += rawText.slice(pos, idx);
-      if (tail.length >= 4) buildingProposal = true;
-      break;
-    }
-    out += rawText.slice(pos, idx + 3);
-    pos = idx + 3;
-  }
-
-  return { text: out.trim(), proposals, malformed, buildingProposal };
-}
+// ── Group A AI Guide Split-Pane, Zero-Leak Proposal Streaming & Canonical Proposals v1 ──
 
 function setAdvisorOpen(open) {
   state.advisorOpen = Boolean(open);
-  els.workspaceLayout.classList.toggle("advisor-collapsed", !state.advisorOpen);
-  els.toggleAdvisorBtn.setAttribute("aria-expanded", String(state.advisorOpen));
+  _advisorDrawerCtrl?.setOpen(state.advisorOpen);
   els.toggleAdvisorBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Guide" : "Open AI Guide");
   els.toggleAdvisorBtn.title = state.advisorOpen ? "Close AI Guide (Ctrl/⌘+. or A)" : "AI Guide (Ctrl/⌘+. or A)";
-  const isMobileDrawer = window.matchMedia("(max-width: 960px)").matches;
-  els.advisorScrim.hidden = !(state.advisorOpen && isMobileDrawer);
-  try {
-    localStorage.setItem(STORAGE_KEYS.advisorOpen, state.advisorOpen ? "1" : "0");
-  } catch {
-    // ignore
-  }
   if (state.advisorOpen) {
     ensureAdvisorThreadsLoaded();
     renderAdvisorQuickPrompts();
@@ -4447,7 +3994,7 @@ async function ensureAdvisorThreadsLoaded(overrideLesson = null) {
       renderAdvisorThreadSelect();
       await loadActiveAdvisorThread(ctxLesson);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     } finally {
       _advisorThreadsInFlight = null;
     }
@@ -4483,10 +4030,16 @@ async function loadActiveAdvisorThread(overrideLesson = null) {
     els.advisorMessages.append(welcome);
     return;
   }
+  let lastUserPrompt = "";
   for (const m of msgs) {
-    els.advisorMessages.append(renderAdvisorBubble(m));
+    if (m.role === "user") {
+      lastUserPrompt = String(m.content || "");
+      els.advisorMessages.append(renderAdvisorBubble(m));
+    } else {
+      els.advisorMessages.append(renderAdvisorBubble(m, { retryPrompt: lastUserPrompt }));
+    }
   }
-  els.advisorMessages.scrollTop = els.advisorMessages.scrollHeight;
+  _advisorScrollCtrl?.scrollToBottom(true);
 }
 
 function renderAdvisorQuickPrompts() {
@@ -4505,159 +4058,270 @@ function renderAdvisorQuickPrompts() {
   for (const text of prompts) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn btn-ghost btn-sm";
-    btn.textContent = text;
+    btn.className = "tb-chip";
+    const span = document.createElement("span");
+    span.textContent = text;
+    btn.append(span);
     btn.addEventListener("click", () => sendAdvisorMessage(text));
     els.advisorPrompts.append(btn);
   }
 }
 
-function renderAdvisorBubble(msg) {
-  const wrap = document.createElement("div");
-  wrap.className = `chat-bubble ${msg.role}`;
+function applyLearnProposalSideEffects(res) {
+  if (!res) return;
+  const action = res.action || res.proposal?.action || "";
+  if (action === "add_card") {
+    state.dueCount += 1;
+    state.totalCards += 1;
+    updateDueBadges();
+  } else if (action === "branch_lesson" && res.lesson) {
+    state.activeLesson = res.lesson;
+    renderActiveLesson();
+    updateHash();
+  } else if (
+    (action === "generate_illustration" || action === "remove_illustration") &&
+    state.activeLesson
+  ) {
+    if (Array.isArray(res.all_media)) {
+      state.activeLesson.media = res.all_media;
+    } else if (action === "generate_illustration" && res.media) {
+      state.activeLesson.media = [...(state.activeLesson.media || []), res.media];
+    } else if (action === "remove_illustration" && res.removed_media_id) {
+      state.activeLesson.media = (state.activeLesson.media || []).filter(
+        (m) => m.id !== res.removed_media_id,
+      );
+    }
+    renderLessonMediaStrip(state.activeLesson);
+    scheduleScrollJumpSync();
+  } else if (action === "save_shelf_item" && state.activeTab === "atlas") {
+    loadAtlasData();
+  }
+}
+
+function applyLearnProposalUndoEffects(prop, res) {
+  const action = prop?.action || res?.proposal?.action || "";
+  const data = res?.data || {};
+  if (action === "add_card" && data.deleted) {
+    state.dueCount = Math.max(0, state.dueCount - 1);
+    state.totalCards = Math.max(0, state.totalCards - 1);
+    updateDueBadges();
+    if (state.activeTab === "review") loadReviewData();
+  } else if (action === "generate_illustration" && state.activeLesson) {
+    if (Array.isArray(data.all_media)) {
+      state.activeLesson.media = data.all_media;
+      renderLessonMediaStrip(state.activeLesson);
+      scheduleScrollJumpSync();
+    }
+  } else if (action === "branch_lesson" && data.deleted) {
+    if (state.activeLesson?.id === data.lesson_id) {
+      showExploreHome();
+    }
+    if (state.activeTab === "atlas") loadAtlasData();
+  } else if (action === "save_shelf_item" && state.activeTab === "atlas") {
+    loadAtlasData();
+  }
+}
+
+function buildProposalActionLabel(prop) {
+  const map = {
+    add_card: "Flashcard",
+    save_shelf_item: "Shelf",
+    branch_lesson: "Branch Topic",
+    generate_illustration: prop?.payload?.replace_media_id ? "Replace Visual" : "Illustration",
+    remove_illustration: "Remove Visual",
+  };
+  return map[prop?.action] || prop?.action || "Action";
+}
+
+function appendProposalsCluster(container, proposals, malformedBlocks = []) {
+  const list = Array.isArray(proposals) ? proposals : [];
+  const cardById = new Map();
+  let batchBarEl = null;
+
+  const updateBatchBar = () => {
+    const pending = list.filter((p) => {
+      const st = String(p.status || p.state || "pending").toLowerCase();
+      return st === "pending" || st === "ready";
+    });
+    if (pending.length < 2) {
+      if (batchBarEl) {
+        batchBarEl.remove();
+        batchBarEl = null;
+      }
+      return;
+    }
+    const nextBar = renderProposalBatchBar(pending.length, {
+      onApplyAll: async () => {
+        try {
+          const res = await apiJson("/api/advisor/proposals/batch-apply", {
+            method: "POST",
+            body: {
+              proposal_ids: pending.map((p) => p.id).filter(Boolean),
+              proposals: pending,
+              lesson_id: getContextLesson()?.id || null,
+            },
+          });
+          for (const item of res.results || []) {
+            if (item?.ok && item.proposal) {
+              const local = list.find((p) => p.id === item.proposal.id);
+              if (local) Object.assign(local, item.proposal);
+              applyLearnProposalSideEffects({ ...item, ...(item.data || {}) });
+              const cardEl = cardById.get(item.proposal.id);
+              cardEl?.setProposalState?.("applied");
+            } else if (item?.proposal) {
+              const cardEl = cardById.get(item.proposal.id);
+              cardEl?.setProposalState?.("failed");
+            }
+          }
+          updateBatchBar();
+          showToast(
+            `Applied ${res.count || 0} proposal${res.count === 1 ? "" : "s"}.`,
+            { tone: "ok", durationMs: 2600 },
+          );
+        } catch (err) {
+          showToast(err.message, { tone: "danger" });
+        }
+      },
+      onDismissAll: async () => {
+        const ids = pending.map((p) => p.id).filter(Boolean);
+        if (ids.length) {
+          await apiJson("/api/advisor/proposals/dismiss", {
+            method: "POST",
+            body: { proposal_ids: ids },
+          }).catch(() => {});
+        }
+        for (const p of pending) {
+          p.status = "dismissed";
+          const cardEl = cardById.get(p.id);
+          cardEl?.setProposalState?.("dismissed");
+        }
+        updateBatchBar();
+      },
+    });
+    if (batchBarEl) {
+      batchBarEl.replaceWith(nextBar);
+    } else {
+      container.append(nextBar);
+    }
+    batchBarEl = nextBar;
+  };
+
+  if (list.length >= 2) {
+    updateBatchBar();
+  }
+
+  for (const prop of list) {
+    const viewProp = Object.assign(prop, {
+      actionLabel: buildProposalActionLabel(prop),
+    });
+    const card = renderProposalCard(viewProp, {
+      undoWindowMs: 10000,
+      onApply: async (target) => {
+        const res = await apiJson("/api/proposals/apply", {
+          method: "POST",
+          body: {
+            proposal_id: target.id || "",
+            action: target.action,
+            title: target.title || "",
+            summary: target.summary || "",
+            payload: target.payload || {},
+            lesson_id: getContextLesson()?.id || null,
+          },
+        });
+        if (res.proposal) {
+          Object.assign(target, res.proposal);
+        }
+        applyLearnProposalSideEffects(res);
+        updateBatchBar();
+        showToast(res.summary || "Applied proposal.", { tone: "ok", durationMs: 2600 });
+      },
+      onDismiss: async (target) => {
+        if (target.id) {
+          await apiJson("/api/advisor/proposals/dismiss", {
+            method: "POST",
+            body: { proposal_id: target.id },
+          }).catch(() => {});
+        }
+        target.status = "dismissed";
+        updateBatchBar();
+      },
+      onUndo: async (target) => {
+        if (!target.id) throw new Error("Proposal cannot be undone.");
+        const res = await apiJson(`/api/advisor/proposals/${encodeURIComponent(target.id)}/undo`, {
+          method: "POST",
+        });
+        if (res.proposal) {
+          Object.assign(target, res.proposal);
+        }
+        applyLearnProposalUndoEffects(target, res);
+        showToast(res.summary || "Proposal undone.", { tone: "accent", durationMs: 2400 });
+      },
+    });
+    if (prop.id) cardById.set(prop.id, card);
+    container.append(card);
+  }
+
+  for (const bad of malformedBlocks || []) {
+    container.append(renderProposalCard({ state: "malformed", malformedRaw: bad }));
+  }
+}
+
+function buildToolTraceDetails(steps) {
+  const det = document.createElement("details");
+  det.className = "tb-tool-trace";
+  const sum = document.createElement("summary");
+  sum.textContent = `${steps.length} tool step${steps.length === 1 ? "" : "s"}`;
+  const body = document.createElement("div");
+  body.className = "tb-tool-body";
+  for (const s of steps) {
+    const line = document.createElement("div");
+    line.textContent = s.label || s.summary || s.tool || "Tool step";
+    body.append(line);
+  }
+  det.append(sum, body);
+  return det;
+}
+
+function renderAdvisorBubble(msg, { retryPrompt = "" } = {}) {
+  const wrap = document.createElement("article");
+  wrap.className = `chat-msg ${msg.role === "user" ? "chat-msg-user" : "chat-msg-assistant"}`;
   if (msg.role === "user") {
     wrap.textContent = msg.content;
     return wrap;
   }
+
+  const storedProposals = Array.isArray(msg.proposals) ? msg.proposals : [];
   const parsed = sanitizeStreamingProposals(msg.content || "", PROPOSAL_FENCE_TAG, { isFinal: true });
-  if (msg.steps && msg.steps.length) {
-    const det = document.createElement("details");
-    det.className = "chat-steps-details";
-    const sum = document.createElement("summary");
-    sum.textContent = `${msg.steps.length} tool step${msg.steps.length === 1 ? "" : "s"}`;
-    det.append(sum);
-    for (const s of msg.steps) {
-      const div = document.createElement("div");
-      div.textContent = s.label || s.tool || "Step";
-      det.append(div);
-    }
-    wrap.append(det);
+  const cleanText = parsed.text;
+
+  if (Array.isArray(msg.steps) && msg.steps.length) {
+    wrap.append(buildToolTraceDetails(msg.steps));
   }
+
   const prose = document.createElement("div");
-  prose.className = "prose";
-  renderMarkdown(prose, parsed.text);
+  prose.className = "chat-md prose";
+  if (cleanText) {
+    renderMarkdown(prose, cleanText);
+  }
   wrap.append(prose);
 
-  for (const prop of parsed.proposals) {
-    wrap.append(buildProposalCard(prop));
-  }
-  for (const bad of parsed.malformed) {
-    const det = document.createElement("details");
-    det.className = "proposal-malformed";
-    const sum = document.createElement("summary");
-    sum.textContent = "Malformed proposal block";
-    const pre = document.createElement("pre");
-    pre.textContent = bad;
-    det.append(sum, pre);
-    wrap.append(det);
+  const proposalsHost = document.createElement("div");
+  proposalsHost.className = "form-stack";
+  appendProposalsCluster(proposalsHost, storedProposals, parsed.malformedBlocks);
+  if (proposalsHost.childElementCount > 0) {
+    wrap.append(proposalsHost);
   }
 
-  const meta = document.createElement("div");
-  meta.className = "chat-bubble-meta";
-  const copyBtn = document.createElement("button");
-  copyBtn.type = "button";
-  copyBtn.className = "btn btn-ghost btn-sm";
-  copyBtn.textContent = "Copy";
-  copyBtn.addEventListener("click", async () => {
-    await navigator.clipboard?.writeText(parsed.text).catch(() => {});
-    copyBtn.textContent = "Copied";
-    setTimeout(() => {
-      copyBtn.textContent = "Copy";
-    }, 1500);
-  });
-  meta.append(copyBtn);
-  wrap.append(meta);
+  wrap.append(
+    renderTurnFooter({
+      text: cleanText,
+      model: msg.model || "",
+      onRetry: retryPrompt
+        ? () => sendAdvisorMessage(retryPrompt)
+        : null,
+    }),
+  );
   return wrap;
-}
-
-function buildProposalCard(prop) {
-  const card = document.createElement("div");
-  card.className = "proposal-card";
-  const head = document.createElement("strong");
-  head.className = "tiny";
-  const fallbackSummary = (() => {
-    if (prop.action === "add_card") return `Flashcard: ${prop.payload?.front || ""}`;
-    if (prop.action === "branch_lesson") return `Explore: ${prop.payload?.title || ""}`;
-    if (prop.action === "remove_illustration") return "Remove illustration from lesson";
-    if (prop.action === "generate_illustration") {
-      const verb = prop.payload?.replace_media_id ? "Replace illustration" : "Generate illustration";
-      const snippet = String(prop.payload?.prompt || prop.payload?.prompt_hint || "").trim();
-      return snippet ? `${verb}: ${snippet.slice(0, 90)}` : verb;
-    }
-    return `Save to shelf: ${prop.payload?.title || ""}`;
-  })();
-  head.textContent = prop.summary || fallbackSummary;
-  const actions = document.createElement("div");
-  actions.className = "proposal-actions";
-  const applyBtn = document.createElement("button");
-  applyBtn.type = "button";
-  applyBtn.className = "btn btn-primary btn-sm";
-  applyBtn.textContent = "Apply";
-  applyBtn.addEventListener("click", async () => {
-    applyBtn.disabled = true;
-    applyBtn.textContent =
-      prop.action === "generate_illustration"
-        ? "Generating..."
-        : prop.action === "remove_illustration"
-          ? "Removing..."
-          : "Applying...";
-    try {
-      const res = await apiJson("/api/proposals/apply", {
-        method: "POST",
-        body: {
-          action: prop.action,
-          payload: prop.payload || {},
-          lesson_id: getContextLesson()?.id || null,
-        },
-      });
-      setButtonWithCheck(applyBtn, "Applied");
-      if (res.action === "add_card") {
-        state.dueCount += 1;
-        state.totalCards += 1;
-        updateDueBadges();
-      } else if (res.action === "branch_lesson" && res.lesson) {
-        state.activeLesson = res.lesson;
-        renderActiveLesson();
-        updateHash();
-      } else if (
-        (res.action === "generate_illustration" || res.action === "remove_illustration") &&
-        state.activeLesson
-      ) {
-        if (Array.isArray(res.all_media)) {
-          state.activeLesson.media = res.all_media;
-        } else if (res.action === "generate_illustration" && res.media) {
-          state.activeLesson.media = [...(state.activeLesson.media || []), res.media];
-        } else if (res.action === "remove_illustration" && res.removed_media_id) {
-          state.activeLesson.media = (state.activeLesson.media || []).filter(
-            (m) => m.id !== res.removed_media_id,
-          );
-        }
-        renderLessonMediaStrip(state.activeLesson);
-        scheduleScrollJumpSync();
-      }
-      const toastMsg =
-        res.action === "generate_illustration"
-          ? res.replaced_media_id
-            ? "Replaced illustration."
-            : "Generated illustration."
-          : res.action === "remove_illustration"
-            ? "Removed illustration."
-            : "Applied proposal.";
-      showToast(toastMsg, { durationMs: 2400 });
-    } catch (err) {
-      applyBtn.disabled = false;
-      applyBtn.textContent = "Apply";
-      showToast(err.message);
-    }
-  });
-  const dismissBtn = document.createElement("button");
-  dismissBtn.type = "button";
-  dismissBtn.className = "btn btn-ghost btn-sm";
-  dismissBtn.textContent = "Dismiss";
-  dismissBtn.addEventListener("click", () => card.remove());
-  actions.append(applyBtn, dismissBtn);
-  card.append(head, actions);
-  return card;
 }
 
 async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = null } = {}) {
@@ -4669,67 +4333,78 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = nul
   if (!state.activeThreadId) return;
 
   state.advisorStreaming = true;
-  state.advisorAutoScroll = true;
   els.advisorSendBtn.disabled = true;
   els.advisorCancelBtn.hidden = false;
 
-  const userBubble = document.createElement("div");
-  userBubble.className = "chat-bubble user";
+  const userBubble = document.createElement("article");
+  userBubble.className = "chat-msg chat-msg-user";
   userBubble.textContent = message;
   els.advisorMessages.append(userBubble);
 
-  const liveBubble = document.createElement("div");
-  liveBubble.className = "chat-bubble assistant";
-  const activityRow = document.createElement("div");
-  activityRow.className = "chat-live-activity";
-  const activityLabel = document.createElement("span");
-  activityLabel.textContent = buildArtifact ? "Building interactive visual..." : "Thinking...";
-  const elapsedSpan = document.createElement("span");
-  elapsedSpan.className = "num";
-  elapsedSpan.textContent = "0s";
-  activityRow.append(activityLabel, elapsedSpan);
+  const liveBubble = document.createElement("article");
+  liveBubble.className = "chat-msg chat-msg-assistant";
+
+  const activityEl = document.createElement("div");
+  const startedAt = performance.now();
+  let liveActivity = renderLiveActivity(activityEl, {
+    text: buildArtifact ? "Building interactive visual..." : "Thinking...",
+    startedAt,
+    active: true,
+  });
 
   const stepsDet = document.createElement("details");
-  stepsDet.className = "chat-steps-details";
+  stepsDet.className = "tb-tool-trace";
   stepsDet.open = true;
   stepsDet.hidden = true;
   const stepsSummary = document.createElement("summary");
-  stepsSummary.textContent = "Steps";
-  stepsDet.append(stepsSummary);
+  stepsSummary.textContent = "Tool activity";
+  const stepsBody = document.createElement("div");
+  stepsBody.className = "tb-tool-body";
+  stepsDet.append(stepsSummary, stepsBody);
 
   const proseHost = document.createElement("div");
-  proseHost.className = "prose";
+  proseHost.className = "chat-md prose";
 
-  const pendingProposalEl = document.createElement("div");
-  pendingProposalEl.className = "proposal-card proposal-pending";
-  pendingProposalEl.textContent = "Preparing structured proposal...";
-  pendingProposalEl.hidden = true;
+  const proposalsHost = document.createElement("div");
+  proposalsHost.className = "form-stack";
 
-  liveBubble.append(activityRow, stepsDet, proseHost, pendingProposalEl);
+  liveBubble.append(activityEl, stepsDet, proseHost, proposalsHost);
   els.advisorMessages.append(liveBubble);
-  els.advisorMessages.scrollTop = els.advisorMessages.scrollHeight;
-
-  const startedAt = Date.now();
-  const clockTimer = setInterval(() => {
-    elapsedSpan.textContent = `${Math.floor((Date.now() - startedAt) / 1000)}s`;
-  }, 500);
+  _advisorScrollCtrl?.reset();
 
   let rawAccum = "";
   let stepCount = 0;
+  let finalProposals = [];
+  let finalMalformed = [];
+  let finalModel = "";
+  let finalCleanText = "";
   let lastRender = 0;
   let pendingRenderTimer = null;
 
+  const addToolStep = (label) => {
+    stepCount += 1;
+    stepsDet.hidden = false;
+    stepsSummary.textContent = `${stepCount} tool step${stepCount === 1 ? "" : "s"}`;
+    const stepDiv = document.createElement("div");
+    stepDiv.textContent = label || "Working...";
+    stepsBody.append(stepDiv);
+    liveActivity.stop();
+    liveActivity = renderLiveActivity(activityEl, {
+      text: label || "Working...",
+      startedAt,
+      active: true,
+    });
+  };
+
   const flushRender = (isFinal = false) => {
     const parsed = sanitizeStreamingProposals(rawAccum, PROPOSAL_FENCE_TAG, { isFinal });
-    renderMarkdown(proseHost, parsed.text);
-    if (parsed.buildingProposal && !isFinal) {
-      pendingProposalEl.hidden = false;
-    } else {
-      pendingProposalEl.hidden = true;
+    if (parsed.text) {
+      renderMarkdown(proseHost, parsed.text);
+    } else if (isFinal) {
+      proseHost.replaceChildren();
     }
-    if (state.advisorAutoScroll) {
-      els.advisorMessages.scrollTop = els.advisorMessages.scrollHeight;
-    }
+    syncPendingProposalPlaceholder(liveBubble, parsed);
+    _advisorScrollCtrl?.scrollToBottom();
     return parsed;
   };
 
@@ -4744,6 +4419,7 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = nul
         artifact_context: state.artifactContext || "",
         build_artifact: buildArtifact,
         model: "auto",
+        active_tab: state.activeTab || "explore",
       }),
     });
     if (!resp.ok || !resp.body) {
@@ -4769,17 +4445,38 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = nul
         } catch {
           continue;
         }
-        if (ev.type === "step") {
-          stepCount += 1;
-          stepsDet.hidden = false;
-          stepsSummary.textContent = `${stepCount} tool step${stepCount === 1 ? "" : "s"}`;
-          const stepDiv = document.createElement("div");
-          stepDiv.textContent = ev.step?.label || "Working...";
-          stepsDet.append(stepDiv);
-          activityLabel.textContent = ev.step?.label || "Working...";
+        if (ev.type === "status") {
+          const msgTxt = ev.message || (ev.status === "cancelled" ? "Stopped." : "");
+          if (msgTxt) {
+            liveActivity.stop();
+            liveActivity = renderLiveActivity(activityEl, {
+              text: msgTxt,
+              startedAt,
+              active: ev.status !== "cancelled",
+            });
+          }
+        } else if (ev.type === "tool_start" || ev.type === "tool_end" || ev.type === "step") {
+          const label = ev.summary || ev.label || ev.step?.label || ev.tool || "Working...";
+          if (ev.type !== "tool_start") {
+            addToolStep(label);
+          } else {
+            liveActivity.stop();
+            liveActivity = renderLiveActivity(activityEl, {
+              text: label,
+              startedAt,
+              active: true,
+            });
+          }
         } else if (ev.type === "proposal_building") {
-          pendingProposalEl.hidden = !ev.building;
-        } else if (ev.type === "delta") {
+          syncPendingProposalPlaceholder(liveBubble, {
+            buildingProposal: Boolean(ev.building),
+            pendingCount: ev.count || 1,
+            titles: Array.isArray(ev.titles) ? ev.titles : [],
+          });
+        } else if (ev.type === "proposals") {
+          if (Array.isArray(ev.items)) finalProposals = ev.items;
+          if (Array.isArray(ev.malformed)) finalMalformed = ev.malformed;
+        } else if (ev.type === "text_delta" || ev.type === "delta") {
           if (!rawAccum && !stepsDet.hidden) {
             stepsDet.open = false;
           }
@@ -4796,10 +4493,15 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = nul
             }, 65);
           }
         } else if (ev.type === "error") {
-          activityLabel.textContent = ev.message || "Error";
-          showToast(ev.message || "Guide error");
+          showToast(ev.message || ev.error || "Guide error", { tone: "danger" });
         } else if (ev.type === "done") {
+          if (typeof ev.clean_text === "string") finalCleanText = ev.clean_text;
+          else if (typeof ev.content === "string") finalCleanText = ev.content;
           if (ev.raw_text) rawAccum = ev.raw_text;
+          if (Array.isArray(ev.proposals)) finalProposals = ev.proposals;
+          if (Array.isArray(ev.malformed_proposals)) finalMalformed = ev.malformed_proposals;
+          if (ev.model) finalModel = String(ev.model);
+
           if (ctxLesson && Array.isArray(ev.artifacts)) {
             if (state.activeLesson?.id === ctxLesson.id) {
               state.activeLesson.artifacts = ev.artifacts;
@@ -4825,113 +4527,133 @@ async function sendAdvisorMessage(rawText, { buildArtifact = false, lesson = nul
       }
     }
   } catch (err) {
-    showToast(err.message);
-    if (!rawAccum) {
+    showToast(err.message, { tone: "danger" });
+    if (!rawAccum && !finalCleanText) {
       proseHost.textContent = err.message;
     }
   } finally {
-    clearInterval(clockTimer);
+    liveActivity.stop();
     if (pendingRenderTimer) clearTimeout(pendingRenderTimer);
-    activityRow.remove();
-    const finalParsed = flushRender(true);
-    pendingProposalEl.hidden = true;
-    for (const prop of finalParsed.proposals) {
-      liveBubble.append(buildProposalCard(prop));
+    activityEl.remove();
+    const parsed = flushRender(true);
+    const displayText = finalCleanText || parsed.text;
+    if (displayText) {
+      renderMarkdown(proseHost, displayText);
     }
+    syncPendingProposalPlaceholder(liveBubble, { buildingProposal: false });
+    const badBlocks = finalMalformed.length ? finalMalformed : parsed.malformedBlocks;
+    appendProposalsCluster(proposalsHost, finalProposals, badBlocks);
+    if (!proposalsHost.childElementCount) {
+      proposalsHost.remove();
+    }
+    if (!stepsDet.hidden) {
+      stepsDet.open = false;
+    }
+    liveBubble.append(
+      renderTurnFooter({
+        text: displayText,
+        model: finalModel,
+        onRetry: () => sendAdvisorMessage(message, { buildArtifact, lesson: ctxLesson }),
+      }),
+    );
+    _advisorScrollCtrl?.scrollToBottom();
     state.advisorStreaming = false;
     els.advisorSendBtn.disabled = false;
     els.advisorCancelBtn.hidden = true;
   }
 }
 
-function wireAdvisorResizer() {
-  const resizer = els.advisorResizer;
-  if (!resizer) return;
-  const applyWidth = (px) => {
-    const w = window.innerWidth;
-    const maxW = Math.max(460, Math.min(Math.floor(0.72 * w), w - 360));
-    const clamped = Math.max(340, Math.min(maxW, Math.round(px)));
-    els.workspaceLayout.style.setProperty("--advisor-width", `${clamped}px`);
-    try {
-      localStorage.setItem(STORAGE_KEYS.advisorWidth, String(clamped));
-    } catch {
-      // ignore
-    }
-  };
-  try {
-    const saved = Number(localStorage.getItem(STORAGE_KEYS.advisorWidth));
-    if (saved >= 340) applyWidth(saved);
-  } catch {
-    // ignore
-  }
-
-  let dragging = false;
-  resizer.addEventListener("pointerdown", (ev) => {
-    dragging = true;
-    resizer.classList.add("dragging");
-    resizer.setPointerCapture(ev.pointerId);
-  });
-  resizer.addEventListener("pointermove", (ev) => {
-    if (!dragging) return;
-    applyWidth(ev.clientX);
-  });
-  const endDrag = () => {
-    dragging = false;
-    resizer.classList.remove("dragging");
-  };
-  resizer.addEventListener("pointerup", endDrag);
-  resizer.addEventListener("pointercancel", endDrag);
-  resizer.addEventListener("dblclick", () => {
-    els.workspaceLayout.style.removeProperty("--advisor-width");
-    try {
-      localStorage.removeItem(STORAGE_KEYS.advisorWidth);
-    } catch {
-      // ignore
-    }
-  });
-  resizer.addEventListener("keydown", (ev) => {
-    const cur = els.advisorPane.getBoundingClientRect().width || 460;
-    if (ev.key === "ArrowLeft") {
-      ev.preventDefault();
-      applyWidth(cur - 24);
-    } else if (ev.key === "ArrowRight") {
-      ev.preventDefault();
-      applyWidth(cur + 24);
-    } else if (ev.key === "Home") {
-      ev.preventDefault();
-      applyWidth(340);
-    } else if (ev.key === "End") {
-      ev.preventDefault();
-      applyWidth(640);
-    }
-  });
-}
-
 // ── Event Wiring & Bootstrap ────────────────────────────────────────────────
 
 function wireEvents() {
-  wireAnchoredPopover(els.suiteSwitcherBtn, els.suitePopover);
-  wireDialogLightDismiss(els.confirmDialog);
-  wireDialogLightDismiss(els.lightboxDialog);
-  wireDialogLightDismiss(els.illustrationDialog);
-  wireDialogLightDismiss(els.artifactDialog);
-  wireDialogLightDismiss(els.shareDialog);
-  wireDialogLightDismiss(els.domainsDialog);
-  wireDialogLightDismiss(els.cardEditDialog);
-  wireDialogLightDismiss(els.shortcutsDialog);
-  wireAdvisorResizer();
+  [
+    els.lightboxDialog,
+    els.illustrationDialog,
+    els.artifactDialog,
+    els.shareDialog,
+    els.domainsDialog,
+    els.cardEditDialog,
+  ].forEach((dlg) => attachBackdropDismiss(dlg));
 
-  // Toast hover/focus pause
-  els.toastPopover.addEventListener("mouseenter", () => {
-    _toastPaused = true;
-    _toastRemainingMs = Math.max(800, _toastRemainingMs - (Date.now() - _toastStartedAt));
-  });
-  els.toastPopover.addEventListener("mouseleave", () => {
-    _toastPaused = false;
-    scheduleToastDismiss();
+  _shortcutsCtrl = initShortcutsDialog({
+    dialog: els.shortcutsDialog,
+    appShell: els.appShell,
+    title: "Keyboard Shortcuts",
+    shortcuts: [
+      { keys: ["Ctrl/⌘", "."], description: "Toggle AI Guide (or press a)" },
+      { keys: ["1", "2", "3"], description: "Switch Explore / Review / Atlas" },
+      { keys: ["n"], description: "New Topic" },
+      { keys: ["Space"], description: "Flip flashcard (Review)" },
+      { keys: ["1", "4"], description: "Rate flashcard Again to Easy (Review)" },
+      { keys: ["?"], description: "Keyboard shortcuts" },
+      { keys: ["Esc"], description: "Close drawer or dialog" },
+    ],
   });
 
-  // Dev login & logout
+  _advisorResizerCtrl = initPaneResizer({
+    resizer: els.advisorResizer,
+    container: els.workspaceLayout,
+    cssVar: "--advisor-width",
+    storageKey: STORAGE_KEYS.advisorWidth,
+    minPx: 340,
+    maxRatio: 0.72,
+    minMainPx: 360,
+  });
+
+  _advisorDrawerCtrl = initAdvisorDrawer({
+    layout: els.workspaceLayout,
+    pane: els.advisorPane,
+    scrim: els.advisorScrim,
+    toggleBtn: els.toggleAdvisorBtn,
+    closeBtn: els.chatCloseBtn,
+    appShell: els.appShell,
+    storageKeyOpen: STORAGE_KEYS.advisorOpen,
+    onOpen: () => {
+      state.advisorOpen = true;
+      els.toggleAdvisorBtn.setAttribute("aria-label", "Close AI Guide");
+      ensureAdvisorThreadsLoaded();
+      renderAdvisorQuickPrompts();
+    },
+    onClose: () => {
+      state.advisorOpen = false;
+      els.toggleAdvisorBtn.setAttribute("aria-label", "Open AI Guide");
+    },
+  });
+
+  _advisorScrollCtrl = initChatAutoScroll(els.advisorMessages);
+  _advisorComposerCtrl = initChatComposer({
+    textarea: els.advisorInput,
+    form: els.advisorForm,
+    onSubmit: (txt) => {
+      const clean = String(txt || "").trim();
+      if (!clean) return;
+      els.advisorInput.value = "";
+      _advisorComposerCtrl?.resize();
+      sendAdvisorMessage(clean);
+    },
+  });
+
+  // Shared Suite Menu utilities + shortcuts + logout
+  els.suiteMenu?.setUtilities([
+    { id: "suite-domains-btn", label: "Manage Domains", icon: "settings", onClick: openDomainsDialog },
+    {
+      id: "suite-export-btn",
+      label: "Export JSON",
+      icon: "download",
+      onClick: () => {
+        window.location.href = "/api/export";
+      },
+    },
+  ]);
+  els.suiteMenu?.addEventListener("tb-shortcuts", () => _shortcutsCtrl?.open());
+  els.suiteMenu?.addEventListener("tb-logout", async () => {
+    flushPendingUndoCommits();
+    await purgeOnSignOut({ queue: offlineReviewQueue, dataCachePrefix: "learn-" });
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    showAuthGate();
+  });
+
+  // Dev login
   els.devLoginBtn.addEventListener("click", async () => {
     try {
       await apiJson("/api/auth/dev", { method: "POST" });
@@ -4942,43 +4664,13 @@ function wireEvents() {
     }
   });
 
-  const handleLogout = async () => {
-    flushPendingDeletes();
-    closePopoverSafe(els.suitePopover);
-    await clearPendingReviews();
-    navigator.serviceWorker?.controller?.postMessage({ type: "CLEAR_USER_CACHES" });
-    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
-    showAuthGate();
-  };
-  els.suiteLogoutBtn.addEventListener("click", handleLogout);
-
-  // Keyboard shortcuts dialog
-  els.suiteShortcutsBtn.addEventListener("click", () => {
-    closePopoverSafe(els.suitePopover);
-    els.shortcutsDialog.showModal();
-  });
-  els.shortcutsDialogClose.addEventListener("click", () => els.shortcutsDialog.close("cancel"));
-
-  // Topbar & Suite menu actions
-  els.toggleAdvisorBtn.addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  els.chatCloseBtn.addEventListener("click", () => setAdvisorOpen(false));
-  els.advisorScrim.addEventListener("click", () => setAdvisorOpen(false));
-
   const goNewTopic = () => {
-    closePopoverSafe(els.suitePopover);
+    els.suiteMenu?.close?.();
     switchTab("explore");
     showExploreHome();
     els.customTopicInput.focus();
   };
   els.topbarNewBtn.addEventListener("click", goNewTopic);
-  els.suiteDomainsBtn.addEventListener("click", () => {
-    closePopoverSafe(els.suitePopover);
-    openDomainsDialog();
-  });
-  els.suiteExportBtn.addEventListener("click", () => {
-    closePopoverSafe(els.suitePopover);
-    window.location.href = "/api/export";
-  });
 
   // Tabs (Desktop + Mobile Bottom Nav)
   document.querySelectorAll(".tab-btn, .bottom-nav-btn").forEach((btn) => {
@@ -5034,7 +4726,7 @@ function wireEvents() {
       showExploreHome();
       showToast("Lesson deleted.", { durationMs: 2500 });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
@@ -5050,9 +4742,9 @@ function wireEvents() {
       });
       state.activeLesson = res.lesson;
       renderActiveLesson();
-      showToast("Added deeper sections.", { durationMs: 2500 });
+      showToast("Added deeper sections.", { tone: "ok", durationMs: 2500 });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     } finally {
       els.deepenLessonBtn.disabled = false;
       setTileLabel(els.deepenLessonBtn, "Go Deeper");
@@ -5089,10 +4781,11 @@ function wireEvents() {
       }
       renderActiveLesson();
       showToast(nextStatus === "completed" ? "Marked finished in Atlas." : "Reopened as in-progress.", {
+        tone: "ok",
         durationMs: 2200,
       });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
@@ -5139,80 +4832,35 @@ function wireEvents() {
   els.cardSearchInput.addEventListener("input", renderDeckBrowser);
   els.offlineSyncBtn.addEventListener("click", () => syncPendingOfflineReviews({ quiet: false }));
 
-  // Card Edit Dialog
-  els.cardDialogClose.addEventListener("click", () => els.cardEditDialog.close("cancel"));
-  els.cardDialogCancel.addEventListener("click", () => els.cardEditDialog.close("cancel"));
-  els.cardEditDialog.addEventListener("close", () => {
-    clearCardAutofillFile();
-    setCardAutofillError("");
+  // Card Edit Dialog — Shared [ 🤖 Autofill | Manual ] Controller
+  _cardAutofillCtrl = attachAutofillPane(els.cardEditDialog, {
+    endpoint: "/api/cards/draft",
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) => {
+      const fd = new FormData();
+      if (text) fd.append("text", text);
+      if (file) fd.append("file", file, file.name || "pasted-media");
+      return {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+        signal,
+      };
+    },
+    onExtracted: (data) => {
+      const draft = data?.draft || {};
+      els.cardFrontInput.value = draft.front || "";
+      els.cardBackInput.value = draft.back || "";
+      els.cardHintInput.value = draft.hint || "";
+      return [els.cardFrontInput, els.cardBackInput, els.cardHintInput].filter(
+        (el) => el && el.value.trim().length > 0,
+      );
+    },
   });
-  els.cardModeAutofillBtn.addEventListener("click", () => {
-    setCardModalMode("autofill", { focusField: true });
-  });
-  els.cardModeManualBtn.addEventListener("click", () => {
-    setCardModalMode("manual", { focusField: true, preserveStatus: true });
-  });
-  els.cardAutofillBrowseBtn.addEventListener("click", (ev) => {
-    ev.stopPropagation();
-    els.cardAutofillFile.click();
-  });
+
   els.cardAutofillDropzone.addEventListener("click", (ev) => {
     if (ev.target.closest("button, input")) return;
     els.cardAutofillFile.click();
-  });
-  els.cardAutofillFile.addEventListener("change", () => {
-    const picked = els.cardAutofillFile.files?.[0];
-    if (picked) setCardAutofillFile(picked);
-  });
-  els.cardAutofillDropzone.addEventListener("dragover", (ev) => {
-    ev.preventDefault();
-    els.cardAutofillDropzone.classList.add("is-dragover");
-  });
-  els.cardAutofillDropzone.addEventListener("dragleave", (ev) => {
-    if (!els.cardAutofillDropzone.contains(ev.relatedTarget)) {
-      els.cardAutofillDropzone.classList.remove("is-dragover");
-    }
-  });
-  els.cardAutofillDropzone.addEventListener("drop", (ev) => {
-    ev.preventDefault();
-    els.cardAutofillDropzone.classList.remove("is-dragover");
-    const dropped = ev.dataTransfer?.files?.[0];
-    if (dropped) setCardAutofillFile(dropped);
-  });
-  els.cardAutofillPane.addEventListener("dragover", (ev) => {
-    ev.preventDefault();
-  });
-  els.cardAutofillPane.addEventListener("drop", (ev) => {
-    if (els.cardAutofillDropzone.contains(ev.target)) return;
-    ev.preventDefault();
-    const dropped = ev.dataTransfer?.files?.[0];
-    if (dropped) setCardAutofillFile(dropped);
-  });
-  els.cardEditDialog.addEventListener("paste", (ev) => {
-    if (!els.cardEditDialog.open || state.cardModalMode !== "autofill") return;
-    const cd = ev.clipboardData;
-    if (!cd) return;
-    const html = cd.getData("text/html") || "";
-    if (/<table\b/i.test(html)) return;
-    const items = Array.from(cd.items || []);
-    const fileItem = items.find(
-      (item) =>
-        item.kind === "file" &&
-        (item.type.startsWith("image/") || item.type === "application/pdf"),
-    );
-    if (!fileItem) return;
-    const pastedFile = fileItem.getAsFile();
-    if (!pastedFile) return;
-    ev.preventDefault();
-    if (pastedFile.name) {
-      setCardAutofillFile(pastedFile);
-    } else {
-      const ext = pastedFile.type === "application/pdf"
-        ? "pdf"
-        : (pastedFile.type.split("/")[1] || "png").replace("jpeg", "jpg");
-      const named = new File([pastedFile], `pasted-media.${ext}`, { type: pastedFile.type });
-      setCardAutofillFile(named);
-    }
   });
   els.cardAutofillText.addEventListener("keydown", (ev) => {
     if (ev.isComposing || ev.keyCode === 229) return;
@@ -5221,10 +4869,9 @@ function wireEvents() {
       runCardAutofill();
     }
   });
-  els.cardAutofillSubmit.addEventListener("click", () => runCardAutofill());
   els.cardEditForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
-    if (state.cardModalMode === "autofill") {
+    if (!els.cardAutofillPane.hidden) {
       runCardAutofill();
       return;
     }
@@ -5244,11 +4891,11 @@ function wireEvents() {
           body: { front, back, hint },
         });
       }
-      els.cardEditDialog.close("ok");
+      closeDialog(els.cardEditDialog, "ok");
       await loadReviewData();
-      showToast("Flashcard saved.", { durationMs: 2200 });
+      showToast("Flashcard saved.", { tone: "ok", durationMs: 2200 });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
@@ -5263,8 +4910,8 @@ function wireEvents() {
   els.shelfKindFilters.querySelectorAll("[data-shelf-kind]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.shelfKindFilter = btn.dataset.shelfKind || "";
-      els.shelfKindFilters.querySelectorAll(".filter-pill").forEach((b) => {
-        b.classList.toggle("active", b === btn);
+      els.shelfKindFilters.querySelectorAll(".tb-chip").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b === btn));
       });
       renderShelfList();
     });
@@ -5272,16 +4919,14 @@ function wireEvents() {
   els.shelfStatusFilters.querySelectorAll("[data-shelf-status]").forEach((btn) => {
     btn.addEventListener("click", () => {
       state.shelfStatusFilter = btn.dataset.shelfStatus || "";
-      els.shelfStatusFilters.querySelectorAll(".filter-pill").forEach((b) => {
-        b.classList.toggle("active", b === btn);
+      els.shelfStatusFilters.querySelectorAll(".tb-chip").forEach((b) => {
+        b.setAttribute("aria-pressed", String(b === btn));
       });
       renderShelfList();
     });
   });
 
   // Domains Dialog
-  els.domainsCloseBtn.addEventListener("click", () => els.domainsDialog.close("cancel"));
-  els.domainsDoneBtn.addEventListener("click", () => els.domainsDialog.close("ok"));
   els.addDomainForm.addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const name = els.newDomainName.value.trim();
@@ -5300,13 +4945,11 @@ function wireEvents() {
   });
 
   // Lightbox, Illustration & Artifact Dialogs
-  els.confirmDialogClose.addEventListener("click", () => els.confirmDialog.close("cancel"));
-  els.lightboxCloseBtn.addEventListener("click", () => els.lightboxDialog.close("cancel"));
   els.lightboxReplaceBtn.addEventListener("click", () => {
     const media = state.activeLightboxMedia;
     const lsn = state.activeLightboxLesson || state.activeLesson;
     if (!media || !lsn) return;
-    els.lightboxDialog.close("replace");
+    closeDialog(els.lightboxDialog, "replace");
     openIllustrationDialog({ lesson: lsn, replaceMedia: media });
   });
   els.lightboxDeleteBtn.addEventListener("click", async () => {
@@ -5330,17 +4973,15 @@ function wireEvents() {
         : (lsn.media || []).filter((item) => item.id !== media.id);
       renderLessonMediaStrip(lsn);
       scheduleScrollJumpSync();
-      els.lightboxDialog.close("delete");
+      closeDialog(els.lightboxDialog, "delete");
       showToast("Removed illustration.", { durationMs: 2200 });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     } finally {
       els.lightboxDeleteBtn.disabled = false;
     }
   });
 
-  els.illustrationDialogClose.addEventListener("click", () => els.illustrationDialog.close("cancel"));
-  els.illustrationCancelBtn.addEventListener("click", () => els.illustrationDialog.close("cancel"));
   els.illustrationStyleChips.addEventListener("click", (ev) => {
     const btn = ev.target.closest("[data-style]");
     if (!btn) return;
@@ -5373,21 +5014,23 @@ function wireEvents() {
         : [...(lsn.media || []), res.media];
       renderLessonMediaStrip(lsn);
       scheduleScrollJumpSync();
-      els.illustrationDialog.close("ok");
+      closeDialog(els.illustrationDialog, "ok");
       if (!els.lessonMediaStrip.hidden) {
         els.lessonMediaStrip.scrollIntoView({ behavior: preferredScrollBehavior(), block: "nearest" });
       }
-      showToast(replaceMediaId ? "Replaced illustration." : "Generated illustration.", { durationMs: 2500 });
+      showToast(replaceMediaId ? "Replaced illustration." : "Generated illustration.", {
+        tone: "ok",
+        durationMs: 2500,
+      });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     } finally {
       els.illustrationSubmitBtn.disabled = false;
       syncIllustrationModalUi();
     }
   });
-  els.artifactCloseBtn.addEventListener("click", () => {
+  els.artifactDialog.addEventListener("close", () => {
     els.artifactFrame.src = "about:blank";
-    els.artifactDialog.close("cancel");
   });
   els.topbarShareBtn.addEventListener("click", () => {
     if (state.activeLesson) openShareDialog({ lesson: state.activeLesson });
@@ -5398,8 +5041,6 @@ function wireEvents() {
       openShareDialog({ lesson: lsn, artifact: state.activeArtifact });
     }
   });
-  els.shareDialogClose.addEventListener("click", () => els.shareDialog.close("cancel"));
-  els.shareCancelBtn.addEventListener("click", () => els.shareDialog.close("cancel"));
   els.shareCopyBtn.addEventListener("click", async () => {
     const url = els.shareLinkInput.value.trim();
     if (!url) return;
@@ -5415,7 +5056,7 @@ function wireEvents() {
     const includeTrail = !els.shareIncludeTrailWrap.hidden && els.shareIncludeTrail.checked;
 
     els.shareSubmitBtn.disabled = true;
-    els.shareSubmitBtn.textContent = recipients.length ? "Sending..." : "Creating link...";
+    setTileLabel(els.shareSubmitBtn, recipients.length ? "Sending..." : "Creating link...");
     try {
       const res = await apiJson(`/api/lessons/${encodeURIComponent(ctx.lesson.id)}/share`, {
         method: "POST",
@@ -5438,12 +5079,15 @@ function wireEvents() {
           return hit ? hit.name : em;
         });
         const who = names.length <= 2 ? names.join(" & ") : `${names.length} family members`;
-        showToast(copied ? `Shared with ${who} — link also copied.` : `Shared with ${who}.`, { durationMs: 3000 });
+        showToast(copied ? `Shared with ${who} — link also copied.` : `Shared with ${who}.`, {
+          tone: "ok",
+          durationMs: 3000,
+        });
       } else {
-        showToast(copied ? "Share link copied." : "Share link ready.", { durationMs: 2500 });
+        showToast(copied ? "Share link copied." : "Share link ready.", { tone: "ok", durationMs: 2500 });
       }
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     } finally {
       els.shareSubmitBtn.disabled = false;
       updateShareSubmitLabel();
@@ -5459,14 +5103,14 @@ function wireEvents() {
     const artLesson = state.activeArtifactLesson || getContextLesson();
     els.artifactAskInput.value = "";
     els.artifactFrame.src = "about:blank";
-    if (els.artifactDialog.open) els.artifactDialog.close("cancel");
+    if (els.artifactDialog.open) closeDialog(els.artifactDialog, "cancel");
     sendAdvisorMessage(q, { lesson: artLesson });
   });
   els.artifactDeleteBtn.addEventListener("click", async () => {
     const lsn = state.activeArtifactLesson || state.activeLesson;
     const art = state.activeArtifact;
     if (!lsn || !art) return;
-    els.artifactDialog.close("cancel");
+    closeDialog(els.artifactDialog, "cancel");
     const ok = await openConfirmDialog({
       title: "Delete interactive visual?",
       message: `Remove “${art.title}” from this lesson?`,
@@ -5489,39 +5133,11 @@ function wireEvents() {
       }
       showToast("Interactive visual deleted.", { durationMs: 2400 });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
 
-  // AI Guide Drawer Composer & Streaming Ergonomics
-  els.advisorMessages.addEventListener("wheel", () => {
-    state.advisorAutoScroll = false;
-  }, { passive: true });
-  els.advisorMessages.addEventListener("touchmove", () => {
-    state.advisorAutoScroll = false;
-  }, { passive: true });
-
-  if (!CSS.supports("field-sizing", "content")) {
-    els.advisorInput.addEventListener("input", () => {
-      els.advisorInput.style.height = "auto";
-      els.advisorInput.style.height = `${Math.min(200, els.advisorInput.scrollHeight)}px`;
-    });
-  }
-
-  els.advisorInput.addEventListener("keydown", (ev) => {
-    if (ev.key === "Enter" && !ev.shiftKey) {
-      if (ev.isComposing || ev.keyCode === 229) return;
-      ev.preventDefault();
-      els.advisorForm.requestSubmit();
-    }
-  });
-  els.advisorForm.addEventListener("submit", (ev) => {
-    ev.preventDefault();
-    const txt = els.advisorInput.value.trim();
-    if (!txt) return;
-    els.advisorInput.value = "";
-    sendAdvisorMessage(txt);
-  });
+  // AI Guide Thread Management
   els.advisorCancelBtn.addEventListener("click", async () => {
     if (!state.activeThreadId) return;
     await apiJson(`/api/advisor/threads/${encodeURIComponent(state.activeThreadId)}/cancel`, {
@@ -5543,7 +5159,7 @@ function wireEvents() {
       renderAdvisorThreadSelect();
       await loadActiveAdvisorThread(ctxLesson);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message, { tone: "danger" });
     }
   });
   els.chatThreadSelect.addEventListener("change", () => {
@@ -5568,47 +5184,23 @@ function wireEvents() {
       state.artifactContext = data.summary.slice(0, 400);
     } else if (data.type === "learn:prompt" && typeof data.prompt === "string") {
       const artLesson = state.activeArtifactLesson || getContextLesson();
-      if (els.artifactDialog.open) els.artifactDialog.close("cancel");
+      if (els.artifactDialog.open) closeDialog(els.artifactDialog, "cancel");
       sendAdvisorMessage(data.prompt, { lesson: artLesson });
     }
   });
 
-  // Global keyboard shortcuts (guarded when auth-gated or modal open)
+  // App-specific keyboard shortcuts (Advisor & `?` shortcuts handled by shared controllers)
   document.addEventListener("keydown", (ev) => {
     if (els.appShell.hidden) return;
     const active = document.activeElement;
     const inEditable =
       active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.tagName === "SELECT" || active.isContentEditable);
-    if (ev.key === "?" && !inEditable && !ev.metaKey && !ev.ctrlKey && !ev.altKey && els.shortcutsDialog?.open) {
-      ev.preventDefault();
-      els.shortcutsDialog.close("cancel");
-      return;
-    }
     if (document.querySelector("dialog:modal")) return;
+    if (inEditable || ev.metaKey || ev.ctrlKey || ev.altKey) return;
 
-    if ((ev.metaKey || ev.ctrlKey) && ev.key === ".") {
-      ev.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-      return;
-    }
-    if (ev.key === "Escape" && state.advisorOpen && window.matchMedia("(max-width: 960px)").matches) {
-      setAdvisorOpen(false);
-      return;
-    }
-
-    if (inEditable) return;
-    if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
-
-    if (ev.key === "a") {
-      ev.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-    } else if (ev.key === "n") {
+    if (ev.key === "n") {
       ev.preventDefault();
       goNewTopic();
-    } else if (ev.key === "?") {
-      ev.preventDefault();
-      closePopoverSafe(els.suitePopover);
-      els.shortcutsDialog?.showModal();
     } else if (state.activeTab === "review" && state.reviewView === "session" && state.reviewQueue[state.reviewIndex]) {
       if (ev.key === " ") {
         ev.preventDefault();
@@ -5633,7 +5225,6 @@ function wireEvents() {
     if (!els.appShell.hidden) applyHashState({ resetDefaults: true });
   });
   window.addEventListener("online", () => syncPendingOfflineReviews({ quiet: false }));
-  window.addEventListener("beforeunload", flushPendingDeletes);
 
   // Floating Scroll Top / Bottom Carets
   if (els.scrollJumpControls && els.scrollTopBtn && els.scrollBottomBtn) {
@@ -5671,30 +5262,40 @@ function wireEvents() {
 }
 
 async function bootstrapApp() {
-  let me;
   try {
-    me = await apiJson("/api/auth/me");
+    const pubResp = await fetch("/api/public-config", { credentials: "same-origin", cache: "no-store" });
+    if (pubResp.ok) {
+      const pub = await pubResp.json().catch(() => ({}));
+      state.googleClientId = pub.google_oauth_client_id || "";
+      state.devBypassEnabled = Boolean(pub.dev_bypass_enabled);
+      state.artifactOrigin = pub.artifact_origin || "";
+      state.youtubeEnabled = Boolean(pub.youtube_enabled);
+    }
   } catch {
+    // proceed to bootstrap probe
+  }
+
+  const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me", "/api/auth/me"] });
+  if (boot.status === 0 && boot.error) {
     showAuthGate("Could not reach server.");
     return;
   }
-
-  state.googleClientId = me.google_oauth_client_id || "";
-  state.devBypassEnabled = Boolean(me.dev_bypass_enabled);
-  state.artifactOrigin = me.artifact_origin || "";
-  state.youtubeEnabled = Boolean(me.youtube_enabled);
-
-  if (!me.authenticated) {
+  if (!boot.authenticated) {
     showAuthGate();
     return;
   }
 
-  state.user = me.user;
-  state.suite = me.suite || null;
-  state.preferences = me.preferences || state.preferences;
-  state.continueLesson = me.continue_lesson || null;
-  state.dueCount = me.due_count || 0;
-  state.totalCards = me.total_cards || 0;
+  const raw = boot.raw || {};
+  state.googleClientId = raw.google_oauth_client_id || state.googleClientId;
+  state.devBypassEnabled = Boolean(raw.dev_bypass_enabled ?? state.devBypassEnabled);
+  state.artifactOrigin = raw.artifact_origin || state.artifactOrigin;
+  state.youtubeEnabled = Boolean(raw.youtube_enabled ?? state.youtubeEnabled);
+  state.user = boot.user;
+  state.suite = boot.suite || null;
+  state.preferences = raw.preferences || state.preferences;
+  state.continueLesson = raw.continue_lesson || null;
+  state.dueCount = raw.due_count || 0;
+  state.totalCards = raw.total_cards || 0;
 
   els.authView.hidden = true;
   els.appShell.hidden = false;

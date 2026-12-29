@@ -8,16 +8,19 @@ import json
 import logging
 import re
 import threading
+from collections.abc import AsyncIterator
 from datetime import UTC, date, datetime, timedelta
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import DockerAgyRunner, HealthAgentRunner
 from app.analytics import (
     build_daily_series,
     build_doctor_summary,
@@ -43,12 +46,21 @@ from app.prompts import (
     build_weekly_review_prompt,
     extract_proposals_from_response,
 )
+from app.proposals import (
+    ALLOWED_HEALTH_PROPOSAL_ACTIONS,
+    PROPOSAL_FENCE_TAG,
+    HealthProposalContext,
+    build_proposal_registry,
+)
 from app.push_client import PushClientError, WorkerPushClient, subscription_id_for_endpoint
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz, validate_tz
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware
+from toolbox_core.bootstrap import register_bootstrap_routes
 from toolbox_core.config import touch_activity
 from toolbox_core.gemini_extract import ExtractionError, resolve_media_mime
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
 
 logger = logging.getLogger("health_tracker.main")
 
@@ -338,6 +350,394 @@ class PushTestRequest(BaseModel):
     sub_id: str = ""
 
 
+class ApplyProposalRequest(BaseModel):
+    proposal_id: str = ""
+    id: str = ""
+    title: str = ""
+    action: str = ""
+    summary: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class BatchApplyProposalsRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+    proposals: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DismissProposalsRequest(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
+_HEALTH_SW_EXTRA_JS = r"""
+const SHARE_CACHE = "health-tracker-share-v1";
+const MAX_SHARE_FILES = 10;
+const MAX_SHARE_BYTES = 12 * 1024 * 1024;
+const ALLOWED_SHARE_IMG_RE = /\.(png|jpe?g|webp|gif|heic|heif)$/i;
+
+self.__TOOLBOX_SW__.cacheableApiPaths = [
+  "/api/dashboard",
+  "/api/entries",
+  "/api/vitals",
+  "/api/meds",
+  "/api/labs",
+  "/api/interventions",
+  "/api/protocols",
+];
+self.__TOOLBOX_SW__.extraKeepCaches = [SHARE_CACHE];
+self.__TOOLBOX_SW__.offlineHeader = "X-Health-Offline-Cache";
+self.__TOOLBOX_SW__.offlineMessage = "Server asleep or offline; quick-log items will queue locally.";
+
+self.addEventListener("message", (event) => {
+  const msg = (event && event.data) || {};
+  if (msg.type === "CLEAR_USER_CACHES") {
+    event.waitUntil(caches.delete(SHARE_CACHE));
+  }
+});
+
+// ── Web Push Notification Display & Tap Routing ──────────────────────────────
+
+self.addEventListener("push", (event) => {
+  let data = {
+    title: "Health Tracker",
+    body: "Tap for today's rundown & energy check-in.",
+    url: "/#tab=today&checkin=1",
+    tag: "health-reminder",
+    icon: "/static/icon-192.png",
+    badge: "/static/badge-96.png",
+    rule_id: "evening",
+  };
+  if (event.data) {
+    try {
+      const parsed = event.data.json();
+      if (parsed && typeof parsed === "object") {
+        data = { ...data, ...parsed };
+      }
+    } catch {
+      try {
+        const txt = event.data.text();
+        if (txt) data.body = txt;
+      } catch {
+        /* use default */
+      }
+    }
+  }
+  const options = {
+    body: String(data.body || ""),
+    icon: String(data.icon || "/static/icon-192.png"),
+    badge: String(data.badge || "/static/badge-96.png"),
+    tag: String(data.tag || "health-reminder"),
+    renotify: true,
+    data: {
+      url: String(data.url || "/#tab=today&checkin=1"),
+      rule_id: String(data.rule_id || ""),
+    },
+  };
+  event.waitUntil(self.registration.showNotification(String(data.title || "Health Tracker"), options));
+});
+
+self.addEventListener("notificationclick", (event) => {
+  event.notification.close();
+  const rawUrl = (event.notification.data && event.notification.data.url) || "/#tab=today&checkin=1";
+  const targetUrl = new URL(rawUrl, self.location.origin).href;
+  const wantsCheckin = rawUrl.includes("checkin=1");
+
+  event.waitUntil((async () => {
+    const windowClients = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
+    for (const client of windowClients) {
+      if (client.url.startsWith(self.location.origin)) {
+        try {
+          await client.focus();
+          client.postMessage({
+            type: wantsCheckin ? "OPEN_DAILY_CHECKIN" : "OPEN_URL",
+            url: targetUrl,
+          });
+          return;
+        } catch {
+          // Fall through to openWindow
+        }
+      }
+    }
+    if (self.clients.openWindow) {
+      await self.clients.openWindow(targetUrl);
+    }
+  })());
+});
+
+self.__TOOLBOX_SW__.onPushSubscriptionChange = async (event) => {
+  try {
+    let sub = event.newSubscription || null;
+    if (!sub) {
+      const appServerKey = event.oldSubscription?.options?.applicationServerKey;
+      if (!appServerKey) return;
+      sub = await self.registration.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: appServerKey,
+      });
+    }
+    const json = sub.toJSON();
+    if (!json?.endpoint || !json?.keys?.p256dh || !json?.keys?.auth) return;
+    await fetch("/api/push/subscribe", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        endpoint: json.endpoint,
+        p256dh: json.keys.p256dh,
+        auth: json.keys.auth,
+        device_label: "PWA (auto-refreshed)",
+      }),
+    });
+  } catch {
+    /* app will also self-heal on next open */
+  }
+};
+
+// ── Android Web Share Target (Image Screenshots -> Omni-Log) ─────────────────
+
+function formatLocalIsoDate(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+function formatLocalIsoDatetime(d) {
+  return `${formatLocalIsoDate(d)}T${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+function inferImageMime(name, rawType) {
+  const t = String(rawType || "").toLowerCase().trim();
+  if (t.startsWith("image/")) return t;
+  const n = String(name || "").toLowerCase();
+  if (n.endsWith(".jpg") || n.endsWith(".jpeg")) return "image/jpeg";
+  if (n.endsWith(".webp")) return "image/webp";
+  if (n.endsWith(".gif")) return "image/gif";
+  if (n.endsWith(".heic")) return "image/heic";
+  if (n.endsWith(".heif")) return "image/heif";
+  return "image/png";
+}
+
+function isAllowedImageFile(file) {
+  if (!file || typeof file !== "object" || typeof file.size !== "number" || file.size <= 0) {
+    return false;
+  }
+  const type = String(file.type || "").toLowerCase();
+  const name = String(file.name || "");
+  return type.startsWith("image/") || ALLOWED_SHARE_IMG_RE.test(name);
+}
+
+function isCrossSiteShareAttempt(request) {
+  if (request.mode !== "navigate") return true;
+  const secFetchSite = String(request.headers.get("sec-fetch-site") || "").toLowerCase();
+  if (secFetchSite === "cross-site") return true;
+  const ref = String(request.referrer || "").trim();
+  if (ref) {
+    try {
+      if (new URL(ref).origin !== self.location.origin) return true;
+    } catch {
+      return true;
+    }
+  }
+  return false;
+}
+
+function shareRedirect(path) {
+  return Response.redirect(new URL(path, self.location.origin).href, 303);
+}
+
+async function handleShareTargetPost(request) {
+  if (isCrossSiteShareAttempt(request)) {
+    return shareRedirect("/#tab=today");
+  }
+  const sharedAt = new Date();
+  const sharedAtMs = sharedAt.getTime();
+  const sharedAtIso = sharedAt.toISOString();
+  const localDate = formatLocalIsoDate(sharedAt);
+  const occurredAt = formatLocalIsoDatetime(sharedAt);
+  try {
+    const formData = await request.formData();
+    let candidates = formData.getAll("images");
+    if (!candidates.length) {
+      candidates = [];
+      for (const val of formData.values()) {
+        if (val && typeof val === "object" && typeof val.arrayBuffer === "function") {
+          candidates.push(val);
+        }
+      }
+    }
+    const accepted = [];
+    let skippedTooLarge = 0;
+    let truncatedCount = 0;
+    for (const item of candidates) {
+      if (!isAllowedImageFile(item)) continue;
+      if (item.size > MAX_SHARE_BYTES) {
+        skippedTooLarge += 1;
+        continue;
+      }
+      if (accepted.length >= MAX_SHARE_FILES) {
+        truncatedCount += 1;
+        continue;
+      }
+      accepted.push(item);
+    }
+    if (!accepted.length) {
+      const reason = skippedTooLarge > 0 ? "too_large" : "no_image";
+      return shareRedirect(`/?share_error=${reason}#tab=today`);
+    }
+    const shareId = `shr_${sharedAtMs}_${Math.random().toString(36).slice(2, 8)}`;
+    const cache = await caches.open(SHARE_CACHE);
+    const fileMeta = [];
+    for (let i = 0; i < accepted.length; i += 1) {
+      const file = accepted[i];
+      const mime = inferImageMime(file.name, file.type);
+      const ext = mime === "image/jpeg" ? "jpg" : mime === "image/webp" ? "webp" : "png";
+      const safeName = String(file.name || "").trim() || `shared_screenshot_${i + 1}.${ext}`;
+      const fileKey = `/_share-cache/${shareId}/file/${i}`;
+      await cache.put(
+        fileKey,
+        new Response(file, {
+          headers: { "Content-Type": mime, "Cache-Control": "no-store" },
+        }),
+      );
+      fileMeta.push({
+        key: fileKey,
+        name: safeName,
+        type: mime,
+        size: file.size,
+        last_modified: Number.isFinite(file.lastModified) && file.lastModified > 0 ? file.lastModified : sharedAtMs,
+      });
+    }
+    const payloadMeta = {
+      share_id: shareId,
+      shared_at_ms: sharedAtMs,
+      shared_at_iso: sharedAtIso,
+      local_date: localDate,
+      occurred_at: occurredAt,
+      file_count: fileMeta.length,
+      skipped_too_large: skippedTooLarge,
+      truncated_count: truncatedCount,
+      files: fileMeta,
+    };
+    await cache.put(
+      `/_share-cache/${shareId}/meta`,
+      new Response(JSON.stringify(payloadMeta), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      }),
+    );
+    return shareRedirect(`/?share_id=${encodeURIComponent(shareId)}#tab=today`);
+  } catch {
+    return shareRedirect("/?share_error=read_failed#tab=today");
+  }
+}
+
+self.__TOOLBOX_SW__.extraFetchHandler = (event) => {
+  const req = event.request;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return false;
+  if (req.method === "POST" && url.pathname === "/share-target") {
+    event.respondWith(handleShareTargetPost(req));
+    return true;
+  }
+  return false;
+};
+"""
+
+
+def _parse_bool_flag(raw: Any, default: bool = False) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None or raw == "":
+        return default
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
+        return False
+    if val in {"1", "true", "yes", "on"}:
+        return True
+    return default
+
+
+async def _parse_form_or_json_request(request: Request) -> tuple[dict[str, str], bytes, str, str]:
+    """Parse JSON, form-urlencoded, or multipart requests with stdlib fallback when python-multipart is absent."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    fields: dict[str, str] = {}
+    file_bytes = b""
+    mime_type = ""
+    filename = ""
+
+    if not content_type:
+        raw_body = await request.body()
+        if raw_body.strip():
+            try:
+                body = json.loads(raw_body.decode("utf-8", errors="replace"))
+                if isinstance(body, dict):
+                    for k, v in body.items():
+                        if v is not None:
+                            fields[str(k)] = str(v)
+            except ValueError:
+                pass
+        return fields, file_bytes, mime_type, filename
+
+    if "application/json" in content_type:
+        try:
+            body = await request.json()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+        for k, v in body.items():
+            if v is not None:
+                fields[str(k)] = str(v)
+        return fields, file_bytes, mime_type, filename
+
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            for key, value in form.multi_items():
+                if hasattr(value, "read"):
+                    if not file_bytes:
+                        raw_filename = str(getattr(value, "filename", "") or "")
+                        raw_mime = str(getattr(value, "content_type", "") or "")
+                        if raw_filename or raw_mime:
+                            file_bytes = await value.read()
+                            filename = raw_filename
+                            mime_type = raw_mime
+                else:
+                    fields[str(key)] = str(value)
+            return fields, file_bytes, mime_type, filename
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" not in str(exc):
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+            raw_body = await request.body()
+            if "multipart/form-data" in content_type:
+                raw_ct = request.headers.get("content-type") or ""
+                header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+                msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+                if msg.is_multipart():
+                    for part in msg.iter_parts():
+                        disp_name = (part.get_param("name", header="content-disposition") or "").strip()
+                        part_filename = part.get_filename() or ""
+                        payload = part.get_payload(decode=True) or b""
+                        if part_filename or disp_name.lower() in {"file", "image", "media"}:
+                            if not file_bytes:
+                                file_bytes = payload
+                                mime_type = part.get_content_type() or ""
+                                filename = part_filename
+                        elif disp_name:
+                            fields[disp_name] = payload.decode("utf-8", errors="replace")
+            else:
+                parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+                for k, vals in parsed.items():
+                    fields[str(k)] = str(vals[0] if vals else "")
+            return fields, file_bytes, mime_type, filename
+
+    raise HTTPException(
+        status_code=415,
+        detail="Unsupported Content-Type. Send application/json or multipart/form-data.",
+    )
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 
@@ -564,17 +964,23 @@ def create_health_app(
     runner: DockerAgyRunner | None = None,
     med_extractor: Any = None,
     push_client: Any = None,
+    proposal_undo_window_seconds: float = 10.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
-    agy = runner or DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    agy = runner or HealthAgentRunner(cfg, proposal_registry=proposal_registry)
     extractor = med_extractor or GeminiMedExtractor(cfg)
     push = push_client or WorkerPushClient(cfg, app_key="health")
 
     app = FastAPI(title="Health Tracker", docs_url=None, redoc_url=None)
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
+
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = agy
+    app.state.proposal_registry = proposal_registry
     app.state.med_extractor = extractor
     app.state.push_client = push
     signer = TokenSigner(cfg.app_secret_key)
@@ -639,7 +1045,22 @@ def create_health_app(
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    def _public_config_payload() -> dict[str, Any]:
+        return {
+            "google_oauth_client_id": cfg.google_oauth_client_id,
+            "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
+            "wake_origin": cfg.wake_origin,
+            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
+            "sentry_environment": cfg.sentry_environment,
+            "sentry_release": cfg.sentry_release,
+        }
+
+    def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "push_configured": push.configured,
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "admin_subscription_active": user.get("role") == "admin" and cfg.admin_auth_mode != "api_key",
+        }
 
     def _current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE, "")
@@ -665,6 +1086,28 @@ def create_health_app(
         _touch_activity(cfg)
         return user
 
+    # ── Shared Bootstrap & Auth Boundaries (/api/bootstrap, /api/me, /api/auth/me) ──
+
+    register_bootstrap_routes(
+        app,
+        app_key="health",
+        get_current_user=_current_user,
+        capabilities=_capabilities_for_user,
+        extra_builder=lambda _user: {"config": _public_config_payload()},
+        suite_builder=lambda user: get_suite_apps_for_user(
+            email=user["email"],
+            allowlist_file=cfg.allowlist_file,
+            wake_origin=cfg.wake_origin,
+            current_app_key="health",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
+        ),
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
+
     # ── Healthz & Static / PWA Shell ──────────────────────────────────────────
 
     @app.get("/healthz")
@@ -673,8 +1116,12 @@ def create_health_app(
 
     @app.get("/", response_class=HTMLResponse)
     def index_page() -> HTMLResponse:
-        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+        head_block = toolbox_ui_head_tags("health", include_advisor=True, include_importmap=True)
+        raw_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_block)
+        rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        rendered = rendered.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        return HTMLResponse(rendered, headers={"Cache-Control": "no-store"})
 
     @app.get("/manifest.json")
     def manifest_json() -> FileResponse:
@@ -685,11 +1132,23 @@ def create_health_app(
         )
 
     @app.get("/sw.js")
-    def service_worker_js() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "sw.js",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    def service_worker_js() -> Response:
+        return sw_response(
+            "health",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                "/static/icon-192.png",
+                "/static/icon-512.png",
+                "/static/badge-96.png",
+                static_url("styles.css"),
+                static_url("charts.js"),
+                static_url("offline_queue.js"),
+                static_url("app.js"),
+            ],
+            extra_routes_js=_HEALTH_SW_EXTRA_JS,
         )
 
     @app.post("/share-target")
@@ -704,54 +1163,9 @@ def create_health_app(
 
     # ── Auth ──────────────────────────────────────────────────────────────────
 
-    @app.get("/api/auth/me")
-    def auth_me(request: Request) -> dict[str, Any]:
-        token = request.cookies.get(SESSION_COOKIE, "")
-        public_cfg = {
-            "google_oauth_client_id": cfg.google_oauth_client_id,
-            "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
-            "wake_origin": cfg.wake_origin,
-            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
-            "sentry_environment": cfg.sentry_environment,
-            "sentry_release": cfg.sentry_release,
-        }
-        if not token:
-            return {"authenticated": False, "user": None, "config": public_cfg}
-        data = signer.verify_session(token)
-        if not data:
-            return {"authenticated": False, "user": None, "config": public_cfg}
-        user = db.get_user(str(data["uid"]))
-        if not user:
-            return {"authenticated": False, "user": None, "config": public_cfg}
-        live_role = cfg.role_for_email(user["email"])
-        if not live_role and not (cfg.dev_bypass_email and user["email"] == cfg.dev_bypass_email):
-            return {"authenticated": False, "user": None, "config": public_cfg}
-        effective_role = live_role or "admin"
-        if effective_role != user["role"]:
-            user = db.upsert_user(
-                email=user["email"], name=user["name"], picture=user["picture"], role=effective_role
-            )
-        _touch_activity(cfg)
-        suite = get_suite_apps_for_user(
-            email=user["email"],
-            allowlist_file=cfg.allowlist_file,
-            wake_origin=cfg.wake_origin,
-            current_app_key="health",
-            base_domain=cfg.base_domain,
-            user_role=str(user.get("role") or ""),
-        )
-        return {
-            "authenticated": True,
-            "user": {
-                "id": user["id"],
-                "email": user["email"],
-                "name": user["name"],
-                "picture": user["picture"],
-                "role": user["role"],
-            },
-            "config": public_cfg,
-            "suite": suite,
-        }
+    @app.get("/api/public-config")
+    def public_config() -> dict[str, Any]:
+        return _public_config_payload()
 
     @app.post("/api/auth/google")
     def auth_google(req: GoogleAuthRequest, response: Response) -> dict[str, Any]:
@@ -1222,19 +1636,16 @@ def create_health_app(
     @app.post("/api/omni-log")
     async def omni_log(
         request: Request,
-        text: str = Form(default=""),
-        local_date: str = Form(default=""),
-        occurred_at: str = Form(default=""),
-        keep_lab_file: bool = Form(default=False),
-        use_ai: bool = Form(default=True),
-        file: UploadFile | None = File(default=None),
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes: bytes | None = None
-        file_name = ""
-        if file is not None and file.filename:
-            file_bytes = await file.read()
-            file_name = file.filename
+        fields, raw_bytes, _mime, raw_filename = await _parse_form_or_json_request(request)
+        text = str(fields.get("text") or "")
+        local_date = str(fields.get("local_date") or "")
+        occurred_at = str(fields.get("occurred_at") or "")
+        keep_lab_file = _parse_bool_flag(fields.get("keep_lab_file"), default=False)
+        use_ai = _parse_bool_flag(fields.get("use_ai"), default=True)
+        file_bytes: bytes | None = raw_bytes if (raw_bytes and raw_filename) else (raw_bytes or None)
+        file_name = raw_filename
         if not text.strip() and not file_bytes:
             raise HTTPException(status_code=400, detail="Enter some text or attach/paste a screenshot.")
         return await _process_omni_submission(
@@ -1430,24 +1841,18 @@ def create_health_app(
             data["started_on"] = today_iso_in_tz(_user_tz(request, user["id"]))
         return db.create_med(user["id"], data)
 
-    async def _read_extract_upload(
-        file: UploadFile | None,
-        text: str,
+    async def _read_extract_request(
+        request: Request,
         empty_detail: str,
-    ) -> tuple[bytes, str, str]:
-        file_bytes = b""
-        mime_type = ""
-        filename = ""
-        if file is not None and (file.filename or file.content_type):
-            filename = str(file.filename or "")
-            file_bytes = await file.read()
-            if len(file_bytes) > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
-            if file_bytes:
-                mime_type = resolve_media_mime(file.content_type or "", filename)
+    ) -> tuple[bytes, str, str, str]:
+        fields, file_bytes, raw_mime, filename = await _parse_form_or_json_request(request)
+        text = str(fields.get("text") or "")
+        if len(file_bytes) > MAX_UPLOAD_BYTES:
+            raise HTTPException(status_code=413, detail="File exceeds 12 MB limit.")
+        mime_type = resolve_media_mime(raw_mime, filename) if file_bytes else ""
         if not file_bytes and not text.strip():
             raise HTTPException(status_code=400, detail=empty_detail)
-        return file_bytes, mime_type, filename
+        return file_bytes, mime_type, filename, text
 
     def _get_extractor_method(method_name: str) -> Any:
         fn = getattr(extractor, method_name, None)
@@ -1457,12 +1862,11 @@ def create_health_app(
 
     @app.post("/api/meds/extract")
     async def extract_med_from_photo(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename = await _read_extract_upload(
-            file, text, "Attach/paste a bottle photo or label text first."
+        file_bytes, mime_type, filename, text = await _read_extract_request(
+            request, "Attach/paste a bottle photo or label text first."
         )
 
         auth_mode = agy.auth_mode_for_role(user["role"])
@@ -1565,12 +1969,11 @@ def create_health_app(
 
     @app.post("/api/labs/extract")
     async def extract_lab_from_input(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename = await _read_extract_upload(
-            file, text, "Attach/paste a MyChart screenshot, lab PDF, or lab text first."
+        file_bytes, mime_type, filename, text = await _read_extract_request(
+            request, "Attach/paste a MyChart screenshot, lab PDF, or lab text first."
         )
         auth_mode = agy.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
@@ -1665,12 +2068,11 @@ def create_health_app(
 
     @app.post("/api/interventions/extract")
     async def extract_intervention_from_input(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename = await _read_extract_upload(
-            file, text, "Paste doctor advice, a screenshot, or a habit idea first."
+        file_bytes, mime_type, filename, text = await _read_extract_request(
+            request, "Paste doctor advice, a screenshot, or a habit idea first."
         )
         auth_mode = agy.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
@@ -1781,12 +2183,11 @@ def create_health_app(
 
     @app.post("/api/protocols/extract")
     async def extract_protocol_from_input(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        file_bytes, mime_type, filename = await _read_extract_upload(
-            file, text, "Attach/paste a discharge sheet, handout photo, or guide text first."
+        file_bytes, mime_type, filename, text = await _read_extract_request(
+            request, "Attach/paste a discharge sheet, handout photo, or guide text first."
         )
         auth_mode = agy.auth_mode_for_role(user["role"])
         _check_usage_limits(db, cfg, user, auth_mode)
@@ -1871,6 +2272,121 @@ def create_health_app(
         cancelled = await agy.cancel(user["id"])
         return {"ok": True, "cancelled": cancelled}
 
+    def _make_proposal_ctx(
+        uid: str,
+        tz: str,
+        *,
+        title: str = "",
+        summary: str = "",
+        thread_id: str = "",
+    ) -> HealthProposalContext:
+        def _on_checkin_logged(u: str, eff_date: str, eff_tz: str) -> None:
+            _fire_push_mark_done(u, "evening", eff_date)
+            _fire_push_daily_summary(u, eff_tz)
+
+        return HealthProposalContext(
+            user_id=uid,
+            db=db,
+            tz=tz,
+            today_dt=today_in_tz(tz),
+            proposal_title=title,
+            proposal_summary=summary,
+            thread_id=thread_id,
+            commit_parsed_items_fn=_commit_parsed_items,
+            on_checkin_logged=_on_checkin_logged,
+        )
+
+    def _persist_proposal_envelope(uid: str, envelope: dict[str, Any]) -> dict[str, Any]:
+        pid = str(envelope.get("id") or "").strip()
+        if not pid:
+            return envelope
+        updated = db.update_proposal_record(
+            uid,
+            pid,
+            status=str(envelope.get("status") or "pending"),
+            applied_at=envelope.get("applied_at"),
+            undo_payload=envelope.get("undo_payload"),
+            meta=envelope.get("meta"),
+        )
+        return updated if updated is not None else envelope
+
+    async def _stream_agent_events(
+        *,
+        scope_key: str,
+        turn_id: str,
+        user_id: str,
+        user_role: str,
+        workspace_dir: Path,
+        prompt: str,
+        conversation_id: str = "",
+        model: str = "",
+        effort: str = "high",
+        active_tab: str = "",
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Stream normalized advisor events across ToolboxAgentRunner.stream_turn and test FakeRunners."""
+        if hasattr(agy, "stream_turn") and callable(agy.stream_turn):
+            acc_clean = ""
+            async for ev in agy.stream_turn(
+                prompt=prompt,
+                scope_id=scope_key,
+                turn_id=turn_id,
+                user_id=user_id,
+                user_role=user_role,
+                workspace_dir=workspace_dir,
+                conversation_id=conversation_id,
+                model=model,
+                effort=effort,
+                active_tab=active_tab,
+            ):
+                etype = ev.get("type")
+                if etype == "text_delta":
+                    chunk = str(ev.get("text") or "")
+                    if chunk:
+                        acc_clean += chunk
+                        yield {"type": "delta", "text": chunk, "content": acc_clean}
+                elif etype in {"tool_start", "tool_end"}:
+                    yield {"type": "step", "step": ev.get("step") or ev}
+                elif etype == "done":
+                    raw_props = [
+                        p
+                        for p in (ev.get("proposals") or [])
+                        if isinstance(p, dict) and p.get("action") in ALLOWED_HEALTH_PROPOSAL_ACTIONS
+                    ]
+                    yield {
+                        **ev,
+                        "clean_text": str(ev.get("clean_text") if ev.get("clean_text") is not None else acc_clean),
+                        "proposals": raw_props,
+                    }
+                else:
+                    yield ev
+            return
+
+        # Backwards-compatible adapter for unit-test FakeRunner classes implementing run_turn()
+        sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
+        async for ev in agy.run_turn(
+            scope_key=scope_key,
+            turn_id=turn_id,
+            user_id=user_id,
+            user_role=user_role,
+            workspace_dir=workspace_dir,
+            prompt=prompt,
+            conversation_id=conversation_id,
+            model=model,
+            effort=effort,
+            active_tab=active_tab,
+        ):
+            etype = ev.get("type")
+            if etype == "delta":
+                safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                yield {"type": "delta", "content": safe_content}
+                if prop_ev:
+                    yield {"type": "proposal_building", **prop_ev}
+            elif etype == "done":
+                clean_md, raw_props = extract_proposals_from_response(ev.get("content") or "")
+                yield {**ev, "clean_text": clean_md, "proposals": raw_props}
+            else:
+                yield ev
+
     @app.post("/api/advisor/threads/{thread_id}/chat")
     async def chat_advisor(
         request: Request,
@@ -1907,8 +2423,7 @@ def create_health_app(
         turn_id = new_id("trn")
 
         async def _stream():
-            sanitizer = StreamingProposalSanitizer("health-proposal")
-            async for ev in agy.run_turn(
+            async for ev in _stream_agent_events(
                 scope_key=uid,
                 turn_id=turn_id,
                 user_id=uid,
@@ -1920,13 +2435,9 @@ def create_health_app(
                 effort=effort,
                 active_tab=req.active_tab,
             ):
-                if ev["type"] == "delta":
-                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                    yield _sse_event({"type": "delta", "content": safe_content})
-                    if prop_ev:
-                        yield _sse_event({"type": "proposal_building", **prop_ev})
-                elif ev["type"] == "done":
-                    clean_md, raw_proposals = extract_proposals_from_response(ev.get("content") or "")
+                if ev["type"] == "done":
+                    clean_md = str(ev.get("clean_text") or "")
+                    raw_proposals = list(ev.get("proposals") or [])
                     msg = db.add_message(
                         uid,
                         thread_id,
@@ -1939,7 +2450,6 @@ def create_health_app(
                     saved_props = (
                         db.create_proposals(uid, thread_id, msg["id"], raw_proposals) if raw_proposals else []
                     )
-                    # If user replied in today's Evening Check-In thread without needing a pending log card, mark done
                     if (
                         th.get("kind") == "daily_checkin"
                         and is_followup
@@ -1959,13 +2469,60 @@ def create_health_app(
                             "type": "done",
                             "message": msg,
                             "proposals": saved_props,
+                            "model": str(ev.get("model") or model),
                             "duration_seconds": ev.get("duration_seconds", 0),
+                            "elapsed_ms": ev.get("elapsed_ms", 0),
                         }
                     )
                 else:
                     yield _sse_event(ev)
 
-        return StreamingResponse(_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    def _apply_one_proposal_envelope(
+        request: Request,
+        uid: str,
+        prop: dict[str, Any],
+        *,
+        thread_id: str = "",
+    ) -> dict[str, Any]:
+        if prop.get("status") == "applied":
+            return {
+                "ok": True,
+                "proposal": prop,
+                "result": {},
+                "summary": str((prop.get("meta") or {}).get("result_summary") or prop.get("summary") or ""),
+                "undoable": bool((prop.get("meta") or {}).get("undoable")),
+                "undo_window_seconds": float((prop.get("meta") or {}).get("undo_window_seconds") or 0.0),
+                "refresh_hints": list((prop.get("meta") or {}).get("refresh_hints") or []),
+            }
+        tz = _user_tz(request, uid)
+        ctx = _make_proposal_ctx(
+            uid,
+            tz,
+            title=str(prop.get("title") or ""),
+            summary=str(prop.get("summary") or ""),
+            thread_id=thread_id or str(prop.get("thread_id") or ""),
+        )
+        try:
+            res = proposal_registry.apply_one(prop, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        updated_prop = _persist_proposal_envelope(uid, res["proposal"])
+        return {
+            "ok": True,
+            "proposal": updated_prop,
+            "result": dict(res.get("data") or {}),
+            "summary": str(res.get("summary") or ""),
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+        }
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
     def apply_proposal(
@@ -1977,253 +2534,167 @@ def create_health_app(
         prop = db.get_proposal(uid, proposal_id)
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        if prop["status"] == "applied":
-            return {"ok": True, "proposal": prop, "result": {}}
+        return _apply_one_proposal_envelope(request, uid, prop)
+
+    @app.post("/api/advisor/apply-proposal")
+    def apply_proposal_canonical(
+        request: Request,
+        body: ApplyProposalRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        lookup_id = (body.proposal_id or body.id or "").strip()
+        stored = db.get_proposal(uid, lookup_id) if lookup_id else None
+        if stored is not None:
+            envelope = stored
+        else:
+            raw: dict[str, Any] = {"action": body.action.strip(), "payload": body.payload or {}}
+            if lookup_id:
+                raw["id"] = lookup_id
+            if body.title.strip():
+                raw["title"] = body.title.strip()
+            if body.summary.strip():
+                raw["summary"] = body.summary.strip()
+            try:
+                envelope = normalize_proposal(raw)
+            except ProposalError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        return _apply_one_proposal_envelope(request, uid, envelope)
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def batch_apply_proposals(
+        request: Request,
+        body: BatchApplyProposalsRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        targets: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for pid in body.proposal_ids:
+            clean_pid = str(pid or "").strip()
+            if not clean_pid or clean_pid in seen_ids:
+                continue
+            found = db.get_proposal(uid, clean_pid)
+            if found is not None:
+                targets.append(found)
+                seen_ids.add(clean_pid)
+        for raw_prop in body.proposals:
+            if not isinstance(raw_prop, dict):
+                continue
+            pid = str(raw_prop.get("id") or "").strip()
+            if pid and pid in seen_ids:
+                continue
+            stored = db.get_proposal(uid, pid) if pid else None
+            targets.append(stored if stored is not None else raw_prop)
+            if pid:
+                seen_ids.add(pid)
+        if not targets:
+            raise HTTPException(status_code=400, detail="No proposals provided to apply.")
 
         tz = _user_tz(request, uid)
-        today_dt = today_in_tz(tz)
-        action = prop["action"]
-        payload = prop.get("payload") or {}
-        result: dict[str, Any] = {}
-
-        if action in {"start_experiment", "save_experiment_idea"}:
-            start_s = str(payload.get("start_date") or today_dt.isoformat())[:10]
-            dur = max(3, min(180, int(payload.get("duration_days") or 14)))
-            iv_data: dict[str, Any] = {
-                "title": str(payload.get("title") or prop["title"]),
-                "rule_text": str(payload.get("rule_text") or payload.get("title") or prop["title"]),
-                "hypothesis": str(payload.get("hypothesis") or prop["summary"]),
-                "status": "idea" if action == "save_experiment_idea" else "testing",
-                "target_metric": str(payload.get("target_metric") or "sleep_hours"),
-                "target_direction": str(payload.get("target_direction") or "higher"),
-                "auto_detect_rule": str(payload.get("auto_detect_rule") or ""),
-                "start_date": start_s,
-                "planned_end_date": (date.fromisoformat(start_s) + timedelta(days=dur)).isoformat(),
-                "duration_days": dur,
-            }
-            if payload.get("outcome_lag_days") is not None and payload.get("outcome_lag_days") != "":
-                iv_data["outcome_lag_days"] = max(0, min(3, int(payload["outcome_lag_days"])))
-            result["intervention"] = db.create_intervention(uid, iv_data)
-        elif action == "save_protocol":
-            result["protocol"] = db.create_protocol(
+        applied: list[dict[str, Any]] = []
+        failed: list[dict[str, Any]] = []
+        skipped: list[dict[str, Any]] = []
+        hints: list[str] = []
+        for item in targets:
+            if item.get("status") != "pending":
+                skipped.append(item)
+                continue
+            ctx = _make_proposal_ctx(
                 uid,
-                {
-                    "title": str(payload.get("title") or prop["title"]),
-                    "when_to_use": str(payload.get("when_to_use") or prop["summary"]),
-                    "body_md": str(payload.get("body_md") or payload.get("body") or prop["summary"]),
-                    "tags": payload.get("tags") if payload.get("tags") is not None else [],
-                    "source": "advisor",
-                },
+                tz,
+                title=str(item.get("title") or ""),
+                summary=str(item.get("summary") or ""),
+                thread_id=str(item.get("thread_id") or ""),
             )
-        elif action == "graduate_intervention":
-            iid = str(payload.get("intervention_id") or "")
-            updated = db.update_intervention(
-                uid,
-                iid,
-                {
-                    "status": "playbook",
-                    "proven_effect_summary": str(payload.get("proven_effect_summary") or prop["summary"]),
-                    "outcome_notes": str(payload.get("outcome_notes") or ""),
-                },
-            )
-            if not updated:
-                raise HTTPException(status_code=404, detail="Target intervention not found.")
-            result["intervention"] = updated
-        elif action == "update_intervention":
-            iid = str(payload.get("intervention_id") or "")
-            upd = {
-                k: payload[k]
-                for k in ("status", "outcome_notes", "proven_effect_summary", "rule_text", "outcome_lag_days")
-                if k in payload
-            }
-            if upd.get("status") == "testing":
-                existing_iv = db.get_intervention(uid, iid)
-                if existing_iv and existing_iv.get("status") == "idea":
-                    today_s = today_dt.isoformat()
-                    upd.setdefault("start_date", today_s)
-                    upd.setdefault("planned_end_date", (today_dt + timedelta(days=14)).isoformat())
-            updated = db.update_intervention(uid, iid, upd, today_date=today_dt)
-            if not updated:
-                raise HTTPException(status_code=404, detail="Target intervention not found.")
-            result["intervention"] = updated
-        elif action == "add_doctor_question":
-            q = str(payload.get("question") or prop["summary"] or prop["title"]).strip()
-            prof = db.get_profile(uid)
-            qs = list(prof.get("doctor_questions") or [])
-            if q and q not in qs:
-                qs.append(q)
-                result["profile"] = db.update_profile(uid, {"doctor_questions": qs})
-        elif action == "update_health_notes":
-            prof = db.get_profile(uid)
-            if payload.get("health_notes") is not None:
-                new_notes = str(payload["health_notes"]).strip()
+            res = proposal_registry.apply_one(item, context=ctx, raise_on_error=False)
+            persisted = _persist_proposal_envelope(uid, res["proposal"])
+            if res.get("ok"):
+                applied.append(persisted)
+                for h in res.get("refresh_hints") or ():
+                    if h not in hints:
+                        hints.append(h)
             else:
-                add_txt = str(payload.get("append_note") or prop["summary"]).strip()
-                existing = (prof.get("health_notes") or "").strip()
-                new_notes = f"{existing}\n- {add_txt}".strip() if existing else add_txt
-            result["profile"] = db.update_profile(uid, {"health_notes": new_notes})
-        elif action == "add_med_regimen":
-            result["med"] = db.create_med(
-                uid,
-                {
-                    "name": str(payload.get("name") or prop["title"]),
-                    "kind": str(payload.get("kind") or "supplement"),
-                    "dose": str(payload.get("dose") or ""),
-                    "schedule_slot": str(payload.get("schedule_slot") or "morning"),
-                    "schedule_day": str(payload.get("schedule_day") or ""),
-                    "notes": str(payload.get("notes") or prop["summary"]),
-                },
-            )
-        elif action == "log_checkin_items":
-            now_local = now_in_tz(tz)
-            eff_date = str(payload.get("local_date") or today_dt.isoformat())[:10]
-            eff_occ = f"{eff_date}T{now_local.strftime('%H:%M')}"
-            raw_vitals = list(payload.get("vitals") or []) if isinstance(payload.get("vitals"), list) else []
-            non_checkin_vitals = [v for v in raw_vitals if isinstance(v, dict) and v.get("vital_type") != "checkin"]
-            inline_checkins = [v for v in raw_vitals if isinstance(v, dict) and v.get("vital_type") == "checkin"]
+                failed.append(persisted)
+        return {
+            "ok": len(failed) == 0,
+            "applied": applied,
+            "failed": failed,
+            "skipped": skipped,
+            "count": len(applied),
+            "refresh_hints": hints,
+        }
 
-            sanitized = sanitize_parsed_payload(
-                {
-                    "entries": payload.get("entries") if isinstance(payload.get("entries"), list) else [],
-                    "vitals": non_checkin_vitals,
-                    "med_events": payload.get("med_events") if isinstance(payload.get("med_events"), list) else [],
-                    "labs": payload.get("labs") if isinstance(payload.get("labs"), list) else [],
-                    "summary": prop["summary"],
-                },
-                default_date=eff_date,
-                default_occurred_at=eff_occ,
-                default_source="advisor_checkin",
-                raw_input=prop["title"],
-            )
-            committed = _commit_parsed_items(db, uid, sanitized, batch_id=new_id("chk"))
-
-            # Subjective 1-5 daily check-in (from top-level payload.checkin or vital_type=checkin)
-            chk_obj = payload.get("checkin") if isinstance(payload.get("checkin"), dict) else None
-            if not chk_obj and inline_checkins:
-                chk_obj = inline_checkins[-1]
-            saved_checkin = None
-            if chk_obj:
-                def _clamp_1_5(val: Any) -> int | None:
-                    if val is None or val == "":
-                        return None
-                    try:
-                        return max(1, min(5, int(round(float(val)))))
-                    except (TypeError, ValueError):
-                        return None
-
-                ce = _clamp_1_5(chk_obj.get("energy"))
-                cm = _clamp_1_5(chk_obj.get("mood"))
-                cs = _clamp_1_5(chk_obj.get("stress"))
-                cn = str(chk_obj.get("notes") or "")[:500]
-                if ce is not None or cm is not None or cs is not None or cn:
-                    saved_checkin = db.upsert_daily_checkin(
-                        uid,
-                        local_date=eff_date,
-                        recorded_at=eff_occ,
-                        energy=ce,
-                        mood=cm,
-                        stress=cs,
-                        notes=cn,
-                    )
-
-            # Medication stack check-offs (e.g. ["evening", "bedtime"])
-            logged_stack_events: list[dict[str, Any]] = []
-            raw_stacks = payload.get("med_stacks") if isinstance(payload.get("med_stacks"), list) else []
-            for slot_item in raw_stacks:
-                if isinstance(slot_item, dict):
-                    slot_name = str(slot_item.get("schedule_slot") or slot_item.get("slot") or "").strip().lower()
-                    sched_day = str(slot_item.get("schedule_day") or "").strip().lower()
-                else:
-                    slot_name = str(slot_item or "").strip().lower()
-                    sched_day = ""
-                if slot_name in {"morning", "evening", "bedtime", "with_meals", "weekly"}:
-                    logged_stack_events.extend(
-                        db.log_med_stack(
-                            uid,
-                            schedule_slot=slot_name,
-                            schedule_day=sched_day,
-                            local_date=eff_date,
-                            taken_at=eff_occ,
-                        )
-                    )
-
-            # Habit / Experiment check-offs (by intervention_id or title fallback)
-            logged_habit_checkins: list[dict[str, Any]] = []
-            raw_iv_checkins = (
-                payload.get("intervention_checkins")
-                if isinstance(payload.get("intervention_checkins"), list)
-                else []
-            )
-            if raw_iv_checkins:
-                all_ivs = db.list_interventions(uid)
-                by_id = {iv["id"]: iv for iv in all_ivs}
-                by_title = {iv["title"].strip().lower(): iv for iv in all_ivs}
-                for ic in raw_iv_checkins:
-                    if not isinstance(ic, dict):
-                        continue
-                    target_iv = by_id.get(str(ic.get("intervention_id") or "").strip())
-                    if not target_iv and ic.get("title"):
-                        target_iv = by_title.get(str(ic["title"]).strip().lower())
-                    if not target_iv:
-                        continue
-                    st_val = str(ic.get("status") or "done").strip().lower()
-                    if st_val not in {"done", "missed", "partial"}:
-                        st_val = "done"
-                    logged_habit_checkins.append(
-                        db.upsert_intervention_checkin(
-                            uid,
-                            target_iv["id"],
-                            local_date=eff_date,
-                            status=st_val,
-                            source="advisor_checkin",
-                            notes=str(ic.get("notes") or "")[:300],
-                        )
-                    )
-
-            # Mark check-in complete and ping Cloudflare Worker to skip tonight's push
-            db.mark_checkin_thread_completed(uid, prop["thread_id"])
-            today_chk_thr = db.get_checkin_thread(uid, eff_date)
-            if today_chk_thr:
-                db.mark_checkin_thread_completed(uid, today_chk_thr["id"])
-            _fire_push_mark_done(uid, "evening", eff_date)
-            _fire_push_daily_summary(uid, tz)
-
-            result["logged"] = {
-                **committed,
-                "checkin": saved_checkin,
-                "med_stack_events": logged_stack_events,
-                "intervention_checkins": logged_habit_checkins,
-            }
-        elif action == "set_nudge":
-            nudge_text = str(payload.get("text") or prop["summary"] or prop["title"]).strip()[:140]
-            prefill = str(payload.get("prefill") or "").strip()[:60]
-            exp = str(payload.get("expires_on") or "").strip()[:10]
-            if not exp:
-                try:
-                    days_n = max(1, min(60, int(payload.get("days") or 7)))
-                except (TypeError, ValueError):
-                    days_n = 7
-                exp = (today_dt + timedelta(days=days_n)).isoformat()
-            if nudge_text:
-                result["nudge"] = db.add_nudge_note(
-                    uid,
-                    text=nudge_text,
-                    prefill=prefill,
-                    expires_on=exp,
-                    source="advisor",
-                )
-
-        updated_prop = db.set_proposal_status(uid, proposal_id, "applied")
-        return {"ok": True, "proposal": updated_prop, "result": result}
+    @app.post("/api/advisor/proposals/dismiss")
+    def dismiss_proposals_batch(
+        body: DismissProposalsRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            stored = db.get_proposal(uid, pid)
+            if stored is None or stored.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(stored, reason=body.reason)
+            persisted = _persist_proposal_envelope(uid, res["proposal"])
+            dismissed.append(persisted)
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
 
     @app.post("/api/advisor/proposals/{proposal_id}/dismiss")
     def dismiss_proposal(
         proposal_id: str, user: dict[str, Any] = Depends(_current_user)
     ) -> dict[str, Any]:
-        updated = db.set_proposal_status(user["id"], proposal_id, "dismissed")
-        if not updated:
+        uid = user["id"]
+        stored = db.get_proposal(uid, proposal_id)
+        if not stored:
             raise HTTPException(status_code=404, detail="Proposal not found.")
+        if stored.get("status") == "pending":
+            res = proposal_registry.dismiss_one(stored)
+            updated = _persist_proposal_envelope(uid, res["proposal"])
+        else:
+            updated = db.set_proposal_status(uid, proposal_id, "dismissed") or stored
         return {"ok": True, "proposal": updated}
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def undo_proposal(
+        request: Request,
+        proposal_id: str,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        stored = db.get_proposal(uid, proposal_id)
+        if not stored:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        tz = _user_tz(request, uid)
+        ctx = _make_proposal_ctx(
+            uid,
+            tz,
+            title=str(stored.get("title") or ""),
+            summary=str(stored.get("summary") or ""),
+            thread_id=str(stored.get("thread_id") or ""),
+        )
+        try:
+            res = proposal_registry.undo_applied(stored, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        updated = _persist_proposal_envelope(uid, res["proposal"])
+        return {
+            "ok": True,
+            "proposal": updated,
+            "summary": str(res.get("summary") or ""),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
 
     @app.get("/api/weekly-reviews")
     def list_weekly_reviews(user: dict[str, Any] = Depends(_current_user)) -> dict[str, Any]:
@@ -2249,8 +2720,7 @@ def create_health_app(
         turn_id = new_id("wrev")
 
         async def _stream():
-            sanitizer = StreamingProposalSanitizer("health-proposal")
-            async for ev in agy.run_turn(
+            async for ev in _stream_agent_events(
                 scope_key=f"{uid}:review",
                 turn_id=turn_id,
                 user_id=uid,
@@ -2261,20 +2731,15 @@ def create_health_app(
                 effort=effort,
                 active_tab="trends",
             ):
-                if ev["type"] == "delta":
-                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                    yield _sse_event({"type": "delta", "content": safe_content})
-                    if prop_ev:
-                        yield _sse_event({"type": "proposal_building", **prop_ev})
-                elif ev["type"] == "done":
-                    clean_md, raw_proposals = extract_proposals_from_response(ev.get("content") or "")
+                if ev["type"] == "done":
+                    clean_md = str(ev.get("clean_text") or "")
+                    raw_proposals = list(ev.get("proposals") or [])
                     review = db.create_weekly_review(
                         uid,
                         week_end_date=dashboard["today"],
                         content=clean_md,
                         model=str(ev.get("model") or model),
                     )
-                    # If the review emitted proposals, attach them to a thread so they can be 1-click applied!
                     saved_props = []
                     proposal_thread_id = ""
                     if raw_proposals:
@@ -2297,12 +2762,18 @@ def create_health_app(
                             "review": review,
                             "proposals": saved_props,
                             "proposal_thread_id": proposal_thread_id,
+                            "model": str(ev.get("model") or model),
+                            "duration_seconds": ev.get("duration_seconds", 0),
                         }
                     )
                 else:
                     yield _sse_event(ev)
 
-        return StreamingResponse(_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.post("/api/advisor/daily-checkin")
     async def start_daily_checkin(
@@ -2358,8 +2829,7 @@ def create_health_app(
 
         async def _stream():
             yield _sse_event({"type": "thread", "thread": th})
-            sanitizer = StreamingProposalSanitizer("health-proposal")
-            async for ev in agy.run_turn(
+            async for ev in _stream_agent_events(
                 scope_key=uid,
                 turn_id=turn_id,
                 user_id=uid,
@@ -2370,13 +2840,9 @@ def create_health_app(
                 effort=effort,
                 active_tab="today",
             ):
-                if ev["type"] == "delta":
-                    safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
-                    yield _sse_event({"type": "delta", "content": safe_content})
-                    if prop_ev:
-                        yield _sse_event({"type": "proposal_building", **prop_ev})
-                elif ev["type"] == "done":
-                    clean_md, raw_proposals = extract_proposals_from_response(ev.get("content") or "")
+                if ev["type"] == "done":
+                    clean_md = str(ev.get("clean_text") or "")
+                    raw_proposals = list(ev.get("proposals") or [])
                     msg = db.add_message(
                         uid,
                         th["id"],
@@ -2402,13 +2868,19 @@ def create_health_app(
                             "thread": th,
                             "message": msg,
                             "proposals": saved_props,
+                            "model": str(ev.get("model") or model),
                             "duration_seconds": ev.get("duration_seconds", 0),
+                            "elapsed_ms": ev.get("elapsed_ms", 0),
                         }
                     )
                 else:
                     yield _sse_event(ev)
 
-        return StreamingResponse(_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
 
     @app.delete("/api/nudges/{nudge_id}")
     def delete_nudge(nudge_id: str, user: dict[str, Any] = Depends(_current_user)) -> dict[str, bool]:

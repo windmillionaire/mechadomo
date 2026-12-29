@@ -9,7 +9,8 @@
   <title>Picks</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=10">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -20,12 +21,12 @@
         <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
       <h1>Picks</h1>
-      <p class="auth-sub">
+      <p class="auth-sub muted">
         Interactive book &amp; movie suggestions tuned to your library — start with a genre or mood, refine from there, and log ratings back to your library.
       </p>
-      <div id="google-signin-slot" class="google-signin-slot"></div>
+      <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
-        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary"><span>Continue as Local Dev</span></button>
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
@@ -41,17 +42,9 @@
           class="btn-icon advisor-toggle-btn"
           aria-expanded="false"
           aria-label="Open AI Curator"
-          title="AI Curator (Ctrl/⌘+. or A)"
+          title="AI Curator (Ctrl/Cmd+. or A)"
         >
-          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-            <path d="M2.25 11v3.5M21.75 11v3.5"/>
-            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <path d="M9.5 15.6h5"/>
-          </svg>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
 
         <span class="brand-name">Picks</span>
@@ -65,65 +58,28 @@
           aria-label="Add Book or Movie"
           title="Add Book or Movie (n)"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-            <path d="M8 3.25v9.5M3.25 8h9.5"/>
-          </svg>
+          <tb-icon name="plus" size="md"></tb-icon>
         </button>
 
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="suite-export-btn" type="button" class="suite-action-row">
-              <span>Export JSON</span>
-              <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg>
-            </button>
-            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
     <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Resizable Left AI Curator Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Curator">
-        <div class="advisor-header">
-          <div class="advisor-header-title">
-            <strong>AI Curator</strong>
+        <div class="advisor-head">
+          <div class="advisor-head-copy">
+            <span class="advisor-head-title">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>AI Curator</span>
+            </span>
             <div id="advisor-context-subtitle" class="muted tiny">Compare picks, riff on moods, or plan a mini-marathon</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Curator" aria-label="Close AI Curator">
-              <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+              <tb-icon name="close"></tb-icon>
             </button>
           </div>
         </div>
@@ -134,11 +90,11 @@
           <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
 
-        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+        <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts"></div>
+        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
 
-        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Message AI Curator">
+        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Curator">
           <label for="advisor-input" class="visually-hidden">Message AI Curator</label>
           <textarea
             id="advisor-input"
@@ -173,24 +129,24 @@
 
       <!-- Main Workspace -->
       <main id="workspace-main" class="workspace-main" tabindex="-1">
-        <!-- Desktop Top Tabs + Medium Switch -->
+        <!-- Desktop Hairline Underline Tabs + Gliding Medium Switch -->
         <div class="tabs-bar-wrap no-print">
           <div class="tabs-bar-inner">
-            <nav class="tabs-bar desktop-tabs" aria-label="Primary sections">
-              <button type="button" class="tab-btn active" data-tab="explore" aria-current="page">
+            <nav class="tabs-bar desktop-tabs" role="tablist" aria-label="Primary sections">
+              <button type="button" class="tab-btn active" role="tab" data-tab="explore" aria-selected="true">
                 <span>Suggestions</span>
               </button>
-              <button type="button" class="tab-btn" data-tab="shelf">
+              <button type="button" class="tab-btn" role="tab" data-tab="shelf" aria-selected="false">
                 <span>Library</span>
-                <span id="desktop-want-badge" class="tab-badge" hidden>0</span>
+                <span id="desktop-want-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
               </button>
-              <button type="button" class="tab-btn" data-tab="taste">
+              <button type="button" class="tab-btn" role="tab" data-tab="taste" aria-selected="false">
                 <span>Settings</span>
               </button>
             </nav>
 
-            <div class="medium-switch" role="group" aria-label="Choose medium">
-              <button type="button" class="medium-btn active" data-medium="book" aria-pressed="true"><span>Books</span></button>
+            <div class="tb-segmented medium-switch" role="group" aria-label="Choose medium">
+              <button type="button" class="medium-btn" data-medium="book" aria-pressed="true"><span>Books</span></button>
               <button type="button" class="medium-btn" data-medium="movie" aria-pressed="false"><span>Movies</span></button>
             </div>
           </div>
@@ -200,7 +156,7 @@
         <section id="panel-explore" class="tab-panel" aria-label="Explore recommendations">
           <!-- Explore Home -->
           <div id="explore-home" class="explore-home">
-            <div class="hero-card">
+            <div class="card hero-card">
               <div class="hero-head">
                 <h1 id="explore-hero-title">Suggestions</h1>
                 <p id="explore-hero-sub" class="muted">Start with a genre, a mood, or a title you liked.</p>
@@ -210,6 +166,7 @@
                 <label for="seed-input" class="visually-hidden">Describe a vibe, genre, or favorite title</label>
                 <input
                   id="seed-input"
+                  class="tb-input"
                   type="search"
                   placeholder="Something like The Hot Rock meets Pachinko, or tight 1970s crime..."
                   enterkeyhint="go"
@@ -221,26 +178,29 @@
                 >
                 <div class="hero-actions">
                   <button type="submit" id="seed-submit-btn" class="btn btn-primary">
-                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <tb-icon name="robot"></tb-icon>
                     <span>Suggest</span>
                   </button>
                   <button type="button" id="surprise-btn" class="btn btn-ai">
-                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <tb-icon name="robot"></tb-icon>
                     <span>Surprise Me</span>
                   </button>
                 </div>
               </form>
 
               <div class="refiner-bar" aria-label="Quick refiners">
-                <button type="button" class="refiner-chip" data-refiner="length" data-value="Short & tight"><span>Short</span></button>
-                <button type="button" class="refiner-chip" data-refiner="era" data-value="Classic (pre-1990)"><span>Classic</span></button>
-                <button type="button" class="refiner-chip" data-refiner="era" data-value="Recent (2015+)"><span>Recent</span></button>
-                <button type="button" class="refiner-chip" data-refiner="familiarity" data-value="Under-the-radar hidden gem"><span>Hidden gem</span></button>
-                <button type="button" class="refiner-chip" data-refiner="mood" data-value="Dark, tense & atmospheric"><span>Tense</span></button>
-                <button type="button" class="refiner-chip" data-refiner="mood" data-value="Witty & dryly funny"><span>Witty</span></button>
+                <div class="tb-chip-bar" role="group" aria-label="Refiner filters">
+                  <button type="button" class="tb-chip refiner-chip" data-refiner="length" data-value="Short & tight" aria-pressed="false"><span>Short</span></button>
+                  <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Classic (pre-1990)" aria-pressed="false"><span>Classic</span></button>
+                  <button type="button" class="tb-chip refiner-chip" data-refiner="era" data-value="Recent (2015+)" aria-pressed="false"><span>Recent</span></button>
+                  <button type="button" class="tb-chip refiner-chip" data-refiner="familiarity" data-value="Under-the-radar hidden gem" aria-pressed="false"><span>Hidden gem</span></button>
+                  <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Dark, tense & atmospheric" aria-pressed="false"><span>Tense</span></button>
+                  <button type="button" class="tb-chip refiner-chip" data-refiner="mood" data-value="Witty & dryly funny" aria-pressed="false"><span>Witty</span></button>
+                </div>
                 <label class="shelf-toggle">
                   <input
                     type="checkbox"
+                    role="switch"
                     id="include-shelf-toggle"
                     autocomplete="off"
                     data-1p-ignore="true"
@@ -248,7 +208,7 @@
                     data-bwignore="true"
                     data-form-type="other"
                   >
-                  <span>Include my unread/unwatched shelf</span>
+                  <span id="include-shelf-label">Include my unread/unwatched shelf</span>
                 </label>
               </div>
             </div>
@@ -274,27 +234,41 @@
               <div class="section-bar">
                 <h2>Branch from a Great favorite</h2>
               </div>
-              <div id="favorites-seed-chips" class="favorites-seed-chips"></div>
+              <div id="favorites-seed-chips" class="tb-chip-bar favorites-seed-chips"></div>
             </section>
           </div>
 
-          <!-- Loading State -->
+          <!-- Semantic Loading Skeleton State -->
           <div id="explore-loading" class="explore-loading" hidden aria-live="polite">
-            <div class="loading-spinner" aria-hidden="true"></div>
-            <h2 id="explore-loading-title">Curating 4 picks...</h2>
-            <p id="explore-loading-sub" class="muted">Matching against your ratings and verifying covers &amp; details.</p>
+            <div class="card explore-loading-head">
+              <progress class="tb-spinner" aria-label="Curating picks"></progress>
+              <h2 id="explore-loading-title">Curating 4 picks...</h2>
+              <p id="explore-loading-sub" class="muted">Matching against your ratings and verifying covers &amp; details.</p>
+            </div>
+            <div class="picks-grid" aria-hidden="true">
+              <article class="card tb-skeleton" aria-busy="true">
+                <h3>Placeholder Recommendation Title</h3>
+                <p>Matching against your highest-rated favorites and filtering out titles already in your library.</p>
+                <div class="pick-action-row"><span class="badge">Genre</span><span class="badge">Subgenre</span></div>
+              </article>
+              <article class="card tb-skeleton" aria-busy="true">
+                <h3>Second Curated Recommendation</h3>
+                <p>Verifying edition details, cover artwork, and runtime or page length from external catalogs.</p>
+                <div class="pick-action-row"><span class="badge">Genre</span><span class="badge">Subgenre</span></div>
+              </article>
+            </div>
           </div>
 
           <!-- Active Exploration Trail -->
           <section id="trail-view" class="trail-view" hidden aria-label="Active exploration trail">
             <div class="trail-nav-bar no-print">
               <button type="button" id="back-to-home-btn" class="btn btn-ghost btn-sm">
-                <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg>
+                <tb-icon name="arrow-left"></tb-icon>
                 <span>Suggestions</span>
               </button>
               <div class="trail-nav-actions">
                 <button type="button" id="reroll-btn" class="btn btn-ai btn-sm">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                  <tb-icon name="robot"></tb-icon>
                   <span>Reroll 4</span>
                 </button>
                 <button type="button" id="delete-trail-btn" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
@@ -309,12 +283,13 @@
             </header>
 
             <!-- Context-Aware Pivot Steering Bar -->
-            <div class="pivot-bar no-print">
-              <div id="pivot-chips" class="pivot-chips" aria-label="Steer next round"></div>
+            <div class="card pivot-bar no-print">
+              <div id="pivot-chips" class="tb-chip-bar pivot-chips" aria-label="Steer next round"></div>
               <form id="custom-steer-form" class="custom-steer-form" autocomplete="off">
                 <label for="custom-steer-input" class="visually-hidden">Refine these picks</label>
                 <input
                   id="custom-steer-input"
+                  class="tb-input"
                   type="text"
                   placeholder="Steer further — e.g. darker, under 250 pages, set in Japan, 1970s..."
                   autocomplete="off"
@@ -324,7 +299,7 @@
                   data-form-type="other"
                 >
                 <button type="submit" class="btn btn-primary btn-sm">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                  <tb-icon name="robot"></tb-icon>
                   <span>Refine</span>
                 </button>
               </form>
@@ -345,19 +320,31 @@
           </div>
 
           <div class="shelf-controls">
-            <div class="status-pills" role="group" aria-label="Filter by status">
-              <button type="button" class="filter-pill active" data-shelf-status="want"><span>Next</span> <span id="pill-want-count" class="count-pill">0</span></button>
-              <button type="button" class="filter-pill" data-shelf-status="consumed"><span id="pill-consumed-label">Read</span> <span id="pill-consumed-count" class="count-pill">0</span></button>
-              <button type="button" class="filter-pill" data-shelf-status="passed"><span>Passed</span> <span id="pill-passed-count" class="count-pill">0</span></button>
-              <button type="button" class="filter-pill" data-shelf-status="all"><span>All</span></button>
+            <div class="tb-chip-bar status-pills" role="group" aria-label="Filter by status">
+              <button type="button" class="tb-chip filter-pill" data-shelf-status="want" aria-pressed="true">
+                <span>Next</span>
+                <span id="pill-want-count" class="tb-count"><span>0</span></span>
+              </button>
+              <button type="button" class="tb-chip filter-pill" data-shelf-status="consumed" aria-pressed="false">
+                <span id="pill-consumed-label">Read</span>
+                <span id="pill-consumed-count" class="tb-count"><span>0</span></span>
+              </button>
+              <button type="button" class="tb-chip filter-pill" data-shelf-status="passed" aria-pressed="false">
+                <span>Passed</span>
+                <span id="pill-passed-count" class="tb-count"><span>0</span></span>
+              </button>
+              <button type="button" class="tb-chip filter-pill" data-shelf-status="all" aria-pressed="false">
+                <span>All</span>
+              </button>
             </div>
 
             <div class="shelf-search-bar">
               <div class="shelf-search-wrap">
-                <svg class="ui-icon shelf-search-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7" cy="7" r="4.5"/><path d="M10.5 10.5L14 14"/></svg>
+                <tb-icon name="search" class="shelf-search-icon"></tb-icon>
                 <label for="shelf-search-input" class="visually-hidden">Search library</label>
                 <input
                   id="shelf-search-input"
+                  class="tb-input"
                   type="search"
                   placeholder="Search library..."
                   autocomplete="off"
@@ -374,15 +361,15 @@
                 aria-expanded="false"
                 aria-controls="shelf-filters-drawer"
               >
-                <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 4h12M4.5 8h7M7 12h2"/></svg>
+                <tb-icon name="filter"></tb-icon>
                 <span>Filters</span>
-                <span id="shelf-filters-badge" class="count-pill" hidden>0</span>
+                <span id="shelf-filters-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
               </button>
             </div>
 
-            <div id="shelf-filters-drawer" class="shelf-filters-drawer" hidden>
+            <div id="shelf-filters-drawer" class="card-well shelf-filters-drawer" hidden>
               <div id="shelf-rating-pills" class="shelf-rating-pills" role="group" aria-label="Filter by rating"></div>
-              <div id="shelf-genre-pills" class="shelf-genre-pills" role="group" aria-label="Filter by genre"></div>
+              <div id="shelf-genre-pills" class="tb-chip-bar shelf-genre-pills" role="group" aria-label="Filter by genre"></div>
               <div id="shelf-filters-footer" class="shelf-filters-footer" hidden>
                 <button type="button" id="shelf-filters-clear-btn" class="btn btn-ghost btn-sm"><span>Clear filters</span></button>
               </div>
@@ -400,15 +387,24 @@
               <p id="taste-subheading" class="muted tiny">Sync settings, personal taste notes, and rating stats.</p>
             </div>
             <div class="panel-header-actions">
-              <button type="button" id="open-csv-btn" class="btn btn-secondary btn-sm"><span>Import CSV</span></button>
-              <button type="button" id="export-csv-btn" class="btn btn-ghost btn-sm"><span>Export CSV</span></button>
-              <button type="button" id="export-json-btn" class="btn btn-ghost btn-sm"><span>Export JSON</span></button>
+              <button type="button" id="open-csv-btn" class="btn btn-secondary btn-sm">
+                <tb-icon name="upload" size="sm"></tb-icon>
+                <span>Import CSV</span>
+              </button>
+              <button type="button" id="export-csv-btn" class="btn btn-ghost btn-sm">
+                <tb-icon name="download" size="sm"></tb-icon>
+                <span>Export CSV</span>
+              </button>
+              <button type="button" id="export-json-btn" class="btn btn-ghost btn-sm">
+                <tb-icon name="download" size="sm"></tb-icon>
+                <span>Export JSON</span>
+              </button>
             </div>
           </div>
 
           <div class="taste-grid">
             <!-- Connector Sync Card -->
-            <section class="surface-card sync-card" aria-label="External connector sync">
+            <section class="card sync-card" aria-label="External connector sync">
               <div class="card-head-row">
                 <div>
                   <h2 id="sync-card-title">External Sync Connector</h2>
@@ -417,7 +413,7 @@
                 <span id="sync-status-badge" class="badge">Not configured</span>
               </div>
               <div id="sync-meta-rows" class="sync-meta-rows muted tiny"></div>
-              <div id="sync-pending-list" class="sync-pending-list" hidden></div>
+              <div id="sync-pending-list" class="card-well sync-pending-list" hidden></div>
               <div class="sync-actions-row">
                 <button type="button" id="sync-pull-btn" class="btn btn-primary btn-sm" hidden><span>Pull Updates</span></button>
                 <button type="button" id="sync-full-pull-btn" class="btn btn-secondary btn-sm" hidden><span>Full Backfill</span></button>
@@ -427,13 +423,14 @@
             </section>
 
             <!-- Personal Taste Notes -->
-            <section class="surface-card" aria-label="Personal taste notes">
+            <section class="card" aria-label="Personal taste notes">
               <h2>Personal Taste Notes</h2>
               <p class="muted tiny">Always injected into recommendations (e.g. pacing preferences, favorite eras, hard nos).</p>
               <form id="taste-notes-form" class="taste-notes-form" autocomplete="off">
                 <label for="taste-notes-input" class="visually-hidden">Personal taste notes</label>
                 <textarea
                   id="taste-notes-input"
+                  class="tb-textarea"
                   rows="4"
                   placeholder="e.g. Love procedural competence, tight dialogue, and noir atmosphere. Bounce off bloated trilogies and over-explained twists."
                   autocomplete="off"
@@ -450,21 +447,21 @@
             </section>
 
             <!-- Ratings Breakdown -->
-            <section class="surface-card" aria-label="Ratings breakdown">
+            <section class="card" aria-label="Ratings breakdown">
               <h2>Rating Distribution</h2>
               <div id="taste-ratings-bars" class="bars-list"></div>
             </section>
 
             <!-- Top Genres -->
-            <section class="surface-card" aria-label="Genre mix">
+            <section class="card" aria-label="Genre mix">
               <h2>Genre Breakdown</h2>
               <div id="taste-genres-bars" class="bars-list"></div>
             </section>
 
             <!-- Top Creators -->
-            <section class="surface-card taste-wide-card" aria-label="Favorite creators">
+            <section class="card taste-wide-card" aria-label="Favorite creators">
               <h2>Top Creators <span class="muted tiny">(click any to explore similar picks)</span></h2>
-              <div id="taste-creators-chips" class="creator-chips"></div>
+              <div id="taste-creators-chips" class="tb-chip-bar creator-chips"></div>
             </section>
           </div>
         </section>
@@ -479,16 +476,16 @@
     </div>
   </div>
 
-  <!-- Add / Edit Item Dialog -->
-  <dialog id="item-dialog" class="modal-dialog" closedby="any" aria-labelledby="item-dialog-title">
-    <form id="item-form" class="modal-form" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="item-dialog-title">Add to Library</h2>
-        <button type="button" id="item-dialog-close" class="btn-icon" aria-label="Close dialog">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <!-- Add / Edit Item Dialog (Shared attachAutofillPane + Gliding .tb-segmented) -->
+  <dialog id="item-dialog" class="tb-dialog" closedby="any" aria-labelledby="item-dialog-title">
+    <form id="item-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="item-dialog-title" class="tb-dialog-title">Add to Library</h2>
+        <button type="button" id="item-dialog-close" class="btn-icon" commandfor="item-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="modal-body">
+      <div class="tb-dialog-body">
         <input type="hidden" id="item-edit-id" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         <input type="hidden" id="item-medium-input" value="book" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         <input type="hidden" id="item-autofill-medium-input" value="auto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -497,29 +494,33 @@
         <input type="hidden" id="item-cover-url-input" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         <input type="hidden" id="item-length-input" value="" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
 
-        <div id="item-mode-toggle" class="modal-seg-toggle modal-mode-toggle" role="group" aria-label="Entry mode">
-          <button type="button" id="item-mode-autofill-btn" class="modal-seg-btn active" data-item-mode="autofill" aria-pressed="true">
-            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+        <div id="item-mode-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Entry mode">
+          <button type="button" id="item-mode-autofill-btn" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
             <span>Autofill</span>
           </button>
-          <button type="button" id="item-mode-manual-btn" class="modal-seg-btn" data-item-mode="manual" aria-pressed="false">
+          <button type="button" id="item-mode-manual-btn" data-autofill-mode="manual" aria-pressed="false">
             <span>Manual</span>
           </button>
         </div>
 
+        <p id="item-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
         <!-- Autofill Pane -->
-        <div id="item-autofill-pane" class="item-autofill-pane">
-          <div id="item-autofill-medium-toggle" class="modal-seg-toggle modal-seg-toggle-3" role="group" aria-label="Medium hint">
-            <button type="button" class="modal-seg-btn active" data-autofill-medium="auto" aria-pressed="true"><span>Auto</span></button>
-            <button type="button" class="modal-seg-btn" data-autofill-medium="book" aria-pressed="false"><span>Book</span></button>
-            <button type="button" class="modal-seg-btn" data-autofill-medium="movie" aria-pressed="false"><span>Movie</span></button>
+        <div id="item-autofill-pane" class="tb-modal-pane" data-pane="autofill">
+          <div id="item-autofill-medium-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Medium hint">
+            <button type="button" data-autofill-medium="auto" aria-pressed="true"><span>Auto</span></button>
+            <button type="button" data-autofill-medium="book" aria-pressed="false"><span>Book</span></button>
+            <button type="button" data-autofill-medium="movie" aria-pressed="false"><span>Movie</span></button>
           </div>
 
-          <label class="field-label" for="item-autofill-text">
+          <label class="tb-field" for="item-autofill-text">
             <span>Title, URL, or pasted details</span>
             <textarea
               id="item-autofill-text"
+              class="tb-textarea"
               rows="2"
+              data-autofill-text="true"
               placeholder="e.g. Piranesi, a Goodreads/Letterboxd/IMDb link, or a short blurb..."
               autocomplete="off"
               data-1p-ignore="true"
@@ -530,187 +531,152 @@
           </label>
 
           <div id="item-autofill-dropzone" class="autofill-dropzone">
-            <div class="autofill-dropzone-row">
-              <div class="autofill-dropzone-copy">
-                <span class="autofill-dropzone-title">Attach cover, poster, or screenshot</span>
-                <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>&#8984;</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
-              </div>
-              <button type="button" id="item-autofill-browse-btn" class="btn btn-secondary btn-sm"><span>Choose file</span></button>
+            <div class="autofill-dropzone-copy">
+              <span class="autofill-dropzone-title">Attach cover, poster, or screenshot</span>
+              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
             </div>
+            <button type="button" id="item-autofill-browse-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose file</span>
+            </button>
             <input
               id="item-autofill-file"
               type="file"
-              accept="image/*,.heic,.heif,.pdf"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
               hidden
+              data-autofill-file="true"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
               data-bwignore="true"
               data-form-type="other"
             >
-            <div id="item-autofill-preview-chip" class="autofill-file-chip" hidden>
-              <img id="item-autofill-thumb" class="autofill-chip-thumb" alt="Attached cover or screenshot preview" hidden>
-              <span id="item-autofill-file-badge" class="badge" hidden>PDF</span>
-              <span id="item-autofill-filename" class="autofill-chip-name"></span>
-              <button type="button" id="item-autofill-clear-file" class="btn-chip-close btn-icon-danger" aria-label="Remove attached file">
-                <svg class="ui-icon ui-icon-sm" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-              </button>
-            </div>
           </div>
 
-          <p id="item-autofill-error" class="autofill-error" role="alert" hidden></p>
-          <p id="item-research-hint" class="muted tiny item-research-hint">
+          <div id="item-autofill-chip-slot" data-autofill-chip-slot="true" hidden></div>
+
+          <p id="item-research-hint" class="muted tiny">
             Researches creator, year, genres, summary &amp; cover, then opens Manual so you can review and save.
           </p>
         </div>
 
-        <!-- Manual Mode Top Section -->
-        <div id="item-manual-top" class="item-manual-top" hidden>
-          <div id="item-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden>
-            <img id="item-autofilled-cover" class="autofill-banner-cover" alt="" hidden>
-            <span id="item-autofilled-banner-text">Autofilled — review &amp; save</span>
-          </div>
-
-          <div id="item-medium-toggle" class="modal-seg-toggle" role="group" aria-label="Choose book or movie">
-            <button type="button" class="modal-seg-btn active" data-item-medium="book" aria-pressed="true"><span>Book</span></button>
-            <button type="button" class="modal-seg-btn" data-item-medium="movie" aria-pressed="false"><span>Movie</span></button>
-          </div>
-
-          <label class="field-label" for="item-title-input">
-            <span>Title</span>
-            <input id="item-title-input" type="text" placeholder="e.g. The Secret History" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-        </div>
-
-        <!-- Shared Status & Rating Controls -->
-        <div id="item-status-toggle" class="modal-seg-toggle" role="group" aria-label="Read or watched status">
-          <button type="button" class="modal-seg-btn active" data-item-status="want" aria-pressed="true"><span id="item-status-want-label">To Read</span></button>
-          <button type="button" class="modal-seg-btn" data-item-status="consumed" aria-pressed="false"><span id="item-status-consumed-label">Read</span></button>
+        <!-- Shared Status & Rating Controls (Visible in both Autofill & Manual) -->
+        <div id="item-status-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Read or watched status">
+          <button type="button" data-item-status="want" aria-pressed="true"><span id="item-status-want-label">To Read</span></button>
+          <button type="button" data-item-status="consumed" aria-pressed="false"><span id="item-status-consumed-label">Read</span></button>
         </div>
 
         <div id="item-rating-picker" class="item-rating-picker" role="group" aria-label="Rating" hidden></div>
 
-        <div id="item-advanced-fields" class="item-advanced-fields" hidden>
+        <!-- Manual Pane -->
+        <div id="item-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
+          <div id="item-autofilled-cover-wrap" class="item-autofill-cover-preview" hidden>
+            <img id="item-autofilled-cover" class="autofill-banner-cover" alt="">
+            <span id="item-autofilled-cover-meta" class="muted tiny"></span>
+          </div>
+
+          <div id="item-medium-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Choose book or movie">
+            <button type="button" data-item-medium="book" aria-pressed="true"><span>Book</span></button>
+            <button type="button" data-item-medium="movie" aria-pressed="false"><span>Movie</span></button>
+          </div>
+
+          <label class="tb-field" for="item-title-input">
+            <span>Title</span>
+            <input id="item-title-input" class="tb-input" type="text" placeholder="e.g. The Secret History" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+
           <div class="form-grid-2">
-            <label class="field-label" for="item-creator-input">
+            <label class="tb-field" for="item-creator-input">
               <span id="item-creator-label">Author / Director</span>
-              <input id="item-creator-input" type="text" placeholder="Creator name" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="item-creator-input" class="tb-input" type="text" placeholder="Creator name" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
-            <label class="field-label" for="item-year-input">
+            <label class="tb-field" for="item-year-input">
               <span>Release Year</span>
-              <input id="item-year-input" type="number" min="1400" max="2100" placeholder="2018" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="item-year-input" class="tb-input num" type="number" min="1400" max="2100" placeholder="2018" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
           </div>
+
           <div class="form-grid-2">
-            <label class="field-label" for="item-genres-input">
+            <label class="tb-field" for="item-genres-input">
               <span>Genres (comma-separated)</span>
-              <input id="item-genres-input" type="text" placeholder="Sci-Fi, Crime, Horror" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="item-genres-input" class="tb-input" type="text" placeholder="Sci-Fi, Crime, Horror" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
-            <label class="field-label" for="item-subgenre-input">
+            <label class="tb-field" for="item-subgenre-input">
               <span>Subgenre</span>
-              <input id="item-subgenre-input" type="text" placeholder="Time-travel noir" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="item-subgenre-input" class="tb-input" type="text" placeholder="Time-travel noir" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
           </div>
-          <label class="field-label" for="item-extra-input">
+
+          <label class="tb-field" for="item-extra-input">
             <span id="item-extra-label">Translator / Trailer URL</span>
-            <input id="item-extra-input" type="text" placeholder="Optional" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="item-extra-input" class="tb-input" type="text" placeholder="Optional" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </label>
-          <label class="field-label" for="item-desc-input">
+
+          <label class="tb-field" for="item-desc-input">
             <span>Description</span>
-            <textarea id="item-desc-input" rows="2" placeholder="Short spoiler-free premise..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+            <textarea id="item-desc-input" class="tb-textarea" rows="2" placeholder="Short spoiler-free premise..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
           </label>
-          <label class="field-label" for="item-notes-input">
+
+          <label class="tb-field" for="item-notes-input">
             <span>Personal Notes</span>
-            <textarea id="item-notes-input" rows="2" placeholder="Your reaction or why you want to read/watch..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+            <textarea id="item-notes-input" class="tb-textarea" rows="2" placeholder="Your reaction or why you want to read/watch..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
           </label>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="item-dialog-cancel" class="btn btn-ghost"><span>Cancel</span></button>
-        <button type="button" id="item-autofill-submit-btn" class="btn btn-primary">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Research &amp; Fill</span>
+      <div class="tb-dialog-foot">
+        <button type="button" id="item-dialog-cancel" class="btn btn-ghost" commandfor="item-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="item-autofill-submit-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Research &amp; Fill</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Researching"></progress>
         </button>
-        <button type="submit" id="item-dialog-submit" class="btn btn-primary" hidden><span>Save</span></button>
+        <button type="submit" id="item-dialog-submit" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false" hidden>
+          <span class="btn-content"><span>Save</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Saving"></progress>
+        </button>
       </div>
     </form>
   </dialog>
 
   <!-- CSV Import Dialog -->
-  <dialog id="csv-dialog" class="modal-dialog" closedby="any" aria-labelledby="csv-dialog-title">
-    <form id="csv-form" class="modal-form" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="csv-dialog-title">Import CSV</h2>
-        <button type="button" id="csv-dialog-close" class="btn-icon" aria-label="Close dialog">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <dialog id="csv-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="csv-dialog-title">
+    <form id="csv-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="csv-dialog-title" class="tb-dialog-title">Import CSV</h2>
+        <button type="button" id="csv-dialog-close" class="btn-icon" commandfor="csv-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="modal-body">
+      <div class="tb-dialog-body">
         <p class="muted tiny">Supports Goodreads, Letterboxd, or generic CSVs with Title/Name, Author/Director, Genre, Read/Watched, and Rating columns.</p>
-        <label class="field-label">
+        <label class="tb-field" for="csv-medium-select">
           <span>Medium</span>
-          <select id="csv-medium-select">
+          <select id="csv-medium-select" class="tb-select">
             <option value="book">Books</option>
             <option value="movie">Movies</option>
           </select>
         </label>
-        <label class="field-label">
+        <label class="tb-field" for="csv-file-input">
           <span>Choose CSV file</span>
           <input id="csv-file-input" type="file" accept=".csv,text/csv" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
         <p id="csv-status" class="muted tiny" role="status"></p>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="csv-dialog-cancel" class="btn btn-ghost"><span>Cancel</span></button>
-        <button type="submit" class="btn btn-primary"><span>Import</span></button>
+      <div class="tb-dialog-foot">
+        <button type="button" id="csv-dialog-cancel" class="btn btn-ghost" commandfor="csv-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" id="csv-submit-btn" class="btn btn-primary btn-loadable" data-loading="false">
+          <span class="btn-content"><span>Import</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Importing"></progress>
+        </button>
       </div>
     </form>
   </dialog>
 
-  <!-- Keyboard Shortcuts Dialog -->
-  <dialog id="shortcuts-dialog" class="modal-dialog modal-dialog-sm shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="modal-form">
-      <div class="modal-head">
-        <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
-        <button type="button" id="shortcuts-dialog-close" class="btn-icon" aria-label="Close keyboard shortcuts">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <dl class="shortcuts-list">
-          <div><dt><kbd>Ctrl</kbd>/<kbd>&#8984;</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Curator</dd></div>
-          <div><dt><kbd>1</kbd>&ndash;<kbd>3</kbd></dt><dd>Suggestions / Library / Settings</dd></div>
-          <div><dt><kbd>b</kbd> / <kbd>m</kbd></dt><dd>Switch Books / Movies</dd></div>
-          <div><dt><kbd>n</kbd></dt><dd>Add Book or Movie</dd></div>
-          <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
-          <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-        </dl>
-      </div>
-    </div>
-  </dialog>
+  <!-- Fingernail-Free Clean Contrast Toast Host -->
+  <tb-toast-host id="toast-host"></tb-toast-host>
 
-  <!-- Confirmation Dialog -->
-  <dialog id="confirm-dialog" class="modal-dialog modal-dialog-sm" closedby="any" aria-labelledby="confirm-dialog-title">
-    <form method="dialog" class="modal-form" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="confirm-dialog-title">Confirm</h2>
-        <button type="submit" value="cancel" class="btn-icon" aria-label="Close dialog">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <p id="confirm-dialog-body"></p>
-      </div>
-      <div class="modal-foot">
-        <button type="submit" value="cancel" class="btn btn-ghost" autofocus><span>Cancel</span></button>
-        <button type="submit" value="confirm" id="confirm-dialog-ok" class="btn btn-danger"><span>Confirm</span></button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Undo / Status Toast -->
-  <div id="toast-popover" class="toast-popover" popover="manual" role="status" aria-live="polite"></div>
-
-  <script type="module" src="/static/app.js?v=14"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

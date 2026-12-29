@@ -10,7 +10,8 @@
   <title>Travel Planner</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=17">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <link
     rel="stylesheet"
     href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css"
@@ -39,7 +40,9 @@
   <!-- Sign-In Gate -->
   <main id="auth-view" class="auth-view" hidden>
     <section class="auth-card">
-      <div class="brand-mark" aria-hidden="true">✦</div>
+      <div class="brand-mark" aria-hidden="true">
+        <img src="/static/icon.svg" alt="" width="48" height="48">
+      </div>
       <h1>Travel Planner</h1>
       <p class="auth-subtitle">Collaborative trip exploration, staged decision boards, and offline pocket itineraries.</p>
       <div id="google-signin-slot" class="google-slot"></div>
@@ -59,10 +62,7 @@
           aria-expanded="true"
           title="Toggle sidebar (Ctrl/⌘+B)"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-            <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="2"/>
-            <line x1="6" y1="2.25" x2="6" y2="13.75"/>
-          </svg>
+          <tb-icon name="sidebar" size="md"></tb-icon>
         </button>
         <span class="brand-title">Travel Planner</span>
         <span id="active-trip-title" class="topbar-trip"></span>
@@ -93,55 +93,11 @@
       </nav>
 
       <div class="topbar-right">
-        <a id="offline-plan-link" href="/plan" class="ghost-btn small topbar-plan-link" title="Open offline-ready Pocket Itinerary">
+        <a id="offline-plan-link" href="/plan" class="btn btn-sm topbar-plan-link" title="Open offline-ready Pocket Itinerary">
           <span>Pocket<span class="plan-label-ext"> Plan</span></span>
-          <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg>
+          <tb-icon name="external" size="sm"></tb-icon>
         </a>
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="admin-usage-btn" type="button" class="suite-action-row" hidden>
-              <span>Usage</span>
-            </button>
-            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <div id="suite-quota-wrap" class="suite-quota-wrap" hidden>
-              <span id="topbar-quota-pill" class="tag-chip num" hidden></span>
-            </div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
-                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
-                <path d="M13.5 8H6"/>
-              </svg>
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
@@ -155,7 +111,10 @@
 
     <nav class="mobile-tabs mobile-only" aria-label="Workspace panels">
       <button type="button" class="tab-btn active" data-mobile-panel="board" aria-current="page">Stage Board</button>
-      <button type="button" class="tab-btn" data-mobile-panel="chat">Group Chat <span id="mobile-chat-count" class="count-pill" hidden>0</span></button>
+      <button type="button" class="tab-btn" data-mobile-panel="chat">
+        <span>Group Chat</span>
+        <span id="mobile-chat-count" class="tb-count" hidden><span>0</span></span>
+      </button>
       <button type="button" class="tab-btn" data-mobile-panel="files">Trip &amp; Files</button>
     </nav>
 
@@ -163,9 +122,12 @@
       <!-- Left Sidebar -->
       <aside id="sidebar" class="sidebar" aria-label="Trips and resources">
         <div class="sidebar-header">
-          <button id="new-trip-btn" type="button" class="primary-btn full-width" hidden>+ New Trip</button>
+          <button id="new-trip-btn" type="button" class="btn btn-primary full-width" hidden>
+            <tb-icon name="plus" size="sm"></tb-icon>
+            <span>New Trip</span>
+          </button>
           <button id="drawer-close" type="button" class="btn-icon tablet-only" aria-label="Close sidebar">
-            <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+            <tb-icon name="close"></tb-icon>
           </button>
         </div>
 
@@ -182,15 +144,18 @@
             <div id="sidebar-trip-cost" class="meta-row" hidden></div>
             <div id="sidebar-participants" class="participant-chips"></div>
             <div class="sidebar-trip-actions">
-              <button id="edit-trip-btn" type="button" class="ghost-btn small" title="Trip settings &amp; participant access" hidden>Settings</button>
-              <button id="delete-trip-btn" type="button" class="ghost-btn small danger" hidden>Delete</button>
+              <button id="edit-trip-btn" type="button" class="btn btn-sm" title="Trip settings &amp; participant access" hidden>Settings</button>
+              <button id="delete-trip-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
             </div>
           </div>
 
           <section class="sidebar-section">
             <div class="section-row">
               <h2 class="section-label">Stage Boards</h2>
-              <button id="sidebar-new-artifact-btn" type="button" class="text-btn btn-ai-inline"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Generate</span></button>
+              <button id="sidebar-new-artifact-btn" type="button" class="text-btn btn-ai-inline">
+                <tb-icon name="robot"></tb-icon>
+                <span>Generate</span>
+              </button>
             </div>
             <ul id="sidebar-artifact-list" class="artifact-sidebar-list"></ul>
           </section>
@@ -198,7 +163,10 @@
           <section id="sidebar-uploads-section" class="sidebar-section sidebar-uploads-dropzone">
             <div class="section-row">
               <h2 class="section-label">Uploads &amp; PDFs</h2>
-              <button id="sidebar-upload-btn" type="button" class="text-btn">+ Upload</button>
+              <button id="sidebar-upload-btn" type="button" class="text-btn">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Upload</span>
+              </button>
             </div>
             <ul id="upload-list" class="upload-list"></ul>
           </section>
@@ -217,443 +185,333 @@
       </aside>
       <div id="sidebar-scrim" class="drawer-scrim" hidden></div>
 
-      <!-- Center Shared Group Chat Pane -->
-      <section class="chat-pane" aria-label="Shared trip chat">
-        <div id="chat-bar" class="chat-bar" hidden>
-          <div class="chat-controls">
-            <label class="inline-control" for="model-select">
-              <span class="control-label">Model</span>
-              <select id="model-select"><option value="">Auto (by task)</option></select>
-            </label>
-          </div>
-          <span id="live-sync-pill" class="sync-dot" title="Live multi-user sync status">Live</span>
-        </div>
-
-        <div id="chat-empty-state" class="empty-state">
-          <h2>Plan a trip together</h2>
-          <p id="empty-state-copy">Create a trip, invite participants from the allowlist, compare destinations, flights, and stays with approvals &amp; comments, and build an offline pocket itinerary.</p>
-          <button id="empty-new-trip-btn" type="button" class="primary-btn" hidden>Create First Trip</button>
-        </div>
-
-        <div id="active-speaker-banner" class="speaker-banner" hidden></div>
-
-        <div id="chat-scroll" class="chat-scroll" hidden>
-          <div id="starter-cards" class="starter-cards" hidden>
-            <button type="button" class="starter-card" data-starter="destinations">
-              <strong>Compare destinations</strong>
-              <span>Generate a shortlist with weather, flight times, budgets, and map pins.</span>
-            </button>
-            <button type="button" class="starter-card" data-starter="route">
-              <strong>Compare multi-city routes</strong>
-              <span>Explore 2–3 multi-leg pacing options with transit between stops.</span>
-            </button>
-            <button type="button" class="starter-card" data-starter="stays">
-              <strong>Explore stays &amp; neighborhoods</strong>
-              <span>Compare boutique hotels and areas for a trip stop.</span>
-            </button>
-          </div>
-          <div id="turn-list" class="turn-list"></div>
-        </div>
-
-        <form id="composer" class="composer" autocomplete="off" hidden>
-          <div id="pending-attachments" class="attachment-chips" hidden></div>
-          <div class="composer-row">
-            <label for="prompt-input" class="visually-hidden">Message to shared trip AI</label>
-            <textarea
-              id="prompt-input"
-              class="chat-input"
-              placeholder="Ask about destinations, refine a board, or suggest ideas for Day 3… (Enter to send, Shift+Enter for newline)"
-              rows="1"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </div>
-          <div class="composer-toolbar">
-            <div class="composer-left">
-              <button id="attach-btn" type="button" class="ghost-btn small" title="Upload screenshots, hotel PDFs, or notes">📎 Upload</button>
-              <button id="composer-generate-btn" type="button" class="ghost-btn small btn-ai" title="Generate a structured board from a template"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>New Board</span></button>
-              <input id="file-input" type="file" accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json,.ics" multiple hidden>
-              <span id="upload-status" class="muted-small" role="status" aria-live="polite"></span>
+      <!-- Studio Split: Shared Group Chat + Hairline Resizer + Stage Board -->
+      <div id="studio-split" class="studio-split">
+        <!-- Center Shared Group Chat Pane -->
+        <section class="chat-pane" aria-label="Shared trip chat">
+          <div id="chat-bar" class="chat-bar" hidden>
+            <div class="chat-controls">
+              <label class="inline-control" for="model-select">
+                <span class="control-label">Model</span>
+                <select id="model-select"><option value="">Auto (by task)</option></select>
+              </label>
             </div>
-            <div class="composer-right">
-              <button id="stop-btn" type="button" class="danger-btn small" hidden>Stop</button>
-              <button id="send-btn" type="submit" class="primary-btn small">Send</button>
+            <span id="live-sync-pill" class="sync-dot" title="Live multi-user sync status">Live</span>
+          </div>
+
+          <div id="chat-empty-state" class="empty-state">
+            <h2>Plan a trip together</h2>
+            <p id="empty-state-copy">Create a trip, invite participants from the allowlist, compare destinations, flights, and stays with approvals &amp; comments, and build an offline pocket itinerary.</p>
+            <button id="empty-new-trip-btn" type="button" class="btn btn-primary" hidden>Create First Trip</button>
+          </div>
+
+          <div id="active-speaker-banner" class="speaker-banner" hidden></div>
+
+          <div id="chat-scroll" class="chat-scroll" hidden>
+            <div id="starter-cards" class="starter-cards" hidden>
+              <button type="button" class="starter-card" data-starter="destinations">
+                <strong>Compare destinations</strong>
+                <span>Generate a shortlist with weather, flight times, budgets, and map pins.</span>
+              </button>
+              <button type="button" class="starter-card" data-starter="route">
+                <strong>Compare multi-city routes</strong>
+                <span>Explore 2–3 multi-leg pacing options with transit between stops.</span>
+              </button>
+              <button type="button" class="starter-card" data-starter="stays">
+                <strong>Explore stays &amp; neighborhoods</strong>
+                <span>Compare boutique hotels and areas for a trip stop.</span>
+              </button>
+            </div>
+            <div id="turn-list" class="turn-list"></div>
+          </div>
+
+          <form id="composer" class="composer" autocomplete="off" hidden>
+            <div id="pending-attachments" class="attachment-chips" hidden></div>
+            <div class="composer-row">
+              <label for="prompt-input" class="visually-hidden">Message to shared trip AI</label>
+              <textarea
+                id="prompt-input"
+                class="chat-input"
+                placeholder="Ask about destinations, refine a board, or suggest ideas for Day 3… (Enter to send, Shift+Enter for newline)"
+                rows="1"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </div>
+            <div class="composer-toolbar">
+              <div class="composer-left">
+                <button id="attach-btn" type="button" class="btn btn-sm" title="Upload screenshots, hotel PDFs, or notes">
+                  <tb-icon name="upload" size="sm"></tb-icon>
+                  <span>Upload</span>
+                </button>
+                <button id="composer-generate-btn" type="button" class="btn btn-sm btn-ai" title="Generate a structured board from a template">
+                  <tb-icon name="robot"></tb-icon>
+                  <span>New Board</span>
+                </button>
+                <input
+                  id="file-input"
+                  type="file"
+                  accept="image/*,.heic,.heif,.pdf,.txt,.md,.csv,.tsv,.json,.ics"
+                  multiple
+                  hidden
+                  autocomplete="off"
+                  data-1p-ignore="true"
+                  data-lpignore="true"
+                  data-bwignore="true"
+                  data-form-type="other"
+                >
+                <span id="upload-status" class="muted-small" role="status" aria-live="polite"></span>
+              </div>
+              <div class="composer-right">
+                <button id="stop-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+                <button id="send-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
+              </div>
+            </div>
+          </form>
+        </section>
+
+        <div
+          id="pane-resizer"
+          class="pane-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize chat and board panels"
+          aria-valuemin="32"
+          aria-valuemax="68"
+          aria-valuenow="42"
+          tabindex="0"
+          title="Drag to resize · Double-click to reset · Arrow keys adjust"
+        ></div>
+
+        <!-- Right Stage Board & Schedule Workspace -->
+        <main class="board-pane" aria-label="Stage board and schedule workspace">
+          <div id="board-pane-bar" class="board-pane-bar" hidden>
+            <span id="board-pane-label" class="muted-small">Stage Workspace</span>
+            <div class="board-pane-bar-actions">
+              <span id="board-cost-chip" class="tag-chip num" hidden></span>
+              <button id="board-expand-btn" type="button" class="btn btn-sm desktop-only" aria-pressed="false">Expand</button>
             </div>
           </div>
-        </form>
-      </section>
-
-      <div
-        id="pane-resizer"
-        class="pane-resizer"
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="Resize chat and board panels"
-        aria-valuemin="32"
-        aria-valuemax="68"
-        aria-valuenow="42"
-        tabindex="0"
-        title="Drag to resize · Double-click to reset · Arrow keys adjust"
-      ></div>
-
-      <!-- Right Stage Board & Schedule Workspace -->
-      <main class="board-pane" aria-label="Stage board and schedule workspace">
-        <div id="board-pane-bar" class="board-pane-bar" hidden>
-          <span id="board-pane-label" class="muted-small">Stage Workspace</span>
-          <div class="board-pane-bar-actions">
-            <span id="board-cost-chip" class="tag-chip num" hidden></span>
-            <button id="board-expand-btn" type="button" class="ghost-btn small desktop-only" aria-pressed="false">Expand</button>
+          <div class="board-pane-scroll">
+            <div id="board-empty" class="empty-state">
+              <h2>Select or create a trip</h2>
+              <p>Each stage — Destinations, Flights &amp; Transit, Stays, and Schedule — keeps structured boards, participant approvals, comments, and locked decisions.</p>
+            </div>
+            <div id="pending-updates-host" class="pending-updates-host" hidden></div>
+            <div id="board-content" class="board-content" hidden></div>
           </div>
-        </div>
-        <div class="board-pane-scroll">
-          <div id="board-empty" class="empty-state">
-            <h2>Select or create a trip</h2>
-            <p>Each stage — Destinations, Flights &amp; Transit, Stays, and Schedule — keeps structured boards, participant approvals, comments, and locked decisions.</p>
-          </div>
-          <div id="pending-updates-host" class="pending-updates-host" hidden></div>
-          <div id="board-content" class="board-content" hidden></div>
-        </div>
-      </main>
+        </main>
+      </div>
     </div>
   </div>
 
   <!-- Create / Edit Trip & Access Dialog (Admin) -->
-  <dialog id="trip-dialog" closedby="any" aria-labelledby="trip-dialog-title">
-    <h1 id="trip-dialog-title">New Trip</h1>
-    <form id="trip-form" method="dialog" autocomplete="off">
-      <label class="field" for="trip-title-input">
-        <span>Trip name</span>
-        <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
-      </label>
-      <div class="field-row">
-        <label class="field" for="trip-origin-input">
-          <span>Home / departure city</span>
-          <input id="trip-origin-input" name="home_origin" type="text" maxlength="100" placeholder="e.g. NYC (JFK/EWR)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <label class="field" for="trip-stage-select">
-          <span>Starting stage</span>
-          <select id="trip-stage-select" name="current_stage">
-            <option value="destinations">1. Destinations</option>
-            <option value="flights">2. Flights &amp; Transit</option>
-            <option value="accommodations">3. Accommodations</option>
-            <option value="schedule">4. Schedule</option>
-          </select>
-        </label>
+  <dialog id="trip-dialog" class="tb-dialog" closedby="any" aria-labelledby="trip-dialog-title">
+    <form id="trip-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="trip-dialog-title" class="tb-dialog-title">New Trip</h2>
+        <button type="submit" value="cancel" class="btn-icon" formnovalidate aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <label class="field" for="trip-budget-input">
-        <span>Budget &amp; travel style notes (optional)</span>
-        <input id="trip-budget-input" name="budget_notes" type="text" maxlength="240" placeholder="e.g. Mid-upscale boutique stays, food-focused, ~10 days" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <label class="field" for="trip-desc-input">
-        <span>Overview / constraints (optional)</span>
-        <textarea id="trip-desc-input" name="description" rows="2" maxlength="500" placeholder="Dates window, who is traveling, must-haves..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-      </label>
-      <fieldset class="field-group">
-        <legend>Participants from App Allowlist</legend>
-        <p class="muted-small">Admins see all trips automatically. Checked members gain access to this trip immediately (even before first login).</p>
-        <div id="trip-members-checklist" class="members-checklist"></div>
-      </fieldset>
-      <div class="dialog-actions">
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button type="submit" value="save" class="primary-btn">Save Trip</button>
+      <div class="tb-dialog-body">
+        <label class="field" for="trip-title-input">
+          <span>Trip name</span>
+          <input id="trip-title-input" name="title" type="text" required maxlength="120" placeholder="e.g. Japan Autumn 2026" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+        </label>
+        <div class="field-row">
+          <label class="field" for="trip-origin-input">
+            <span>Home / departure city</span>
+            <input id="trip-origin-input" name="home_origin" type="text" maxlength="100" placeholder="e.g. NYC (JFK/EWR)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="field" for="trip-stage-select">
+            <span>Starting stage</span>
+            <select id="trip-stage-select" name="current_stage">
+              <option value="destinations">1. Destinations</option>
+              <option value="flights">2. Flights &amp; Transit</option>
+              <option value="accommodations">3. Accommodations</option>
+              <option value="schedule">4. Schedule</option>
+            </select>
+          </label>
+        </div>
+        <label class="field" for="trip-budget-input">
+          <span>Budget &amp; travel style notes (optional)</span>
+          <input id="trip-budget-input" name="budget_notes" type="text" maxlength="240" placeholder="e.g. Mid-upscale boutique stays, food-focused, ~10 days" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        </label>
+        <label class="field" for="trip-desc-input">
+          <span>Overview / constraints (optional)</span>
+          <textarea id="trip-desc-input" name="description" rows="2" maxlength="500" placeholder="Dates window, who is traveling, must-haves..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+        </label>
+        <fieldset class="field-group">
+          <legend>Participants from App Allowlist</legend>
+          <p class="muted-small">Admins see all trips automatically. Checked members gain access to this trip immediately (even before first login).</p>
+          <div id="trip-members-checklist" class="members-checklist"></div>
+        </fieldset>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="btn btn-primary">Save Trip</button>
       </div>
     </form>
   </dialog>
 
   <!-- Generate / Refine Structured Artifact Dialog -->
-  <dialog id="artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
-    <h1 id="artifact-dialog-title">Generate Travel Board</h1>
-    <p id="artifact-dialog-subtitle" class="dialog-subtitle"></p>
-    <form id="artifact-form" method="dialog" autocomplete="off">
-      <label class="field" for="art-template-select" id="art-template-wrap">
-        <span>Template</span>
-        <select id="art-template-select" name="template_type" autofocus></select>
-      </label>
-      <p id="art-template-desc" class="muted-small"></p>
-      <div id="art-starter-checklist-box" class="starter-checklist-box" hidden>
-        <div class="starter-checklist-head">
-          <strong>Instant Starter Checklists</strong>
-          <span class="muted-small">$0 AI · ready offline in /plan immediately</span>
-        </div>
-        <div class="starter-checklist-grid">
-          <button type="button" class="starter-checklist-btn" data-checklist-preset="international_flight">✈️ International Flight</button>
-          <button type="button" class="starter-checklist-btn" data-checklist-preset="city_weekend">🏙️ City Weekend</button>
-          <button type="button" class="starter-checklist-btn" data-checklist-preset="beach_warm">🏖️ Beach / Warm</button>
-          <button type="button" class="starter-checklist-btn" data-checklist-preset="winter_active">🏔️ Winter / Active</button>
-        </div>
-        <div class="muted-small">Or describe custom trip constraints below and click "Generate with AI".</div>
+  <dialog id="artifact-dialog" class="tb-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
+    <form id="artifact-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="artifact-dialog-title" class="tb-dialog-title">Generate Travel Board</h2>
+        <button type="submit" value="cancel" class="btn-icon" formnovalidate aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <div class="field-row">
-        <label class="field" for="art-leg-select" id="art-leg-wrap">
-          <span>Target leg / stop (optional)</span>
-          <select id="art-leg-select" name="leg_id"></select>
+      <div class="tb-dialog-body">
+        <p id="artifact-dialog-subtitle" class="dialog-subtitle"></p>
+        <label class="field" for="art-template-select" id="art-template-wrap">
+          <span>Template</span>
+          <select id="art-template-select" name="template_type" autofocus></select>
         </label>
-        <label class="field" for="art-count-select" id="art-count-wrap">
-          <span>Number of options</span>
-          <select id="art-count-select" name="option_count">
-            <option value="3">3 options</option>
-            <option value="4" selected>4 options</option>
-            <option value="5">5 options</option>
-            <option value="6">6 options</option>
-          </select>
+        <p id="art-template-desc" class="muted-small"></p>
+        <div id="art-starter-checklist-box" class="starter-checklist-box" hidden>
+          <div class="starter-checklist-head">
+            <strong>Instant Starter Checklists</strong>
+            <span class="muted-small">$0 AI · ready offline in /plan immediately</span>
+          </div>
+          <div class="starter-checklist-grid">
+            <button type="button" class="starter-checklist-btn" data-checklist-preset="international_flight">
+              <tb-icon name="check" size="sm"></tb-icon>
+              <span>International Flight</span>
+            </button>
+            <button type="button" class="starter-checklist-btn" data-checklist-preset="city_weekend">
+              <tb-icon name="check" size="sm"></tb-icon>
+              <span>City Weekend</span>
+            </button>
+            <button type="button" class="starter-checklist-btn" data-checklist-preset="beach_warm">
+              <tb-icon name="check" size="sm"></tb-icon>
+              <span>Beach / Warm</span>
+            </button>
+            <button type="button" class="starter-checklist-btn" data-checklist-preset="winter_active">
+              <tb-icon name="check" size="sm"></tb-icon>
+              <span>Winter / Active</span>
+            </button>
+          </div>
+          <div class="muted-small">Or describe custom trip constraints below and click "Generate with AI".</div>
+        </div>
+        <div class="field-row">
+          <label class="field" for="art-leg-select" id="art-leg-wrap">
+            <span>Target leg / stop (optional)</span>
+            <select id="art-leg-select" name="leg_id"></select>
+          </label>
+          <label class="field" for="art-count-select" id="art-count-wrap">
+            <span>Number of options</span>
+            <select id="art-count-select" name="option_count">
+              <option value="3">3 options</option>
+              <option value="4" selected>4 options</option>
+              <option value="5">5 options</option>
+              <option value="6">6 options</option>
+            </select>
+          </label>
+        </div>
+        <label class="field" for="art-focus-input">
+          <span>Constraints / instructions (optional)</span>
+          <textarea id="art-focus-input" name="focus" rows="3" maxlength="500" placeholder="e.g. Warm in October, nonstop from NYC, walkable boutique hotels under $350/night..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
         </label>
       </div>
-      <label class="field" for="art-focus-input">
-        <span>Constraints / instructions (optional)</span>
-        <textarea id="art-focus-input" name="focus" rows="3" maxlength="500" placeholder="e.g. Warm in October, nonstop from NYC, walkable boutique hotels under $350/night..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-      </label>
-      <div class="dialog-actions">
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button id="art-submit-btn" type="submit" value="generate" class="primary-btn btn-ai"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span id="art-submit-label">Generate with AI</span></button>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" formnovalidate>Cancel</button>
+        <button id="art-submit-btn" type="submit" value="generate" class="btn btn-primary btn-ai">
+          <tb-icon name="robot"></tb-icon>
+          <span id="art-submit-label">Generate with AI</span>
+        </button>
       </div>
     </form>
   </dialog>
 
   <!-- Add / Edit Option Dialog (Autofill | Manual) -->
-  <dialog id="option-dialog" closedby="any" aria-labelledby="option-dialog-title">
-    <div class="dialog-head">
-      <h1 id="option-dialog-title">Add Option Manually</h1>
-      <button type="button" id="opt-dialog-close" class="btn-icon" aria-label="Close dialog">
-        <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-      </button>
-    </div>
-    <form id="option-form" method="dialog" autocomplete="off">
-      <div id="opt-mode-toggle" class="modal-seg-toggle modal-mode-toggle" role="group" aria-label="Entry mode">
-        <button type="button" id="opt-mode-autofill-btn" class="modal-seg-btn active" data-modal-mode="autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" id="opt-mode-manual-btn" class="modal-seg-btn" data-modal-mode="manual" aria-pressed="false">
-          <span>Manual</span>
+  <dialog id="option-dialog" class="tb-dialog" closedby="any" aria-labelledby="option-dialog-title">
+    <form id="option-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="option-dialog-title" class="tb-dialog-title">Add Option Manually</h2>
+        <button type="button" id="opt-dialog-close" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-
-      <div id="opt-autofill-pane" class="autofill-pane">
-        <div id="opt-extract-zone" class="extract-zone">
-          <label class="field" for="opt-snippet-input">
-            <span>Listing text, notes, or URL</span>
-            <textarea
-              id="opt-snippet-input"
-              rows="3"
-              maxlength="2000"
-              placeholder="Paste a hotel, restaurant, flight, or activity listing snippet or URL…"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </label>
-          <div class="extract-zone-row">
-            <div class="extract-zone-copy">
-              <div class="extract-zone-title">Attach screenshot or PDF</div>
-              <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</div>
-            </div>
-            <div class="extract-zone-actions">
-              <button id="opt-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
-            </div>
-          </div>
-          <div id="opt-extract-preview-chip" class="autofill-file-chip" hidden>
-            <img id="opt-extract-thumb" class="autofill-chip-thumb" alt="Option screenshot preview" hidden>
-            <span id="opt-extract-file-badge" class="file-type-badge" hidden>PDF</span>
-            <span id="opt-extract-filename" class="autofill-chip-name"></span>
-            <button type="button" id="opt-extract-clear-file" class="btn-chip-close btn-icon-danger" aria-label="Remove attached file">
-              <svg class="ui-icon ui-icon-sm" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-            </button>
-          </div>
-          <input id="opt-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          <div id="opt-extract-loading" class="extract-loading" hidden>
-            <progress aria-label="Reading option details with Gemini Helium"></progress>
-            <span class="muted-small">Reading with Gemini Helium…</span>
-          </div>
-          <div id="opt-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
-          <div id="opt-extract-error" class="extract-error" role="alert" hidden></div>
-        </div>
-      </div>
-
-      <div id="opt-manual-pane" class="manual-pane" hidden>
-        <div id="opt-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
-        <label class="field" for="opt-group-select" id="opt-group-wrap" hidden>
-          <span>Checklist group</span>
-          <select id="opt-group-select" name="group_id"></select>
-        </label>
-        <label class="field" for="opt-name-input">
-          <span>Name / title</span>
-          <input id="opt-name-input" name="name" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
-        </label>
-        <div class="field-row">
-          <label class="field" for="opt-sub-input">
-            <span id="opt-sub-label">Subtitle / location / carrier</span>
-            <input id="opt-sub-input" name="subtitle" type="text" maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-          <div class="field" id="opt-price-wrap">
-            <span>Estimated price (optional)</span>
-            <div class="cost-currency-row">
-              <input id="opt-price-input" name="price" type="number" step="any" min="0" placeholder="e.g. 280" aria-label="Estimated price" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-              <select id="opt-currency-select" name="currency" class="currency-select" aria-label="Currency">
-                <option value="USD">USD</option>
-                <option value="EUR">EUR</option>
-                <option value="GBP">GBP</option>
-                <option value="JPY">JPY</option>
-                <option value="CAD">CAD</option>
-                <option value="AUD">AUD</option>
-                <option value="CHF">CHF</option>
-                <option value="MXN">MXN</option>
-                <option value="THB">THB</option>
-                <option value="KRW">KRW</option>
-                <option value="SGD">SGD</option>
-                <option value="NZD">NZD</option>
-              </select>
-            </div>
-          </div>
-        </div>
-        <label class="field" for="opt-url-input">
-          <span>Link / booking URL (optional)</span>
-          <input id="opt-url-input" name="url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <label class="field" for="opt-notes-input">
-          <span>Notes / highlights</span>
-          <textarea id="opt-notes-input" name="notes" rows="3" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-        </label>
-      </div>
-
-      <div class="dialog-actions">
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button id="opt-extract-text-btn" type="button" class="primary-btn btn-ai">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Extract &amp; Fill</span>
-        </button>
-        <button id="opt-submit-btn" type="submit" value="save" class="primary-btn" hidden>Add to Board</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Lock / Edit Decision Dialog (Autofill | Manual, Admin) -->
-  <dialog id="decision-dialog" closedby="any" aria-labelledby="decision-dialog-title">
-    <div class="dialog-head">
-      <h1 id="decision-dialog-title">Save Trip Decision</h1>
-      <button type="button" id="dec-dialog-close" class="btn-icon" aria-label="Close dialog">
-        <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-      </button>
-    </div>
-    <form id="decision-form" method="dialog" autocomplete="off">
-      <div id="dec-mode-toggle" class="modal-seg-toggle modal-mode-toggle" role="group" aria-label="Entry mode">
-        <button type="button" id="dec-mode-autofill-btn" class="modal-seg-btn active" data-modal-mode="autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" id="dec-mode-manual-btn" class="modal-seg-btn" data-modal-mode="manual" aria-pressed="false">
-          <span>Manual</span>
-        </button>
-      </div>
-
-      <div id="dec-autofill-pane" class="autofill-pane">
-        <div id="dec-prefill-bar" class="decision-prefill-bar">
-          <div class="decision-prefill-copy">
-            <span id="dec-prefill-dot" class="pulse-dot" hidden aria-hidden="true"></span>
-            <span id="dec-prefill-status" class="decision-prefill-status muted-small" role="status" aria-live="polite">Already decided in chat or boards? Synthesize fields from trip context.</span>
-          </div>
-          <button id="dec-prefill-btn" type="button" class="ghost-btn small btn-ai">
-            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-            <span id="dec-prefill-label">Fill from trip chat</span>
+      <div class="tb-dialog-body">
+        <div id="opt-mode-toggle" class="tb-segmented modal-mode-toggle" role="group" aria-label="Entry mode">
+          <button type="button" id="opt-mode-autofill-btn" class="tb-seg-btn" data-autofill-mode="autofill" data-modal-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="opt-mode-manual-btn" class="tb-seg-btn" data-autofill-mode="manual" data-modal-mode="manual" aria-pressed="false">
+            <span>Manual</span>
           </button>
         </div>
 
-        <div id="dec-extract-zone" class="extract-zone">
-          <label class="field" for="dec-snippet-input">
-            <span>Confirmation email, itinerary text, or booking URL</span>
-            <textarea
-              id="dec-snippet-input"
-              rows="3"
-              maxlength="2000"
-              placeholder="Paste a flight confirmation email, hotel booking summary, or link…"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </label>
-          <div class="extract-zone-row">
-            <div class="extract-zone-copy">
-              <div class="extract-zone-title">Attach confirmation screenshot or PDF</div>
-              <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file — it attaches automatically.</div>
+        <div id="opt-autofill-pane" class="autofill-pane">
+          <div id="opt-extract-zone" class="extract-zone">
+            <label class="field" for="opt-snippet-input">
+              <span>Listing text, notes, or URL</span>
+              <textarea
+                id="opt-snippet-input"
+                rows="3"
+                maxlength="2000"
+                placeholder="Paste a hotel, restaurant, flight, or activity listing snippet or URL…"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </label>
+            <div class="extract-zone-row">
+              <div class="extract-zone-copy">
+                <div class="extract-zone-title">Attach screenshot or PDF</div>
+                <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</div>
+              </div>
+              <div class="extract-zone-actions">
+                <button id="opt-extract-browse-btn" type="button" class="btn btn-sm">Choose file</button>
+              </div>
             </div>
-            <div class="extract-zone-actions">
-              <button id="dec-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
-              <button id="dec-extract-attach-btn" type="button" class="ghost-btn small btn-ai" hidden>
-                <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-                <span>Read attachment</span>
+            <div id="opt-extract-preview-chip" class="autofill-file-chip" hidden>
+              <img id="opt-extract-thumb" class="autofill-chip-thumb" alt="Option screenshot preview" hidden>
+              <span id="opt-extract-file-badge" class="file-type-badge" hidden>PDF</span>
+              <span id="opt-extract-filename" class="autofill-chip-name"></span>
+              <button type="button" id="opt-extract-clear-file" class="btn-chip-close btn-icon-danger" aria-label="Remove attached file">
+                <tb-icon name="close" size="sm"></tb-icon>
               </button>
             </div>
+            <input id="opt-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <div id="opt-extract-loading" class="extract-loading" hidden>
+              <progress aria-label="Reading option details with Gemini Helium"></progress>
+              <span class="muted-small">Reading with Gemini Helium…</span>
+            </div>
+            <div id="opt-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
+            <div id="opt-extract-error" class="extract-error" role="alert" hidden></div>
           </div>
-          <div id="dec-extract-preview-chip" class="autofill-file-chip" hidden>
-            <img id="dec-extract-thumb" class="autofill-chip-thumb" alt="Confirmation screenshot preview" hidden>
-            <span id="dec-extract-file-badge" class="file-type-badge" hidden>PDF</span>
-            <span id="dec-extract-filename" class="autofill-chip-name"></span>
-            <button type="button" id="dec-extract-clear-file" class="btn-chip-close btn-icon-danger" aria-label="Remove attached file">
-              <svg class="ui-icon ui-icon-sm" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-            </button>
-          </div>
-          <input id="dec-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          <div id="dec-extract-loading" class="extract-loading" hidden>
-            <progress aria-label="Reading confirmation with Gemini Helium"></progress>
-            <span class="muted-small">Reading with Gemini Helium…</span>
-          </div>
-          <div id="dec-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
-          <div id="dec-extract-error" class="extract-error" role="alert" hidden></div>
         </div>
-      </div>
 
-      <div id="dec-manual-pane" class="manual-pane" hidden>
-        <div id="dec-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
-        <label class="field" for="dec-title-input">
-          <span>Decision title</span>
-          <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
-        </label>
-        <label class="field" for="dec-summary-input">
-          <span>Summary / notes</span>
-          <input id="dec-summary-input" name="summary" type="text" maxlength="300" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <div id="dec-apply-legs-box" class="checkbox-box" hidden>
-          <label class="checkbox-inline">
-            <input id="dec-apply-legs-check" type="checkbox" checked autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            <span>Populate trip stops (legs) from this choice</span>
+        <div id="opt-manual-pane" class="manual-pane" hidden>
+          <div id="opt-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+          <label class="field" for="opt-group-select" id="opt-group-wrap" hidden>
+            <span>Checklist group</span>
+            <select id="opt-group-select" name="group_id"></select>
           </label>
-          <label id="dec-start-date-wrap" class="field" for="dec-start-date-input">
-            <span>Trip start date (optional — auto-fills calendar dates)</span>
-            <input id="dec-start-date-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <label class="field" for="opt-name-input">
+            <span>Name / title</span>
+            <input id="opt-name-input" name="name" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
           </label>
-        </div>
-        <div id="dec-meta-row" class="field-row">
-          <label class="field" for="dec-leg-select" id="dec-leg-wrap">
-            <span>Leg / stop</span>
-            <select id="dec-leg-select" name="leg_id"></select>
-          </label>
-          <label class="field" for="dec-status-select">
-            <span>Booking status</span>
-            <select id="dec-status-select" name="booking_status">
-              <option value="decided">Decided</option>
-              <option value="to_book">Need to Book</option>
-              <option value="booked">Booked</option>
-            </select>
-          </label>
-        </div>
-        <details id="dec-booking-details" class="decision-booking-details">
-          <summary>Booking &amp; confirmation details (optional)</summary>
           <div class="field-row">
-            <label class="field" for="dec-conf-input">
-              <span>Confirmation code (optional)</span>
-              <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <label class="field" for="opt-sub-input">
+              <span id="opt-sub-label">Subtitle / location / carrier</span>
+              <input id="opt-sub-input" name="subtitle" type="text" maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
             </label>
-            <div class="field">
-              <span>Estimated / paid cost</span>
+            <div class="field" id="opt-price-wrap">
+              <span>Estimated price (optional)</span>
               <div class="cost-currency-row">
-                <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated or paid cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                <select id="dec-currency-select" name="currency" class="currency-select" aria-label="Currency">
+                <input id="opt-price-input" name="price" type="number" step="any" min="0" placeholder="e.g. 280" aria-label="Estimated price" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <select id="opt-currency-select" name="currency" class="currency-select" aria-label="Currency">
                   <option value="USD">USD</option>
                   <option value="EUR">EUR</option>
                   <option value="GBP">GBP</option>
@@ -670,303 +528,444 @@
               </div>
             </div>
           </div>
-          <div class="field-row">
-            <label class="field" for="dec-url-input">
-              <span>Booking URL</span>
-              <input id="dec-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-            </label>
-            <label class="field" for="dec-attach-select">
-              <span>Attached confirmation file</span>
-              <select id="dec-attach-select" name="attachment_filename"></select>
-            </label>
-          </div>
-        </details>
+          <label class="field" for="opt-url-input">
+            <span>Link / booking URL (optional)</span>
+            <input id="opt-url-input" name="url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="field" for="opt-notes-input">
+            <span>Notes / highlights</span>
+            <textarea id="opt-notes-input" name="notes" rows="3" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          </label>
+        </div>
       </div>
-
-      <div class="dialog-actions">
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button id="dec-extract-text-btn" type="button" class="primary-btn btn-ai">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" formnovalidate>Cancel</button>
+        <button id="opt-extract-text-btn" type="button" class="btn btn-primary btn-ai">
+          <tb-icon name="robot"></tb-icon>
           <span>Extract &amp; Fill</span>
         </button>
-        <button id="dec-submit-btn" type="submit" value="save" class="primary-btn" hidden>Save Decision</button>
+        <button id="opt-submit-btn" type="submit" value="save" class="btn btn-primary" hidden>Add to Board</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Lock / Edit Decision Dialog (Autofill | Manual, Admin) -->
+  <dialog id="decision-dialog" class="tb-dialog" closedby="any" aria-labelledby="decision-dialog-title">
+    <form id="decision-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="decision-dialog-title" class="tb-dialog-title">Save Trip Decision</h2>
+        <button type="button" id="dec-dialog-close" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="dec-mode-toggle" class="tb-segmented modal-mode-toggle" role="group" aria-label="Entry mode">
+          <button type="button" id="dec-mode-autofill-btn" class="tb-seg-btn" data-autofill-mode="autofill" data-modal-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="dec-mode-manual-btn" class="tb-seg-btn" data-autofill-mode="manual" data-modal-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
+        <div id="dec-autofill-pane" class="autofill-pane">
+          <div id="dec-prefill-bar" class="decision-prefill-bar">
+            <div class="decision-prefill-copy">
+              <span id="dec-prefill-dot" class="pulse-dot" hidden aria-hidden="true"></span>
+              <span id="dec-prefill-status" class="decision-prefill-status muted-small" role="status" aria-live="polite">Already decided in chat or boards? Synthesize fields from trip context.</span>
+            </div>
+            <button id="dec-prefill-btn" type="button" class="btn btn-sm btn-ai">
+              <tb-icon name="robot"></tb-icon>
+              <span id="dec-prefill-label">Fill from trip chat</span>
+            </button>
+          </div>
+
+          <div id="dec-extract-zone" class="extract-zone">
+            <label class="field" for="dec-snippet-input">
+              <span>Confirmation email, itinerary text, or booking URL</span>
+              <textarea
+                id="dec-snippet-input"
+                rows="3"
+                maxlength="2000"
+                placeholder="Paste a flight confirmation email, hotel booking summary, or link…"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </label>
+            <div class="extract-zone-row">
+              <div class="extract-zone-copy">
+                <div class="extract-zone-title">Attach confirmation screenshot or PDF</div>
+                <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file — it attaches automatically.</div>
+              </div>
+              <div class="extract-zone-actions">
+                <button id="dec-extract-browse-btn" type="button" class="btn btn-sm">Choose file</button>
+                <button id="dec-extract-attach-btn" type="button" class="btn btn-sm btn-ai" hidden>
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Read attachment</span>
+                </button>
+              </div>
+            </div>
+            <div id="dec-extract-preview-chip" class="autofill-file-chip" hidden>
+              <img id="dec-extract-thumb" class="autofill-chip-thumb" alt="Confirmation screenshot preview" hidden>
+              <span id="dec-extract-file-badge" class="file-type-badge" hidden>PDF</span>
+              <span id="dec-extract-filename" class="autofill-chip-name"></span>
+              <button type="button" id="dec-extract-clear-file" class="btn-chip-close btn-icon-danger" aria-label="Remove attached file">
+                <tb-icon name="close" size="sm"></tb-icon>
+              </button>
+            </div>
+            <input id="dec-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <div id="dec-extract-loading" class="extract-loading" hidden>
+              <progress aria-label="Reading confirmation with Gemini Helium"></progress>
+              <span class="muted-small">Reading with Gemini Helium…</span>
+            </div>
+            <div id="dec-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
+            <div id="dec-extract-error" class="extract-error" role="alert" hidden></div>
+          </div>
+        </div>
+
+        <div id="dec-manual-pane" class="manual-pane" hidden>
+          <div id="dec-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+          <label class="field" for="dec-title-input">
+            <span>Decision title</span>
+            <input id="dec-title-input" name="title" type="text" required maxlength="160" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+          </label>
+          <label class="field" for="dec-summary-input">
+            <span>Summary / notes</span>
+            <input id="dec-summary-input" name="summary" type="text" maxlength="300" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <div id="dec-apply-legs-box" class="checkbox-box" hidden>
+            <label class="checkbox-inline">
+              <input id="dec-apply-legs-check" type="checkbox" checked autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <span>Populate trip stops (legs) from this choice</span>
+            </label>
+            <label id="dec-start-date-wrap" class="field" for="dec-start-date-input">
+              <span>Trip start date (optional — auto-fills calendar dates)</span>
+              <input id="dec-start-date-input" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <div id="dec-meta-row" class="field-row">
+            <label class="field" for="dec-leg-select" id="dec-leg-wrap">
+              <span>Leg / stop</span>
+              <select id="dec-leg-select" name="leg_id"></select>
+            </label>
+            <label class="field" for="dec-status-select">
+              <span>Booking status</span>
+              <select id="dec-status-select" name="booking_status">
+                <option value="decided">Decided</option>
+                <option value="to_book">Need to Book</option>
+                <option value="booked">Booked</option>
+              </select>
+            </label>
+          </div>
+          <details id="dec-booking-details" class="decision-booking-details">
+            <summary>Booking &amp; confirmation details (optional)</summary>
+            <div class="field-row">
+              <label class="field" for="dec-conf-input">
+                <span>Confirmation code (optional)</span>
+                <input id="dec-conf-input" name="confirmation_code" type="text" maxlength="80" placeholder="e.g. ABC123" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <div class="field">
+                <span>Estimated / paid cost</span>
+                <div class="cost-currency-row">
+                  <input id="dec-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated or paid cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                  <select id="dec-currency-select" name="currency" class="currency-select" aria-label="Currency">
+                    <option value="USD">USD</option>
+                    <option value="EUR">EUR</option>
+                    <option value="GBP">GBP</option>
+                    <option value="JPY">JPY</option>
+                    <option value="CAD">CAD</option>
+                    <option value="AUD">AUD</option>
+                    <option value="CHF">CHF</option>
+                    <option value="MXN">MXN</option>
+                    <option value="THB">THB</option>
+                    <option value="KRW">KRW</option>
+                    <option value="SGD">SGD</option>
+                    <option value="NZD">NZD</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+            <div class="field-row">
+              <label class="field" for="dec-url-input">
+                <span>Booking URL</span>
+                <input id="dec-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              </label>
+              <label class="field" for="dec-attach-select">
+                <span>Attached confirmation file</span>
+                <select id="dec-attach-select" name="attachment_filename"></select>
+              </label>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" formnovalidate>Cancel</button>
+        <button id="dec-extract-text-btn" type="button" class="btn btn-primary btn-ai">
+          <tb-icon name="robot"></tb-icon>
+          <span>Extract &amp; Fill</span>
+        </button>
+        <button id="dec-submit-btn" type="submit" value="save" class="btn btn-primary" hidden>Save Decision</button>
       </div>
     </form>
   </dialog>
 
   <!-- Add / Edit Leg Dialog (Admin) -->
-  <dialog id="leg-dialog" closedby="any" aria-labelledby="leg-dialog-title">
-    <h1 id="leg-dialog-title">Trip Stop / Leg</h1>
-    <form id="leg-form" method="dialog" autocomplete="off">
-      <div class="field-row">
-        <label class="field" for="leg-name-input">
-          <span>City / stop name</span>
-          <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+  <dialog id="leg-dialog" class="tb-dialog" closedby="any" aria-labelledby="leg-dialog-title">
+    <form id="leg-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="leg-dialog-title" class="tb-dialog-title">Trip Stop / Leg</h2>
+        <button type="submit" value="cancel" class="btn-icon" formnovalidate aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div class="field-row">
+          <label class="field" for="leg-name-input">
+            <span>City / stop name</span>
+            <input id="leg-name-input" name="name" type="text" required maxlength="100" placeholder="e.g. Kyoto" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+          </label>
+          <label class="field" for="leg-country-input">
+            <span>Country</span>
+            <input id="leg-country-input" name="country" type="text" maxlength="80" placeholder="e.g. Japan" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+        <div class="field-row three">
+          <label class="field" for="leg-start-input">
+            <span>Start date</span>
+            <input id="leg-start-input" name="start_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="field" for="leg-end-input">
+            <span>End date</span>
+            <input id="leg-end-input" name="end_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="field" for="leg-nights-input">
+            <span>Nights</span>
+            <input id="leg-nights-input" name="nights" type="number" min="0" max="60" value="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+        </div>
+        <label class="field" for="leg-tz-input">
+          <span>Timezone (IANA, optional — auto-detected for major cities)</span>
+          <input id="leg-tz-input" name="timezone" type="text" maxlength="64" placeholder="e.g. Europe/Madrid, Asia/Tokyo" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
-        <label class="field" for="leg-country-input">
-          <span>Country</span>
-          <input id="leg-country-input" name="country" type="text" maxlength="80" placeholder="e.g. Japan" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+        <label class="field" for="leg-notes-input">
+          <span>Notes</span>
+          <input id="leg-notes-input" name="notes" type="text" maxlength="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
-      <div class="field-row three">
-        <label class="field" for="leg-start-input">
-          <span>Start date</span>
-          <input id="leg-start-input" name="start_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <label class="field" for="leg-end-input">
-          <span>End date</span>
-          <input id="leg-end-input" name="end_date" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <label class="field" for="leg-nights-input">
-          <span>Nights</span>
-          <input id="leg-nights-input" name="nights" type="number" min="0" max="60" value="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-      </div>
-      <label class="field" for="leg-tz-input">
-        <span>Timezone (IANA, optional — auto-detected for major cities)</span>
-        <input id="leg-tz-input" name="timezone" type="text" maxlength="64" placeholder="e.g. Europe/Madrid, Asia/Tokyo" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <label class="field" for="leg-notes-input">
-        <span>Notes</span>
-        <input id="leg-notes-input" name="notes" type="text" maxlength="240" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-      </label>
-      <div class="dialog-actions">
-        <button id="leg-delete-btn" type="button" class="ghost-btn danger dialog-left-action" hidden>Delete Stop</button>
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button type="submit" value="save" class="primary-btn">Save Stop</button>
+      <div class="tb-dialog-foot">
+        <button id="leg-delete-btn" type="button" class="btn btn-danger-ghost dialog-left-action" hidden>Delete Stop</button>
+        <button type="submit" value="cancel" class="btn btn-ghost" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="btn btn-primary">Save Stop</button>
       </div>
     </form>
   </dialog>
 
   <!-- Add / Edit Schedule Item Dialog (Autofill | Manual) -->
-  <dialog id="schedule-dialog" closedby="any" aria-labelledby="schedule-dialog-title">
-    <div class="dialog-head">
-      <h1 id="schedule-dialog-title">Schedule Item</h1>
-      <button type="button" id="sched-dialog-close" class="btn-icon" aria-label="Close dialog">
-        <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-      </button>
-    </div>
-    <form id="schedule-form" method="dialog" autocomplete="off">
-      <div id="sched-mode-toggle" class="modal-seg-toggle modal-mode-toggle" role="group" aria-label="Entry mode">
-        <button type="button" id="sched-mode-autofill-btn" class="modal-seg-btn active" data-modal-mode="autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" id="sched-mode-manual-btn" class="modal-seg-btn" data-modal-mode="manual" aria-pressed="false">
-          <span>Manual</span>
+  <dialog id="schedule-dialog" class="tb-dialog" closedby="any" aria-labelledby="schedule-dialog-title">
+    <form id="schedule-form" class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="schedule-dialog-title" class="tb-dialog-title">Schedule Item</h2>
+        <button type="button" id="sched-dialog-close" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
+      <div class="tb-dialog-body">
+        <div id="sched-mode-toggle" class="tb-segmented modal-mode-toggle" role="group" aria-label="Entry mode">
+          <button type="button" id="sched-mode-autofill-btn" class="tb-seg-btn" data-autofill-mode="autofill" data-modal-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="sched-mode-manual-btn" class="tb-seg-btn" data-autofill-mode="manual" data-modal-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
 
-      <div id="sched-autofill-pane" class="autofill-pane">
-        <div id="sched-extract-zone" class="extract-zone">
-          <label class="field" for="sched-snippet-input">
-            <span>Reservation email, ticket details, or URL</span>
-            <textarea
-              id="sched-snippet-input"
-              rows="3"
-              maxlength="2000"
-              placeholder="Paste a restaurant confirmation, timed-entry ticket text, or booking URL…"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            ></textarea>
-          </label>
-          <div class="extract-zone-row">
-            <div class="extract-zone-copy">
-              <div class="extract-zone-title">Attach confirmation screenshot or PDF</div>
-              <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file — it attaches automatically.</div>
+        <div id="sched-autofill-pane" class="autofill-pane">
+          <div id="sched-extract-zone" class="extract-zone">
+            <label class="field" for="sched-snippet-input">
+              <span>Reservation email, ticket details, or URL</span>
+              <textarea
+                id="sched-snippet-input"
+                rows="3"
+                maxlength="2000"
+                placeholder="Paste a restaurant confirmation, timed-entry ticket text, or booking URL…"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </label>
+            <div class="extract-zone-row">
+              <div class="extract-zone-copy">
+                <div class="extract-zone-title">Attach confirmation screenshot or PDF</div>
+                <div class="muted-small">Paste (<kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file — it attaches automatically.</div>
+              </div>
+              <div class="extract-zone-actions">
+                <button id="sched-extract-browse-btn" type="button" class="btn btn-sm">Choose file</button>
+                <button id="sched-extract-attach-btn" type="button" class="btn btn-sm btn-ai" hidden>
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Read attachment</span>
+                </button>
+              </div>
             </div>
-            <div class="extract-zone-actions">
-              <button id="sched-extract-browse-btn" type="button" class="ghost-btn small">Choose file</button>
-              <button id="sched-extract-attach-btn" type="button" class="ghost-btn small btn-ai" hidden>
-                <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-                <span>Read attachment</span>
+            <div id="sched-extract-preview-chip" class="autofill-file-chip" hidden>
+              <img id="sched-extract-thumb" class="autofill-chip-thumb" alt="Confirmation screenshot preview" hidden>
+              <span id="sched-extract-file-badge" class="file-type-badge" hidden>PDF</span>
+              <span id="sched-extract-filename" class="autofill-chip-name"></span>
+              <button type="button" id="sched-extract-clear-file" class="btn-chip-close btn-icon-danger" aria-label="Remove attached file">
+                <tb-icon name="close" size="sm"></tb-icon>
               </button>
             </div>
-          </div>
-          <div id="sched-extract-preview-chip" class="autofill-file-chip" hidden>
-            <img id="sched-extract-thumb" class="autofill-chip-thumb" alt="Confirmation screenshot preview" hidden>
-            <span id="sched-extract-file-badge" class="file-type-badge" hidden>PDF</span>
-            <span id="sched-extract-filename" class="autofill-chip-name"></span>
-            <button type="button" id="sched-extract-clear-file" class="btn-chip-close btn-icon-danger" aria-label="Remove attached file">
-              <svg class="ui-icon ui-icon-sm" width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-            </button>
-          </div>
-          <input id="sched-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          <div id="sched-extract-loading" class="extract-loading" hidden>
-            <progress aria-label="Reading confirmation with Gemini Helium"></progress>
-            <span class="muted-small">Reading with Gemini Helium…</span>
-          </div>
-          <div id="sched-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
-          <div id="sched-extract-error" class="extract-error" role="alert" hidden></div>
-        </div>
-      </div>
-
-      <div id="sched-manual-pane" class="manual-pane" hidden>
-        <div id="sched-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
-        <label class="field" for="sched-title-input">
-          <span>Activity / restaurant / stop</span>
-          <input id="sched-title-input" name="title" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
-        </label>
-        <div class="field-row">
-          <label class="field" for="sched-day-select">
-            <span>Day (or Ideas Pool)</span>
-            <select id="sched-day-select" name="day_target"></select>
-          </label>
-          <label class="field" for="sched-slot-select">
-            <span>Time block</span>
-            <select id="sched-slot-select" name="time_slot">
-              <option value="morning">Morning</option>
-              <option value="afternoon">Afternoon</option>
-              <option value="evening">Evening</option>
-              <option value="dinner">Dinner</option>
-              <option value="anytime" selected>Anytime</option>
-            </select>
-          </label>
-        </div>
-        <div class="field-row">
-          <label class="field" for="sched-start-input">
-            <span>Start time</span>
-            <input id="sched-start-input" name="start_time" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-          <label class="field" for="sched-end-input">
-            <span>End time (optional)</span>
-            <input id="sched-end-input" name="end_time" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-        </div>
-        <div class="field-row">
-          <label class="field" for="sched-category-select">
-            <span>Category</span>
-            <select id="sched-category-select" name="category">
-              <option value="sight">Sight</option>
-              <option value="food">Food / Restaurant</option>
-              <option value="coffee">Coffee / Bakery</option>
-              <option value="experience">Experience / Tour</option>
-              <option value="day_trip">Day Trip</option>
-              <option value="nightlife">Drinks / Nightlife</option>
-              <option value="shopping">Shopping</option>
-              <option value="transit">Transit</option>
-            </select>
-          </label>
-          <label class="field" for="sched-status-select">
-            <span>Reservation</span>
-            <select id="sched-status-select" name="booking_status">
-              <option value="idea">Idea</option>
-              <option value="to_book">Need to Book</option>
-              <option value="booked">Booked</option>
-            </select>
-          </label>
-        </div>
-        <div class="field-row">
-          <label class="field" for="sched-loc-input">
-            <span>Venue / neighborhood</span>
-            <input id="sched-loc-input" name="location_name" type="text" maxlength="120" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-          <label class="field" for="sched-addr-input">
-            <span>Address</span>
-            <input id="sched-addr-input" name="address" type="text" maxlength="220" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-        </div>
-        <div class="field-row three">
-          <label class="field" for="sched-conf-input">
-            <span>Confirmation code</span>
-            <input id="sched-conf-input" name="confirmation_code" type="text" maxlength="80" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </label>
-          <div class="field">
-            <span>Est. cost</span>
-            <div class="cost-currency-row">
-              <input id="sched-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-              <select id="sched-currency-select" name="currency" class="currency-select" aria-label="Currency">
-                <option value="USD">USD</option>
-                <option value="EUR">EUR</option>
-                <option value="GBP">GBP</option>
-                <option value="JPY">JPY</option>
-                <option value="CAD">CAD</option>
-                <option value="AUD">AUD</option>
-                <option value="CHF">CHF</option>
-                <option value="MXN">MXN</option>
-                <option value="THB">THB</option>
-                <option value="KRW">KRW</option>
-                <option value="SGD">SGD</option>
-                <option value="NZD">NZD</option>
-              </select>
+            <input id="sched-extract-file-input" type="file" accept="image/*,.heic,.heif,.pdf" hidden autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <div id="sched-extract-loading" class="extract-loading" hidden>
+              <progress aria-label="Reading confirmation with Gemini Helium"></progress>
+              <span class="muted-small">Reading with Gemini Helium…</span>
             </div>
+            <div id="sched-extract-status" class="extract-status" role="status" aria-live="polite" hidden></div>
+            <div id="sched-extract-error" class="extract-error" role="alert" hidden></div>
           </div>
-          <label class="field" for="sched-attach-select">
-            <span>Attachment</span>
-            <select id="sched-attach-select" name="attachment_filename"></select>
+        </div>
+
+        <div id="sched-manual-pane" class="manual-pane" hidden>
+          <div id="sched-autofilled-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+          <label class="field" for="sched-title-input">
+            <span>Activity / restaurant / stop</span>
+            <input id="sched-title-input" name="title" type="text" required maxlength="140" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" autofocus>
+          </label>
+          <div class="field-row">
+            <label class="field" for="sched-day-select">
+              <span>Day (or Ideas Pool)</span>
+              <select id="sched-day-select" name="day_target"></select>
+            </label>
+            <label class="field" for="sched-slot-select">
+              <span>Time block</span>
+              <select id="sched-slot-select" name="time_slot">
+                <option value="morning">Morning</option>
+                <option value="afternoon">Afternoon</option>
+                <option value="evening">Evening</option>
+                <option value="dinner">Dinner</option>
+                <option value="anytime" selected>Anytime</option>
+              </select>
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field" for="sched-start-input">
+              <span>Start time</span>
+              <input id="sched-start-input" name="start_time" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="field" for="sched-end-input">
+              <span>End time (optional)</span>
+              <input id="sched-end-input" name="end_time" type="time" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field" for="sched-category-select">
+              <span>Category</span>
+              <select id="sched-category-select" name="category">
+                <option value="sight">Sight</option>
+                <option value="food">Food / Restaurant</option>
+                <option value="coffee">Coffee / Bakery</option>
+                <option value="experience">Experience / Tour</option>
+                <option value="day_trip">Day Trip</option>
+                <option value="nightlife">Drinks / Nightlife</option>
+                <option value="shopping">Shopping</option>
+                <option value="transit">Transit</option>
+              </select>
+            </label>
+            <label class="field" for="sched-status-select">
+              <span>Reservation</span>
+              <select id="sched-status-select" name="booking_status">
+                <option value="idea">Idea</option>
+                <option value="to_book">Need to Book</option>
+                <option value="booked">Booked</option>
+              </select>
+            </label>
+          </div>
+          <div class="field-row">
+            <label class="field" for="sched-loc-input">
+              <span>Venue / neighborhood</span>
+              <input id="sched-loc-input" name="location_name" type="text" maxlength="120" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <label class="field" for="sched-addr-input">
+              <span>Address</span>
+              <input id="sched-addr-input" name="address" type="text" maxlength="220" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+          </div>
+          <div class="field-row three">
+            <label class="field" for="sched-conf-input">
+              <span>Confirmation code</span>
+              <input id="sched-conf-input" name="confirmation_code" type="text" maxlength="80" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </label>
+            <div class="field">
+              <span>Est. cost</span>
+              <div class="cost-currency-row">
+                <input id="sched-cost-input" name="estimated_cost" type="number" step="any" min="0" aria-label="Estimated cost" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                <select id="sched-currency-select" name="currency" class="currency-select" aria-label="Currency">
+                  <option value="USD">USD</option>
+                  <option value="EUR">EUR</option>
+                  <option value="GBP">GBP</option>
+                  <option value="JPY">JPY</option>
+                  <option value="CAD">CAD</option>
+                  <option value="AUD">AUD</option>
+                  <option value="CHF">CHF</option>
+                  <option value="MXN">MXN</option>
+                  <option value="THB">THB</option>
+                  <option value="KRW">KRW</option>
+                  <option value="SGD">SGD</option>
+                  <option value="NZD">NZD</option>
+                </select>
+              </div>
+            </div>
+            <label class="field" for="sched-attach-select">
+              <span>Attachment</span>
+              <select id="sched-attach-select" name="attachment_filename"></select>
+            </label>
+          </div>
+          <label class="field" for="sched-url-input">
+            <span>Booking / reference link</span>
+            <input id="sched-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          </label>
+          <label class="field" for="sched-notes-input">
+            <span>Notes</span>
+            <textarea id="sched-notes-input" name="notes" rows="2" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
           </label>
         </div>
-        <label class="field" for="sched-url-input">
-          <span>Booking / reference link</span>
-          <input id="sched-url-input" name="booking_url" type="url" placeholder="https://..." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-        </label>
-        <label class="field" for="sched-notes-input">
-          <span>Notes</span>
-          <textarea id="sched-notes-input" name="notes" rows="2" maxlength="400" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-        </label>
       </div>
-
-      <div class="dialog-actions">
-        <button type="submit" value="cancel" class="ghost-btn" formnovalidate>Cancel</button>
-        <button id="sched-extract-text-btn" type="button" class="primary-btn btn-ai">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="cancel" class="btn btn-ghost" formnovalidate>Cancel</button>
+        <button id="sched-extract-text-btn" type="button" class="btn btn-primary btn-ai">
+          <tb-icon name="robot"></tb-icon>
           <span>Extract &amp; Fill</span>
         </button>
-        <button id="sched-submit-btn" type="submit" value="save" class="primary-btn" hidden>Save Item</button>
+        <button id="sched-submit-btn" type="submit" value="save" class="btn btn-primary" hidden>Save Item</button>
       </div>
     </form>
   </dialog>
 
   <!-- Admin Usage Dialog -->
-  <dialog id="usage-dialog" closedby="any" aria-labelledby="usage-dialog-title">
-    <h1 id="usage-dialog-title">Monthly API Usage</h1>
-    <div id="usage-table-wrap" class="usage-table-wrap"></div>
-    <form method="dialog" class="dialog-actions" autocomplete="off">
-      <button type="submit" value="close" class="primary-btn" autofocus>Close</button>
-    </form>
-  </dialog>
-
-  <!-- Native Keyboard Shortcuts Dialog -->
-  <dialog id="shortcuts-dialog" class="modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="shortcuts-dialog-header">
-      <h1 id="shortcuts-dialog-title">Keyboard Shortcuts</h1>
-      <form method="dialog" autocomplete="off">
-        <button type="submit" value="close" class="btn-icon" aria-label="Close keyboard shortcuts" autofocus>
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <dialog id="usage-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="usage-dialog-title">
+    <form class="tb-dialog-shell" method="dialog" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="usage-dialog-title" class="tb-dialog-title">Monthly API Usage</h2>
+        <button type="submit" value="close" class="btn-icon" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
-      </form>
-    </div>
-    <dl class="shortcuts-list">
-      <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd>+<kbd>B</kbd></dt><dd>Toggle sidebar</dd></div>
-      <div><dt><kbd>/</kbd></dt><dd>Focus chat composer</dd></div>
-      <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch trip stage</dd></div>
-      <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / popover / split</dd></div>
-      <div><dt><kbd>?</kbd></dt><dd>Toggle this shortcuts guide</dd></div>
-    </dl>
-    <form method="dialog" autocomplete="off" class="dialog-actions">
-      <button type="submit" value="close" class="primary-btn">Done</button>
-    </form>
-  </dialog>
-
-  <!-- Native Confirmation Modal (§5.3) -->
-  <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
-    <form method="dialog" autocomplete="off" class="suite-dialog-form">
-      <h1 id="confirm-dialog-title" class="suite-dialog-title">Confirm action</h1>
-      <p id="confirm-dialog-body" class="suite-dialog-body"></p>
-      <div class="suite-dialog-actions">
-        <button id="confirm-dialog-cancel" type="submit" value="cancel" class="ghost-btn" autofocus>Cancel</button>
-        <button id="confirm-dialog-ok" type="submit" value="confirm" class="primary-btn">Confirm</button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="usage-table-wrap" class="usage-table-wrap"></div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="submit" value="close" class="btn btn-primary" autofocus>Close</button>
       </div>
     </form>
   </dialog>
 
-  <!-- 5-Second Undo Toast Region (§5.4) -->
-  <div id="toast-region" class="toast-region" role="region" aria-label="Notifications"></div>
-  <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
-
-  <script type="module" src="/static/app.js?v=17"></script>
+  <tb-toast-host id="toast-host"></tb-toast-host>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

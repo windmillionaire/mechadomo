@@ -1,13 +1,15 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 import logging
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
-from fastapi.responses import FileResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ConfigDict
 
 from portal.auth import (
@@ -26,6 +28,7 @@ from portal.feedback_store import (
 )
 from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError, _compute_etag
 from portal.vm import GCEVMController, VMController, probe_health_urls
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, toolbox_ui_head_tags
 
 logger = logging.getLogger("wake_hub.portal")
 
@@ -42,6 +45,41 @@ CSP_HEADER = (
     "form-action 'self'; "
     "frame-ancestors 'none'"
 )
+
+
+_IMPORTMAP_RE = re.compile(r'<script type="importmap">([\s\S]*?)</script>')
+
+
+def _csp_header_for_head(head_tags: str) -> str:
+    match = _IMPORTMAP_RE.search(head_tags)
+    if not match:
+        return CSP_HEADER
+    digest = base64.b64encode(hashlib.sha256(match.group(1).encode("utf-8")).digest()).decode("ascii")
+    return CSP_HEADER.replace(
+        "script-src 'self' ",
+        f"script-src 'self' 'sha256-{digest}' ",
+        1,
+    )
+
+
+def _render_portal_html(filename: str, static_url: Callable[[str], str]) -> HTMLResponse:
+    head_tags = toolbox_ui_head_tags(None, include_advisor=False, include_importmap=True)
+    raw = (STATIC_DIR / filename).read_text(encoding="utf-8")
+    rendered = raw.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+    rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+    rendered = rendered.replace('href="/static/icon.svg"', f'href="{static_url("icon.svg")}"')
+    for script_name in ("app.js", "admin.js", "feedback.js"):
+        rendered = rendered.replace(
+            f'src="/static/{script_name}"',
+            f'src="{static_url(script_name)}"',
+        )
+    return HTMLResponse(
+        content=rendered,
+        headers={
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": _csp_header_for_head(head_tags),
+        },
+    )
 
 
 class GoogleAuthRequest(BaseModel):
@@ -113,7 +151,8 @@ def create_app(
     signer = SessionSigner(cfg.app_secret_key)
 
     app = FastAPI(title=cfg.hub_title, docs_url=None, redoc_url=None)
-    app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -190,29 +229,25 @@ def create_app(
     def healthz() -> dict[str, bool]:
         return {"ok": True}
 
-    @app.get("/")
-    def index_page() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "index.html",
-            media_type="text/html; charset=utf-8",
-            headers={"Cache-Control": "no-store"},
+    @app.get("/favicon.ico", include_in_schema=False)
+    def favicon() -> Response:
+        return Response(
+            content=(STATIC_DIR / "icon.svg").read_bytes(),
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=86400"},
         )
+
+    @app.get("/")
+    def index_page() -> HTMLResponse:
+        return _render_portal_html("index.html", static_url)
 
     @app.get("/admin")
-    def admin_page() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "admin.html",
-            media_type="text/html; charset=utf-8",
-            headers={"Cache-Control": "no-store"},
-        )
+    def admin_page() -> HTMLResponse:
+        return _render_portal_html("admin.html", static_url)
 
     @app.get("/feedback")
-    def feedback_page() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "feedback.html",
-            media_type="text/html; charset=utf-8",
-            headers={"Cache-Control": "no-store"},
-        )
+    def feedback_page() -> HTMLResponse:
+        return _render_portal_html("feedback.html", static_url)
 
     @app.get("/api/public-config")
     def public_config() -> dict[str, Any]:

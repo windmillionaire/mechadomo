@@ -1,9 +1,344 @@
 from __future__ import annotations
 
+import json
+import time
+from collections.abc import AsyncIterator
 from pathlib import Path
+from typing import Any
 
-from toolbox_core.testing import assert_ux_and_autofill_hygiene
+import pytest
+from fastapi.testclient import TestClient
+
+from app.agent_runner import LearnAgentRunner
+from app.config import Settings
+from app.db import Database
+from app.main import create_learn_app
+from toolbox_core.testing import assert_toolbox_app_contract
+from toolbox_core.ui import get_ui_version_hash
+
+APP_DIR = Path(__file__).resolve().parents[1]
 
 
-def test_static_html_disables_autofill_on_non_auth_forms() -> None:
-    assert_ux_and_autofill_hygiene(Path(__file__).resolve().parents[1], check_close_buttons=True)
+def _make_settings(tmp_path: Path) -> Settings:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    return Settings(
+        root_dir=tmp_path,
+        data_dir=data_dir,
+        app_origin="http://127.0.0.1:8190",
+        artifact_origin="http://127.0.0.1:8191",
+        wake_origin="https://wake.example.com",
+        google_oauth_client_id="test-client-id.apps.googleusercontent.com",
+        app_secret_key="learn-contract-test-secret-key-0123456789abcdef",
+        admin_emails=frozenset({"admin@example.com"}),
+        member_emails=frozenset(),
+        gemini_api_key="",
+        youtube_api_key="",
+        fast_model="gemini-helium",
+        lesson_model="gemini-helium",
+        image_model="gemini-nano-banana-3",
+        member_default_model="auto",
+        member_default_effort="high",
+        admin_default_model="auto",
+        admin_default_effort="high",
+        member_monthly_token_limit=0,
+        admin_gemini_dir=tmp_path / "admin-gemini",
+        agent_image="study-agent:latest",
+        sandbox_network="study_sandbox_net",
+        activity_touch_path=tmp_path / "last-active",
+        dev_bypass_email="admin@example.com",
+        allowlist_file=tmp_path / "allowlist.json",
+        base_domain="example.com",
+    )
+
+
+def test_learn_full_13_point_toolbox_contract() -> None:
+    assert_toolbox_app_contract(
+        APP_DIR,
+        app_key="learn",
+        strict_ui_chassis=True,
+        require_advisor=True,
+        require_pwa=True,
+        require_feedback=True,
+        allow_manual_v=False,
+    )
+
+
+def test_learn_shared_ui_chassis_static_versioning_and_sw(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_learn_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8190")
+
+    ui_hash = get_ui_version_hash()
+
+    # 1. Shared UI chassis assets serve 200 with immutable cache headers
+    for asset in ("tokens.css", "base.css", "components.css", "advisor.css", "icons.svg", "ui.js"):
+        resp = client.get(f"/_toolbox/ui/v/{ui_hash}/{asset}")
+        assert resp.status_code == 200, f"Expected 200 for {asset}"
+        assert "immutable" in resp.headers.get("cache-control", "")
+
+    # 2. Index HTML injects toolbox-ui-base, Orchid accent, importmap, and hashed static URLs (zero ?v=)
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    html = index_resp.text
+    assert f'content="/_toolbox/ui/v/{ui_hash}"' in html
+    assert "#7c2d8f" in html and "#df9bf0" in html
+    assert '<script type="importmap">' in html
+    assert '"toolbox-ui"' in html
+    assert "/static/v/" in html
+    assert "?v=" not in html
+
+    # Extract hashed app static URLs from rendered HTML and verify immutable caching
+    import re
+
+    match_css = re.search(r'href="(/static/v/[0-9a-f]+/styles\.css)"', html)
+    match_js = re.search(r'src="(/static/v/[0-9a-f]+/app\.js)"', html)
+    assert match_css is not None and match_js is not None
+    for url in (match_css.group(1), match_js.group(1)):
+        r = client.get(url)
+        assert r.status_code == 200
+        assert "immutable" in r.headers.get("cache-control", "")
+
+    # 3. Generated /sw.js uses shared sw-runtime.js and preserves Learn offline media & lesson caching
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    sw_js = sw_resp.text
+    assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in sw_js
+    assert "learn-media-v1" in sw_js
+    assert "X-Learn-Offline-Cache" in sw_js
+    assert "CLEAR_USER_CACHES" in sw_js
+
+
+def test_learn_strict_401_bootstrap_and_agent_runner_feedback(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_learn_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8190")
+
+    # Unauthenticated bootstrap routes MUST return strict 401 and never leak suite
+    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        r = client.get(endpoint)
+        assert r.status_code == 401
+        assert "suite" not in r.text
+
+    # Unauthenticated /api/public-config returns safe client config only
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    pub_json = pub.json()
+    assert pub_json["google_oauth_client_id"] == cfg.google_oauth_client_id
+    assert pub_json["dev_bypass_enabled"] is True
+    assert "user" not in pub_json and "suite" not in pub_json
+
+    # Authenticated /api/bootstrap returns canonical envelope
+    assert client.post("/api/auth/dev-login").status_code == 200
+    boot = client.get("/api/bootstrap")
+    assert boot.status_code == 200
+    data = boot.json()
+    assert data["authenticated"] is True
+    assert data["user"]["email"] == "admin@example.com"
+    assert "suite" in data
+    assert "capabilities" in data
+    assert data["ui_version"] == get_ui_version_hash()
+
+    # LearnAgentRunner restores toolbox-feedback, custom_prompt.md, and manifest wiring
+    runner = LearnAgentRunner(cfg)
+    assert runner.enable_feedback is True
+    assert runner.inject_custom_prompt is True
+    assert runner.write_manifest is True
+    assert runner.proposal_fence_tag == "learn-proposal"
+
+
+def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import app.learn_ai as learn_ai_mod
+    import app.main as main_mod
+
+    cfg = _make_settings(tmp_path)
+
+    class _FakeRunner(LearnAgentRunner):
+        async def stream_turn(self, **_kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+            # Emit 3 proposals (including one omitting "title" to verify title synthesis)
+            yield {"type": "status", "status": "running", "message": "Thinking..."}
+            yield {"type": "text_delta", "text": "Here are two flashcards and a book recommendation."}
+            raw = (
+                "Here are two flashcards and a book recommendation.\n\n"
+                "```learn-proposal\n"
+                + json.dumps(
+                    {
+                        "action": "add_card",
+                        "summary": "Core principle of Noether's theorem",
+                        "payload": {
+                            "front": "What does Noether's theorem connect?",
+                            "back": "Every differentiable symmetry corresponds to a conservation law.",
+                            "hint": "Symmetry -> Conservation",
+                        },
+                    }
+                )
+                + "\n```\n\n"
+                "```learn-proposal\n"
+                + json.dumps(
+                    {
+                        "title": "Save Ways of Seeing",
+                        "action": "save_shelf_item",
+                        "summary": "Classic art criticism essay",
+                        "payload": {
+                            "kind": "book",
+                            "title": "Ways of Seeing",
+                            "creator": "John Berger",
+                            "why": "Sharp framing analysis",
+                        },
+                    }
+                )
+                + "\n```\n\n"
+                "```learn-proposal\n"
+                + json.dumps(
+                    {
+                        "title": "Branch into Parmigianino",
+                        "action": "branch_lesson",
+                        "summary": "Explore court patronage in Parma",
+                        "payload": {
+                            "title": "Parmigianino",
+                            "domain_key": "art",
+                        },
+                    }
+                )
+                + "\n```"
+            )
+            from toolbox_core.proposals import extract_proposals_from_text
+
+            clean, props, malformed = extract_proposals_from_text(raw, "learn-proposal")
+            yield {"type": "proposals", "items": props, "malformed": malformed, "count": len(props)}
+            yield {
+                "type": "done",
+                "clean_text": clean,
+                "content": clean,
+                "raw_text": raw,
+                "proposals": props,
+                "malformed_proposals": malformed,
+                "conversation_id": "conv_test_1",
+                "model": "gemini-helium-medium",
+                "auth_mode": "subscription",
+                "steps": [],
+                "usage": {},
+            }
+
+    app = create_learn_app(cfg, proposal_undo_window_seconds=10.0, agent_runner=_FakeRunner(cfg))
+    client = TestClient(app, base_url="http://127.0.0.1:8190")
+    assert client.post("/api/auth/dev").status_code == 200
+
+    lsn = client.post("/api/lessons", json={"topic": "Noether's Theorem", "domain_key": "physics"}).json()["lesson"]
+    thread = client.post("/api/advisor/threads", json={"lesson_id": lsn["id"], "title": "Physics"}).json()["thread"]
+
+    # 1. Stream chat turn and verify clean prose + structured proposals persisted in DB (zero raw fences)
+    with client.stream(
+        "POST",
+        f"/api/advisor/threads/{thread['id']}/chat",
+        json={"message": "Give me cards, a book, and a branch", "lesson_id": lsn["id"]},
+    ) as resp:
+        assert resp.status_code == 200
+        body = "".join(resp.iter_text())
+    assert '"type": "done"' in body
+
+    fetched = client.get(f"/api/advisor/threads/{thread['id']}").json()["thread"]
+    assistant_msgs = [m for m in fetched["messages"] if m["role"] == "assistant"]
+    assert len(assistant_msgs) == 1
+    msg = assistant_msgs[0]
+    assert "```learn-proposal" not in msg["content"]
+    assert len(msg["proposals"]) == 3
+    p_card, p_shelf, p_branch = msg["proposals"]
+    assert p_card["title"]  # synthesized automatically even when omitted by LLM
+    assert p_card["status"] == "pending"
+
+    # 2. Batch Apply card + shelf, verify both created and persisted as "applied"
+    batch_res = client.post(
+        "/api/advisor/proposals/batch-apply",
+        json={"proposal_ids": [p_card["id"], p_shelf["id"]], "lesson_id": lsn["id"]},
+    )
+    assert batch_res.status_code == 200
+    assert batch_res.json()["count"] == 2
+    assert len(client.get("/api/cards").json()["cards"]) == 1
+    assert len(client.get("/api/shelf").json()["items"]) == 1
+
+    # 3. Compensating Undo within 10s deletes both the created card and shelf item
+    undo_card = client.post(f"/api/advisor/proposals/{p_card['id']}/undo")
+    assert undo_card.status_code == 200
+    assert undo_card.json()["proposal"]["status"] == "undone"
+    assert client.get("/api/cards").json()["cards"] == []
+
+    undo_shelf = client.post(f"/api/advisor/proposals/{p_shelf['id']}/undo")
+    assert undo_shelf.status_code == 200
+    assert undo_shelf.json()["proposal"]["status"] == "undone"
+    assert client.get("/api/shelf").json()["items"] == []
+
+    # 4. Dismiss remaining branch proposal and verify persisted status
+    dis = client.post("/api/advisor/proposals/dismiss", json={"proposal_id": p_branch["id"]})
+    assert dis.status_code == 200
+    assert dis.json()["count"] == 1
+    reloaded = client.get(f"/api/advisor/threads/{thread['id']}").json()["thread"]
+    statuses = {p["id"]: p["status"] for p in reloaded["messages"][-1]["proposals"]}
+    assert statuses[p_card["id"]] == "undone"
+    assert statuses[p_shelf["id"]] == "undone"
+    assert statuses[p_branch["id"]] == "dismissed"
+
+    # 5. Apply + Undo for generate_illustration
+    fake_png = b"\x89PNG\r\n\x1a\nfake-image-bytes"
+    monkeypatch.setattr(
+        learn_ai_mod,
+        "generate_static_illustration",
+        lambda *_a, **_kw: (fake_png, "image/png", "Test diagram", {}, "gemini-image"),
+    )
+    monkeypatch.setattr(
+        main_mod,
+        "generate_static_illustration",
+        lambda *_a, **_kw: (fake_png, "image/png", "Test diagram", {}, "gemini-image"),
+    )
+    gen_res = client.post(
+        "/api/proposals/apply",
+        json={
+            "action": "generate_illustration",
+            "lesson_id": lsn["id"],
+            "payload": {"prompt": "Symmetry diagram", "style": "diagram"},
+        },
+    )
+    assert gen_res.status_code == 200
+    gen_body = gen_res.json()
+    assert gen_body["undoable"] is True
+    gen_pid = gen_body["proposal"]["id"]
+    media_url = gen_body["media"]["url"]
+    assert client.get(media_url).status_code == 200
+
+    undo_gen = client.post(f"/api/advisor/proposals/{gen_pid}/undo")
+    assert undo_gen.status_code == 200
+    assert undo_gen.json()["proposal"]["status"] == "undone"
+    assert client.get(media_url).status_code == 404
+
+    # 6. Expired Undo window returns 409
+    short_app = create_learn_app(cfg, proposal_undo_window_seconds=0.05)
+    short_client = TestClient(short_app, base_url="http://127.0.0.1:8190")
+    assert short_client.post("/api/auth/dev").status_code == 200
+    applied_short = short_client.post(
+        "/api/proposals/apply",
+        json={
+            "action": "add_card",
+            "payload": {"front": "Short window Q", "back": "Short window A"},
+        },
+    ).json()
+    time.sleep(0.08)
+    expired = short_client.post(f"/api/advisor/proposals/{applied_short['proposal']['id']}/undo")
+    assert expired.status_code == 409
+
+    # 7. Legacy DB rows containing raw learn-proposal markdown fences normalize cleanly on read
+    db = Database(cfg.db_path)
+    user_id = client.get("/api/bootstrap").json()["user"]["id"]
+    legacy_raw = (
+        "Legacy text.\n```learn-proposal\n"
+        '{"action": "add_card", "payload": {"front": "Legacy Q", "back": "Legacy A"}}\n```'
+    )
+    db.add_advisor_message(user_id, thread["id"], role="assistant", content=legacy_raw)
+    migrated_thread = client.get(f"/api/advisor/threads/{thread['id']}").json()["thread"]
+    legacy_msg = migrated_thread["messages"][-1]
+    assert "```learn-proposal" not in legacy_msg["content"]
+    assert len(legacy_msg["proposals"]) == 1
+    assert legacy_msg["proposals"][0]["title"]

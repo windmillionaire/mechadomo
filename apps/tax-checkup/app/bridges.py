@@ -1,81 +1,52 @@
+"""Read-only localhost bridge integration for Tax Checkup via toolbox_core.BridgeHub."""
+
 from __future__ import annotations
 
 from typing import Any
 
 from app.config import Settings
-from toolbox_core.bridges import fetch_internal_bridge
+from toolbox_core.bridges import BridgeHub, BridgeSpec
+
+TAX_BRIDGE_SPECS: tuple[BridgeSpec, ...] = (
+    BridgeSpec(
+        from_app="portfolio",
+        url_env="PORTFOLIO_BRIDGE_URL",
+        token_env="PORTFOLIO_BRIDGE_TOKEN",
+        name="Portfolio Planner",
+    ),
+    BridgeSpec(
+        from_app="giving",
+        url_env="GIVING_BRIDGE_URL",
+        token_env="GIVING_BRIDGE_TOKEN",
+        name="Giving Planner",
+    ),
+    BridgeSpec(
+        from_app="spending",
+        url_env="SPENDING_BRIDGE_URL",
+        token_env="SPENDING_BRIDGE_TOKEN",
+        name="Spending Tracker",
+    ),
+)
 
 
-def _fetch_bridge(
-    *,
-    name: str,
-    url: str,
-    token: str,
-    email: str,
-    tax_year: int | None = None,
-) -> dict[str, Any]:
-    clean_url = (url or "").strip()
-    clean_tok = (token or "").strip()
-    if not clean_url or not clean_tok:
-        return {
-            "name": name,
-            "configured": False,
-            "connected": False,
-            "found": False,
-            "reason": f"{name} bridge is not configured.",
-        }
-
-    params: dict[str, Any] = {"email": email.strip().lower()}
-    if tax_year is not None:
-        params["tax_year"] = int(tax_year)
-
-    data = fetch_internal_bridge(
-        clean_url,
-        clean_tok,
-        params=params,
+def create_bridge_hub(settings: Settings) -> BridgeHub:
+    """Create a BridgeHub wired to Tax Checkup's resolved Settings (no ambient env leaks)."""
+    return BridgeHub(
+        "tax",
+        settings=settings,
+        env={},
+        bridge_specs=TAX_BRIDGE_SPECS,
         timeout=2.5,
     )
-    if data is None:
-        return {
-            "name": name,
-            "configured": True,
-            "connected": False,
-            "found": False,
-            "reason": f"{name} is currently unreachable.",
-        }
-    if not data.get("found"):
-        return {
-            "name": name,
-            "configured": True,
-            "connected": True,
-            "found": False,
-            "reason": f"No matching user data found in {name} yet.",
-        }
-    return {"name": name, "configured": True, "connected": True, "found": True, **data}
 
 
 def fetch_all_bridges(settings: Settings, email: str, tax_year: int) -> dict[str, dict[str, Any]]:
-    """Read-only localhost fetch of sibling Portfolio, Giving, and Spending summaries."""
-    return {
-        "portfolio": _fetch_bridge(
-            name="Portfolio Planner",
-            url=settings.portfolio_bridge_url,
-            token=settings.portfolio_bridge_token,
-            email=email,
-            tax_year=None,
-        ),
-        "giving": _fetch_bridge(
-            name="Giving Planner",
-            url=settings.giving_bridge_url,
-            token=settings.giving_bridge_token,
-            email=email,
-            tax_year=tax_year,
-        ),
-        "spending": _fetch_bridge(
-            name="Spending Tracker",
-            url=settings.spending_bridge_url,
-            token=settings.spending_bridge_token,
-            email=email,
-            tax_year=tax_year,
-        ),
-    }
+    """Concurrently fetch read-only sibling Portfolio, Giving, and Spending summaries."""
+    hub = create_bridge_hub(settings)
+    return hub.fetch_all(
+        email=email,
+        params_by_app={
+            "giving": {"tax_year": int(tax_year)},
+            "spending": {"tax_year": int(tax_year)},
+        },
+    )

@@ -1,29 +1,25 @@
 from __future__ import annotations
 
-import base64
 import json
 import logging
 import re
 from datetime import date
 from typing import Any
 
-import requests
-
 from app.config import Settings
+from toolbox_core.gemini_extract import (
+    DEFAULT_GEMINI_MODEL,
+    DEFAULT_MAX_MEDIA_BYTES,
+    SUPPORTED_MEDIA_MIMES,
+    ExtractionError,
+    extract_structured_json,
+)
 
 logger = logging.getLogger("travel_planner.extractor")
 
-HELIUM_MODEL = "gemini-helium"
-GEMINI_API_BASE = "https://generativelanguage.googleapis.com/v1beta/models"
-MAX_EXTRACT_BYTES = 12 * 1024 * 1024
-
-SUPPORTED_EXTRACT_MIMES: frozenset[str] = frozenset({
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/gif",
-    "application/pdf",
-})
+HELIUM_MODEL = DEFAULT_GEMINI_MODEL
+MAX_EXTRACT_BYTES = DEFAULT_MAX_MEDIA_BYTES
+SUPPORTED_EXTRACT_MIMES: frozenset[str] = SUPPORTED_MEDIA_MIMES
 
 VALID_TIME_SLOTS: frozenset[str] = frozenset({"morning", "afternoon", "evening", "dinner", "anytime"})
 VALID_CATEGORIES: frozenset[str] = frozenset({
@@ -199,10 +195,6 @@ OPTION_RESPONSE_SCHEMA: dict[str, Any] = {
     },
     "required": ["title", "subtitle", "notes"],
 }
-
-
-class ExtractionError(RuntimeError):
-    """Raised when screenshot/PDF booking extraction fails."""
 
 
 def _normalize_date_iso(raw: Any) -> str:
@@ -627,7 +619,7 @@ Rules:
 
 
 class GeminiBookingExtractor:
-    """Direct multimodal Gemini Helium extractor for booking screenshots & confirmation PDFs."""
+    """Multimodal Gemini Helium extractor backed by ``toolbox_core.gemini_extract``."""
 
     def __init__(
         self,
@@ -639,83 +631,6 @@ class GeminiBookingExtractor:
         self.settings = settings
         self.model = model
         self.timeout_seconds = timeout_seconds
-
-    def _call_helium_json(
-        self,
-        *,
-        parts: list[dict[str, Any]],
-        schema: dict[str, Any],
-        empty_error_msg: str,
-        parse_error_msg: str,
-    ) -> tuple[Any, dict[str, int]]:
-        api_key = self.settings.gemini_api_key.strip()
-        if not api_key:
-            raise ExtractionError("GEMINI_API_KEY is not configured on the server.")
-
-        payload = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": parts,
-                }
-            ],
-            "generationConfig": {
-                "responseMimeType": "application/json",
-                "responseSchema": schema,
-                "temperature": 0.1,
-                "thinkingConfig": {"thinkingLevel": "LOW"},
-            },
-        }
-
-        url = f"{GEMINI_API_BASE}/{self.model}:generateContent"
-        try:
-            resp = requests.post(
-                url,
-                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=payload,
-                timeout=self.timeout_seconds,
-            )
-        except requests.RequestException as exc:
-            logger.warning("Gemini Helium extraction request failed: %s", exc)
-            raise ExtractionError("Could not reach Gemini Helium right now. Please try again.") from exc
-
-        if not resp.ok:
-            detail = ""
-            try:
-                err_obj = resp.json().get("error") or {}
-                detail = str(err_obj.get("message") or "").strip()
-            except ValueError:
-                detail = resp.text.strip()[:200]
-            logger.warning("Gemini Helium returned %s: %s", resp.status_code, detail)
-            raise ExtractionError(detail or f"Gemini Helium extraction failed (HTTP {resp.status_code}).")
-
-        try:
-            body = resp.json()
-            candidates = body.get("candidates") or []
-            resp_parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-            text_part = ""
-            for part in resp_parts:
-                if not isinstance(part, dict) or part.get("thought"):
-                    continue
-                if isinstance(part.get("text"), str) and part["text"].strip():
-                    text_part = part["text"].strip()
-                    break
-            if not text_part:
-                raise ExtractionError(empty_error_msg)
-            parsed = json.loads(text_part)
-        except ExtractionError:
-            raise
-        except (ValueError, KeyError, IndexError, TypeError) as exc:
-            logger.warning("Failed to parse Gemini Helium JSON: %s", exc)
-            raise ExtractionError(parse_error_msg) from exc
-
-        raw_usage = body.get("usageMetadata") or {}
-        usage = {
-            "input_tokens": int(raw_usage.get("promptTokenCount") or 0),
-            "output_tokens": int(raw_usage.get("candidatesTokenCount") or 0),
-            "thinking_tokens": int(raw_usage.get("thoughtsTokenCount") or 0),
-        }
-        return parsed, usage
 
     def extract(
         self,
@@ -730,12 +645,16 @@ class GeminiBookingExtractor:
         if raw_bytes:
             if mime_type not in SUPPORTED_EXTRACT_MIMES:
                 raise ExtractionError(
-                    f"Unsupported file type '{mime_type}' for screenshot extraction. Use PNG, JPEG, WebP, GIF, HEIC, or PDF."
+                    f"Unsupported file type '{mime_type}' for screenshot extraction. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.",
+                    status_code=400,
                 )
             if len(raw_bytes) > MAX_EXTRACT_BYTES:
-                raise ExtractionError("File is too large for instant extraction (12 MiB max).")
+                raise ExtractionError(
+                    "File is too large for instant extraction (12 MiB max).",
+                    status_code=413,
+                )
         elif not clean_snippet:
-            raise ExtractionError("Paste a screenshot, PDF, or text snippet first.")
+            raise ExtractionError("Paste a screenshot, PDF, or text snippet first.", status_code=400)
 
         clean_target = target if target in {"decision", "option", "schedule"} else "schedule"
         if clean_target == "decision":
@@ -746,20 +665,16 @@ class GeminiBookingExtractor:
             schema = SCHEDULE_RESPONSE_SCHEMA
         prompt = _build_extraction_prompt(clean_target, trip_context)
 
-        parts: list[dict[str, Any]] = []
-        if raw_bytes:
-            encoded = base64.b64encode(raw_bytes).decode("ascii")
-            parts.append({"inline_data": {"mime_type": mime_type, "data": encoded}})
-        if clean_snippet:
-            parts.append({"text": f"{prompt}\n\nPasted travel snippet:\n{clean_snippet}"})
-        else:
-            parts.append({"text": prompt})
-
-        parsed, usage = self._call_helium_json(
-            parts=parts,
-            schema=schema,
-            empty_error_msg="Gemini Helium could not read booking details from that image.",
-            parse_error_msg="Could not parse structured booking details from screenshot.",
+        parsed = extract_structured_json(
+            api_key=self.settings.gemini_api_key,
+            system_prompt=prompt,
+            response_schema=schema,
+            text=f"Pasted travel snippet:\n{clean_snippet}" if clean_snippet else "",
+            media_bytes=raw_bytes or None,
+            mime_type=mime_type,
+            model=self.model,
+            timeout=self.timeout_seconds,
+            max_bytes=MAX_EXTRACT_BYTES,
         )
 
         if clean_target == "decision":
@@ -771,7 +686,7 @@ class GeminiBookingExtractor:
         return {
             "extracted": normalized,
             "model": self.model,
-            "usage": usage,
+            "usage": {},
         }
 
     def prefill_decision(
@@ -793,11 +708,16 @@ class GeminiBookingExtractor:
             title_hint=title_hint,
             summary_hint=summary_hint,
         )
-        parsed, usage = self._call_helium_json(
-            parts=[{"text": prompt}],
-            schema=DECISION_PREFILL_RESPONSE_SCHEMA,
-            empty_error_msg="Gemini Helium could not synthesize trip decision details.",
-            parse_error_msg="Could not parse structured trip decision details from Gemini Helium.",
+        parsed = extract_structured_json(
+            api_key=self.settings.gemini_api_key,
+            system_prompt=(
+                "Pre-fill the Save Trip Decision form using ONLY already-decided facts from the "
+                "provided trip context. Never fabricate confirmation codes, URLs, prices, addresses, or dates."
+            ),
+            response_schema=DECISION_PREFILL_RESPONSE_SCHEMA,
+            text=prompt,
+            model=self.model,
+            timeout=self.timeout_seconds,
         )
         valid_uploads = {
             str(u.get("filename"))
@@ -812,5 +732,5 @@ class GeminiBookingExtractor:
         return {
             "prefill": normalized,
             "model": self.model,
-            "usage": usage,
+            "usage": {},
         }

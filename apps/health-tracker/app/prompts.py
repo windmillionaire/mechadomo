@@ -1,12 +1,8 @@
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
 from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
-
-_PROPOSAL_FENCE_RE = re.compile(r"```health-proposal[ \t]*(?:\r?\n|(?=\{))(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 class StreamingProposalSanitizer(_CoreStreamingProposalSanitizer):
@@ -475,46 +471,11 @@ def build_weekly_review_prompt(
 
 def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]]]:
     """Strip fenced `health-proposal` blocks from assistant Markdown and return (clean_text, proposals)."""
+    from app.proposals import ALLOWED_HEALTH_PROPOSAL_ACTIONS, PROPOSAL_FENCE_TAG
+    from toolbox_core.proposals import extract_proposals_from_text
+
     if not text:
         return "", []
-    allowed_actions = {
-        "start_experiment",
-        "save_experiment_idea",
-        "save_protocol",
-        "graduate_intervention",
-        "update_intervention",
-        "add_doctor_question",
-        "update_health_notes",
-        "add_med_regimen",
-        "log_checkin_items",
-        "set_nudge",
-    }
-    proposals: list[dict[str, Any]] = []
-
-    def _replace(match: re.Match[str]) -> str:
-        raw = match.group(1).strip()
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            return match.group(0)
-        items = obj if isinstance(obj, list) else [obj]
-        accepted = False
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            action = str(item.get("action") or "").strip()
-            if action not in allowed_actions:
-                continue
-            proposals.append(
-                {
-                    "action": action,
-                    "title": str(item.get("title") or action.replace("_", " ").title()).strip()[:160],
-                    "summary": str(item.get("summary") or "").strip()[:400],
-                    "payload": item.get("payload") if isinstance(item.get("payload"), dict) else {},
-                }
-            )
-            accepted = True
-        return "" if accepted else match.group(0)
-
-    cleaned = _PROPOSAL_FENCE_RE.sub(_replace, text).strip()
+    cleaned, raw_proposals, _malformed = extract_proposals_from_text(text, PROPOSAL_FENCE_TAG)
+    proposals = [p for p in raw_proposals if p.get("action") in ALLOWED_HEALTH_PROPOSAL_ACTIONS]
     return cleaned, proposals

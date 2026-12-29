@@ -6,7 +6,10 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-from pypdf import PdfReader
+try:
+    from pypdf import PdfReader
+except ImportError:  # pragma: no cover - optional when root venv lacks pypdf
+    PdfReader = None  # type: ignore[assignment]
 
 _RE_SSN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b")
 _RE_SSN_LABELED = re.compile(
@@ -136,21 +139,22 @@ def extract_pdf_text_bytes(raw_bytes: bytes, *, max_pages: int = 80) -> dict[str
     other_pages: list[str] = []
     all_pages: list[str] = []
     page_count = 0
-    try:
-        reader = PdfReader(BytesIO(raw_bytes))
-        page_count = len(reader.pages)
-        for idx, page in enumerate(reader.pages[:max_pages], start=1):
-            txt = (page.extract_text() or "").strip()
-            if not txt:
-                continue
-            block = f"--- PAGE {idx} ---\n{txt}"
-            all_pages.append(block)
-            if _PRIORITY_PAGE_RE.search(txt[:2000]):
-                priority_pages.append(block)
-            else:
-                other_pages.append(block)
-    except Exception:
-        all_pages = []
+    if PdfReader is not None:
+        try:
+            reader = PdfReader(BytesIO(raw_bytes))
+            page_count = len(reader.pages)
+            for idx, page in enumerate(reader.pages[:max_pages], start=1):
+                txt = (page.extract_text() or "").strip()
+                if not txt:
+                    continue
+                block = f"--- PAGE {idx} ---\n{txt}"
+                all_pages.append(block)
+                if _PRIORITY_PAGE_RE.search(txt[:2000]):
+                    priority_pages.append(block)
+                else:
+                    other_pages.append(block)
+        except Exception:
+            all_pages = []
 
     raw_ordered = "\n\n".join(priority_pages + other_pages) if priority_pages else "\n\n".join(all_pages)
     raw_text = raw_ordered.strip()

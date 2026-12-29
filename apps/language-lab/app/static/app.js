@@ -1,15 +1,36 @@
-import { renderMarkdown } from "/static/markdown.js?v=5";
 import {
+  attachAutofillPane,
   checkServerAwake,
-  clearPendingReviews,
-  enqueuePendingReview,
-  listPendingReviews,
-  removePendingReview,
-} from "/static/offline_queue.js?v=5";
+  closeDialog,
+  confirmDialog,
+  createOfflineQueue,
+  disableAutofill,
+  fetchBootstrap,
+  flushPendingUndoCommits,
+  initAdvisorDrawer,
+  initChatAutoScroll,
+  initChatComposer,
+  initGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  openDialog,
+  purgeOnSignOut,
+  renderLiveActivity,
+  renderMarkdown,
+  renderProposalBatchBar,
+  renderProposalCard,
+  renderTurnFooter,
+  sanitizeStreamingProposals,
+  showToast,
+  showUndoToast,
+  syncPendingProposalPlaceholder,
+  tbIcon,
+} from "toolbox-ui";
 
 const $ = (id) => document.getElementById(id);
-const darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
-const mobileMedia = window.matchMedia("(max-width: 960px)");
+const PROPOSAL_FENCE = "language-proposal";
+
+const reviewQueue = createOfflineQueue("language-lab-offline-v2", "pending_reviews");
 
 const INTELLIGIBILITY_META = {
   clear_natural: { label: "Clear & Natural", cls: "pill-ok" },
@@ -27,9 +48,6 @@ const state = {
   suite: null,
   capabilities: {},
   activeTab: "review",
-  advisorOpen: false,
-  advisorWidthPx: 480,
-  gsiInitialized: false,
   // Review state
   reviewDeckFilter: "",
   reviewQueue: null,
@@ -54,7 +72,6 @@ const state = {
   troubleSpots: [],
   activeDrill: null,
   freeSpeakMode: false,
-  lastSpeakResult: null,
   speakEvalSeq: 0,
   // Decks state
   allCards: [],
@@ -69,44 +86,32 @@ const state = {
   recorder: null,
   recorderKey: "",
   recorderCancel: null,
-  // Undo toast
-  toastTimer: null,
-  pendingDeletes: [],
 };
 
-// ── Autofill-Safe Dynamic Element Helper & Shared UI Icons ──
-function applyNoAutofill(el) {
-  el.setAttribute("autocomplete", "off");
-  el.setAttribute("data-1p-ignore", "true");
-  el.setAttribute("data-lpignore", "true");
-  el.setAttribute("data-bwignore", "true");
-  el.setAttribute("data-form-type", "other");
-  return el;
+let _gsiCtrl = null;
+let _advisorDrawer = null;
+let _chatAutoScroll = null;
+let _chatComposer = null;
+let _cardAutofillCtrl = null;
+let _drillAutofillCtrl = null;
+let _shortcutsCtrl = null;
+let _extractedBatchCards = [];
+
+// ── UI Helpers ───────────────────────────────────────────────────────────────
+
+function setCountBadge(el, count) {
+  if (!el) return;
+  const span = el.querySelector("span");
+  if (span) span.textContent = String(count);
+  else el.textContent = String(count);
 }
 
-const UI_ICON_PATHS = {
-  close: "M4 4l8 8M12 4l-8 8",
-  external: "M5 11L11 5M6 5h5v5",
-};
-
-function makeUiIcon(kind, extraClass = "") {
-  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  const isSm = extraClass.split(/\s+/).includes("ui-icon-sm");
-  const size = isSm ? "12" : "14";
-  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
-  svg.setAttribute("width", size);
-  svg.setAttribute("height", size);
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const p = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  p.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS.close);
-  svg.append(p);
-  return svg;
+function setBtnLoading(btn, loading) {
+  if (!btn) return;
+  btn.dataset.loading = String(Boolean(loading));
+  btn.setAttribute("aria-busy", String(Boolean(loading)));
+  if (loading) btn.setAttribute("aria-disabled", "true");
+  else btn.removeAttribute("aria-disabled");
 }
 
 function setSelectValueWithFallback(selectEl, value) {
@@ -122,22 +127,8 @@ function setSelectValueWithFallback(selectEl, value) {
   selectEl.value = val;
 }
 
-function formatBytesShort(bytes) {
-  if (!bytes || bytes < 1024) return `${bytes || 0} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
+// ── Timezone & Plain-Date Helpers ────────────────────────────────────────────
 
-function announce(text) {
-  const el = $("live-announcer");
-  if (!el) return;
-  el.textContent = "";
-  window.setTimeout(() => {
-    el.textContent = text;
-  }, 40);
-}
-
-// ── Timezone & Plain-Date Helpers ──
 function detectClientTimezone() {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
@@ -170,7 +161,8 @@ function localPlainDateIso() {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
-// ── API Helper ──
+// ── API Helpers ──────────────────────────────────────────────────────────────
+
 async function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   const tz = detectClientTimezone();
@@ -183,8 +175,6 @@ async function apiFetch(url, options = {}) {
   const resp = await fetch(url, { credentials: "same-origin", ...options, headers });
   if (resp.status === 401 && !url.startsWith("/api/auth/")) {
     showAuthGate();
-    $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
-    initGoogleSignIn();
     throw new Error("Session expired. Please sign in again.");
   }
   return resp;
@@ -199,177 +189,16 @@ async function apiJson(url, options = {}) {
   return data;
 }
 
-// ── Dialog & Popover Progressive Fallbacks ──
-function installOverlayFallbacks() {
-  if (!("closedBy" in HTMLDialogElement.prototype)) {
-    const isOutside = (e, dialog) => {
-      const r = dialog.getBoundingClientRect();
-      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-    };
-    for (const dialog of document.querySelectorAll('dialog[closedby="any"]')) {
-      let downOutside = false;
-      dialog.addEventListener("pointerdown", (e) => {
-        downOutside = isOutside(e, dialog);
-      });
-      dialog.addEventListener("pointerup", (e) => {
-        if (downOutside && isOutside(e, dialog)) dialog.close();
-      });
-    }
-  }
+// ── Auth Gate & Live-Reactive Dark-Mode Google Sign-In ───────────────────────
 
-  for (const dialog of document.querySelectorAll("dialog")) {
-    dialog.addEventListener("close", () => {
-      dialog.returnValue = "";
-    });
-  }
-
-  const supportsPopover = Object.hasOwn(HTMLElement.prototype, "popover");
-  const supportsAnchor = CSS.supports("position-area: block-end");
-
-  function syncPopoverPos(btn, pop) {
-    if (!btn || !pop || supportsAnchor) return;
-    const rect = btn.getBoundingClientRect();
-    const top = Math.min(rect.bottom + 6, window.innerHeight - 120);
-    const right = Math.max(8, Math.round(window.innerWidth - rect.right));
-    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-right", `${right}px`);
-  }
-
-  const suiteBtn = $("suite-switcher-btn");
-  const suitePop = $("suite-switcher-popover");
-  if (suiteBtn && suitePop) {
-    suitePop.addEventListener("toggle", () => syncPopoverPos(suiteBtn, suitePop));
-    window.addEventListener("resize", () => syncPopoverPos(suiteBtn, suitePop), { passive: true });
-    if (!supportsPopover) {
-      suiteBtn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        suitePop.classList.toggle(":popover-open");
-        syncPopoverPos(suiteBtn, suitePop);
-      });
-      document.addEventListener("click", (e) => {
-        if (suitePop.classList.contains(":popover-open") && !suitePop.contains(e.target) && e.target !== suiteBtn) {
-          suitePop.classList.remove(":popover-open");
-        }
-      });
-    }
-  }
-
-  document.querySelectorAll("[data-close-dialog]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      const dlg = $(btn.dataset.closeDialog);
-      if (dlg?.open) dlg.close();
-    });
-  });
-}
-
-function showConfirmDialog(title, message, okLabel = "Confirm") {
-  return new Promise((resolve) => {
-    const dlg = $("confirm-dialog");
-    $("confirm-dialog-title").textContent = title;
-    $("confirm-dialog-message").textContent = message;
-    $("confirm-dialog-ok").textContent = okLabel;
-    const onClose = () => {
-      const val = dlg.returnValue;
-      dlg.returnValue = "";
-      resolve(val === "confirm");
-    };
-    dlg.addEventListener("close", onClose, { once: true });
-    dlg.showModal();
-  });
-}
-
-// ── 5-Second Undo Toast ──
-function hideToast() {
-  const toast = $("undo-toast");
-  if (!toast) return;
-  if (state.toastTimer) {
-    window.clearTimeout(state.toastTimer);
-    state.toastTimer = null;
-  }
-  if (typeof toast.hidePopover === "function") {
-    try {
-      toast.hidePopover();
-    } catch {
-      // ignore
-    }
-  } else {
-    toast.classList.remove(":popover-open");
-  }
-}
-
-function flushPendingDeletes() {
-  const batch = state.pendingDeletes.splice(0, state.pendingDeletes.length);
-  for (const item of batch) {
-    window.clearTimeout(item.timer);
-    item.commit();
-  }
-}
-
-function showToast(message, { undoFn = null, durationMs = 5000 } = {}) {
-  const toast = $("undo-toast");
-  const textEl = $("undo-toast-text");
-  const undoBtn = $("undo-toast-btn");
-  textEl.textContent = message;
-  undoBtn.hidden = !undoFn;
-  undoBtn.onclick = () => {
-    if (undoFn) undoFn();
-    hideToast();
-  };
-  if (typeof toast.showPopover === "function") {
-    try {
-      toast.showPopover();
-    } catch {
-      // ignore if already open
-    }
-  } else {
-    toast.classList.add(":popover-open");
-  }
-  if (state.toastTimer) window.clearTimeout(state.toastTimer);
-  const schedule = () => {
-    state.toastTimer = window.setTimeout(() => {
-      if (document.querySelector("dialog:modal") || toast.matches(":hover, :focus-within")) {
-        schedule();
-        return;
-      }
-      hideToast();
-    }, durationMs);
-  };
-  schedule();
-  announce(message);
-}
-
-// ── Auth Gate & Dark-Mode Google Sign-In ──
-function showAuthGate() {
-  flushPendingDeletes();
-  state.user = null;
-  state.suite = null;
-  $("app-shell").hidden = true;
-  $("auth-view").hidden = false;
-  $("auth-error").hidden = true;
-}
-
-function renderGoogleSignInButton() {
-  const slot = $("google-signin-slot");
-  if (!slot || !window.google?.accounts?.id || $("auth-view").hidden) return;
-  slot.textContent = "";
-  window.google.accounts.id.renderButton(slot, {
-    theme: darkSchemeMedia.matches ? "filled_black" : "outline",
-    size: "large",
-    width: 280,
-  });
-}
-
-function initGoogleSignIn() {
-  const clientId = state.config.google_oauth_client_id;
+function ensureGoogleSignIn() {
+  const clientId = state.config?.google_oauth_client_id;
   if (!clientId) return;
-  if (!window.google?.accounts?.id) {
-    if (!$("auth-view").hidden) window.setTimeout(initGoogleSignIn, 150);
-    return;
-  }
-  if (!state.gsiInitialized) {
-    window.google.accounts.id.initialize({
-      client_id: clientId,
-      callback: async ({ credential }) => {
+  if (!_gsiCtrl) {
+    _gsiCtrl = initGoogleSignIn({
+      slot: "google-signin-slot",
+      clientId,
+      onCredential: async (credential) => {
         $("auth-error").hidden = true;
         try {
           await apiJson("/api/auth/google", {
@@ -378,110 +207,50 @@ function initGoogleSignIn() {
           });
           await bootAuthenticated();
         } catch (err) {
-          $("auth-error").textContent = err.message;
+          $("auth-error").textContent = err.message || "Sign-in failed.";
           $("auth-error").hidden = false;
         }
       },
     });
-    state.gsiInitialized = true;
   }
-  renderGoogleSignInButton();
+  let attempts = 0;
+  const tryRender = () => {
+    if ($("auth-view").hidden) return;
+    if (_gsiCtrl.render() || attempts >= 30) return;
+    attempts += 1;
+    window.setTimeout(tryRender, 180);
+  };
+  tryRender();
 }
 
-darkSchemeMedia.addEventListener("change", () => {
-  renderGoogleSignInButton();
-  renderSuiteSwitcher();
-});
-
-function closeSuiteSwitcherPopover() {
-  const pop = $("suite-switcher-popover");
-  if (!pop) return;
-  if (typeof pop.hidePopover === "function") {
-    try {
-      if (pop.matches(":popover-open")) pop.hidePopover();
-    } catch {
-      // ignore
-    }
-  }
-  pop.classList.remove(":popover-open");
+function showAuthGate() {
+  flushPendingUndoCommits({ keepalive: true });
+  state.user = null;
+  state.suite = null;
+  $("app-shell").hidden = true;
+  $("auth-view").hidden = false;
+  $("auth-error").hidden = true;
+  $("dev-login-wrap").hidden = !state.config?.dev_bypass_enabled;
+  ensureGoogleSignIn();
 }
 
-// ── Suite Switcher ──
-function renderSuiteSwitcher() {
-  const list = $("suite-app-list");
-  const section = $("suite-apps-section");
-  const footer = $("suite-popover-footer");
-  const acct = $("suite-account-user");
-  if (acct) {
-    const email = state.user?.email || "";
-    acct.textContent = email;
-    acct.hidden = !email;
+async function signOut() {
+  $("suite-menu")?.close?.();
+  cancelRecording();
+  flushPendingUndoCommits({ keepalive: true });
+  stopActiveAudio();
+  stopVideoLoop();
+  try {
+    await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
+  } catch {
+    // ignore logout transport error
   }
-  const suite = state.suite;
-  const apps = (Array.isArray(suite?.suite_apps) ? suite.suite_apps : []).filter((a) => a && a.url);
-  const wakeOrigin = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
-
-  list.replaceChildren();
-  footer.replaceChildren();
-
-  if (apps.length) {
-    section.hidden = false;
-    const isDark = darkSchemeMedia.matches;
-    for (const app of apps) {
-      const li = document.createElement("li");
-      const a = document.createElement("a");
-      a.className = "suite-app-link";
-      a.href = app.url;
-      if (app.current) a.setAttribute("aria-current", "page");
-      const left = document.createElement("span");
-      left.className = "suite-app-left";
-      const dot = document.createElement("span");
-      dot.className = "suite-dot";
-      dot.style.background = isDark
-        ? (app.color_dark || app.accent_dark || "#9aa3b2")
-        : (app.color_light || app.accent || "#5c626b");
-      const name = document.createElement("span");
-      name.textContent = app.name || app.key;
-      left.append(dot, name);
-      a.append(left);
-      if (app.current) {
-        const tag = document.createElement("span");
-        tag.className = "muted";
-        tag.style.fontSize = "0.74rem";
-        tag.textContent = "Here";
-        a.append(tag);
-      }
-      li.append(a);
-      list.append(li);
-    }
-  } else {
-    section.hidden = true;
-  }
-
-  if (wakeOrigin) {
-    footer.hidden = false;
-    const hub = document.createElement("a");
-    hub.className = "suite-app-link";
-    hub.href = wakeOrigin;
-    const hubLbl = document.createElement("span");
-    hubLbl.textContent = "Wake Hub";
-    hub.append(hubLbl, makeUiIcon("external"));
-    footer.append(hub);
-    if (suite?.is_admin) {
-      const adm = document.createElement("a");
-      adm.className = "suite-app-link";
-      adm.href = `${wakeOrigin}/admin`;
-      const admLbl = document.createElement("span");
-      admLbl.textContent = "Manage Allowlists";
-      adm.append(admLbl, makeUiIcon("external"));
-      footer.append(adm);
-    }
-  } else {
-    footer.hidden = true;
-  }
+  await purgeOnSignOut({ queue: reviewQueue, dataCachePrefix: "language-data-" });
+  showAuthGate();
 }
 
-// ── Profile & Countdown Helpers ──
+// ── Profile & Countdown Helpers ──────────────────────────────────────────────
+
 function computeDaysUntil(isoDate) {
   const s = String(isoDate || "").trim().slice(0, 10);
   const m = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
@@ -507,8 +276,7 @@ function computeDaysUntil(isoDate) {
 function syncProfileChrome() {
   const p = state.profile;
   if (!p) return;
-  const chip = $("profile-chip");
-  chip.textContent = `${(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
+  $("profile-chip").textContent = `${(p.target_lang || "es").toUpperCase()} · ${p.cefr_level || "A2"}`;
 
   const days = computeDaysUntil(p.goal_date);
   const cdChip = $("countdown-chip");
@@ -524,8 +292,9 @@ function syncProfileChrome() {
   }
 
   const mode = state.user?.accent_mode === "fast" ? "fast" : "neon";
-  const label = mode === "fast" ? "Fast Helium" : "Neon 2-Pass";
-  $("speak-mode-badge").textContent = label;
+  document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]").forEach((btn) => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.accentMode === mode));
+  });
 
   $("profile-detail-name").textContent = p.name;
   const parts = [`Speak: ${p.spoken_dialect}`, `Listen: ${p.listening_dialect}`, `Level: ${p.cefr_level}`];
@@ -546,25 +315,37 @@ function syncProfileChrome() {
   $("open-usage-btn").hidden = state.user?.role !== "admin";
 }
 
-async function toggleAccentMode() {
-  const next = state.user?.accent_mode === "fast" ? "neon" : "fast";
-  const res = await apiJson("/api/preferences", {
-    method: "PATCH",
-    body: JSON.stringify({ accent_mode: next }),
-  });
-  if (state.user) state.user.accent_mode = res.accent_mode;
-  syncProfileChrome();
-  if (state.activeTab === "review" && !state.recorder) {
-    renderReviewTab();
+async function setAccentMode(targetMode) {
+  const next = targetMode === "fast" ? "fast" : "neon";
+  if ((state.user?.accent_mode === "fast" ? "fast" : "neon") === next) return;
+  try {
+    const res = await apiJson("/api/preferences", {
+      method: "PATCH",
+      body: JSON.stringify({ accent_mode: next }),
+    });
+    if (state.user) state.user.accent_mode = res.accent_mode;
+    syncProfileChrome();
+    if (state.activeTab === "review" && !state.recorder) {
+      renderReviewTab();
+    }
+    showToast(
+      res.accent_mode === "fast"
+        ? "Switched to Fast Helium (~1s flashcard checks)."
+        : "Switched to Two-Pass Gemini Neon (deep accent coaching).",
+      { tone: "accent" },
+    );
+  } catch (err) {
+    showToast(err.message || "Could not update accent mode.", { tone: "danger" });
   }
-  showToast(
-    res.accent_mode === "fast"
-      ? "Switched to Fast Helium (~1s flashcard checks)."
-      : "Switched to Two-Pass Gemini Neon (deep accent coaching).",
-  );
 }
 
-// ── Audio Playback (Cached Native TTS) ──
+function toggleAccentMode() {
+  const next = state.user?.accent_mode === "fast" ? "neon" : "fast";
+  return setAccentMode(next);
+}
+
+// ── Audio Playback (Cached Native TTS) ───────────────────────────────────────
+
 function stopActiveAudio() {
   if (state.activeAudio) {
     state.activeAudio.pause();
@@ -575,11 +356,10 @@ function stopActiveAudio() {
 
 async function playCardAudio(cardId, speed = "normal", btn = null) {
   stopActiveAudio();
-  const orig = btn ? btn.textContent : "";
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Loading…";
-  }
+  const labelSpan = btn?.querySelector("span") || btn;
+  const orig = labelSpan ? labelSpan.textContent : "";
+  if (btn) btn.disabled = true;
+  if (labelSpan) labelSpan.textContent = "Loading...";
   try {
     const audio = new Audio(`/api/tts/card/${encodeURIComponent(cardId)}?speed=${encodeURIComponent(speed)}`);
     state.activeAudio = audio;
@@ -588,22 +368,19 @@ async function playCardAudio(cardId, speed = "normal", btn = null) {
       if (state.activeAudio === audio) state.activeAudio = null;
     });
   } catch (err) {
-    showToast(`Could not play native audio: ${err.message || "check GEMINI_API_KEY"}`);
+    showToast(`Could not play native audio: ${err.message || "check GEMINI_API_KEY"}`, { tone: "danger" });
   } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = orig;
-    }
+    if (btn) btn.disabled = false;
+    if (labelSpan) labelSpan.textContent = orig;
   }
 }
 
 async function playPhraseAudio(text, voiceDialect, speed = "normal", btn = null) {
   stopActiveAudio();
-  const orig = btn ? btn.textContent : "";
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = "Loading…";
-  }
+  const labelSpan = btn?.querySelector("span") || btn;
+  const orig = labelSpan ? labelSpan.textContent : "";
+  if (btn) btn.disabled = true;
+  if (labelSpan) labelSpan.textContent = "Loading...";
   try {
     const resp = await apiFetch("/api/tts/phrase", {
       method: "POST",
@@ -623,16 +400,15 @@ async function playPhraseAudio(text, voiceDialect, speed = "normal", btn = null)
     });
     await audio.play();
   } catch (err) {
-    showToast(err.message || "Could not synthesize audio.");
+    showToast(err.message || "Could not synthesize audio.", { tone: "danger" });
   } finally {
-    if (btn) {
-      btn.disabled = false;
-      btn.textContent = orig;
-    }
+    if (btn) btn.disabled = false;
+    if (labelSpan) labelSpan.textContent = orig;
   }
 }
 
-// ── Cross-Platform Mobile Audio Recorder (iOS Safari audio/mp4 + Chrome audio/webm) ──
+// ── Cross-Platform Mobile Audio Recorder ─────────────────────────────────────
+
 function pickRecorderMime() {
   if (typeof MediaRecorder === "undefined") return "";
   const candidates = [
@@ -661,7 +437,6 @@ async function toggleRecording({ key = "default", onStart, onTick, onStop, onCan
       state.recorder.stop();
       return;
     }
-    // Switching recording targets: discard the old take cleanly instead of submitting a stale phrase
     cancelRecording();
   }
   if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") {
@@ -737,7 +512,16 @@ async function toggleRecording({ key = "default", onStart, onTick, onStop, onCan
   onStart?.();
 }
 
-async function evaluateAudioBlob({ blob, mimeType, durationSec, promptText = "", targetText = "", cardId = "", videoId = "", drillId = "" }) {
+async function evaluateAudioBlob({
+  blob,
+  mimeType,
+  durationSec,
+  promptText = "",
+  targetText = "",
+  cardId = "",
+  videoId = "",
+  drillId = "",
+}) {
   const fd = new FormData();
   const ext = mimeType.includes("mp4") ? "m4a" : "webm";
   fd.append("audio", blob, `speech.${ext}`);
@@ -766,8 +550,7 @@ function renderFeedbackCard(container, result, { targetText = "", voiceDialect =
   badge.className = `pill ${meta.cls}`;
   badge.textContent = meta.label;
   const modelMeta = document.createElement("span");
-  modelMeta.className = "muted";
-  modelMeta.style.fontSize = "0.75rem";
+  modelMeta.className = "muted tiny";
   modelMeta.textContent = `${attempt.eval_mode === "fast" ? "Fast Helium" : "Neon 2-Pass"} · ${attempt.model_used || ""}`;
   head.append(badge, modelMeta);
   card.append(head);
@@ -782,8 +565,7 @@ function renderFeedbackCard(container, result, { targetText = "", voiceDialect =
     const box = document.createElement("div");
     box.className = "blind-heard-box";
     const lbl = document.createElement("div");
-    lbl.className = "muted";
-    lbl.style.fontSize = "0.74rem";
+    lbl.className = "muted tiny";
     lbl.textContent = "Blind native-ear hearing (before seeing your script):";
     const txt = document.createElement("div");
     txt.textContent = `“${attempt.blind_heard}”`;
@@ -801,7 +583,7 @@ function renderFeedbackCard(container, result, { targetText = "", voiceDialect =
       const s = document.createElement("strong");
       s.textContent = f.sound || "Pronunciation tip";
       const d = document.createElement("div");
-      d.textContent = [f.what_happened, f.how_to_fix].filter(Boolean).join(" → ");
+      d.textContent = [f.what_happened, f.how_to_fix].filter(Boolean).join(" — ");
       item.append(s, d);
       list.append(item);
     }
@@ -831,14 +613,20 @@ function renderFeedbackCard(container, result, { targetText = "", voiceDialect =
     const dialect = voiceDialect || state.profile?.spoken_dialect || "es-MX";
     const playBtn = document.createElement("button");
     playBtn.type = "button";
-    playBtn.className = "btn btn-sm";
-    playBtn.textContent = "▶ Native Model";
+    playBtn.className = "btn btn-secondary btn-sm";
+    const pSpan = document.createElement("span");
+    pSpan.textContent = "Native Model";
+    playBtn.append(pSpan);
     playBtn.addEventListener("click", () => playPhraseAudio(refPhrase, dialect, "normal", playBtn));
+
     const slowBtn = document.createElement("button");
     slowBtn.type = "button";
-    slowBtn.className = "btn btn-sm";
-    slowBtn.textContent = "🐢 Slow";
+    slowBtn.className = "btn btn-secondary btn-sm";
+    const sSpan = document.createElement("span");
+    sSpan.textContent = "Slow Audio";
+    slowBtn.append(sSpan);
     slowBtn.addEventListener("click", () => playPhraseAudio(refPhrase, dialect, "slow", slowBtn));
+
     audioRow.append(playBtn, slowBtn);
   }
   if (audioRow.childElementCount) card.append(audioRow);
@@ -846,7 +634,8 @@ function renderFeedbackCard(container, result, { targetText = "", voiceDialect =
   container.append(card);
 }
 
-// ── TAB 1: REVIEW (FSRS Daily Queue) ──
+// ── TAB 1: REVIEW (FSRS Daily Queue) ─────────────────────────────────────────
+
 async function loadReviewQueue() {
   cancelRecording();
   state.cardEvalSeq += 1;
@@ -860,7 +649,7 @@ async function loadReviewQueue() {
     state.cardShownAt = Date.now();
     renderReviewTab();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message || "Could not load review queue.", { tone: "danger" });
   }
 }
 
@@ -874,17 +663,28 @@ function renderReviewTab() {
 
   const dueBadge = $("tab-due-badge");
   const rem = Math.max(0, (q.cards?.length || 0) - state.reviewIndex);
-  dueBadge.textContent = String(rem);
+  setCountBadge(dueBadge, rem);
   dueBadge.hidden = rem === 0;
 
-  // Deck filter chips
+  // Deck filter chips (D5-A 6px .tb-chip)
   const chips = $("review-deck-chips");
   chips.replaceChildren();
   const makeChip = (label, val, count) => {
     const b = document.createElement("button");
     b.type = "button";
-    b.className = `chip${state.reviewDeckFilter === val ? " active" : ""}`;
-    b.textContent = count !== undefined ? `${label} (${count})` : label;
+    b.className = "tb-chip";
+    b.setAttribute("aria-pressed", String(state.reviewDeckFilter === val));
+    const span = document.createElement("span");
+    span.textContent = label;
+    b.append(span);
+    if (count !== undefined) {
+      const cnt = document.createElement("span");
+      cnt.className = "tb-count";
+      const inner = document.createElement("span");
+      inner.textContent = String(count);
+      cnt.append(inner);
+      b.append(cnt);
+    }
     b.addEventListener("click", () => {
       state.reviewDeckFilter = val;
       loadReviewQueue();
@@ -911,26 +711,23 @@ function renderReviewTab() {
   const wrap = document.createElement("article");
   wrap.className = `flashcard-card${card.card_type === "sign" ? " is-sign" : ""}`;
 
-  // Top metadata row
   const top = document.createElement("div");
   top.className = "row-between";
   const leftBadges = document.createElement("div");
   leftBadges.className = "row-inline wrap";
   const typeBadge = document.createElement("span");
-  typeBadge.className = `pill ${card.card_type === "speak" ? "pill-accent" : "badge"}`;
+  typeBadge.className = card.card_type === "speak" ? "pill pill-accent" : "badge";
   typeBadge.textContent = card.card_type.charAt(0).toUpperCase() + card.card_type.slice(1);
   const deckBadge = document.createElement("span");
   deckBadge.className = "badge";
   deckBadge.textContent = card.deck;
   const voiceBadge = document.createElement("span");
-  voiceBadge.className = "muted";
-  voiceBadge.style.fontSize = "0.76rem";
+  voiceBadge.className = "muted tiny";
   voiceBadge.textContent = `${card.voice_dialect || ""} · Card ${state.reviewIndex + 1} of ${cards.length}`;
   leftBadges.append(typeBadge, deckBadge, voiceBadge);
   top.append(leftBadges);
   wrap.append(top);
 
-  // Front prompt
   const front = document.createElement("div");
   front.className = "flashcard-front";
   if (card.card_type === "sign") {
@@ -943,29 +740,32 @@ function renderReviewTab() {
   }
   wrap.append(front);
 
-  // Audio + Inline Accent Check controls
   const audioBar = document.createElement("div");
   audioBar.className = "flashcard-audio-bar";
 
   const playNormal = document.createElement("button");
   playNormal.type = "button";
-  playNormal.className = "btn btn-sm";
-  playNormal.textContent = "▶ Listen";
+  playNormal.className = "btn btn-secondary btn-sm";
+  const pnSpan = document.createElement("span");
+  pnSpan.textContent = "Listen";
+  playNormal.append(pnSpan);
   playNormal.addEventListener("click", () => playCardAudio(card.id, "normal", playNormal));
 
   const playSlow = document.createElement("button");
   playSlow.type = "button";
-  playSlow.className = "btn btn-sm";
-  playSlow.textContent = "🐢 Slow";
+  playSlow.className = "btn btn-secondary btn-sm";
+  const psSpan = document.createElement("span");
+  psSpan.textContent = "Slow";
+  playSlow.append(psSpan);
   playSlow.addEventListener("click", () => playCardAudio(card.id, "slow", playSlow));
 
   const speakBtn = document.createElement("button");
   speakBtn.type = "button";
-  speakBtn.className = "btn btn-sm record-btn";
+  speakBtn.className = "btn btn-secondary btn-sm record-btn";
   const dot = document.createElement("span");
   dot.className = "rec-dot";
   const spLabel = document.createElement("span");
-  spLabel.textContent = "🎙 Check My Accent";
+  spLabel.textContent = "Check My Accent";
   speakBtn.append(dot, spLabel);
 
   const inlineFb = document.createElement("div");
@@ -976,7 +776,6 @@ function renderReviewTab() {
     toggleRecording({
       key: `review:${targetCardId}`,
       onStart: () => {
-        // Clear any stale feedback from an earlier take so the user never misreads an old card
         state.cardEvalSeq += 1;
         state.cardSpeakResult = null;
         inlineFb.hidden = true;
@@ -990,12 +789,12 @@ function renderReviewTab() {
       onCancel: () => {
         speakBtn.classList.remove("recording");
         speakBtn.disabled = false;
-        spLabel.textContent = "🎙 Check My Accent";
+        spLabel.textContent = "Check My Accent";
       },
       onError: (msg) => {
         speakBtn.classList.remove("recording");
-        spLabel.textContent = "🎙 Check My Accent";
-        showToast(msg);
+        spLabel.textContent = "Check My Accent";
+        showToast(msg, { tone: "danger" });
       },
       onStop: async ({ blob, mimeType, durationSec }) => {
         const mySeq = ++state.cardEvalSeq;
@@ -1003,13 +802,14 @@ function renderReviewTab() {
         speakBtn.disabled = true;
         const evalStart = Date.now();
         const modeLabel = state.user?.accent_mode === "fast" ? "Fast Helium" : "Neon";
-        spLabel.textContent = `Grading (${modeLabel})…`;
+        spLabel.textContent = `Grading (${modeLabel})...`;
         const gradeTimer = window.setInterval(() => {
           const s = Math.max(1, Math.floor((Date.now() - evalStart) / 1000));
-          spLabel.textContent = `Grading (${s}s)…`;
+          spLabel.textContent = `Grading (${s}s)...`;
         }, 500);
         try {
-          const targetPhrase = card.card_type === "listen" || card.card_type === "sign" ? card.example || card.front : card.back;
+          const targetPhrase =
+            card.card_type === "listen" || card.card_type === "sign" ? card.example || card.front : card.back;
           const res = await evaluateAudioBlob({
             blob,
             mimeType,
@@ -1018,7 +818,6 @@ function renderReviewTab() {
             targetText: targetPhrase,
             cardId: targetCardId,
           });
-          // Drop stale result if the user already moved to a different card or started another take
           const activeCard = state.reviewQueue?.cards?.[state.reviewIndex];
           if (mySeq !== state.cardEvalSeq || activeCard?.id !== targetCardId) {
             return;
@@ -1027,11 +826,11 @@ function renderReviewTab() {
           state.cardRevealed = true;
           renderReviewTab();
         } catch (err) {
-          if (mySeq === state.cardEvalSeq) showToast(err.message);
+          if (mySeq === state.cardEvalSeq) showToast(err.message, { tone: "danger" });
         } finally {
           window.clearInterval(gradeTimer);
           speakBtn.disabled = false;
-          spLabel.textContent = "🎙 Check My Accent";
+          spLabel.textContent = "Check My Accent";
         }
       },
     });
@@ -1039,9 +838,12 @@ function renderReviewTab() {
 
   const modeChip = document.createElement("button");
   modeChip.type = "button";
-  modeChip.className = "pill pill-accent mode-pill-btn";
+  modeChip.className = "tb-chip";
+  modeChip.setAttribute("aria-pressed", String(state.user?.accent_mode !== "fast"));
   modeChip.title = "Tap to toggle between Neon 2-Pass and Fast Helium (~1s)";
-  modeChip.textContent = state.user?.accent_mode === "fast" ? "Fast" : "Neon 2-Pass";
+  const mcSpan = document.createElement("span");
+  mcSpan.textContent = state.user?.accent_mode === "fast" ? "Fast Helium" : "Neon 2-Pass";
+  modeChip.append(mcSpan);
   modeChip.addEventListener("click", toggleAccentMode);
 
   audioBar.append(playNormal, playSlow, speakBtn, modeChip);
@@ -1060,7 +862,9 @@ function renderReviewTab() {
     revBtn.type = "button";
     revBtn.id = "reveal-card-btn";
     revBtn.className = "btn btn-primary full-width";
-    revBtn.textContent = "Show Answer (Space)";
+    const rSpan = document.createElement("span");
+    rSpan.textContent = "Show Answer (Space)";
+    revBtn.append(rSpan);
     revBtn.addEventListener("click", () => {
       state.cardRevealed = true;
       renderReviewTab();
@@ -1133,7 +937,6 @@ async function submitReviewGrade(card, grade) {
     reviewed_at: new Date().toISOString(),
   };
 
-  // Advance optimistically for snappy mobile review rhythm
   state.reviewIndex += 1;
   state.cardRevealed = false;
   state.cardSpeakResult = null;
@@ -1146,17 +949,17 @@ async function submitReviewGrade(card, grade) {
   try {
     await apiJson("/api/review/grade", { method: "POST", body: JSON.stringify(payload) });
   } catch {
-    await enqueuePendingReview(payload);
+    await reviewQueue.enqueue("review_grade", payload, clientReviewId);
     await refreshOfflineBadge();
-    showToast("Saved review offline — will sync automatically.");
+    showToast("Saved review offline — will sync automatically.", { tone: "warm" });
   }
 }
 
 async function refreshOfflineBadge() {
-  const pending = await listPendingReviews();
+  const count = await reviewQueue.count();
   const pill = $("offline-pill");
-  if (pending.length) {
-    pill.textContent = `Offline Queue (${pending.length})`;
+  if (count > 0) {
+    pill.textContent = `Offline Queue (${count})`;
     pill.hidden = false;
   } else {
     pill.hidden = true;
@@ -1164,26 +967,25 @@ async function refreshOfflineBadge() {
 }
 
 async function syncPendingReviews() {
-  const pending = await listPendingReviews();
+  const pending = await reviewQueue.list();
   if (!pending.length) return;
   const awake = await checkServerAwake();
   if (!awake) return;
   try {
     await apiJson("/api/review/sync", {
       method: "POST",
-      body: JSON.stringify({ reviews: pending }),
+      body: JSON.stringify({ reviews: pending.map((item) => item.payload) }),
     });
-    for (const item of pending) {
-      await removePendingReview(item.client_review_id);
-    }
+    await reviewQueue.remove(pending.map((item) => item.client_id));
     await refreshOfflineBadge();
-    showToast(`Synced ${pending.length} offline review(s).`);
+    showToast(`Synced ${pending.length} offline review(s).`, { tone: "ok" });
   } catch {
-    // Keep queued
+    // keep queued
   }
 }
 
-// ── TAB 2: WATCH (Curated YouTube Immersion & A-B Loop Shadowing) ──
+// ── TAB 2: WATCH (Curated YouTube Immersion & A-B Loop Shadowing) ────────────
+
 function formatDuration(sec) {
   const s = Math.max(0, Number(sec || 0));
   if (!s) return "";
@@ -1223,7 +1025,7 @@ function stopVideoLoop() {
 function startVideoLoop(phrase) {
   stopVideoLoop();
   if (!state.ytPlayer?.seekTo) {
-    showToast("Video player is still loading — tap again in a second.");
+    showToast("Video player is still loading — tap again in a second.", { tone: "warm" });
     return;
   }
   state.activeLoopPhraseId = phrase.id || phrase.phrase;
@@ -1285,7 +1087,7 @@ async function loadVideos() {
     }
     renderWatchTab();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message || "Could not load videos.", { tone: "danger" });
   }
 }
 
@@ -1295,8 +1097,10 @@ function renderWatchTab() {
   for (const q of state.suggestedQueries) {
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "chip";
-    btn.textContent = `Curate: ${q.topic}`;
+    btn.className = "tb-chip";
+    const span = document.createElement("span");
+    span.textContent = `Curate: ${q.topic}`;
+    btn.append(span);
     btn.addEventListener("click", () => runCurateVideos(q.query, q.topic, btn));
     chips.append(btn);
   }
@@ -1307,13 +1111,14 @@ function renderWatchTab() {
 
   if (!state.videos.length) {
     const empty = document.createElement("div");
-    empty.className = "card empty-state";
+    empty.className = "empty-state";
     empty.style.gridColumn = "1 / -1";
     const h = document.createElement("h3");
     h.textContent = "No videos in your immersion queue yet";
     const p = document.createElement("p");
     p.className = "muted";
-    p.textContent = "Tap a Barcelona curation chip above (with YOUTUBE_API_KEY) or paste any public YouTube URL to build your first study sheet.";
+    p.textContent =
+      "Tap a curation chip above (with YOUTUBE_API_KEY) or paste any public YouTube URL to build your first study sheet.";
     empty.append(h, p);
     grid.append(empty);
     return;
@@ -1347,8 +1152,7 @@ function renderWatchTab() {
     title.textContent = v.title;
 
     const meta = document.createElement("div");
-    meta.className = "muted";
-    meta.style.fontSize = "0.78rem";
+    meta.className = "muted tiny";
     meta.textContent = [v.channel, v.topic_tag].filter(Boolean).join(" · ");
 
     const badges = document.createElement("div");
@@ -1377,13 +1181,17 @@ function renderWatchTab() {
     const openBtn = document.createElement("button");
     openBtn.type = "button";
     openBtn.className = "btn btn-sm btn-primary";
-    openBtn.textContent = v.breakdown?.key_phrases?.length ? "Study & Shadow" : "Open";
+    const oSpan = document.createElement("span");
+    oSpan.textContent = v.breakdown?.key_phrases?.length ? "Study & Shadow" : "Open";
+    openBtn.append(oSpan);
     openBtn.addEventListener("click", () => openVideoTheater(v));
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-sm btn-ghost text-danger";
-    delBtn.textContent = "Remove";
+    delBtn.className = "btn btn-sm btn-danger-ghost";
+    const dSpan = document.createElement("span");
+    dSpan.textContent = "Remove";
+    delBtn.append(dSpan);
     delBtn.addEventListener("click", () => scheduleDeleteVideo(v));
     actions.append(openBtn, delBtn);
 
@@ -1419,7 +1227,17 @@ function renderTheaterHeaderAndSheet() {
   $("theater-cefr-badge").hidden = !(bd.cefr_estimate || v.cefr_estimate);
   $("theater-pace-badge").textContent = bd.speech_pace ? `Pace: ${bd.speech_pace}` : "";
   $("theater-pace-badge").hidden = !bd.speech_pace;
-  $("theater-watched-btn").textContent = v.status === "watched" ? "Watched ✓" : "Mark Watched";
+
+  const watchedBtn = $("theater-watched-btn");
+  if (v.status === "watched") {
+    const span = document.createElement("span");
+    span.textContent = "Watched";
+    watchedBtn.replaceChildren(tbIcon("check", "sm"), span);
+  } else {
+    const span = document.createElement("span");
+    span.textContent = "Mark Watched";
+    watchedBtn.replaceChildren(span);
+  }
 
   const sheet = $("theater-study-sheet");
   sheet.replaceChildren();
@@ -1430,7 +1248,7 @@ function renderTheaterHeaderAndSheet() {
     const p = document.createElement("p");
     p.className = "muted small-copy";
     p.textContent =
-      "Tap 'Break Down with Gemini' to listen natively to this video and extract timestamped key phrases, Spain/Mexico dialect notes, and shadowing loops.";
+      "Tap 'Break Down with Gemini' to listen natively to this video and extract timestamped key phrases, dialect notes, and shadowing loops.";
     box.append(p);
     sheet.append(box);
     return;
@@ -1479,8 +1297,7 @@ function renderTheaterHeaderAndSheet() {
     row.append(top, mean);
     if (kp.note) {
       const nt = document.createElement("div");
-      nt.className = "muted";
-      nt.style.fontSize = "0.78rem";
+      nt.className = "muted tiny";
       nt.textContent = kp.note;
       row.append(nt);
     }
@@ -1490,17 +1307,19 @@ function renderTheaterHeaderAndSheet() {
 
     const loopBtn = document.createElement("button");
     loopBtn.type = "button";
-    loopBtn.className = "btn btn-sm";
-    loopBtn.textContent = "↻ Loop Clip";
+    loopBtn.className = "btn btn-secondary btn-sm";
+    const lSpan = document.createElement("span");
+    lSpan.textContent = "Loop Clip";
+    loopBtn.append(tbIcon("retry", "sm"), lSpan);
     loopBtn.addEventListener("click", () => startVideoLoop(kp));
 
     const shadowBtn = document.createElement("button");
     shadowBtn.type = "button";
-    shadowBtn.className = "btn btn-sm record-btn";
+    shadowBtn.className = "btn btn-secondary btn-sm record-btn";
     const sDot = document.createElement("span");
     sDot.className = "rec-dot";
     const sLbl = document.createElement("span");
-    sLbl.textContent = "🎙 Shadow";
+    sLbl.textContent = "Shadow";
     shadowBtn.append(sDot, sLbl);
     shadowBtn.addEventListener("click", () => {
       const targetVideoId = v.id;
@@ -1520,18 +1339,18 @@ function renderTheaterHeaderAndSheet() {
         onCancel: () => {
           shadowBtn.classList.remove("recording");
           shadowBtn.disabled = false;
-          sLbl.textContent = "🎙 Shadow";
+          sLbl.textContent = "Shadow";
         },
         onError: (msg) => {
           shadowBtn.classList.remove("recording");
-          sLbl.textContent = "🎙 Shadow";
-          showToast(msg);
+          sLbl.textContent = "Shadow";
+          showToast(msg, { tone: "danger" });
         },
         onStop: async ({ blob, mimeType, durationSec }) => {
           const mySeq = ++state.shadowEvalSeq;
           shadowBtn.classList.remove("recording");
           shadowBtn.disabled = true;
-          sLbl.textContent = "Grading…";
+          sLbl.textContent = "Grading...";
           try {
             const res = await evaluateAudioBlob({
               blob,
@@ -1547,10 +1366,10 @@ function renderTheaterHeaderAndSheet() {
               voiceDialect: state.profile?.spoken_dialect || "es-MX",
             });
           } catch (err) {
-            if (mySeq === state.shadowEvalSeq) showToast(err.message);
+            if (mySeq === state.shadowEvalSeq) showToast(err.message, { tone: "danger" });
           } finally {
             shadowBtn.disabled = false;
-            sLbl.textContent = "🎙 Shadow";
+            sLbl.textContent = "Shadow";
           }
         },
       });
@@ -1559,7 +1378,9 @@ function renderTheaterHeaderAndSheet() {
     const mineBtn = document.createElement("button");
     mineBtn.type = "button";
     mineBtn.className = "btn btn-sm btn-primary";
-    mineBtn.textContent = "+ Mine Card";
+    const mSpan = document.createElement("span");
+    mSpan.textContent = "Mine Card";
+    mineBtn.append(tbIcon("plus", "sm"), mSpan);
     mineBtn.addEventListener("click", async () => {
       mineBtn.disabled = true;
       try {
@@ -1575,12 +1396,14 @@ function renderTheaterHeaderAndSheet() {
             end_sec: kp.end_sec || 0,
           }),
         });
-        mineBtn.textContent = "Mined ✓";
-        showToast("Added phrase to YouTube Immersion deck.");
+        const doneSpan = document.createElement("span");
+        doneSpan.textContent = "Mined";
+        mineBtn.replaceChildren(tbIcon("check", "sm"), doneSpan);
+        showToast("Added phrase to YouTube Immersion deck.", { tone: "ok" });
         loadReviewQueue();
       } catch (err) {
         mineBtn.disabled = false;
-        showToast(err.message);
+        showToast(err.message, { tone: "danger" });
       }
     });
 
@@ -1615,21 +1438,24 @@ function renderTheaterHeaderAndSheet() {
 }
 
 async function runCurateVideos(query, topicTag, btn = null) {
-  const labelEl = btn?.querySelector(".btn-label") || btn;
+  const isLoadable = btn?.classList?.contains("btn-loadable");
+  const labelEl = !isLoadable ? btn?.querySelector("span") || btn : null;
   const orig = labelEl ? labelEl.textContent : "";
-  if (btn) btn.disabled = true;
-  if (labelEl) labelEl.textContent = "Curating…";
+  if (isLoadable) setBtnLoading(btn, true);
+  else if (btn) btn.disabled = true;
+  if (labelEl) labelEl.textContent = "Curating...";
   try {
     const res = await apiJson("/api/videos/curate", {
       method: "POST",
       body: JSON.stringify({ query, topic_tag: topicTag, max_results: 8 }),
     });
-    showToast(`Added ${res.added_count} curated video(s) to Watch.`);
+    showToast(`Added ${res.added_count} curated video(s) to Watch.`, { tone: "ok" });
     await loadVideos();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message || "Could not curate videos.", { tone: "danger" });
   } finally {
-    if (btn) btn.disabled = false;
+    if (isLoadable) setBtnLoading(btn, false);
+    else if (btn) btn.disabled = false;
     if (labelEl) labelEl.textContent = orig;
   }
 }
@@ -1642,34 +1468,20 @@ function scheduleDeleteVideo(video) {
     $("video-theater").hidden = true;
   }
   renderWatchTab();
-  const entry = {
-    commit: () => {
-      fetch(`/api/videos/${encodeURIComponent(video.id)}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-        keepalive: true,
-      }).catch(() => {});
-    },
-    timer: null,
-  };
-  entry.timer = window.setTimeout(() => {
-    const idx = state.pendingDeletes.indexOf(entry);
-    if (idx !== -1) state.pendingDeletes.splice(idx, 1);
-    entry.commit();
-  }, 5200);
-  state.pendingDeletes.push(entry);
-  showToast(`Removed “${video.title}”`, {
-    undoFn: () => {
-      window.clearTimeout(entry.timer);
-      const idx = state.pendingDeletes.indexOf(entry);
-      if (idx !== -1) state.pendingDeletes.splice(idx, 1);
+  showUndoToast(`Removed “${video.title}”`, {
+    durationMs: 5000,
+    tone: "danger",
+    keepaliveUrl: `/api/videos/${encodeURIComponent(video.id)}`,
+    keepaliveMethod: "DELETE",
+    onUndo: () => {
       state.videos.unshift(video);
       renderWatchTab();
     },
   });
 }
 
-// ── TAB 3: SPEAK (Accent & Pronunciation Lab) ──
+// ── TAB 3: SPEAK (Accent & Pronunciation Lab) ────────────────────────────────
+
 async function loadSpeakData() {
   try {
     const data = await apiJson("/api/speak/drills");
@@ -1681,7 +1493,7 @@ async function loadSpeakData() {
     }
     renderSpeakTab();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message || "Could not load speaking drills.", { tone: "danger" });
   }
 }
 
@@ -1699,7 +1511,8 @@ function renderSpeakTab() {
     const p = document.createElement("p");
     p.className = "small-copy";
     p.style.margin = "0";
-    p.textContent = "Say anything naturally in your target language (e.g., describe your day or practice a Barcelona cafe order). Neon will tell you what a local heard and how to sharpen clarity.";
+    p.textContent =
+      "Say anything naturally in your target language (e.g., describe your day or practice a café order). Neon will tell you what a local heard and how to sharpen clarity.";
     promptBox.append(p);
     modelNormal.hidden = true;
     modelSlow.hidden = true;
@@ -1723,7 +1536,6 @@ function renderSpeakTab() {
     }
   }
 
-  // Drills list
   const dList = $("drills-list");
   dList.replaceChildren();
   for (const d of state.drills) {
@@ -1739,7 +1551,7 @@ function renderSpeakTab() {
     top.append(t, b);
     const sub = document.createElement("div");
     sub.className = "muted small-copy";
-    sub.textContent = d.prompt.slice(0, 120) + (d.prompt.length > 120 ? "…" : "");
+    sub.textContent = d.prompt.slice(0, 120) + (d.prompt.length > 120 ? "..." : "");
     item.append(top, sub);
     if (d.last_intelligibility) {
       const m = INTELLIGIBILITY_META[d.last_intelligibility];
@@ -1762,13 +1574,13 @@ function renderSpeakTab() {
     dList.append(item);
   }
 
-  // Trouble spots
   const tList = $("trouble-spots-list");
   tList.replaceChildren();
   if (!state.troubleSpots.length) {
     const p = document.createElement("p");
     p.className = "muted small-copy";
-    p.textContent = "No recurring trouble spots logged yet — record a few speaking checks and Neon will track your exact sound patterns here.";
+    p.textContent =
+      "No recurring trouble spots logged yet — record a few speaking checks and Neon will track your exact sound patterns here.";
     tList.append(p);
   } else {
     for (const ts of state.troubleSpots) {
@@ -1787,7 +1599,9 @@ function renderSpeakTab() {
       const tog = document.createElement("button");
       tog.type = "button";
       tog.className = "btn btn-sm btn-ghost";
-      tog.textContent = ts.resolved ? "Reopen" : "Resolved";
+      const tSpan = document.createElement("span");
+      tSpan.textContent = ts.resolved ? "Reopen" : "Resolved";
+      tog.append(tSpan);
       tog.addEventListener("click", async () => {
         await apiJson(`/api/trouble-spots/${encodeURIComponent(ts.id)}`, {
           method: "PATCH",
@@ -1808,7 +1622,6 @@ function renderSpeakTab() {
     }
   }
 
-  // Recent attempts
   const aList = $("recent-attempts-list");
   aList.replaceChildren();
   if (!state.attempts.length) {
@@ -1827,8 +1640,7 @@ function renderSpeakTab() {
       pill.className = `pill ${meta.cls}`;
       pill.textContent = meta.label;
       const dt = document.createElement("span");
-      dt.className = "muted";
-      dt.style.fontSize = "0.74rem";
+      dt.className = "muted tiny";
       dt.textContent = String(att.created_at || "").slice(0, 10);
       top.append(pill, dt);
       const heard = document.createElement("div");
@@ -1840,7 +1652,8 @@ function renderSpeakTab() {
   }
 }
 
-// ── TAB 4: DECKS & PROFILE ──
+// ── TAB 4: DECKS & PROFILE ───────────────────────────────────────────────────
+
 async function loadAllCards() {
   const params = new URLSearchParams();
   const s = $("cards-search-input").value.trim();
@@ -1854,14 +1667,13 @@ async function loadAllCards() {
     state.allCards = data.cards || [];
     renderCardsTable();
   } catch (err) {
-    showToast(err.message);
+    showToast(err.message || "Could not load flashcards.", { tone: "danger" });
   }
 }
 
 function renderCardsTable() {
   $("cards-total-count").textContent = String(state.allCards.length);
 
-  // Sync deck dropdown choices cleanly
   const deckSel = $("cards-deck-filter");
   const curDeck = deckSel.value;
   const knownDecks = new Set((state.reviewQueue?.decks || []).map((x) => x.deck));
@@ -1922,19 +1734,24 @@ function renderCardsTable() {
 
     const tdAct = document.createElement("td");
     tdAct.dataset.label = "Actions";
+    tdAct.className = "actions-col";
     const actions = document.createElement("div");
     actions.className = "row-actions";
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-sm";
-    editBtn.textContent = "Edit";
+    editBtn.className = "btn btn-ghost btn-sm";
+    const eSpan = document.createElement("span");
+    eSpan.textContent = "Edit";
+    editBtn.append(eSpan);
     editBtn.addEventListener("click", () => openCardDialog(c));
 
     const suspBtn = document.createElement("button");
     suspBtn.type = "button";
-    suspBtn.className = "btn btn-sm";
-    suspBtn.textContent = c.suspended ? "Resume" : "Pause";
+    suspBtn.className = "btn btn-ghost btn-sm";
+    const sSpan = document.createElement("span");
+    sSpan.textContent = c.suspended ? "Resume" : "Pause";
+    suspBtn.append(sSpan);
     suspBtn.addEventListener("click", async () => {
       await apiJson(`/api/cards/${encodeURIComponent(c.id)}`, {
         method: "PATCH",
@@ -1945,9 +1762,9 @@ function renderCardsTable() {
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn-icon btn-icon-danger text-danger";
-    delBtn.setAttribute("aria-label", "Delete flashcard");
-    delBtn.append(makeUiIcon("close"));
+    delBtn.className = "btn-icon btn-icon-danger";
+    delBtn.setAttribute("aria-label", `Delete flashcard ${c.front}`);
+    delBtn.append(tbIcon("close"));
     delBtn.addEventListener("click", () => scheduleDeleteCard(c));
 
     actions.append(editBtn, suspBtn, delBtn);
@@ -1960,310 +1777,47 @@ function renderCardsTable() {
 function scheduleDeleteCard(card) {
   state.allCards = state.allCards.filter((x) => x.id !== card.id);
   renderCardsTable();
-  const entry = {
-    commit: () => {
-      fetch(`/api/cards/${encodeURIComponent(card.id)}`, {
-        method: "DELETE",
-        credentials: "same-origin",
-        keepalive: true,
-      })
-        .then(() => loadReviewQueue())
-        .catch(() => {});
-    },
-    timer: null,
-  };
-  entry.timer = window.setTimeout(() => {
-    const idx = state.pendingDeletes.indexOf(entry);
-    if (idx !== -1) state.pendingDeletes.splice(idx, 1);
-    entry.commit();
-  }, 5200);
-  state.pendingDeletes.push(entry);
-  showToast(`Deleted card “${card.front.slice(0, 36)}”`, {
-    undoFn: () => {
-      window.clearTimeout(entry.timer);
-      const idx = state.pendingDeletes.indexOf(entry);
-      if (idx !== -1) state.pendingDeletes.splice(idx, 1);
+  showUndoToast(`Deleted card “${card.front.slice(0, 36)}”`, {
+    durationMs: 5000,
+    tone: "danger",
+    keepaliveUrl: `/api/cards/${encodeURIComponent(card.id)}`,
+    keepaliveMethod: "DELETE",
+    onUndo: () => {
       state.allCards.unshift(card);
       renderCardsTable();
+    },
+    onCommit: ({ keepalive } = {}) => {
+      if (!keepalive) loadReviewQueue();
     },
   });
 }
 
-// ── Canonical Autofill | Manual Modal Controller ──
-const SUPPORTED_MEDIA_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".pdf"]);
-
-function isSupportedMediaFile(file) {
-  if (!file) return false;
-  const type = String(file.type || "").toLowerCase();
-  if (type.startsWith("image/") || type === "application/pdf") return true;
-  const name = String(file.name || "").toLowerCase();
-  const dot = name.lastIndexOf(".");
-  return dot !== -1 && SUPPORTED_MEDIA_EXTS.has(name.slice(dot));
-}
-
-function createAutofillController({
-  dialogId,
-  autofillBtnId,
-  manualBtnId,
-  autofillPaneId,
-  manualFieldsId,
-  textId,
-  dropzoneId,
-  pickBtnId,
-  fileInputId,
-  chipId,
-  statusId,
-  bannerId,
-  extractBtnId,
-  saveBtnId,
-  defaultFocusManualId,
-  onExtract,
-  onReset = null,
-}) {
-  const ctrl = {
-    mode: "autofill",
-    file: null,
-    previewUrl: "",
-    busy: false,
-  };
-
-  function revokePreview() {
-    if (ctrl.previewUrl) {
-      URL.revokeObjectURL(ctrl.previewUrl);
-      ctrl.previewUrl = "";
-    }
-  }
-
-  function setStatus(message, { error = false } = {}) {
-    const el = $(statusId);
-    if (!el) return;
-    el.textContent = message || "";
-    el.classList.toggle("is-error", Boolean(error));
-    el.hidden = !message;
-  }
-
-  function renderChip() {
-    const chip = $(chipId);
-    if (!chip) return;
-    chip.replaceChildren();
-    if (!ctrl.file) {
-      chip.hidden = true;
-      return;
-    }
-    const f = ctrl.file;
-    const isPdf = String(f.type || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(f.name || "");
-    if (!isPdf && ctrl.previewUrl) {
-      const img = document.createElement("img");
-      img.className = "autofill-file-thumb";
-      img.src = ctrl.previewUrl;
-      img.alt = "";
-      chip.append(img);
-    } else {
-      const tag = document.createElement("span");
-      tag.className = "badge";
-      tag.textContent = isPdf ? "PDF" : "IMG";
-      chip.append(tag);
-    }
-    const nameEl = document.createElement("span");
-    nameEl.className = "autofill-file-name";
-    nameEl.textContent = f.name || (isPdf ? "document.pdf" : "pasted-image.png");
-    const sizeEl = document.createElement("span");
-    sizeEl.className = "muted";
-    sizeEl.textContent = formatBytesShort(f.size);
-    const rmBtn = document.createElement("button");
-    rmBtn.type = "button";
-    rmBtn.className = "btn-chip-close btn-icon-danger";
-    rmBtn.setAttribute("aria-label", "Remove attachment");
-    rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
-    rmBtn.addEventListener("click", () => {
-      ctrl.clearFile();
-    });
-    chip.append(nameEl, sizeEl, rmBtn);
-    chip.hidden = false;
-  }
-
-  ctrl.setFile = (file) => {
-    if (!file) {
-      ctrl.clearFile();
-      return;
-    }
-    if (!isSupportedMediaFile(file)) {
-      setStatus("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.", { error: true });
-      return;
-    }
-    revokePreview();
-    ctrl.file = file;
-    const isPdf = String(file.type || "").toLowerCase() === "application/pdf" || /\.pdf$/i.test(file.name || "");
-    if (!isPdf && typeof URL.createObjectURL === "function") {
-      ctrl.previewUrl = URL.createObjectURL(file);
-    }
-    setStatus("");
-    renderChip();
-  };
-
-  ctrl.clearFile = () => {
-    revokePreview();
-    ctrl.file = null;
-    const fi = $(fileInputId);
-    if (fi) fi.value = "";
-    renderChip();
-  };
-
-  ctrl.setMode = (mode, { bannerText = "", focusEl = null } = {}) => {
-    const next = mode === "manual" ? "manual" : "autofill";
-    ctrl.mode = next;
-    const isAuto = next === "autofill";
-    $(autofillBtnId).setAttribute("aria-pressed", isAuto ? "true" : "false");
-    $(manualBtnId).setAttribute("aria-pressed", isAuto ? "false" : "true");
-    $(autofillPaneId).hidden = !isAuto;
-    $(manualFieldsId).hidden = isAuto;
-    $(extractBtnId).hidden = !isAuto;
-    $(saveBtnId).hidden = isAuto;
-    const banner = $(bannerId);
-    if (banner) {
-      if (!isAuto && bannerText) {
-        banner.textContent = bannerText;
-        banner.hidden = false;
-      } else {
-        banner.hidden = true;
-      }
-    }
-    if (focusEl) {
-      window.requestAnimationFrame(() => focusEl.focus());
-    }
-  };
-
-  ctrl.setStatus = setStatus;
-
-  ctrl.reset = (defaultMode = "autofill") => {
-    ctrl.clearFile();
-    const ta = $(textId);
-    if (ta) ta.value = "";
-    setStatus("");
-    if (onReset) onReset();
-    ctrl.setMode(defaultMode);
-  };
-
-  ctrl.wire = () => {
-    $(autofillBtnId).addEventListener("click", () => {
-      ctrl.setMode("autofill", { focusEl: $(textId) });
-    });
-    $(manualBtnId).addEventListener("click", () => {
-      ctrl.setMode("manual", { focusEl: $(defaultFocusManualId) });
-    });
-
-    const pickBtn = $(pickBtnId);
-    const fileInput = $(fileInputId);
-    const dropzone = $(dropzoneId);
-    const dialog = $(dialogId);
-    const extractBtn = $(extractBtnId);
-    const textArea = $(textId);
-
-    pickBtn.addEventListener("click", () => fileInput.click());
-    fileInput.addEventListener("change", () => {
-      const f = fileInput.files?.[0];
-      if (f) ctrl.setFile(f);
-    });
-
-    dropzone.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      dropzone.classList.add("drag-over");
-    });
-    dropzone.addEventListener("dragleave", (e) => {
-      if (!dropzone.contains(e.relatedTarget)) {
-        dropzone.classList.remove("drag-over");
-      }
-    });
-    dropzone.addEventListener("drop", (e) => {
-      e.preventDefault();
-      dropzone.classList.remove("drag-over");
-      const f = e.dataTransfer?.files?.[0];
-      if (f) ctrl.setFile(f);
-    });
-
-    dialog.addEventListener("paste", (e) => {
-      if (!dialog.open || ctrl.mode !== "autofill") return;
-      const items = Array.from(e.clipboardData?.items || []);
-      for (const item of items) {
-        if (item.kind === "file") {
-          const f = item.getAsFile();
-          if (f && isSupportedMediaFile(f)) {
-            e.preventDefault();
-            ctrl.setFile(f);
-            setStatus("Attached image from clipboard.");
-            return;
-          }
-        }
-      }
-      const files = Array.from(e.clipboardData?.files || []);
-      const media = files.find(isSupportedMediaFile);
-      if (media) {
-        e.preventDefault();
-        ctrl.setFile(media);
-        setStatus("Attached file from clipboard.");
-      }
-    });
-
-    dialog.addEventListener("close", () => {
-      revokePreview();
-    });
-
-    textArea.addEventListener("keydown", (e) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        e.preventDefault();
-        if (!ctrl.busy) runExtract();
-      }
-    });
-
-    const runExtract = async () => {
-      if (ctrl.busy) return;
-      const text = textArea.value.trim();
-      if (!text && !ctrl.file) {
-        setStatus("Paste text or attach a photo/PDF first.", { error: true });
-        textArea.focus();
-        return;
-      }
-      ctrl.busy = true;
-      extractBtn.disabled = true;
-      const labelEl = extractBtn.querySelector(".btn-label") || extractBtn;
-      const origLabel = labelEl.textContent;
-      labelEl.textContent = "Extracting…";
-      setStatus("Analyzing with Gemini…");
-      try {
-        await onExtract({ text, file: ctrl.file, ctrl });
-      } catch (err) {
-        setStatus(err.message || "Extraction failed.", { error: true });
-      } finally {
-        ctrl.busy = false;
-        extractBtn.disabled = false;
-        labelEl.textContent = origLabel;
-      }
-    };
-
-    extractBtn.addEventListener("click", runExtract);
-  };
-
-  return ctrl;
-}
-
-let extractedBatchCards = [];
+// ── Shared attachAutofillPane Modals (Cards + Drills) ────────────────────────
 
 function populateCardFormFields(item) {
   const defaultVoice = state.profile?.spoken_dialect || "es-MX";
-  $("card-deck-input").value = item.deck || "Ordering & Tapas";
+  const filled = [];
+  const setVal = (id, val) => {
+    const el = $(id);
+    const clean = val === null || val === undefined ? "" : String(val).trim();
+    el.value = clean;
+    if (clean) filled.push(el);
+  };
+  setVal("card-deck-input", item.deck || "Ordering & Tapas");
   const validTypes = new Set(["speak", "recall", "listen", "cloze", "sign"]);
   $("card-type-input").value = validTypes.has(item.card_type) ? item.card_type : "speak";
-  $("card-front-input").value = item.front || "";
-  $("card-back-input").value = item.back || "";
-  $("card-example-input").value = item.example || "";
+  setVal("card-front-input", item.front || "");
+  setVal("card-back-input", item.back || "");
+  setVal("card-example-input", item.example || "");
   setSelectValueWithFallback($("card-voice-input"), item.tts_dialect || item.voice_dialect || defaultVoice);
-  $("card-notes-input").value = item.notes || "";
+  setVal("card-notes-input", item.notes || "");
+  return filled;
 }
 
 function renderCardBatchPreview() {
   const host = $("card-batch-host");
   host.replaceChildren();
-  if (extractedBatchCards.length <= 1) {
+  if (_extractedBatchCards.length <= 1) {
     host.hidden = true;
     return;
   }
@@ -2272,16 +1826,15 @@ function renderCardBatchPreview() {
   const head = document.createElement("div");
   head.className = "row-between";
   const title = document.createElement("strong");
-  title.textContent = `Extracted ${extractedBatchCards.length} flashcards`;
+  title.textContent = `Extracted ${_extractedBatchCards.length} flashcards`;
   const hint = document.createElement("span");
-  hint.className = "muted";
-  hint.style.fontSize = "0.78rem";
-  hint.textContent = "Import all at once or edit one in Manual";
+  hint.className = "muted tiny";
+  hint.textContent = "Import all at once or edit the 1st below";
   head.append(title, hint);
 
   const list = document.createElement("div");
   list.className = "autofill-batch-list";
-  extractedBatchCards.forEach((c, idx) => {
+  _extractedBatchCards.forEach((c, idx) => {
     const row = document.createElement("div");
     row.className = "autofill-batch-row";
 
@@ -2298,17 +1851,15 @@ function renderCardBatchPreview() {
     rmBtn.type = "button";
     rmBtn.className = "btn-chip-close btn-icon-danger";
     rmBtn.setAttribute("aria-label", `Remove extracted card ${c.front}`);
-    rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
+    rmBtn.append(tbIcon("close", "sm"));
     rmBtn.addEventListener("click", () => {
-      extractedBatchCards.splice(idx, 1);
-      if (extractedBatchCards.length === 1) {
-        populateCardFormFields(extractedBatchCards[0]);
-        extractedBatchCards = [];
+      _extractedBatchCards.splice(idx, 1);
+      if (_extractedBatchCards.length === 1) {
+        populateCardFormFields(_extractedBatchCards[0]);
+        _extractedBatchCards = [];
         renderCardBatchPreview();
-        cardAutofill.setMode("manual", {
-          bannerText: "Autofilled — review & save",
-          focusEl: $("card-front-input"),
-        });
+        _cardAutofillCtrl?.setMode("manual");
+        $("card-front-input")?.focus();
       } else {
         renderCardBatchPreview();
       }
@@ -2323,25 +1874,29 @@ function renderCardBatchPreview() {
 
   const editOneBtn = document.createElement("button");
   editOneBtn.type = "button";
-  editOneBtn.className = "btn btn-sm";
-  editOneBtn.textContent = "Edit 1st in Manual";
+  editOneBtn.className = "btn btn-secondary btn-sm";
+  const eoSpan = document.createElement("span");
+  eoSpan.textContent = "Edit 1st in Manual";
+  editOneBtn.append(eoSpan);
   editOneBtn.addEventListener("click", () => {
-    if (extractedBatchCards[0]) populateCardFormFields(extractedBatchCards[0]);
-    cardAutofill.setMode("manual", {
-      bannerText: "Autofilled — review & save",
-      focusEl: $("card-front-input"),
-    });
+    if (_extractedBatchCards[0]) populateCardFormFields(_extractedBatchCards[0]);
+    _extractedBatchCards = [];
+    renderCardBatchPreview();
+    _cardAutofillCtrl?.setMode("manual");
+    $("card-front-input")?.focus();
   });
 
   const importBtn = document.createElement("button");
   importBtn.type = "button";
   importBtn.className = "btn btn-primary btn-sm";
-  importBtn.textContent = `Import all ${extractedBatchCards.length} cards`;
+  const impSpan = document.createElement("span");
+  impSpan.textContent = `Import all ${_extractedBatchCards.length} cards`;
+  importBtn.append(impSpan);
   importBtn.addEventListener("click", async () => {
     importBtn.disabled = true;
-    importBtn.textContent = "Importing…";
+    impSpan.textContent = "Importing...";
     try {
-      const payloadCards = extractedBatchCards.map((c) => ({
+      const payloadCards = _extractedBatchCards.map((c) => ({
         deck: c.deck,
         card_type: c.card_type,
         front: c.front,
@@ -2354,14 +1909,17 @@ function renderCardBatchPreview() {
         method: "POST",
         body: JSON.stringify({ cards: payloadCards }),
       });
-      $("card-dialog").close();
+      closeDialog($("card-dialog"));
       await Promise.all([loadAllCards(), loadReviewQueue()]);
       const count = Number(res.imported ?? payloadCards.length);
-      showToast(count > 0 ? `Imported ${count} flashcard${count === 1 ? "" : "s"}.` : "Those cards already exist in your deck.");
+      showToast(
+        count > 0 ? `Imported ${count} flashcard${count === 1 ? "" : "s"}.` : "Those cards already exist in your deck.",
+        { tone: "ok" },
+      );
     } catch (err) {
-      cardAutofill.setStatus(err.message || "Could not import cards.", { error: true });
+      _cardAutofillCtrl?.setStatus(err.message || "Could not import cards.", { tone: "danger" });
       importBtn.disabled = false;
-      importBtn.textContent = `Import all ${extractedBatchCards.length} cards`;
+      impSpan.textContent = `Import all ${_extractedBatchCards.length} cards`;
     }
   });
 
@@ -2369,108 +1927,129 @@ function renderCardBatchPreview() {
   host.append(head, list, actions);
 }
 
-const cardAutofill = createAutofillController({
-  dialogId: "card-dialog",
-  autofillBtnId: "card-mode-autofill",
-  manualBtnId: "card-mode-manual",
-  autofillPaneId: "card-autofill-pane",
-  manualFieldsId: "card-manual-fields",
-  textId: "card-autofill-text",
-  dropzoneId: "card-autofill-dropzone",
-  pickBtnId: "card-autofill-pick-btn",
-  fileInputId: "card-autofill-file",
-  chipId: "card-autofill-chip",
-  statusId: "card-autofill-status",
-  bannerId: "card-autofill-banner",
-  extractBtnId: "card-extract-btn",
-  saveBtnId: "card-save-btn",
-  defaultFocusManualId: "card-front-input",
-  onReset: () => {
-    extractedBatchCards = [];
-    renderCardBatchPreview();
-  },
-  onExtract: async ({ text, file, ctrl }) => {
-    const fd = new FormData();
-    if (text) fd.append("text", text);
-    if (state.profile?.id) fd.append("profile_id", state.profile.id);
-    if (file) fd.append("file", file, file.name || "capture.png");
-    const res = await apiJson("/api/cards/extract", { method: "POST", body: fd });
-    const list = Array.isArray(res.cards) && res.cards.length ? res.cards : [res];
-    populateCardFormFields(list[0]);
-    if (list.length > 1) {
-      extractedBatchCards = list.slice();
-      ctrl.setStatus(`Found ${list.length} cards — review below to import all or edit in Manual.`);
-      renderCardBatchPreview();
-      return;
-    }
-    extractedBatchCards = [];
-    renderCardBatchPreview();
-    ctrl.setStatus("");
-    ctrl.setMode("manual", {
-      bannerText: "Autofilled — review & save",
-      focusEl: $("card-front-input"),
-    });
-  },
-});
+function initAutofillDialogs() {
+  const cardDlg = $("card-dialog");
+  _cardAutofillCtrl = attachAutofillPane(cardDlg, {
+    endpoint: "/api/cards/extract",
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) => {
+      const fd = new FormData();
+      if (text) fd.append("text", text);
+      if (state.profile?.id) fd.append("profile_id", state.profile.id);
+      if (file) fd.append("file", file, file.name || "capture.png");
+      return {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+        signal,
+      };
+    },
+    onExtracted: (data, { setStatus }) => {
+      const list = Array.isArray(data.cards) && data.cards.length ? data.cards : [data];
+      const filled = populateCardFormFields(list[0]);
+      if (list.length > 1) {
+        _extractedBatchCards = list.slice();
+        renderCardBatchPreview();
+        setStatus(`Found ${list.length} cards — import all above or edit the 1st below.`, { tone: "ok" });
+      } else {
+        _extractedBatchCards = [];
+        renderCardBatchPreview();
+        setStatus("Autofilled — review & save.", { tone: "ok" });
+      }
+      return filled;
+    },
+  });
 
-const drillAutofill = createAutofillController({
-  dialogId: "drill-dialog",
-  autofillBtnId: "drill-mode-autofill",
-  manualBtnId: "drill-mode-manual",
-  autofillPaneId: "drill-autofill-pane",
-  manualFieldsId: "drill-manual-fields",
-  textId: "drill-autofill-text",
-  dropzoneId: "drill-autofill-dropzone",
-  pickBtnId: "drill-autofill-pick-btn",
-  fileInputId: "drill-autofill-file",
-  chipId: "drill-autofill-chip",
-  statusId: "drill-autofill-status",
-  bannerId: "drill-autofill-banner",
-  extractBtnId: "drill-extract-btn",
-  saveBtnId: "drill-save-btn",
-  defaultFocusManualId: "drill-title-input",
-  onExtract: async ({ text, file, ctrl }) => {
-    const fd = new FormData();
-    if (text) fd.append("text", text);
-    if (state.profile?.id) fd.append("profile_id", state.profile.id);
-    if (file) fd.append("file", file, file.name || "capture.png");
-    const res = await apiJson("/api/drills/extract", { method: "POST", body: fd });
-    $("drill-title-input").value = res.title || "";
-    const validCats = new Set(["scenario", "minimal_pairs", "shadowing"]);
-    $("drill-category-input").value = validCats.has(res.category) ? res.category : "scenario";
-    $("drill-diff-input").value = res.cefr_level || res.difficulty || state.profile?.cefr_level || "A2";
-    $("drill-prompt-input").value = res.instructions || res.prompt || "";
-    $("drill-target-input").value = res.reference_phrase || res.target_phrase || "";
-    ctrl.setStatus("");
-    ctrl.setMode("manual", {
-      bannerText: "Autofilled — review & save",
-      focusEl: $("drill-title-input"),
-    });
-  },
-});
+  $("card-autofill-text").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      _cardAutofillCtrl.runExtract();
+    }
+  });
+
+  cardDlg.addEventListener("close", () => {
+    _extractedBatchCards = [];
+    renderCardBatchPreview();
+    _cardAutofillCtrl.reset();
+  });
+
+  const drillDlg = $("drill-dialog");
+  _drillAutofillCtrl = attachAutofillPane(drillDlg, {
+    endpoint: "/api/drills/extract",
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) => {
+      const fd = new FormData();
+      if (text) fd.append("text", text);
+      if (state.profile?.id) fd.append("profile_id", state.profile.id);
+      if (file) fd.append("file", file, file.name || "capture.png");
+      return {
+        method: "POST",
+        credentials: "same-origin",
+        body: fd,
+        signal,
+      };
+    },
+    onExtracted: (res, { setStatus }) => {
+      const filled = [];
+      const setVal = (id, val) => {
+        const el = $(id);
+        const clean = val === null || val === undefined ? "" : String(val).trim();
+        el.value = clean;
+        if (clean) filled.push(el);
+      };
+      setVal("drill-title-input", res.title || "");
+      const validCats = new Set(["scenario", "minimal_pairs", "shadowing"]);
+      $("drill-category-input").value = validCats.has(res.category) ? res.category : "scenario";
+      setVal("drill-diff-input", res.cefr_level || res.difficulty || state.profile?.cefr_level || "A2");
+      setVal("drill-prompt-input", res.instructions || res.prompt || "");
+      setVal("drill-target-input", res.reference_phrase || res.target_phrase || "");
+      setStatus("Autofilled — review & save.", { tone: "ok" });
+      return filled;
+    },
+  });
+
+  $("drill-autofill-text").addEventListener("keydown", (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+      e.preventDefault();
+      _drillAutofillCtrl.runExtract();
+    }
+  });
+
+  drillDlg.addEventListener("close", () => {
+    _drillAutofillCtrl.reset();
+  });
+}
 
 function openCardDialog(card = null) {
-  $("card-dialog-title").textContent = card ? "Edit Flashcard" : "Add Flashcard";
+  const isEdit = Boolean(card);
+  _extractedBatchCards = [];
+  renderCardBatchPreview();
+  _cardAutofillCtrl.reset();
+  $("card-dialog-title").textContent = isEdit ? "Edit Flashcard" : "Add Flashcard";
   $("card-edit-id").value = card ? card.id : "";
   $("card-deck-input").value = card ? card.deck : "Ordering & Tapas";
   $("card-type-input").value = card ? card.card_type : "speak";
   $("card-front-input").value = card ? card.front : "";
   $("card-back-input").value = card ? card.back : "";
   $("card-example-input").value = card ? card.example : "";
-  setSelectValueWithFallback($("card-voice-input"), card ? card.voice_dialect : (state.profile?.spoken_dialect || "es-MX"));
+  setSelectValueWithFallback($("card-voice-input"), card ? card.voice_dialect : state.profile?.spoken_dialect || "es-MX");
   $("card-notes-input").value = card ? card.notes : "";
-  cardAutofill.reset(card ? "manual" : "autofill");
-  $("card-dialog").showModal();
+  $("card-mode-toggle").hidden = isEdit;
+  setBtnLoading($("card-save-btn"), false);
+  _cardAutofillCtrl.open({ mode: isEdit ? "manual" : "autofill" });
   window.requestAnimationFrame(() => {
-    (card ? $("card-front-input") : $("card-autofill-text"))?.focus();
+    (isEdit ? $("card-front-input") : $("card-autofill-text"))?.focus();
   });
 }
 
 function openDrillDialog() {
   $("drill-form").reset();
   $("drill-diff-input").value = state.profile?.cefr_level || "A2";
-  drillAutofill.reset("autofill");
-  $("drill-dialog").showModal();
+  _drillAutofillCtrl.reset();
+  setBtnLoading($("drill-save-btn"), false);
+  _drillAutofillCtrl.open({ mode: "autofill" });
   window.requestAnimationFrame(() => {
     $("drill-autofill-text")?.focus();
   });
@@ -2509,7 +2088,7 @@ function openProfileDialog(mode = "edit") {
     $("profile-daily-limit-input").value = String(p.daily_new_limit || 12);
     $("profile-notes-input").value = p.notes || "";
   }
-  $("profile-dialog").showModal();
+  openDialog($("profile-dialog"));
 }
 
 function fillProfileFieldsFromPreset(presetKey) {
@@ -2536,73 +2115,39 @@ function fillProfileFieldsFromPreset(presetKey) {
   $("profile-notes-input").value = p.notes || "";
 }
 
-// ── 3-Minute Placement Check Modal ──
+// ── 3-Minute Placement Check Modal ───────────────────────────────────────────
+
 async function openPlacementDialog() {
   $("placement-result-host").hidden = true;
   $("placement-result-host").replaceChildren();
   const host = $("placement-items-host");
   host.replaceChildren();
-  const data = await apiJson("/api/placement/items");
-  for (const item of data.items || []) {
-    const box = document.createElement("div");
-    box.className = "list-item-card";
-    const lbl = document.createElement("label");
-    lbl.htmlFor = `place_${item.id}`;
-    lbl.style.fontWeight = "600";
-    lbl.textContent = `[${item.level}] ${item.prompt}`;
-    const ta = applyNoAutofill(document.createElement("textarea"));
-    ta.id = `place_${item.id}`;
-    ta.rows = 2;
-    ta.dataset.itemId = item.id;
-    ta.dataset.prompt = item.prompt;
-    ta.placeholder = "Type how you'd answer naturally (or leave blank if unsure)...";
-    box.append(lbl, ta);
-    host.append(box);
-  }
-  $("placement-dialog").showModal();
-}
-
-// ── AI Tutor Drawer (Zero-Leak Proposal Streaming) ──
-function sanitizeStreamingProposals(rawText, { isFinal = false } = {}) {
-  const marker = "```language-proposal";
-  const completeRe = /```language-proposal[ \t]*(?:\r?\n|\{)[\s\S]*?```/gi;
-  const openRe = /```language-proposal[ \t]*(?:\r?\n|\{|$)/i;
-  let cleaned = String(rawText || "").replace(completeRe, "");
-  let building = false;
-  const openM = cleaned.match(openRe);
-  if (openM && openM.index !== undefined) {
-    cleaned = cleaned.slice(0, openM.index);
-    building = true;
-  } else if (!isFinal) {
-    const lower = cleaned.toLowerCase();
-    const maxLen = Math.min(marker.length, cleaned.length);
-    for (let k = maxLen; k > 0; k -= 1) {
-      if (marker.startsWith(lower.slice(-k))) {
-        cleaned = cleaned.slice(0, cleaned.length - k);
-        if (k >= 6) building = true;
-        break;
-      }
+  try {
+    const data = await apiJson("/api/placement/items");
+    for (const item of data.items || []) {
+      const box = document.createElement("div");
+      box.className = "list-item-card";
+      const lbl = document.createElement("label");
+      lbl.htmlFor = `place_${item.id}`;
+      lbl.style.fontWeight = "600";
+      lbl.textContent = `[${item.level}] ${item.prompt}`;
+      const ta = disableAutofill(document.createElement("textarea"));
+      ta.id = `place_${item.id}`;
+      ta.className = "tb-textarea";
+      ta.rows = 2;
+      ta.dataset.itemId = item.id;
+      ta.dataset.prompt = item.prompt;
+      ta.placeholder = "Type how you'd answer naturally (or leave blank if unsure)...";
+      box.append(lbl, ta);
+      host.append(box);
     }
+    openDialog($("placement-dialog"));
+  } catch (err) {
+    showToast(err.message || "Could not load placement check.", { tone: "danger" });
   }
-  return { text: cleaned.trim(), building };
 }
 
-function setAdvisorOpen(open) {
-  state.advisorOpen = Boolean(open);
-  localStorage.setItem("language.advisorOpen", state.advisorOpen ? "1" : "0");
-  $("workspace-layout").classList.toggle("advisor-collapsed", !state.advisorOpen);
-  const showScrim = state.advisorOpen && mobileMedia.matches;
-  $("advisor-scrim").hidden = !showScrim;
-  const toggleBtn = $("toggle-advisor-btn");
-  if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", state.advisorOpen ? "true" : "false");
-    toggleBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Tutor" : "Open AI Tutor");
-    toggleBtn.title = state.advisorOpen ? "Close AI Tutor (Ctrl/⌘+. or A)" : "AI Tutor (Ctrl/⌘+. or A)";
-  }
-  if (state.advisorOpen) {
-    loadTutorThreads();
-  }
-}
+// ── AI Tutor Drawer (D9 Shared Primitives + 10s Proposal Undo) ───────────────
 
 async function loadTutorThreads() {
   if (state.tutorThreadsInFlight) return state.tutorThreadsInFlight;
@@ -2616,7 +2161,7 @@ async function loadTutorThreads() {
       renderThreadSelect();
       if (state.activeThreadId) await loadTutorMessages(state.activeThreadId);
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || "Could not load tutor threads.", { tone: "danger" });
     } finally {
       state.tutorThreadsInFlight = null;
     }
@@ -2625,6 +2170,7 @@ async function loadTutorThreads() {
 }
 
 function renderThreadSelect() {
+  const bar = $("advisor-thread-bar");
   const sel = $("chat-thread-select");
   sel.replaceChildren();
   for (const t of state.threads) {
@@ -2634,6 +2180,7 @@ function renderThreadSelect() {
     opt.selected = t.id === state.activeThreadId;
     sel.append(opt);
   }
+  bar.hidden = state.threads.length === 0;
   $("chat-delete-thread-btn").hidden = state.threads.length <= 1;
 }
 
@@ -2643,178 +2190,321 @@ async function loadTutorMessages(threadId) {
   renderTutorMessages();
 }
 
+function buildToolTraceDetails(steps) {
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  const details = document.createElement("details");
+  details.className = "tb-tool-trace";
+  const summary = document.createElement("summary");
+  const toolNames = Array.from(new Set(steps.map((s) => s.tool || s.label || "tool"))).slice(0, 3);
+  const sumSpan = document.createElement("span");
+  sumSpan.textContent = `Ran ${steps.length} tool${steps.length === 1 ? "" : "s"} · ${toolNames.join(", ")}`;
+  summary.append(sumSpan);
+
+  const body = document.createElement("div");
+  body.className = "tb-tool-body";
+  for (const s of steps) {
+    const line = document.createElement("code");
+    const dur = s.duration ? ` (${Number(s.duration).toFixed(1)}s)` : "";
+    line.textContent = `${s.label || s.tool || "tool"}${dur}`;
+    body.append(line);
+  }
+  details.append(summary, body);
+  return details;
+}
+
+async function refreshAfterProposalMutation(action) {
+  const jobs = [loadReviewQueue(), loadSpeakData(), loadVideos(), loadAllCards()];
+  if (action === "update_profile") {
+    jobs.push(
+      fetchBootstrap({ urls: ["/api/bootstrap", "/api/me", "/api/auth/me"] })
+        .then((boot) => {
+          if (boot.authenticated && boot.raw?.profile) {
+            state.profile = boot.raw.profile;
+            state.profiles = boot.raw.profiles || state.profiles;
+            syncProfileChrome();
+          }
+        })
+        .catch(() => undefined),
+    );
+  }
+  await Promise.all(jobs);
+}
+
+function renderProposalGroup(container, messageId, proposals, malformedBlocks = []) {
+  if (!container) return;
+  const validProps = Array.isArray(proposals) ? proposals : [];
+  const cardEntries = [];
+  let batchBar = null;
+
+  const updateBatchVisibility = () => {
+    if (!batchBar) return;
+    const pendingLeft = cardEntries.filter((e) => (e.prop.status || "pending") === "pending").length;
+    batchBar.hidden = pendingLeft < 2;
+  };
+
+  const applyOneProposal = async (prop) => {
+    const res = await apiJson("/api/tutor/proposals/apply", {
+      method: "POST",
+      body: JSON.stringify({
+        message_id: messageId || "",
+        proposal_id: prop.id || "",
+      }),
+    });
+    if (res.proposal) Object.assign(prop, res.proposal);
+    else prop.status = "applied";
+    updateBatchVisibility();
+    await refreshAfterProposalMutation(prop.action || prop.kind);
+    showToast(res.summary || `Applied “${prop.title || prop.action}”.`, { tone: "ok" });
+  };
+
+  const dismissOneProposal = async (prop) => {
+    await apiJson("/api/tutor/proposals/dismiss", {
+      method: "POST",
+      body: JSON.stringify({
+        message_id: messageId || "",
+        proposal_id: prop.id || "",
+      }),
+    }).catch(() => undefined);
+    prop.status = "dismissed";
+    updateBatchVisibility();
+  };
+
+  const undoOneProposal = async (prop) => {
+    if (!prop.id) throw new Error("Missing proposal id for undo.");
+    const res = await apiJson(`/api/tutor/proposals/${encodeURIComponent(prop.id)}/undo`, {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+    if (res.proposal) Object.assign(prop, res.proposal);
+    else prop.status = "undone";
+    await refreshAfterProposalMutation(prop.action || prop.kind);
+    showToast(res.summary || `Undid “${prop.title || prop.action}”.`, { tone: "accent" });
+  };
+
+  const pendingItems = validProps.filter((p) => (p.status || "pending") === "pending");
+  if (pendingItems.length >= 2) {
+    batchBar = renderProposalBatchBar(pendingItems.length, {
+      onApplyAll: async () => {
+        const toApply = cardEntries.filter((e) => (e.prop.status || "pending") === "pending");
+        if (!toApply.length) return;
+        try {
+          const res = await apiJson("/api/tutor/proposals/batch-apply", {
+            method: "POST",
+            body: JSON.stringify({
+              message_id: messageId || "",
+              proposal_ids: toApply.map((e) => e.prop.id).filter(Boolean),
+            }),
+          });
+          const byId = new Map((res.applied || []).map((p) => [p.id, p]));
+          const failedIds = new Set((res.failed || []).map((p) => p?.id).filter(Boolean));
+          let touchedProfile = false;
+          for (const entry of toApply) {
+            const updated = byId.get(entry.prop.id);
+            if (updated) {
+              Object.assign(entry.prop, updated);
+              entry.card.setProposalState("applied");
+              if ((updated.action || updated.kind) === "update_profile") touchedProfile = true;
+            } else if (failedIds.has(entry.prop.id)) {
+              entry.prop.status = "failed";
+              entry.card.setProposalState("failed");
+            }
+          }
+          updateBatchVisibility();
+          await refreshAfterProposalMutation(touchedProfile ? "update_profile" : "");
+          const appliedCount = res.count || byId.size;
+          if (failedIds.size > 0) {
+            showToast(`Applied ${appliedCount}, ${failedIds.size} failed.`, { tone: "warm" });
+          } else {
+            showToast(`Applied ${appliedCount} tutor proposals.`, { tone: "ok" });
+          }
+        } catch (err) {
+          showToast(err.message || "Could not apply all proposals.", { tone: "danger" });
+        }
+      },
+      onDismissAll: async () => {
+        const toDismiss = cardEntries.filter((e) => (e.prop.status || "pending") === "pending");
+        if (!toDismiss.length) return;
+        const ids = toDismiss.map((e) => e.prop.id).filter(Boolean);
+        if (ids.length) {
+          await apiJson("/api/tutor/proposals/dismiss", {
+            method: "POST",
+            body: JSON.stringify({ message_id: messageId || "", proposal_ids: ids }),
+          }).catch(() => undefined);
+        }
+        for (const entry of toDismiss) {
+          entry.prop.status = "dismissed";
+          entry.card.setProposalState("dismissed");
+        }
+        updateBatchVisibility();
+      },
+    });
+    container.append(batchBar);
+  }
+
+  for (const prop of validProps) {
+    const normalized = {
+      ...prop,
+      action: prop.action || prop.kind || "proposal",
+      summary: prop.applied_summary || prop.summary || "",
+    };
+    let undoWindowMs = 10000;
+    if ((normalized.status || "pending") === "applied") {
+      const expiresAt = normalized.meta?.undo_expires_at ? Date.parse(normalized.meta.undo_expires_at) : 0;
+      undoWindowMs = expiresAt ? Math.max(0, expiresAt - Date.now()) : 0;
+    }
+    const card = renderProposalCard(normalized, {
+      onApply: () => applyOneProposal(prop),
+      onDismiss: () => dismissOneProposal(prop),
+      onUndo: () => undoOneProposal(prop),
+      undoWindowMs,
+    });
+    cardEntries.push({ prop, card });
+    container.append(card);
+  }
+
+  for (const rawBad of malformedBlocks || []) {
+    container.append(
+      renderProposalCard({
+        state: "malformed",
+        title: "Malformed AI proposal (click to inspect)",
+        malformedRaw: rawBad,
+      }),
+    );
+  }
+}
+
+function getLastUserMessageText() {
+  for (let i = state.messages.length - 1; i >= 0; i -= 1) {
+    if (state.messages[i].role === "user") {
+      return state.messages[i].content || "";
+    }
+  }
+  return "";
+}
+
+function buildMessageBubble(m, { allowRetry = false } = {}) {
+  const el = document.createElement("div");
+  el.className = `chat-msg ${m.role === "assistant" ? "chat-msg-assistant" : "chat-msg-user"}`;
+
+  if (m.role === "assistant" && m.steps?.length) {
+    const trace = buildToolTraceDetails(m.steps);
+    if (trace) el.append(trace);
+  }
+
+  const prose = document.createElement("div");
+  prose.className = m.role === "assistant" ? "chat-md" : "chat-body";
+  if (m.role === "assistant") {
+    renderMarkdown(prose, m.content || "");
+  } else {
+    prose.textContent = m.content || "";
+  }
+  el.append(prose);
+
+  if (m.proposals?.length || m.malformed_proposals?.length) {
+    const stack = document.createElement("div");
+    stack.className = "chat-proposals-stack";
+    renderProposalGroup(stack, m.id, m.proposals || [], m.malformed_proposals || []);
+    el.append(stack);
+  }
+
+  if (m.role === "assistant") {
+    const retryPrompt = allowRetry ? getLastUserMessageText() : "";
+    const modelLabel = m.model
+      ? `${m.model}${m.duration_seconds ? ` · ${Number(m.duration_seconds).toFixed(1)}s` : ""}`
+      : "";
+    el.append(
+      renderTurnFooter({
+        text: m.content || "",
+        model: modelLabel,
+        onRetry: retryPrompt ? () => sendTutorMessage(retryPrompt) : null,
+      }),
+    );
+  }
+
+  return el;
+}
+
 function renderTutorMessages() {
   const box = $("advisor-messages");
   box.replaceChildren();
   if (!state.messages.length) {
     const intro = document.createElement("div");
-    intro.className = "msg-bubble assistant";
+    intro.className = "chat-msg chat-msg-assistant";
     intro.textContent =
-      "¡Hola! Ask me to generate custom Barcelona flashcards, build a speaking drill from your Accent Trouble Log, or run a live Spanish tapas bar roleplay.";
+      "¡Hola! Ask me to generate custom flashcards, build a speaking drill from your Accent Trouble Log, or run a live conversation roleplay.";
     box.append(intro);
     return;
   }
-  for (const m of state.messages) {
-    const el = document.createElement("div");
-    el.className = `msg-bubble ${m.role}`;
-    const prose = document.createElement("div");
-    prose.className = "msg-prose";
-    renderMarkdown(prose, m.content || "");
-    el.append(prose);
-
-    const proposals = Array.isArray(m.proposals) ? m.proposals : [];
-    const pendingProps = proposals.filter((p) => p.status === "pending");
-    if (pendingProps.length > 1) {
-      const bulk = document.createElement("div");
-      bulk.className = "row-inline";
-      bulk.style.marginTop = "0.5rem";
-      const applyAll = document.createElement("button");
-      applyAll.type = "button";
-      applyAll.className = "btn btn-sm btn-primary";
-      applyAll.textContent = `Apply All (${pendingProps.length})`;
-      applyAll.addEventListener("click", async () => {
-        for (const p of pendingProps) {
-          await applyTutorProposal(m.id, p.id);
-        }
-      });
-      bulk.append(applyAll);
-      el.append(bulk);
-    }
-
-    for (const p of proposals) {
-      const pc = document.createElement("div");
-      pc.className = `proposal-card ${p.status || "pending"}`;
-      const pt = document.createElement("strong");
-      pt.textContent = p.title || p.kind;
-      const ps = document.createElement("div");
-      ps.className = "small-copy muted";
-      ps.textContent = p.applied_summary || p.summary || "";
-      pc.append(pt, ps);
-
-      if (p.status === "pending") {
-        const row = document.createElement("div");
-        row.className = "row-inline";
-        const ap = document.createElement("button");
-        ap.type = "button";
-        ap.className = "btn btn-sm btn-primary";
-        ap.textContent = "Apply";
-        ap.addEventListener("click", () => applyTutorProposal(m.id, p.id));
-        const dm = document.createElement("button");
-        dm.type = "button";
-        dm.className = "btn btn-sm btn-ghost";
-        dm.textContent = "Dismiss";
-        dm.addEventListener("click", () => dismissTutorProposal(m.id, p.id));
-        row.append(ap, dm);
-        pc.append(row);
-      } else {
-        const st = document.createElement("span");
-        st.className = `pill ${p.status === "applied" ? "pill-ok" : "badge"}`;
-        st.style.alignSelf = "flex-start";
-        st.textContent = p.status === "applied" ? "Applied" : "Dismissed";
-        pc.append(st);
-      }
-      el.append(pc);
-    }
-
-    if (m.role === "assistant" && m.model) {
-      const meta = document.createElement("div");
-      meta.className = "msg-meta";
-      const info = document.createElement("span");
-      info.textContent = `${m.model}${m.duration_seconds ? ` · ${m.duration_seconds}s` : ""}`;
-      meta.append(info);
-      el.append(meta);
-    }
-    box.append(el);
-  }
-  box.scrollTop = box.scrollHeight;
-}
-
-async function applyTutorProposal(messageId, proposalId) {
-  try {
-    const res = await apiJson("/api/tutor/proposals/apply", {
-      method: "POST",
-      body: JSON.stringify({ message_id: messageId, proposal_id: proposalId }),
-    });
-    showToast(res.summary || "Applied Tutor proposal.");
-    await Promise.all([
-      loadTutorMessages(state.activeThreadId),
-      loadReviewQueue(),
-      loadSpeakData(),
-      loadVideos(),
-      loadAllCards(),
-    ]);
-  } catch (err) {
-    showToast(err.message);
-  }
-}
-
-async function dismissTutorProposal(messageId, proposalId) {
-  await apiJson("/api/tutor/proposals/dismiss", {
-    method: "POST",
-    body: JSON.stringify({ message_id: messageId, proposal_id: proposalId }),
+  const lastAssistantIdx = state.messages.reduce(
+    (acc, m, idx) => (m.role === "assistant" ? idx : acc),
+    -1,
+  );
+  state.messages.forEach((m, idx) => {
+    box.append(buildMessageBubble(m, { allowRetry: idx === lastAssistantIdx }));
   });
-  await loadTutorMessages(state.activeThreadId);
+  _chatAutoScroll?.reset();
 }
 
-async function sendTutorMessage(text) {
-  const clean = text.trim();
+async function sendTutorMessage(rawText) {
+  const clean = String(rawText || "").trim();
   if (!clean || state.tutorStreaming) return;
   if (!state.activeThreadId) await loadTutorThreads();
   if (!state.activeThreadId) return;
 
+  $("advisor-input").value = "";
+  _chatComposer?.resize();
   state.tutorStreaming = true;
   $("chat-send-btn").disabled = true;
   $("chat-cancel-btn").hidden = false;
-  const startedAt = Date.now();
+
   const statusEl = $("advisor-status");
-  const timer = window.setInterval(() => {
-    const sec = Math.floor((Date.now() - startedAt) / 1000);
-    statusEl.textContent = `Tutor working… ${sec}s`;
-  }, 500);
+  const startedPerf = performance.now();
+  const statusTimer = window.setInterval(() => {
+    const sec = ((performance.now() - startedPerf) / 1000).toFixed(1);
+    statusEl.textContent = `Tutor working... ${sec}s`;
+  }, 250);
 
   const box = $("advisor-messages");
-  const uEl = document.createElement("div");
-  uEl.className = "msg-bubble user";
-  uEl.textContent = clean;
-  box.append(uEl);
+  if (!state.messages.length) box.replaceChildren();
+  state.messages.push({ role: "user", content: clean });
+  box.append(buildMessageBubble({ role: "user", content: clean }));
 
   const aEl = document.createElement("div");
-  aEl.className = "msg-bubble assistant";
-  const actEl = document.createElement("div");
-  actEl.className = "chat-live-activity";
-  actEl.textContent = "Reading your language profile…";
+  aEl.className = "chat-msg chat-msg-assistant";
+  const activityEl = document.createElement("div");
+  const traceSlot = document.createElement("div");
   const proseEl = document.createElement("div");
-  proseEl.className = "msg-prose";
-  const pendingEl = document.createElement("div");
-  pendingEl.className = "proposal-card proposal-pending";
-  pendingEl.hidden = true;
-  aEl.append(actEl, proseEl, pendingEl);
+  proseEl.className = "chat-md";
+  const proposalSlot = document.createElement("div");
+  proposalSlot.className = "chat-proposals-stack";
+  const footerSlot = document.createElement("div");
+  aEl.append(activityEl, traceSlot, proseEl, proposalSlot, footerSlot);
   box.append(aEl);
+  _chatAutoScroll?.reset();
 
-  let autoScroll = true;
-  const yieldScroll = () => {
-    autoScroll = false;
-  };
-  box.addEventListener("wheel", yieldScroll, { passive: true, once: true });
-  box.addEventListener("touchmove", yieldScroll, { passive: true, once: true });
-  box.scrollTop = box.scrollHeight;
-
-  let lastRenderAt = 0;
+  let activityCtrl = renderLiveActivity(activityEl, {
+    text: "Reading your language profile...",
+    startedAt: startedPerf,
+    active: true,
+  });
+  const liveSteps = [];
   let latestText = "";
+  let lastRenderAt = 0;
 
-  const flushRender = (force = false) => {
-    const now = Date.now();
+  const paintLive = (force = false) => {
+    const now = performance.now();
     if (!force && now - lastRenderAt < 65) return;
     lastRenderAt = now;
-    const { text: safeText, building } = sanitizeStreamingProposals(latestText, { isFinal: force });
-    renderMarkdown(proseEl, safeText);
-    if (building && !force) {
-      pendingEl.textContent = "Preparing actionable proposal card…";
-      pendingEl.hidden = false;
-    } else {
-      pendingEl.hidden = true;
-    }
-    if (autoScroll) box.scrollTop = box.scrollHeight;
+    const sanitized = sanitizeStreamingProposals(latestText, PROPOSAL_FENCE, { isFinal: force });
+    renderMarkdown(proseEl, sanitized.text);
+    syncPendingProposalPlaceholder(proposalSlot, sanitized);
+    _chatAutoScroll?.scrollToBottom();
+  };
+
+  const refreshLiveTrace = () => {
+    traceSlot.replaceChildren();
+    const trace = buildToolTraceDetails(liveSteps);
+    if (trace) traceSlot.append(trace);
   };
 
   try {
@@ -2829,6 +2519,8 @@ async function sendTutorMessage(text) {
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
+    let finishedPayload = null;
+
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
@@ -2845,36 +2537,74 @@ async function sendTutorMessage(text) {
         }
         if (ev.type === "delta") {
           latestText = ev.content || "";
-          actEl.hidden = Boolean(latestText);
-          flushRender(false);
-        } else if (ev.type === "proposal_building") {
-          if (ev.building) {
-            pendingEl.textContent = ev.titles?.length
-              ? `Preparing proposal: ${ev.titles.join(", ")}…`
-              : "Preparing actionable proposal card…";
-            pendingEl.hidden = false;
-          } else {
-            pendingEl.hidden = true;
+          if (latestText) {
+            activityCtrl.stop();
+            activityEl.hidden = true;
           }
+          paintLive(false);
+        } else if (ev.type === "proposal_building") {
+          syncPendingProposalPlaceholder(proposalSlot, {
+            buildingProposal: Boolean(ev.building),
+            pendingCount: ev.titles?.length || 1,
+            titles: ev.titles || [],
+          });
+          _chatAutoScroll?.scrollToBottom();
         } else if (ev.type === "step") {
-          actEl.hidden = false;
-          actEl.textContent = `Running ${ev.step?.tool || "tool"}…`;
+          const step = ev.step || ev;
+          liveSteps.push(step);
+          refreshLiveTrace();
+          activityCtrl = renderLiveActivity(activityEl, {
+            text: `Running ${step.tool || step.label || "tool"}...`,
+            startedAt: startedPerf,
+            active: true,
+          });
+        } else if (ev.type === "status") {
+          activityCtrl = renderLiveActivity(activityEl, {
+            text: ev.label || ev.message || "Working...",
+            startedAt: startedPerf,
+            active: true,
+          });
         } else if (ev.type === "error") {
-          throw new Error(ev.error || "Tutor turn failed.");
+          throw new Error(ev.error || ev.message || "Tutor turn failed.");
         } else if (ev.type === "done") {
-          await loadTutorMessages(state.activeThreadId);
-          return;
+          finishedPayload = ev;
         }
       }
     }
-    flushRender(true);
+
+    activityCtrl.stop();
+    activityEl.hidden = true;
+    const finalSanitized = sanitizeStreamingProposals(
+      finishedPayload?.content ?? latestText,
+      PROPOSAL_FENCE,
+      { isFinal: true },
+    );
+    syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
+
+    if (finishedPayload) {
+      await loadTutorMessages(state.activeThreadId);
+      const extraBad = [
+        ...(finishedPayload.malformed_proposals || []),
+        ...finalSanitized.malformedBlocks,
+      ];
+      if (extraBad.length && state.messages.length) {
+        const last = state.messages[state.messages.length - 1];
+        if (last.role === "assistant") {
+          last.malformed_proposals = Array.from(new Set(extraBad));
+          renderTutorMessages();
+        }
+      }
+    } else {
+      paintLive(true);
+    }
   } catch (err) {
-    actEl.hidden = true;
-    pendingEl.hidden = true;
+    activityCtrl.stop();
+    activityEl.hidden = true;
+    syncPendingProposalPlaceholder(proposalSlot, { buildingProposal: false });
     proseEl.textContent = `Error: ${err.message}`;
-    showToast(err.message);
+    showToast(err.message || "Tutor turn failed.", { tone: "danger" });
   } finally {
-    window.clearInterval(timer);
+    window.clearInterval(statusTimer);
     state.tutorStreaming = false;
     $("chat-send-btn").disabled = false;
     $("chat-cancel-btn").hidden = true;
@@ -2883,12 +2613,14 @@ async function sendTutorMessage(text) {
 }
 
 function openAdvisorWithPrompt(prompt) {
-  setAdvisorOpen(true);
+  _advisorDrawer?.setOpen(true);
   $("advisor-input").value = prompt;
+  _chatComposer?.resize();
   $("advisor-input").focus();
 }
 
-// ── Tabs & URL Hash Sync ──
+// ── Tabs & URL Hash Sync ─────────────────────────────────────────────────────
+
 function switchTab(tabKey, { updateHash = true } = {}) {
   cancelRecording();
   const valid = new Set(["review", "watch", "speak", "decks"]);
@@ -2899,7 +2631,8 @@ function switchTab(tabKey, { updateHash = true } = {}) {
     const btn = $(`tab-${key}`);
     const panel = $(`panel-${key}`);
     const selected = key === next;
-    btn.setAttribute("aria-selected", selected ? "true" : "false");
+    btn.classList.toggle("active", selected);
+    btn.setAttribute("aria-selected", String(selected));
     panel.hidden = !selected;
     if (selected) btn.scrollIntoView({ block: "nearest", inline: "center" });
   }
@@ -2919,66 +2652,8 @@ function applyHashState({ resetDefaults = false } = {}) {
   switchTab(tab, { updateHash: false });
 }
 
-// ── Resizer Drag & Keyboard ──
-function initAdvisorResizer() {
-  const resizer = $("advisor-resizer");
-  const root = document.documentElement;
-  const saved = Number(localStorage.getItem("language.advisorWidthPx") || 0);
-  if (saved >= 340 && saved <= 900) {
-    state.advisorWidthPx = saved;
-    root.style.setProperty("--advisor-width", `${saved}px`);
-  }
+// ── Event Binding ────────────────────────────────────────────────────────────
 
-  const clampWidth = (px) => {
-    const w = window.innerWidth;
-    const maxW = Math.max(460, Math.min(Math.floor(0.72 * w), w - 360));
-    return Math.max(340, Math.min(maxW, Math.round(px)));
-  };
-
-  const setWidth = (px) => {
-    const clamped = clampWidth(px);
-    state.advisorWidthPx = clamped;
-    root.style.setProperty("--advisor-width", `${clamped}px`);
-    resizer.setAttribute("aria-valuenow", String(clamped));
-    localStorage.setItem("language.advisorWidthPx", String(clamped));
-  };
-
-  let dragging = false;
-  resizer.addEventListener("pointerdown", (e) => {
-    dragging = true;
-    resizer.classList.add("dragging");
-    resizer.setPointerCapture(e.pointerId);
-  });
-  resizer.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    setWidth(e.clientX);
-  });
-  const stopDrag = () => {
-    if (!dragging) return;
-    dragging = false;
-    resizer.classList.remove("dragging");
-  };
-  resizer.addEventListener("pointerup", stopDrag);
-  resizer.addEventListener("pointercancel", stopDrag);
-  resizer.addEventListener("dblclick", () => setWidth(480));
-  resizer.addEventListener("keydown", (e) => {
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      setWidth(state.advisorWidthPx - 24);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      setWidth(state.advisorWidthPx + 24);
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      setWidth(340);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      setWidth(640);
-    }
-  });
-}
-
-// ── Event Binding ──
 function wireEvents() {
   $("dev-login-btn").addEventListener("click", async () => {
     try {
@@ -2990,34 +2665,13 @@ function wireEvents() {
     }
   });
 
-  const doLogout = async () => {
-    closeSuiteSwitcherPopover();
-    cancelRecording();
-    flushPendingDeletes();
-    stopActiveAudio();
-    stopVideoLoop();
-    await clearPendingReviews();
-    if (navigator.serviceWorker?.controller) {
-      navigator.serviceWorker.controller.postMessage({ type: "CLEAR_USER_CACHES" });
-    }
-    await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-    showAuthGate();
-    $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
-    initGoogleSignIn();
-  };
-  $("suite-logout-btn").addEventListener("click", doLogout);
+  const suiteMenu = $("suite-menu");
+  suiteMenu?.addEventListener("tb-shortcuts", () => _shortcutsCtrl?.open());
+  suiteMenu?.addEventListener("tb-logout", signOut);
 
-  $("suite-shortcuts-btn")?.addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    const dlg = $("shortcuts-dialog");
-    if (dlg && !dlg.open) dlg.showModal();
+  document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]").forEach((btn) => {
+    btn.addEventListener("click", () => setAccentMode(btn.dataset.accentMode));
   });
-
-  $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
-  $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
-
-  $("speak-mode-badge").addEventListener("click", toggleAccentMode);
 
   // Tabs
   document.querySelectorAll("#main-tablist .tab-btn").forEach((btn) => {
@@ -3038,7 +2692,7 @@ function wireEvents() {
     const btn = $("video-paste-btn");
     const url = input.value.trim();
     if (!url) return;
-    btn.disabled = true;
+    setBtnLoading(btn, true);
     try {
       const res = await apiJson("/api/videos/add", {
         method: "POST",
@@ -3047,11 +2701,11 @@ function wireEvents() {
       input.value = "";
       await loadVideos();
       openVideoTheater(res.video);
-      showToast("Added YouTube video! Tap 'Break Down with Gemini' for key phrases.");
+      showToast("Added YouTube video! Tap 'Break Down with Gemini' for key phrases.", { tone: "ok" });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || "Could not add video.", { tone: "danger" });
     } finally {
-      btn.disabled = false;
+      setBtnLoading(btn, false);
     }
   });
 
@@ -3062,11 +2716,11 @@ function wireEvents() {
     runCurateVideos(q, "Custom Search", $("video-curate-btn"));
   });
 
-  document.querySelectorAll("#video-status-filters .chip").forEach((ch) => {
+  document.querySelectorAll("#video-status-filters .tb-chip").forEach((ch) => {
     ch.addEventListener("click", () => {
       state.videoStatusFilter = ch.dataset.videoStatus;
-      document.querySelectorAll("#video-status-filters .chip").forEach((x) => {
-        x.classList.toggle("active", x === ch);
+      document.querySelectorAll("#video-status-filters .tb-chip").forEach((x) => {
+        x.setAttribute("aria-pressed", String(x === ch));
       });
       loadVideos();
     });
@@ -3084,9 +2738,7 @@ function wireEvents() {
   $("theater-analyze-btn").addEventListener("click", async () => {
     if (!state.activeVideo) return;
     const btn = $("theater-analyze-btn");
-    const labelEl = btn.querySelector(".btn-label") || btn;
-    btn.disabled = true;
-    labelEl.textContent = "Analyzing with Gemini…";
+    setBtnLoading(btn, true);
     try {
       const res = await apiJson(`/api/videos/${encodeURIComponent(state.activeVideo.id)}/analyze`, {
         method: "POST",
@@ -3094,12 +2746,11 @@ function wireEvents() {
       state.activeVideo = res.video;
       renderTheaterHeaderAndSheet();
       await loadVideos();
-      showToast("Study breakdown ready — tap any phrase to loop & shadow!");
+      showToast("Study breakdown ready — tap any phrase to loop & shadow!", { tone: "ok" });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || "Video analysis failed.", { tone: "danger" });
     } finally {
-      btn.disabled = false;
-      labelEl.textContent = "Break Down with Gemini";
+      setBtnLoading(btn, false);
     }
   });
 
@@ -3120,7 +2771,8 @@ function wireEvents() {
     cancelRecording();
     state.speakEvalSeq += 1;
     state.freeSpeakMode = !state.freeSpeakMode;
-    $("speak-free-btn").textContent = state.freeSpeakMode ? "Back to Drills" : "Free Speak";
+    const span = $("speak-free-btn").querySelector("span");
+    if (span) span.textContent = state.freeSpeakMode ? "Back to Drills" : "Free Speak";
     $("speak-result-host").hidden = true;
     renderSpeakTab();
   });
@@ -3172,17 +2824,17 @@ function wireEvents() {
       onError: (msg) => {
         btn.classList.remove("recording");
         lbl.textContent = "Tap to Record";
-        showToast(msg);
+        showToast(msg, { tone: "danger" });
       },
       onStop: async ({ blob, mimeType, durationSec }) => {
         const mySeq = ++state.speakEvalSeq;
         btn.classList.remove("recording");
         btn.disabled = true;
         const evalStart = Date.now();
-        lbl.textContent = state.user?.accent_mode === "fast" ? "Evaluating (Fast)…" : "Evaluating with Neon…";
+        lbl.textContent = state.user?.accent_mode === "fast" ? "Evaluating (Fast)..." : "Evaluating with Neon...";
         const evalTimer = window.setInterval(() => {
           const s = Math.max(1, Math.floor((Date.now() - evalStart) / 1000));
-          lbl.textContent = `Evaluating (${s}s)…`;
+          lbl.textContent = `Evaluating (${s}s)...`;
         }, 500);
         try {
           const promptText = isFree ? "Free speaking practice" : state.activeDrill.prompt;
@@ -3202,7 +2854,7 @@ function wireEvents() {
           });
           await loadSpeakData();
         } catch (err) {
-          if (mySeq === state.speakEvalSeq) showToast(err.message);
+          if (mySeq === state.speakEvalSeq) showToast(err.message, { tone: "danger" });
         } finally {
           window.clearInterval(evalTimer);
           btn.disabled = false;
@@ -3212,16 +2864,14 @@ function wireEvents() {
     });
   });
 
-  cardAutofill.wire();
-  drillAutofill.wire();
-
   $("add-drill-btn").addEventListener("click", () => openDrillDialog());
   $("drill-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (drillAutofill.mode === "autofill") {
-      $("drill-extract-btn").click();
+    if (!$("drill-autofill-pane").hidden) {
+      _drillAutofillCtrl.runExtract();
       return;
     }
+    setBtnLoading($("drill-save-btn"), true);
     try {
       await apiJson("/api/speak/drills", {
         method: "POST",
@@ -3234,11 +2884,13 @@ function wireEvents() {
         }),
       });
       $("drill-form").reset();
-      $("drill-dialog").close();
+      closeDialog($("drill-dialog"));
       await loadSpeakData();
-      showToast("Created new speaking drill.");
+      showToast("Created new speaking drill.", { tone: "ok" });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || "Could not create drill.", { tone: "danger" });
+    } finally {
+      setBtnLoading($("drill-save-btn"), false);
     }
   });
 
@@ -3252,8 +2904,8 @@ function wireEvents() {
   $("add-card-btn").addEventListener("click", () => openCardDialog(null));
   $("card-form").addEventListener("submit", async (e) => {
     e.preventDefault();
-    if (cardAutofill.mode === "autofill") {
-      $("card-extract-btn").click();
+    if (!$("card-autofill-pane").hidden) {
+      _cardAutofillCtrl.runExtract();
       return;
     }
     const editId = $("card-edit-id").value;
@@ -3266,6 +2918,7 @@ function wireEvents() {
       voice_dialect: $("card-voice-input").value,
       notes: $("card-notes-input").value.trim(),
     };
+    setBtnLoading($("card-save-btn"), true);
     try {
       if (editId) {
         await apiJson(`/api/cards/${encodeURIComponent(editId)}`, {
@@ -3275,11 +2928,13 @@ function wireEvents() {
       } else {
         await apiJson("/api/cards", { method: "POST", body: JSON.stringify(payload) });
       }
-      $("card-dialog").close();
+      closeDialog($("card-dialog"));
       await Promise.all([loadAllCards(), loadReviewQueue()]);
-      showToast(editId ? "Updated flashcard." : "Added flashcard.");
+      showToast(editId ? "Updated flashcard." : "Added flashcard.", { tone: "ok" });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || "Could not save flashcard.", { tone: "danger" });
+    } finally {
+      setBtnLoading($("card-save-btn"), false);
     }
   });
 
@@ -3292,7 +2947,7 @@ function wireEvents() {
   $("cards-type-filter").addEventListener("change", loadAllCards);
 
   $("profile-switcher").addEventListener("change", async (e) => {
-    flushPendingDeletes();
+    flushPendingUndoCommits({ keepalive: true });
     await apiJson(`/api/profiles/${encodeURIComponent(e.target.value)}/activate`, { method: "POST" });
     await bootAuthenticated();
   });
@@ -3314,18 +2969,22 @@ function wireEvents() {
       daily_new_limit: Number($("profile-daily-limit-input").value || 12),
       notes: $("profile-notes-input").value.trim(),
     };
-    if (mode === "new") {
-      payload.preset_key = $("profile-preset-select").value;
-      await apiJson("/api/profiles", { method: "POST", body: JSON.stringify(payload) });
-    } else {
-      await apiJson(`/api/profiles/${encodeURIComponent(state.profile.id)}`, {
-        method: "PATCH",
-        body: JSON.stringify(payload),
-      });
+    try {
+      if (mode === "new") {
+        payload.preset_key = $("profile-preset-select").value;
+        await apiJson("/api/profiles", { method: "POST", body: JSON.stringify(payload) });
+      } else {
+        await apiJson(`/api/profiles/${encodeURIComponent(state.profile.id)}`, {
+          method: "PATCH",
+          body: JSON.stringify(payload),
+        });
+      }
+      closeDialog($("profile-dialog"));
+      await bootAuthenticated();
+      showToast(mode === "new" ? "Created language profile & starter deck!" : "Saved profile.", { tone: "ok" });
+    } catch (err) {
+      showToast(err.message || "Could not save profile.", { tone: "danger" });
     }
-    $("profile-dialog").close();
-    await bootAuthenticated();
-    showToast(mode === "new" ? "Created language profile & starter deck!" : "Saved profile.");
   });
 
   $("open-placement-btn").addEventListener("click", openPlacementDialog);
@@ -3338,8 +2997,7 @@ function wireEvents() {
       .forEach((ta) => {
         responses.push({ id: ta.dataset.itemId, prompt: ta.dataset.prompt, answer: ta.value.trim() });
       });
-    btn.disabled = true;
-    btn.textContent = "Evaluating with Neon…";
+    setBtnLoading(btn, true);
     try {
       const res = await apiJson("/api/placement/evaluate", {
         method: "POST",
@@ -3361,19 +3019,18 @@ function wireEvents() {
       sum.textContent = res.placement.summary;
       box.append(pill, sum);
       host.append(box);
-      showToast(`Profile calibrated to ${res.placement.cefr_level}.`);
+      showToast(`Profile calibrated to ${res.placement.cefr_level}.`, { tone: "ok" });
     } catch (err) {
-      showToast(err.message);
+      showToast(err.message || "Placement evaluation failed.", { tone: "danger" });
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Calibrate My Level";
+      setBtnLoading(btn, false);
     }
   });
 
   $("open-usage-btn").addEventListener("click", async () => {
     const body = $("usage-dialog-body");
-    body.textContent = "Loading…";
-    $("usage-dialog").showModal();
+    body.textContent = "Loading...";
+    openDialog($("usage-dialog"));
     try {
       const data = await apiJson("/api/admin/usage");
       body.replaceChildren();
@@ -3407,74 +3064,32 @@ function wireEvents() {
   });
   $("chat-delete-thread-btn").addEventListener("click", async () => {
     if (!state.activeThreadId) return;
-    const ok = await showConfirmDialog("Delete Tutor Thread?", "This permanently removes this conversation.", "Delete");
+    const ok = await confirmDialog({
+      title: "Delete Tutor Thread?",
+      message: "This permanently removes this conversation and its proposals.",
+      confirmLabel: "Delete",
+      danger: true,
+    });
     if (!ok) return;
     await apiJson(`/api/tutor/threads/${encodeURIComponent(state.activeThreadId)}`, { method: "DELETE" });
     state.activeThreadId = "";
     await loadTutorThreads();
   });
   $("chat-cancel-btn").addEventListener("click", () => {
-    apiJson("/api/tutor/cancel", { method: "POST" }).catch(() => {});
+    apiJson("/api/tutor/cancel", { method: "POST" }).catch(() => undefined);
   });
   document.querySelectorAll("[data-quick-prompt]").forEach((btn) => {
     btn.addEventListener("click", () => sendTutorMessage(btn.dataset.quickPrompt));
   });
-  $("advisor-input").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      if (e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      $("advisor-form").requestSubmit();
-    }
-  });
-  $("advisor-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const ta = $("advisor-input");
-    const msg = ta.value.trim();
-    if (!msg) return;
-    ta.value = "";
-    sendTutorMessage(msg);
-  });
-  $("undo-toast-close").addEventListener("click", hideToast);
 
-  // Global keyboard shortcuts
+  // Review & tab keyboard shortcuts (? and Cmd/Ctrl+./a/Esc are handled by toolbox-ui)
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
+    if (document.querySelector("dialog:modal")) return;
     const tag = (e.target?.tagName || "").toLowerCase();
     const isTyping = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
-    const shortcutsDlg = $("shortcuts-dialog");
+    if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
 
-    if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey && !isTyping) {
-      if (shortcutsDlg?.open) {
-        e.preventDefault();
-        shortcutsDlg.close();
-        return;
-      }
-      if (!document.querySelector("dialog:modal")) {
-        e.preventDefault();
-        shortcutsDlg?.showModal();
-        return;
-      }
-    }
-
-    if (document.querySelector("dialog:modal")) return;
-
-    if ((e.metaKey || e.ctrlKey) && e.key === ".") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-      return;
-    }
-    if (e.key === "Escape" && state.advisorOpen && mobileMedia.matches) {
-      setAdvisorOpen(false);
-      $("toggle-advisor-btn")?.focus();
-      return;
-    }
-    if (isTyping) return;
-
-    if (e.key === "a" || e.key === "A") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-      return;
-    }
     if (state.activeTab === "review" && e.key === " " && !state.cardRevealed && $("reveal-card-btn")) {
       e.preventDefault();
       state.cardRevealed = true;
@@ -3500,32 +3115,47 @@ function wireEvents() {
   window.addEventListener("online", syncPendingReviews);
 }
 
-// ── Boot Sequence ──
+// ── Boot Sequence ────────────────────────────────────────────────────────────
+
+async function loadPublicConfig() {
+  try {
+    const resp = await fetch("/api/public-config", { credentials: "same-origin", cache: "no-store" });
+    if (resp.ok) {
+      state.config = await resp.json();
+    }
+  } catch {
+    // ignore network error
+  }
+}
+
 async function bootAuthenticated() {
-  const me = await apiJson("/api/auth/me");
-  if (me.config) state.config = me.config;
-  if (!me.authenticated || !me.user) {
+  const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me", "/api/auth/me"] });
+  if (boot.raw?.config) state.config = boot.raw.config;
+  if (!boot.authenticated || !boot.user) {
+    if (!state.config?.google_oauth_client_id && !state.config?.dev_bypass_enabled) {
+      await loadPublicConfig();
+    }
     showAuthGate();
-    $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
-    initGoogleSignIn();
     return false;
   }
-  state.user = me.user;
-  state.profile = me.profile;
-  state.profiles = me.profiles || [];
-  state.presets = me.presets || [];
-  state.suite = me.suite || null;
-  state.capabilities = me.capabilities || {};
+
+  const raw = boot.raw || {};
+  state.user = boot.user;
+  state.profile = raw.profile || null;
+  state.profiles = raw.profiles || [];
+  state.presets = raw.presets || [];
+  state.suite = boot.suite || raw.suite || null;
+  state.capabilities = boot.capabilities || raw.capabilities || {};
 
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
 
   syncProfileChrome();
-  renderSuiteSwitcher();
+  $("suite-menu")?.setSuite?.(state.suite || {}, state.user);
 
-  const savedOpen = localStorage.getItem("language.advisorOpen");
-  const defaultOpen = !mobileMedia.matches && savedOpen !== "0";
-  setAdvisorOpen(savedOpen === "1" ? !mobileMedia.matches || false : defaultOpen);
+  if (_advisorDrawer?.isOpen()) {
+    loadTutorThreads();
+  }
 
   applyHashState({ resetDefaults: false });
   await Promise.all([loadReviewQueue(), refreshOfflineBadge()]);
@@ -3546,33 +3176,64 @@ async function init() {
       lastSeenLocalDate = nowDate;
       if (state.user) {
         syncProfileChrome();
-        loadReviewQueue().catch(() => {});
+        loadReviewQueue().catch(() => undefined);
       }
     }
   };
   document.addEventListener("visibilitychange", handleRollover);
   window.addEventListener("pageshow", handleRollover);
 
-  installOverlayFallbacks();
-  initAdvisorResizer();
+  // Initialize shared Makita Battery UI controllers
+  initPaneResizer({
+    resizer: $("advisor-resizer"),
+    container: $("workspace-layout"),
+    storageKey: "language.advisorWidthPx",
+    minPx: 340,
+    defaultWidth: 480,
+  });
+
+  _advisorDrawer = initAdvisorDrawer({
+    layout: $("workspace-layout"),
+    pane: $("advisor-pane"),
+    scrim: $("advisor-scrim"),
+    toggleBtn: $("toggle-advisor-btn"),
+    closeBtn: $("chat-close-btn"),
+    appShell: $("app-shell"),
+    storageKeyOpen: "language.advisorOpen",
+    onOpen: () => loadTutorThreads(),
+  });
+
+  _chatAutoScroll = initChatAutoScroll($("advisor-messages"));
+
+  _chatComposer = initChatComposer({
+    textarea: $("advisor-input"),
+    form: $("advisor-form"),
+    onSubmit: (value) => {
+      if (String(value || "").trim()) sendTutorMessage(value);
+    },
+  });
+
+  _shortcutsCtrl = initShortcutsDialog({
+    appShell: $("app-shell"),
+    shortcuts: [
+      { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Tutor" },
+      { keys: ["A"], description: "Toggle AI Tutor" },
+      { keys: ["1", "4"], description: "Switch tabs (or rate flipped card)" },
+      { keys: ["Space"], description: "Reveal flashcard answer" },
+      { keys: ["?"], description: "Show keyboard shortcuts" },
+      { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
+    ],
+  });
+
+  initAutofillDialogs();
   wireEvents();
 
   if ("serviceWorker" in navigator) {
-    navigator.serviceWorker.register("/sw.js").catch(() => {});
+    navigator.serviceWorker.register("/sw.js").catch(() => undefined);
   }
 
-  try {
-    await bootAuthenticated();
-  } catch {
-    try {
-      state.config = await apiJson("/api/public-config");
-    } catch {
-      // ignore
-    }
-    showAuthGate();
-    $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
-    initGoogleSignIn();
-  }
+  await loadPublicConfig();
+  await bootAuthenticated();
 }
 
 init();

@@ -1,9 +1,8 @@
 from __future__ import annotations
 
-import json
-import re
 from typing import Any
 
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer
 
 __all__ = [
@@ -11,11 +10,6 @@ __all__ = [
     "build_advisor_prompt",
     "extract_proposals_from_response",
 ]
-
-_PROPOSAL_RE = re.compile(
-    r"```decisions-proposal[ \t]*(?:\r?\n|(?=\{))(.*?)```",
-    re.DOTALL | re.IGNORECASE,
-)
 
 
 def build_advisor_prompt(
@@ -128,13 +122,13 @@ Voice & Anti-Overwhelm Rules (Draft-First, Curate-Second):
 - Safety: if the user expresses crisis or self-harm thoughts, respond calmly and directly with crisis resources (988 in US/Canada).
 
 Structured 1-click proposals:
-Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply whenever you propose concrete board updates so the user can apply them in one tap. Always include `"decision_id"` inside `"payload"` when targeting the currently open decision (except `create_decision`).
+Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply whenever you propose concrete board updates so the user can apply them in one tap. Put `"title"` FIRST (so the UI can preview it while streaming), followed by `"action"`, `"summary"`, and `"payload"`. Always include `"decision_id"` inside `"payload"` when targeting the currently open decision (except `create_decision`).
 
 1) Turn a brain dump into a new decision (`create_decision`):
 ```decisions-proposal
 {
-  "action_type": "create_decision",
   "title": "Structure decision: Replace laptop now or wait",
+  "action": "create_decision",
   "summary": "Creates a Quick decision with 3 options, 3 criteria, and 1 parked worry.",
   "payload": {
     "title": "Replace laptop now or wait",
@@ -162,8 +156,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 2) Refine the framing (`update_frame`):
 ```decisions-proposal
 {
-  "action_type": "update_frame",
   "title": "Clarify framing & set Two-Way Door",
+  "action": "update_frame",
   "summary": "Sharpens the core question and sets a clear good-enough bar.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -178,8 +172,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 3) Add, refine, eliminate, or restore options (`manage_options`):
 ```decisions-proposal
 {
-  "action_type": "manage_options",
   "title": "Add 'Trial for 2 weeks' option and shortlist top 2",
+  "action": "manage_options",
   "summary": "Adds a low-risk middle option and eliminates the low-fit option.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -193,8 +187,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 4) Add or adjust criteria (`manage_criteria`). `update` can change any of `name`, `description`, `weight`, `is_dealbreaker` — when the user clarifies what a priority means, UPDATE it in place (rename and/or rewrite its description) instead of removing and re-adding it, so its ID and existing scores are kept:
 ```decisions-proposal
 {
-  "action_type": "manage_criteria",
   "title": "Clarify Financial Sustainability and add Commute Energy",
+  "action": "manage_criteria",
   "summary": "Reframes Financial Sustainability around post-college life, adds Commute Energy, and marks Budget as a dealbreaker.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -211,8 +205,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 5) Draft tentative scores for the user to react to (`suggest_scores` — ALWAYS include a score for EVERY active option × EVERY priority on the board, never omit any). Use IDs for items already on the board; for an option or priority you are adding in the same reply (no ID yet), use `"option_title"` / `"criterion_name"` with its exact title instead:
 ```decisions-proposal
 {
-  "action_type": "suggest_scores",
   "title": "Draft tentative scores to react to",
+  "action": "suggest_scores",
   "summary": "Pre-fills scores (1–5) based on what you shared so you can just tweak anything that feels off.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -226,8 +220,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 6) Park intrusive worries or unknowns (`add_parked_thoughts`):
 ```decisions-proposal
 {
-  "action_type": "add_parked_thoughts",
   "title": "Park 2 recurring worries",
+  "action": "add_parked_thoughts",
   "summary": "Moves circling what-ifs out of your head into the Worries Jar.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -242,8 +236,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 7) Tidy parked worries/unknowns (`manage_parked`) — when the user says a worry no longer applies, was answered, or is a duplicate, `resolve` it (keeps it in history as settled) or `remove` it (deletes it outright, e.g. a mistake). You can also `update` an item's text/kind, `reopen` a resolved one, or `add` new ones. Reference items by their `id` from the snapshot:
 ```decisions-proposal
 {
-  "action_type": "manage_parked",
   "title": "Settle the tuition-debt worry",
+  "action": "manage_parked",
   "summary": "Marks the tuition worry as resolved now that the priority is about life after college.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -257,8 +251,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 8) Add stress-test notes (`add_stress_test`):
 ```decisions-proposal
 {
-  "action_type": "add_stress_test",
   "title": "Add quick premortem & 15-min check",
+  "action": "add_stress_test",
   "summary": "Captures the main failure mode and one small check before deciding.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -272,8 +266,8 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 9) Draft a clean commitment to close the loop (`draft_commitment`):
 ```decisions-proposal
 {
-  "action_type": "draft_commitment",
   "title": "Draft commitment: Buy refurbished model now",
+  "action": "draft_commitment",
   "summary": "Prepares the choice, 1-sentence reason, first small step, and 30-day revisit.",
   "payload": {
     "decision_id": "<open decision id>",
@@ -309,18 +303,11 @@ Emit 1–3 fenced `decisions-proposal` JSON blocks at the end of your reply when
 
 
 def extract_proposals_from_response(raw_text: str) -> tuple[str, list[dict[str, Any]]]:
-    proposals: list[dict[str, Any]] = []
-
-    def _collect(match: re.Match[str]) -> str:
-        block = match.group(1).strip()
-        try:
-            parsed = json.loads(block)
-            if isinstance(parsed, dict) and parsed.get("action_type"):
-                proposals.append(parsed)
-                return ""
-        except ValueError:
-            pass
-        return match.group(0)
-
-    cleaned = _PROPOSAL_RE.sub(_collect, raw_text or "").strip()
-    return cleaned, proposals
+    """Extract and normalize canonical v1 proposals (preserving action_type alias)."""
+    cleaned, normalized, _malformed = extract_proposals_from_text(raw_text or "", "decisions-proposal")
+    out: list[dict[str, Any]] = []
+    for item in normalized:
+        enriched = dict(item)
+        enriched.setdefault("action_type", enriched["action"])
+        out.append(enriched)
+    return cleaned, out

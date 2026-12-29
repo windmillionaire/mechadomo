@@ -616,6 +616,75 @@ class PicksDB:
             )
             return cur.rowcount > 0
 
+    def restore_item_snapshot(
+        self,
+        user_email: str,
+        item_id: str,
+        snapshot: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Restore a library item to an exact prior snapshot (used for 10s compensating proposal Undo)."""
+        existing = self.get_item(user_email, item_id)
+        if not existing:
+            return None
+        title = " ".join(str(snapshot.get("title") or existing["title"]).split())[:240] or existing["title"]
+        creator = " ".join(str(snapshot.get("creator") or "").split())[:180]
+        translator = str(snapshot.get("translator") or "").strip()[:160]
+        release_year = _clean_year(snapshot.get("release_year"))
+        genres = _clean_genres(snapshot.get("genres"))
+        subgenre = str(snapshot.get("subgenre") or "").strip()[:140]
+        description = str(snapshot.get("description") or "").strip()[:2000]
+        cover_url = str(snapshot.get("cover_url") or "").strip()[:800]
+        trailer_url = str(snapshot.get("trailer_url") or "").strip()[:800]
+        runtime_or_pages = str(snapshot.get("runtime_or_pages") or "").strip()[:80]
+        status = str(snapshot.get("status") or existing["status"])
+        if status not in VALID_STATUSES:
+            status = existing["status"]
+        rating = _clean_rating(snapshot.get("rating"))
+        pass_reason = str(snapshot.get("pass_reason") or "").strip()[:120] if status == "passed" else ""
+        notes = str(snapshot.get("notes") or "").strip()[:2000]
+        ext_status = str(snapshot.get("external_sync_status") or "")
+        ext_error = str(snapshot.get("external_sync_error") or "")[:500]
+        consumed_at = str(snapshot.get("consumed_at") or "")
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE library_items
+                SET title = ?, title_norm = ?, creator = ?, creator_norm = ?,
+                    translator = ?, release_year = ?, genres_json = ?, subgenre = ?,
+                    description = ?, cover_url = ?, trailer_url = ?, runtime_or_pages = ?,
+                    status = ?, rating = ?, pass_reason = ?, notes = ?,
+                    external_sync_status = ?, external_sync_error = ?,
+                    consumed_at = ?, updated_at = ?
+                WHERE id = ? AND user_email = ?
+                """,
+                (
+                    title,
+                    normalize_key(title, strip_article=True),
+                    creator,
+                    normalize_key(creator),
+                    translator,
+                    release_year,
+                    json.dumps(genres, ensure_ascii=False),
+                    subgenre,
+                    description,
+                    cover_url,
+                    trailer_url,
+                    runtime_or_pages,
+                    status,
+                    rating,
+                    pass_reason,
+                    notes,
+                    ext_status,
+                    ext_error,
+                    consumed_at,
+                    now,
+                    item_id,
+                    user_email,
+                ),
+            )
+        return self.get_item(user_email, item_id)
+
     def list_items(
         self,
         user_email: str,
@@ -1184,6 +1253,72 @@ class PicksDB:
                 (thread_id, user_email),
             )
             return cur.rowcount > 0
+
+    def find_advisor_proposal(
+        self,
+        user_email: str,
+        proposal_id: str,
+    ) -> tuple[str, dict[str, Any]] | None:
+        """Locate a persisted advisor proposal by ID for ``user_email``."""
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.proposals_json
+                FROM advisor_messages m
+                JOIN advisor_threads t ON t.id = m.thread_id
+                WHERE t.user_email = ? AND m.proposals_json LIKE ?
+                ORDER BY m.created_at DESC
+                LIMIT 20
+                """,
+                (user_email, f"%{pid}%"),
+            ).fetchall()
+        for row in rows:
+            proposals = _json_loads(row["proposals_json"], [])
+            for item in proposals:
+                if isinstance(item, dict) and str(item.get("id") or "") == pid:
+                    return str(row["id"]), item
+        return None
+
+    def replace_advisor_proposal(
+        self,
+        user_email: str,
+        proposal_id: str,
+        updated: dict[str, Any],
+    ) -> bool:
+        """Persist updated proposal envelope state (applied/dismissed/undone/failed) on its message."""
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return False
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.id, m.proposals_json
+                FROM advisor_messages m
+                JOIN advisor_threads t ON t.id = m.thread_id
+                WHERE t.user_email = ? AND m.proposals_json LIKE ?
+                ORDER BY m.created_at DESC
+                LIMIT 20
+                """,
+                (user_email, f"%{pid}%"),
+            ).fetchall()
+            for row in rows:
+                proposals = _json_loads(row["proposals_json"], [])
+                changed = False
+                for idx, item in enumerate(proposals):
+                    if isinstance(item, dict) and str(item.get("id") or "") == pid:
+                        proposals[idx] = dict(updated)
+                        changed = True
+                        break
+                if changed:
+                    conn.execute(
+                        "UPDATE advisor_messages SET proposals_json = ? WHERE id = ?",
+                        (json.dumps(proposals, ensure_ascii=False), row["id"]),
+                    )
+                    return True
+        return False
 
     # ── Sync Meta ─────────────────────────────────────────────────────────────
 

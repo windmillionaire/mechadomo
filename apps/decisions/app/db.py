@@ -289,6 +289,13 @@ class DecisionsDB:
                 # One-time switch: Guided becomes the default pace. Profiles still on the old
                 # implicit 'quick' default move to 'guided'; explicit 'deep' choices are kept.
                 conn.execute("UPDATE user_profiles SET default_mode = 'guided' WHERE default_mode = 'quick'")
+            prop_cols = {row["name"] for row in conn.execute("PRAGMA table_info(advisor_proposals)").fetchall()}
+            if "undo_payload_json" not in prop_cols:
+                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT 'null'")
+            if "meta_json" not in prop_cols:
+                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
+            if "applied_at" not in prop_cols:
+                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
 
     # ── Users & Profiles ─────────────────────────────────────────────────────
 
@@ -997,6 +1004,181 @@ class DecisionsDB:
             )
             return cur.rowcount > 0
 
+    def restore_decision_full_state(
+        self,
+        user_id: str,
+        decision_id: str,
+        snapshot: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        """Atomically restore a decision and its child rows from a pre-mutation bundle snapshot (10s Undo)."""
+        now = utc_now_iso()
+        stress = dict(DEFAULT_STRESS_TEST)
+        raw_st = snapshot.get("stress_test")
+        if isinstance(raw_st, dict):
+            for key in DEFAULT_STRESS_TEST:
+                if key in raw_st:
+                    stress[key] = bool(raw_st[key]) if key == "info_check_done" else str(raw_st[key] or "")
+        guided = snapshot.get("guided") if isinstance(snapshot.get("guided"), dict) else {}
+
+        with self._connect() as conn:
+            if not self._decision_exists(conn, user_id, decision_id):
+                return None
+            conn.execute(
+                """
+                UPDATE decisions
+                   SET title = ?, mode = ?, status = ?, current_step = ?, template_key = ?,
+                       brain_dump = ?, core_question = ?, reversibility = ?, deadline = ?,
+                       good_enough_bar = ?, out_of_scope = ?, stress_test_json = ?,
+                       chosen_option_id = ?, decision_reason = ?, first_step = ?,
+                       first_step_done = ?, pivot_trigger = ?, confidence = ?,
+                       revisit_date = ?, decided_at = ?, pairwise_completed_at = ?,
+                       guided_json = ?, updated_at = ?
+                 WHERE id = ? AND user_id = ?
+                """,
+                (
+                    str(snapshot.get("title") or "Untitled decision")[:160],
+                    str(snapshot.get("mode") or DEFAULT_MODE),
+                    str(snapshot.get("status") or "active"),
+                    int(snapshot.get("current_step") or 1),
+                    str(snapshot.get("template_key") or ""),
+                    str(snapshot.get("brain_dump") or ""),
+                    str(snapshot.get("core_question") or ""),
+                    str(snapshot.get("reversibility") or "two_way"),
+                    str(snapshot.get("deadline") or ""),
+                    str(snapshot.get("good_enough_bar") or ""),
+                    str(snapshot.get("out_of_scope") or ""),
+                    json.dumps(stress, ensure_ascii=False),
+                    str(snapshot.get("chosen_option_id") or ""),
+                    str(snapshot.get("decision_reason") or ""),
+                    str(snapshot.get("first_step") or ""),
+                    1 if snapshot.get("first_step_done") else 0,
+                    str(snapshot.get("pivot_trigger") or ""),
+                    snapshot.get("confidence"),
+                    str(snapshot.get("revisit_date") or ""),
+                    str(snapshot.get("decided_at") or ""),
+                    str(snapshot.get("pairwise_completed_at") or ""),
+                    json.dumps(guided, ensure_ascii=False),
+                    now,
+                    decision_id,
+                    user_id,
+                ),
+            )
+            conn.execute(
+                "DELETE FROM decision_scores WHERE decision_id = ? AND user_id = ?",
+                (decision_id, user_id),
+            )
+            conn.execute(
+                "DELETE FROM decision_options WHERE decision_id = ? AND user_id = ?",
+                (decision_id, user_id),
+            )
+            conn.execute(
+                "DELETE FROM decision_criteria WHERE decision_id = ? AND user_id = ?",
+                (decision_id, user_id),
+            )
+            conn.execute(
+                "DELETE FROM decision_parked WHERE decision_id = ? AND user_id = ?",
+                (decision_id, user_id),
+            )
+
+            for idx, opt in enumerate(snapshot.get("options") or []):
+                if not isinstance(opt, dict) or not opt.get("id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO decision_options (
+                        id, decision_id, user_id, title, summary, pros_json, cons_json,
+                        status, gut_reaction, gut_note, sort_order, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(opt["id"]),
+                        decision_id,
+                        user_id,
+                        str(opt.get("title") or ""),
+                        str(opt.get("summary") or ""),
+                        json.dumps(_clean_str_list(opt.get("pros") or [])),
+                        json.dumps(_clean_str_list(opt.get("cons") or [])),
+                        str(opt.get("status") or "active"),
+                        str(opt.get("gut_reaction") or ""),
+                        str(opt.get("gut_note") or ""),
+                        int(opt.get("sort_order", idx)),
+                        str(opt.get("created_at") or now),
+                        str(opt.get("updated_at") or now),
+                    ),
+                )
+
+            for idx, crit in enumerate(snapshot.get("criteria") or []):
+                if not isinstance(crit, dict) or not crit.get("id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO decision_criteria (
+                        id, decision_id, user_id, name, description, weight,
+                        is_dealbreaker, sort_order, created_at, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(crit["id"]),
+                        decision_id,
+                        user_id,
+                        str(crit.get("name") or ""),
+                        str(crit.get("description") or ""),
+                        _clamp_int(crit.get("weight"), 1, 5, 3),
+                        1 if crit.get("is_dealbreaker") else 0,
+                        int(crit.get("sort_order", idx)),
+                        str(crit.get("created_at") or now),
+                        str(crit.get("updated_at") or now),
+                    ),
+                )
+
+            for sc in snapshot.get("scores") or []:
+                if not isinstance(sc, dict) or not sc.get("option_id") or not sc.get("criterion_id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO decision_scores (
+                        decision_id, user_id, option_id, criterion_id, score,
+                        dealbreaker_failed, note, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        decision_id,
+                        user_id,
+                        str(sc["option_id"]),
+                        str(sc["criterion_id"]),
+                        _clamp_int(sc.get("score"), 1, 5, 3),
+                        1 if sc.get("dealbreaker_failed") else 0,
+                        str(sc.get("note") or ""),
+                        str(sc.get("updated_at") or now),
+                    ),
+                )
+
+            for prk in snapshot.get("parked") or []:
+                if not isinstance(prk, dict) or not prk.get("id"):
+                    continue
+                conn.execute(
+                    """
+                    INSERT INTO decision_parked (
+                        id, decision_id, user_id, kind, text, resolved, created_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        str(prk["id"]),
+                        decision_id,
+                        user_id,
+                        str(prk.get("kind") or "worry"),
+                        str(prk.get("text") or ""),
+                        1 if prk.get("resolved") else 0,
+                        str(prk.get("created_at") or now),
+                    ),
+                )
+
+        return self.get_decision_bundle(user_id, decision_id)
+
     def _touch_decision(self, conn: sqlite3.Connection, user_id: str, decision_id: str) -> None:
         conn.execute(
             "UPDATE decisions SET updated_at = ? WHERE id = ? AND user_id = ?",
@@ -1648,21 +1830,25 @@ class DecisionsDB:
         saved: list[dict[str, Any]] = []
         with self._connect() as conn:
             for item in raw_proposals:
-                if not isinstance(item, dict) or not item.get("action_type"):
+                if not isinstance(item, dict):
                     continue
-                pid = new_id("prp")
-                action = str(item.get("action_type") or "").strip()[:64]
+                action = str(item.get("action") or item.get("action_type") or "").strip()[:64]
+                if not action:
+                    continue
+                pid = str(item.get("id") or "").strip() or new_id("prp")
                 title = str(item.get("title") or action.replace("_", " ").title()).strip()[:160]
                 summary = str(item.get("summary") or "").strip()[:400]
                 payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                meta = item.get("meta") if isinstance(item.get("meta"), dict) else {"v": 1}
                 target_dec = str(payload.get("decision_id") or decision_id or "").strip()
                 conn.execute(
                     """
                     INSERT INTO advisor_proposals (
                         id, thread_id, message_id, user_id, decision_id, action_type,
-                        title, summary, payload_json, status, applied_result_json, created_at, updated_at
+                        title, summary, payload_json, status, applied_result_json,
+                        undo_payload_json, meta_json, applied_at, created_at, updated_at
                     )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '{}', ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', '{}', 'null', ?, '', ?, ?)
                     """,
                     (
                         pid,
@@ -1673,7 +1859,8 @@ class DecisionsDB:
                         action,
                         title,
                         summary,
-                        json.dumps(payload),
+                        json.dumps(payload, ensure_ascii=False),
+                        json.dumps(meta, ensure_ascii=False),
                         now,
                         now,
                     ),
@@ -1685,8 +1872,17 @@ class DecisionsDB:
 
     def _row_to_proposal(self, row: sqlite3.Row) -> dict[str, Any]:
         p = dict(row)
+        p["action"] = p.get("action_type") or ""
         p["payload"] = _loads_json(p.pop("payload_json", "{}"), {})
         p["applied_result"] = _loads_json(p.pop("applied_result_json", "{}"), {})
+        raw_undo = p.pop("undo_payload_json", "null")
+        try:
+            parsed_undo = json.loads(str(raw_undo)) if raw_undo else None
+            p["undo_payload"] = parsed_undo if isinstance(parsed_undo, dict) else None
+        except (ValueError, TypeError):
+            p["undo_payload"] = None
+        p["meta"] = _loads_json(p.pop("meta_json", "{}"), {})
+        p["applied_at"] = p.get("applied_at") or None
         return p
 
     def list_proposals(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
@@ -1715,19 +1911,52 @@ class DecisionsDB:
         proposal_id: str,
         status: str,
         applied_result: dict[str, Any],
+        *,
+        undo_payload: dict[str, Any] | None = None,
+        meta: dict[str, Any] | None = None,
+        applied_at: str | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self._connect() as conn:
-            cur = conn.execute(
+            existing = conn.execute(
+                "SELECT undo_payload_json, meta_json, applied_at FROM advisor_proposals WHERE id = ? AND user_id = ?",
+                (proposal_id, user_id),
+            ).fetchone()
+            if not existing:
+                return None
+            next_undo_json = (
+                json.dumps(undo_payload, ensure_ascii=False)
+                if undo_payload is not None
+                else (existing["undo_payload_json"] if status == "applied" else "null")
+            )
+            next_meta_json = (
+                json.dumps(meta, ensure_ascii=False)
+                if meta is not None
+                else str(existing["meta_json"] or "{}")
+            )
+            next_applied_at = (
+                applied_at
+                if applied_at is not None
+                else str(existing["applied_at"] or "")
+            )
+            conn.execute(
                 """
                 UPDATE advisor_proposals
-                   SET status = ?, applied_result_json = ?, updated_at = ?
+                   SET status = ?, applied_result_json = ?, undo_payload_json = ?,
+                       meta_json = ?, applied_at = ?, updated_at = ?
                  WHERE id = ? AND user_id = ?
                 """,
-                (status, json.dumps(applied_result or {}), now, proposal_id, user_id),
+                (
+                    status,
+                    json.dumps(applied_result or {}, ensure_ascii=False),
+                    next_undo_json,
+                    next_meta_json,
+                    next_applied_at,
+                    now,
+                    proposal_id,
+                    user_id,
+                ),
             )
-            if cur.rowcount == 0:
-                return None
             row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (proposal_id,)).fetchone()
             return self._row_to_proposal(row) if row else None
 

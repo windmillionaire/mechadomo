@@ -11,7 +11,10 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from pypdf import PdfReader
+try:
+    from pypdf import PdfReader
+except ImportError:  # pragma: no cover
+    PdfReader = None  # type: ignore[assignment]
 
 _logger = logging.getLogger(__name__)
 _CUSTOM_BROKER_CACHE: dict[str, Any] = {"path": None, "mtime": None, "parsers": (), "errors": ()}
@@ -171,14 +174,15 @@ def extract_pdf_text(pdf_path: Path) -> dict[str, Any]:
     """Extract text from a digital PDF locally, detect scanned/image PDFs, and scrub PII."""
     pages_text: list[str] = []
     page_count = 0
-    try:
-        reader = PdfReader(str(pdf_path))
-        page_count = len(reader.pages)
-        for idx, page in enumerate(reader.pages, start=1):
-            txt = (page.extract_text() or "").strip()
-            pages_text.append(f"--- PAGE {idx} ---\n{txt}")
-    except Exception:
-        pages_text = []
+    if PdfReader is not None:
+        try:
+            reader = PdfReader(str(pdf_path))
+            page_count = len(reader.pages)
+            for idx, page in enumerate(reader.pages, start=1):
+                txt = (page.extract_text() or "").strip()
+                pages_text.append(f"--- PAGE {idx} ---\n{txt}")
+        except Exception:
+            pages_text = []
 
     raw_text = "\n\n".join(pages_text).strip()
 

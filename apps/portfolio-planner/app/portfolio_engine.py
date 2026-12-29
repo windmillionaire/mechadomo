@@ -4,11 +4,37 @@ import math
 from datetime import UTC, date, datetime
 from typing import Any
 
-import numpy as np
-
 from app.db import Database
 from app.market_data import FALLBACK_ETF_PROFILES
 from app.privacy import is_cusip_symbol, parse_bond_metadata, suggest_classification
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None  # type: ignore[assignment]
+
+
+def _sample_std(vals: list[float]) -> float:
+    n = len(vals)
+    if n < 2:
+        return 0.0
+    if np is not None:
+        return float(np.std(np.array(vals, dtype=float), ddof=1))
+    mean = sum(vals) / n
+    return math.sqrt(sum((x - mean) ** 2 for x in vals) / (n - 1))
+
+
+def _pearson_corr(xs: list[float], ys: list[float]) -> float:
+    if np is not None:
+        return float(np.corrcoef(np.array(xs, dtype=float), np.array(ys, dtype=float))[0, 1])
+    n = len(xs)
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    cov = sum((x - mx) * (y - my) for x, y in zip(xs, ys, strict=False))
+    vx = sum((x - mx) ** 2 for x in xs)
+    vy = sum((y - my) ** 2 for y in ys)
+    denom = math.sqrt(vx * vy)
+    return (cov / denom) if denom > 0 else float("nan")
 
 # Institution-aware preferred index ETFs/mutual funds when suggesting a buy proxy
 INSTITUTION_PROXY_PREFS: dict[str, dict[str, list[str]]] = {
@@ -1699,27 +1725,35 @@ def _compute_portfolio_risk_metrics(
         }
 
     # Uncovered / cash portion modeled as 0-vol cash so weights sum cleanly to total portfolio
-    port_before = np.zeros(len(ordered_dates), dtype=float)
-    port_after = np.zeros(len(ordered_dates), dtype=float)
-    cand_vec = np.array([cand_returns[d] for d in ordered_dates], dtype=float)
+    n_dates = len(ordered_dates)
+    port_before = [0.0] * n_dates
+    port_after = [0.0] * n_dates
+    cand_vec = [float(cand_returns[d]) for d in ordered_dates]
 
     for s, val in before_by_sym.items():
         if s in series_map and all(d in series_map[s] for d in ordered_dates):
             w = val / total_before
-            port_before += w * np.array([series_map[s][d] for d in ordered_dates], dtype=float)
+            s_map = series_map[s]
+            for idx, d in enumerate(ordered_dates):
+                port_before[idx] += w * float(s_map[d])
 
     for s, val in after_by_sym.items():
         if s in series_map and all(d in series_map[s] for d in ordered_dates):
             w = val / post_total_usd
-            port_after += w * np.array([series_map[s][d] for d in ordered_dates], dtype=float)
+            s_map = series_map[s]
+            for idx, d in enumerate(ordered_dates):
+                port_after[idx] += w * float(s_map[d])
 
-    vol_before = float(np.std(port_before, ddof=1) * math.sqrt(52.0) * 100.0)
-    vol_after = float(np.std(port_after, ddof=1) * math.sqrt(52.0) * 100.0)
-    cand_vol_calc = float(np.std(cand_vec, ddof=1) * math.sqrt(52.0) * 100.0)
+    std_before = _sample_std(port_before)
+    std_after = _sample_std(port_after)
+    std_cand = _sample_std(cand_vec)
+    vol_before = std_before * math.sqrt(52.0) * 100.0
+    vol_after = std_after * math.sqrt(52.0) * 100.0
+    cand_vol_calc = std_cand * math.sqrt(52.0) * 100.0
 
     corr: float | None = None
-    if np.std(port_before, ddof=1) > 1e-9 and np.std(cand_vec, ddof=1) > 1e-9:
-        c = float(np.corrcoef(port_before, cand_vec)[0, 1])
+    if std_before > 1e-9 and std_cand > 1e-9:
+        c = _pearson_corr(port_before, cand_vec)
         if math.isfinite(c):
             corr = round(c, 3)
 

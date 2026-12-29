@@ -1,9 +1,12 @@
-"""Reusable UX, autofill-suppression, dark-mode Google Sign-In, and DOM hygiene test helpers."""
+"""Reusable UX, autofill-suppression, dark-mode Google Sign-In, and 13-point app contract test helpers."""
 
 from __future__ import annotations
 
 import html
+import json
 import re
+import shutil
+import subprocess
 from collections.abc import Iterable
 from html.parser import HTMLParser
 from pathlib import Path
@@ -31,7 +34,7 @@ SKIP_INPUT_TYPES: frozenset[str] = frozenset(
 )
 
 _AUTOFILL_HELPER_RE = re.compile(
-    r"\b(?:disableAutofill|applyNoAutofill|suppressAutofill)\s*\("
+    r"\b(?:disableAutofill|applyNoAutofill|suppressAutofill|setAutofillOff|applyAutofillGuards)\s*\("
 )
 _CREATE_INPUT_RE = re.compile(
     r"createElement\s*\(\s*['\"](input|textarea)['\"]\s*\)"
@@ -55,10 +58,41 @@ _JS_BLOCK_COMMENT_RE = re.compile(r"/\*[\s\S]*?\*/")
 _JS_COMMENT_LEXER_RE = re.compile(
     r'"(?:\\.|[^"\\\n])*"'
     r"|'(?:\\.|[^'\\\n])*'"
-    r"|(?P<line>//[^\n]*)"
+    r"|(?P<line>(?<!:)//[^\n]*)"
     r"|(?P<block>/\*[\s\S]*?\*/)"
 )
+_CSS_COMMENT_LEXER_RE = re.compile(
+    r'"(?:\\.|[^"\\\n])*"'
+    r"|'(?:\\.|[^'\\\n])*'"
+    r"|(?P<block>/\*[\s\S]*?\*/)"
+)
+_HTML_COMMENT_RE = re.compile(r"<!--[\s\S]*?-->")
+
 _RAW_CLOSE_GLYPHS: frozenset[str] = frozenset({"\u00d7", "\u2715"})
+_BANNED_CHROME_SPARKLE_GLYPHS: frozenset[str] = frozenset(
+    {
+        "\u2728",  # ✨
+        "\u2726",  # ✦
+        "\u2727",  # ✧
+        "\u2605",  # ★
+        "\u2606",  # ☆
+        "\u2b50",  # ⭐
+        "\U0001f916",  # 🤖
+    }
+)
+_BANNED_CHROME_ARROW_GLYPHS: frozenset[str] = frozenset(
+    {
+        "\u2190",  # ←
+        "\u2192",  # →
+        "\u2191",  # ↑
+        "\u2193",  # ↓
+        "\u2197",  # ↗
+        "\u2039",  # ‹
+        "\u203a",  # ›
+        "\u00ab",  # «
+        "\u00bb",  # »
+    }
+)
 _JS_UNICODE_ESCAPE_RE = re.compile(
     r"\\u\{([0-9a-fA-F]+)\}|\\u([0-9a-fA-F]{4})|\\x([0-9a-fA-F]{2})"
 )
@@ -70,6 +104,128 @@ _JS_TEXT_ASSIGN_RE = re.compile(
 _JS_TEXT_PROP_RE = re.compile(
     r"(?:^|[{,\s])(?:textContent|innerText|innerHTML)\s*:\s*(['\"`])((?:\\.|(?!\1)[^\n])*?)\1"
 )
+_SPARKLES_ICON_CALL_RE = re.compile(
+    r"""\b(?:tbIcon|makeUiIcon)\s*\(\s*['"]sparkles['"]""",
+    re.IGNORECASE,
+)
+
+# Manual theme toggle patterns (Point 3)
+_MANUAL_THEME_RE = re.compile(
+    r"data-theme\b"
+    r"|dataset\.theme\b"
+    r"|theme-toggle\b"
+    r"|toggle-theme\b"
+    r"|\btoggleTheme\b"
+    r"|\bthemeToggle\b"
+    r"|localStorage\.(?:get|set|remove)Item\s*\(\s*['\"][^'\"]*theme[^'\"]*['\"]"
+    r"|localStorage\s*\[\s*['\"][^'\"]*theme[^'\"]*['\"]\s*\]",
+    re.IGNORECASE,
+)
+
+# Cache-bust ?v= token detection (Point 8)
+_LOCAL_CACHE_BUST_RE = re.compile(
+    r"""(?:['"`(]|href=|src=)\s*(?P<url>(?:\.{0,2}/|/)[^'"`\s)>]*?)\?v=(?P<ver>[A-Za-z0-9_.-]+)"""
+)
+_BARE_CACHE_BUST_RE = re.compile(r"""(?<!https:)(?<!http:)\?v=(?P<ver>[A-Za-z0-9_.-]+)""")
+
+# CSS iOS Safari anti-zoom detection (Point 7)
+_FORM_CONTROL_SELECTOR_RE = re.compile(
+    r"(?<![.#\w-])(input|select|textarea)\b(?![-\w])",
+    re.IGNORECASE,
+)
+_SKIP_CSS_INPUT_TYPE_RE = re.compile(
+    r"""\[type\s*=\s*['"]?(?:checkbox|radio|range|color|submit|button|reset|file|hidden)['"]?\]""",
+    re.IGNORECASE,
+)
+_FONT_INHERIT_RE = re.compile(r"(?<![-\w])font\s*:\s*inherit\b", re.IGNORECASE)
+_FONT_SIZE_DECL_RE = re.compile(r"(?<![-\w])font-size\s*:\s*([^;{}]+)", re.IGNORECASE)
+_SIMPLE_FONT_SIZE_RE = re.compile(r"^\s*(\d+(?:\.\d+)?|\.\d+)\s*(px|rem|em|pt)\s*(?:!important)?\s*$", re.IGNORECASE)
+
+# Shared UI chassis detection (Point 9)
+_SHARED_UI_REF_RE = re.compile(
+    r"/_toolbox/ui/v/|/_toolbox/ui/|toolbox_ui_head_tags|mount_toolbox_ui|toolbox-ui-base"
+)
+_CSS_LAYER_RE = re.compile(r"@layer\b")
+
+# Light-DOM custom element implicit IDs for DOM parity
+_CUSTOM_ELEMENT_IMPLICIT_IDS: dict[str, frozenset[str]] = {
+    "tb-suite-menu": frozenset(
+        {
+            "suite-switcher-btn",
+            "suite-switcher-popover",
+            "suite-apps-section",
+            "suite-switcher-list",
+            "suite-account-user",
+            "suite-logout-btn",
+            "suite-shortcuts-btn",
+        }
+    ),
+    "tb-toast-host": frozenset({"toast-host", "toast-region"}),
+    "tb-confirm-dialog": frozenset({"confirm-dialog"}),
+    "tb-shortcuts-dialog": frozenset({"shortcuts-dialog"}),
+}
+
+# Public-repo hygiene patterns (Point 12)
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("Google/Gemini API key", re.compile(r"\bAIza[0-9A-Za-z_-]{30,}\b")),
+    ("Private key block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PRIVATE )?KEY-----")),
+    ("GitHub personal access token", re.compile(r"\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b")),
+    ("Real Sentry DSN", re.compile(r"https://[a-f0-9]{32}@o\d+\.ingest(?:\.[a-z]+)?\.sentry\.io/\d+")),
+    (
+        "Real Google OAuth client ID",
+        re.compile(r"\b\d{10,14}-[a-z0-9]{20,}\.apps\.googleusercontent\.com\b"),
+    ),
+    (
+        "Cloudflare Tunnel UUID",
+        re.compile(
+            r"""\btunnel(?:_id)?\s*[:=]\s*['"]?(?!00000000-0000-0000-0000-000000000000)"""
+            r"""[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b""",
+            re.IGNORECASE,
+        ),
+    ),
+)
+_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+-]+@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})\b")
+_SAFE_EMAIL_DOMAINS: frozenset[str] = frozenset(
+    {
+        "example.com",
+        "example.org",
+        "example.net",
+        "example.edu",
+        "yourdomain.com",
+        "your-domain.com",
+        "domain.com",
+        "users.noreply.github.com",
+    }
+)
+_SAFE_EMAIL_SUFFIXES: tuple[str, ...] = (
+    ".example.com",
+    ".example.org",
+    ".example.net",
+    ".example",
+    ".invalid",
+    ".test",
+    ".localhost",
+    ".local",
+)
+_HARDCODED_SECRET_ENV_RE = re.compile(
+    r"^[ \t]*(GEMINI_API_KEY|APP_SECRET_KEY|TIINGO_API_KEY|YOUTUBE_API_KEY|"
+    r"PUSH_API_TOKEN|VAPID_PRIVATE_KEY|SYNC_TOKEN|TMDB_API_KEY)[ \t]*=[ \t]*([^\s#]+)",
+    re.MULTILINE,
+)
+_HARDCODED_ORIGIN_ENV_RE = re.compile(
+    r"^[ \t]*(?:BASE_DOMAIN|WAKE_ORIGIN|[A-Z0-9_]+_ORIGIN)[ \t]*=[ \t]*(?:https?://)?([A-Za-z0-9.-]+\.[A-Za-z]{2,})(?::\d+)?(?:/[^\s#]*)?",
+    re.MULTILINE,
+)
+_PLACEHOLDER_VALUE_RE = re.compile(
+    r"^(?:replace|your|changeme|change-me|dev-|test-|dummy|fake|placeholder|example|xxx|<|\$|secret-for-test)",
+    re.IGNORECASE,
+)
+_HYGIENE_SKIP_DIRS: frozenset[str] = frozenset(
+    {".venv", "venv", "data", "__pycache__", ".git", ".pytest_cache", "node_modules", ".mypy_cache", ".ruff_cache"}
+)
+_HYGIENE_TEXT_EXTS: frozenset[str] = frozenset(
+    {".py", ".html", ".css", ".js", ".mjs", ".json", ".toml", ".md", ".txt", ".yml", ".yaml", ".sh", ".example"}
+)
 
 
 class _AutofillAuditParser(HTMLParser):
@@ -79,11 +235,14 @@ class _AutofillAuditParser(HTMLParser):
         self.in_auth_form = 0
         self.violations: list[str] = []
         self.ids: set[str] = set()
+        self.custom_tags: set[str] = set()
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         a = {k.lower(): (v or "") for k, v in attrs}
         if a.get("id"):
             self.ids.add(a["id"])
+        if "-" in tag:
+            self.custom_tags.add(tag.lower())
         line, _ = self.getpos()
         if tag == "form":
             if a.get("data-auth-form") == "true":
@@ -117,6 +276,36 @@ def _resolve_static_dir(app_dir: Path | str) -> Path:
     return root
 
 
+def _resolve_app_root(app_dir: Path | str) -> Path:
+    root = Path(app_dir).expanduser().resolve()
+    if root.name == "static" and root.parent.name == "app":
+        return root.parent.parent
+    if root.name == "static":
+        return root.parent
+    return root
+
+
+def _shared_ui_static_dir() -> Path | None:
+    cand = Path(__file__).resolve().parent / "ui" / "static"
+    return cand if cand.is_dir() else None
+
+
+def _app_references_shared_ui(static_dir: Path) -> bool:
+    for ext in ("*.html", "*.js", "*.css"):
+        for path in sorted(static_dir.glob(ext)):
+            text = path.read_text(encoding="utf-8", errors="replace")
+            if _SHARED_UI_REF_RE.search(text):
+                return True
+    app_root = _resolve_app_root(static_dir)
+    app_py_dir = app_root / "app"
+    if app_py_dir.is_dir():
+        for py_file in sorted(app_py_dir.glob("*.py")):
+            text = py_file.read_text(encoding="utf-8", errors="replace")
+            if _SHARED_UI_REF_RE.search(text):
+                return True
+    return False
+
+
 def _strip_js_comments(source: str) -> str:
     without_block = _JS_BLOCK_COMMENT_RE.sub("", source)
     return _JS_LINE_COMMENT_RE.sub("", without_block)
@@ -132,6 +321,20 @@ def _strip_js_comments_preserving_lines(source: str) -> str:
         return match.group(0)
 
     return _JS_COMMENT_LEXER_RE.sub(_replace, source)
+
+
+def _strip_css_comments_preserving_lines(source: str) -> str:
+    def _replace(match: re.Match[str]) -> str:
+        block = match.group("block")
+        if block is not None:
+            return "\n" * block.count("\n")
+        return match.group(0)
+
+    return _CSS_COMMENT_LEXER_RE.sub(_replace, source)
+
+
+def _strip_html_comments_preserving_lines(source: str) -> str:
+    return _HTML_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), source)
 
 
 def _decode_js_unicode_escapes(text: str) -> str:
@@ -150,6 +353,23 @@ def _normalize_close_label(raw: str, *, decode_js: bool = False, strip_tags: boo
     if decode_js:
         text = _decode_js_unicode_escapes(text)
     return html.unescape(text).strip()
+
+
+def _find_edge_chrome_arrow(label: str) -> str | None:
+    """Return a banned UI arrow glyph if standalone or at the leading/trailing chrome edge.
+
+    Ignores inline prose transitions like ``CA → NYC`` where non-empty word text sits on both sides.
+    """
+    trimmed = label.strip()
+    if not trimmed:
+        return None
+    if trimmed in _BANNED_CHROME_ARROW_GLYPHS:
+        return trimmed
+    if trimmed[0] in _BANNED_CHROME_ARROW_GLYPHS:
+        return trimmed[0]
+    if trimmed[-1] in _BANNED_CHROME_ARROW_GLYPHS:
+        return trimmed[-1]
+    return None
 
 
 class _CloseButtonGlyphParser(HTMLParser):
@@ -181,6 +401,59 @@ class _CloseButtonGlyphParser(HTMLParser):
                 )
 
 
+class _ChromeGlyphParser(HTMLParser):
+    """Audit buttons, nav links, and `<tb-icon>` elements for banned sparkle/arrow/emoji chrome glyphs."""
+
+    def __init__(self, filename: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.filename = filename
+        self.violations: list[str] = []
+        self._nav_depth = 0
+        self._chrome_stack: list[tuple[str, int, str, list[str]]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        a = {k.lower(): (v or "") for k, v in attrs}
+        line, _ = self.getpos()
+        if tag_l == "nav":
+            self._nav_depth += 1
+        elif tag_l == "tb-icon" and a.get("name", "").strip().lower() == "sparkles":
+            self.violations.append(
+                f"{self.filename}:{line} <tb-icon name='sparkles'> is forbidden; "
+                "use Classic Robot ('robot') for AI or 'pin'/'bookmark' for highlights"
+            )
+        if tag_l == "button" or (tag_l == "a" and self._nav_depth > 0):
+            ident = a.get("id") or a.get("aria-label") or a.get("class") or tag_l
+            self._chrome_stack.append((tag_l, line, ident, []))
+
+    def handle_data(self, data: str) -> None:
+        if self._chrome_stack:
+            self._chrome_stack[-1][3].append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        tag_l = tag.lower()
+        if tag_l == "nav" and self._nav_depth > 0:
+            self._nav_depth -= 1
+        if self._chrome_stack and self._chrome_stack[-1][0] == tag_l:
+            el_tag, line, ident, chunks = self._chrome_stack.pop()
+            label = "".join(chunks).strip()
+            if not label:
+                return
+            for ch in label:
+                if ch in _BANNED_CHROME_SPARKLE_GLYPHS:
+                    self.violations.append(
+                        f"{self.filename}:{line} <{el_tag} {ident}> uses banned chrome glyph {ch!r}; "
+                        "use <tb-icon> / SVG sprite instead"
+                    )
+                    break
+            arrow = _find_edge_chrome_arrow(label)
+            if arrow:
+                self.violations.append(
+                    f"{self.filename}:{line} <{el_tag} {ident}> uses raw UI arrow glyph {arrow!r}; "
+                    "use SVG sprite icon instead"
+                )
+
+
 def audit_static_html_autofill(static_dir: Path) -> tuple[list[str], set[str]]:
     """Audit all ``*.html`` files in ``static_dir`` for autofill hygiene and collect DOM IDs."""
     violations: list[str] = []
@@ -190,6 +463,8 @@ def audit_static_html_autofill(static_dir: Path) -> tuple[list[str], set[str]]:
         parser.feed(html_file.read_text(encoding="utf-8"))
         violations.extend(parser.violations)
         html_ids.update(parser.ids)
+        for tag in parser.custom_tags:
+            html_ids.update(_CUSTOM_ELEMENT_IMPLICIT_IDS.get(tag, ()))
     return violations, html_ids
 
 
@@ -202,7 +477,18 @@ def audit_js_autofill(
     violations: list[str] = []
     js_files = sorted(static_dir.glob("*.js"))
     combined_js = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in js_files)
-    helper_sets_all_attrs = all(k in combined_js for k in REQUIRED_INPUT_ATTRS)
+    uses_shared_ui = _app_references_shared_ui(static_dir)
+    shared_js_text = ""
+    if uses_shared_ui:
+        ui_dir = _shared_ui_static_dir()
+        if ui_dir is not None:
+            shared_js_text = "\n".join(
+                p.read_text(encoding="utf-8", errors="replace") for p in sorted(ui_dir.rglob("*.js"))
+            )
+    helper_corpus = combined_js + "\n" + shared_js_text
+    helper_sets_all_attrs = all(k in helper_corpus for k in REQUIRED_INPUT_ATTRS) or (
+        uses_shared_ui and bool(_SHARED_UI_REF_RE.search(combined_js))
+    )
 
     for js_file in js_files:
         text = js_file.read_text(encoding="utf-8", errors="replace")
@@ -254,12 +540,24 @@ def audit_js_autofill(
 def audit_dark_mode_google_signin(static_dir: Path) -> list[str]:
     """Audit dark-mode Google Sign-In iframe CSS and ``filled_black``/``outline`` live switch."""
     violations: list[str] = []
-    css_text = "\n".join(
-        p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.css"))
-    )
-    js_text = "\n".join(
-        p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.js"))
-    )
+    css_parts = [p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.css"))]
+    js_parts = [p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.js"))]
+
+    uses_shared_ui = _app_references_shared_ui(static_dir)
+    if uses_shared_ui:
+        ui_dir = _shared_ui_static_dir()
+        if ui_dir is not None:
+            css_parts.extend(
+                p.read_text(encoding="utf-8", errors="replace") for p in sorted(ui_dir.rglob("*.css"))
+            )
+            local_js = "\n".join(js_parts)
+            if _SHARED_UI_REF_RE.search(local_js) or "initGoogleSignIn" in local_js:
+                js_parts.extend(
+                    p.read_text(encoding="utf-8", errors="replace") for p in sorted(ui_dir.rglob("*.js"))
+                )
+
+    css_text = "\n".join(css_parts)
+    js_text = "\n".join(js_parts)
 
     if "color-scheme: light" not in css_text:
         violations.append("CSS missing 'color-scheme: light' for Google Sign-In iframe container")
@@ -283,12 +581,33 @@ def audit_no_native_popups(static_dir: Path) -> list[str]:
     violations: list[str] = []
     for js_file in sorted(static_dir.glob("*.js")):
         raw = js_file.read_text(encoding="utf-8", errors="replace")
-        stripped = _strip_js_comments(raw)
+        stripped = _strip_js_comments_preserving_lines(raw)
         for match in _NATIVE_POPUP_RE.finditer(stripped):
             line_no = stripped.count("\n", 0, match.start()) + 1
             violations.append(
                 f"{js_file.name}:{line_no} uses forbidden native popup {match.group(0)!r}"
             )
+    return violations
+
+
+def audit_no_manual_theme_toggles(static_dir: Path) -> list[str]:
+    """Audit HTML, CSS, and JS for forbidden manual theme toggles, ``data-theme``, or ``localStorage`` theme keys."""
+    violations: list[str] = []
+    for html_file in sorted(static_dir.glob("*.html")):
+        cleaned = _strip_html_comments_preserving_lines(html_file.read_text(encoding="utf-8", errors="replace"))
+        for m in _MANUAL_THEME_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            violations.append(f"{html_file.name}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
+    for css_file in sorted(static_dir.glob("*.css")):
+        cleaned = _strip_css_comments_preserving_lines(css_file.read_text(encoding="utf-8", errors="replace"))
+        for m in _MANUAL_THEME_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            violations.append(f"{css_file.name}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
+    for js_file in sorted(static_dir.glob("*.js")):
+        cleaned = _strip_js_comments_preserving_lines(js_file.read_text(encoding="utf-8", errors="replace"))
+        for m in _MANUAL_THEME_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, m.start()) + 1
+            violations.append(f"{js_file.name}:{line_no} forbidden manual theme pattern {m.group(0)!r}")
     return violations
 
 
@@ -310,6 +629,8 @@ def audit_dom_id_parity(
             parser = _AutofillAuditParser(html_file.name)
             parser.feed(html_file.read_text(encoding="utf-8"))
             known_ids.update(parser.ids)
+            for tag in parser.custom_tags:
+                known_ids.update(_CUSTOM_ELEMENT_IMPLICIT_IDS.get(tag, ()))
     else:
         known_ids = set(index_ids)
 
@@ -378,6 +699,459 @@ def audit_close_button_glyphs(static_dir: Path) -> list[str]:
     return violations
 
 
+def audit_chrome_glyphs(static_dir: Path) -> list[str]:
+    """Audit buttons & nav chrome for raw close, arrow, sparkle, star, and robot-emoji glyphs."""
+    static_path = Path(static_dir)
+    violations = audit_close_button_glyphs(static_path)
+
+    for html_file in sorted(static_path.glob("*.html")):
+        parser = _ChromeGlyphParser(html_file.name)
+        parser.feed(html_file.read_text(encoding="utf-8"))
+        violations.extend(parser.violations)
+
+    for js_file in sorted(static_path.glob("*.js")):
+        raw = js_file.read_text(encoding="utf-8", errors="replace")
+        stripped = _strip_js_comments_preserving_lines(raw)
+
+        for match in _SPARKLES_ICON_CALL_RE.finditer(stripped):
+            line_no = stripped.count("\n", 0, match.start()) + 1
+            violations.append(
+                f"{js_file.name}:{line_no} uses forbidden 'sparkles' icon; "
+                "use Classic Robot ('robot') for AI or 'pin'/'bookmark' instead"
+            )
+
+        for match in _JS_INLINE_BUTTON_RE.finditer(stripped):
+            label = _normalize_close_label(match.group(1), decode_js=True, strip_tags=True)
+            if not label:
+                continue
+            line_no = stripped.count("\n", 0, match.start()) + 1
+            for ch in label:
+                if ch in _BANNED_CHROME_SPARKLE_GLYPHS:
+                    violations.append(
+                        f"{js_file.name}:{line_no} inline <button> uses banned chrome glyph {ch!r}; "
+                        "use SVG sprite icon instead"
+                    )
+                    break
+            arrow = _find_edge_chrome_arrow(label)
+            if arrow:
+                violations.append(
+                    f"{js_file.name}:{line_no} inline <button> uses raw UI arrow glyph {arrow!r}; "
+                    "use SVG sprite icon instead"
+                )
+
+        for regex, verb in ((_JS_TEXT_ASSIGN_RE, "assigns"), (_JS_TEXT_PROP_RE, "defines")):
+            for match in regex.finditer(stripped):
+                label = _normalize_close_label(match.group(2), decode_js=True)
+                if not label:
+                    continue
+                if label in _BANNED_CHROME_SPARKLE_GLYPHS or label in _BANNED_CHROME_ARROW_GLYPHS:
+                    line_no = stripped.count("\n", 0, match.start()) + 1
+                    violations.append(
+                        f"{js_file.name}:{line_no} {verb} raw chrome glyph {label!r}; "
+                        "use SVG sprite icon instead"
+                    )
+
+    return violations
+
+
+def _is_sub_1rem_font_size(value: str) -> bool:
+    m = _SIMPLE_FONT_SIZE_RE.match(value)
+    if not m:
+        return False
+    num = float(m.group(1))
+    unit = m.group(2).lower()
+    if unit == "px":
+        return num < 16.0
+    if unit in {"rem", "em"}:
+        return num < 1.0
+    if unit == "pt":
+        return num < 12.0
+    return False
+
+
+def _selector_targets_text_control(selector_text: str) -> bool:
+    for raw_sel in selector_text.split(","):
+        sel = raw_sel.strip()
+        if not sel:
+            continue
+        if not _FORM_CONTROL_SELECTOR_RE.search(sel):
+            continue
+        # Ignore checkbox/radio/range/etc.-only selectors
+        if _SKIP_CSS_INPUT_TYPE_RE.search(sel) and "textarea" not in sel.lower() and "select" not in sel.lower():
+            continue
+        return True
+    return False
+
+
+def audit_ios_antizoom_css(static_dir: Path) -> list[str]:
+    """Flag unconditional ``<1rem`` font sizes or ``font: inherit`` on text inputs outside ``@media (pointer: fine)``."""
+    violations: list[str] = []
+    for css_file in sorted(static_dir.glob("*.css")):
+        raw = css_file.read_text(encoding="utf-8", errors="replace")
+        cleaned = _strip_css_comments_preserving_lines(raw)
+
+        # Walk top-level & nested brace blocks tracking enclosing @media headers
+        block_stack: list[tuple[str, str, int]] = []  # (kind: 'at'|'rule', header, start_line)
+        buf: list[str] = []
+        buf_start_line = 1
+        line_no = 1
+        in_quote: str | None = None
+        escaped = False
+
+        for ch in cleaned:
+            if ch == "\n":
+                line_no += 1
+            if in_quote:
+                buf.append(ch)
+                if escaped:
+                    escaped = False
+                elif ch == "\\":
+                    escaped = True
+                elif ch == in_quote:
+                    in_quote = None
+                continue
+            if ch in {"'", '"'}:
+                in_quote = ch
+                if not buf:
+                    buf_start_line = line_no
+                buf.append(ch)
+                continue
+
+            if ch == "{":
+                header = "".join(buf).strip()
+                header_line = buf_start_line
+                buf.clear()
+                buf_start_line = line_no
+                kind = "at" if header.startswith("@") else "rule"
+                block_stack.append((kind, header, header_line))
+                continue
+
+            if ch == "}":
+                body = "".join(buf)
+                buf.clear()
+                buf_start_line = line_no
+                if block_stack:
+                    kind, header, header_line = block_stack.pop()
+                    if kind == "rule" and _selector_targets_text_control(header):
+                        in_fine_pointer = any(
+                            k == "at"
+                            and h.lower().startswith("@media")
+                            and re.search(r"pointer\s*:\s*fine", h, re.IGNORECASE)
+                            for k, h, _ in block_stack
+                        )
+                        if not in_fine_pointer:
+                            if _FONT_INHERIT_RE.search(body):
+                                violations.append(
+                                    f"{css_file.name}:{header_line} rule {header!r} uses 'font: inherit' "
+                                    "outside @media (pointer: fine) (breaks iOS Safari 1rem anti-zoom)"
+                                )
+                            for fm in _FONT_SIZE_DECL_RE.finditer(body):
+                                val = fm.group(1).strip()
+                                if _is_sub_1rem_font_size(val):
+                                    violations.append(
+                                        f"{css_file.name}:{header_line} rule {header!r} sets font-size: {val} "
+                                        "(< 1rem) outside @media (pointer: fine) (triggers iOS Safari auto-zoom)"
+                                    )
+                continue
+
+            if not buf and not ch.isspace():
+                buf_start_line = line_no
+            buf.append(ch)
+
+    return violations
+
+
+def audit_cache_bust_versions(static_dir: Path, *, allow_manual_v: bool = True) -> list[str]:
+    """Audit ``?v=N`` cache-bust tokens for consistency (or forbid them when ``allow_manual_v=False``)."""
+    occurrences: list[tuple[str, int, str]] = []
+    for ext, stripper in (
+        ("*.html", _strip_html_comments_preserving_lines),
+        ("*.js", _strip_js_comments_preserving_lines),
+        ("*.css", _strip_css_comments_preserving_lines),
+    ):
+        for path in sorted(static_dir.glob(ext)):
+            cleaned = stripper(path.read_text(encoding="utf-8", errors="replace"))
+            for m in _LOCAL_CACHE_BUST_RE.finditer(cleaned):
+                url = m.group("url")
+                if url.startswith("//"):
+                    continue
+                line_no = cleaned.count("\n", 0, m.start()) + 1
+                occurrences.append((path.name, line_no, m.group("ver")))
+
+    if not occurrences:
+        return []
+
+    if not allow_manual_v:
+        return [
+            f"{fname}:{line} manual cache-bust '?v={ver}' is forbidden when using /_toolbox/ui/v/<hash>/; "
+            "remove manual ?v= query strings"
+            for fname, line, ver in occurrences
+        ]
+
+    distinct = sorted({ver for _, _, ver in occurrences})
+    if len(distinct) > 1:
+        summary = ", ".join(f"{fname}:{line}=?v={ver}" for fname, line, ver in occurrences[:12])
+        return [
+            f"Inconsistent ?v= cache-bust versions ({distinct}): {summary}"
+        ]
+    return []
+
+
+def audit_shared_ui_chassis(app_dir: Path | str) -> list[str]:
+    """Assert adoption of the shared ``/_toolbox/ui/v/`` chassis and CSS ``@layer`` cascade."""
+    app_root = _resolve_app_root(app_dir)
+    static_dir = _resolve_static_dir(app_dir)
+    violations: list[str] = []
+
+    if not _app_references_shared_ui(static_dir):
+        violations.append(
+            "App does not reference shared '/_toolbox/ui/v/' chassis (mount_toolbox_ui / toolbox_ui_head_tags)"
+        )
+
+    css_files = sorted(static_dir.glob("*.css"))
+    non_empty_css = [
+        (p, _strip_css_comments_preserving_lines(p.read_text(encoding="utf-8", errors="replace")).strip())
+        for p in css_files
+    ]
+    non_empty_css = [(p, txt) for p, txt in non_empty_css if txt]
+    if non_empty_css and not any(_CSS_LAYER_RE.search(txt) for _, txt in non_empty_css):
+        violations.append(
+            "App CSS missing '@layer' adoption (wrap app-specific rules in '@layer app { ... }')"
+        )
+
+    # Check app/main.py or app/static/index.html for /_toolbox/ui/v/ or mount_toolbox_ui
+    py_dir = app_root / "app"
+    if py_dir.is_dir():
+        py_corpus = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace") for p in sorted(py_dir.glob("*.py"))
+        )
+        html_corpus = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace") for p in sorted(static_dir.glob("*.html"))
+        )
+        has_versioned_mount = (
+            "mount_toolbox_ui" in py_corpus
+            or "/_toolbox/ui/v/" in html_corpus
+            or "/_toolbox/ui/v/" in py_corpus
+        )
+        if not has_versioned_mount:
+            violations.append(
+                "App backend/HTML does not wire versioned '/_toolbox/ui/v/' assets (call mount_toolbox_ui(app))"
+            )
+
+    return violations
+
+
+def audit_pwa_contract(app_dir: Path | str) -> list[str]:
+    """Audit PWA ``manifest.json`` and Wake-Portal-aware ``sw.js`` (``530`` + ``opaqueredirect`` handling)."""
+    app_root = _resolve_app_root(app_dir)
+    static_dir = _resolve_static_dir(app_dir)
+    violations: list[str] = []
+
+    py_dir = app_root / "app"
+    py_corpus = ""
+    if py_dir.is_dir():
+        py_corpus = "\n".join(
+            p.read_text(encoding="utf-8", errors="replace") for p in sorted(py_dir.glob("*.py"))
+        )
+
+    # 1. manifest.json check
+    manifest_file = static_dir / "manifest.json"
+    if manifest_file.is_file():
+        try:
+            doc = json.loads(manifest_file.read_text(encoding="utf-8"))
+        except json.JSONDecodeError as exc:
+            violations.append(f"Invalid manifest.json: {exc}")
+        else:
+            if not isinstance(doc, dict) or not (doc.get("name") or doc.get("short_name")):
+                violations.append("manifest.json missing required 'name' or 'short_name'")
+            if not isinstance(doc, dict) or not doc.get("start_url"):
+                violations.append("manifest.json missing required 'start_url'")
+    elif "/manifest.json" not in py_corpus:
+        violations.append(f"Missing PWA manifest.json in {static_dir}")
+
+    # 2. Service Worker Wake-Portal resilience check
+    sw_file = static_dir / "sw.js"
+    uses_sw_response = "sw_response" in py_corpus
+    if not sw_file.is_file() and not uses_sw_response:
+        violations.append(f"Missing PWA sw.js in {static_dir} (or sw_response() route)")
+        return violations
+
+    if sw_file.is_file():
+        sw_text = _strip_js_comments_preserving_lines(sw_file.read_text(encoding="utf-8", errors="replace"))
+        # Must NEVER broadly bypass /_toolbox/ (only /_toolbox/push/)
+        if re.search(r"""startsWith\s*\(\s*['"]/_toolbox/['"]\s*\)""", sw_text):
+            violations.append(
+                "sw.js broadly bypasses '/_toolbox/'; narrow bypass to '/_toolbox/push/' so '/_toolbox/ui/' caches offline"
+            )
+        delegates_to_runtime = (
+            uses_sw_response
+            or "sw-runtime.js" in sw_text
+            or "toolboxSw" in sw_text
+            or "__TOOLBOX_SW__" in sw_text
+        )
+        if not delegates_to_runtime:
+            if "530" not in sw_text:
+                violations.append("sw.js missing Wake-Portal HTTP 530 sleeping-origin handling")
+            if "opaqueredirect" not in sw_text:
+                violations.append("sw.js missing Wake-Portal 'opaqueredirect' sleeping-origin handling")
+
+    return violations
+
+
+def audit_feedback_and_proposals(
+    app_dir: Path | str,
+    *,
+    require_feedback: bool = True,
+    require_advisor: bool = True,
+) -> list[str]:
+    """Audit backend Python files for ``toolbox-feedback`` wiring and proposal ``title`` field contract."""
+    app_root = _resolve_app_root(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir():
+        return [f"Missing Python app/ directory in {app_root}"]
+
+    py_files = sorted(py_dir.glob("*.py"))
+    py_corpus = "\n".join(p.read_text(encoding="utf-8", errors="replace") for p in py_files)
+    violations: list[str] = []
+
+    if require_feedback:
+        uses_shared_runner = "ToolboxAgentRunner" in py_corpus
+        explicitly_disabled = bool(re.search(r"enable_feedback\s*=\s*False", py_corpus))
+        has_manual_feedback = any(
+            token in py_corpus
+            for token in (
+                "ingest_turn_feedback",
+                "append_feedback_instructions",
+                "create_turn_feedback_dir",
+                "toolbox-feedback",
+                "record_host_feedback",
+            )
+        )
+        if explicitly_disabled:
+            violations.append("ToolboxAgentRunner disables toolbox-feedback (enable_feedback=False)")
+        elif not (uses_shared_runner or has_manual_feedback):
+            violations.append(
+                "Backend missing toolbox-feedback wiring (use ToolboxAgentRunner or wire ingest_turn_feedback/append_feedback_instructions)"
+            )
+
+    if require_advisor:
+        uses_registry = "ProposalRegistry" in py_corpus or "ProposalEnvelope" in py_corpus
+        has_proposal_fence = bool(re.search(r"[a-z0-9-]+-proposal", py_corpus))
+        if has_proposal_fence and not uses_registry:
+            # Verify prompt/proposal schema includes a "title" field so StreamingProposalSanitizer._TITLE_RE works
+            proposal_files = [
+                p
+                for p in py_files
+                if re.search(r"[a-z0-9-]+-proposal", p.read_text(encoding="utf-8", errors="replace"))
+            ]
+            combined_prop = "\n".join(
+                p.read_text(encoding="utf-8", errors="replace") for p in proposal_files
+            )
+            has_title_field = bool(
+                re.search(r"""['"]title['"]\s*:""", combined_prop)
+                or "normalize_proposal" in py_corpus
+            )
+            if not has_title_field:
+                violations.append(
+                    "Proposal schema/prompts missing required 'title' field "
+                    "(breaks StreamingProposalSanitizer live title preview; use ProposalRegistry or include '\"title\": ...')"
+                )
+        elif not uses_registry and not has_proposal_fence:
+            # Allow Studio-style apps that use ToolboxAgentRunner or StreamingProposalSanitizer
+            if "ToolboxAgentRunner" not in py_corpus and "StreamingProposalSanitizer" not in py_corpus:
+                violations.append(
+                    "Advisor app missing ToolboxAgentRunner / ProposalRegistry / StreamingProposalSanitizer wiring"
+                )
+
+    return violations
+
+
+def _is_safe_placeholder_email_domain(domain: str) -> bool:
+    low = domain.lower().strip(".")
+    if low in _SAFE_EMAIL_DOMAINS:
+        return True
+    return any(low.endswith(sfx) for sfx in _SAFE_EMAIL_SUFFIXES)
+
+
+def audit_public_repo_hygiene(app_dir: Path | str) -> list[str]:
+    """Audit tracked app files for personal emails, secrets, API keys, and GCP/Cloudflare identifiers."""
+    app_root = _resolve_app_root(app_dir)
+    violations: list[str] = []
+
+    for path in sorted(app_root.rglob("*")):
+        if path.is_dir():
+            continue
+        rel_parts = path.relative_to(app_root).parts
+        if any(part in _HYGIENE_SKIP_DIRS for part in rel_parts):
+            continue
+        if path.name == ".env" or path.name.startswith(".env.") and path.name != ".env.example":
+            continue
+        if path.suffix.lower() not in _HYGIENE_TEXT_EXTS and path.name != ".env.example":
+            continue
+
+        rel = str(path.relative_to(app_root))
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+
+        for label, pattern in _SECRET_PATTERNS:
+            for m in pattern.finditer(text):
+                line_no = text.count("\n", 0, m.start()) + 1
+                violations.append(f"{rel}:{line_no} possible leaked {label}")
+
+        for m in _EMAIL_RE.finditer(text):
+            domain = m.group(1)
+            if not _is_safe_placeholder_email_domain(domain):
+                line_no = text.count("\n", 0, m.start()) + 1
+                violations.append(
+                    f"{rel}:{line_no} non-placeholder email domain '@{domain}' in tracked file"
+                )
+
+        if path.name == ".env.example" or path.suffix.lower() in {".py", ".json", ".toml", ".sh"}:
+            for m in _HARDCODED_SECRET_ENV_RE.finditer(text):
+                key_name = m.group(1)
+                val = m.group(2).strip("'\"")
+                if not val or _PLACEHOLDER_VALUE_RE.match(val):
+                    continue
+                if len(val) >= 16 and len(set(val)) >= 6:
+                    line_no = text.count("\n", 0, m.start()) + 1
+                    violations.append(f"{rel}:{line_no} hardcoded secret-like value for {key_name}")
+            for m in _HARDCODED_ORIGIN_ENV_RE.finditer(text):
+                host = m.group(1).lower()
+                if not _is_safe_placeholder_email_domain(host):
+                    line_no = text.count("\n", 0, m.start()) + 1
+                    violations.append(
+                        f"{rel}:{line_no} non-placeholder domain {host!r} in tracked env/config file"
+                    )
+
+    return violations
+
+
+def audit_js_syntax(static_dir: Path) -> list[str]:
+    """Validate syntax of all ``*.js`` files under ``static_dir`` using ``node --check``."""
+    js_files = sorted(static_dir.rglob("*.js"))
+    if not js_files:
+        return []
+    node = shutil.which("node")
+    if not node:
+        return []
+    violations: list[str] = []
+    for js_file in js_files:
+        proc = subprocess.run(
+            [node, "--check", str(js_file)],
+            cwd=str(static_dir),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip().splitlines()
+            snippet = " | ".join(detail[:3])[:300]
+            violations.append(f"{js_file.relative_to(static_dir)} syntax error: {snippet}")
+    return violations
+
+
 def assert_ux_and_autofill_hygiene(
     app_dir: Path | str,
     *,
@@ -409,3 +1183,92 @@ def assert_ux_and_autofill_hygiene(
         violations.extend(audit_close_button_glyphs(static_dir))
 
     assert not violations, "UX & autofill hygiene violations:\n- " + "\n- ".join(violations)
+
+
+def assert_toolbox_app_contract(
+    app_dir: Path | str,
+    *,
+    app_key: str,
+    strict_ui_chassis: bool = False,
+    require_advisor: bool = True,
+    require_pwa: bool = True,
+    require_feedback: bool = True,
+    allow_manual_v: bool = True,
+    check_js_syntax: bool = True,
+    ignored_ids: Iterable[str] = (),
+    check_dollar_helper: bool = True,
+    strict_readonly_copy: bool = False,
+) -> None:
+    """Assert the full 13-point Personal Toolbox application contract."""
+    app_root = _resolve_app_root(app_dir)
+    static_dir = _resolve_static_dir(app_dir)
+    if not static_dir.is_dir():
+        raise AssertionError(
+            f"[{app_key}] Static directory not found for app_dir={app_dir!r}: {static_dir}"
+        )
+
+    violations: list[str] = []
+
+    # 1. Autofill suppression (static HTML + dynamic JS)
+    html_violations, index_ids = audit_static_html_autofill(static_dir)
+    violations.extend(html_violations)
+    violations.extend(audit_js_autofill(static_dir, strict_readonly_copy=strict_readonly_copy))
+
+    # 2. Zero native popups (alert/confirm/prompt)
+    violations.extend(audit_no_native_popups(static_dir))
+
+    # 3. Zero manual theme toggles / data-theme / localStorage theme keys
+    violations.extend(audit_no_manual_theme_toggles(static_dir))
+
+    # 4. Zero raw close/arrow/sparkle/emoji chrome glyphs
+    violations.extend(audit_chrome_glyphs(static_dir))
+
+    # 5. Dark-mode Google Sign-In iframe styling + live switch
+    violations.extend(audit_dark_mode_google_signin(static_dir))
+
+    # 6. HTML/JS DOM ID parity
+    violations.extend(
+        audit_dom_id_parity(
+            static_dir,
+            index_ids=index_ids,
+            ignored_ids=ignored_ids,
+            check_dollar_helper=check_dollar_helper,
+        )
+    )
+
+    # 7. iOS Safari anti-zoom guard (when strict_ui_chassis=True)
+    if strict_ui_chassis:
+        violations.extend(audit_ios_antizoom_css(static_dir))
+
+    # 8. Cache-bust ?v= consistency (or zero manual ?v= when allow_manual_v=False)
+    violations.extend(audit_cache_bust_versions(static_dir, allow_manual_v=allow_manual_v))
+
+    # 9. Shared /_toolbox/ui/v/ chassis + @layer adoption (when strict_ui_chassis=True)
+    if strict_ui_chassis:
+        violations.extend(audit_shared_ui_chassis(app_root))
+
+    # 10. PWA sw.js Wake-Portal 530/opaqueredirect + manifest.json (when require_pwa=True)
+    if require_pwa:
+        violations.extend(audit_pwa_contract(app_root))
+
+    # 11. toolbox-feedback wiring + proposal title check (when require_feedback or require_advisor)
+    if require_feedback or require_advisor:
+        violations.extend(
+            audit_feedback_and_proposals(
+                app_root,
+                require_feedback=require_feedback,
+                require_advisor=require_advisor,
+            )
+        )
+
+    # 12. Public-repo hygiene (zero personal emails/domains/secrets/IDs in tracked files)
+    violations.extend(audit_public_repo_hygiene(app_root))
+
+    # 13. Valid JS syntax (node --check)
+    if check_js_syntax:
+        violations.extend(audit_js_syntax(static_dir))
+
+    assert not violations, (
+        f"[{app_key}] Personal Toolbox 13-point contract violations ({len(violations)}):\n- "
+        + "\n- ".join(violations)
+    )

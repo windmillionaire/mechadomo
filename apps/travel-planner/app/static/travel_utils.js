@@ -6,68 +6,30 @@
  * - Plain-text / Markdown itinerary digest generator
  */
 
-import { formatDateRange, formatMoney, formatPlainDate } from "/static/dates.js?v=17";
+import { copyText as sharedCopyText, tbIcon } from "toolbox-ui";
+import { formatDateRange, formatMoney, formatPlainDate } from "./dates.js";
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-const UI_ICON_PATHS = {
-  "arrow-left": "M13 8H3M7 4L3 8l4 4",
-  "arrow-right": "M3 8h10M9 4l4 4-4 4",
-  "arrow-up": "M8 13V3M4 7l4-4 4 4",
-  "arrow-down": "M8 3v10M4 9l4 4 4-4",
-  "arrow-up-right": "M5 11L11 5M6 5h5v5",
-  "chevron-left": "M10 3.5L5.5 8 10 12.5",
-  "chevron-right": "M6 3.5L10.5 8 6 12.5",
-  close: "M4 4l8 8M12 4l-8 8",
+const ICON_KIND_MAP = {
+  "arrow-left": { name: "arrow-left", cls: "" },
+  "arrow-right": { name: "arrow-right", cls: "" },
+  "arrow-up": { name: "arrow-left", cls: "ui-icon-rot90" },
+  "arrow-down": { name: "arrow-right", cls: "ui-icon-rot90" },
+  "arrow-up-right": { name: "external", cls: "" },
+  "chevron-left": { name: "chevron-right", cls: "ui-icon-rot180" },
+  "chevron-right": { name: "chevron-right", cls: "" },
+  "chevron-down": { name: "chevron-down", cls: "" },
+  close: { name: "close", cls: "" },
 };
 
 export function makeUiIcon(kind, extraClass = "") {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  const isSm = extraClass.includes("ui-icon-sm");
-  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
-  svg.setAttribute("width", isSm ? "12" : "14");
-  svg.setAttribute("height", isSm ? "12" : "14");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(SVG_NS, "path");
-  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
-  svg.append(path);
-  return svg;
+  const mapped = ICON_KIND_MAP[kind];
+  const name = mapped ? mapped.name : kind;
+  const cls = [mapped?.cls, extraClass].filter(Boolean).join(" ");
+  return tbIcon(name, { className: cls });
 }
 
 export function makeRobotIcon(size = 14) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "ui-icon robot-icon");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-
-  const mk = (tag, attrs) => {
-    const node = document.createElementNS(SVG_NS, tag);
-    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
-    return node;
-  };
-  svg.append(
-    mk("line", { x1: 12, y1: 3.4, x2: 12, y2: 6.5 }),
-    mk("circle", { cx: 12, cy: 2.9, r: 1.25, fill: "currentColor", stroke: "none" }),
-    mk("rect", { x: 4.5, y: 6.5, width: 15, height: 12.5, rx: 3.5 }),
-    mk("path", { d: "M2.25 11v3.5M21.75 11v3.5" }),
-    mk("circle", { cx: 9.25, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }),
-    mk("circle", { cx: 14.75, cy: 12, r: 1.25, fill: "currentColor", stroke: "none" }),
-    mk("path", { d: "M9.5 15.6h5" }),
-  );
-  return svg;
+  return tbIcon("robot", { size });
 }
 
 // ── Editorial Badge Label Formatters (Consistent Title Case) ────────────
@@ -122,43 +84,17 @@ export function formatTimeSlotLabel(slot = "") {
   return TIME_SLOT_LABELS[key] || formatBadgeTitleCase(key);
 }
 
-// ── Clipboard Copy (with legacy fallback & focus restoration) ────────────
-
-function legacyCopyText(text) {
-  const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const field = document.createElement("textarea");
-  field.value = text;
-  field.setAttribute("readonly", "");
-  field.setAttribute("aria-hidden", "true");
-  field.style.cssText = "position:fixed;inset-block-start:0;inset-inline-start:0;opacity:0;pointer-events:none;";
-  document.body.append(field);
-  field.select();
-  try {
-    return document.execCommand("copy");
-  } catch {
-    return false;
-  } finally {
-    field.remove();
-    try {
-      previousFocus?.focus({ preventScroll: true });
-    } catch {
-      // ignore focus restore failure
-    }
-  }
-}
+// ── Clipboard Copy (delegates to shared toolbox-ui copyText) ────────────
 
 export async function copyText(text) {
   const val = String(text ?? "");
   if (!val) return false;
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(val);
-      return true;
-    } catch {
-      return legacyCopyText(val);
-    }
+  try {
+    await sharedCopyText(val);
+    return true;
+  } catch {
+    return false;
   }
-  return legacyCopyText(val);
 }
 
 const copyFeedbackTimers = new WeakMap();
@@ -312,7 +248,6 @@ export function dayColor(dayIndex) {
 export const STARTER_CHECKLISTS = Object.freeze([
   {
     key: "international_flight",
-    icon: "✈️",
     label: "International Flight",
     title: "International Flight Prep & Packing",
     summary: "Passport, entry docs, eSIM, transit cards, and long-haul carry-on essentials.",
@@ -351,7 +286,6 @@ export const STARTER_CHECKLISTS = Object.freeze([
   },
   {
     key: "city_weekend",
-    icon: "🏙️",
     label: "City Weekend",
     title: "City Weekend Packing & Prep",
     summary: "Light-packing urban essentials, dining confirmations, and walking gear.",
@@ -388,7 +322,6 @@ export const STARTER_CHECKLISTS = Object.freeze([
   },
   {
     key: "beach_warm",
-    icon: "🏖️",
     label: "Beach / Warm",
     title: "Beach & Warm-Weather Checklist",
     summary: "Sun protection, swimwear, breezy outfits, and resort/water-activity essentials.",
@@ -425,7 +358,6 @@ export const STARTER_CHECKLISTS = Object.freeze([
   },
   {
     key: "winter_active",
-    icon: "🏔️",
     label: "Winter / Active",
     title: "Winter & Active Travel Checklist",
     summary: "Thermal layering, weatherproof outerwear, gear checks, and cold-weather prep.",

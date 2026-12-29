@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import re
+import time
 from collections.abc import AsyncIterator
 from datetime import date, timedelta
 from pathlib import Path
@@ -11,11 +13,15 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app import guided as guided_mod
+from app.agent_runner import ScheduleAgentRunner
 from app.config import Settings
 from app.main import create_schedule_app
 from app.planner import analyze_horizon, compute_day_capacity, pack_tasks_into_days
 from app.prompts import StreamingProposalSanitizer, extract_proposals_from_response
+from app.proposals import build_proposal_registry
+from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.ui import get_ui_version_hash
 
 
 class FakeCoachRunner:
@@ -107,9 +113,14 @@ def _authed_client(
     dev_email: str = "parent@example.com",
     runner: FakeCoachRunner | None = None,
     gemini_api_key: str = "",
+    proposal_undo_window_seconds: float = 10.0,
 ) -> TestClient:
     settings = _make_settings(tmp_path, dev_email=dev_email, gemini_api_key=gemini_api_key)
-    app = create_schedule_app(settings, coach_runner=runner)
+    app = create_schedule_app(
+        settings,
+        coach_runner=runner,
+        proposal_undo_window_seconds=proposal_undo_window_seconds,
+    )
     client = TestClient(app, base_url="http://127.0.0.1:8180")
     resp = client.post("/api/auth/dev", headers={"Origin": "http://127.0.0.1:8180"})
     assert resp.status_code == 200
@@ -124,10 +135,18 @@ def test_healthz_and_auth_boundary(tmp_path: Path) -> None:
     assert hz.status_code == 200
     assert hz.json()["ok"] is True
 
-    me = client.get("/api/auth/me")
-    assert me.status_code == 200
-    assert me.json()["authenticated"] is False
-    assert "suite" not in me.json()
+    # Strict 401 on all canonical bootstrap/session routes when unauthenticated
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = client.get(path)
+        assert resp.status_code == 401
+        assert "suite" not in resp.text
+
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    pub_json = pub.json()
+    assert pub_json["app_key"] == "schedule"
+    assert "suite" not in pub_json
+    assert "user" not in pub_json
 
     assert client.get("/api/board").status_code == 401
 
@@ -719,3 +738,255 @@ def test_plan_parse_multipart_image_and_json(
         files={"file": ("malware.exe", b"MZ1234", "application/octet-stream")},
     )
     assert bad_file.status_code == 400
+
+
+def test_shared_ui_chassis_hashed_assets_sw_and_bootstrap(tmp_path: Path) -> None:
+    client = _authed_client(tmp_path)
+
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    assert "no-store" in (index_resp.headers.get("cache-control") or "")
+    html_text = index_resp.text
+    ui_hash = get_ui_version_hash()
+
+    assert "?v=" not in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/tokens.css" in html_text
+    assert f"/_toolbox/ui/v/{ui_hash}/advisor.css" in html_text
+    assert '<script type="importmap">' in html_text
+    assert "#1d4ed8" in html_text
+    assert "#8ab4ff" in html_text
+
+    css_match = re.search(r'href="(/static/v/[0-9a-f]{12}/styles\.css)"', html_text)
+    js_match = re.search(r'src="(/static/v/[0-9a-f]{12}/app\.js)"', html_text)
+    assert css_match is not None
+    assert js_match is not None
+
+    css_resp = client.get(css_match.group(1))
+    assert css_resp.status_code == 200
+    assert "immutable" in (css_resp.headers.get("cache-control") or "")
+    etag = css_resp.headers.get("etag")
+    assert etag
+    assert client.get(css_match.group(1), headers={"If-None-Match": etag}).status_code == 304
+
+    ui_js = client.get(f"/_toolbox/ui/v/{ui_hash}/ui.js")
+    assert ui_js.status_code == 200
+    assert "immutable" in (ui_js.headers.get("cache-control") or "")
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert sw_resp.headers.get("service-worker-allowed") == "/"
+    assert "sw-runtime.js" in sw_resp.text
+    assert "schedule-shell-" in sw_resp.text
+    assert "schedule-data-v1" in sw_resp.text
+    assert '"/api/board"' in sw_resp.text
+
+    boot = client.get("/api/bootstrap")
+    assert boot.status_code == 200
+    assert "no-store" in (boot.headers.get("cache-control") or "")
+    bjson = boot.json()
+    assert bjson["authenticated"] is True
+    assert bjson["ui_version"] == ui_hash
+    assert "suite" in bjson
+    assert "profile" in bjson
+
+
+def test_schedule_agent_runner_inherits_shared_kernel(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    registry = build_proposal_registry()
+    runner = ScheduleAgentRunner(settings, proposal_registry=registry)
+
+    assert isinstance(runner, ToolboxAgentRunner)
+    assert runner.enable_feedback is True
+    assert runner.inject_custom_prompt is True
+    assert runner.write_manifest is True
+    assert runner.proposal_fence_tag == "schedule-proposal"
+    assert set(registry.actions()) == {
+        "add_tasks",
+        "break_down_task",
+        "rebalance_days",
+        "update_day_capacity",
+        "park_to_backlog",
+    }
+
+
+def test_proposals_apply_undo_batch_dismiss_and_expired_window(tmp_path: Path) -> None:
+    runner = FakeCoachRunner([])
+    client = _authed_client(tmp_path, runner=runner, proposal_undo_window_seconds=10.0)
+    today = client.get("/api/board").json()["today"]
+    tomorrow = (date.fromisoformat(today) + timedelta(days=1)).isoformat()
+
+    # Turn 1: test add_tasks + update_day_capacity via apply + 10s undo
+    reply_1 = f"""Here are two proposals.
+
+```schedule-proposal
+{{
+  "title": "Add Study Block",
+  "action": "add_tasks",
+  "summary": "Adds a 30m physics review.",
+  "payload": {{
+    "tasks": [
+      {{"title": "Physics review", "tier": "must", "est_minutes": 30, "scheduled_date": "{today}"}}
+    ]
+  }}
+}}
+```
+
+```schedule-proposal
+{{
+  "title": "Lighten Today",
+  "action": "update_day_capacity",
+  "summary": "Sets today to 2h light pace.",
+  "payload": {{
+    "days": [
+      {{"date": "{today}", "available_mins": 120, "energy": "light", "note": "Low energy"}}
+    ]
+  }}
+}}
+```
+"""
+    runner.responses = [reply_1]
+
+    big_task = client.post(
+        "/api/tasks",
+        json={"title": "Lab Report", "tier": "must", "est_minutes": 90, "scheduled_date": today},
+    ).json()["task"]
+    move_task = client.post(
+        "/api/tasks",
+        json={"title": "Read Novel", "tier": "want", "est_minutes": 30, "scheduled_date": today},
+    ).json()["task"]
+    park_task = client.post(
+        "/api/tasks",
+        json={"title": "Sort Photos", "tier": "should", "est_minutes": 25, "scheduled_date": today},
+    ).json()["task"]
+
+    th = client.post("/api/advisor/threads", json={"title": "Undo Test"}).json()["thread"]
+    s1 = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Add & lighten"})
+    done1 = next(
+        json.loads(line[6:])
+        for line in s1.text.splitlines()
+        if line.startswith("data: ") and '"type": "done"' in line
+    )
+    p_add, p_cap = done1["proposals"]
+
+    # Apply + Undo add_tasks
+    app_add = client.post(f"/api/advisor/proposals/{p_add['id']}/apply")
+    assert app_add.status_code == 200
+    assert app_add.json()["undoable"] is True
+    assert any(t["title"] == "Physics review" for t in client.get("/api/board").json()["today_day"]["tasks"])
+
+    undo_add = client.post(f"/api/advisor/proposals/{p_add['id']}/undo")
+    assert undo_add.status_code == 200
+    assert undo_add.json()["proposal"]["status"] == "undone"
+    assert not any(t["title"] == "Physics review" for t in client.get("/api/board").json()["today_day"]["tasks"])
+
+    # Apply + Undo update_day_capacity
+    app_cap = client.post(f"/api/advisor/proposals/{p_cap['id']}/apply")
+    assert app_cap.status_code == 200
+    assert client.get("/api/board").json()["today_day"]["capacity"]["raw_mins"] == 120
+
+    undo_cap = client.post(f"/api/advisor/proposals/{p_cap['id']}/undo")
+    assert undo_cap.status_code == 200
+    assert client.get("/api/board").json()["today_day"]["capacity"]["raw_mins"] == 240
+
+    # Turn 2: test break_down_task, rebalance_days, park_to_backlog + batch-apply + undo + dismiss
+    reply_2 = f"""Three more updates.
+
+```schedule-proposal
+{{
+  "title": "Split Lab Report",
+  "action": "break_down_task",
+  "summary": "Splits into outline and writeup.",
+  "payload": {{
+    "task_id": "{big_task['id']}",
+    "chunks": [
+      {{"title": "Lab Outline", "est_minutes": 30, "scheduled_date": "{today}"}},
+      {{"title": "Lab Writeup", "est_minutes": 45, "scheduled_date": "{tomorrow}"}}
+    ]
+  }}
+}}
+```
+
+```schedule-proposal
+{{
+  "title": "Move Novel to Tomorrow",
+  "action": "rebalance_days",
+  "summary": "Frees 30m today.",
+  "payload": {{
+    "moves": [{{"task_id": "{move_task['id']}", "scheduled_date": "{tomorrow}"}}]
+  }}
+}}
+```
+
+```schedule-proposal
+{{
+  "title": "Park Sort Photos",
+  "action": "park_to_backlog",
+  "summary": "Moves to Backlog.",
+  "payload": {{
+    "action": "backlog",
+    "tasks": [{{"task_id": "{park_task['id']}"}}]
+  }}
+}}
+```
+
+```schedule-proposal
+{{
+  "title": "Optional Extra",
+  "action": "add_tasks",
+  "summary": "To be dismissed.",
+  "payload": {{
+    "tasks": [{{"title": "Dismissed task", "est_minutes": 15, "scheduled_date": "{today}"}}]
+  }}
+}}
+```
+"""
+    runner.responses.append(reply_2)
+    s2 = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Batch test"})
+    done2 = next(
+        json.loads(line[6:])
+        for line in s2.text.splitlines()
+        if line.startswith("data: ") and '"type": "done"' in line
+    )
+    p_split, p_move, p_park, p_dismiss = done2["proposals"]
+
+    # Batch-apply first 3
+    batch_res = client.post(
+        "/api/advisor/proposals/batch-apply",
+        json={"proposal_ids": [p_split["id"], p_move["id"], p_park["id"]]},
+    )
+    assert batch_res.status_code == 200
+    assert len(batch_res.json()["applied"]) == 3
+    assert batch_res.json()["failed"] == []
+
+    # Undo all 3 and verify full restoration
+    for pid in (p_split["id"], p_move["id"], p_park["id"]):
+        ur = client.post(f"/api/advisor/proposals/{pid}/undo")
+        assert ur.status_code == 200
+        assert ur.json()["proposal"]["status"] == "undone"
+
+    board_after = client.get("/api/board").json()
+    today_titles = {t["title"] for t in board_after["today_day"]["tasks"] if t["status"] == "todo"}
+    assert {"Lab Report", "Read Novel", "Sort Photos"} <= today_titles
+    assert "Lab Outline" not in today_titles
+
+    # Dismiss endpoint
+    dis_res = client.post("/api/advisor/proposals/dismiss", json={"proposal_ids": [p_dismiss["id"]]})
+    assert dis_res.status_code == 200
+    assert dis_res.json()["count"] == 1
+    assert dis_res.json()["dismissed"][0]["status"] == "dismissed"
+
+    # Expired undo window -> 409 Conflict
+    short_runner = FakeCoachRunner([reply_1])
+    short_client = _authed_client(tmp_path / "short", runner=short_runner, proposal_undo_window_seconds=0.05)
+    th_s = short_client.post("/api/advisor/threads", json={"title": "Short"}).json()["thread"]
+    ss = short_client.post(f"/api/advisor/threads/{th_s['id']}/messages", json={"message": "Expire"})
+    done_s = next(
+        json.loads(line[6:])
+        for line in ss.text.splitlines()
+        if line.startswith("data: ") and '"type": "done"' in line
+    )
+    ps_id = done_s["proposals"][0]["id"]
+    assert short_client.post(f"/api/advisor/proposals/{ps_id}/apply").status_code == 200
+    time.sleep(0.08)
+    expired = short_client.post(f"/api/advisor/proposals/{ps_id}/undo")
+    assert expired.status_code == 409

@@ -8,8 +8,9 @@
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>Learn</title>
   <link rel="manifest" href="/manifest.json">
-  <link rel="icon" href="/static/icon.svg?v=2" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=24">
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.css" integrity="sha384-WwGtaC6ywCHxA5cstpj/3+xIZvTez8dq2IcBQaXRkenHZ7FVVq1ZROtURwfbtTlG" crossorigin="anonymous">
   <script defer src="https://cdn.jsdelivr.net/npm/katex@0.19.1/dist/katex.min.js" integrity="sha384-a1WQdjRj162i159OYq041X6I4K8NenkrI09LlPmiHg0YOb7CR+wJOraXwK9abpnE" crossorigin="anonymous"></script>
   <script src="https://accounts.google.com/gsi/client" async defer></script>
@@ -17,9 +18,9 @@
 <body>
   <!-- Auth Gate -->
   <main id="auth-view" class="auth-gate" hidden>
-    <div class="auth-card">
+    <div class="auth-card tb-card">
       <div class="brand-mark-lg" aria-hidden="true">
-        <img src="/static/icon.svg?v=2" alt="" width="48" height="48">
+        <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
       <h1>Learn</h1>
       <p class="auth-sub">
@@ -27,7 +28,7 @@
       </p>
       <div id="google-signin-slot" class="google-signin-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
-        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary"><span>Continue as Local Dev</span></button>
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
@@ -45,15 +46,7 @@
           aria-label="Open AI Guide"
           title="AI Guide (Ctrl/⌘+. or A)"
         >
-          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-            <path d="M2.25 11v3.5M21.75 11v3.5"/>
-            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <path d="M9.5 15.6h5"/>
-          </svg>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
 
         <span class="brand-name">Learn</span>
@@ -67,69 +60,28 @@
           aria-label="New Topic"
           title="New Topic (n)"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-            <path d="M8 3.25v9.5M3.25 8h9.5"/>
-          </svg>
+          <tb-icon name="plus" size="md"></tb-icon>
         </button>
 
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="suite-domains-btn" type="button" class="suite-action-row">
-              <span>Manage Domains</span>
-              <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg>
-            </button>
-            <button id="suite-export-btn" type="button" class="suite-action-row">
-              <span>Export JSON</span>
-              <svg class="ui-icon muted" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v10M4 9l4 4 4-4"/></svg>
-            </button>
-            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
     <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Resizable Left AI Guide Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Guide">
-        <div class="advisor-header">
-          <div class="advisor-header-title">
-            <strong>AI Guide</strong>
-            <div id="advisor-context-subtitle" class="muted tiny">Ask follow-ups or build interactive visuals</div>
+        <div class="advisor-head">
+          <div class="advisor-head-copy">
+            <div class="advisor-head-title">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>AI Guide</span>
+            </div>
+            <div id="advisor-context-subtitle" class="muted tiny truncate">Ask follow-ups or build interactive visuals</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New</button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>New</span></button>
             <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Guide" aria-label="Close AI Guide">
-              <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+              <tb-icon name="close"></tb-icon>
             </button>
           </div>
         </div>
@@ -137,14 +89,14 @@
         <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
           <label for="chat-thread-select" class="visually-hidden">Saved threads</label>
           <select id="chat-thread-select" aria-label="Switch saved thread"></select>
-          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
 
-        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+        <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts"></div>
+        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
 
-        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Message AI Guide">
+        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Guide">
           <label for="advisor-input" class="visually-hidden">Message AI Guide</label>
           <textarea
             id="advisor-input"
@@ -160,8 +112,8 @@
             data-form-type="other"
           ></textarea>
           <div class="advisor-composer-actions">
-            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>Stop</button>
-            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm">Send</button>
+            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm"><span>Send</span></button>
           </div>
         </form>
       </aside>
@@ -182,20 +134,20 @@
         <!-- Offline / Asleep Sync Banner -->
         <div id="offline-banner" class="offline-banner" role="status" hidden>
           <span id="offline-banner-text">Offline mode — saved flashcards &amp; cached lessons remain available.</span>
-          <button type="button" id="offline-sync-btn" class="btn btn-sm btn-secondary" hidden>Sync now</button>
+          <button type="button" id="offline-sync-btn" class="btn btn-sm btn-secondary" hidden><span>Sync now</span></button>
         </div>
 
         <!-- Desktop Top Tabs -->
         <div class="tabs-bar-wrap desktop-tabs-wrap no-print">
-          <nav class="tabs-bar" aria-label="Primary sections">
-            <button type="button" class="tab-btn active" data-tab="explore" aria-current="page">
+          <nav class="tabs-bar" role="tablist" aria-label="Primary sections">
+            <button type="button" class="tab-btn active" role="tab" data-tab="explore" aria-selected="true" aria-current="page">
               <span>Explore</span>
             </button>
-            <button type="button" class="tab-btn" data-tab="review">
+            <button type="button" class="tab-btn" role="tab" data-tab="review" aria-selected="false">
               <span>Review</span>
-              <span id="desktop-due-badge" class="tab-badge" hidden>0</span>
+              <span id="desktop-due-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
             </button>
-            <button type="button" class="tab-btn" data-tab="atlas">
+            <button type="button" class="tab-btn" role="tab" data-tab="atlas" aria-selected="false">
               <span>Atlas</span>
             </button>
           </nav>
@@ -212,11 +164,11 @@
                   <span class="badge">Continue reading</span>
                   <strong id="continue-title"></strong>
                 </span>
-                <svg class="ui-icon resume-banner-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+                <tb-icon name="arrow-right" class="resume-banner-arrow"></tb-icon>
               </button>
               <button type="button" id="due-banner" class="due-banner" hidden>
                 <span id="due-banner-text"></span>
-                <svg class="ui-icon resume-banner-arrow" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+                <tb-icon name="arrow-right" class="resume-banner-arrow"></tb-icon>
               </button>
             </div>
 
@@ -240,9 +192,9 @@
                   data-form-type="other"
                 >
                 <div class="hero-actions">
-                  <button type="submit" id="custom-topic-submit" class="btn btn-primary">Explore</button>
+                  <button type="submit" id="custom-topic-submit" class="btn btn-primary"><span>Explore</span></button>
                   <button type="button" id="surprise-btn" class="btn btn-ai">
-                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <tb-icon name="robot"></tb-icon>
                     <span>Surprise Me</span>
                   </button>
                 </div>
@@ -258,11 +210,11 @@
                 </div>
                 <div class="deal-header-actions">
                   <button type="button" id="deal-reroll-btn" class="btn btn-ai btn-sm">
-                    <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                    <tb-icon name="robot"></tb-icon>
                     <span>Reroll</span>
                   </button>
                   <button type="button" id="deal-close-btn" class="btn-icon" aria-label="Close suggested topics">
-                    <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+                    <tb-icon name="close"></tb-icon>
                   </button>
                 </div>
               </div>
@@ -274,8 +226,8 @@
               <div class="section-bar">
                 <h2>Choose a domain</h2>
                 <div class="section-bar-actions">
-                  <button type="button" id="shuffle-domains-btn" class="btn btn-ghost btn-sm">Shuffle</button>
-                  <button type="button" id="manage-domains-btn" class="btn btn-ghost btn-sm">Customize</button>
+                  <button type="button" id="shuffle-domains-btn" class="btn btn-ghost btn-sm"><span>Shuffle</span></button>
+                  <button type="button" id="manage-domains-btn" class="btn btn-ghost btn-sm"><span>Customize</span></button>
                 </div>
               </div>
               <div id="domains-grid" class="domains-grid"></div>
@@ -284,9 +236,17 @@
 
           <!-- Active Lesson Loading State -->
           <div id="lesson-loading" class="lesson-loading" hidden aria-live="polite">
-            <div class="loading-spinner" aria-hidden="true"></div>
-            <h2 id="lesson-loading-title">Preparing lesson...</h2>
-            <p id="lesson-loading-sub" class="muted">Assembling sections and reference visuals.</p>
+            <div class="lesson-loading-head">
+              <progress class="tb-spinner" aria-label="Preparing lesson"></progress>
+              <h2 id="lesson-loading-title">Preparing lesson...</h2>
+              <p id="lesson-loading-sub" class="muted">Assembling sections and reference visuals.</p>
+            </div>
+            <div class="tb-card tb-skeleton lesson-loading-skeleton" aria-busy="true" aria-hidden="true">
+              <span class="badge">Domain</span>
+              <h3>Structured Lesson Heading Placeholder</h3>
+              <p>Loading section overview prose and key concepts for your selected topic.</p>
+              <p>Preparing cross-domain connections and follow-up threads.</p>
+            </div>
           </div>
 
           <!-- Active Structured Lesson Reader -->
@@ -294,11 +254,11 @@
             <div class="reader-top-nav no-print">
               <div class="reader-nav-bar">
                 <button type="button" id="back-to-explore-btn" class="btn btn-ghost btn-sm">
-                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg>
+                  <tb-icon name="arrow-left"></tb-icon>
                   <span>Explore</span>
                 </button>
                 <div class="reader-nav-right">
-                  <button type="button" id="lesson-delete-btn" class="btn btn-danger-ghost btn-sm" title="Delete lesson">Delete</button>
+                  <button type="button" id="lesson-delete-btn" class="btn btn-danger-ghost btn-sm" title="Delete lesson"><span>Delete</span></button>
                 </div>
               </div>
               <nav id="lesson-breadcrumbs" class="breadcrumbs" aria-label="Topic trail" hidden></nav>
@@ -319,7 +279,7 @@
                   hidden
                   title="Share this topic with family"
                 >
-                  <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
+                  <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
                   <span>Share</span>
                 </button>
               </div>
@@ -360,27 +320,27 @@
               <button type="button" id="finish-lesson-btn" class="btn btn-primary btn-block"><span>Finish Lesson</span></button>
               <div class="lesson-actions-grid">
                 <button type="button" id="start-quiz-btn" class="action-tile">
-                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.6c0 1.2-1.7 1.5-1.7 2.4"/><circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none"/></svg>
+                  <svg class="action-tile-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.6c0 1.2-1.7 1.5-1.7 2.4"/><circle cx="8" cy="11.5" r="0.6" fill="currentColor" stroke="none"/></svg>
                   <span>Quick Quiz</span>
                 </button>
                 <button type="button" id="gen-cards-btn" class="action-tile btn-ai">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                  <tb-icon name="robot"></tb-icon>
                   <span>Generate Cards</span>
                 </button>
                 <button type="button" id="deepen-lesson-btn" class="action-tile btn-ai">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                  <tb-icon name="robot"></tb-icon>
                   <span>Go Deeper</span>
                 </button>
                 <button type="button" id="lesson-recs-btn" class="action-tile">
-                  <svg class="action-tile-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h4.2a1.8 1.8 0 0 1 1.8 1.8v7.7a1.3 1.3 0 0 0-1.3-1.3H3zM13 3.5H8.8A1.8 1.8 0 0 0 7 5.3v7.7a1.3 1.3 0 0 1 1.3-1.3H13z"/></svg>
+                  <svg class="action-tile-icon" width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3.5h4.2a1.8 1.8 0 0 1 1.8 1.8v7.7a1.3 1.3 0 0 0-1.3-1.3H3zM13 3.5H8.8A1.8 1.8 0 0 0 7 5.3v7.7a1.3 1.3 0 0 1 1.3-1.3H13z"/></svg>
                   <span>Books &amp; Videos</span>
                 </button>
                 <button type="button" id="gen-illustration-btn" class="action-tile btn-ai">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                  <tb-icon name="robot"></tb-icon>
                   <span>Illustration</span>
                 </button>
                 <button type="button" id="build-artifact-btn" class="action-tile btn-ai">
-                  <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+                  <tb-icon name="robot"></tb-icon>
                   <span>Interactive Visual</span>
                 </button>
               </div>
@@ -407,22 +367,25 @@
           <div class="review-top-bar no-print">
             <h1 class="panel-heading">Review</h1>
             <div class="review-top-actions">
-              <button type="button" id="review-deck-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle">Deck (0)</button>
-              <button type="button" id="add-manual-card-btn" class="btn btn-secondary btn-sm">+ Add</button>
+              <button type="button" id="review-deck-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle"><span>Deck (0)</span></button>
+              <button type="button" id="add-manual-card-btn" class="btn btn-secondary btn-sm">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add</span>
+              </button>
             </div>
           </div>
 
-          <div id="review-domain-filters" class="filter-pills no-print" hidden></div>
+          <div id="review-domain-filters" class="tb-chip-bar no-print" hidden></div>
 
           <!-- Active FSRS Session -->
           <div id="review-session-view" class="review-session-view">
             <div id="review-empty" class="empty-card" hidden>
-              <svg id="review-empty-icon" class="empty-card-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.4l2.4 2.4 4.8-5.2"/></svg>
+              <svg id="review-empty-icon" class="empty-card-icon" width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8.5 12.4l2.4 2.4 4.8-5.2"/></svg>
               <h2 id="review-empty-title">All caught up</h2>
               <p id="review-empty-sub" class="muted"></p>
               <div class="empty-actions">
-                <button type="button" id="practice-upcoming-btn" class="btn btn-secondary" hidden>Practice</button>
-                <button type="button" id="review-go-explore-btn" class="btn btn-primary">Explore</button>
+                <button type="button" id="practice-upcoming-btn" class="btn btn-secondary" hidden><span>Practice</span></button>
+                <button type="button" id="review-go-explore-btn" class="btn btn-primary"><span>Explore</span></button>
               </div>
             </div>
 
@@ -437,7 +400,7 @@
                 <div id="flashcard-visual" class="flashcard-visual" hidden></div>
                 <div id="flashcard-front" class="flashcard-front"></div>
                 <div id="flashcard-hint-wrap" class="flashcard-hint-wrap" hidden>
-                  <button type="button" id="flashcard-hint-btn" class="btn btn-ghost btn-sm">Show hint</button>
+                  <button type="button" id="flashcard-hint-btn" class="btn btn-ghost btn-sm"><span>Show hint</span></button>
                   <p id="flashcard-hint-text" class="muted tiny" hidden></p>
                 </div>
 
@@ -448,15 +411,15 @@
                   <div class="flashcard-source-row">
                     <button type="button" id="flashcard-reopen-lesson-btn" class="btn btn-ghost btn-sm" hidden>
                       <span>Reopen lesson</span>
-                      <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>
+                      <tb-icon name="arrow-right"></tb-icon>
                     </button>
-                    <button type="button" id="flashcard-edit-btn" class="btn btn-ghost btn-sm">Edit card</button>
+                    <button type="button" id="flashcard-edit-btn" class="btn btn-ghost btn-sm"><span>Edit card</span></button>
                   </div>
                 </div>
               </div>
 
               <div id="review-flip-dock" class="review-dock">
-                <button type="button" id="reveal-answer-btn" class="btn btn-primary btn-block">Show Answer</button>
+                <button type="button" id="reveal-answer-btn" class="btn btn-primary btn-block"><span>Show Answer</span></button>
               </div>
 
               <div id="review-grade-dock" class="review-dock fsrs-grade-grid" hidden>
@@ -507,7 +470,7 @@
               <p id="atlas-summary-sub" class="muted tiny"></p>
             </div>
             <div class="atlas-top-actions">
-              <button type="button" id="atlas-shelf-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle">Shelf</button>
+              <button type="button" id="atlas-shelf-toggle-btn" class="btn btn-ghost btn-sm review-deck-toggle"><span>Shelf</span></button>
             </div>
           </div>
 
@@ -536,15 +499,15 @@
           <!-- Sub-view 2: Reading & Watch Shelf -->
           <div id="atlas-shelf-view" class="atlas-shelf-view" hidden>
             <div class="shelf-filters-row">
-              <div class="filter-pills" id="shelf-kind-filters">
-                <button type="button" class="filter-pill active" data-shelf-kind="">All</button>
-                <button type="button" class="filter-pill" data-shelf-kind="book">Books</button>
-                <button type="button" class="filter-pill" data-shelf-kind="video">Videos</button>
+              <div class="tb-chip-bar" id="shelf-kind-filters" role="group" aria-label="Filter shelf by kind">
+                <button type="button" class="tb-chip" data-shelf-kind="" aria-pressed="true"><span>All</span></button>
+                <button type="button" class="tb-chip" data-shelf-kind="book" aria-pressed="false"><span>Books</span></button>
+                <button type="button" class="tb-chip" data-shelf-kind="video" aria-pressed="false"><span>Videos</span></button>
               </div>
-              <div class="filter-pills" id="shelf-status-filters">
-                <button type="button" class="filter-pill active" data-shelf-status="">All</button>
-                <button type="button" class="filter-pill" data-shelf-status="saved">To Read / Watch</button>
-                <button type="button" class="filter-pill" data-shelf-status="done">Done</button>
+              <div class="tb-chip-bar" id="shelf-status-filters" role="group" aria-label="Filter shelf by status">
+                <button type="button" class="tb-chip" data-shelf-status="" aria-pressed="true"><span>All</span></button>
+                <button type="button" class="tb-chip" data-shelf-status="saved" aria-pressed="false"><span>To Read / Watch</span></button>
+                <button type="button" class="tb-chip" data-shelf-status="done" aria-pressed="false"><span>Done</span></button>
               </div>
             </div>
             <div id="shelf-list" class="shelf-list"></div>
@@ -590,7 +553,7 @@
       <button type="button" class="bottom-nav-btn" data-tab="review">
         <span class="bottom-nav-icon-wrap">
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg>
-          <span id="mobile-due-badge" class="tab-badge bottom-nav-badge" hidden>0</span>
+          <span id="mobile-due-badge" class="tb-count tb-count-accent bottom-nav-badge" hidden><span>0</span></span>
         </span>
         <span>Review</span>
       </button>
@@ -601,63 +564,44 @@
     </nav>
   </div>
 
-  <!-- Confirmation Dialog -->
-  <dialog id="confirm-dialog" class="app-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
-    <form method="dialog" class="dialog-shell" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="confirm-dialog-title">Confirm</h2>
-        <button type="button" id="confirm-dialog-close" class="btn-icon" aria-label="Close">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <p id="confirm-dialog-message"></p>
-      </div>
-      <div class="modal-foot">
-        <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
-        <button type="submit" id="confirm-dialog-ok" value="confirm" class="btn btn-danger">Confirm</button>
-      </div>
-    </form>
-  </dialog>
-
   <!-- Image Lightbox Dialog -->
-  <dialog id="lightbox-dialog" class="app-dialog lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
-    <div class="dialog-shell">
-      <div class="modal-head">
-        <h2 id="lightbox-title">Reference visual</h2>
-        <button type="button" id="lightbox-close-btn" class="btn-icon" aria-label="Close visual">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <dialog id="lightbox-dialog" class="tb-dialog tb-dialog-lg lightbox-dialog" closedby="any" aria-labelledby="lightbox-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="lightbox-title" class="tb-dialog-title">Reference visual</h2>
+        <button type="button" id="lightbox-close-btn" class="btn-icon" commandfor="lightbox-dialog" command="close" aria-label="Close visual">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="modal-body lightbox-body">
+      <div class="tb-dialog-body lightbox-body">
         <img id="lightbox-img" alt="">
         <p id="lightbox-caption" class="muted"></p>
         <p id="lightbox-attribution" class="muted tiny"></p>
       </div>
-      <div id="lightbox-foot" class="modal-foot lightbox-foot" hidden>
-        <button type="button" id="lightbox-delete-btn" class="btn btn-danger-ghost btn-sm">Delete</button>
-        <button type="button" id="lightbox-replace-btn" class="btn btn-secondary btn-sm">Replace</button>
+      <div id="lightbox-foot" class="tb-dialog-foot lightbox-foot" hidden>
+        <button type="button" id="lightbox-delete-btn" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
+        <button type="button" id="lightbox-replace-btn" class="btn btn-secondary btn-sm"><span>Replace</span></button>
       </div>
     </div>
   </dialog>
 
   <!-- Promptable Illustration Dialog -->
-  <dialog id="illustration-dialog" class="app-dialog" closedby="any" aria-labelledby="illustration-dialog-title">
-    <form id="illustration-form" class="dialog-shell" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="illustration-dialog-title">Create Illustration</h2>
-        <button type="button" id="illustration-dialog-close" class="btn-icon" aria-label="Close illustration dialog">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <dialog id="illustration-dialog" class="tb-dialog" closedby="any" aria-labelledby="illustration-dialog-title">
+    <form id="illustration-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="illustration-dialog-title" class="tb-dialog-title">Create Illustration</h2>
+        <button type="button" id="illustration-dialog-close" class="btn-icon" commandfor="illustration-dialog" command="close" aria-label="Close illustration dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="modal-body form-stack">
+      <div class="tb-dialog-body form-stack">
         <div class="share-field-group">
           <span class="field-label">Style</span>
-          <div id="illustration-style-chips" class="share-recipients-grid" role="group" aria-label="Illustration style">
-            <button type="button" class="share-recipient-chip selected" data-style="diagram" aria-pressed="true">Diagram</button>
-            <button type="button" class="share-recipient-chip" data-style="drawing" aria-pressed="false">Drawing</button>
-            <button type="button" class="share-recipient-chip" data-style="painting" aria-pressed="false">Painting</button>
-            <button type="button" class="share-recipient-chip" data-style="photorealistic" aria-pressed="false">Photorealistic</button>
+          <div id="illustration-style-chips" class="tb-chip-bar" role="group" aria-label="Illustration style">
+            <button type="button" class="tb-chip" data-style="diagram" aria-pressed="true"><span>Diagram</span></button>
+            <button type="button" class="tb-chip" data-style="drawing" aria-pressed="false"><span>Drawing</span></button>
+            <button type="button" class="tb-chip" data-style="painting" aria-pressed="false"><span>Painting</span></button>
+            <button type="button" class="tb-chip" data-style="photorealistic" aria-pressed="false"><span>Photorealistic</span></button>
           </div>
         </div>
 
@@ -679,17 +623,19 @@
         ></textarea>
 
         <div id="illustration-replace-wrap" class="share-field-group" hidden>
-          <label class="toggle-chip">
-            <input id="illustration-replace-check" type="checkbox">
-            <span id="illustration-replace-label">Replace existing illustration</span>
+          <label class="tb-switch-row">
+            <span class="tb-switch-copy">
+              <strong id="illustration-replace-label">Replace existing illustration</strong>
+            </span>
+            <input id="illustration-replace-check" type="checkbox" role="switch" class="tb-switch">
           </label>
           <select id="illustration-replace-select" aria-label="Illustration to replace" hidden></select>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="illustration-cancel-btn" class="btn btn-ghost">Cancel</button>
+      <div class="tb-dialog-foot">
+        <button type="button" id="illustration-cancel-btn" class="btn btn-ghost" commandfor="illustration-dialog" command="close"><span>Cancel</span></button>
         <button type="submit" id="illustration-submit-btn" class="btn btn-ai">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <tb-icon name="robot"></tb-icon>
           <span>Generate</span>
         </button>
       </div>
@@ -697,21 +643,21 @@
   </dialog>
 
   <!-- Full-Viewport Interactive Artifact Dialog -->
-  <dialog id="artifact-dialog" class="app-dialog artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
-    <div class="dialog-shell artifact-shell">
-      <div class="modal-head artifact-head">
-        <h2 id="artifact-dialog-title" class="artifact-dialog-title">Interactive visual</h2>
+  <dialog id="artifact-dialog" class="tb-dialog artifact-dialog" closedby="any" aria-labelledby="artifact-dialog-title">
+    <div class="tb-dialog-shell artifact-shell">
+      <div class="tb-dialog-head artifact-head">
+        <h2 id="artifact-dialog-title" class="tb-dialog-title artifact-dialog-title">Interactive visual</h2>
         <div class="artifact-head-actions">
           <button type="button" id="artifact-share-btn" class="btn-icon" aria-label="Share interactive visual" title="Share interactive visual">
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
+            <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="3.5" r="2"/><circle cx="4" cy="8" r="2"/><circle cx="12" cy="12.5" r="2"/><path d="M5.8 7l4.4-2.5M5.8 9l4.4 2.5"/></svg>
           </button>
           <a id="artifact-open-tab" class="btn btn-ghost btn-sm desktop-only-btn" target="_blank" rel="noopener noreferrer" title="Open visual in a new browser tab">
             <span>New tab</span>
-            <svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 11L11 5M6 5h5v5"/></svg>
+            <tb-icon name="external" size="sm"></tb-icon>
           </a>
-          <button type="button" id="artifact-delete-btn" class="btn btn-danger-ghost btn-sm">Delete</button>
-          <button type="button" id="artifact-close-btn" class="btn-icon" aria-label="Close interactive visual">
-            <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+          <button type="button" id="artifact-delete-btn" class="btn btn-danger-ghost btn-sm"><span>Delete</span></button>
+          <button type="button" id="artifact-close-btn" class="btn-icon" commandfor="artifact-dialog" command="close" aria-label="Close interactive visual">
+            <tb-icon name="close"></tb-icon>
           </button>
         </div>
       </div>
@@ -735,26 +681,26 @@
           data-bwignore="true"
           data-form-type="other"
         >
-        <button type="submit" id="artifact-ask-submit" class="btn btn-primary btn-sm">Go</button>
+        <button type="submit" id="artifact-ask-submit" class="btn btn-primary btn-sm"><span>Go</span></button>
       </form>
     </div>
   </dialog>
 
   <!-- Share Topic / Visual Dialog -->
-  <dialog id="share-dialog" class="app-dialog" closedby="any" aria-labelledby="share-dialog-title">
-    <form id="share-form" class="dialog-shell" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="share-dialog-title">Share Topic</h2>
-        <button type="button" id="share-dialog-close" class="btn-icon" aria-label="Close share dialog">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <dialog id="share-dialog" class="tb-dialog" closedby="any" aria-labelledby="share-dialog-title">
+    <form id="share-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="share-dialog-title" class="tb-dialog-title">Share Topic</h2>
+        <button type="button" id="share-dialog-close" class="btn-icon" commandfor="share-dialog" command="close" aria-label="Close share dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="modal-body form-stack">
+      <div class="tb-dialog-body form-stack">
         <p id="share-target-summary" class="share-target-summary"></p>
 
         <div id="share-recipients-wrap" class="share-field-group">
           <span class="field-label">Send to (optional)</span>
-          <div id="share-recipients-list" class="share-recipients-grid"></div>
+          <div id="share-recipients-list" class="tb-chip-bar"></div>
           <p id="share-recipients-empty" class="muted tiny" hidden>Anyone signed into Learn can open the link below.</p>
         </div>
 
@@ -772,9 +718,11 @@
         >
 
         <div id="share-include-trail-wrap" hidden>
-          <label class="toggle-chip">
-            <input id="share-include-trail" type="checkbox" checked>
-            <span id="share-trail-label">Include earlier trail</span>
+          <label class="tb-switch-row">
+            <span class="tb-switch-copy">
+              <strong id="share-trail-label">Include earlier trail</strong>
+            </span>
+            <input id="share-include-trail" type="checkbox" role="switch" class="tb-switch" checked>
           </label>
         </div>
 
@@ -791,27 +739,27 @@
               data-bwignore="true"
               data-form-type="other"
             >
-            <button type="button" id="share-copy-btn" class="btn btn-secondary btn-sm">Copy</button>
+            <button type="button" id="share-copy-btn" class="btn btn-secondary btn-sm"><span>Copy</span></button>
           </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="share-cancel-btn" class="btn btn-ghost">Close</button>
-        <button type="submit" id="share-submit-btn" class="btn btn-primary">Copy Link</button>
+      <div class="tb-dialog-foot">
+        <button type="button" id="share-cancel-btn" class="btn btn-ghost" commandfor="share-dialog" command="close"><span>Close</span></button>
+        <button type="submit" id="share-submit-btn" class="btn btn-primary"><span>Copy Link</span></button>
       </div>
     </form>
   </dialog>
 
   <!-- Manage Domains Dialog -->
-  <dialog id="domains-dialog" class="app-dialog" closedby="any" aria-labelledby="domains-dialog-title">
-    <div class="dialog-shell">
-      <div class="modal-head">
-        <h2 id="domains-dialog-title">Customize Domains</h2>
-        <button type="button" id="domains-close-btn" class="btn-icon" aria-label="Close">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <dialog id="domains-dialog" class="tb-dialog" closedby="any" aria-labelledby="domains-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <h2 id="domains-dialog-title" class="tb-dialog-title">Customize Domains</h2>
+        <button type="button" id="domains-close-btn" class="btn-icon" commandfor="domains-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="modal-body">
+      <div class="tb-dialog-body form-stack">
         <p class="muted tiny">Pin favorites so they always appear on Explore, hide ones you rarely visit, or add your own.</p>
         <form id="add-domain-form" class="inline-add-form" autocomplete="off">
           <label for="new-domain-name" class="visually-hidden">New custom domain name</label>
@@ -825,43 +773,46 @@
             data-bwignore="true"
             data-form-type="other"
           >
-          <button type="submit" class="btn btn-secondary btn-sm">Add</button>
+          <button type="submit" class="btn btn-secondary btn-sm"><span>Add</span></button>
         </form>
         <div id="domains-manage-list" class="domains-manage-list"></div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="domains-done-btn" class="btn btn-primary">Done</button>
+      <div class="tb-dialog-foot">
+        <button type="button" id="domains-done-btn" class="btn btn-primary" commandfor="domains-dialog" command="close"><span>Done</span></button>
       </div>
     </div>
   </dialog>
 
-  <!-- Add / Edit Flashcard Dialog -->
-  <dialog id="card-edit-dialog" class="app-dialog" closedby="any" aria-labelledby="card-dialog-title">
-    <form id="card-edit-form" class="dialog-shell" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="card-dialog-title">Flashcard</h2>
-        <button type="button" id="card-dialog-close" class="btn-icon" aria-label="Close">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+  <!-- Add / Edit Flashcard Dialog (Canonical [ 🤖 Autofill | Manual ] Modal) -->
+  <dialog id="card-edit-dialog" class="tb-dialog" closedby="any" aria-labelledby="card-dialog-title">
+    <form id="card-edit-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="card-dialog-title" class="tb-dialog-title">Flashcard</h2>
+        <button type="button" id="card-dialog-close" class="btn-icon" commandfor="card-edit-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div class="modal-body form-stack">
+      <div class="tb-dialog-body form-stack">
         <div class="entry-mode-bar">
-          <div id="card-mode-toggle" class="entry-mode-toggle" role="group" aria-label="Flashcard entry mode">
-            <button type="button" id="card-mode-autofill-btn" class="entry-mode-btn active" data-mode="autofill" aria-pressed="true">
-              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+          <div id="card-mode-toggle" class="tb-segmented" role="group" aria-label="Flashcard entry mode">
+            <button type="button" id="card-mode-autofill-btn" data-autofill-mode="autofill" data-ai aria-pressed="true">
+              <tb-icon name="robot"></tb-icon>
               <span>Autofill</span>
             </button>
-            <button type="button" id="card-mode-manual-btn" class="entry-mode-btn" data-mode="manual" aria-pressed="false">
+            <button type="button" id="card-mode-manual-btn" data-autofill-mode="manual" aria-pressed="false">
               <span>Manual</span>
             </button>
           </div>
         </div>
 
-        <div id="card-autofill-pane" class="autofill-pane form-stack">
+        <p id="card-autofill-status" class="autofill-status" data-autofill-status="true" role="status" aria-live="polite" hidden></p>
+
+        <div id="card-autofill-pane" class="tb-modal-pane form-stack" data-pane="autofill">
           <label class="field-label" for="card-autofill-text">Excerpt, URL, or concept</label>
           <textarea
             id="card-autofill-text"
             class="autofill-textarea"
+            data-autofill-text="true"
             rows="4"
             maxlength="12000"
             placeholder="Paste an excerpt, URL, or concept — or attach a photo, diagram, or PDF below..."
@@ -877,6 +828,7 @@
               id="card-autofill-file"
               type="file"
               class="visually-hidden"
+              data-autofill-file="true"
               tabindex="-1"
               accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
             >
@@ -884,17 +836,16 @@
               <span class="autofill-dropzone-title">Drop or paste an image or PDF</span>
               <span class="muted tiny">PNG, JPEG, WebP, GIF, HEIC, or PDF — Cmd/Ctrl+V works while this dialog is open</span>
             </div>
-            <button type="button" id="card-autofill-browse-btn" class="btn btn-secondary btn-sm">Choose file</button>
+            <button type="button" id="card-autofill-browse-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose file</span>
+            </button>
           </div>
 
-          <div id="card-autofill-file-chip-wrap" class="autofill-file-chip-wrap" hidden></div>
-
-          <p id="card-autofill-error" class="error-banner" role="alert" hidden></p>
+          <div id="card-autofill-file-chip-wrap" class="autofill-file-chip-wrap" data-autofill-chip-slot="true" hidden></div>
         </div>
 
-        <div id="card-manual-pane" class="form-stack" hidden>
-          <div id="card-autofill-status" class="autofill-status-banner" role="status" aria-live="polite" hidden></div>
-
+        <div id="card-manual-pane" class="tb-modal-pane form-stack" data-pane="manual" hidden>
           <label class="field-label" for="card-front-input">Front (memory trigger / question)</label>
           <textarea
             id="card-front-input"
@@ -929,46 +880,26 @@
           >
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="card-dialog-cancel" class="btn btn-secondary">Cancel</button>
-        <button type="button" id="card-autofill-submit" class="btn btn-ai">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Extract &amp; Fill</span>
+      <div class="tb-dialog-foot">
+        <button type="button" id="card-dialog-cancel" class="btn btn-ghost" commandfor="card-edit-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="card-autofill-submit" class="btn btn-ai btn-loadable" data-pane-action="autofill" data-autofill-submit="true">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Extract &amp; Fill</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
         </button>
-        <button type="submit" id="card-save-btn" class="btn btn-primary" hidden>Save Card</button>
+        <button type="submit" id="card-save-btn" class="btn btn-primary" data-pane-action="manual" hidden><span>Save Card</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- Keyboard Shortcuts Dialog -->
-  <dialog id="shortcuts-dialog" class="app-dialog modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="dialog-shell">
-      <div class="modal-head">
-        <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
-        <button type="button" id="shortcuts-dialog-close" class="btn-icon" aria-label="Close keyboard shortcuts">
-          <svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg>
-        </button>
-      </div>
-      <div class="modal-body">
-        <dl class="shortcuts-list">
-          <div><dt><kbd>Ctrl</kbd>/<kbd>&#8984;</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Guide</dd></div>
-          <div><dt><kbd>1</kbd>–<kbd>3</kbd></dt><dd>Explore / Review / Atlas</dd></div>
-          <div><dt><kbd>n</kbd></dt><dd>New Topic</dd></div>
-          <div><dt><kbd>Space</kbd></dt><dd>Flip flashcard</dd></div>
-          <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Rate card (Review)</dd></div>
-          <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
-          <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-        </dl>
-      </div>
-    </div>
-  </dialog>
+  <!-- Keyboard Shortcuts Dialog (populated by shared initShortcutsDialog) -->
+  <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-dialog-title"></dialog>
 
-  <!-- 5-Second Undo / Status Toast -->
-  <div id="toast-popover" class="toast-popover" popover="manual" role="status" aria-live="polite">
-    <span id="toast-text"></span>
-    <button type="button" id="toast-undo-btn" class="btn btn-sm btn-secondary" hidden>Undo</button>
-  </div>
+  <!-- 5-Second Undo / Status Toast Host -->
+  <tb-toast-host id="toast-host"></tb-toast-host>
 
-  <script type="module" src="/static/app.js?v=22"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

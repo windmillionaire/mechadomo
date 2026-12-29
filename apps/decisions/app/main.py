@@ -8,11 +8,10 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerCoachRunner
+from app.agent_runner import DecisionsAgentRunner
 from app.analytics import (
     build_calibration_summary,
     compute_pairwise_weights,
@@ -21,7 +20,16 @@ from app.analytics import (
 )
 from app.auth import AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
-from app.db import DEFAULT_MODE, DecisionsDB, max_step_for_mode, new_id, utc_now_iso
+from app.db import (
+    DEFAULT_MODE,
+    VALID_MODES,
+    VALID_PARKED_KINDS,
+    VALID_REVERSIBILITY,
+    DecisionsDB,
+    max_step_for_mode,
+    new_id,
+    utc_now_iso,
+)
 from app.guided import (
     GUIDED_STEPS,
     GuidedAdvisor,
@@ -35,15 +43,148 @@ from app.guided import (
 )
 from app.priorities_gen import GeminiPriorityGenerator
 from app.prompts import StreamingProposalSanitizer, build_advisor_prompt, extract_proposals_from_response
+from app.proposals import DecisionsProposalContext, build_proposal_registry
 from app.templates_catalog import DECISION_TEMPLATES, TEMPLATES_BY_KEY
 from app.tz import resolve_request_tz, today_iso_in_tz, validate_tz
+from toolbox_core.agent_runner import format_sse_event
 from toolbox_core.auth import healthz_response, install_origin_csrf_middleware, is_dev_bypass_allowed
+from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
 from toolbox_core.config import touch_activity
+from toolbox_core.gemini_extract import register_extract_endpoint
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
 
 logger = logging.getLogger("decisions.main")
 
+STATIC_DIR = Path(__file__).resolve().parent / "static"
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+DECISION_EXTRACT_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "properties": {
+        "title": {"type": "STRING"},
+        "mode": {"type": "STRING"},
+        "reversibility": {"type": "STRING"},
+        "core_question": {"type": "STRING"},
+        "deadline": {"type": "STRING"},
+        "good_enough_bar": {"type": "STRING"},
+        "brain_dump": {"type": "STRING"},
+        "options": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "title": {"type": "STRING"},
+                    "summary": {"type": "STRING"},
+                },
+                "required": ["title"],
+            },
+        },
+        "criteria": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "name": {"type": "STRING"},
+                    "weight": {"type": "INTEGER"},
+                    "is_dealbreaker": {"type": "BOOLEAN"},
+                },
+                "required": ["name"],
+            },
+        },
+        "parked": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "kind": {"type": "STRING"},
+                    "text": {"type": "STRING"},
+                },
+                "required": ["text"],
+            },
+        },
+    },
+    "required": ["title"],
+}
+
+DECISION_EXTRACT_SYSTEM_PROMPT = (
+    "You extract a calm, structured decision draft from pasted notes, emails, job offers, quotes, "
+    "screenshots, or PDFs. Return concise JSON matching the schema.\n"
+    "- title: crisp question or decision title (<= 120 chars).\n"
+    "- mode: 'guided' (default), 'quick' (simple reversible choice), or 'deep' (high-stakes irreversible choice).\n"
+    "- reversibility: 'two_way' (easy to undo), 'costly' (costly to undo), or 'one_way' (hard to undo).\n"
+    "- core_question: single clarifying question.\n"
+    "- deadline: short deadline text if mentioned, else empty string.\n"
+    "- good_enough_bar: concise criterion for a good-enough outcome if inferable.\n"
+    "- brain_dump: concise, factual summary of context/numbers/constraints from the source.\n"
+    "- options: 2-5 concrete options mentioned or clearly implied.\n"
+    "- criteria: 2-5 single-pole positive priorities (higher=better, never 'X vs Y'), weight 1-5.\n"
+    "- parked: worries, open unknowns, or constraints mentioned (kind: 'worry', 'unknown', or 'constraint')."
+)
+
+
+def _postprocess_extracted_decision(raw: dict[str, Any]) -> dict[str, Any]:
+    title = " ".join(str(raw.get("title") or "").split())[:160] or "Untitled decision"
+    raw_mode = str(raw.get("mode") or DEFAULT_MODE).strip().lower()
+    mode = raw_mode if raw_mode in VALID_MODES else DEFAULT_MODE
+    raw_rev = str(raw.get("reversibility") or "two_way").strip().lower()
+    reversibility = raw_rev if raw_rev in VALID_REVERSIBILITY else "two_way"
+
+    options: list[dict[str, str]] = []
+    for item in raw.get("options") or []:
+        if isinstance(item, str) and item.strip():
+            options.append({"title": item.strip()[:200], "summary": ""})
+        elif isinstance(item, dict) and str(item.get("title") or "").strip():
+            options.append(
+                {
+                    "title": str(item["title"]).strip()[:200],
+                    "summary": str(item.get("summary") or "").strip()[:300],
+                }
+            )
+
+    criteria: list[dict[str, Any]] = []
+    for item in raw.get("criteria") or []:
+        if isinstance(item, str) and item.strip():
+            criteria.append({"name": item.strip()[:120], "weight": 3, "is_dealbreaker": False})
+        elif isinstance(item, dict) and str(item.get("name") or "").strip():
+            try:
+                w = max(1, min(5, int(item.get("weight") or 3)))
+            except (TypeError, ValueError):
+                w = 3
+            criteria.append(
+                {
+                    "name": str(item["name"]).strip()[:120],
+                    "weight": w,
+                    "is_dealbreaker": bool(item.get("is_dealbreaker")),
+                }
+            )
+
+    parked: list[dict[str, str]] = []
+    for item in raw.get("parked") or []:
+        if isinstance(item, str) and item.strip():
+            parked.append({"kind": "worry", "text": item.strip()[:300]})
+        elif isinstance(item, dict) and str(item.get("text") or "").strip():
+            k = str(item.get("kind") or "worry").strip().lower()
+            parked.append(
+                {
+                    "kind": k if k in VALID_PARKED_KINDS else "worry",
+                    "text": str(item["text"]).strip()[:300],
+                }
+            )
+
+    return {
+        "title": title,
+        "mode": mode,
+        "reversibility": reversibility,
+        "core_question": str(raw.get("core_question") or "").strip()[:400],
+        "deadline": str(raw.get("deadline") or "").strip()[:80],
+        "good_enough_bar": str(raw.get("good_enough_bar") or "").strip()[:400],
+        "brain_dump": str(raw.get("brain_dump") or "").strip()[:6000],
+        "options": options[:6],
+        "criteria": criteria[:6],
+        "parked": parked[:6],
+    }
 
 
 class GoogleAuthRequest(BaseModel):
@@ -211,6 +352,16 @@ class AdvisorChatRequest(BaseModel):
     active_tab: str = ""
 
 
+class BatchApplyProposalsRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+
+
+class DismissProposalsRequest(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 def _sse_event(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -249,71 +400,6 @@ def _bundle_response(bundle: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _norm_label(raw: Any) -> str:
-    return " ".join(str(raw or "").split()).casefold()
-
-
-def _resolve_board_id(
-    items: list[dict[str, Any]],
-    ref: Any,
-    *,
-    id_key: str,
-    name_keys: tuple[str, ...],
-    item_name_field: str,
-) -> str:
-    """Match a proposal reference (bare ID/name string or dict) to an existing board item ID."""
-    by_id = {str(it["id"]): it for it in items}
-    if isinstance(ref, str):
-        candidates_id, candidates_name = [ref], [ref]
-    elif isinstance(ref, dict):
-        candidates_id = [ref.get(id_key), ref.get("id")]
-        candidates_name = [ref.get(k) for k in name_keys]
-    else:
-        return ""
-    for cand in candidates_id:
-        cid = str(cand or "").strip()
-        if cid and cid in by_id:
-            return cid
-    for cand in candidates_name:
-        want = _norm_label(cand)
-        if not want:
-            continue
-        for it in items:
-            if _norm_label(it.get(item_name_field)) == want:
-                return str(it["id"])
-    return ""
-
-
-def _resolve_criterion_id(bundle: dict[str, Any], ref: Any) -> str:
-    return _resolve_board_id(
-        bundle.get("criteria") or [],
-        ref,
-        id_key="criterion_id",
-        name_keys=("criterion_name", "current_name"),
-        item_name_field="name",
-    )
-
-
-def _resolve_option_id(bundle: dict[str, Any], ref: Any) -> str:
-    return _resolve_board_id(
-        bundle.get("options") or [],
-        ref,
-        id_key="option_id",
-        name_keys=("option_title",),
-        item_name_field="title",
-    )
-
-
-def _resolve_parked_id(bundle: dict[str, Any], ref: Any) -> str:
-    return _resolve_board_id(
-        bundle.get("parked") or [],
-        ref,
-        id_key="parked_id",
-        name_keys=("match_text", "current_text"),
-        item_name_field="text",
-    )
-
-
 def _export_user_workspace(
     db: DecisionsDB,
     cfg: Settings,
@@ -348,19 +434,20 @@ def create_decisions_app(
     coach_runner: Any | None = None,
     priorities_generator: Any | None = None,
     guided_advisor: Any | None = None,
+    proposal_undo_window_seconds: float = 10.0,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = DecisionsDB(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
-    coach = coach_runner or DockerCoachRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    coach = coach_runner or DecisionsAgentRunner(cfg, proposal_registry=proposal_registry)
     prio_gen = priorities_generator or GeminiPriorityGenerator(cfg)
     guide = guided_advisor or GuidedAdvisor(cfg)
 
     app = FastAPI(title="Decisions", docs_url=None, redoc_url=None)
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.app_origin,))
-
-    static_dir = Path(__file__).resolve().parent / "static"
-    app.mount("/static", StaticFiles(directory=static_dir), name="static")
 
     def _dev_bypass_enabled() -> bool:
         return is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies)
@@ -394,20 +481,16 @@ def create_decisions_app(
         _touch_activity(cfg)
         return user
 
-    def _build_me_payload(request: Request, user: dict[str, Any] | None) -> dict[str, Any]:
-        base = {
-            "authenticated": bool(user),
-            "google_client_id": cfg.google_oauth_client_id,
-            "dev_bypass": _dev_bypass_enabled(),
-            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
-            "sentry_environment": cfg.sentry_environment,
-            "sentry_release": cfg.sentry_release,
+    def _capabilities_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "gemini_configured": bool(cfg.gemini_api_key),
+            "guided_mode": True,
+            "extract_supported": True,
+            "admin_subscription_active": user.get("role") == "admin" and cfg.admin_auth_mode != "api_key",
         }
-        if not user:
-            return base
-        profile = db.get_profile(user["id"])
-        tz = _user_tz(request, user["id"], profile)
-        suite = get_suite_apps_for_user(
+
+    def _suite_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return get_suite_apps_for_user(
             user["email"],
             cfg.allowlist_file,
             cfg.wake_origin,
@@ -415,22 +498,66 @@ def create_decisions_app(
             base_domain=cfg.base_domain,
             user_role=user["role"],
         )
+
+    def _extra_bootstrap_for_user(user: dict[str, Any], request: Request | None = None) -> dict[str, Any]:
+        profile = db.get_profile(user["id"])
+        tz = (
+            _user_tz(request, user["id"], profile)
+            if request is not None
+            else (profile.get("timezone") or "UTC")
+        )
         return {
-            **base,
-            "user": {
-                "id": user["id"],
-                "email": user["email"],
-                "name": user["name"],
-                "picture": user["picture"],
-                "role": user["role"],
-            },
             "profile": {
                 **profile,
                 "effective_timezone": tz,
             },
             "today": today_iso_in_tz(tz),
-            "suite": suite,
+            "google_client_id": cfg.google_oauth_client_id,
+            "dev_bypass": _dev_bypass_enabled(),
+            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
+            "sentry_environment": cfg.sentry_environment,
+            "sentry_release": cfg.sentry_release,
         }
+
+    def _build_authed_payload(request: Request, user: dict[str, Any]) -> dict[str, Any]:
+        return build_bootstrap_payload(
+            "decisions",
+            user["email"],
+            is_admin=(user["role"] == "admin"),
+            user_name=user["name"],
+            user_role=user["role"],
+            user_extra={"id": user["id"], "picture": user.get("picture", "")},
+            suite=_suite_for_user(user),
+            capabilities=_capabilities_for_user(user),
+            extra=_extra_bootstrap_for_user(user, request),
+        )
+
+    # ── Shared Strict-401 Bootstrap & Session Boundaries ─────────────────────
+
+    register_bootstrap_routes(
+        app,
+        app_key="decisions",
+        get_current_user=_current_user,
+        capabilities=_capabilities_for_user,
+        extra_builder=_extra_bootstrap_for_user,
+        suite_builder=_suite_for_user,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
+
+    # ── Shared 🤖 Autofill | Manual Decision Extraction Endpoint ───────────────
+
+    register_extract_endpoint(
+        app,
+        "/api/decisions/extract",
+        schema=DECISION_EXTRACT_SCHEMA,
+        system_prompt=DECISION_EXTRACT_SYSTEM_PROMPT,
+        get_current_user=_current_user,
+        postprocess=_postprocess_extracted_decision,
+        api_key_getter=lambda: cfg.gemini_api_key,
+    )
 
     # ── Health & Static Shell ────────────────────────────────────────────────
 
@@ -439,40 +566,55 @@ def create_decisions_app(
         return healthz_response("decisions", wake_origin=cfg.wake_origin)
 
     @app.get("/")
-    def index() -> FileResponse:
-        return FileResponse(
-            static_dir / "index.html",
-            headers={"Cache-Control": "no-cache"},
+    def index() -> HTMLResponse:
+        head_tags = toolbox_ui_head_tags("decisions", include_advisor=True, include_importmap=True)
+        raw_html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        rendered = raw_html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+        rendered = rendered.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        rendered = rendered.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+        return HTMLResponse(
+            content=rendered,
+            headers={"Cache-Control": "no-store"},
         )
 
     @app.get("/manifest.json")
     def manifest() -> FileResponse:
         return FileResponse(
-            static_dir / "manifest.json",
+            STATIC_DIR / "manifest.json",
             media_type="application/manifest+json",
             headers={"Cache-Control": "no-cache"},
         )
 
     @app.get("/sw.js")
-    def service_worker() -> FileResponse:
-        return FileResponse(
-            static_dir / "sw.js",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-cache"},
+    def service_worker() -> Response:
+        return sw_response(
+            "decisions",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                static_url("styles.css"),
+                static_url("app.js"),
+            ],
+            extra_routes_js='self.__TOOLBOX_SW__.cacheableApiPaths = ["/api/decisions", "/api/templates", "/api/calibration"];',
         )
 
     # ── Auth ─────────────────────────────────────────────────────────────────
 
-    @app.get("/api/auth/me")
-    def auth_me(request: Request) -> dict[str, Any]:
-        user = _optional_user(request)
-        if user:
-            _touch_activity(cfg)
-        return _build_me_payload(request, user)
-
-    @app.get("/api/me")
-    def auth_me_alias(request: Request) -> dict[str, Any]:
-        return auth_me(request)
+    @app.get("/api/public-config")
+    def public_config() -> dict[str, Any]:
+        return {
+            "app_key": "decisions",
+            "app_name": "Decisions",
+            "google_oauth_client_id": cfg.google_oauth_client_id,
+            "google_client_id": cfg.google_oauth_client_id,
+            "dev_bypass_active": _dev_bypass_enabled(),
+            "dev_bypass": _dev_bypass_enabled(),
+            "sentry_frontend_dsn": cfg.sentry_frontend_dsn,
+            "sentry_environment": cfg.sentry_environment,
+            "sentry_release": cfg.sentry_release,
+        }
 
     @app.post("/api/auth/google")
     def auth_google(request: Request, req: GoogleAuthRequest) -> JSONResponse:
@@ -482,7 +624,7 @@ def create_decisions_app(
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         user = db.upsert_user(info["email"], info["name"], info["picture"], info["role"])
         _touch_activity(cfg)
-        resp = JSONResponse(_build_me_payload(request, user))
+        resp = JSONResponse(_build_authed_payload(request, user))
         _set_session_cookie(resp, user)
         return resp
 
@@ -494,7 +636,7 @@ def create_decisions_app(
         role = cfg.role_for_email(email) or "admin"
         user = db.upsert_user(email, "Local Dev", "", role)
         _touch_activity(cfg)
-        resp = JSONResponse(_build_me_payload(request, user))
+        resp = JSONResponse(_build_authed_payload(request, user))
         _set_session_cookie(resp, user)
         return resp
 
@@ -1404,6 +1546,19 @@ def create_decisions_app(
         cancelled = await coach.cancel(user["id"])
         return {"ok": True, "cancelled": cancelled}
 
+    @app.post("/api/advisor/threads/{thread_id}/cancel")
+    async def cancel_advisor_thread(
+        thread_id: str,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, bool]:
+        th = db.get_thread(user["id"], thread_id)
+        if not th:
+            raise HTTPException(status_code=404, detail="Thread not found.")
+        cancelled = await coach.cancel(thread_id)
+        if not cancelled:
+            cancelled = await coach.cancel(user["id"])
+        return {"ok": True, "cancelled": cancelled}
+
     @app.post("/api/advisor/threads/{thread_id}/chat")
     async def chat_advisor(
         request: Request,
@@ -1435,7 +1590,8 @@ def create_decisions_app(
         ws, active_bundle, active_analysis, calibration, all_decisions = _export_user_workspace(
             db, cfg, uid, today_str, active_decision_id=target_dec_id
         )
-        custom_prompt = load_custom_prompt(cfg.data_dir)
+        uses_shared_runner = hasattr(coach, "stream_turn")
+        custom_prompt = "" if uses_shared_runner else load_custom_prompt(cfg.data_dir)
         prompt = build_advisor_prompt(
             user_message=req.message.strip(),
             active_decision=active_bundle,
@@ -1450,6 +1606,62 @@ def create_decisions_app(
         turn_id = new_id("trn")
 
         async def _stream():
+            if uses_shared_runner:
+                try:
+                    async for ev in coach.stream_turn(
+                        user_id=uid,
+                        user_role=user["role"],
+                        scope_id=uid,
+                        workspace_dir=ws,
+                        prompt=prompt,
+                        conversation_id=str(th.get("conversation_id") or ""),
+                        model=model,
+                        effort=effort,
+                        active_tab=req.active_tab or "work",
+                    ):
+                        if ev.get("type") == "done":
+                            clean_md = str(ev.get("clean_text") or "")
+                            raw_proposals = list(ev.get("proposals") or [])
+                            msg = db.add_message(
+                                uid,
+                                thread_id,
+                                role="assistant",
+                                content=clean_md,
+                                steps=list(ev.get("steps") or []),
+                                model=str(ev.get("model") or model),
+                            )
+                            db.update_thread(
+                                uid,
+                                thread_id,
+                                conversation_id=str(ev.get("conversation_id") or ""),
+                            )
+                            saved_props = (
+                                db.create_proposals(
+                                    uid, thread_id, msg["id"], raw_proposals, decision_id=target_dec_id
+                                )
+                                if raw_proposals
+                                else []
+                            )
+                            db.record_usage(
+                                uid,
+                                workflow="advisor_chat",
+                                model=str(ev.get("model") or model),
+                                auth_mode=str(ev.get("auth_mode") or auth_mode),
+                                usage=ev.get("usage"),
+                            )
+                            yield format_sse_event(
+                                {
+                                    **ev,
+                                    "message": msg,
+                                    "proposals": saved_props,
+                                }
+                            )
+                        else:
+                            yield format_sse_event(ev)
+                except Exception as exc:
+                    yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
+                return
+
             sanitizer = StreamingProposalSanitizer("decisions-proposal")
             async for ev in coach.run_turn(
                 scope_key=uid,
@@ -1505,13 +1717,41 @@ def create_decisions_app(
                             "type": "done",
                             "message": msg,
                             "proposals": saved_props,
+                            "model": str(ev.get("model") or model),
                             "duration_seconds": ev.get("duration_seconds", 0),
                         }
                     )
                 else:
                     yield _sse_event(ev)
 
-        return StreamingResponse(_stream(), media_type="text/event-stream")
+        return StreamingResponse(
+            _stream(),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
+    def _proposal_to_envelope(prop: dict[str, Any]) -> dict[str, Any]:
+        return normalize_proposal(
+            {
+                "id": prop["id"],
+                "title": prop.get("title") or prop.get("action") or prop.get("action_type") or "Proposal",
+                "action": prop.get("action") or prop.get("action_type") or "",
+                "summary": prop.get("summary") or "",
+                "payload": prop.get("payload") or {},
+                "undo_payload": prop.get("undo_payload"),
+                "status": prop.get("status") or "pending",
+                "applied_at": prop.get("applied_at"),
+                "meta": prop.get("meta") or {},
+            }
+        )
+
+    def _raise_proposal_http_error(exc: ProposalError) -> None:
+        cause = exc.__cause__
+        if isinstance(cause, HTTPException):
+            raise cause from exc
+        if isinstance(cause, ProposalError):
+            raise HTTPException(status_code=cause.status_code, detail=str(cause)) from exc
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
     @app.post("/api/advisor/proposals/{proposal_id}/apply")
     def apply_proposal(
@@ -1523,263 +1763,190 @@ def create_decisions_app(
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
         if prop["status"] == "applied":
-            return {"ok": True, "proposal": prop, "result": prop.get("applied_result", {})}
+            return {
+                "ok": True,
+                "proposal": prop,
+                "result": prop.get("applied_result", {}),
+                "summary": str((prop.get("meta") or {}).get("result_summary") or prop.get("summary") or ""),
+                "undoable": bool((prop.get("meta") or {}).get("undoable")),
+                "undo_window_seconds": float((prop.get("meta") or {}).get("undo_window_seconds") or 0.0),
+                "refresh_hints": list((prop.get("meta") or {}).get("refresh_hints") or []),
+            }
 
-        action = prop["action_type"]
-        payload = prop.get("payload") or {}
-        dec_id = str(payload.get("decision_id") or prop.get("decision_id") or "").strip()
-        result: dict[str, Any] = {}
+        ctx = DecisionsProposalContext(
+            user_id=uid,
+            db=db,
+            default_decision_id=str(prop.get("decision_id") or ""),
+        )
+        try:
+            res = proposal_registry.apply_one(_proposal_to_envelope(prop), context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            _raise_proposal_http_error(exc)
 
-        if action == "create_decision":
-            bundle = db.create_decision(
-                uid,
-                title=str(payload.get("title") or prop["title"]),
-                mode=str(payload.get("mode") or DEFAULT_MODE),
-                template_key=str(payload.get("template_key") or ""),
-                brain_dump=str(payload.get("brain_dump") or ""),
-                core_question=str(payload.get("core_question") or ""),
-                reversibility=str(payload.get("reversibility") or "two_way"),
-                deadline=str(payload.get("deadline") or ""),
-                good_enough_bar=str(payload.get("good_enough_bar") or ""),
-                out_of_scope=str(payload.get("out_of_scope") or ""),
-                options=payload.get("options") if isinstance(payload.get("options"), list) else [],
-                criteria=payload.get("criteria") if isinstance(payload.get("criteria"), list) else [],
-                parked=payload.get("parked") if isinstance(payload.get("parked"), list) else [],
+        applied_env = res["proposal"]
+        result = dict(res.get("data") or {})
+        marked = db.mark_proposal(
+            uid,
+            proposal_id,
+            "applied",
+            result,
+            undo_payload=applied_env.get("undo_payload"),
+            meta=applied_env.get("meta"),
+            applied_at=str(applied_env.get("applied_at") or ""),
+        )
+        return {
+            "ok": True,
+            "proposal": marked,
+            "result": result,
+            "summary": res.get("summary", ""),
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+        }
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def batch_apply_proposals(
+        req: BatchApplyProposalsRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        ids = list(dict.fromkeys(str(pid).strip() for pid in req.proposal_ids if str(pid).strip()))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_ids provided to apply.")
+
+        applied_out: list[dict[str, Any]] = []
+        failed_out: list[dict[str, Any]] = []
+        skipped_out: list[dict[str, Any]] = []
+        latest_result: dict[str, Any] = {}
+        refresh_hints: list[str] = []
+
+        for pid in ids:
+            prop = db.get_proposal(uid, pid)
+            if not prop:
+                failed_out.append({"id": pid, "error": "Proposal not found."})
+                continue
+            if prop["status"] != "pending":
+                skipped_out.append(prop)
+                continue
+            ctx = DecisionsProposalContext(
+                user_id=uid,
+                db=db,
+                default_decision_id=str(prop.get("decision_id") or ""),
             )
-            result = {"decision_id": bundle["id"], "decision": bundle, "analysis": evaluate_decision(bundle)}
-        elif action == "update_frame":
-            if not dec_id:
-                raise HTTPException(status_code=400, detail="Proposal missing target decision_id.")
-            allowed_fields = {
-                k: payload[k]
-                for k in (
-                    "title",
-                    "mode",
-                    "core_question",
-                    "reversibility",
-                    "deadline",
-                    "good_enough_bar",
-                    "out_of_scope",
-                    "brain_dump",
-                )
-                if k in payload
-            }
-            bundle = db.update_decision(uid, dec_id, allowed_fields)
-            if not bundle:
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            result = {"decision_id": bundle["id"], "decision": bundle, "analysis": evaluate_decision(bundle)}
-        elif action == "manage_options":
-            if not dec_id or not db.get_decision_bundle(uid, dec_id):
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            added_opts = []
-            for item in payload.get("add") or []:
-                if isinstance(item, str) and item.strip():
-                    opt = db.add_option(uid, dec_id, title=item.strip())
-                    if opt:
-                        added_opts.append(opt)
-                elif isinstance(item, dict) and str(item.get("title") or "").strip():
-                    opt = db.add_option(
-                        uid,
-                        dec_id,
-                        title=str(item["title"]),
-                        summary=str(item.get("summary") or ""),
-                        pros=item.get("pros") if isinstance(item.get("pros"), list) else [],
-                        cons=item.get("cons") if isinstance(item.get("cons"), list) else [],
-                    )
-                    if opt:
-                        added_opts.append(opt)
-            for item in payload.get("update") or []:
-                if isinstance(item, dict) and item.get("option_id"):
-                    db.update_option(uid, dec_id, str(item["option_id"]), item)
-            for oid in payload.get("eliminate") or []:
-                if isinstance(oid, str) and oid.strip():
-                    db.update_option(uid, dec_id, oid.strip(), {"status": "eliminated"})
-            for oid in payload.get("restore") or []:
-                if isinstance(oid, str) and oid.strip():
-                    db.update_option(uid, dec_id, oid.strip(), {"status": "active"})
-            bundle = db.get_decision_bundle(uid, dec_id)
-            assert bundle is not None
-            result = {
-                "decision_id": dec_id,
-                "added_count": len(added_opts),
-                "decision": bundle,
-                "analysis": evaluate_decision(bundle),
-            }
-        elif action == "manage_criteria":
-            if not dec_id or not db.get_decision_bundle(uid, dec_id):
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            for item in payload.get("add") or []:
-                if isinstance(item, str) and item.strip():
-                    db.add_criterion(uid, dec_id, name=item.strip())
-                elif isinstance(item, dict) and str(item.get("name") or "").strip():
-                    db.add_criterion(
-                        uid,
-                        dec_id,
-                        name=str(item["name"]),
-                        description=str(item.get("description") or ""),
-                        weight=int(item.get("weight") or 3),
-                        is_dealbreaker=bool(item.get("is_dealbreaker")),
-                    )
-            for item in payload.get("update") or []:
-                if not isinstance(item, dict):
-                    continue
-                cur_bundle = db.get_decision_bundle(uid, dec_id) or {}
-                cid = _resolve_criterion_id(cur_bundle, item)
-                if not cid:
-                    continue
-                crit_updates = {
-                    k: item[k] for k in ("name", "description", "weight", "is_dealbreaker") if k in item
-                }
-                if crit_updates:
-                    db.update_criterion(uid, dec_id, cid, crit_updates)
-            for raw in payload.get("remove") or []:
-                cur_bundle = db.get_decision_bundle(uid, dec_id) or {}
-                cid = _resolve_criterion_id(cur_bundle, raw)
-                if cid:
-                    db.delete_criterion(uid, dec_id, cid)
-            bundle = db.get_decision_bundle(uid, dec_id)
-            assert bundle is not None
-            result = {"decision_id": dec_id, "decision": bundle, "analysis": evaluate_decision(bundle)}
-        elif action == "suggest_scores":
-            if not dec_id or not db.get_decision_bundle(uid, dec_id):
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            applied_scores = 0
-            score_bundle = db.get_decision_bundle(uid, dec_id) or {}
-            for item in payload.get("scores") or []:
-                if not isinstance(item, dict):
-                    continue
-                # IDs first; fall back to names so scores drafted in the same turn as a
-                # new option/criterion (whose ID the advisor cannot know yet) still land.
-                oid = _resolve_option_id(score_bundle, item)
-                cid = _resolve_criterion_id(score_bundle, item)
-                if not oid or not cid:
-                    continue
-                saved = db.upsert_score(
+            res = proposal_registry.apply_one(_proposal_to_envelope(prop), context=ctx, raise_on_error=False)
+            if res.get("ok"):
+                env = res["proposal"]
+                data = dict(res.get("data") or {})
+                marked = db.mark_proposal(
                     uid,
-                    dec_id,
-                    option_id=oid,
-                    criterion_id=cid,
-                    score=int(item.get("score") or 3),
-                    dealbreaker_failed=bool(item.get("dealbreaker_failed")),
-                    note=str(item.get("note") or ""),
-                )
-                if saved:
-                    applied_scores += 1
-            if applied_scores == 0:
-                raise HTTPException(status_code=400, detail="No valid option/criterion scores matched.")
-            bundle = db.get_decision_bundle(uid, dec_id)
-            assert bundle is not None
-            result = {
-                "decision_id": dec_id,
-                "applied_scores": applied_scores,
-                "decision": bundle,
-                "analysis": evaluate_decision(bundle),
-            }
-        elif action == "add_parked_thoughts":
-            if not dec_id or not db.get_decision_bundle(uid, dec_id):
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            raw_items = payload.get("items") if isinstance(payload.get("items"), list) else []
-            added_parked = 0
-            for item in raw_items:
-                if isinstance(item, str) and item.strip():
-                    db.add_parked(uid, dec_id, text=item.strip(), kind="worry")
-                    added_parked += 1
-                elif isinstance(item, dict) and str(item.get("text") or "").strip():
-                    db.add_parked(uid, dec_id, text=str(item["text"]), kind=str(item.get("kind") or "worry"))
-                    added_parked += 1
-            if added_parked == 0:
-                raise HTTPException(status_code=400, detail="No valid parked items found in proposal.")
-            bundle = db.get_decision_bundle(uid, dec_id)
-            assert bundle is not None
-            result = {"decision_id": dec_id, "decision": bundle, "analysis": evaluate_decision(bundle)}
-        elif action == "manage_parked":
-            dec_bundle = db.get_decision_bundle(uid, dec_id) if dec_id else None
-            if not dec_bundle:
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            changed = {"added": 0, "updated": 0, "resolved": 0, "reopened": 0, "removed": 0}
-            for item in payload.get("add") or []:
-                if isinstance(item, str) and item.strip():
-                    db.add_parked(uid, dec_id, text=item.strip(), kind="worry")
-                    changed["added"] += 1
-                elif isinstance(item, dict) and str(item.get("text") or "").strip():
-                    db.add_parked(uid, dec_id, text=str(item["text"]), kind=str(item.get("kind") or "worry"))
-                    changed["added"] += 1
-            for item in payload.get("update") or []:
-                if not isinstance(item, dict):
-                    continue
-                pid = _resolve_parked_id(dec_bundle, item)
-                if pid and db.update_parked(
-                    uid,
-                    dec_id,
                     pid,
-                    text=str(item["text"]) if item.get("text") is not None else None,
-                    kind=str(item["kind"]) if item.get("kind") is not None else None,
-                ):
-                    changed["updated"] += 1
-            for key, flag in (("resolve", True), ("reopen", False)):
-                for raw in payload.get(key) or []:
-                    pid = _resolve_parked_id(dec_bundle, raw)
-                    if pid and db.update_parked(uid, dec_id, pid, resolved=flag):
-                        changed["resolved" if flag else "reopened"] += 1
-            for raw in payload.get("remove") or []:
-                pid = _resolve_parked_id(dec_bundle, raw)
-                if pid and db.delete_parked(uid, dec_id, pid):
-                    changed["removed"] += 1
-            if not any(changed.values()):
-                raise HTTPException(status_code=400, detail="No matching parked items found in proposal.")
-            bundle = db.get_decision_bundle(uid, dec_id)
-            assert bundle is not None
-            result = {
-                "decision_id": dec_id,
-                "parked_changes": changed,
-                "decision": bundle,
-                "analysis": evaluate_decision(bundle),
-            }
-        elif action == "add_stress_test":
-            if not dec_id:
-                raise HTTPException(status_code=400, detail="Proposal missing target decision_id.")
-            stress_updates = {
-                k: payload[k]
-                for k in ("premortem", "mitigation", "ten_days", "ten_months", "ten_years", "info_check")
-                if k in payload
-            }
-            bundle = db.update_decision(uid, dec_id, {"stress_test": stress_updates})
-            if not bundle:
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            result = {"decision_id": dec_id, "decision": bundle, "analysis": evaluate_decision(bundle)}
-        elif action == "draft_commitment":
-            if not dec_id:
-                raise HTTPException(status_code=400, detail="Proposal missing target decision_id.")
-            commit_updates = {
-                k: payload[k]
-                for k in (
-                    "chosen_option_id",
-                    "decision_reason",
-                    "first_step",
-                    "pivot_trigger",
-                    "confidence",
-                    "revisit_date",
+                    "applied",
+                    data,
+                    undo_payload=env.get("undo_payload"),
+                    meta=env.get("meta"),
+                    applied_at=str(env.get("applied_at") or ""),
                 )
-                if k in payload
-            }
-            if commit_updates.get("revisit_date"):
-                commit_updates["revisit_date"] = _validate_date(str(commit_updates["revisit_date"]))
-            bundle = db.update_decision(uid, dec_id, commit_updates)
-            if not bundle:
-                raise HTTPException(status_code=404, detail="Target decision not found.")
-            result = {"decision_id": dec_id, "decision": bundle, "analysis": evaluate_decision(bundle)}
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported proposal action: {action}")
+                if marked:
+                    applied_out.append(marked)
+                if data.get("decision"):
+                    latest_result = data
+                for h in res.get("refresh_hints") or []:
+                    if h not in refresh_hints:
+                        refresh_hints.append(h)
+            else:
+                env = res["proposal"]
+                marked = db.mark_proposal(uid, pid, "failed", {}, meta=env.get("meta"))
+                failed_out.append(marked or env)
 
-        marked = db.mark_proposal(uid, proposal_id, "applied", result)
-        return {"ok": True, "proposal": marked, "result": result}
+        return {
+            "ok": len(failed_out) == 0,
+            "applied": applied_out,
+            "failed": failed_out,
+            "skipped": skipped_out,
+            "count": len(applied_out),
+            "result": latest_result,
+            "refresh_hints": refresh_hints,
+        }
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def undo_proposal(
+        proposal_id: str,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        prop = db.get_proposal(uid, proposal_id)
+        if not prop:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        ctx = DecisionsProposalContext(
+            user_id=uid,
+            db=db,
+            default_decision_id=str(prop.get("decision_id") or ""),
+        )
+        try:
+            res = proposal_registry.undo_applied(_proposal_to_envelope(prop), context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            _raise_proposal_http_error(exc)
+
+        updated_env = res["proposal"]
+        data = dict(res.get("data") or {})
+        marked = db.mark_proposal(
+            uid,
+            proposal_id,
+            "undone",
+            data,
+            undo_payload=None,
+            meta=updated_env.get("meta"),
+            applied_at=str(updated_env.get("applied_at") or ""),
+        )
+        return {
+            "ok": True,
+            "proposal": marked,
+            "summary": res.get("summary", ""),
+            "result": data,
+            "refresh_hints": list(res.get("refresh_hints") or []),
+        }
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def dismiss_proposals_batch(
+        req: DismissProposalsRequest,
+        user: dict[str, Any] = Depends(_current_user),
+    ) -> dict[str, Any]:
+        uid = user["id"]
+        ids = [str(pid).strip() for pid in req.proposal_ids if str(pid).strip()]
+        if req.proposal_id.strip():
+            ids.insert(0, req.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            prop = db.get_proposal(uid, pid)
+            if not prop or prop["status"] != "pending":
+                continue
+            res = proposal_registry.dismiss_one(_proposal_to_envelope(prop), reason=req.reason)
+            env = res["proposal"]
+            marked = db.mark_proposal(uid, pid, "dismissed", {}, meta=env.get("meta"))
+            if marked:
+                dismissed.append(marked)
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
 
     @app.post("/api/advisor/proposals/{proposal_id}/dismiss")
     def dismiss_proposal(
         proposal_id: str,
         user: dict[str, Any] = Depends(_current_user),
     ) -> dict[str, Any]:
-        marked = db.mark_proposal(user["id"], proposal_id, "dismissed", {})
+        uid = user["id"]
+        prop = db.get_proposal(uid, proposal_id)
+        if not prop:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        if prop["status"] == "pending":
+            res = proposal_registry.dismiss_one(_proposal_to_envelope(prop))
+            env = res["proposal"]
+            marked = db.mark_proposal(uid, proposal_id, "dismissed", {}, meta=env.get("meta"))
+        else:
+            marked = db.mark_proposal(uid, proposal_id, "dismissed", {})
         if not marked:
             raise HTTPException(status_code=404, detail="Proposal not found.")
         return {"ok": True, "proposal": marked}

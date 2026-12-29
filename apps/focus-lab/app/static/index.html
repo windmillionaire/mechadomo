@@ -9,7 +9,8 @@
   <title>Focus Lab</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=19">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -20,12 +21,12 @@
         <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
       <h1>Focus Lab</h1>
-      <p class="auth-sub">
+      <p class="auth-sub muted">
         Quick tracker for focus, mood, energy, and trying simple daily habits.
       </p>
-      <div id="google-signin-slot" class="google-signin-slot"></div>
+      <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
-        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary"><span>Continue as Local Dev</span></button>
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
@@ -41,92 +42,54 @@
           class="btn-icon advisor-toggle-btn"
           aria-expanded="false"
           aria-label="Open AI Advisor"
-          title="AI Advisor (Ctrl/⌘+. or A)"
+          title="AI Advisor (Ctrl/Cmd+. or A)"
         >
-          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-            <path d="M2.25 11v3.5M21.75 11v3.5"/>
-            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <path d="M9.5 15.6h5"/>
-          </svg>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
-        <div class="brand-group">
-          <span class="brand-name">Focus Lab</span>
-        </div>
-        <span id="offline-pill" class="status-pill" hidden></span>
+        <span class="brand-name">Focus Lab</span>
+        <span id="offline-pill" class="badge badge-warm" hidden></span>
       </div>
 
       <div class="topbar-right">
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section" hidden>
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="suite-shortcuts-btn" type="button" class="suite-menu-action">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
     <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Collapsible & Resizable Left AI Advisor Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Advisor">
-        <div class="advisor-header">
-          <div class="advisor-header-title">
-            <strong>AI Advisor</strong>
+        <div class="advisor-head">
+          <div class="advisor-head-copy">
+            <span class="advisor-head-title">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>AI Advisor</span>
+            </span>
             <div class="muted tiny">Patterns, quick tweaks &amp; ideas to try</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-secondary btn-compact">+ New</button>
-            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh thread"><span>New</span></button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Advisor sidebar" aria-label="Close AI Advisor sidebar">
+              <tb-icon name="close"></tb-icon>
+            </button>
           </div>
         </div>
 
         <div class="advisor-thread-bar">
+          <label for="chat-thread-select" class="visually-hidden">Saved advisor threads</label>
           <select id="chat-thread-select" aria-label="Switch saved advisor thread"></select>
-          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-compact" hidden>Delete</button>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
 
-        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+        <div id="advisor-messages" class="chat-messages advisor-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts">
-          <button type="button" class="starter-chip" data-quick-prompt="Check my recent logs and tell me briefly if any rough patterns stand out — even noisy ones.">Any patterns lately?</button>
-          <button type="button" class="starter-chip" data-quick-prompt="Suggest one low-effort thing to try for a week, or a helpful tag to add.">Suggest something to try</button>
-          <button type="button" class="starter-chip" data-quick-prompt="I want to adjust my button bar labels or clean up my tags on the Log screen.">Adjust buttons / tags</button>
-          <button type="button" id="advisor-chip-meds" class="starter-chip" data-quick-prompt="Compare my med days vs. no-med days briefly — focus, mood, or wear-off timing if there is data." hidden>Med effects</button>
+        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar">
+          <button type="button" class="tb-chip starter-chip" data-quick-prompt="Check my recent logs and tell me briefly if any rough patterns stand out — even noisy ones."><span>Any patterns lately?</span></button>
+          <button type="button" class="tb-chip starter-chip" data-quick-prompt="Suggest one low-effort thing to try for a week, or a helpful tag to add."><span>Suggest something to try</span></button>
+          <button type="button" class="tb-chip starter-chip" data-quick-prompt="I want to adjust my button bar labels or clean up my tags on the Log screen."><span>Adjust buttons / tags</span></button>
+          <button type="button" id="advisor-chip-meds" class="tb-chip starter-chip" data-quick-prompt="Compare my med days vs. no-med days briefly — focus, mood, or wear-off timing if there is data." hidden><span>Med effects</span></button>
         </div>
 
-        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Ask AI Advisor">
+        <form id="advisor-form" class="chat-composer advisor-composer" autocomplete="off" aria-label="Ask AI Advisor">
           <label for="advisor-input" class="visually-hidden">Ask AI Advisor</label>
           <textarea
             id="advisor-input"
@@ -144,8 +107,8 @@
           <div class="composer-foot">
             <span id="advisor-status" class="muted tiny" role="status" aria-live="polite">Ready</span>
             <div class="composer-btns">
-              <button type="button" id="chat-cancel-btn" class="btn btn-danger-ghost btn-compact" hidden>Stop</button>
-              <button type="submit" id="chat-send-btn" class="btn btn-primary btn-compact">Send</button>
+              <button type="button" id="chat-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+              <button type="submit" id="chat-send-btn" class="btn btn-primary btn-sm"><span>Send</span></button>
             </div>
           </div>
         </form>
@@ -159,37 +122,41 @@
         aria-label="Resize AI Advisor panel"
         aria-valuemin="340"
         aria-valuemax="900"
-        aria-valuenow="520"
+        aria-valuenow="480"
         tabindex="0"
         title="Drag to resize · Double-click to reset · Arrow keys adjust"
       ></div>
 
+      <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
+
       <!-- Main Tabbed Workbench -->
-      <main id="workspace-main" class="workspace-main">
-        <div class="tabs-bar no-print" role="tablist" aria-label="Focus Lab sections">
-          <button type="button" role="tab" id="tab-log" data-tab="log" aria-selected="true" tabindex="0">
-            Log
-          </button>
-          <button type="button" role="tab" id="tab-lab" data-tab="lab" aria-selected="false" tabindex="-1">
-            Experiments
-            <span id="badge-review" class="tab-badge tab-badge-warn" hidden>0</span>
-          </button>
-          <button type="button" role="tab" id="tab-habits" data-tab="habits" aria-selected="false" tabindex="-1">
-            Habits
-          </button>
-          <button type="button" role="tab" id="tab-patterns" data-tab="patterns" aria-selected="false" tabindex="-1">
-            Patterns
-          </button>
-          <button type="button" role="tab" id="tab-setup" data-tab="setup" aria-selected="false" tabindex="-1">
-            Settings
-            <span id="badge-suggestions" class="tab-badge" hidden>0</span>
-          </button>
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
+        <div class="tabs-bar-wrap no-print">
+          <nav class="tabs-bar" role="tablist" aria-label="Focus Lab sections">
+            <button type="button" class="tab-btn" role="tab" id="tab-log" data-tab="log" aria-selected="true" tabindex="0">
+              <span>Log</span>
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-lab" data-tab="lab" aria-selected="false" tabindex="-1">
+              <span>Experiments</span>
+              <span id="badge-review" class="tb-count tb-count-warm" hidden><span>0</span></span>
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-habits" data-tab="habits" aria-selected="false" tabindex="-1">
+              <span>Habits</span>
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-patterns" data-tab="patterns" aria-selected="false" tabindex="-1">
+              <span>Patterns</span>
+            </button>
+            <button type="button" class="tab-btn" role="tab" id="tab-setup" data-tab="setup" aria-selected="false" tabindex="-1">
+              <span>Settings</span>
+              <span id="badge-suggestions" class="tb-count" hidden><span>0</span></span>
+            </button>
+          </nav>
         </div>
 
         <!-- TAB 1: LOG (FAST TAP-FIRST CAPTURE) -->
         <section id="panel-log" role="tabpanel" aria-labelledby="tab-log" class="panel-body">
           <div class="panel-inner log-panel-inner">
-            <!-- Compact Active Experiment Check-In Strip (only rendered when an experiment is active) -->
+            <!-- Compact Active Experiment Check-In Strip -->
             <div id="active-exp-container" class="stack-xs" hidden></div>
 
             <!-- Fast Tap-First Capture Form -->
@@ -257,7 +224,6 @@
                   <div id="pulse-tags-row" class="chip-row"></div>
                 </fieldset>
 
-                <!-- Quiet on-demand toggles: single note textarea + low-prominence backdate time -->
                 <div class="log-extras-row">
                   <button type="button" id="pulse-note-toggle-btn" class="inline-link-btn" aria-expanded="false">+ Add a note</button>
                   <button type="button" id="pulse-time-toggle-btn" class="inline-link-btn log-time-toggle" aria-expanded="false">Different time?</button>
@@ -311,27 +277,28 @@
                   </div>
                 </div>
 
-                <!-- Sticky bottom bar: purely Clear + Log -->
                 <div class="log-sticky-bar">
-                  <button type="button" id="pulse-clear-btn" class="btn btn-ghost" hidden>Clear</button>
-                  <button type="submit" id="pulse-submit-btn" class="btn btn-primary log-submit-btn">Log</button>
+                  <button type="button" id="pulse-clear-btn" class="btn btn-ghost" hidden><span>Clear</span></button>
+                  <button type="submit" id="pulse-submit-btn" class="btn btn-primary log-submit-btn"><span>Log</span></button>
                 </div>
               </form>
             </section>
 
-            <!-- Collapsible Today's Entries (collapsed by default on mobile, open on desktop) -->
+            <!-- Collapsible Today's Entries -->
             <details id="timeline-disclosure" class="card timeline-disclosure">
               <summary class="timeline-disclosure-summary">
                 <span class="timeline-disclosure-label">
                   <span id="timeline-summary-title">Today's entries</span>
-                  <span id="timeline-count-pill" class="count-pill">0</span>
+                  <span id="timeline-count-pill" class="tb-count"><span>0</span></span>
                 </span>
-                <span class="timeline-disclosure-chevron muted tiny" aria-hidden="true">▾</span>
+                <tb-icon name="chevron-down" size="sm" class="timeline-disclosure-chevron muted"></tb-icon>
               </summary>
 
               <div id="timeline-card" class="timeline-disclosure-body" aria-labelledby="timeline-heading">
                 <div class="date-bar timeline-head">
-                  <button type="button" id="prev-day-btn" class="btn-icon" aria-label="Previous day"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3.5L5.5 8 10 12.5"/></svg></button>
+                  <button type="button" id="prev-day-btn" class="btn-icon" aria-label="Previous day">
+                    <tb-icon name="arrow-left"></tb-icon>
+                  </button>
                   <div class="date-bar-center">
                     <div class="timeline-title-row">
                       <h2 id="timeline-heading">Today's entries</h2>
@@ -353,7 +320,9 @@
                     </div>
                     <span id="coverage-sub" class="muted tiny"></span>
                   </div>
-                  <button type="button" id="next-day-btn" class="btn-icon" aria-label="Next day"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3.5L10.5 8 6 12.5"/></svg></button>
+                  <button type="button" id="next-day-btn" class="btn-icon" aria-label="Next day">
+                    <tb-icon name="arrow-right"></tb-icon>
+                  </button>
                 </div>
 
                 <div id="timeline-filter-bar" class="timeline-filter-bar" hidden>
@@ -430,12 +399,15 @@
 
             <!-- Experiment Deck Picker -->
             <section class="card filter-card" aria-labelledby="deck-heading">
-              <div class="card-head" style="margin-bottom:0;">
+              <div class="card-head card-head-flush">
                 <div>
                   <h2 id="deck-heading">Try Something New</h2>
                   <p class="muted tiny">3 ideas at a time. Test one for a week, or add your own.</p>
                 </div>
-                <button type="button" id="open-custom-exp-btn" class="btn btn-secondary btn-compact">+ Custom</button>
+                <button type="button" id="open-custom-exp-btn" class="btn btn-secondary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Custom</span>
+                </button>
               </div>
               <div class="filter-block">
                 <span class="filter-label">Area</span>
@@ -456,7 +428,7 @@
             <div id="dealt-cards" class="deal-grid"></div>
 
             <div class="deal-actions">
-              <button type="button" id="deal-more-btn" class="btn btn-secondary">Show 3 more</button>
+              <button type="button" id="deal-more-btn" class="btn btn-secondary"><span>Show 3 more</span></button>
             </div>
 
             <details id="full-catalog-details" class="catalog-disclosure">
@@ -475,7 +447,10 @@
                   <h2 id="habits-heading">Habits</h2>
                   <p class="muted tiny">Things that actually helped and are worth keeping in your routine.</p>
                 </div>
-                <button type="button" id="open-add-habit-btn" class="btn btn-secondary btn-compact">+ Add habit</button>
+                <button type="button" id="open-add-habit-btn" class="btn btn-secondary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add habit</span>
+                </button>
               </div>
               <div id="habits-list" class="stack-sm"></div>
             </section>
@@ -504,8 +479,11 @@
                 <p id="mood-watch-text"></p>
               </div>
               <div class="summary-btns">
-                <button type="button" id="mood-watch-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Mood</span></button>
-                <button type="button" id="mood-watch-summary-btn" class="btn btn-secondary btn-compact">Doctor Summary</button>
+                <button type="button" id="mood-watch-ask-btn" class="btn btn-ai btn-sm advisor-only">
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Analyze Mood</span>
+                </button>
+                <button type="button" id="mood-watch-summary-btn" class="btn btn-secondary btn-sm"><span>Doctor Summary</span></button>
               </div>
             </div>
 
@@ -515,7 +493,10 @@
                   <h2 id="med-compare-heading">Meds vs. No-Med Days</h2>
                   <p id="med-window-sub" class="muted tiny">Comparing days with vs. without medication.</p>
                 </div>
-                <button type="button" id="med-compare-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Meds</span></button>
+                <button type="button" id="med-compare-ask-btn" class="btn btn-ai btn-sm advisor-only">
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Analyze Meds</span>
+                </button>
               </div>
               <div id="med-compare-body"></div>
             </section>
@@ -526,7 +507,10 @@
                   <h2 id="post-dose-heading">Post-Dose Curve &amp; Crash Window</h2>
                   <p class="muted tiny">Ratings and wear-off timing across 2-hour post-dose buckets.</p>
                 </div>
-                <button type="button" id="post-dose-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Curve</span></button>
+                <button type="button" id="post-dose-ask-btn" class="btn btn-ai btn-sm advisor-only">
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Analyze Curve</span>
+                </button>
               </div>
               <div id="crash-fingerprint-box" class="crash-fingerprint" hidden></div>
               <div id="post-dose-chart-wrap" class="chart-wrap"></div>
@@ -568,7 +552,10 @@
                   <h2 id="signals-heading">Tag Correlations</h2>
                   <p class="muted tiny">Shown once a tag appears on 2+ days with and 2+ days without.</p>
                 </div>
-                <button type="button" id="signals-ask-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Tags</span></button>
+                <button type="button" id="signals-ask-btn" class="btn btn-ai btn-sm advisor-only">
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Analyze Tags</span>
+                </button>
               </div>
               <div id="signals-body" class="stack-xs"></div>
             </section>
@@ -585,7 +572,7 @@
                   <h2 id="setup-facets-heading">Button Bars &amp; Labels</h2>
                   <p class="muted tiny">Rename any bar or its 3 buttons, or hide bars you don't use. You can also ask the AI Advisor to adjust these.</p>
                 </div>
-                <button type="button" id="reset-facets-btn" class="btn btn-ghost btn-compact">Reset defaults</button>
+                <button type="button" id="reset-facets-btn" class="btn btn-ghost btn-sm"><span>Reset defaults</span></button>
               </div>
 
               <form id="facets-form" class="stack-sm" autocomplete="off">
@@ -610,7 +597,7 @@
                 </div>
 
                 <div class="capture-actions">
-                  <button type="submit" id="save-facets-btn" class="btn btn-primary btn-compact">Save buttons</button>
+                  <button type="submit" id="save-facets-btn" class="btn btn-primary btn-sm"><span>Save buttons</span></button>
                 </div>
               </form>
             </section>
@@ -622,7 +609,7 @@
                   <h2 id="setup-tags-heading">Tags</h2>
                   <p class="muted tiny">Customize the 1-tap chips on the Log tab. Tap a tag name to rename it.</p>
                 </div>
-                <button type="button" id="restore-tags-btn" class="btn btn-ghost btn-compact" hidden>Restore defaults</button>
+                <button type="button" id="restore-tags-btn" class="btn btn-ghost btn-sm" hidden><span>Restore defaults</span></button>
               </div>
 
               <div class="stack-sm">
@@ -650,7 +637,7 @@
                     <option value="context" selected>General</option>
                     <option value="feel">Med effect</option>
                   </select>
-                  <button type="submit" class="btn btn-primary btn-compact">Add</button>
+                  <button type="submit" class="btn btn-primary btn-sm"><span>Add</span></button>
                 </form>
 
                 <div id="manage-tags-list" class="chip-row"></div>
@@ -664,7 +651,10 @@
                   <h2 id="setup-meds-heading">Medications &amp; Supplements</h2>
                   <p class="muted tiny">Adding a medication automatically shows the Medication bar on the Log screen.</p>
                 </div>
-                <button type="button" id="open-add-med-btn" class="btn btn-primary btn-compact">+ Add medication</button>
+                <button type="button" id="open-add-med-btn" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add medication</span>
+                </button>
               </div>
 
               <div class="stack-sm">
@@ -682,25 +672,25 @@
               </div>
               <form id="settings-form" class="stack-sm" autocomplete="off">
                 <div class="field-row">
-                  <label for="profile-tz" class="tiny muted" style="display:block;margin-bottom:0.25rem;">Timezone</label>
-                  <div style="display:flex;gap:0.4rem;align-items:center;">
+                  <label for="profile-tz" class="field-label">Timezone</label>
+                  <div class="tz-input-row">
                     <input
                       id="profile-tz"
                       name="timezone"
                       type="text"
                       maxlength="64"
                       placeholder="Auto (device timezone)"
-                      style="flex:1;min-width:0;"
+                      class="tz-input"
                       autocomplete="off"
                       data-1p-ignore="true"
                       data-lpignore="true"
                       data-bwignore="true"
                       data-form-type="other"
                     >
-                    <button type="button" id="profile-tz-auto-btn" class="btn btn-ghost btn-compact" title="Follow your device timezone automatically">Auto</button>
-                    <button type="button" id="profile-tz-pin-btn" class="btn btn-secondary btn-compact" title="Pin to current browser timezone">Pin</button>
+                    <button type="button" id="profile-tz-auto-btn" class="btn btn-ghost btn-sm" title="Follow your device timezone automatically"><span>Auto</span></button>
+                    <button type="button" id="profile-tz-pin-btn" class="btn btn-secondary btn-sm" title="Pin to current browser timezone"><span>Pin</span></button>
                   </div>
-                  <small id="profile-tz-hint" class="muted tiny" style="display:block;margin-top:0.25rem;"></small>
+                  <small id="profile-tz-hint" class="muted tiny tz-hint-text"></small>
                 </div>
                 <div class="field-row">
                   <label for="profile-notes" class="visually-hidden">Notes for Advisor and summary</label>
@@ -718,43 +708,49 @@
                   ></textarea>
                 </div>
                 <div class="capture-actions">
-                  <button type="submit" class="btn btn-primary btn-compact">Save profile</button>
+                  <button type="submit" class="btn btn-primary btn-sm"><span>Save profile</span></button>
                 </div>
               </form>
             </section>
 
-            <!-- Doctor Summary Link Card (replaces top-level tab) -->
+            <!-- Doctor Summary Link Card -->
             <section id="setup-doctor-card" class="card" aria-labelledby="setup-doctor-heading">
-              <div class="card-head" style="margin-bottom:0;">
+              <div class="card-head card-head-flush">
                 <div>
                   <h2 id="setup-doctor-heading">Doctor / Prescriber Summary</h2>
                   <p class="muted tiny">Printable overview of logs, meds, and habits to bring to an appointment.</p>
                 </div>
-                <button type="button" id="open-doctor-summary-btn" class="btn btn-secondary btn-compact"><span>Open Summary</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="open-doctor-summary-btn" class="btn btn-secondary btn-sm">
+                  <span>Open Summary</span>
+                  <tb-icon name="arrow-right" size="sm"></tb-icon>
+                </button>
               </div>
             </section>
 
             <!-- Data Export & Account Card -->
             <section class="card" aria-labelledby="export-data-heading">
-              <div class="card-head" style="margin-bottom:0;">
+              <div class="card-head card-head-flush">
                 <div>
                   <h2 id="export-data-heading">Your Data &amp; Account</h2>
                   <p class="muted tiny">Download all your logs, medications, tags, and experiments at any time.</p>
                 </div>
                 <div class="summary-btns">
-                  <button type="button" id="export-csv-btn" class="btn btn-secondary btn-compact">Export CSV</button>
-                  <button type="button" id="export-json-btn" class="btn btn-secondary btn-compact">Export JSON</button>
+                  <button type="button" id="export-csv-btn" class="btn btn-secondary btn-sm"><span>Export CSV</span></button>
+                  <button type="button" id="export-json-btn" class="btn btn-secondary btn-sm"><span>Export JSON</span></button>
                 </div>
               </div>
             </section>
           </div>
         </section>
 
-        <!-- SUB-VIEW: DOCTOR SUMMARY (opened from Settings or Patterns mood alert) -->
+        <!-- SUB-VIEW: DOCTOR SUMMARY -->
         <section id="panel-doctor" role="tabpanel" aria-label="Doctor Summary" class="panel-body" hidden>
           <div class="panel-inner">
             <div class="subview-back-bar no-print">
-              <button type="button" id="doctor-back-btn" class="btn btn-ghost btn-compact"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Back to Settings</span></button>
+              <button type="button" id="doctor-back-btn" class="btn btn-ghost btn-sm">
+                <tb-icon name="arrow-left" size="sm"></tb-icon>
+                <span>Back to Settings</span>
+              </button>
               <select id="doctor-days-select" class="select-sm window-days-mirror" aria-label="Doctor summary timeframe">
                 <option value="14">14 Days</option>
                 <option value="30" selected>30 Days</option>
@@ -769,11 +765,14 @@
                   <p class="muted tiny">Private unless you copy, export, or print it.</p>
                 </div>
                 <div class="summary-btns">
-                  <button type="button" id="doctor-draft-questions-btn" class="btn btn-ai btn-compact advisor-only"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Draft visit questions</span></button>
-                  <button type="button" id="summary-export-csv-btn" class="btn btn-secondary btn-compact">CSV</button>
-                  <button type="button" id="summary-export-json-btn" class="btn btn-secondary btn-compact">JSON</button>
-                  <button type="button" id="copy-summary-btn" class="btn btn-secondary btn-compact">Copy text</button>
-                  <button type="button" id="print-summary-btn" class="btn btn-primary btn-compact">Print</button>
+                  <button type="button" id="doctor-draft-questions-btn" class="btn btn-ai btn-sm advisor-only">
+                    <tb-icon name="robot"></tb-icon>
+                    <span>Draft visit questions</span>
+                  </button>
+                  <button type="button" id="summary-export-csv-btn" class="btn btn-secondary btn-sm"><span>CSV</span></button>
+                  <button type="button" id="summary-export-json-btn" class="btn btn-secondary btn-sm"><span>JSON</span></button>
+                  <button type="button" id="copy-summary-btn" class="btn btn-secondary btn-sm"><span>Copy text</span></button>
+                  <button type="button" id="print-summary-btn" class="btn btn-primary btn-sm"><span>Print</span></button>
                 </div>
               </div>
               <article id="summary-rendered" class="prose summary-prose"></article>
@@ -782,130 +781,59 @@
         </section>
       </main>
     </div>
-    <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
   </div>
 
   <!-- MODAL: Experiment Review / Verdict -->
-  <dialog id="verdict-dialog" class="modal-dialog" closedby="any" aria-labelledby="verdict-dialog-title">
-    <div class="modal-head">
-      <div>
-        <h2 id="verdict-dialog-title">Review experiment</h2>
-        <p id="verdict-exp-name" class="muted tiny"></p>
-      </div>
-      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="verdict-form" class="modal-body" autocomplete="off">
-      <div id="verdict-stats-box" class="sub-panel"></div>
-
-      <fieldset class="tap-group compact-group">
-        <legend>Effect</legend>
-        <div class="seg-row" data-vfield="helped">
-          <button type="button" class="seg-btn" data-value="helped" aria-pressed="false">Helped</button>
-          <button type="button" class="seg-btn" data-value="meh" aria-pressed="false">Neutral</button>
-          <button type="button" class="seg-btn" data-value="worse" aria-pressed="false">Didn't help</button>
+  <dialog id="verdict-dialog" class="tb-dialog" closedby="any" aria-labelledby="verdict-dialog-title">
+    <form id="verdict-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <div>
+          <h2 id="verdict-dialog-title" class="tb-dialog-title">Review experiment</h2>
+          <p id="verdict-exp-name" class="muted tiny"></p>
         </div>
-      </fieldset>
-
-      <fieldset class="tap-group compact-group">
-        <legend>Effort</legend>
-        <div class="seg-row" data-vfield="effort">
-          <button type="button" class="seg-btn" data-value="easy" aria-pressed="false">Low</button>
-          <button type="button" class="seg-btn" data-value="medium" aria-pressed="false">Medium</button>
-          <button type="button" class="seg-btn" data-value="too_hard" aria-pressed="false">High</button>
-        </div>
-      </fieldset>
-
-      <fieldset class="tap-group compact-group">
-        <legend>Decision</legend>
-        <div class="seg-row" data-vfield="status">
-          <button type="button" class="seg-btn" data-value="playbook" aria-pressed="true">Keep as Habit</button>
-          <button type="button" class="seg-btn" data-value="shelved" aria-pressed="false">Pause for later</button>
-          <button type="button" class="seg-btn" data-value="archived" aria-pressed="false">Archive</button>
-        </div>
-      </fieldset>
-
-      <div class="field-row">
-        <label for="verdict-note" class="field-label">Notes <span class="muted normal-weight">(optional)</span></label>
-        <input
-          type="text"
-          id="verdict-note"
-          name="verdict_note"
-          maxlength="400"
-          placeholder="Quick note on how it went..."
-          enterkeyhint="done"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
-      </div>
-
-      <div class="modal-foot">
-        <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary">Save</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- MODAL: Custom Experiment / Habit -->
-  <dialog id="custom-exp-dialog" class="modal-dialog" closedby="any" aria-labelledby="custom-exp-title">
-    <div class="modal-head">
-      <h2 id="custom-exp-title">Custom experiment</h2>
-      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="custom-exp-form" class="modal-body" autocomplete="off">
-      <div class="entry-mode-toggle" id="exp-mode-toggle" role="group" aria-label="Entry mode">
-        <button type="button" class="entry-mode-btn" data-entry-mode="autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" class="entry-mode-btn" data-entry-mode="manual" aria-pressed="false">
-          <span>Manual</span>
+        <button type="button" class="btn-icon" commandfor="verdict-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div id="exp-autofill-pane" class="autofill-pane">
-        <div class="field-row">
-          <label for="exp-autofill-text" class="field-label">Paste a therapy note, ADHD tip, or rough idea</label>
-          <textarea
-            id="exp-autofill-text"
-            rows="3"
-            placeholder='e.g. "Put phone in hallway for 20 min before starting homework, try for a week"'
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          ></textarea>
-        </div>
-        <div id="exp-dropzone" class="autofill-dropzone">
-          <input type="file" id="exp-file-input" accept="image/*,.pdf" class="visually-hidden">
-          <div class="autofill-dropzone-row">
-            <button type="button" id="exp-pick-file-btn" class="btn btn-secondary btn-compact">Upload Screenshot / PDF</button>
-            <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a therapy note or tip screenshot</span>
+      <div class="tb-dialog-body">
+        <div id="verdict-stats-box" class="sub-panel"></div>
+
+        <fieldset class="tap-group compact-group">
+          <legend>Effect</legend>
+          <div class="seg-row" data-vfield="helped">
+            <button type="button" class="seg-btn" data-value="helped" aria-pressed="false">Helped</button>
+            <button type="button" class="seg-btn" data-value="meh" aria-pressed="false">Neutral</button>
+            <button type="button" class="seg-btn" data-value="worse" aria-pressed="false">Didn't help</button>
           </div>
-          <div id="exp-file-preview" class="autofill-file-preview" hidden></div>
-        </div>
-        <div id="exp-autofill-status" class="autofill-status" role="status" aria-live="polite"></div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-          <button type="button" id="exp-autofill-run-btn" class="btn btn-primary btn-ai">
-            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-            <span>Autofill Fields</span>
-          </button>
-        </div>
-      </div>
-      <div id="exp-manual-pane" class="manual-pane" hidden>
-        <div id="exp-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
+        </fieldset>
+
+        <fieldset class="tap-group compact-group">
+          <legend>Effort</legend>
+          <div class="seg-row" data-vfield="effort">
+            <button type="button" class="seg-btn" data-value="easy" aria-pressed="false">Low</button>
+            <button type="button" class="seg-btn" data-value="medium" aria-pressed="false">Medium</button>
+            <button type="button" class="seg-btn" data-value="too_hard" aria-pressed="false">High</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="tap-group compact-group">
+          <legend>Decision</legend>
+          <div class="seg-row" data-vfield="status">
+            <button type="button" class="seg-btn" data-value="playbook" aria-pressed="true">Keep as Habit</button>
+            <button type="button" class="seg-btn" data-value="shelved" aria-pressed="false">Pause for later</button>
+            <button type="button" class="seg-btn" data-value="archived" aria-pressed="false">Archive</button>
+          </div>
+        </fieldset>
+
         <div class="field-row">
-          <label for="custom-exp-name" class="field-label">Name</label>
+          <label for="verdict-note" class="field-label">Notes <span class="muted normal-weight">(optional)</span></label>
           <input
             type="text"
-            id="custom-exp-name"
-            name="title"
-            required
-            maxlength="140"
-            placeholder="e.g. Morning walk before school"
+            id="verdict-note"
+            name="verdict_note"
+            maxlength="400"
+            placeholder="Quick note on how it went..."
+            enterkeyhint="done"
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -913,78 +841,311 @@
             data-form-type="other"
           >
         </div>
-        <div class="field-row">
-          <label for="custom-exp-rule" class="field-label">Simple rule</label>
-          <textarea
-            id="custom-exp-rule"
-            name="rule_text"
-            rows="2"
-            maxlength="320"
-            placeholder="What counts as done for the day?"
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          ></textarea>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="verdict-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary"><span>Save</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Custom Experiment / Habit (Canonical [ 🤖 Autofill | Manual ]) -->
+  <dialog id="custom-exp-dialog" class="tb-dialog" closedby="any" aria-labelledby="custom-exp-title">
+    <form id="custom-exp-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="custom-exp-title" class="tb-dialog-title">Custom experiment</h2>
+        <button type="button" class="btn-icon" commandfor="custom-exp-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="exp-mode-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Entry mode">
+          <button type="button" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
         </div>
-        <div class="two-col compact-two-col">
+
+        <p id="exp-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
+        <!-- Autofill Pane -->
+        <div id="exp-autofill-pane" class="tb-modal-pane" data-pane="autofill">
           <div class="field-row">
-            <label for="custom-exp-goal" class="field-label">Area</label>
-            <select id="custom-exp-goal" name="goal">
-              <option value="start">Starting</option>
-              <option value="focus">Focus</option>
-              <option value="mood">Mood</option>
-              <option value="meds">Med effects</option>
-              <option value="sleep">Sleep</option>
-              <option value="custom" selected>General</option>
+            <label for="exp-autofill-text" class="field-label">Paste a therapy note, ADHD tip, or rough idea</label>
+            <textarea
+              id="exp-autofill-text"
+              rows="3"
+              data-autofill-text="true"
+              placeholder='e.g. "Put phone in hallway for 20 min before starting homework, try for a week"'
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+          <div id="exp-dropzone" class="autofill-dropzone">
+            <div class="autofill-dropzone-copy">
+              <span class="autofill-dropzone-title">Attach screenshot or PDF</span>
+              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
+            </div>
+            <button type="button" id="exp-pick-file-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose file</span>
+            </button>
+            <input
+              type="file"
+              id="exp-file-input"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+              hidden
+              data-autofill-file="true"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div id="exp-file-preview" data-autofill-chip-slot="true" hidden></div>
+        </div>
+
+        <!-- Manual Pane -->
+        <div id="exp-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
+          <div class="field-row">
+            <label for="custom-exp-name" class="field-label">Name</label>
+            <input
+              type="text"
+              id="custom-exp-name"
+              name="title"
+              required
+              maxlength="140"
+              placeholder="e.g. Morning walk before school"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div class="field-row">
+            <label for="custom-exp-rule" class="field-label">Simple rule</label>
+            <textarea
+              id="custom-exp-rule"
+              name="rule_text"
+              rows="2"
+              maxlength="320"
+              placeholder="What counts as done for the day?"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+          <div class="two-col compact-two-col">
+            <div class="field-row">
+              <label for="custom-exp-goal" class="field-label">Area</label>
+              <select id="custom-exp-goal" name="goal">
+                <option value="start">Starting</option>
+                <option value="focus">Focus</option>
+                <option value="mood">Mood</option>
+                <option value="meds">Med effects</option>
+                <option value="sleep">Sleep</option>
+                <option value="custom" selected>General</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="custom-exp-effort" class="field-label">Effort</label>
+              <select id="custom-exp-effort" name="effort">
+                <option value="low" selected>Low</option>
+                <option value="medium">Medium</option>
+                <option value="high">High</option>
+              </select>
+            </div>
+          </div>
+          <div class="field-row" id="custom-exp-days-row">
+            <label for="custom-exp-days" class="field-label">Trial length</label>
+            <select id="custom-exp-days" name="target_days">
+              <option value="5">5 days</option>
+              <option value="7" selected>7 days</option>
+              <option value="14">14 days</option>
+              <option value="21">21 days</option>
+              <option value="30">30 days</option>
             </select>
           </div>
-          <div class="field-row">
-            <label for="custom-exp-effort" class="field-label">Effort</label>
-            <select id="custom-exp-effort" name="effort">
-              <option value="low" selected>Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-            </select>
-          </div>
         </div>
-        <div class="field-row" id="custom-exp-days-row">
-          <label for="custom-exp-days" class="field-label">Trial length</label>
-          <select id="custom-exp-days" name="target_days">
-            <option value="5">5 days</option>
-            <option value="7" selected>7 days</option>
-            <option value="14">14 days</option>
-            <option value="21">21 days</option>
-            <option value="30">30 days</option>
-          </select>
-        </div>
-        <div class="modal-foot space-between">
-          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-          <div class="foot-right">
-            <button type="button" id="save-idea-only-btn" class="btn btn-secondary">Save idea</button>
-            <button type="submit" id="custom-exp-submit-btn" class="btn btn-primary">Start 7-day test</button>
-          </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="custom-exp-dialog" command="close"><span>Cancel</span></button>
+        <button
+          type="button"
+          id="exp-autofill-run-btn"
+          class="btn btn-primary btn-loadable"
+          data-pane-action="autofill"
+          data-autofill-submit="true"
+          data-loading="false"
+        >
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill Fields</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <div class="composer-btns" data-pane-action="manual" hidden>
+          <button type="button" id="save-idea-only-btn" class="btn btn-secondary"><span>Save idea</span></button>
+          <button type="submit" id="custom-exp-submit-btn" class="btn btn-primary"><span>Start 7-day test</span></button>
         </div>
       </div>
     </form>
   </dialog>
 
   <!-- MODAL: Edit Logged Entry -->
-  <dialog id="edit-pulse-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-pulse-title">
-    <div class="modal-head">
-      <h2 id="edit-pulse-title">Edit entry</h2>
-      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="edit-pulse-form" class="modal-body" autocomplete="off">
-      <div class="two-col compact-two-col">
-        <div class="field-row">
-          <label for="edit-pulse-date" class="field-label">Date</label>
+  <dialog id="edit-pulse-dialog" class="tb-dialog" closedby="any" aria-labelledby="edit-pulse-title">
+    <form id="edit-pulse-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="edit-pulse-title" class="tb-dialog-title">Edit entry</h2>
+        <button type="button" class="btn-icon" commandfor="edit-pulse-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div class="two-col compact-two-col">
+          <div class="field-row">
+            <label for="edit-pulse-date" class="field-label">Date</label>
+            <input
+              type="date"
+              id="edit-pulse-date"
+              name="local_date"
+              required
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div class="field-row">
+            <label for="edit-pulse-time" class="field-label">Time</label>
+            <input
+              type="time"
+              id="edit-pulse-time"
+              name="time_label"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+        </div>
+
+        <fieldset class="tap-group compact-group" id="edit-facet-group-focus">
+          <legend id="edit-facet-legend-focus">Focus</legend>
+          <div class="seg-row" data-epfield="focus">
+            <button type="button" class="seg-btn" data-value="1" aria-pressed="false">Low</button>
+            <button type="button" class="seg-btn" data-value="2" aria-pressed="false">Okay</button>
+            <button type="button" class="seg-btn" data-value="3" aria-pressed="false">High</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="tap-group compact-group" id="edit-facet-group-mood">
+          <legend id="edit-facet-legend-mood">Mood</legend>
+          <div class="seg-row" data-epfield="mood">
+            <button type="button" class="seg-btn" data-value="1" aria-pressed="false">Low</button>
+            <button type="button" class="seg-btn" data-value="2" aria-pressed="false">Flat</button>
+            <button type="button" class="seg-btn" data-value="3" aria-pressed="false">Good</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="tap-group compact-group" id="edit-facet-group-energy">
+          <legend id="edit-facet-legend-energy">Energy</legend>
+          <div class="seg-row" data-epfield="energy">
+            <button type="button" class="seg-btn" data-value="1" aria-pressed="false">Low</button>
+            <button type="button" class="seg-btn" data-value="2" aria-pressed="false">Steady</button>
+            <button type="button" class="seg-btn" data-value="3" aria-pressed="false">Wired</button>
+          </div>
+        </fieldset>
+
+        <fieldset class="tap-group compact-group" id="edit-pulse-med-fieldset">
+          <legend>
+            <span id="edit-pulse-med-legend-label">Medication</span>
+            <span id="edit-active-med-hint" class="muted normal-weight tiny"></span>
+          </legend>
+          <div id="edit-pulse-med-fallback" class="seg-row seg-row-4" data-epfield="med_event">
+            <button type="button" class="seg-btn" data-value="no_med" aria-pressed="false">No med</button>
+            <button type="button" class="seg-btn" data-value="took_med" aria-pressed="false">Took med</button>
+            <button type="button" class="seg-btn" data-value="wearing_off" aria-pressed="false">Wearing off</button>
+            <button type="button" class="seg-btn" data-value="crash" aria-pressed="false">Crash</button>
+          </div>
+          <div id="edit-pulse-med-rows" class="med-rows-list" hidden></div>
+        </fieldset>
+
+        <fieldset class="tap-group compact-group">
+          <legend>Tags</legend>
+          <div id="edit-pulse-tags-row" class="chip-row"></div>
+        </fieldset>
+
+        <div class="field-row" id="edit-pulse-activity-row" hidden>
+          <label for="edit-pulse-activity" class="field-label">Activity</label>
           <input
-            type="date"
-            id="edit-pulse-date"
-            name="local_date"
+            type="text"
+            id="edit-pulse-activity"
+            name="activity"
+            maxlength="120"
+            placeholder="studying, class, work..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          >
+        </div>
+
+        <div class="field-row">
+          <label for="edit-pulse-note" class="field-label">Note</label>
+          <textarea
+            id="edit-pulse-note"
+            name="note"
+            rows="2"
+            maxlength="300"
+            placeholder="Quick note..."
+            autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
+          ></textarea>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="edit-pulse-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" id="edit-pulse-save-btn" class="btn btn-primary"><span>Save changes</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Quick Add Tag -->
+  <dialog id="quick-tag-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="quick-tag-title">
+    <form id="quick-tag-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="quick-tag-title" class="tb-dialog-title">New tag</h2>
+        <button type="button" class="btn-icon" commandfor="quick-tag-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div class="field-row">
+          <label for="quick-tag-label" class="field-label">Tag label</label>
+          <input
+            type="text"
+            id="quick-tag-label"
+            name="tag_label"
             required
+            maxlength="40"
+            placeholder="e.g. Exercised, Good meal, Stressed..."
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -992,12 +1153,33 @@
             data-form-type="other"
           >
         </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="quick-tag-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary"><span>Add tag</span></button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- MODAL: Rename Tag -->
+  <dialog id="rename-tag-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="rename-tag-title">
+    <form id="rename-tag-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="rename-tag-title" class="tb-dialog-title">Rename tag</h2>
+        <button type="button" class="btn-icon" commandfor="rename-tag-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <p class="muted tiny">Renaming updates past entries that used this tag so nothing gets lost.</p>
         <div class="field-row">
-          <label for="edit-pulse-time" class="field-label">Time</label>
+          <label for="rename-tag-label" class="field-label">New label</label>
           <input
-            type="time"
-            id="edit-pulse-time"
-            name="time_label"
+            type="text"
+            id="rename-tag-label"
+            name="rename_tag_label"
+            required
+            maxlength="40"
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -1006,409 +1188,163 @@
           >
         </div>
       </div>
-
-      <fieldset class="tap-group compact-group" id="edit-facet-group-focus">
-        <legend id="edit-facet-legend-focus">Focus</legend>
-        <div class="seg-row" data-epfield="focus">
-          <button type="button" class="seg-btn" data-value="1" aria-pressed="false">Low</button>
-          <button type="button" class="seg-btn" data-value="2" aria-pressed="false">Okay</button>
-          <button type="button" class="seg-btn" data-value="3" aria-pressed="false">High</button>
-        </div>
-      </fieldset>
-
-      <fieldset class="tap-group compact-group" id="edit-facet-group-mood">
-        <legend id="edit-facet-legend-mood">Mood</legend>
-        <div class="seg-row" data-epfield="mood">
-          <button type="button" class="seg-btn" data-value="1" aria-pressed="false">Low</button>
-          <button type="button" class="seg-btn" data-value="2" aria-pressed="false">Flat</button>
-          <button type="button" class="seg-btn" data-value="3" aria-pressed="false">Good</button>
-        </div>
-      </fieldset>
-
-      <fieldset class="tap-group compact-group" id="edit-facet-group-energy">
-        <legend id="edit-facet-legend-energy">Energy</legend>
-        <div class="seg-row" data-epfield="energy">
-          <button type="button" class="seg-btn" data-value="1" aria-pressed="false">Low</button>
-          <button type="button" class="seg-btn" data-value="2" aria-pressed="false">Steady</button>
-          <button type="button" class="seg-btn" data-value="3" aria-pressed="false">Wired</button>
-        </div>
-      </fieldset>
-
-      <fieldset class="tap-group compact-group" id="edit-pulse-med-fieldset">
-        <legend>
-          <span id="edit-pulse-med-legend-label">Medication</span>
-          <span id="edit-active-med-hint" class="muted normal-weight tiny"></span>
-        </legend>
-        <div id="edit-pulse-med-fallback" class="seg-row seg-row-4" data-epfield="med_event">
-          <button type="button" class="seg-btn" data-value="no_med" aria-pressed="false">No med</button>
-          <button type="button" class="seg-btn" data-value="took_med" aria-pressed="false">Took med</button>
-          <button type="button" class="seg-btn" data-value="wearing_off" aria-pressed="false">Wearing off</button>
-          <button type="button" class="seg-btn" data-value="crash" aria-pressed="false">Crash</button>
-        </div>
-        <div id="edit-pulse-med-rows" class="med-rows-list" hidden></div>
-      </fieldset>
-
-      <fieldset class="tap-group compact-group">
-        <legend>Tags</legend>
-        <div id="edit-pulse-tags-row" class="chip-row"></div>
-      </fieldset>
-
-      <div class="field-row" id="edit-pulse-activity-row" hidden>
-        <label for="edit-pulse-activity" class="field-label">Activity</label>
-        <input
-          type="text"
-          id="edit-pulse-activity"
-          name="activity"
-          maxlength="120"
-          placeholder="studying, class, work..."
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
-      </div>
-
-      <div class="field-row">
-        <label for="edit-pulse-note" class="field-label">Note</label>
-        <textarea
-          id="edit-pulse-note"
-          name="note"
-          rows="2"
-          maxlength="300"
-          placeholder="Quick note..."
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        ></textarea>
-      </div>
-
-      <div class="modal-foot">
-        <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-        <button type="submit" id="edit-pulse-save-btn" class="btn btn-primary">Save changes</button>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="rename-tag-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary"><span>Rename</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- MODAL: Quick Add Tag (from Log tab) -->
-  <dialog id="quick-tag-dialog" class="suite-dialog" closedby="any" aria-labelledby="quick-tag-title">
-    <form id="quick-tag-form" autocomplete="off" class="suite-dialog-form">
-      <h1 id="quick-tag-title" class="suite-dialog-title">New tag</h1>
-      <div class="field-row" style="margin-bottom:1rem;">
-        <label for="quick-tag-label" class="visually-hidden">Tag label</label>
-        <input
-          type="text"
-          id="quick-tag-label"
-          name="tag_label"
-          required
-          maxlength="40"
-          placeholder="e.g. Exercised, Good meal, Stressed..."
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
-      </div>
-      <div class="suite-dialog-actions">
-        <button type="button" class="btn btn-ghost btn-compact dialog-close-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-compact">Add tag</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- MODAL: Rename Tag (from Settings) -->
-  <dialog id="rename-tag-dialog" class="suite-dialog" closedby="any" aria-labelledby="rename-tag-title">
-    <form id="rename-tag-form" autocomplete="off" class="suite-dialog-form">
-      <h1 id="rename-tag-title" class="suite-dialog-title">Rename tag</h1>
-      <p class="suite-dialog-body tiny">Renaming updates past entries that used this tag so nothing gets lost.</p>
-      <div class="field-row" style="margin-bottom:1rem;">
-        <label for="rename-tag-label" class="field-label">New label</label>
-        <input
-          type="text"
-          id="rename-tag-label"
-          name="rename_tag_label"
-          required
-          maxlength="40"
-          autocomplete="off"
-          data-1p-ignore="true"
-          data-lpignore="true"
-          data-bwignore="true"
-          data-form-type="other"
-        >
-      </div>
-      <div class="suite-dialog-actions">
-        <button type="button" class="btn btn-ghost btn-compact dialog-close-btn">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-compact">Rename</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- MODAL: Add Medication / Supplement -->
-  <dialog id="add-med-dialog" class="modal-dialog" closedby="any" aria-labelledby="add-med-title">
-    <div class="modal-head">
-      <h2 id="add-med-title">Add medication or supplement</h2>
-      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="add-med-form" class="modal-body" autocomplete="off">
-      <div class="entry-mode-toggle" id="add-med-mode-toggle" role="group" aria-label="Entry mode">
-        <button type="button" class="entry-mode-btn" data-entry-mode="autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" class="entry-mode-btn" data-entry-mode="manual" aria-pressed="false">
-          <span>Manual</span>
+  <!-- MODAL: Unified Add / Edit Medication or Supplement (D7 Deduplicated [ 🤖 Autofill | Manual ]) -->
+  <dialog id="med-dialog" class="tb-dialog" closedby="any" aria-labelledby="med-dialog-title">
+    <form id="med-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="med-dialog-title" class="tb-dialog-title">Add medication or supplement</h2>
+        <button type="button" class="btn-icon" commandfor="med-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-      <div id="add-med-autofill-pane" class="autofill-pane">
-        <div class="field-row">
-          <label for="add-med-autofill-text" class="field-label">Paste prescription label or medication details</label>
-          <textarea
-            id="add-med-autofill-text"
-            rows="3"
-            placeholder='e.g. "Vyvanse 30mg every morning with protein" or paste pharmacy label text'
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          ></textarea>
-        </div>
-        <div id="add-med-dropzone" class="autofill-dropzone">
-          <input type="file" id="add-med-file-input" accept="image/*,.pdf" class="visually-hidden">
-          <div class="autofill-dropzone-row">
-            <button type="button" id="add-med-pick-file-btn" class="btn btn-secondary btn-compact">Upload Bottle Photo / PDF</button>
-            <span class="muted tiny">or drop / paste (Ctrl/⌘+V) an Rx bottle photo (auto-purged)</span>
-          </div>
-          <div id="add-med-file-preview" class="autofill-file-preview" hidden></div>
-        </div>
-        <div id="add-med-autofill-status" class="autofill-status" role="status" aria-live="polite"></div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-          <button type="button" id="add-med-autofill-run-btn" class="btn btn-primary btn-ai">
-            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-            <span>Autofill Fields</span>
+      <div class="tb-dialog-body">
+        <div id="med-mode-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Entry mode">
+          <button type="button" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
           </button>
         </div>
-      </div>
-      <div id="add-med-manual-pane" class="manual-pane" hidden>
-        <div id="add-med-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
-        <div class="two-col compact-two-col">
-          <div class="field-row">
-            <label for="new-med-name" class="field-label">Name</label>
-            <input
-              type="text"
-              id="new-med-name"
-              name="name"
-              required
-              maxlength="80"
-              placeholder="e.g. Vyvanse, Lexapro, Wellbutrin"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-          <div class="field-row">
-            <label for="new-med-dose" class="field-label">Dose <span class="muted normal-weight">(optional)</span></label>
-            <input
-              type="text"
-              id="new-med-dose"
-              name="dose"
-              maxlength="60"
-              placeholder="e.g. 15mg"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-        </div>
-        <div class="two-col compact-two-col">
-          <div class="field-row">
-            <label for="new-med-type" class="field-label">Type</label>
-            <select id="new-med-type" name="med_type">
-              <option value="stimulant" selected>Stimulant (ADHD)</option>
-              <option value="non_stimulant">Non-stimulant (ADHD)</option>
-              <option value="antidepressant">Antidepressant / Mood</option>
-              <option value="anxiety_sleep">Anxiety / Sleep</option>
-              <option value="supplement">Supplement / Other</option>
-            </select>
-          </div>
-          <div class="field-row">
-            <label for="new-med-notes" class="field-label">Note <span class="muted normal-weight">(optional)</span></label>
-            <input
-              type="text"
-              id="new-med-notes"
-              name="notes"
-              maxlength="300"
-              placeholder="e.g. daily AM, as needed, with food"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-        </div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-          <button type="submit" class="btn btn-primary">Add medication</button>
-        </div>
-      </div>
-    </form>
-  </dialog>
 
-  <!-- MODAL: Edit Medication -->
-  <dialog id="edit-med-dialog" class="modal-dialog" closedby="any" aria-labelledby="edit-med-title">
-    <div class="modal-head">
-      <h2 id="edit-med-title">Edit medication</h2>
-      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="edit-med-form" class="modal-body" autocomplete="off">
-      <div class="entry-mode-toggle" id="edit-med-mode-toggle" role="group" aria-label="Entry mode">
-        <button type="button" class="entry-mode-btn" data-entry-mode="autofill" aria-pressed="false">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" class="entry-mode-btn" data-entry-mode="manual" aria-pressed="true">
-          <span>Manual</span>
-        </button>
-      </div>
-      <div id="edit-med-autofill-pane" class="autofill-pane" hidden>
-        <div class="field-row">
-          <label for="edit-med-autofill-text" class="field-label">Paste updated prescription label or medication details</label>
-          <textarea
-            id="edit-med-autofill-text"
-            rows="3"
-            placeholder='e.g. "Vyvanse 40mg daily AM" or paste new pharmacy label'
-            autocomplete="off"
-            data-1p-ignore="true"
-            data-lpignore="true"
-            data-bwignore="true"
-            data-form-type="other"
-          ></textarea>
-        </div>
-        <div id="edit-med-dropzone" class="autofill-dropzone">
-          <input type="file" id="edit-med-file-input" accept="image/*,.pdf" class="visually-hidden">
-          <div class="autofill-dropzone-row">
-            <button type="button" id="edit-med-pick-file-btn" class="btn btn-secondary btn-compact">Upload Bottle Photo / PDF</button>
-            <span class="muted tiny">or drop / paste (Ctrl/⌘+V) a new bottle photo</span>
+        <p id="med-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
+        <!-- Autofill Pane -->
+        <div id="med-autofill-pane" class="tb-modal-pane" data-pane="autofill">
+          <div class="field-row">
+            <label for="med-autofill-text" class="field-label">Paste prescription label or medication details</label>
+            <textarea
+              id="med-autofill-text"
+              rows="3"
+              data-autofill-text="true"
+              placeholder='e.g. "Vyvanse 30mg every morning with protein" or paste pharmacy label text'
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
           </div>
-          <div id="edit-med-file-preview" class="autofill-file-preview" hidden></div>
+          <div id="med-dropzone" class="autofill-dropzone">
+            <div class="autofill-dropzone-copy">
+              <span class="autofill-dropzone-title">Attach Rx bottle photo or PDF</span>
+              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file (auto-purged).</span>
+            </div>
+            <button type="button" id="med-pick-file-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose file</span>
+            </button>
+            <input
+              type="file"
+              id="med-file-input"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+              hidden
+              data-autofill-file="true"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+          <div id="med-file-preview" data-autofill-chip-slot="true" hidden></div>
         </div>
-        <div id="edit-med-autofill-status" class="autofill-status" role="status" aria-live="polite"></div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-          <button type="button" id="edit-med-autofill-run-btn" class="btn btn-primary btn-ai">
-            <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
+
+        <!-- Manual Pane -->
+        <div id="med-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
+          <div class="two-col compact-two-col">
+            <div class="field-row">
+              <label for="med-name" class="field-label">Name</label>
+              <input
+                type="text"
+                id="med-name"
+                name="name"
+                required
+                maxlength="80"
+                placeholder="e.g. Vyvanse, Lexapro, Wellbutrin"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+            <div class="field-row">
+              <label for="med-dose" class="field-label">Dose <span class="muted normal-weight">(optional)</span></label>
+              <input
+                type="text"
+                id="med-dose"
+                name="dose"
+                maxlength="60"
+                placeholder="e.g. 15mg"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+          </div>
+          <div class="two-col compact-two-col">
+            <div class="field-row">
+              <label for="med-type" class="field-label">Type</label>
+              <select id="med-type" name="med_type">
+                <option value="stimulant" selected>Stimulant (ADHD)</option>
+                <option value="non_stimulant">Non-stimulant (ADHD)</option>
+                <option value="antidepressant">Antidepressant / Mood</option>
+                <option value="anxiety_sleep">Anxiety / Sleep</option>
+                <option value="supplement">Supplement / Other</option>
+              </select>
+            </div>
+            <div class="field-row">
+              <label for="med-notes" class="field-label">Note <span class="muted normal-weight">(optional)</span></label>
+              <input
+                type="text"
+                id="med-notes"
+                name="notes"
+                maxlength="300"
+                placeholder="e.g. daily AM, as needed, with food"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost" commandfor="med-dialog" command="close"><span>Cancel</span></button>
+        <button
+          type="button"
+          id="med-autofill-run-btn"
+          class="btn btn-primary btn-loadable"
+          data-pane-action="autofill"
+          data-autofill-submit="true"
+          data-loading="false"
+        >
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
             <span>Autofill Fields</span>
-          </button>
-        </div>
-      </div>
-      <div id="edit-med-manual-pane" class="manual-pane">
-        <div id="edit-med-autofill-banner" class="autofill-banner" role="status" aria-live="polite" hidden></div>
-        <div class="two-col compact-two-col">
-          <div class="field-row">
-            <label for="edit-med-name" class="field-label">Name</label>
-            <input
-              type="text"
-              id="edit-med-name"
-              name="name"
-              required
-              maxlength="80"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-          <div class="field-row">
-            <label for="edit-med-dose" class="field-label">Dose</label>
-            <input
-              type="text"
-              id="edit-med-dose"
-              name="dose"
-              maxlength="60"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-        </div>
-        <div class="two-col compact-two-col">
-          <div class="field-row">
-            <label for="edit-med-type" class="field-label">Type</label>
-            <select id="edit-med-type" name="med_type">
-              <option value="stimulant">Stimulant (ADHD)</option>
-              <option value="non_stimulant">Non-stimulant (ADHD)</option>
-              <option value="antidepressant">Antidepressant / Mood</option>
-              <option value="anxiety_sleep">Anxiety / Sleep</option>
-              <option value="supplement">Supplement / Other</option>
-            </select>
-          </div>
-          <div class="field-row">
-            <label for="edit-med-notes" class="field-label">Note</label>
-            <input
-              type="text"
-              id="edit-med-notes"
-              name="notes"
-              maxlength="300"
-              autocomplete="off"
-              data-1p-ignore="true"
-              data-lpignore="true"
-              data-bwignore="true"
-              data-form-type="other"
-            >
-          </div>
-        </div>
-        <div class="modal-foot">
-          <button type="button" class="btn btn-ghost dialog-close-btn">Cancel</button>
-          <button type="submit" class="btn btn-primary">Save</button>
-        </div>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" id="med-submit-btn" class="btn btn-primary" data-pane-action="manual" hidden><span>Add medication</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- MODAL: Keyboard Shortcuts -->
-  <dialog id="shortcuts-dialog" class="modal-dialog shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="modal-head">
-      <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
-      <button type="button" class="btn-icon dialog-close-btn" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="modal-body shortcuts-dialog-body">
-      <dl class="shortcuts-list">
-        <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd><kbd>.</kbd> or <kbd>A</kbd></dt><dd>Toggle AI Advisor</dd></div>
-        <div><dt><kbd>1</kbd>–<kbd>5</kbd></dt><dd>Switch sections</dd></div>
-        <div><dt><kbd>/</kbd></dt><dd>Add note / focus chat</dd></div>
-        <div><dt><kbd>?</kbd></dt><dd>Toggle shortcuts</dd></div>
-        <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-      </dl>
-    </div>
-  </dialog>
+  <tb-toast-host id="toast-host"></tb-toast-host>
 
-  <!-- MODAL: Shared Native Confirmation Dialog (§5.3) -->
-  <dialog id="confirm-dialog" class="suite-dialog" closedby="any" aria-labelledby="confirm-dialog-title">
-    <form method="dialog" autocomplete="off" class="suite-dialog-form">
-      <h1 id="confirm-dialog-title" class="suite-dialog-title">Confirm action</h1>
-      <p id="confirm-dialog-body" class="suite-dialog-body"></p>
-      <div class="suite-dialog-actions">
-        <button id="confirm-dialog-cancel" type="submit" value="cancel" class="btn btn-ghost btn-compact" autofocus>Cancel</button>
-        <button id="confirm-dialog-ok" type="submit" value="confirm" class="btn btn-primary btn-compact">Confirm</button>
-      </div>
-    </form>
-  </dialog>
-
-  <div id="toast-region" class="toast-region no-print" role="region" aria-label="Notifications"></div>
-  <div id="toast-sr" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
-
-  <script type="module" src="/static/app.js?v=19"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

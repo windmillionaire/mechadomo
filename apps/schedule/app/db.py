@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from toolbox_core.proposals import ProposalError, normalize_proposal
+
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 VALID_TIERS = frozenset({"must", "should", "want"})
@@ -308,6 +310,7 @@ class ScheduleDB:
                     payload_json TEXT NOT NULL DEFAULT '{}',
                     status TEXT NOT NULL DEFAULT 'pending',
                     applied_result_json TEXT NOT NULL DEFAULT '{}',
+                    envelope_json TEXT NOT NULL DEFAULT '{}',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -332,6 +335,9 @@ class ScheduleDB:
                     ON usage_events(user_id, created_at DESC);
                 """
             )
+            prop_cols = {row["name"] for row in conn.execute("PRAGMA table_info(advisor_proposals)").fetchall()}
+            if "envelope_json" not in prop_cols:
+                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN envelope_json TEXT NOT NULL DEFAULT '{}'")
 
     # ── Users & Profiles ─────────────────────────────────────────────────────
 
@@ -637,6 +643,28 @@ class ScheduleDB:
             "note": row["note"],
             "updated_at": row["updated_at"],
         }
+
+    def get_day_setting(self, user_id: str, date_iso: str) -> dict[str, Any] | None:
+        clean_date = _clean_date(date_iso)
+        if not clean_date:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM day_settings WHERE user_id = ? AND date = ?",
+                (user_id, clean_date),
+            ).fetchone()
+        return self._day_setting_dict(row) if row else None
+
+    def delete_day_setting(self, user_id: str, date_iso: str) -> bool:
+        clean_date = _clean_date(date_iso)
+        if not clean_date:
+            return False
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM day_settings WHERE user_id = ? AND date = ?",
+                (user_id, clean_date),
+            )
+        return cur.rowcount > 0
 
     def list_day_settings(self, user_id: str, *, start_date: str = "", end_date: str = "") -> dict[str, dict[str, Any]]:
         query = "SELECT * FROM day_settings WHERE user_id = ?"
@@ -961,6 +989,38 @@ class ScheduleDB:
         with self._connect() as conn:
             cur = conn.execute("DELETE FROM tasks WHERE id = ? AND user_id = ?", (task_id, user_id))
         return cur.rowcount > 0
+
+    def restore_task_snapshot(
+        self,
+        user_id: str,
+        task_id: str,
+        snapshot: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        cur = self.get_task(user_id, task_id)
+        if not cur:
+            return None
+        now = utc_now_iso()
+        sdate = _clean_date(snapshot.get("scheduled_date")) if snapshot.get("scheduled_date") is not None else cur["scheduled_date"]
+        slot = _clean_choice(snapshot.get("time_slot"), VALID_SLOTS, cur["time_slot"]) if snapshot.get("time_slot") is not None else cur["time_slot"]
+        est_minutes = _clamp_int(snapshot.get("est_minutes"), 5, 480, cur["est_minutes"]) if snapshot.get("est_minutes") is not None else cur["est_minutes"]
+        tier = _clean_choice(snapshot.get("tier"), VALID_TIERS, cur["tier"]) if snapshot.get("tier") is not None else cur["tier"]
+        status = _clean_choice(snapshot.get("status"), VALID_TASK_STATUSES, cur["status"]) if snapshot.get("status") is not None else cur["status"]
+        sort_order = int(snapshot["sort_order"]) if snapshot.get("sort_order") is not None else cur["sort_order"]
+        rollover_count = max(0, int(snapshot["rollover_count"])) if snapshot.get("rollover_count") is not None else cur["rollover_count"]
+        completed_at = str(snapshot.get("completed_at") or "") if snapshot.get("completed_at") is not None else cur["completed_at"]
+
+        with self._connect() as conn:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET scheduled_date = ?, time_slot = ?, est_minutes = ?, tier = ?, status = ?,
+                    sort_order = ?, rollover_count = ?, completed_at = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (sdate, slot, est_minutes, tier, status, sort_order, rollover_count, completed_at, now, task_id, user_id),
+            )
+            row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return self._task_dict(row) if row else None
 
     def reorder_tasks(
         self,
@@ -1298,16 +1358,27 @@ class ScheduleDB:
         }
 
     def _proposal_dict(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
+        raw_env = _loads_json(row["envelope_json"], {}) if "envelope_json" in keys else {}
+        payload = _loads_json(row["payload_json"], {})
+        applied_result = _loads_json(row["applied_result_json"], {})
+        action = str(raw_env.get("action") or row["action_type"] or "")
+        meta = raw_env.get("meta") if isinstance(raw_env.get("meta"), dict) else {}
+        undo_payload = raw_env.get("undo_payload") if isinstance(raw_env.get("undo_payload"), dict) else {}
         return {
             "id": row["id"],
             "thread_id": row["thread_id"],
             "message_id": row["message_id"],
-            "action_type": row["action_type"],
-            "title": row["title"],
-            "summary": row["summary"],
-            "payload": _loads_json(row["payload_json"], {}),
+            "action": action,
+            "action_type": row["action_type"] or action,
+            "title": str(raw_env.get("title") or row["title"] or action or "Schedule update"),
+            "summary": str(raw_env.get("summary") or row["summary"] or ""),
+            "payload": payload if isinstance(payload, dict) else {},
+            "undo_payload": undo_payload,
             "status": row["status"],
-            "applied_result": _loads_json(row["applied_result_json"], {}),
+            "applied_at": raw_env.get("applied_at"),
+            "meta": dict(meta),
+            "applied_result": applied_result,
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
@@ -1323,21 +1394,63 @@ class ScheduleDB:
         saved: list[dict[str, Any]] = []
         with self._connect() as conn:
             for item in proposals:
-                pid = new_id("prp")
-                action = str(item.get("action_type") or "").strip()
-                title = str(item.get("title") or action or "Schedule update").strip()[:200]
-                summary = str(item.get("summary") or "").strip()[:500]
-                payload = item.get("payload") if isinstance(item.get("payload"), dict) else {}
+                if not isinstance(item, dict):
+                    continue
+                raw = dict(item)
+                if not raw.get("action") and raw.get("action_type"):
+                    raw["action"] = raw["action_type"]
+                try:
+                    env = normalize_proposal(raw)
+                except ProposalError:
+                    action_fallback = str(raw.get("action") or raw.get("action_type") or "").strip()
+                    if not action_fallback:
+                        continue
+                    env = {
+                        "id": str(raw.get("id") or new_id("prp")),
+                        "title": str(raw.get("title") or action_fallback or "Schedule update").strip()[:200],
+                        "action": action_fallback,
+                        "summary": str(raw.get("summary") or "").strip()[:500],
+                        "payload": raw.get("payload") if isinstance(raw.get("payload"), dict) else {},
+                        "undo_payload": {},
+                        "status": "pending",
+                        "applied_at": None,
+                        "meta": dict(raw.get("meta")) if isinstance(raw.get("meta"), dict) else {},
+                    }
+
+                candidate_id = str(env.get("id") or "").strip()
+                if not candidate_id or conn.execute(
+                    "SELECT 1 FROM advisor_proposals WHERE id = ?",
+                    (candidate_id,),
+                ).fetchone():
+                    candidate_id = new_id("prp")
+                env["id"] = candidate_id
+                action = str(env.get("action") or "").strip()
+                title = str(env.get("title") or action or "Schedule update").strip()[:200]
+                summary = str(env.get("summary") or "").strip()[:500]
+                payload = env.get("payload") if isinstance(env.get("payload"), dict) else {}
                 conn.execute(
                     """
                     INSERT INTO advisor_proposals (
                         id, thread_id, message_id, user_id, action_type, title, summary,
-                        payload_json, status, applied_result_json, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', '{}', ?, ?)
+                        payload_json, status, applied_result_json, envelope_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '{}', ?, ?, ?)
                     """,
-                    (pid, thread_id, message_id, user_id, action, title, summary, json.dumps(payload), now, now),
+                    (
+                        candidate_id,
+                        thread_id,
+                        message_id,
+                        user_id,
+                        action,
+                        title,
+                        summary,
+                        json.dumps(payload),
+                        str(env.get("status") or "pending"),
+                        json.dumps(env),
+                        now,
+                        now,
+                    ),
                 )
-                row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (pid,)).fetchone()
+                row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (candidate_id,)).fetchone()
                 if row:
                     saved.append(self._proposal_dict(row))
         return saved
@@ -1350,6 +1463,40 @@ class ScheduleDB:
             ).fetchone()
         return self._proposal_dict(row) if row else None
 
+    def save_proposal_envelope(
+        self,
+        user_id: str,
+        proposal_id: str,
+        envelope: dict[str, Any],
+        applied_result: dict[str, Any] | None = None,
+    ) -> dict[str, Any] | None:
+        now = utc_now_iso()
+        with self._connect() as conn:
+            existing = conn.execute(
+                "SELECT * FROM advisor_proposals WHERE id = ? AND user_id = ?",
+                (proposal_id, user_id),
+            ).fetchone()
+            if not existing:
+                return None
+            clean_env = dict(envelope)
+            clean_env["id"] = proposal_id
+            status = str(clean_env.get("status") or existing["status"])
+            result_json = (
+                json.dumps(applied_result)
+                if applied_result is not None
+                else existing["applied_result_json"]
+            )
+            conn.execute(
+                """
+                UPDATE advisor_proposals
+                SET status = ?, applied_result_json = ?, envelope_json = ?, updated_at = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (status, result_json, json.dumps(clean_env), now, proposal_id, user_id),
+            )
+            row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (proposal_id,)).fetchone()
+        return self._proposal_dict(row) if row else None
+
     def mark_proposal(
         self,
         user_id: str,
@@ -1359,16 +1506,29 @@ class ScheduleDB:
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
         with self._connect() as conn:
-            cur = conn.execute(
+            existing = conn.execute(
+                "SELECT * FROM advisor_proposals WHERE id = ? AND user_id = ?",
+                (proposal_id, user_id),
+            ).fetchone()
+            if not existing:
+                return None
+            env = _loads_json(existing["envelope_json"], {}) if "envelope_json" in set(existing.keys()) else {}
+            if not isinstance(env, dict):
+                env = {}
+            env["id"] = proposal_id
+            env["status"] = status
+            env.setdefault("action", existing["action_type"])
+            env.setdefault("title", existing["title"])
+            env.setdefault("summary", existing["summary"])
+            env.setdefault("payload", _loads_json(existing["payload_json"], {}))
+            conn.execute(
                 """
                 UPDATE advisor_proposals
-                SET status = ?, applied_result_json = ?, updated_at = ?
+                SET status = ?, applied_result_json = ?, envelope_json = ?, updated_at = ?
                 WHERE id = ? AND user_id = ?
                 """,
-                (status, json.dumps(result or {}), now, proposal_id, user_id),
+                (status, json.dumps(result or {}), json.dumps(env), now, proposal_id, user_id),
             )
-            if cur.rowcount == 0:
-                return None
             row = conn.execute("SELECT * FROM advisor_proposals WHERE id = ?", (proposal_id,)).fetchone()
         return self._proposal_dict(row) if row else None
 

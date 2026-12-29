@@ -11,11 +11,42 @@ import xml.etree.ElementTree as ET
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import numpy as np
-
 from app.db import Database, utc_now
 from app.privacy import is_cusip_symbol
 from app.tz import today_in_tz
+
+try:
+    import numpy as np
+except ImportError:  # pragma: no cover
+    np = None  # type: ignore[assignment]
+
+
+def _weekly_vol_and_drawdown(ret_vals: list[float]) -> tuple[float, float]:
+    """Compute annualized volatility (%) and max drawdown (%) from weekly simple returns."""
+    if np is not None:
+        arr = np.array(ret_vals, dtype=float)
+        annual_vol = round(float(np.std(arr, ddof=1) * math.sqrt(52.0) * 100.0), 2)
+        cum = (1.0 + arr).cumprod()
+        peak = np.maximum.accumulate(cum)
+        dd = (cum / peak) - 1.0
+        max_dd = round(float(np.min(dd) * 100.0), 2)
+        return annual_vol, max_dd
+
+    n = len(ret_vals)
+    mean = sum(ret_vals) / n
+    var = sum((r - mean) ** 2 for r in ret_vals) / (n - 1)
+    annual_vol = round(math.sqrt(var) * math.sqrt(52.0) * 100.0, 2)
+    cum_val = 1.0
+    peak_val: float | None = None
+    min_dd = 0.0
+    for r in ret_vals:
+        cum_val *= 1.0 + r
+        if peak_val is None or cum_val > peak_val:
+            peak_val = cum_val
+        dd_val = (cum_val / peak_val) - 1.0
+        if dd_val < min_dd:
+            min_dd = dd_val
+    return annual_vol, round(min_dd * 100.0, 2)
 
 US_MARKET_TZ = "America/New_York"
 
@@ -425,17 +456,13 @@ class MarketDataService:
                             else:
                                 quote_price = round(closes[-1][1], 4)
                         if need_meta and len(closes) >= 12:
-                            px_arr = np.array([c[1] for c in closes], dtype=float)
-                            ret_arr = (px_arr[1:] / px_arr[:-1]) - 1.0
-                            if len(ret_arr) >= 8:
-                                annual_vol_pct = round(float(np.std(ret_arr, ddof=1) * math.sqrt(52.0) * 100.0), 2)
-                                cum = (1.0 + ret_arr).cumprod()
-                                peak = np.maximum.accumulate(cum)
-                                dd = (cum / peak) - 1.0
-                                max_drawdown_pct = round(float(np.min(dd) * 100.0), 2)
+                            px_vals = [float(c[1]) for c in closes]
+                            ret_vals = [(px_vals[i + 1] / px_vals[i]) - 1.0 for i in range(len(px_vals) - 1)]
+                            if len(ret_vals) >= 8:
+                                annual_vol_pct, max_drawdown_pct = _weekly_vol_and_drawdown(ret_vals)
                                 returns = [
                                     {"d": closes[i + 1][0], "r": round(float(val), 6)}
-                                    for i, val in enumerate(ret_arr)
+                                    for i, val in enumerate(ret_vals)
                                     if math.isfinite(float(val))
                                 ][-156:]
             except Exception as exc:
@@ -646,13 +673,9 @@ class MarketDataService:
                             if math.isfinite(last_c) and last_c > 0:
                                 quote_price = round(last_c, 4)
                         rets = closes.pct_change().dropna()
-                        arr = rets.to_numpy(dtype=float)
-                        if len(arr) >= 8:
-                            annual_vol_pct = round(float(np.std(arr, ddof=1) * math.sqrt(52.0) * 100.0), 2)
-                            cum = (1.0 + arr).cumprod()
-                            peak = np.maximum.accumulate(cum)
-                            dd = (cum / peak) - 1.0
-                            max_drawdown_pct = round(float(np.min(dd) * 100.0), 2)
+                        ret_vals = [float(v) for v in rets.tolist()]
+                        if len(ret_vals) >= 8:
+                            annual_vol_pct, max_drawdown_pct = _weekly_vol_and_drawdown(ret_vals)
                             returns = [
                                 {"d": idx.strftime("%Y-%m-%d"), "r": round(float(val), 6)}
                                 for idx, val in rets.items()

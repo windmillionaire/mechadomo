@@ -312,9 +312,10 @@ def test_streaming_proposal_sanitizer_zero_leak() -> None:
 def test_auth_suite_switcher_and_barcelona_starter_seeding(tmp_path: Path) -> None:
     settings = _make_settings(tmp_path)
     anon = TestClient(create_language_app(settings))
-    anon_me = anon.get("/api/auth/me").json()
-    assert anon_me["authenticated"] is False
-    assert "suite" not in anon_me
+    for auth_path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        resp = anon.get(auth_path)
+        assert resp.status_code == 401
+        assert "suite" not in resp.text
 
     client, _, _ = _signed_in_client(tmp_path)
     assert client.get("/healthz").json()["ok"] is True
@@ -872,6 +873,225 @@ def test_multimodal_cards_and_drills_extract_endpoints(tmp_path: Path, monkeypat
     assert r_bad_mime_keyed.status_code == 400
     assert client.post("/api/cards/extract", data={"text": "   "}).status_code == 400
     assert client.post("/api/drills/extract", data={"text": "   "}).status_code == 400
+
+
+def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> None:
+    import re
+
+    from app.agent_runner import LanguageAgentRunner
+    from toolbox_core.agent_runner import ToolboxAgentRunner
+
+    settings = _make_settings(tmp_path)
+    runner = LanguageAgentRunner(settings)
+    assert isinstance(runner, ToolboxAgentRunner)
+    assert runner.enable_feedback is True
+    assert runner.inject_custom_prompt is True
+    assert runner.write_manifest is True
+    assert runner.proposal_fence_tag == "language-proposal"
+
+    client, _, _ = _signed_in_client(tmp_path)
+
+    # 1. Index HTML wires /_toolbox/ui/v/<hash>/, importmap, Ochre Bronze accent, and versioned /static/v/
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    html_text = index_resp.text
+    assert "/_toolbox/ui/v/" in html_text
+    assert '<script type="importmap">' in html_text
+    assert '"toolbox-ui"' in html_text
+    assert "#8f510c" in html_text
+    assert "?v=" not in html_text
+
+    ui_match = re.search(r'/_toolbox/ui/v/([0-9a-f]+)/tokens\.css', html_text)
+    assert ui_match is not None
+    ui_hash = ui_match.group(1)
+
+    for asset in ("ui.js", "icons.svg", "tokens.css", "components.css", "advisor.css"):
+        r = client.get(f"/_toolbox/ui/v/{ui_hash}/{asset}")
+        assert r.status_code == 200
+        assert "immutable" in r.headers.get("cache-control", "")
+
+    static_match = re.search(r'/static/v/([0-9a-f]+)/styles\.css', html_text)
+    assert static_match is not None
+    r_css = client.get(static_match.group(0))
+    assert r_css.status_code == 200
+    assert "immutable" in r_css.headers.get("cache-control", "")
+
+    # 2. Service worker imports sw-runtime.js (Wake-Portal 530/opaqueredirect) + audio cache + CLEAR_USER_CACHES
+    sw = client.get("/sw.js")
+    assert sw.status_code == 200
+    assert sw.headers.get("service-worker-allowed") == "/"
+    assert "no-cache" in sw.headers.get("cache-control", "")
+    assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in sw.text
+    assert "language-data-audio-v1" in sw.text
+    sw_rt = client.get(f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js")
+    assert sw_rt.status_code == 200
+    assert "530" in sw_rt.text
+    assert "opaqueredirect" in sw_rt.text
+    assert "CLEAR_USER_CACHES" in sw_rt.text
+
+    # 3. Authenticated /api/bootstrap, /api/me, and /api/auth/me all expose canonical envelope + profile
+    for path in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        r = client.get(path)
+        assert r.status_code == 200
+        body = r.json()
+        assert body["authenticated"] is True
+        assert body["user"]["email"] == "learner@example.com"
+        assert body["profile"]["preset_key"] == "barcelona_from_mx"
+        assert "suite" in body
+
+
+class _MultiProposalRunner:
+    async def cancel(self, scope_key: str) -> bool:
+        return True
+
+    async def run_turn(self, **kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        content = (
+            "Here is your personalized study bundle:\n\n"
+            "```language-proposal\n"
+            + json.dumps(
+                {
+                    "action": "add_cards",
+                    "title": "Add 2 Gràcia Cards",
+                    "summary": "Ordering vermut and café.",
+                    "payload": {
+                        "cards": [
+                            {
+                                "deck": "Undo Test Deck",
+                                "card_type": "speak",
+                                "front": "Order vermut",
+                                "back": "¿Me pones un vermut de la casa?",
+                                "voice_dialect": "es-MX",
+                            }
+                        ]
+                    },
+                }
+            )
+            + "\n```\n\n"
+            "```language-proposal\n"
+            + json.dumps(
+                {
+                    "action": "add_speak_drill",
+                    "title": "Vermut Bar Drill",
+                    "summary": "Quick tap-R drill.",
+                    "payload": {
+                        "title": "Undoable Tap-R Drill",
+                        "category": "minimal_pairs",
+                        "difficulty": "B1",
+                        "prompt": "Say 'pero' vs 'perro' clearly.",
+                        "target_phrase": "Pero el perro corre rápido.",
+                    },
+                }
+            )
+            + "\n```\n\n"
+            "```language-proposal\n"
+            + json.dumps(
+                {
+                    "action": "update_profile",
+                    "title": "Raise Level to B2",
+                    "summary": "Bump CEFR target.",
+                    "payload": {"cefr_level": "B2", "daily_new_limit": 20},
+                }
+            )
+            + "\n```"
+        )
+        yield {"type": "delta", "content": content}
+        yield {
+            "type": "done",
+            "content": content,
+            "conversation_id": "conv-multi-1",
+            "usage": {"input_tokens": 100, "output_tokens": 100, "cached_tokens": 0},
+            "steps": [{"tool": "read_profile", "label": "Read profile", "duration": 0.2}],
+            "model": "gemini-4-neon-medium",
+            "auth_mode": "api_key",
+            "duration_seconds": 0.8,
+        }
+
+
+def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) -> None:
+    import time
+
+    settings = _make_settings(tmp_path)
+    app = create_language_app(
+        settings,
+        audio_coach=_FakeAudioCoach(settings),
+        tts_client=_FakeTTS(settings),
+        youtube_curator=_FakeYouTube(settings),
+        runner=_MultiProposalRunner(),  # type: ignore[arg-type]
+        proposal_undo_window_seconds=10.0,
+    )
+    client = TestClient(app)
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    tid = client.get("/api/tutor/threads").json()["threads"][0]["id"]
+    with client.stream("POST", f"/api/tutor/threads/{tid}/stream", json={"message": "Build bundle"}) as resp:
+        assert resp.status_code == 200
+        _ = "".join(resp.iter_text())
+
+    msgs = client.get(f"/api/tutor/threads/{tid}/messages").json()["messages"]
+    assistant = next(m for m in msgs if m["role"] == "assistant")
+    props = assistant["proposals"]
+    assert len(props) == 3
+    assert all(p.get("title") for p in props)
+
+    # Batch-apply first 2 proposals (add_cards + add_speak_drill) and dismiss the 3rd
+    batch = client.post(
+        "/api/tutor/proposals/batch-apply",
+        json={"message_id": assistant["id"], "proposal_ids": [props[0]["id"], props[1]["id"]]},
+    )
+    assert batch.status_code == 200
+    assert batch.json()["count"] == 2
+    assert any(c["deck"] == "Undo Test Deck" for c in client.get("/api/cards").json()["cards"])
+    assert any(d["title"] == "Undoable Tap-R Drill" for d in client.get("/api/speak/drills").json()["drills"])
+
+    # Undo both applied proposals within the 10-second window
+    u0 = client.post(f"/api/tutor/proposals/{props[0]['id']}/undo")
+    assert u0.status_code == 200
+    assert u0.json()["proposal"]["status"] == "undone"
+    assert not any(c["deck"] == "Undo Test Deck" for c in client.get("/api/cards").json()["cards"])
+
+    u1 = client.post(f"/api/tutor/proposals/{props[1]['id']}/undo")
+    assert u1.status_code == 200
+    assert u1.json()["proposal"]["status"] == "undone"
+    assert not any(d["title"] == "Undoable Tap-R Drill" for d in client.get("/api/speak/drills").json()["drills"])
+
+    # Batch-dismiss the 3rd proposal
+    dis = client.post(
+        "/api/tutor/proposals/dismiss",
+        json={"message_id": assistant["id"], "proposal_ids": [props[2]["id"]]},
+    )
+    assert dis.status_code == 200
+    assert dis.json()["count"] == 1
+
+    # Expired undo window returns 409 Conflict
+    exp_settings = _make_settings(tmp_path / "expired")
+    exp_app = create_language_app(
+        exp_settings,
+        audio_coach=_FakeAudioCoach(exp_settings),
+        tts_client=_FakeTTS(exp_settings),
+        youtube_curator=_FakeYouTube(exp_settings),
+        runner=_MultiProposalRunner(),  # type: ignore[arg-type]
+        proposal_undo_window_seconds=0.01,
+    )
+    exp_client = TestClient(exp_app)
+    assert exp_client.post("/api/auth/dev-login").status_code == 200
+    exp_tid = exp_client.get("/api/tutor/threads").json()["threads"][0]["id"]
+    with exp_client.stream("POST", f"/api/tutor/threads/{exp_tid}/stream", json={"message": "Update"}) as resp:
+        assert resp.status_code == 200
+        _ = "".join(resp.iter_text())
+    exp_msg = next(
+        m for m in exp_client.get(f"/api/tutor/threads/{exp_tid}/messages").json()["messages"] if m["role"] == "assistant"
+    )
+    upd_prop = next(p for p in exp_msg["proposals"] if p["action"] == "update_profile")
+    ap = exp_client.post(
+        "/api/tutor/proposals/apply",
+        json={"message_id": exp_msg["id"], "proposal_id": upd_prop["id"]},
+    )
+    assert ap.status_code == 200
+    assert exp_client.get("/api/bootstrap").json()["profile"]["cefr_level"] == "B2"
+    time.sleep(0.05)
+    expired_undo = exp_client.post(f"/api/tutor/proposals/{upd_prop['id']}/undo")
+    assert expired_undo.status_code == 409
+
 
 
 

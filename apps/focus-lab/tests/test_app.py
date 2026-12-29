@@ -96,14 +96,29 @@ def test_health_pwa_and_unauth_guards(tmp_path: Path) -> None:
     client = TestClient(app)
 
     assert client.get("/healthz").json() == {"ok": True}
-    assert client.get("/").status_code == 200
+    index_resp = client.get("/")
+    assert index_resp.status_code == 200
+    assert "/_toolbox/ui/v/" in index_resp.text
+    assert 'type="importmap"' in index_resp.text
+    assert "/static/v/" in index_resp.text
+    assert "?v=" not in index_resp.text
+
     assert client.get("/manifest.json").status_code == 200
     sw = client.get("/sw.js")
     assert sw.status_code == 200
     assert sw.headers.get("service-worker-allowed") == "/"
+    assert "530" in sw.text or "sw-runtime.js" in sw.text
+    assert "X-Focus-Offline-Cache" in sw.text
 
-    me = client.get("/api/auth/me").json()
-    assert me["authenticated"] is False
+    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        r = client.get(endpoint)
+        assert r.status_code == 401
+        assert "suite" not in r.text
+
+    pub = client.get("/api/public-config")
+    assert pub.status_code == 200
+    assert pub.json()["app_key"] == "focus"
+    assert "suite" not in pub.json()
     assert client.get("/api/dashboard").status_code == 401
 
 
@@ -571,15 +586,19 @@ def test_suite_apps_for_user_and_auth_me_exposure(tmp_path: Path) -> None:
     assert [a["key"] for a in admin_suite["suite_apps"]] == ["portfolio", "health", "focus"]
     assert admin_suite["is_admin"] is True
 
-    # Endpoint wiring: unauthenticated /api/auth/me MUST NOT expose suite; authenticated DOES
+    # Endpoint wiring: unauthenticated /api/bootstrap, /api/me & /api/auth/me return strict 401 (no suite leak)
     cfg = _make_settings(tmp_path, allowlist_file=al_dir / "focus.json")
     app = create_focus_app(cfg)
     client = TestClient(app)
 
-    unauth_me = client.get("/api/auth/me").json()
-    assert unauth_me["authenticated"] is False
-    assert unauth_me["config"]["has_wake_hub"] is True
-    assert "suite" not in unauth_me
+    for endpoint in ("/api/bootstrap", "/api/me", "/api/auth/me"):
+        unauth_r = client.get(endpoint)
+        assert unauth_r.status_code == 401
+        assert "suite" not in unauth_r.text
+
+    pub = client.get("/api/public-config").json()
+    assert pub["has_wake_hub"] is True
+    assert "suite" not in pub
 
     dev_res = client.post("/api/auth/dev-login").json()
     assert [a["key"] for a in dev_res["suite"]["suite_apps"]] == ["portfolio", "health", "focus"]
@@ -2446,23 +2465,214 @@ def test_multimodal_extract_endpoints_and_canonical_svg_close_buttons(tmp_path: 
     assert r_503.status_code == 503
     assert "GEMINI_API_KEY" in r_503.json()["detail"]
 
-    # 4. Canonical SVG close-button audit, cache-busting, Autofill toggles, and untouched #pulse-form
+    # 4. Canonical SVG close-button audit, content-hashed assets, unified Autofill toggles, and untouched #pulse-form
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     assert audit_close_button_glyphs(static_dir) == []
+    assert not (static_dir / "sw.js").exists()
+    assert not (static_dir / "markdown.js").exists()
+    assert not (static_dir / "offline_queue.js").exists()
     html = (static_dir / "index.html").read_text(encoding="utf-8")
     css = (static_dir / "styles.css").read_text(encoding="utf-8")
     app_js = (static_dir / "app.js").read_text(encoding="utf-8")
-    sw_js = (static_dir / "sw.js").read_text(encoding="utf-8")
 
     assert "btn btn-icon icon-btn" not in html
-    assert ".btn-chip-close" in css
-    assert 'id="add-med-mode-toggle"' in html
-    assert 'id="edit-med-mode-toggle"' in html
+    assert "@layer app" in css
+    assert 'id="med-mode-toggle"' in html
     assert 'id="exp-mode-toggle"' in html
     assert 'id="pulse-form"' in html
-    assert '/static/styles.css?v=19"' in html
-    assert '/static/app.js?v=19"' in html
-    assert 'from "/static/charts.js?v=17"' in app_js
-    assert 'SHELL_CACHE = "focus-lab-shell-v20"' in sw_js
-    for asset in ('"/static/styles.css?v=19"', '"/static/charts.js?v=17"', '"/static/app.js?v=19"'):
-        assert asset in sw_js
+    assert "<!-- TOOLBOX_UI_HEAD -->" in html
+    assert 'href="/static/styles.css"' in html
+    assert 'src="/static/app.js"' in html
+    assert 'from "./charts.js"' in app_js
+    assert "?v=" not in html
+    assert "?v=" not in app_js
+
+    sw_resp = client.get("/sw.js")
+    assert sw_resp.status_code == 200
+    assert "/static/v/" in sw_resp.text
+    assert "/_toolbox/ui/v/" in sw_resp.text
+
+
+def test_shared_ui_chassis_versioned_static_and_etag_caching(tmp_path: Path) -> None:
+    import re
+
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg)
+    client = TestClient(app)
+
+    html = client.get("/").text
+    ui_match = re.search(r'"(/_toolbox/ui/v/[a-f0-9]+/ui\.js)"', html)
+    assert ui_match, "Expected importmap entry for shared toolbox-ui/ui.js"
+    ui_resp = client.get(ui_match.group(1))
+    assert ui_resp.status_code == 200
+    assert "immutable" in (ui_resp.headers.get("cache-control") or "")
+
+    app_js_match = re.search(r'src="(/static/v/[a-f0-9]+/app\.js)"', html)
+    assert app_js_match, "Expected content-hashed /static/v/<hash>/app.js"
+    js_resp = client.get(app_js_match.group(1))
+    assert js_resp.status_code == 200
+    assert "immutable" in (js_resp.headers.get("cache-control") or "")
+    etag = js_resp.headers.get("etag")
+    assert etag
+    not_mod = client.get(app_js_match.group(1), headers={"If-None-Match": etag})
+    assert not_mod.status_code == 304
+
+
+def test_proposal_canonical_apply_batch_dismiss_and_10s_compensating_undo(tmp_path: Path) -> None:
+    import time
+
+    reply = (
+        "Here are four adjustments you can test.\n\n"
+        + "```focus-proposal\n"
+        + json.dumps(
+            {
+                "title": "Start morning walk",
+                "action": "start_experiment",
+                "summary": "7-day morning walk experiment.",
+                "payload": {
+                    "title": "Morning walk",
+                    "rule_text": "Walk 10 minutes before desk work.",
+                    "goal": "focus",
+                    "effort": "low",
+                    "target_days": 7,
+                },
+            }
+        )
+        + "\n```\n\n```focus-proposal\n"
+        + json.dumps(
+            {
+                "title": "Merge exercise tags",
+                "action": "manage_tags",
+                "summary": "Fold Moved + typo into Exercised.",
+                "payload": {
+                    "merge": [{"from_slugs": ["moved", "excercised"], "into_slug": "exercise", "into_label": "Exercised"}],
+                },
+            }
+        )
+        + "\n```\n\n```focus-proposal\n"
+        + json.dumps(
+            {
+                "title": "Rename Focus bar",
+                "action": "update_facets",
+                "summary": "Use Foggy / Meh / Sharp.",
+                "payload": {
+                    "facets": {"focus": {"label": "Clarity", "options": {"1": "Foggy", "2": "Meh", "3": "Sharp"}}},
+                    "continuity": "mapped",
+                },
+            }
+        )
+        + "\n```\n\n```focus-proposal\n"
+        + json.dumps(
+            {
+                "title": "Save evening tea idea",
+                "action": "add_catalog_idea",
+                "summary": "Save herbal tea wind-down idea for later.",
+                "payload": {
+                    "title": "Herbal tea wind-down",
+                    "rule_text": "Make tea at 9pm.",
+                    "goal": "sleep",
+                    "effort": "low",
+                },
+            }
+        )
+        + "\n```"
+    )
+    cfg = _make_settings(tmp_path)
+    app = create_focus_app(cfg, coach_runner=FakeCoachRunner(reply), proposal_undo_window_seconds=10.0)
+    client = TestClient(app)
+    _login_as(client, cfg, "admin@example.com")
+
+    # Seed typo tag + pulse to verify manage_tags undo restores pulse history too
+    client.post("/api/tags", json={"label": "Excercised", "category": "context"})
+    p = client.post(
+        "/api/pulses",
+        json={"local_date": "2026-12-24", "time_label": "09:00", "focus": 3, "tags": ["excercised"]},
+    ).json()["pulse"]
+
+    th = client.post("/api/advisor/threads", json={"title": "Undo test"}).json()["thread"]
+    resp = client.post(
+        f"/api/advisor/threads/{th['id']}/chat",
+        json={"message": "Help tune my setup", "today": "2026-12-24"},
+    )
+    assert resp.status_code == 200
+    events = [json.loads(line[5:].strip()) for line in resp.text.splitlines() if line.startswith("data:")]
+    done_ev = next(e for e in events if e["type"] == "done")
+    props = done_ev["proposals"]
+    assert len(props) == 4
+    by_action = {pr["action"]: pr for pr in props}
+
+    # 1. Batch-apply start_experiment + manage_tags + update_facets
+    batch = client.post(
+        "/api/advisor/proposals/batch-apply",
+        json={
+            "proposal_ids": [
+                by_action["start_experiment"]["id"],
+                by_action["manage_tags"]["id"],
+                by_action["update_facets"]["id"],
+            ]
+        },
+    )
+    assert batch.status_code == 200
+    bjson = batch.json()
+    assert bjson["applied_count"] == 3
+    assert bjson["failed_count"] == 0
+
+    assert any(e["title"] == "Morning walk" for e in client.get("/api/experiments").json()["experiments"])
+    assert client.get("/api/facets").json()["facet_config"]["facets"]["focus"]["label"] == "Clarity"
+    pulses_after_merge = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
+    assert "exercised" in pulses_after_merge[0]["tags"]
+
+    # 2. Compensating Undo on all 3 restores experiments, facets, AND pre-merge pulse tags!
+    for act_name in ("start_experiment", "manage_tags", "update_facets"):
+        u = client.post(f"/api/advisor/proposals/{by_action[act_name]['id']}/undo")
+        assert u.status_code == 200, u.text
+        assert u.json()["proposal"]["status"] == "undone"
+
+    assert not any(e["title"] == "Morning walk" for e in client.get("/api/experiments").json()["experiments"])
+    assert client.get("/api/facets").json()["facet_config"]["facets"]["focus"]["label"] == "Focus"
+    pulses_after_undo = client.get("/api/pulses?date=2026-12-24").json()["pulses"]
+    assert pulses_after_undo[0]["id"] == p["id"]
+    assert "excercised" in pulses_after_undo[0]["tags"]
+    assert "exercised" not in pulses_after_undo[0]["tags"]
+
+    # 3. Dismiss remaining proposal via canonical /api/advisor/proposals/dismiss
+    dis = client.post(
+        "/api/advisor/proposals/dismiss",
+        json={"proposal_id": by_action["add_catalog_idea"]["id"]},
+    )
+    assert dis.status_code == 200
+    assert dis.json()["count"] == 1
+    assert dis.json()["dismissed"][0]["status"] == "dismissed"
+
+    # 4. Apply add_catalog_idea + graduate_experiment and verify Undo expiry returns HTTP 409
+    short_cfg = _make_settings(tmp_path / "short_undo")
+    short_reply = (
+        "Saving idea.\n\n```focus-proposal\n"
+        + json.dumps(
+            {
+                "title": "Box breathing",
+                "action": "add_catalog_idea",
+                "summary": "2-minute breathing reset.",
+                "payload": {"title": "Box breathing", "rule_text": "4-4-4-4 breathing", "goal": "mood"},
+            }
+        )
+        + "\n```"
+    )
+    short_app = create_focus_app(
+        short_cfg,
+        coach_runner=FakeCoachRunner(short_reply),
+        proposal_undo_window_seconds=0.05,
+    )
+    sc = TestClient(short_app)
+    _login_as(sc, short_cfg, "admin@example.com")
+    th2 = sc.post("/api/advisor/threads", json={"title": "Expiry"}).json()["thread"]
+    r2 = sc.post(f"/api/advisor/threads/{th2['id']}/chat", json={"message": "Save idea", "today": "2026-12-24"})
+    evs2 = [json.loads(line[5:].strip()) for line in r2.text.splitlines() if line.startswith("data:")]
+    pr_idea = next(e for e in evs2 if e["type"] == "done")["proposals"][0]
+
+    ap = sc.post("/api/advisor/apply-proposal", json={"proposal_id": pr_idea["id"]})
+    assert ap.status_code == 200
+    assert ap.json()["undoable"] is True
+    time.sleep(0.08)
+    expired = sc.post(f"/api/advisor/proposals/{pr_idea['id']}/undo")
+    assert expired.status_code == 409

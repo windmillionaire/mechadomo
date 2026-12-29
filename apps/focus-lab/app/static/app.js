@@ -1,34 +1,61 @@
-import { makeUiIcon, renderPostDoseChart, renderTrendChart } from "/static/charts.js?v=17";
-import { renderMarkdown } from "/static/markdown.js?v=15";
+import { renderPostDoseChart, renderTrendChart } from "./charts.js";
 import {
+  ariaNotify,
+  attachAutofillPane,
+  attachBackdropDismiss,
   checkServerAwake,
-  clearOfflineActions,
-  enqueueOfflineAction,
-  listOfflineActions,
-  removeOfflineActions,
-} from "/static/offline_queue.js?v=15";
+  closeDialog,
+  confirmDialog,
+  copyText,
+  createOfflineQueue,
+  disableAutofill,
+  fetchBootstrap,
+  flashAutofilled,
+  flushPendingUndoCommits,
+  initAdvisorDrawer,
+  initChatAutoScroll,
+  initChatComposer,
+  initGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  makeUiIcon,
+  openDialog,
+  purgeOnSignOut,
+  renderLiveActivity,
+  renderMarkdown,
+  renderProposalBatchBar,
+  renderProposalCard,
+  renderTurnFooter,
+  sanitizeStreamingProposals,
+  showToast as tbShowToast,
+  syncPendingProposalPlaceholder,
+  tbIcon,
+} from "toolbox-ui";
 
 const $ = (id) => document.getElementById(id);
 
-const NO_AUTOFILL_ATTRS = Object.freeze({
-  autocomplete: "off",
-  "data-1p-ignore": "true",
-  "data-lpignore": "true",
-  "data-bwignore": "true",
-  "data-form-type": "other",
-});
+const offlineQueue = createOfflineQueue("focus-lab-offline-v1", "pending_actions");
+const enqueueOfflineAction = (kind, payload, clientId = "") =>
+  offlineQueue.enqueue(kind, payload, clientId);
+const listOfflineActions = () => offlineQueue.list();
+const removeOfflineActions = (ids) => offlineQueue.remove(ids);
 
-function disableAutofill(el) {
-  if (!el) return el;
-  const tag = el.tagName?.toLowerCase();
-  if (tag === "form") {
-    el.setAttribute("autocomplete", "off");
-  } else if (tag === "input" || tag === "textarea") {
-    for (const [k, v] of Object.entries(NO_AUTOFILL_ATTRS)) {
-      el.setAttribute(k, v);
-    }
+function setCountPill(el, count) {
+  if (!el) return;
+  const span = el.querySelector("span");
+  if (span) span.textContent = String(count);
+  else el.textContent = String(count);
+}
+
+function setBtnLabel(btn, text, { icon = "" } = {}) {
+  if (!btn) return;
+  const span = document.createElement("span");
+  span.textContent = String(text);
+  if (icon) {
+    btn.replaceChildren(tbIcon(icon, "sm"), span);
+  } else {
+    btn.replaceChildren(span);
   }
-  return el;
 }
 
 function isTypingTarget(el) {
@@ -548,10 +575,11 @@ const state = {
 };
 
 let advisorPaneCtl = null;
+let advisorResizerCtl = null;
+let shortcutsCtl = null;
+let googleSignInCtl = null;
 let composerCtl = null;
 let activeStreamAbort = null;
-let _activeToastDismiss = null;
-let _pendingPagehideCommit = null;
 let _timelineFetchSeq = 0;
 let _doseTimerInterval = null;
 
@@ -576,165 +604,19 @@ function startDoseRefreshTimer() {
   }, 60_000);
 }
 
-function announceToast(message, hasAction) {
-  const text = hasAction ? `${message}. Actions available.` : message;
-  if (typeof document.ariaNotify === "function") {
-    document.ariaNotify(text, { priority: "normal" });
-    return;
+function showToast(message, opts = {}) {
+  const mapped = { ...opts };
+  if (mapped.tone === "info") mapped.tone = "accent";
+  if (typeof mapped.onUndo === "function" && !mapped.undoLabel) {
+    mapped.undoLabel = "Undo";
   }
-  const sr = document.getElementById("toast-sr");
-  if (!sr) return;
-  sr.textContent = "";
-  window.setTimeout(() => { sr.textContent = text; }, 20);
-}
-
-function showToast(
-  message,
-  { undoLabel = "Undo", onUndo = null, onCommit = null, durationMs = 5000, tone = "info" } = {},
-) {
-  const region = document.getElementById("toast-region");
-  if (!region) return;
-
-  // Defer if a modal dialog is open so the toast is not lost behind inertness
-  const openModal = document.querySelector("dialog:modal");
-  if (openModal && typeof onCommit !== "function") {
-    openModal.addEventListener(
-      "close",
-      () => showToast(message, { undoLabel, onUndo, onCommit, durationMs, tone }),
-      { once: true },
-    );
-    return;
-  }
-
-  if (_activeToastDismiss) _activeToastDismiss({ commitPending: true });
-
-  const priorFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-  const toast = document.createElement("div");
-  toast.className = "toast-item";
-  toast.dataset.tone = tone;
-  toast.setAttribute("popover", "manual");
-
-  const msgSpan = document.createElement("span");
-  msgSpan.className = "toast-msg";
-  msgSpan.textContent = message;
-  toast.append(msgSpan);
-
-  let remaining = durationMs;
-  let startedAt = Date.now();
-  let timer = null;
-  let closed = false;
-  let committedOrUndone = false;
-
-  const runCommit = () => {
-    if (committedOrUndone) return;
-    committedOrUndone = true;
-    if (_pendingPagehideCommit === runCommit) _pendingPagehideCommit = null;
-    if (typeof onCommit === "function") {
-      Promise.resolve(onCommit()).catch(() => {});
-    }
-  };
-
-  if (typeof onCommit === "function") {
-    _pendingPagehideCommit = runCommit;
-  }
-
-  const dismiss = ({ restoreFocus = false, commitPending = true } = {}) => {
-    if (closed) return;
-    closed = true;
-    window.clearTimeout(timer);
-    const hadFocus = toast.contains(document.activeElement);
-    try { toast.hidePopover?.(); } catch { /* ignore */ }
-    toast.classList.remove(":popover-open");
-    toast.remove();
-    if (_activeToastDismiss === dismiss) _activeToastDismiss = null;
-    if (commitPending) runCommit();
-    if ((restoreFocus || hadFocus) && priorFocus?.isConnected) priorFocus.focus();
-  };
-
-  if (typeof onUndo === "function") {
-    const undoBtn = document.createElement("button");
-    undoBtn.type = "button";
-    undoBtn.className = "toast-undo-btn";
-    undoBtn.textContent = undoLabel;
-    undoBtn.addEventListener("click", async () => {
-      committedOrUndone = true;
-      if (_pendingPagehideCommit === runCommit) _pendingPagehideCommit = null;
-      dismiss({ restoreFocus: true, commitPending: false });
-      await onUndo();
-    });
-    toast.append(undoBtn);
-  }
-
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "btn-icon btn-icon-ghost";
-  closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.append(makeUiIcon("close"));
-  closeBtn.addEventListener("click", () => dismiss({ restoreFocus: true, commitPending: true }));
-  toast.append(closeBtn);
-
-  const startTimer = () => {
-    if (closed || remaining <= 0) return;
-    startedAt = Date.now();
-    timer = window.setTimeout(() => dismiss({ commitPending: true }), remaining);
-  };
-  const pauseTimer = () => {
-    if (timer === null) return;
-    window.clearTimeout(timer);
-    timer = null;
-    remaining = Math.max(400, remaining - (Date.now() - startedAt));
-  };
-
-  toast.addEventListener("pointerenter", pauseTimer);
-  toast.addEventListener("pointerleave", startTimer);
-  toast.addEventListener("focusin", pauseTimer);
-  toast.addEventListener("focusout", (e) => {
-    if (!toast.contains(e.relatedTarget)) startTimer();
-  });
-
-  region.append(toast);
-  if (typeof toast.showPopover === "function") {
-    toast.showPopover();
-  } else {
-    toast.classList.add(":popover-open");
-  }
-  _activeToastDismiss = dismiss;
-  announceToast(message, typeof onUndo === "function");
-  startTimer();
+  return tbShowToast(message, mapped);
 }
 
 window.addEventListener("pagehide", () => {
   stopDoseRefreshTimer();
-  if (typeof _pendingPagehideCommit === "function") {
-    _pendingPagehideCommit();
-  }
+  flushPendingUndoCommits({ keepalive: true });
 });
-
-async function copyTextToClipboard(text) {
-  const str = String(text || "");
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(str);
-      return true;
-    } catch {
-      // fall through
-    }
-  }
-  try {
-    const ta = disableAutofill(document.createElement("textarea"));
-    ta.value = str;
-    ta.setAttribute("readonly", "");
-    ta.style.position = "fixed";
-    ta.style.opacity = "0";
-    document.body.append(ta);
-    ta.select();
-    const ok = document.execCommand("copy");
-    ta.remove();
-    return ok;
-  } catch {
-    return false;
-  }
-}
 
 // ── URL Hash State (§5.5) ────────────────────────────────────────────────────
 function readHashState() {
@@ -927,7 +809,7 @@ function applyFacetConfigToDom() {
   const energyToggle = $("chart-energy-toggle");
   if (energyToggle) {
     energyToggle.hidden = !eSpec.enabled;
-    energyToggle.textContent = state.showEnergySeries ? `✓ ${eSpec.label} line` : `+ ${eSpec.label} line`;
+    setBtnLabel(energyToggle, `${eSpec.label} line`, { icon: state.showEnergySeries ? "check" : "plus" });
   }
 }
 
@@ -936,32 +818,10 @@ function tagLabelFor(slug) {
   return found ? found.label : titleCaseLabel(slug);
 }
 
-// ── Native Dialogs (§5.3 Safari closedBy Fallback + Confirm Modal) ───────────
-function initDialogClosedByFallback(dialog) {
-  if (!dialog || "closedBy" in HTMLDialogElement.prototype || dialog.dataset.closedByFallback === "1") {
-    return;
-  }
-  dialog.dataset.closedByFallback = "1";
-  const isOutside = (e) => {
-    const r = dialog.getBoundingClientRect();
-    return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-  };
-  let pressedOutside = false;
-  dialog.addEventListener("pointerdown", (e) => {
-    pressedOutside = isOutside(e);
-  });
-  dialog.addEventListener("pointerup", (e) => {
-    if (pressedOutside && isOutside(e)) dialog.close("");
-    pressedOutside = false;
-  });
-}
-
+// ── Shared Dialogs, Suite Menu, Shortcuts & Advisor Split-Pane ───────────────
 function wireDialogs() {
-  for (const dialog of document.querySelectorAll("dialog.modal-dialog, dialog.suite-dialog")) {
-    for (const btn of dialog.querySelectorAll(".dialog-close-btn")) {
-      btn.addEventListener("click", () => dialog.close(""));
-    }
-    initDialogClosedByFallback(dialog);
+  for (const dialog of document.querySelectorAll("dialog.tb-dialog")) {
+    attachBackdropDismiss(dialog);
   }
 }
 
@@ -972,110 +832,47 @@ function confirmAction({
   cancelLabel = "Cancel",
   danger = false,
 } = {}) {
-  const dialog = document.getElementById("confirm-dialog");
-  if (!dialog) return Promise.resolve(false);
-  initDialogClosedByFallback(dialog);
-
-  document.getElementById("confirm-dialog-title").textContent = title;
-  document.getElementById("confirm-dialog-body").textContent = body;
-  const cancelBtn = document.getElementById("confirm-dialog-cancel");
-  const okBtn = document.getElementById("confirm-dialog-ok");
-  cancelBtn.textContent = cancelLabel;
-  okBtn.textContent = confirmLabel;
-  okBtn.classList.toggle("btn-danger", Boolean(danger));
-  okBtn.classList.toggle("btn-primary", !danger);
-
-  return new Promise((resolve) => {
-    dialog.addEventListener(
-      "close",
-      () => {
-        const confirmed = dialog.returnValue === "confirm";
-        dialog.returnValue = ""; // MANDATORY reset to avoid stale value on Esc/light-dismiss
-        resolve(confirmed);
-      },
-      { once: true },
-    );
-    dialog.showModal();
-    cancelBtn.focus();
+  return confirmDialog({
+    title,
+    message: body,
+    confirmLabel,
+    cancelLabel,
+    danger,
   });
 }
 
-// ── Popover Positioning & Non-Popover Fallback (Right-Aligned Suite Menu) ────
-function initSuiteSwitcherFallbacks() {
-  const btn = document.getElementById("suite-switcher-btn");
-  const pop = document.getElementById("suite-switcher-popover");
-  if (!btn || !pop || pop.dataset.popoverWired === "1") return;
-  pop.dataset.popoverWired = "1";
-
-  const positionFallback = () => {
-    const r = btn.getBoundingClientRect();
-    const top = Math.min(r.bottom + 6, window.innerHeight - 120);
-    const right = Math.max(8, Math.round(window.innerWidth - r.right));
-    pop.style.setProperty("--suite-pop-top", `${Math.round(top)}px`);
-    pop.style.setProperty("--suite-pop-right", `${right}px`);
-  };
-
-  // Fallback 1: Firefox / browsers with Popover API but without CSS Anchor Positioning
-  if (Object.hasOwn(HTMLElement.prototype, "popover")) {
-    if (!CSS.supports("position-area: block-end")) {
-      pop.addEventListener("toggle", (e) => {
-        if (e.newState === "open") positionFallback();
-      });
-      window.addEventListener("resize", () => {
-        if (pop.matches(":popover-open")) positionFallback();
-      }, { passive: true });
-    }
-    return;
+function syncSuiteMenu(suite = null, user = null) {
+  const menu = $("suite-menu");
+  if (menu && typeof menu.setSuite === "function") {
+    menu.setSuite(suite, user);
   }
-
-  // Fallback 2: Browsers without native Popover API (zero external dependencies)
-  const setOpen = (open) => {
-    pop.classList.toggle(":popover-open", open);
-    btn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open) positionFallback();
-  };
-  btn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    setOpen(!pop.classList.contains(":popover-open"));
-  });
-  document.addEventListener("click", (e) => {
-    if (pop.classList.contains(":popover-open") && !pop.contains(e.target) && e.target !== btn) {
-      setOpen(false);
-    }
-  });
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && pop.classList.contains(":popover-open")) {
-      setOpen(false);
-      btn.focus();
-    }
-  });
 }
 
-// ── Unified Keyboard Shortcuts (§5.6) ────────────────────────────────────────
-function wireSharedShortcuts({ onTabIndex, focusSearch }) {
-  const shortcutsDialog = document.getElementById("shortcuts-dialog");
-  document.getElementById("suite-shortcuts-btn")?.addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    if (shortcutsDialog && !shortcutsDialog.open) shortcutsDialog.showModal();
+function setAdvisorOpenSafe(open, { persist = true } = {}) {
+  if (!advisorPaneCtl) return;
+  const allowed = state.config.advisor_enabled !== false;
+  advisorPaneCtl.setOpen(Boolean(open) && allowed, { persist });
+}
+
+function wireFocusShortcuts({ onTabIndex, focusSearch }) {
+  shortcutsCtl = initShortcutsDialog({
+    appShell: $("app-shell"),
+    title: "Keyboard Shortcuts",
+    shortcuts: [
+      { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Advisor (or A)" },
+      { keys: ["1", "–", "5"], description: "Switch sections" },
+      { keys: ["/"], description: "Add note / focus chat" },
+      { keys: ["?"], description: "Show keyboard shortcuts" },
+      { keys: ["Esc"], description: "Close drawer or dialog" },
+    ],
   });
 
   document.addEventListener("keydown", (e) => {
     if ($("app-shell")?.hidden) return;
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     if (isTypingTarget(e.target)) return;
-
-    if (e.key === "?") {
-      if (shortcutsDialog?.open) {
-        e.preventDefault();
-        shortcutsDialog.close("");
-        return;
-      }
-      if (document.querySelector("dialog:modal")) return;
-      e.preventDefault();
-      shortcutsDialog?.showModal();
-      return;
-    }
     if (document.querySelector("dialog:modal")) return;
+
     if (e.key === "/" && typeof focusSearch === "function") {
       e.preventDefault();
       focusSearch();
@@ -1086,288 +883,6 @@ function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       onTabIndex(Number(e.key) - 1);
     }
   });
-}
-
-// ── Auto-Grow Chat Composer (§5.8) ───────────────────────────────────────────
-function wireChatComposer(form, textarea) {
-  if (!form || !textarea) return { resetHeight() {} };
-
-  // IME-safe Enter submit (pairs isComposing with keyCode === 229 for Safari WebKit bug 165004)
-  textarea.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      if (e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      if (textarea.value.trim()) form.requestSubmit();
-    }
-  });
-
-  // Progressive fallback auto-grow for browsers without CSS field-sizing: content
-  const supportsFieldSizing = CSS.supports("field-sizing", "content");
-  const syncHeight = () => {
-    if (supportsFieldSizing) return;
-    textarea.style.height = "auto";
-    textarea.style.height = `${Math.min(textarea.scrollHeight, 220)}px`;
-  };
-  if (!supportsFieldSizing) {
-    textarea.addEventListener("input", syncHeight);
-    form.addEventListener("reset", () => window.requestAnimationFrame(syncHeight));
-  }
-  return { resetHeight: syncHeight };
-}
-
-function closeSuiteSwitcherPopover() {
-  const pop = document.getElementById("suite-switcher-popover");
-  if (!pop) return;
-  if (typeof pop.hidePopover === "function") {
-    try {
-      if (pop.matches(":popover-open")) pop.hidePopover();
-    } catch {
-      /* ignore */
-    }
-  }
-  pop.classList.remove(":popover-open");
-  const btn = document.getElementById("suite-switcher-btn");
-  if (btn && !Object.hasOwn(HTMLElement.prototype, "popover")) {
-    btn.setAttribute("aria-expanded", "false");
-  }
-}
-
-function updateSuiteAccountUser(label = "") {
-  const el = document.getElementById("suite-account-user");
-  if (!el) return;
-  const text = String(label || "").trim();
-  el.textContent = text;
-  el.hidden = !text;
-}
-
-function renderSuiteSwitcher(suite) {
-  const btn = document.getElementById("suite-switcher-btn");
-  const appsSection = document.getElementById("suite-apps-section");
-  const list = document.getElementById("suite-app-list");
-  const footer = document.getElementById("suite-popover-footer");
-  if (!btn || !list || !footer) return;
-
-  initSuiteSwitcherFallbacks();
-
-  const apps = Array.isArray(suite?.suite_apps) ? suite.suite_apps : [];
-  const rawWake = String(suite?.wake_origin || "").trim().replace(/\/+$/, "");
-  const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
-  const isAdmin = Boolean(suite?.is_admin);
-
-  list.replaceChildren();
-  footer.replaceChildren();
-
-  if (appsSection) appsSection.hidden = apps.length === 0;
-
-  for (const app of apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = app.url;
-    if (app.current) a.setAttribute("aria-current", "page");
-
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    dot.setAttribute("aria-hidden", "true");
-    dot.style.setProperty("--dot-light", app.color_light || app.accent || "#5c626b");
-    dot.style.setProperty("--dot-dark", app.color_dark || app.accent_dark || "#9aa3b2");
-
-    const name = document.createElement("span");
-    name.className = "suite-app-name";
-    name.textContent = app.name || app.key;
-
-    a.append(dot, name);
-    if (app.current) {
-      const check = document.createElement("span");
-      check.className = "suite-check";
-      check.setAttribute("aria-hidden", "true");
-      check.textContent = "✓";
-      a.append(check);
-    }
-    li.append(a);
-    list.append(li);
-  }
-
-  if (wakeOrigin) {
-    const hubLink = document.createElement("a");
-    hubLink.className = "suite-footer-link";
-    hubLink.href = wakeOrigin;
-    const hubLabel = document.createElement("span");
-    hubLabel.textContent = "Wake Hub";
-    hubLink.append(hubLabel, makeUiIcon("arrow-up-right"));
-    footer.append(hubLink);
-
-    if (isAdmin) {
-      const adminLink = document.createElement("a");
-      adminLink.className = "suite-footer-link";
-      adminLink.href = `${wakeOrigin}/admin`;
-      const adminLabel = document.createElement("span");
-      adminLabel.textContent = "Manage Allowlists";
-      adminLink.append(adminLabel, makeUiIcon("arrow-up-right"));
-      footer.append(adminLink);
-    }
-    footer.hidden = false;
-  } else {
-    footer.hidden = true;
-  }
-}
-
-// ── Group A Wider AI Advisor Split-Pane (CSS Grid + localStorage + Overlay) ─
-function wireAdvisorSplitPane(appPrefix, { canOpen, onOpen } = {}) {
-  const layout = document.getElementById("workspace-layout");
-  const resizer = document.getElementById("advisor-resizer");
-  const toggleBtn = document.getElementById("toggle-advisor-btn");
-  const scrim = document.getElementById("advisor-scrim");
-  if (!layout || !resizer) return { setAdvisorOpen() {} };
-
-  const WIDTH_KEY = `${appPrefix}.advisorWidthPx`;
-  const OPEN_KEY = `${appPrefix}.advisorOpen`;
-  const MOBILE_BP = 960;
-  const MIN_W = 340;
-  const isMobile = () => window.innerWidth <= MOBILE_BP;
-
-  const getMaxW = () =>
-    Math.max(460, Math.min(Math.floor(window.innerWidth * 0.72), window.innerWidth - 360));
-
-  const applyWidth = (px, { persist = false } = {}) => {
-    const maxW = getMaxW();
-    const clamped = Math.max(MIN_W, Math.min(maxW, Math.round(px)));
-    layout.style.setProperty("--advisor-width", `${clamped}px`);
-    resizer.setAttribute("aria-valuemin", String(MIN_W));
-    resizer.setAttribute("aria-valuemax", String(maxW));
-    resizer.setAttribute("aria-valuenow", String(clamped));
-    if (persist) {
-      try { localStorage.setItem(WIDTH_KEY, String(clamped)); } catch { /* ignore */ }
-    }
-    return clamped;
-  };
-
-  const resetWidth = () => {
-    layout.style.removeProperty("--advisor-width");
-    try { localStorage.removeItem(WIDTH_KEY); } catch { /* ignore */ }
-    const computed = Math.round(document.getElementById("advisor-pane")?.getBoundingClientRect().width || 520);
-    resizer.setAttribute("aria-valuemax", String(getMaxW()));
-    resizer.setAttribute("aria-valuenow", String(computed));
-  };
-
-  const syncScrim = (open) => {
-    const mobileOverlayOpen = Boolean(open && isMobile());
-    if (scrim) scrim.hidden = !mobileOverlayOpen;
-    document.documentElement.classList.toggle("advisor-drawer-open", mobileOverlayOpen);
-  };
-
-  const setAdvisorOpen = (open, { persist = true } = {}) => {
-    const allowed = typeof canOpen === "function" ? Boolean(canOpen()) : true;
-    const next = Boolean(open) && allowed;
-    state.advisorOpen = next;
-    layout.classList.toggle("advisor-collapsed", !next);
-    if (toggleBtn) {
-      toggleBtn.setAttribute("aria-expanded", next ? "true" : "false");
-      toggleBtn.setAttribute("aria-label", next ? "Close AI Advisor" : "Open AI Advisor");
-      toggleBtn.title = next ? "Close AI Advisor (Ctrl/⌘+. or A)" : "AI Advisor (Ctrl/⌘+. or A)";
-    }
-    syncScrim(next);
-    if (persist && !isMobile()) {
-      try { localStorage.setItem(OPEN_KEY, next ? "1" : "0"); } catch { /* ignore */ }
-    }
-    if (next && typeof onOpen === "function") {
-      onOpen();
-    }
-  };
-
-  // Restore saved width & open state (default closed on <=960px mobile so dashboard is visible first)
-  try {
-    const savedW = parseInt(localStorage.getItem(WIDTH_KEY) || "", 10);
-    if (Number.isFinite(savedW) && savedW >= MIN_W) applyWidth(savedW);
-    const savedOpen = localStorage.getItem(OPEN_KEY);
-    if (isMobile()) {
-      setAdvisorOpen(false, { persist: false });
-    } else if (savedOpen === "0") {
-      setAdvisorOpen(false, { persist: false });
-    } else {
-      setAdvisorOpen(true, { persist: false });
-    }
-  } catch {
-    setAdvisorOpen(!isMobile(), { persist: false });
-  }
-
-  // Pointer drag (with pointercancel cleanup)
-  let dragging = false;
-  resizer.addEventListener("pointerdown", (e) => {
-    if (isMobile() || e.button !== 0) return;
-    dragging = true;
-    resizer.classList.add("dragging");
-    resizer.setPointerCapture(e.pointerId);
-    document.body.style.cursor = "col-resize";
-    document.body.style.userSelect = "none";
-  });
-  resizer.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    const rect = layout.getBoundingClientRect();
-    applyWidth(e.clientX - rect.left);
-  });
-  const endDrag = (e) => {
-    if (!dragging) return;
-    dragging = false;
-    resizer.classList.remove("dragging");
-    document.body.style.cursor = "";
-    document.body.style.userSelect = "";
-    try { resizer.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
-    const cur = parseInt(layout.style.getPropertyValue("--advisor-width"), 10);
-    if (Number.isFinite(cur) && cur >= MIN_W) applyWidth(cur, { persist: true });
-  };
-  resizer.addEventListener("pointerup", endDrag);
-  resizer.addEventListener("pointercancel", endDrag);
-  resizer.addEventListener("dblclick", resetWidth);
-
-  // Keyboard resize on separator
-  resizer.addEventListener("keydown", (e) => {
-    if (isMobile()) return;
-    const cur =
-      parseInt(layout.style.getPropertyValue("--advisor-width"), 10) ||
-      Math.round(document.getElementById("advisor-pane")?.getBoundingClientRect().width || 520);
-    const step = e.shiftKey ? 48 : 24;
-    if (e.key === "ArrowLeft")  { e.preventDefault(); applyWidth(cur - step, { persist: true }); }
-    if (e.key === "ArrowRight") { e.preventDefault(); applyWidth(cur + step, { persist: true }); }
-    if (e.key === "Home")       { e.preventDefault(); applyWidth(MIN_W, { persist: true }); }
-    if (e.key === "End")        { e.preventDefault(); applyWidth(getMaxW(), { persist: true }); }
-  });
-
-  // Re-clamp on viewport resize & sync mobile scrim
-  window.addEventListener("resize", () => {
-    const isOpen = !layout.classList.contains("advisor-collapsed");
-    syncScrim(isOpen);
-    if (isMobile()) return;
-    const inlineW = parseInt(layout.style.getPropertyValue("--advisor-width"), 10);
-    if (Number.isFinite(inlineW)) applyWidth(inlineW);
-  }, { passive: true });
-
-  // Scrim click, toggle button, Esc on mobile drawer, Cmd/Ctrl+. & outside-input `a`
-  toggleBtn?.addEventListener("click", () => {
-    setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
-  });
-  scrim?.addEventListener("click", () => setAdvisorOpen(false, { persist: false }));
-
-  document.addEventListener("keydown", (e) => {
-    if (document.querySelector("dialog:modal")) return;
-    if ($("app-shell")?.hidden) return;
-    if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key === ".") {
-      e.preventDefault();
-      setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
-      return;
-    }
-    if (e.key === "Escape" && isMobile() && !layout.classList.contains("advisor-collapsed")) {
-      setAdvisorOpen(false, { persist: false });
-      toggleBtn?.focus();
-      return;
-    }
-    if (!e.metaKey && !e.ctrlKey && !e.altKey && e.key.toLowerCase() === "a" && !isTypingTarget(e.target)) {
-      e.preventDefault();
-      setAdvisorOpen(layout.classList.contains("advisor-collapsed"));
-    }
-  });
-
-  return { setAdvisorOpen, applyWidth, resetWidth };
 }
 
 // ── iOS VisualViewport & Keyboard Sync (prevents black-void clipping) ────────
@@ -1459,16 +974,12 @@ async function flushOfflineQueue() {
   return false;
 }
 
-// ── Auth & Google Sign-In (Dark Mode Aware) ──────────────────────────────────
-const darkSchemeMedia = window.matchMedia("(prefers-color-scheme: dark)");
-let googleButtonInitialized = false;
-
+// ── Auth & Google Sign-In (Shared Dark-Mode GIS & Canonical Bootstrap) ───────
 function showAuthGate(errMsg = "") {
-  closeSuiteSwitcherPopover();
-  updateSuiteAccountUser("");
   stopDoseRefreshTimer();
   state.user = null;
   state.suite = null;
+  syncSuiteMenu(null, null);
   $("auth-view").hidden = false;
   $("app-shell").hidden = true;
   const errEl = $("auth-error");
@@ -1480,103 +991,83 @@ function showAuthGate(errMsg = "") {
   }
 }
 
-function renderGoogleSignInButton(slotEl, options = {}) {
-  if (!slotEl || !window.google?.accounts?.id) return;
-  slotEl.replaceChildren();
-  window.google.accounts.id.renderButton(slotEl, {
-    type: "standard",
-    size: "large",
-    shape: "pill",
-    text: "signin_with",
-    width: 280,
-    ...options,
-    theme: darkSchemeMedia.matches ? "filled_black" : "outline",
-  });
-}
-
-function mountGoogleSignInButton(slotEl, options = {}) {
-  if (!slotEl) return;
-  renderGoogleSignInButton(slotEl, options);
-  if (slotEl.dataset.gsiThemeBound === "1") return;
-  slotEl.dataset.gsiThemeBound = "1";
-  darkSchemeMedia.addEventListener("change", () => {
-    if (slotEl.isConnected && !slotEl.closest("[hidden]")) {
-      renderGoogleSignInButton(slotEl, options);
-    }
-  });
-}
-
-function paintGoogleButton() {
-  const slot = $("google-signin-slot");
-  if (!slot || $("auth-view").hidden) return;
-  mountGoogleSignInButton(slot, { width: 300 });
-}
-
-function initGoogleSignIn() {
+function mountGoogleSignIn() {
   const cid = state.config.google_oauth_client_id;
   if (!cid) return;
-  const tryInit = () => {
+  const bind = () => {
     if (!window.google?.accounts?.id) return false;
-    if (!googleButtonInitialized) {
-      window.google.accounts.id.initialize({
-        client_id: cid,
-        callback: async (resp) => {
-          try {
-            const authRes = await apiJson("/api/auth/google", {
-              method: "POST",
-              body: JSON.stringify({ credential: resp.credential }),
-            });
-            state.user = authRes.user || null;
-            state.suite = authRes.suite || null;
-            await bootstrapAuthenticated();
-          } catch (err) {
-            showAuthGate(err.message);
-          }
-        },
-      });
-      googleButtonInitialized = true;
-    }
-    paintGoogleButton();
+    googleSignInCtl?.destroy?.();
+    googleSignInCtl = initGoogleSignIn({
+      slot: $("google-signin-slot"),
+      clientId: cid,
+      width: 300,
+      shape: "pill",
+      onCredential: async (credential) => {
+        try {
+          const authRes = await apiJson("/api/auth/google", {
+            method: "POST",
+            body: JSON.stringify({ credential }),
+          });
+          state.user = authRes.user || null;
+          state.suite = authRes.suite || null;
+          await bootstrapAuthenticated();
+        } catch (err) {
+          showAuthGate(err.message);
+        }
+      },
+    });
     return true;
   };
-  if (!tryInit()) {
+  if (!bind()) {
     let tries = 0;
-    const timer = setInterval(() => {
+    const timer = window.setInterval(() => {
       tries += 1;
-      if (tryInit() || tries > 30) clearInterval(timer);
+      if (bind() || tries > 30) window.clearInterval(timer);
     }, 150);
+  }
+}
+
+async function fetchPublicConfig() {
+  try {
+    const resp = await fetch("/api/public-config", { credentials: "same-origin", cache: "no-store" });
+    if (resp.ok) {
+      const cfg = await resp.json().catch(() => ({}));
+      if (cfg && typeof cfg === "object") state.config = cfg;
+    }
+  } catch {
+    // ignore offline
   }
 }
 
 async function checkAuthAndBoot() {
   syncTimezoneCookie();
-  try {
-    const resp = await fetch("/api/auth/me", { credentials: "same-origin", headers: tzHeaders() });
-    if (!resp.ok) throw new Error("offline");
-    const data = await resp.json();
-    state.config = data.config || {};
-    if (data.authenticated && data.user) {
-      state.user = data.user;
-      state.suite = data.suite || null;
-      await bootstrapAuthenticated();
-      return;
-    }
-    state.suite = null;
-    renderSuiteSwitcher(null);
+  const boot = await fetchBootstrap({
+    urls: ["/api/bootstrap", "/api/me", "/api/auth/me"],
+    headers: tzHeaders(),
+  });
+  if (boot.authenticated && boot.user) {
+    state.config = boot.raw?.config || state.config || {};
+    state.user = boot.user;
+    state.suite = boot.suite || null;
+    await bootstrapAuthenticated();
+    return;
+  }
+  if (boot.status === 401 || boot.status === 403) {
+    await fetchPublicConfig();
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
     showAuthGate();
-    initGoogleSignIn();
-  } catch {
-    state.offlineMode = true;
-    $("auth-view").hidden = true;
-    $("app-shell").hidden = false;
-    updateSuiteAccountUser("Offline Capture");
-    renderSuiteSwitcher(null);
-    startDoseRefreshTimer();
-    renderPulseTagsRow();
-    await updateOfflineBadge();
-    await loadDashboard();
+    mountGoogleSignIn();
+    return;
   }
+  // Network unavailable or server asleep — enter offline capture mode
+  state.offlineMode = true;
+  $("auth-view").hidden = true;
+  $("app-shell").hidden = false;
+  syncSuiteMenu(null, { email: "Offline Capture" });
+  startDoseRefreshTimer();
+  renderPulseTagsRow();
+  await updateOfflineBadge();
+  await loadDashboard();
 }
 
 async function bootstrapAuthenticated() {
@@ -1588,12 +1079,10 @@ async function bootstrapAuthenticated() {
   for (const el of document.querySelectorAll(".advisor-only")) {
     el.hidden = !advisorEnabled;
   }
-  const userLabel = state.user ? state.user.email : "";
-  updateSuiteAccountUser(userLabel);
-  renderSuiteSwitcher(state.suite);
+  syncSuiteMenu(state.suite, state.user);
 
   if (!advisorEnabled) {
-    advisorPaneCtl?.setAdvisorOpen(false, { persist: false });
+    setAdvisorOpenSafe(false, { persist: false });
   } else if (state.advisorOpen && !state.activeThreadId) {
     loadAdvisorThreads();
   }
@@ -1702,7 +1191,7 @@ async function loadDashboard() {
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
       showAuthGate("Session expired. Sign in again to continue.");
-      initGoogleSignIn();
+      mountGoogleSignIn();
       return;
     }
     state.offlineMode = true;
@@ -1718,14 +1207,14 @@ function updateTabBadges() {
   const reviewCount = exps.filter((e) => e.ready_for_verdict || e.rotate_ready).length;
   const revEl = $("badge-review");
   if (revEl) {
-    revEl.textContent = String(reviewCount);
+    setCountPill(revEl, reviewCount);
     revEl.hidden = reviewCount === 0;
   }
 
   const sugCount = state.tagSuggestions.length;
   const sugEl = $("badge-suggestions");
   if (sugEl) {
-    sugEl.textContent = String(sugCount);
+    setCountPill(sugEl, sugCount);
     sugEl.hidden = sugCount === 0;
   }
 }
@@ -1778,7 +1267,7 @@ function renderPulseTagsRow() {
     const inp = $("quick-tag-label");
     if (!dlg || !inp) return;
     inp.value = "";
-    dlg.showModal();
+    openDialog(dlg);
     inp.focus();
   });
   tagBox.append(addChip);
@@ -2218,9 +1707,9 @@ function renderActiveExperiments() {
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className =
-      effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
+      effectiveStatus === "done" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
     doneBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
-    doneBtn.textContent = effectiveStatus === "done" ? "✓ Did it" : "Did it";
+    setBtnLabel(doneBtn, "Did it", { icon: effectiveStatus === "done" ? "check" : "" });
     doneBtn.addEventListener("click", () =>
       toggleExperimentCheckin(exp.id, effectiveStatus === "done" ? "clear" : "done", todayIso),
     );
@@ -2228,9 +1717,9 @@ function renderActiveExperiments() {
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
     skipBtn.className =
-      effectiveStatus === "skipped" ? "btn btn-secondary btn-compact" : "btn btn-ghost btn-compact";
+      effectiveStatus === "skipped" ? "btn btn-secondary btn-sm" : "btn btn-ghost btn-sm";
     skipBtn.setAttribute("aria-pressed", String(effectiveStatus === "skipped"));
-    skipBtn.textContent = effectiveStatus === "skipped" ? "Skipped" : "Skip";
+    setBtnLabel(skipBtn, effectiveStatus === "skipped" ? "Skipped" : "Skip");
     skipBtn.addEventListener("click", () =>
       toggleExperimentCheckin(exp.id, effectiveStatus === "skipped" ? "clear" : "skipped", todayIso),
     );
@@ -2239,8 +1728,8 @@ function renderActiveExperiments() {
     if (exp.ready_for_verdict) {
       const revBtn = document.createElement("button");
       revBtn.type = "button";
-      revBtn.className = "btn btn-primary btn-compact";
-      revBtn.textContent = "Review";
+      revBtn.className = "btn btn-primary btn-sm";
+      setBtnLabel(revBtn, "Review");
       revBtn.addEventListener("click", () => openVerdictDialog(exp));
       actions.append(revBtn);
     }
@@ -2354,9 +1843,9 @@ function renderLabActiveExperiments() {
     const doneBtn = document.createElement("button");
     doneBtn.type = "button";
     doneBtn.className =
-      effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
+      effectiveStatus === "done" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
     doneBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
-    doneBtn.textContent = effectiveStatus === "done" ? "✓ Done today" : "Done today";
+    setBtnLabel(doneBtn, "Done today", { icon: effectiveStatus === "done" ? "check" : "" });
     doneBtn.addEventListener("click", () =>
       toggleExperimentCheckin(exp.id, effectiveStatus === "done" ? "clear" : "done", todayIso),
     );
@@ -2364,9 +1853,9 @@ function renderLabActiveExperiments() {
     const partialBtn = document.createElement("button");
     partialBtn.type = "button";
     partialBtn.className =
-      effectiveStatus === "partial" ? "btn btn-warn-active btn-compact" : "btn btn-secondary btn-compact";
+      effectiveStatus === "partial" ? "btn btn-warn-active btn-sm" : "btn btn-secondary btn-sm";
     partialBtn.setAttribute("aria-pressed", String(effectiveStatus === "partial"));
-    partialBtn.textContent = effectiveStatus === "partial" ? "◐ Partial" : "Partial";
+    setBtnLabel(partialBtn, effectiveStatus === "partial" ? "Partial (done)" : "Partial");
     partialBtn.addEventListener("click", () =>
       toggleExperimentCheckin(
         exp.id,
@@ -2378,9 +1867,9 @@ function renderLabActiveExperiments() {
     const skipBtn = document.createElement("button");
     skipBtn.type = "button";
     skipBtn.className =
-      effectiveStatus === "skipped" ? "btn btn-secondary btn-compact" : "btn btn-ghost btn-compact";
+      effectiveStatus === "skipped" ? "btn btn-secondary btn-sm" : "btn btn-ghost btn-sm";
     skipBtn.setAttribute("aria-pressed", String(effectiveStatus === "skipped"));
-    skipBtn.textContent = effectiveStatus === "skipped" ? "Skipped" : "Skip";
+    setBtnLabel(skipBtn, effectiveStatus === "skipped" ? "Skipped" : "Skip");
     skipBtn.addEventListener("click", () =>
       toggleExperimentCheckin(
         exp.id,
@@ -2394,8 +1883,8 @@ function renderLabActiveExperiments() {
     if (exp.ready_for_verdict) {
       const verdictBtn = document.createElement("button");
       verdictBtn.type = "button";
-      verdictBtn.className = "btn btn-primary btn-compact";
-      verdictBtn.textContent = "Review";
+      verdictBtn.className = "btn btn-primary btn-sm";
+      setBtnLabel(verdictBtn, "Review");
       verdictBtn.addEventListener("click", () => openVerdictDialog(exp));
       pair.append(verdictBtn);
     }
@@ -2517,16 +2006,6 @@ async function toggleExperimentCheckin(expId, nextStatus, targetDate = state.sel
   }
 }
 
-function flashAutofilled(elements) {
-  for (const el of elements) {
-    if (!el) continue;
-    el.classList.remove("autofilled-flash");
-    void el.offsetWidth;
-    el.classList.add("autofilled-flash");
-    window.setTimeout(() => el.classList.remove("autofilled-flash"), 900);
-  }
-}
-
 // ── Tap-First Inline Quick Log ───────────────────────────────────────────────
 function setPulseNoteOpen(open) {
   state.pulseDraft.noteOpen = Boolean(open);
@@ -2536,11 +2015,13 @@ function setPulseNoteOpen(open) {
   if (btn) {
     btn.setAttribute("aria-expanded", String(state.pulseDraft.noteOpen));
     const hasNote = Boolean($("pulse-note")?.value.trim());
-    btn.textContent = state.pulseDraft.noteOpen
-      ? "Hide note"
-      : hasNote
-        ? "Note added ✓"
-        : "+ Add a note";
+    if (state.pulseDraft.noteOpen) {
+      setBtnLabel(btn, "Hide note");
+    } else if (hasNote) {
+      setBtnLabel(btn, "Note added", { icon: "check" });
+    } else {
+      setBtnLabel(btn, "Add a note", { icon: "plus" });
+    }
   }
 }
 
@@ -2553,7 +2034,7 @@ function setPulseCustomTimeOpen(open) {
   if (state.pulseDraft.customTimeOpen) {
     if (!$("pulse-custom-date").value) $("pulse-custom-date").value = state.selectedDate || localDateIso();
     if (!$("pulse-custom-time").value) $("pulse-custom-time").value = localTimeHHMM();
-    if (btn) btn.textContent = `${$("pulse-custom-date").value} ${formatClock($("pulse-custom-time").value) || ""} ▴`.trim();
+    if (btn) btn.textContent = `${$("pulse-custom-date").value} ${formatClock($("pulse-custom-time").value) || ""}`.trim();
   } else {
     if ($("pulse-custom-date")) $("pulse-custom-date").value = "";
     if ($("pulse-custom-time")) $("pulse-custom-time").value = "";
@@ -2596,11 +2077,15 @@ function syncPulseFormUi() {
   if (state.pulseDraft.customTimeOpen) {
     const dVal = $("pulse-custom-date").value || localDateIso();
     const tVal = $("pulse-custom-time").value || localTimeHHMM();
-    $("pulse-time-toggle-btn").textContent = `${dVal} ${formatClock(tVal)} ▴`;
+    $("pulse-time-toggle-btn").textContent = `${dVal} ${formatClock(tVal)}`.trim();
   }
   const noteBtn = $("pulse-note-toggle-btn");
   if (noteBtn && !state.pulseDraft.noteOpen) {
-    noteBtn.textContent = $("pulse-note")?.value.trim() ? "Note added ✓" : "+ Add a note";
+    if ($("pulse-note")?.value.trim()) {
+      setBtnLabel(noteBtn, "Note added", { icon: "check" });
+    } else {
+      setBtnLabel(noteBtn, "Add a note", { icon: "plus" });
+    }
   }
   $("pulse-clear-btn").hidden = !hasPulseInput();
 }
@@ -2880,9 +2365,9 @@ async function submitPulse(e) {
     state.timelineRangePulses = null;
     state.labDealt = [];
     $("capture-status").textContent = `Logged at ${formatClock(payload.time_label)}`;
-    submitBtn.textContent = "Saved ✓";
+    setBtnLabel(submitBtn, "Saved", { icon: "check" });
     setTimeout(() => {
-      submitBtn.textContent = "Log";
+      setBtnLabel(submitBtn, "Log");
       if ($("capture-status").textContent.startsWith("Logged")) $("capture-status").textContent = "";
     }, 1400);
     await loadDashboard();
@@ -3315,7 +2800,7 @@ function renderTodayMoments() {
 
   const countPill = $("timeline-count-pill");
   if (countPill) {
-    countPill.textContent = String(pulses.length);
+    setCountPill(countPill, pulses.length);
   }
 
   if (summaryEl) {
@@ -3466,7 +2951,7 @@ function renderTodayMoments() {
     if (!item._offlineQueued) {
       const editBtn = document.createElement("button");
       editBtn.type = "button";
-      editBtn.className = "btn btn-ghost btn-compact";
+      editBtn.className = "btn btn-ghost btn-sm";
       editBtn.textContent = "Edit";
       editBtn.addEventListener("click", () => openEditPulseDialog(item));
       actions.append(editBtn);
@@ -3752,7 +3237,7 @@ function renderRotateReady() {
 
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn btn-primary btn-compact";
+    btn.className = "btn btn-primary btn-sm";
     btn.textContent = "Run again (7 days)";
     btn.addEventListener("click", async () => {
       await apiJson(`/api/experiments/${exp.id}`, {
@@ -3844,7 +3329,7 @@ function renderExperimentsList() {
     if (exp.status === "active") {
       const vBtn = document.createElement("button");
       vBtn.type = "button";
-      vBtn.className = "btn btn-secondary btn-compact";
+      vBtn.className = "btn btn-secondary btn-sm";
       vBtn.textContent = "Review";
       vBtn.addEventListener("click", () => openVerdictDialog(exp));
       actions.append(vBtn);
@@ -3852,7 +3337,7 @@ function renderExperimentsList() {
     if (exp.status === "shelved" || exp.status === "archived") {
       const reBtn = document.createElement("button");
       reBtn.type = "button";
-      reBtn.className = "btn btn-secondary btn-compact";
+      reBtn.className = "btn btn-secondary btn-sm";
       reBtn.textContent = `Run again (${exp.target_days || 7}d)`;
       reBtn.addEventListener("click", () =>
         quickUpdateExperiment(exp.id, { status: "active", start_date: localDateIso() }),
@@ -3861,7 +3346,7 @@ function renderExperimentsList() {
 
       const keepBtn = document.createElement("button");
       keepBtn.type = "button";
-      keepBtn.className = "btn btn-ghost btn-compact";
+      keepBtn.className = "btn btn-ghost btn-sm";
       keepBtn.textContent = "Move to Habits";
       keepBtn.addEventListener("click", () => quickUpdateExperiment(exp.id, { status: "playbook" }));
       actions.append(keepBtn);
@@ -3869,7 +3354,7 @@ function renderExperimentsList() {
     if (exp.status !== "active") {
       const editRevBtn = document.createElement("button");
       editRevBtn.type = "button";
-      editRevBtn.className = "btn btn-ghost btn-compact";
+      editRevBtn.className = "btn btn-ghost btn-sm";
       editRevBtn.textContent = "Edit review";
       editRevBtn.addEventListener("click", () => openVerdictDialog(exp));
       actions.append(editRevBtn);
@@ -3877,7 +3362,7 @@ function renderExperimentsList() {
     if (exp.status !== "archived") {
       const archBtn = document.createElement("button");
       archBtn.type = "button";
-      archBtn.className = "btn btn-ghost btn-compact";
+      archBtn.className = "btn btn-ghost btn-sm";
       archBtn.textContent = "Archive";
       archBtn.addEventListener("click", () => quickUpdateExperiment(exp.id, { status: "archived" }));
       actions.append(archBtn);
@@ -3885,14 +3370,14 @@ function renderExperimentsList() {
 
     const editExpBtn = document.createElement("button");
     editExpBtn.type = "button";
-    editExpBtn.className = "btn btn-ghost btn-compact";
+    editExpBtn.className = "btn btn-ghost btn-sm";
     editExpBtn.textContent = "Edit";
     editExpBtn.addEventListener("click", () => openEditExperimentDialog(exp));
     actions.append(editExpBtn);
 
     const delExpBtn = document.createElement("button");
     delExpBtn.type = "button";
-    delExpBtn.className = "btn btn-danger-ghost btn-compact";
+    delExpBtn.className = "btn btn-danger-ghost btn-sm";
     delExpBtn.textContent = "Delete";
     delExpBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
@@ -3934,7 +3419,7 @@ function renderHabitsTab() {
     p.textContent = "Things that worked during an experiment end up here so you remember what helps.";
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "btn btn-secondary btn-compact";
+    btn.className = "btn btn-secondary btn-sm";
     btn.style.alignSelf = "flex-start";
     const btnLabel = document.createElement("span");
     btnLabel.textContent = "Browse experiments";
@@ -4008,9 +3493,9 @@ function renderHabitsTab() {
     const didBtn = document.createElement("button");
     didBtn.type = "button";
     didBtn.className =
-      effectiveStatus === "done" ? "btn btn-primary btn-compact" : "btn btn-secondary btn-compact";
+      effectiveStatus === "done" ? "btn btn-primary btn-sm" : "btn btn-secondary btn-sm";
     didBtn.setAttribute("aria-pressed", String(effectiveStatus === "done"));
-    didBtn.textContent = effectiveStatus === "done" ? "✓ Did today" : "Did today";
+    setBtnLabel(didBtn, "Did today", { icon: effectiveStatus === "done" ? "check" : "" });
     didBtn.addEventListener("click", () =>
       toggleExperimentCheckin(habit.id, effectiveStatus === "done" ? "clear" : "done", todayIso),
     );
@@ -4018,14 +3503,14 @@ function renderHabitsTab() {
 
     const pauseBtn = document.createElement("button");
     pauseBtn.type = "button";
-    pauseBtn.className = "btn btn-ghost btn-compact";
+    pauseBtn.className = "btn btn-ghost btn-sm";
     pauseBtn.textContent = "Pause";
     pauseBtn.addEventListener("click", () => quickUpdateExperiment(habit.id, { status: "shelved" }));
     actions.append(pauseBtn);
 
     const retestBtn = document.createElement("button");
     retestBtn.type = "button";
-    retestBtn.className = "btn btn-ghost btn-compact";
+    retestBtn.className = "btn btn-ghost btn-sm";
     retestBtn.textContent = "Re-test";
     retestBtn.addEventListener("click", () =>
       quickUpdateExperiment(habit.id, { status: "active", start_date: todayIso }),
@@ -4034,14 +3519,14 @@ function renderHabitsTab() {
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-compact";
+    editBtn.className = "btn btn-ghost btn-sm";
     editBtn.textContent = "Edit";
     editBtn.addEventListener("click", () => openEditExperimentDialog(habit));
     actions.append(editBtn);
 
     const delBtn = document.createElement("button");
     delBtn.type = "button";
-    delBtn.className = "btn btn-danger-ghost btn-compact";
+    delBtn.className = "btn btn-danger-ghost btn-sm";
     delBtn.textContent = "Delete";
     delBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
@@ -4069,302 +3554,6 @@ function renderHabitsTab() {
 
 const entryAutofillControllers = {};
 
-function formatFileSize(bytes) {
-  const n = Number(bytes) || 0;
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function isSupportedExtractFile(file) {
-  if (!file) return false;
-  const mime = String(file.type || "").toLowerCase();
-  const name = String(file.name || "").toLowerCase();
-  return (
-    mime === "application/pdf" ||
-    mime.startsWith("image/") ||
-    /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i.test(name)
-  );
-}
-
-function createEntryAutofillController({
-  dialogId,
-  prefix,
-  endpoint,
-  defaultFocusManualId,
-  emptyError,
-  extraFields = null,
-  applyExtracted,
-}) {
-  const dialog = $(dialogId);
-  const toggleGroup = $(`${prefix}-mode-toggle`);
-  const autofillPane = $(`${prefix}-autofill-pane`);
-  const manualPane = $(`${prefix}-manual-pane`);
-  const textEl = $(`${prefix}-autofill-text`);
-  const dropzone = $(`${prefix}-dropzone`);
-  const fileInput = $(`${prefix}-file-input`);
-  const pickBtn = $(`${prefix}-pick-file-btn`);
-  const previewWrap = $(`${prefix}-file-preview`);
-  const statusEl = $(`${prefix}-autofill-status`);
-  const bannerEl = $(`${prefix}-autofill-banner`);
-  const runBtn = $(`${prefix}-autofill-run-btn`);
-
-  let mode = "autofill";
-  let attachedFile = null;
-  let previewUrl = "";
-  let busy = false;
-
-  const setStatus = (msg, { isError = false } = {}) => {
-    if (!statusEl) return;
-    statusEl.textContent = msg || "";
-    statusEl.classList.toggle("is-error", Boolean(isError));
-  };
-
-  const setBanner = (msg) => {
-    if (!bannerEl) return;
-    bannerEl.textContent = msg || "";
-    bannerEl.hidden = !msg;
-  };
-
-  const revokePreview = () => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      previewUrl = "";
-    }
-  };
-
-  const renderPreview = () => {
-    if (!previewWrap) return;
-    previewWrap.replaceChildren();
-    if (!attachedFile) {
-      previewWrap.hidden = true;
-      return;
-    }
-    previewWrap.hidden = false;
-    const chip = document.createElement("div");
-    chip.className = "autofill-file-chip";
-
-    const isPdf =
-      attachedFile.type === "application/pdf" ||
-      String(attachedFile.name || "").toLowerCase().endsWith(".pdf");
-    if (!isPdf && previewUrl) {
-      const img = document.createElement("img");
-      img.className = "autofill-file-thumb";
-      img.src = previewUrl;
-      img.alt = attachedFile.name || "Attached preview";
-      chip.append(img);
-    } else {
-      const badge = document.createElement("span");
-      badge.className = "autofill-file-badge";
-      badge.textContent = isPdf ? "PDF" : "IMG";
-      chip.append(badge);
-    }
-
-    const meta = document.createElement("div");
-    meta.className = "autofill-file-meta";
-    const nameEl = document.createElement("span");
-    nameEl.className = "autofill-file-name";
-    nameEl.textContent = attachedFile.name || "Pasted image";
-    nameEl.title = attachedFile.name || "Pasted image";
-    const sizeEl = document.createElement("span");
-    sizeEl.className = "autofill-file-size num";
-    sizeEl.textContent = formatFileSize(attachedFile.size);
-    meta.append(nameEl, sizeEl);
-
-    const rm = document.createElement("button");
-    rm.type = "button";
-    rm.className = "btn-chip-close btn-icon-danger";
-    rm.setAttribute("aria-label", `Remove ${attachedFile.name || "attachment"}`);
-    rm.append(makeUiIcon("close", "ui-icon-sm"));
-    rm.addEventListener("click", () => {
-      clearFile();
-      setStatus("");
-    });
-
-    chip.append(meta, rm);
-    previewWrap.append(chip);
-  };
-
-  const clearFile = () => {
-    revokePreview();
-    attachedFile = null;
-    if (fileInput) fileInput.value = "";
-    renderPreview();
-  };
-
-  const attachFile = (file, { focusRun = false } = {}) => {
-    if (!isSupportedExtractFile(file)) {
-      setStatus("Unsupported file type. Use PNG, JPEG, WebP, GIF, HEIC, or PDF.", { isError: true });
-      return false;
-    }
-    revokePreview();
-    attachedFile = file;
-    const isPdf =
-      file.type === "application/pdf" || String(file.name || "").toLowerCase().endsWith(".pdf");
-    if (!isPdf && typeof URL.createObjectURL === "function") {
-      try {
-        previewUrl = URL.createObjectURL(file);
-      } catch {
-        previewUrl = "";
-      }
-    }
-    if (mode !== "autofill") setMode("autofill", { focus: false });
-    renderPreview();
-    setStatus(`Attached ${file.name || "image"} — click Autofill Fields to extract.`);
-    if (focusRun) runBtn?.focus();
-    return true;
-  };
-
-  const setMode = (nextMode, { focus = true } = {}) => {
-    mode = nextMode === "manual" ? "manual" : "autofill";
-    if (toggleGroup) {
-      for (const btn of toggleGroup.querySelectorAll("button[data-entry-mode]")) {
-        btn.setAttribute("aria-pressed", String(btn.dataset.entryMode === mode));
-      }
-    }
-    if (autofillPane) autofillPane.hidden = mode !== "autofill";
-    if (manualPane) manualPane.hidden = mode !== "manual";
-    if (focus) {
-      window.requestAnimationFrame(() => {
-        if (mode === "autofill") {
-          textEl?.focus();
-        } else {
-          $(defaultFocusManualId)?.focus();
-        }
-      });
-    }
-  };
-
-  const setBusy = (flag) => {
-    busy = flag;
-    if (runBtn) {
-      runBtn.disabled = flag;
-      const lbl = runBtn.querySelector("span");
-      if (lbl) lbl.textContent = flag ? "Extracting…" : "Autofill Fields";
-    }
-    if (pickBtn) pickBtn.disabled = flag;
-  };
-
-  const runExtract = async () => {
-    if (busy) return;
-    const rawText = textEl?.value.trim() || "";
-    if (!rawText && !attachedFile) {
-      setStatus(emptyError || "Paste text or attach an image/PDF first.", { isError: true });
-      textEl?.focus();
-      return;
-    }
-    setBusy(true);
-    setStatus(attachedFile ? `Reading ${attachedFile.name || "attachment"} with AI…` : "Reading with AI…");
-    try {
-      const fd = new FormData();
-      if (rawText) fd.append("text", rawText);
-      if (attachedFile) fd.append("file", attachedFile, attachedFile.name || "attachment.png");
-      if (typeof extraFields === "function") {
-        for (const [k, v] of Object.entries(extraFields() || {})) {
-          if (v !== undefined && v !== null) fd.append(k, String(v));
-        }
-      }
-      const resp = await fetch(endpoint, {
-        method: "POST",
-        body: fd,
-        credentials: "same-origin",
-        headers: tzHeaders(),
-      });
-      if (resp.status === 401) {
-        showAuthGate("Session expired. Sign in again to continue.");
-        initGoogleSignIn();
-        return;
-      }
-      if (!resp.ok) {
-        const errBody = await resp.json().catch(() => ({}));
-        throw new Error(errBody.detail || `Autofill failed (${resp.status})`);
-      }
-      const res = await resp.json();
-      const outcome = applyExtracted(res);
-      const touched = outcome?.touched || [];
-      if (!touched.length) {
-        setStatus("Could not detect fields from that input — switch to Manual or try another snippet.", {
-          isError: true,
-        });
-        return;
-      }
-      setBanner(
-        outcome?.bannerText ||
-          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review & save.`,
-      );
-      setStatus("");
-      setMode("manual", { focus: false });
-      flashAutofilled(touched);
-      window.requestAnimationFrame(() => {
-        (outcome?.focusEl || touched[0] || $(defaultFocusManualId))?.focus();
-      });
-    } catch (err) {
-      setStatus(err.message || "Autofill failed — switch to Manual to enter details.", { isError: true });
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  toggleGroup?.addEventListener("click", (e) => {
-    const btn = e.target.closest("button[data-entry-mode]");
-    if (!btn) return;
-    setMode(btn.dataset.entryMode);
-  });
-  pickBtn?.addEventListener("click", () => fileInput?.click());
-  fileInput?.addEventListener("change", (e) => {
-    const f = e.target.files?.[0];
-    e.target.value = "";
-    if (f) attachFile(f, { focusRun: true });
-  });
-  runBtn?.addEventListener("click", runExtract);
-  textEl?.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-      if (e.isComposing || e.keyCode === 229) return;
-      e.preventDefault();
-      runExtract();
-    }
-  });
-  if (dialog && dropzone) {
-    dialog.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      dropzone.classList.add("is-dragover");
-    });
-    dialog.addEventListener("dragleave", (e) => {
-      if (!dialog.contains(e.relatedTarget)) dropzone.classList.remove("is-dragover");
-    });
-    dialog.addEventListener("drop", (e) => {
-      e.preventDefault();
-      dropzone.classList.remove("is-dragover");
-      const f = e.dataTransfer?.files?.[0];
-      if (f) attachFile(f, { focusRun: true });
-    });
-    dialog.addEventListener("close", () => {
-      clearFile();
-      setStatus("");
-      setBanner("");
-    });
-  }
-
-  return {
-    reset({ mode: startMode = "autofill", bannerText = "" } = {}) {
-      clearFile();
-      if (textEl) textEl.value = "";
-      setStatus("");
-      setBanner(bannerText);
-      setMode(startMode, { focus: false });
-    },
-    focusActive() {
-      if (mode === "autofill") {
-        textEl?.focus();
-      } else {
-        $(defaultFocusManualId)?.focus();
-      }
-    },
-    attachFile,
-    isOpen: () => Boolean(dialog?.open),
-  };
-}
-
 function openCreateExperimentDialog() {
   state.editExpId = "";
   state.createAsHabit = false;
@@ -4373,10 +3562,10 @@ function openCreateExperimentDialog() {
   $("custom-exp-days").value = "7";
   $("custom-exp-days-row").hidden = false;
   $("save-idea-only-btn").hidden = false;
-  $("custom-exp-submit-btn").textContent = "Start 7-day test";
-  entryAutofillControllers.exp?.reset({ mode: "autofill" });
-  $("custom-exp-dialog").showModal();
-  entryAutofillControllers.exp?.focusActive();
+  setBtnLabel($("custom-exp-submit-btn"), "Start 7-day test");
+  entryAutofillControllers.exp?.reset();
+  entryAutofillControllers.exp?.open({ mode: "autofill" });
+  $("exp-autofill-text")?.focus();
 }
 
 function openCreateHabitDialog() {
@@ -4387,10 +3576,10 @@ function openCreateHabitDialog() {
   $("custom-exp-days").value = "7";
   $("custom-exp-days-row").hidden = true;
   $("save-idea-only-btn").hidden = true;
-  $("custom-exp-submit-btn").textContent = "Save habit";
-  entryAutofillControllers.exp?.reset({ mode: "autofill" });
-  $("custom-exp-dialog").showModal();
-  entryAutofillControllers.exp?.focusActive();
+  setBtnLabel($("custom-exp-submit-btn"), "Save habit");
+  entryAutofillControllers.exp?.reset();
+  entryAutofillControllers.exp?.open({ mode: "autofill" });
+  $("exp-autofill-text")?.focus();
 }
 
 function openEditExperimentDialog(exp) {
@@ -4405,10 +3594,10 @@ function openEditExperimentDialog(exp) {
   $("custom-exp-days").value = [...$("custom-exp-days").options].some((o) => o.value === td) ? td : "7";
   $("custom-exp-days-row").hidden = exp.status === "playbook";
   $("save-idea-only-btn").hidden = true;
-  $("custom-exp-submit-btn").textContent = "Save changes";
-  entryAutofillControllers.exp?.reset({ mode: "manual" });
-  $("custom-exp-dialog").showModal();
-  entryAutofillControllers.exp?.focusActive();
+  setBtnLabel($("custom-exp-submit-btn"), "Save changes");
+  entryAutofillControllers.exp?.reset();
+  entryAutofillControllers.exp?.open({ mode: "manual" });
+  $("custom-exp-name")?.focus();
 }
 
 async function dealLabCards(advance = false) {
@@ -4496,7 +3685,7 @@ function renderDealtCards(meta) {
 
     const startBtn = document.createElement("button");
     startBtn.type = "button";
-    startBtn.className = "btn btn-primary btn-compact";
+    startBtn.className = "btn btn-primary btn-sm";
     startBtn.textContent = "Start 7-day test";
     startBtn.addEventListener("click", () => startCatalogExperiment(item));
 
@@ -4569,7 +3758,7 @@ async function loadFullCatalog() {
       } else {
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "btn btn-secondary btn-compact";
+        btn.className = "btn btn-secondary btn-sm";
         btn.textContent = "Start";
         btn.addEventListener("click", () => startCatalogExperiment(item));
         right.append(btn);
@@ -4652,7 +3841,7 @@ function openVerdictDialog(exp) {
   }
 
   syncVerdictUi();
-  $("verdict-dialog").showModal();
+  openDialog($("verdict-dialog"));
 }
 
 function syncVerdictUi() {
@@ -4678,7 +3867,7 @@ async function submitVerdict(e) {
         verdict_note: $("verdict-note").value.trim(),
       }),
     });
-    $("verdict-dialog").close();
+    closeDialog($("verdict-dialog"));
     showToast("Saved");
     await loadDashboard();
   } catch (err) {
@@ -4844,7 +4033,7 @@ function renderPatternsTab() {
   if (energyToggle) {
     energyToggle.hidden = !eSpec.enabled;
     energyToggle.setAttribute("aria-pressed", String(state.showEnergySeries));
-    energyToggle.textContent = state.showEnergySeries ? `✓ ${eLbl} line` : `+ ${eLbl} line`;
+    setBtnLabel(energyToggle, `${eLbl} line`, { icon: state.showEnergySeries ? "check" : "plus" });
   }
 
   const showMedsSection = hasAnyMedActivity();
@@ -4954,7 +4143,7 @@ function renderPatternsTab() {
     if (acts.length > 8) {
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
-      toggleBtn.className = "btn btn-ghost btn-compact expand-list-btn";
+      toggleBtn.className = "btn btn-ghost btn-sm expand-list-btn";
       toggleBtn.setAttribute("aria-expanded", String(state.showAllActivities));
       toggleBtn.textContent = state.showAllActivities ? "Show top 8" : `Show all (${acts.length})`;
       toggleBtn.addEventListener("click", () => {
@@ -5013,7 +4202,7 @@ function renderPatternsTab() {
     if (sigs.length > 8) {
       const toggleBtn = document.createElement("button");
       toggleBtn.type = "button";
-      toggleBtn.className = "btn btn-ghost btn-compact expand-list-btn";
+      toggleBtn.className = "btn btn-ghost btn-sm expand-list-btn";
       toggleBtn.setAttribute("aria-expanded", String(state.showAllSignals));
       toggleBtn.textContent = state.showAllSignals ? "Show top 8" : `Show all (${sigs.length})`;
       toggleBtn.addEventListener("click", () => {
@@ -5367,6 +4556,7 @@ function renderFacetsEditor() {
     togLabel.className = "facet-toggle-label";
     const cb = document.createElement("input");
     cb.type = "checkbox";
+    cb.setAttribute("role", "switch");
     cb.checked = Boolean(spec.enabled);
     cb.dataset.fcheck = slot;
     togLabel.append(cb, document.createTextNode("Show"));
@@ -5493,7 +4683,7 @@ function renderSetupTab() {
       const dlg = $("rename-tag-dialog");
       if (!inp || !dlg) return;
       inp.value = tag.label;
-      dlg.showModal();
+      openDialog(dlg);
       inp.focus();
       inp.select();
     });
@@ -5567,13 +4757,13 @@ function renderSetupTab() {
 
     const editBtn = document.createElement("button");
     editBtn.type = "button";
-    editBtn.className = "btn btn-ghost btn-compact";
+    editBtn.className = "btn btn-ghost btn-sm";
     editBtn.textContent = "Edit";
     editBtn.addEventListener("click", () => openEditMedDialog(med));
 
     const toggleBtn = document.createElement("button");
     toggleBtn.type = "button";
-    toggleBtn.className = "btn btn-ghost btn-compact";
+    toggleBtn.className = "btn btn-ghost btn-sm";
     toggleBtn.textContent = isActive ? "Pause" : "Resume";
     toggleBtn.addEventListener("click", async () => {
       try {
@@ -5629,40 +4819,56 @@ function renderSetupTab() {
 }
 
 function openAddMedDialog() {
-  $("add-med-form").reset();
-  entryAutofillControllers.addMed?.reset({ mode: "autofill" });
-  $("add-med-dialog").showModal();
-  entryAutofillControllers.addMed?.focusActive();
+  state.editMedId = "";
+  $("med-form").reset();
+  $("med-dialog-title").textContent = "Add medication or supplement";
+  setBtnLabel($("med-submit-btn"), "Add medication");
+  entryAutofillControllers.med?.reset();
+  entryAutofillControllers.med?.open({ mode: "autofill" });
+  $("med-autofill-text")?.focus();
 }
 
 function openEditMedDialog(med) {
   state.editMedId = med.id;
-  $("edit-med-name").value = med.name || "";
-  $("edit-med-dose").value = med.dose || "";
-  $("edit-med-type").value = normalizeMedTypeForSelect(med.med_type);
-  $("edit-med-notes").value = med.notes || "";
-  entryAutofillControllers.editMed?.reset({ mode: "manual" });
-  $("edit-med-dialog").showModal();
-  entryAutofillControllers.editMed?.focusActive();
+  $("med-dialog-title").textContent = "Edit medication";
+  setBtnLabel($("med-submit-btn"), "Save");
+  $("med-name").value = med.name || "";
+  $("med-dose").value = med.dose || "";
+  $("med-type").value = normalizeMedTypeForSelect(med.med_type);
+  $("med-notes").value = med.notes || "";
+  entryAutofillControllers.med?.reset();
+  entryAutofillControllers.med?.open({ mode: "manual" });
+  $("med-name")?.focus();
 }
 
-async function submitEditMed(e) {
+async function submitMedForm(e) {
   e.preventDefault();
-  if (!state.editMedId) return;
-  const name = $("edit-med-name").value.trim();
+  const name = $("med-name").value.trim();
   if (!name) return;
+  const payload = {
+    name,
+    dose: $("med-dose").value.trim(),
+    med_type: $("med-type").value,
+    notes: $("med-notes").value.trim(),
+  };
   try {
-    await apiJson(`/api/medications/${state.editMedId}`, {
-      method: "PATCH",
-      body: JSON.stringify({
-        name,
-        dose: $("edit-med-dose").value.trim(),
-        med_type: $("edit-med-type").value,
-        notes: $("edit-med-notes").value.trim(),
-      }),
-    });
-    $("edit-med-dialog").close("");
-    showToast(`Updated "${name}"`, { tone: "ok" });
+    if (state.editMedId) {
+      await apiJson(`/api/medications/${state.editMedId}`, {
+        method: "PATCH",
+        body: JSON.stringify(payload),
+      });
+      closeDialog($("med-dialog"));
+      state.editMedId = "";
+      showToast(`Updated "${name}"`, { tone: "ok" });
+    } else {
+      await apiJson("/api/medications", {
+        method: "POST",
+        body: JSON.stringify(payload),
+      });
+      $("med-form").reset();
+      closeDialog($("med-dialog"));
+      showToast(`Added "${name}"`, { tone: "ok" });
+    }
     await loadDashboard();
   } catch (err) {
     showToast(err.message, { tone: "danger" });
@@ -5713,142 +4919,7 @@ async function loadDoctorSummary() {
   }
 }
 
-// ── AI Advisor: Zero-Leak Proposal Sanitizer & Streaming Ergonomics ──────────
-function sanitizeStreamingProposals(rawText, fenceTag, { isFinal = false } = {}) {
-  const src = String(rawText || "");
-  const tag = String(fenceTag || "").trim().toLowerCase();
-  if (!tag) {
-    return { text: src, pendingProposals: 0, buildingProposal: false, titles: [], malformedBlocks: [] };
-  }
-
-  const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const marker = "```" + tag;
-  const titles = [];
-  const malformedBlocks = [];
-  let pendingProposals = 0;
-  let buildingProposal = false;
-
-  const peekTitle = (block) => {
-    const m = block.match(/"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"/);
-    if (!m) return "";
-    try {
-      return String(JSON.parse(`"${m[1]}"`)).trim();
-    } catch {
-      return m[1].trim();
-    }
-  };
-
-  // 1. Strip completed fenced proposal blocks
-  const completeRe = new RegExp("```" + escaped + "(?:[ \\t]*(?:\\r?\\n|\\{))[\\s\\S]*?```", "gi");
-  let cleaned = src.replace(completeRe, (match) => {
-    if (isFinal) {
-      malformedBlocks.push(match);
-    } else {
-      pendingProposals += 1;
-      const t = peekTitle(match);
-      if (t) titles.push(t);
-    }
-    return "";
-  });
-
-  // 2. Strip unclosed opening proposal block
-  const openRe = new RegExp("```" + escaped + "(?:[ \\t]*(?:\\r?\\n|\\{|$))", "i");
-  const openIdx = cleaned.search(openRe);
-  if (openIdx !== -1) {
-    const tail = cleaned.slice(openIdx);
-    cleaned = cleaned.slice(0, openIdx);
-    if (isFinal) {
-      malformedBlocks.push(tail);
-    } else {
-      const t = peekTitle(tail);
-      if (t) titles.push(t);
-      buildingProposal = true;
-      pendingProposals += 1;
-    }
-  } else if (!isFinal) {
-    // 3. Hold back any end-of-stream partial prefix of ```<fenceTag> (zero backtick flicker)
-    const lower = cleaned.toLowerCase();
-    const maxLen = Math.min(marker.length, cleaned.length);
-    for (let k = maxLen; k >= 1; k -= 1) {
-      const suffix = lower.slice(-k);
-      if (!marker.startsWith(suffix)) continue;
-      cleaned = cleaned.slice(0, cleaned.length - k);
-      // Only show "Building proposal..." once prefix distinguishes from ```python / ```json
-      if (k >= Math.min(6, marker.length)) {
-        buildingProposal = true;
-      }
-      break;
-    }
-  }
-
-  return {
-    text: cleaned.trimEnd(),
-    pendingProposals,
-    buildingProposal,
-    titles,
-    malformedBlocks,
-  };
-}
-
-function attachScrollYieldingAutoScroll(scrollerEl) {
-  let autoScroll = true;
-  const disable = () => { autoScroll = false; };
-  scrollerEl.addEventListener("wheel", disable, { passive: true });
-  scrollerEl.addEventListener("touchmove", disable, { passive: true });
-
-  return {
-    scrollToBottomIfActive() {
-      if (!autoScroll) return;
-      scrollerEl.scrollTop = scrollerEl.scrollHeight;
-    },
-    keepElementTopInView(turnEl) {
-      if (!autoScroll || !turnEl) return;
-      const top =
-        scrollerEl.scrollTop +
-        (turnEl.getBoundingClientRect().top - scrollerEl.getBoundingClientRect().top) - 12;
-      const maxScroll = Math.max(0, scrollerEl.scrollHeight - scrollerEl.clientHeight);
-      scrollerEl.scrollTop = Math.max(0, Math.min(maxScroll, top));
-    },
-    detach() {
-      scrollerEl.removeEventListener("wheel", disable);
-      scrollerEl.removeEventListener("touchmove", disable);
-    },
-  };
-}
-
-function createLiveTurnController(renderBubbleFn) {
-  const startedAt = Date.now();
-  let renderTimer = null;
-  let elapsedTimer = null;
-
-  const scheduleRender = () => {
-    if (renderTimer !== null) return;
-    renderTimer = window.setTimeout(() => {
-      renderTimer = null;
-      renderBubbleFn({ elapsedSec: Math.max(0, Math.round((Date.now() - startedAt) / 1000)) });
-    }, 65);
-  };
-
-  const startElapsed = (onTick) => {
-    elapsedTimer = window.setInterval(() => {
-      onTick(Math.max(0, Math.round((Date.now() - startedAt) / 1000)));
-    }, 1000);
-  };
-
-  const finish = () => {
-    if (renderTimer !== null) {
-      window.clearTimeout(renderTimer);
-      renderTimer = null;
-    }
-    if (elapsedTimer !== null) {
-      window.clearInterval(elapsedTimer);
-      elapsedTimer = null;
-    }
-  };
-
-  return { scheduleRender, startElapsed, finish };
-}
-
+// ── AI Advisor: Shared Streaming Ergonomics, Tool Traces & 5-State Proposals ──
 function friendlyToolLabel(step) {
   const raw = String(step?.tool || "").toLowerCase();
   const detail = String(step?.detail || "").toLowerCase();
@@ -5869,62 +4940,36 @@ function friendlyToolLabel(step) {
 
 function buildStepsDetails(steps, { open = false } = {}) {
   const details = document.createElement("details");
-  details.className = "advisor-steps";
+  details.className = "tb-tool-trace";
   details.open = Boolean(open);
   const summary = document.createElement("summary");
   summary.textContent = `Analysis steps (${steps.length})`;
-  const ul = document.createElement("ul");
+  const body = document.createElement("div");
+  body.className = "tb-tool-body";
   for (const st of steps) {
-    const li = document.createElement("li");
-    const lbl = document.createElement("span");
-    lbl.textContent = friendlyToolLabel(st).replace(/\.\.\.$/, "");
-    const dur = document.createElement("span");
-    dur.className = "num";
-    dur.textContent = st.duration ? `${st.duration}s` : st.state === "DONE" ? "done" : "...";
-    li.append(lbl, dur);
-    ul.append(li);
+    const row = document.createElement("div");
+    const lbl = friendlyToolLabel(st).replace(/\.\.\.$/, "");
+    const dur = st.duration ? `${st.duration}s` : st.state === "DONE" ? "done" : "...";
+    row.textContent = `${lbl} (${dur})`;
+    body.append(row);
   }
-  details.append(summary, ul);
+  details.append(summary, body);
   return details;
-}
-
-function buildPendingProposalCard(count, titles) {
-  const card = document.createElement("div");
-  card.className = "proposal-card proposal-pending";
-  const head = document.createElement("div");
-  head.className = "proposal-pending-head";
-  const dot = document.createElement("span");
-  dot.className = "pulse-dot";
-  dot.setAttribute("aria-hidden", "true");
-  const strong = document.createElement("strong");
-  strong.textContent = count > 1 ? `Preparing ${count} 1-click proposals...` : "Preparing 1-click proposal...";
-  head.append(dot, strong);
-  card.append(head);
-
-  const sub = document.createElement("p");
-  sub.textContent = titles?.length
-    ? titles.join(" · ")
-    : "Structuring action card for your review...";
-  card.append(sub);
-  return card;
 }
 
 function appendMalformedProposals(container, blocks) {
   for (const raw of blocks || []) {
-    const details = document.createElement("details");
-    details.className = "proposal-malformed";
-    const summary = document.createElement("summary");
-    summary.textContent = "Unparsed proposal block (click to inspect)";
-    const pre = document.createElement("pre");
-    const code = document.createElement("code");
-    code.textContent = raw;
-    pre.append(code);
-    details.append(summary, pre);
-    container.append(details);
+    container.append(
+      renderProposalCard({
+        state: "malformed",
+        title: "Unparsed proposal block (click to inspect)",
+        malformedRaw: raw,
+      }),
+    );
   }
 }
 
-// ── AI Advisor Sidebar (Threads, SSE Streaming, Proposal Cards) ──────────────
+// ── AI Advisor Sidebar (Threads, SSE Streaming, Proposal Cards + 10s Undo) ───
 let _advisorThreadsInFlight = null;
 
 async function loadAdvisorThreads() {
@@ -5971,55 +5016,27 @@ function renderThreadSelect() {
 }
 
 function buildChatActionBar({ cleanMarkdown = "", model = "", retryPrompt = "" } = {}) {
-  const bar = document.createElement("div");
-  bar.className = "chat-actions";
-
-  if (cleanMarkdown) {
-    const copyBtn = document.createElement("button");
-    copyBtn.type = "button";
-    copyBtn.className = "chat-action-btn";
-    copyBtn.textContent = "Copy";
-    copyBtn.addEventListener("click", async () => {
-      const ok = await copyTextToClipboard(cleanMarkdown);
-      if (!ok) {
-        showToast("Could not copy automatically", { tone: "warm" });
-        return;
-      }
-      copyBtn.textContent = "Copied ✓";
-      announceToast("Copied response to clipboard", false);
-      window.setTimeout(() => {
-        copyBtn.textContent = "Copy";
-      }, 1600);
-    });
-    bar.append(copyBtn);
-  }
-
-  if (retryPrompt) {
-    const retryBtn = document.createElement("button");
-    retryBtn.type = "button";
-    retryBtn.className = "chat-action-btn";
-    retryBtn.textContent = "Retry";
-    retryBtn.disabled = state.advisorStreaming;
-    retryBtn.addEventListener("click", () => {
-      if (!state.advisorStreaming) sendAdvisorMessage(retryPrompt);
-    });
-    bar.append(retryBtn);
-  }
-
-  if (model) {
-    const pill = document.createElement("span");
-    pill.className = "badge chat-model-pill";
-    pill.textContent = model;
-    bar.append(pill);
-  }
-
-  return bar;
+  return renderTurnFooter({
+    text: cleanMarkdown,
+    model,
+    onCopy: async (txt) => {
+      const ok = await copyText(txt);
+      if (ok) ariaNotify("Copied response to clipboard");
+      else showToast("Could not copy automatically", { tone: "warm" });
+    },
+    onRetry: retryPrompt
+      ? () => {
+          if (!state.advisorStreaming) sendAdvisorMessage(retryPrompt);
+        }
+      : null,
+  });
 }
 
 function buildProposalPreview(pr) {
   const p = pr.payload || {};
+  const action = pr.action || pr.action_type || "";
   const rows = [];
-  if (pr.action_type === "update_facets") {
+  if (action === "update_facets") {
     const fObj = p.facets && typeof p.facets === "object" ? p.facets : p;
     for (const slot of FACET_SLOTS) {
       const patch = fObj?.[slot];
@@ -6044,7 +5061,7 @@ function buildProposalPreview(pr) {
       String(p.continuity || "").toLowerCase(),
     );
     rows.push(["History", isFresh ? "Start fresh from today (older logs stay separate)" : "Keep mapped onto existing logs"]);
-  } else if (pr.action_type === "manage_tags") {
+  } else if (action === "manage_tags") {
     const addList = (Array.isArray(p.add) ? p.add : Array.isArray(p.tags) ? p.tags : [])
       .map((i) => (typeof i === "string" ? i : i?.label || i?.tag || i?.slug || ""))
       .filter(Boolean);
@@ -6067,7 +5084,7 @@ function buildProposalPreview(pr) {
     if (mergeList.length) rows.push(["Merge (past entries re-tagged)", mergeList.join("; ")]);
     if (renList.length) rows.push(["Rename", renList.join(", ")]);
     if (remList.length) rows.push(["Remove", remList.join(", ")]);
-  } else if (pr.action_type === "add_context_tag") {
+  } else if (action === "add_context_tag") {
     const list = Array.isArray(p.tags) ? p.tags : [p];
     const labels = list
       .map((item) =>
@@ -6077,7 +5094,7 @@ function buildProposalPreview(pr) {
       )
       .filter(Boolean);
     if (labels.length) rows.push(["Tags", labels.join(", ")]);
-  } else if (pr.action_type === "add_catalog_idea" || pr.action_type === "start_experiment") {
+  } else if (action === "add_catalog_idea" || action === "start_experiment") {
     if (p.rule_text) rows.push(["Rule", p.rule_text]);
     const meta = [
       p.goal ? `Area: ${p.goal}` : "",
@@ -6087,16 +5104,16 @@ function buildProposalPreview(pr) {
     if (meta.length) rows.push(["Setup", meta.join(" · ")]);
     if (p.why_it_helps) rows.push(["Why", p.why_it_helps]);
   } else if (
-    pr.action_type === "graduate_experiment" ||
-    pr.action_type === "shelve_experiment" ||
-    pr.action_type === "archive_experiment"
+    action === "graduate_experiment" ||
+    action === "shelve_experiment" ||
+    action === "archive_experiment"
   ) {
     const targetExp = (state.dashboard?.analytics?.experiments || []).find((e) => e.id === p.experiment_id);
     rows.push(["Experiment", targetExp ? targetExp.title : p.experiment_id || pr.title]);
     const nextStatus =
-      pr.action_type === "graduate_experiment"
+      action === "graduate_experiment"
         ? "Habits"
-        : pr.action_type === "shelve_experiment"
+        : action === "shelve_experiment"
           ? "Paused"
           : "Archived";
     rows.push(["Status", nextStatus]);
@@ -6136,78 +5153,163 @@ function buildProposalPreview(pr) {
   return wrap;
 }
 
-function appendProposalsWithBulkBar(container, proposals) {
-  if (!proposals || !proposals.length) return;
-  const pending = proposals.filter((p) => p.status !== "applied" && p.status !== "dismissed");
-  if (pending.length >= 2) {
-    const bar = document.createElement("div");
-    bar.className = "proposal-bulk-bar";
-    const lbl = document.createElement("strong");
-    lbl.textContent = `${pending.length} pending proposals`;
+function proposalActionLabel(actionType) {
+  if (actionType === "update_facets") return "Update buttons";
+  if (actionType === "manage_tags") return "Update tags";
+  if (actionType === "add_context_tag") return "Add tag";
+  if (actionType === "add_catalog_idea") return "Save idea";
+  if (actionType === "start_experiment") return "Start 7-day test";
+  if (actionType === "graduate_experiment") return "Move to Habits";
+  if (actionType === "shelve_experiment") return "Pause for later";
+  if (actionType === "archive_experiment") return "Archive";
+  return "Apply";
+}
 
-    const btns = document.createElement("div");
-    btns.className = "proposal-actions";
-    btns.style.marginTop = "0";
+function buildProposalCard(pr) {
+  const action = pr.action || pr.action_type || "";
+  const envelope = {
+    ...pr,
+    action,
+    actionLabel: proposalActionLabel(action),
+    summary: pr.summary || pr.payload?.rule_text || "",
+  };
 
-    const applyAllBtn = document.createElement("button");
-    applyAllBtn.type = "button";
-    applyAllBtn.className = "btn btn-primary btn-compact";
-    applyAllBtn.textContent = `Apply All (${pending.length})`;
-
-    const dismissAllBtn = document.createElement("button");
-    dismissAllBtn.type = "button";
-    dismissAllBtn.className = "btn btn-ghost btn-compact";
-    dismissAllBtn.textContent = "Dismiss All";
-
-    applyAllBtn.addEventListener("click", async () => {
-      applyAllBtn.disabled = true;
-      dismissAllBtn.disabled = true;
-      applyAllBtn.textContent = "Applying...";
-      let appliedCount = 0;
-      let needsDeal = false;
+  const card = renderProposalCard(envelope, {
+    undoWindowMs: 10000,
+    onApply: async (prop) => {
       try {
-        for (const pr of pending) {
-          await apiJson(`/api/advisor/proposals/${pr.id}/apply`, { method: "POST" });
-          appliedCount += 1;
-          if (pr.action_type === "add_catalog_idea") needsDeal = true;
+        const res = await apiJson("/api/advisor/apply-proposal", {
+          method: "POST",
+          body: JSON.stringify({
+            proposal_id: prop.id || "",
+            action: prop.action || prop.action_type || "",
+            title: prop.title || "",
+            summary: prop.summary || "",
+            payload: prop.payload || {},
+          }),
+        });
+        if (res.proposal) {
+          Object.assign(prop, res.proposal);
+          Object.assign(pr, res.proposal);
         }
         state.fullCatalogLoaded = false;
-        showToast(`Applied ${appliedCount} proposals`, { tone: "ok" });
-        await loadAdvisorThread(state.activeThreadId);
+        showToast(res.summary || "Applied", { tone: "ok" });
         await loadDashboard();
-        if (needsDeal) await dealLabCards(false);
-      } catch (err) {
-        showToast(err.message || "Some proposals failed to apply", { tone: "danger" });
-        await loadAdvisorThread(state.activeThreadId);
-        await loadDashboard();
-      }
-    });
-
-    dismissAllBtn.addEventListener("click", async () => {
-      applyAllBtn.disabled = true;
-      dismissAllBtn.disabled = true;
-      dismissAllBtn.textContent = "Dismissing...";
-      try {
-        for (const pr of pending) {
-          await apiJson(`/api/advisor/proposals/${pr.id}/dismiss`, { method: "POST" });
+        if (action === "add_catalog_idea") {
+          await dealLabCards(false);
         }
-        showToast("Dismissed all proposals");
-        await loadAdvisorThread(state.activeThreadId);
       } catch (err) {
-        applyAllBtn.disabled = false;
-        dismissAllBtn.disabled = false;
-        dismissAllBtn.textContent = "Dismiss All";
-        showToast(err.message || "Failed to dismiss proposals", { tone: "danger" });
+        showToast(err.message || "Failed to apply proposal", { tone: "danger" });
+        throw err;
       }
-    });
+    },
+    onDismiss: async (prop) => {
+      try {
+        const res = await apiJson("/api/advisor/proposals/dismiss", {
+          method: "POST",
+          body: JSON.stringify({ proposal_id: prop.id || "" }),
+        });
+        const updated = res.dismissed?.[0];
+        if (updated) {
+          Object.assign(prop, updated);
+          Object.assign(pr, updated);
+        }
+      } catch (err) {
+        showToast(err.message || "Failed to dismiss proposal", { tone: "danger" });
+        throw err;
+      }
+    },
+    onUndo: async (prop) => {
+      try {
+        const res = await apiJson(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/undo`, {
+          method: "POST",
+        });
+        if (res.proposal) {
+          Object.assign(prop, res.proposal);
+          Object.assign(pr, res.proposal);
+        }
+        state.fullCatalogLoaded = false;
+        showToast(res.summary || "Undid change", { tone: "warm" });
+        await loadDashboard();
+        if (action === "add_catalog_idea") {
+          await dealLabCards(false);
+        }
+      } catch (err) {
+        showToast(err.message || "Undo window expired", { tone: "danger" });
+        throw err;
+      }
+    },
+  });
 
-    btns.append(applyAllBtn, dismissAllBtn);
-    bar.append(lbl, btns);
-    container.append(bar);
+  const wrap = document.createElement("div");
+  wrap.className = "stack-xs";
+  const preview = buildProposalPreview(pr);
+  wrap.append(card);
+  if (preview.childElementCount > 0) {
+    wrap.append(preview);
+  }
+  return { wrap, card, envelope };
+}
+
+function appendProposalsWithBulkBar(container, proposals) {
+  if (!proposals || !proposals.length) return;
+  const pending = proposals.filter((p) => p.status !== "applied" && p.status !== "dismissed" && p.status !== "undone");
+  const cardById = new Map();
+  let batchBar = null;
+
+  if (pending.length >= 2) {
+    batchBar = renderProposalBatchBar(pending.length, {
+      onApplyAll: async () => {
+        try {
+          const ids = pending.map((p) => p.id).filter(Boolean);
+          const res = await apiJson("/api/advisor/proposals/batch-apply", {
+            method: "POST",
+            body: JSON.stringify({ proposal_ids: ids }),
+          });
+          for (const updated of res.applied || []) {
+            const target = cardById.get(updated.id);
+            if (target) {
+              Object.assign(target.envelope, updated);
+              target.card.setProposalState?.("applied");
+            }
+          }
+          batchBar?.remove();
+          state.fullCatalogLoaded = false;
+          showToast(`Applied ${res.applied_count || ids.length} proposals`, { tone: "ok" });
+          await loadDashboard();
+          if (pending.some((p) => (p.action || p.action_type) === "add_catalog_idea")) {
+            await dealLabCards(false);
+          }
+        } catch (err) {
+          showToast(err.message || "Some proposals failed to apply", { tone: "danger" });
+          await loadAdvisorThread(state.activeThreadId);
+          await loadDashboard();
+        }
+      },
+      onDismissAll: async () => {
+        try {
+          const ids = pending.map((p) => p.id).filter(Boolean);
+          await apiJson("/api/advisor/proposals/dismiss", {
+            method: "POST",
+            body: JSON.stringify({ proposal_ids: ids }),
+          });
+          for (const id of ids) {
+            cardById.get(id)?.card.setProposalState?.("dismissed");
+          }
+          batchBar?.remove();
+          showToast("Dismissed all proposals");
+        } catch (err) {
+          showToast(err.message || "Failed to dismiss proposals", { tone: "danger" });
+        }
+      },
+    });
+    container.append(batchBar);
   }
 
   for (const pr of proposals) {
-    container.append(buildProposalCard(pr));
+    const built = buildProposalCard(pr);
+    if (pr.id) cardById.set(pr.id, built);
+    container.append(built.wrap);
   }
 }
 
@@ -6227,7 +5329,7 @@ async function loadAdvisorThread(threadId) {
 
   if (!msgs.length) {
     const welcome = document.createElement("div");
-    welcome.className = "coach-msg assistant";
+    welcome.className = "chat-msg chat-msg-assistant";
     welcome.textContent =
       "Ask if any patterns show up in your logs, tell me something you want to try for a week, or let me know if you want to rename any buttons or clean up tags.";
     box.append(welcome);
@@ -6242,7 +5344,7 @@ async function loadAdvisorThread(threadId) {
   let lastUserPrompt = "";
   msgs.forEach((m, idx) => {
     const el = document.createElement("div");
-    el.className = `coach-msg ${m.role}`;
+    el.className = m.role === "user" ? "chat-msg chat-msg-user" : "chat-msg chat-msg-assistant";
     if (m.role === "assistant") {
       if (Array.isArray(m.steps) && m.steps.length) {
         el.append(buildStepsDetails(m.steps, { open: false }));
@@ -6270,95 +5372,6 @@ async function loadAdvisorThread(threadId) {
   box.scrollTop = box.scrollHeight;
 }
 
-function proposalActionLabel(actionType) {
-  if (actionType === "update_facets") return "Update buttons";
-  if (actionType === "manage_tags") return "Update tags";
-  if (actionType === "add_context_tag") return "Add tag";
-  if (actionType === "add_catalog_idea") return "Save idea";
-  if (actionType === "start_experiment") return "Start 7-day test";
-  if (actionType === "graduate_experiment") return "Move to Habits";
-  if (actionType === "shelve_experiment") return "Pause for later";
-  if (actionType === "archive_experiment") return "Archive";
-  return "Apply";
-}
-
-function buildProposalCard(pr) {
-  const card = document.createElement("div");
-  const isResolved = pr.status === "applied" || pr.status === "dismissed";
-  card.className = isResolved ? "proposal-card is-resolved" : "proposal-card";
-  const t = document.createElement("strong");
-  t.textContent = pr.title;
-  const s = document.createElement("div");
-  s.className = "tiny muted";
-  s.textContent = pr.summary || pr.payload?.rule_text || "";
-  card.append(t, s);
-  card.append(buildProposalPreview(pr));
-
-  const actions = document.createElement("div");
-  actions.className = "proposal-actions";
-  if (pr.status === "applied") {
-    const b = document.createElement("span");
-    b.className = "badge badge-ok";
-    b.textContent = "Applied";
-    actions.append(b);
-  } else if (pr.status === "dismissed") {
-    const b = document.createElement("span");
-    b.className = "badge";
-    b.textContent = "Dismissed";
-    actions.append(b);
-  } else {
-    const defaultLabel = proposalActionLabel(pr.action_type);
-    const applyBtn = document.createElement("button");
-    applyBtn.type = "button";
-    applyBtn.className = "btn btn-primary btn-compact";
-    applyBtn.textContent = defaultLabel;
-
-    const skipBtn = document.createElement("button");
-    skipBtn.type = "button";
-    skipBtn.className = "btn btn-ghost btn-compact";
-    skipBtn.textContent = "Dismiss";
-
-    applyBtn.addEventListener("click", async () => {
-      applyBtn.disabled = true;
-      skipBtn.disabled = true;
-      applyBtn.textContent = "Applying...";
-      try {
-        await apiJson(`/api/advisor/proposals/${pr.id}/apply`, { method: "POST" });
-        showToast("Applied", { tone: "ok" });
-        state.fullCatalogLoaded = false;
-        await loadAdvisorThread(state.activeThreadId);
-        await loadDashboard();
-        if (pr.action_type === "add_catalog_idea") {
-          await dealLabCards(false);
-        }
-      } catch (err) {
-        applyBtn.disabled = false;
-        skipBtn.disabled = false;
-        applyBtn.textContent = defaultLabel;
-        showToast(err.message || "Failed to apply proposal", { tone: "danger" });
-      }
-    });
-
-    skipBtn.addEventListener("click", async () => {
-      applyBtn.disabled = true;
-      skipBtn.disabled = true;
-      skipBtn.textContent = "Dismissing...";
-      try {
-        await apiJson(`/api/advisor/proposals/${pr.id}/dismiss`, { method: "POST" });
-        await loadAdvisorThread(state.activeThreadId);
-      } catch (err) {
-        applyBtn.disabled = false;
-        skipBtn.disabled = false;
-        skipBtn.textContent = "Dismiss";
-        showToast(err.message || "Failed to dismiss proposal", { tone: "danger" });
-      }
-    });
-    actions.append(applyBtn, skipBtn);
-  }
-  card.append(actions);
-  return card;
-}
-
 async function sendAdvisorMessage(rawText) {
   const text = String(rawText || "").trim();
   if (!text || state.advisorStreaming) return;
@@ -6375,61 +5388,64 @@ async function sendAdvisorMessage(rawText) {
 
   const box = $("advisor-messages");
   const userEl = document.createElement("div");
-  userEl.className = "coach-msg user";
+  userEl.className = "chat-msg chat-msg-user";
   userEl.textContent = text;
   box.append(userEl);
 
-  // Single live assistant turn bubble (updated via 65ms throttle, never rebuilds thread)
   const botEl = document.createElement("div");
-  botEl.className = "coach-msg assistant";
+  botEl.className = "chat-msg chat-msg-assistant";
 
   const activityBar = document.createElement("div");
-  activityBar.className = "chat-live-activity";
-  const activityMain = document.createElement("span");
-  activityMain.className = "chat-live-main";
-  const activityDot = document.createElement("span");
-  activityDot.className = "pulse-dot";
-  activityDot.setAttribute("aria-hidden", "true");
-  const activityText = document.createElement("span");
-  activityText.textContent = "Thinking...";
-  activityMain.append(activityDot, activityText);
-  const activityTimer = document.createElement("span");
-  activityTimer.className = "muted num";
-  activityTimer.textContent = "0s";
-  activityBar.append(activityMain, activityTimer);
-
   const stepsSlot = document.createElement("div");
   const proseEl = document.createElement("div");
   proseEl.className = "prose";
   const pendingSlot = document.createElement("div");
-  pendingSlot.hidden = true;
   const proposalsSlot = document.createElement("div");
+  proposalsSlot.className = "stack-xs";
 
   botEl.append(activityBar, stepsSlot, proseEl, pendingSlot, proposalsSlot);
   box.append(botEl);
 
-  const scroller = attachScrollYieldingAutoScroll(box);
-  scroller.scrollToBottomIfActive();
+  const scroller = initChatAutoScroll(box);
+  scroller.scrollToBottom(true);
+
+  const startedAt = performance.now();
+  let activityCtl = renderLiveActivity(activityBar, { text: "Thinking...", startedAt, active: true });
+  let renderTimer = null;
 
   let rawAccumulated = "";
   let wireProposalState = { building: false, count: 0, titles: [] };
-  let lastPendingKey = "";
   let activeSteps = [];
   let stepsDetailsEl = null;
   let hasProse = false;
   let statusLabel = "Thinking...";
 
-  const clearPendingSlot = () => {
-    pendingSlot.replaceChildren();
-    pendingSlot.hidden = true;
-    lastPendingKey = "";
+  const setActivityLabel = (nextLabel) => {
+    if (nextLabel === statusLabel) return;
+    statusLabel = nextLabel;
+    activityCtl.stop();
+    activityCtl = renderLiveActivity(activityBar, { text: statusLabel, startedAt, active: true });
+    $("advisor-status").textContent = statusLabel;
+  };
+
+  const stopLiveTimers = () => {
+    if (renderTimer !== null) {
+      window.clearTimeout(renderTimer);
+      renderTimer = null;
+    }
+    activityCtl.stop();
+    renderLiveActivity(activityBar, { active: false });
   };
 
   const syncLiveBubble = () => {
     const sanitized = sanitizeStreamingProposals(rawAccumulated, "focus-proposal", { isFinal: false });
     const isBuildingProposal =
-      wireProposalState.building || sanitized.buildingProposal || sanitized.pendingProposals > 0;
-    const pendingCount = Math.max(wireProposalState.count || 0, sanitized.pendingProposals || 0, isBuildingProposal ? 1 : 0);
+      wireProposalState.building || sanitized.buildingProposal || sanitized.pendingCount > 0;
+    const pendingCount = Math.max(
+      wireProposalState.count || 0,
+      sanitized.pendingCount || 0,
+      isBuildingProposal ? 1 : 0,
+    );
     const mergedTitles = wireProposalState.titles?.length ? wireProposalState.titles : sanitized.titles;
 
     if (sanitized.text) {
@@ -6440,38 +5456,46 @@ async function sendAdvisorMessage(rawText) {
       renderMarkdown(proseEl, sanitized.text);
     }
 
-    if (isBuildingProposal) {
-      const nextKey = `${pendingCount}|${mergedTitles.join("\0")}`;
-      if (nextKey !== lastPendingKey) {
-        pendingSlot.replaceChildren(buildPendingProposalCard(pendingCount, mergedTitles));
-        lastPendingKey = nextKey;
-      }
-      pendingSlot.hidden = false;
-      statusLabel = pendingCount > 1 ? "Preparing 1-click proposals..." : "Preparing 1-click proposal...";
-    } else {
-      clearPendingSlot();
-      if (hasProse) {
-        statusLabel = "Writing response...";
-      }
-    }
+    syncPendingProposalPlaceholder(pendingSlot, {
+      buildingProposal: isBuildingProposal,
+      pendingCount,
+      titles: mergedTitles,
+    });
 
-    activityText.textContent = statusLabel;
-    $("advisor-status").textContent = statusLabel;
-    scroller.scrollToBottomIfActive();
+    if (isBuildingProposal) {
+      setActivityLabel(pendingCount > 1 ? "Preparing 1-click proposals..." : "Preparing 1-click proposal...");
+    } else if (hasProse) {
+      setActivityLabel("Writing response...");
+    }
+    scroller.scrollToBottom();
   };
 
-  const turnCtl = createLiveTurnController(() => syncLiveBubble());
-  turnCtl.startElapsed((sec) => {
-    activityTimer.textContent = `${sec}s`;
-  });
+  const scheduleRender = () => {
+    if (renderTimer !== null) return;
+    renderTimer = window.setTimeout(() => {
+      renderTimer = null;
+      syncLiveBubble();
+    }, 65);
+  };
+
+  const recordStep = (stepObj) => {
+    if (!stepObj) return;
+    const idx = Number(stepObj.index ?? activeSteps.length);
+    const pos = activeSteps.findIndex((s) => Number(s.index) === idx);
+    if (pos >= 0) activeSteps[pos] = stepObj;
+    else activeSteps.push(stepObj);
+    stepsDetailsEl = buildStepsDetails(activeSteps, { open: !hasProse });
+    stepsSlot.replaceChildren(stepsDetailsEl);
+    setActivityLabel(friendlyToolLabel(stepObj));
+    scroller.scrollToBottom();
+  };
 
   const abortCtl = new AbortController();
   activeStreamAbort = abortCtl;
 
   const renderCancelled = (partialText = "") => {
-    turnCtl.finish();
-    activityBar.remove();
-    clearPendingSlot();
+    stopLiveTimers();
+    syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
     if (stepsDetailsEl) stepsDetailsEl.open = false;
     const sanitized = sanitizeStreamingProposals(partialText || rawAccumulated, "focus-proposal", { isFinal: true });
     if (sanitized.text) {
@@ -6489,7 +5513,7 @@ async function sendAdvisorMessage(rawText) {
     }
     proposalsSlot.append(buildChatActionBar({ cleanMarkdown: sanitized.text, retryPrompt: text }));
     $("advisor-status").textContent = "Stopped";
-    scroller.scrollToBottomIfActive();
+    scroller.scrollToBottom();
   };
 
   try {
@@ -6518,20 +5542,26 @@ async function sendAdvisorMessage(rawText) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const parts = buffer.split("\n\n");
+      const parts = buffer.split(/\r?\n\r?\n/);
       buffer = parts.pop() || "";
       for (const chunk of parts) {
-        const line = chunk.trim();
-        if (!line.startsWith("data:")) continue;
+        const dataLines = chunk
+          .split(/\r?\n/)
+          .filter((l) => l.startsWith("data:"))
+          .map((l) => l.slice(5).trim());
+        if (!dataLines.length) continue;
         let ev;
         try {
-          ev = JSON.parse(line.slice(5).trim());
+          ev = JSON.parse(dataLines.join("\n"));
         } catch {
           continue;
         }
-        if (ev.type === "delta" && typeof ev.content === "string") {
+        if (ev.type === "text_delta" && typeof ev.text === "string") {
+          rawAccumulated += ev.text;
+          scheduleRender();
+        } else if (ev.type === "delta" && typeof ev.content === "string") {
           rawAccumulated = ev.content;
-          turnCtl.scheduleRender();
+          scheduleRender();
         } else if (ev.type === "proposal_building") {
           const building = Boolean(ev.building);
           wireProposalState = {
@@ -6539,44 +5569,37 @@ async function sendAdvisorMessage(rawText) {
             count: building ? Number(ev.count) || 1 : 0,
             titles: building && Array.isArray(ev.titles) ? ev.titles : [],
           };
-          turnCtl.scheduleRender();
-        } else if (ev.type === "step" && ev.step) {
-          const idx = Number(ev.step.index ?? activeSteps.length);
-          const pos = activeSteps.findIndex((s) => Number(s.index) === idx);
-          if (pos >= 0) activeSteps[pos] = ev.step;
-          else activeSteps.push(ev.step);
-          stepsDetailsEl = buildStepsDetails(activeSteps, { open: !hasProse });
-          stepsSlot.replaceChildren(stepsDetailsEl);
-          statusLabel = friendlyToolLabel(ev.step);
-          activityText.textContent = statusLabel;
-          $("advisor-status").textContent = statusLabel;
-          scroller.scrollToBottomIfActive();
+          scheduleRender();
+        } else if ((ev.type === "tool_start" || ev.type === "tool_end" || ev.type === "step") && (ev.step || ev.tool)) {
+          recordStep(ev.step || { index: ev.index, tool: ev.tool, detail: ev.detail, duration: ev.duration });
         } else if (ev.type === "cancelled") {
           finalized = true;
           renderCancelled(ev.content || "");
         } else if (ev.type === "error") {
           finalized = true;
-          turnCtl.finish();
-          activityBar.remove();
-          clearPendingSlot();
+          stopLiveTimers();
+          syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
           if (stepsDetailsEl) stepsDetailsEl.open = false;
           if (state.advisorCancelRequested) {
             renderCancelled("");
           } else {
-            const msg = String(ev.error || "Advisor error.");
+            const msg = String(ev.error || ev.message || "Advisor error.");
             proseEl.textContent = /status 137|sigkill/i.test(msg) ? "Request stopped." : msg;
             $("advisor-status").textContent = /status 137|sigkill/i.test(msg) ? "Stopped" : "Error";
             proposalsSlot.replaceChildren(buildChatActionBar({ retryPrompt: text }));
           }
         } else if (ev.type === "done") {
           finalized = true;
-          turnCtl.finish();
-          activityBar.remove();
-          clearPendingSlot();
+          if (ev.cancelled) {
+            renderCancelled(ev.clean_text || ev.content || "");
+            continue;
+          }
+          stopLiveTimers();
+          syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
           if (stepsDetailsEl) stepsDetailsEl.open = false;
 
           const finalSanitized = sanitizeStreamingProposals(
-            ev.message?.content || "",
+            ev.message?.content ?? ev.clean_text ?? rawAccumulated,
             "focus-proposal",
             { isFinal: true },
           );
@@ -6587,12 +5610,13 @@ async function sendAdvisorMessage(rawText) {
           proposalsSlot.append(
             buildChatActionBar({
               cleanMarkdown: finalSanitized.text,
-              model: ev.message?.model || "",
+              model: ev.message?.model || ev.model || "",
               retryPrompt: text,
             }),
           );
-          $("advisor-status").textContent = `Done (${ev.duration_seconds || 0}s)`;
-          scroller.scrollToBottomIfActive();
+          const secs = ev.duration_seconds ?? ev.elapsed_s ?? 0;
+          $("advisor-status").textContent = `Done (${secs}s)`;
+          scroller.scrollToBottom();
           const thRes = await apiJson("/api/advisor/threads").catch(() => null);
           if (thRes?.threads) {
             state.advisorThreads = thRes.threads;
@@ -6606,9 +5630,8 @@ async function sendAdvisorMessage(rawText) {
       if (state.advisorCancelRequested) {
         renderCancelled("");
       } else {
-        turnCtl.finish();
-        activityBar.remove();
-        clearPendingSlot();
+        stopLiveTimers();
+        syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
         if (stepsDetailsEl) stepsDetailsEl.open = false;
         syncLiveBubble();
         $("advisor-status").textContent = "Ready";
@@ -6618,62 +5641,25 @@ async function sendAdvisorMessage(rawText) {
     if (state.advisorCancelRequested || err?.name === "AbortError") {
       renderCancelled("");
     } else {
-      turnCtl.finish();
-      activityBar.remove();
-      clearPendingSlot();
+      stopLiveTimers();
+      syncPendingProposalPlaceholder(pendingSlot, { buildingProposal: false });
       proseEl.textContent = err.message || "Advisor unavailable.";
       proposalsSlot.replaceChildren(buildChatActionBar({ retryPrompt: text }));
       $("advisor-status").textContent = "Unavailable";
     }
   } finally {
-    turnCtl.finish();
-    scroller.detach();
+    stopLiveTimers();
+    scroller.destroy();
     if (activeStreamAbort === abortCtl) activeStreamAbort = null;
     state.advisorStreaming = false;
     state.advisorCancelRequested = false;
     $("chat-send-btn").disabled = false;
     $("chat-cancel-btn").disabled = false;
     $("chat-cancel-btn").hidden = true;
-    for (const btn of document.querySelectorAll("#advisor-messages .chat-action-btn")) {
-      btn.disabled = false;
-    }
   }
 }
 
-// ── HTML-Table-to-Markdown Clipboard Paste & Advisor Deep-Links ──────────────
-function htmlTableToMarkdown(html) {
-  if (!html || !/<table[\s>]/i.test(html)) return "";
-  try {
-    const doc = new DOMParser().parseFromString(html, "text/html");
-    const tables = Array.from(doc.querySelectorAll("table"));
-    const mdBlocks = [];
-    for (const tbl of tables) {
-      const rows = Array.from(tbl.querySelectorAll("tr"))
-        .map((tr) =>
-          Array.from(tr.querySelectorAll("th, td")).map((cell) =>
-            (cell.textContent || "").replace(/\s+/g, " ").replace(/\|/g, "/").trim(),
-          ),
-        )
-        .filter((r) => r.some((c) => c.length > 0));
-      if (rows.length < 2) continue;
-      const cols = Math.max(...rows.map((r) => r.length));
-      if (cols < 2) continue;
-      const norm = rows.map((r) => {
-        const padded = r.slice();
-        while (padded.length < cols) padded.push("");
-        return padded;
-      });
-      const header = "| " + norm[0].join(" | ") + " |";
-      const sep = "| " + norm[0].map(() => "---").join(" | ") + " |";
-      const body = norm.slice(1).map((r) => "| " + r.join(" | ") + " |");
-      mdBlocks.push([header, sep, ...body].join("\n"));
-    }
-    return mdBlocks.join("\n\n");
-  } catch {
-    return "";
-  }
-}
-
+// ── Advisor Deep-Links & Profile Timezone Helper ─────────────────────────────
 function openAdvisorWithPrompt(promptText) {
   if (state.config.advisor_enabled === false) {
     showToast("AI Advisor is not enabled.", { tone: "warm" });
@@ -6681,11 +5667,11 @@ function openAdvisorWithPrompt(promptText) {
   }
   const clean = String(promptText || "").trim();
   if (!clean) return;
-  advisorPaneCtl?.setAdvisorOpen(true);
+  setAdvisorOpenSafe(true);
   const input = $("advisor-input");
   if (!input) return;
   input.value = clean;
-  composerCtl?.resetHeight();
+  composerCtl?.resize?.();
   flashAutofilled([input]);
   input.focus();
   try {
@@ -6693,7 +5679,28 @@ function openAdvisorWithPrompt(promptText) {
   } catch {
     /* ignore */
   }
-  showToast("Prompt ready in AI Advisor — press Enter to send", { tone: "info", durationMs: 3200 });
+  showToast("Prompt ready in AI Advisor — press Enter to send", { tone: "accent", durationMs: 3200 });
+}
+
+function syncProfileTzUi(pinnedTz = "") {
+  const tzEl = $("profile-tz");
+  if (!tzEl) return;
+  const deviceTz = detectClientTimezone();
+  if (!state.profileTzDirty && document.activeElement !== tzEl) {
+    tzEl.value = pinnedTz;
+  }
+  tzEl.placeholder = deviceTz ? `Auto (${deviceTz})` : "Auto (device timezone)";
+  const hint = $("profile-tz-hint");
+  if (!hint) return;
+  if (!pinnedTz) {
+    hint.textContent = deviceTz
+      ? `Following device timezone automatically (${deviceTz}).`
+      : "Following device timezone automatically.";
+  } else if (deviceTz && pinnedTz !== deviceTz) {
+    hint.textContent = `Pinned to ${pinnedTz} (this device is in ${deviceTz}). Click Auto to follow your device.`;
+  } else {
+    hint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;
+  }
 }
 
 function buildMoodWatchPrompt() {
@@ -6751,18 +5758,41 @@ function wireEvents() {
     timelineDisc.open = window.matchMedia("(min-width: 681px)").matches;
   }
 
-  advisorPaneCtl = wireAdvisorSplitPane("focus", {
-    canOpen: () => state.config.advisor_enabled !== false,
+  advisorResizerCtl = initPaneResizer({
+    resizer: $("advisor-resizer"),
+    container: $("workspace-layout"),
+    cssVar: "--advisor-width",
+    storageKey: "focus.advisorWidthPx",
+    minPx: 340,
+    maxRatio: 0.72,
+    minMainPx: 360,
+  });
+  advisorPaneCtl = initAdvisorDrawer({
+    layout: $("workspace-layout"),
+    pane: $("advisor-pane"),
+    scrim: $("advisor-scrim"),
+    toggleBtn: $("toggle-advisor-btn"),
+    closeBtn: $("chat-close-btn"),
+    appShell: $("app-shell"),
+    storageKeyOpen: "focus.advisorOpen",
+    breakpointPx: 960,
     onOpen: () => {
+      state.advisorOpen = true;
+      document.documentElement.classList.toggle("advisor-drawer-open", window.innerWidth <= 960);
       if (state.user && !state.activeThreadId) {
         loadAdvisorThreads();
       }
     },
+    onClose: () => {
+      state.advisorOpen = false;
+      document.documentElement.classList.remove("advisor-drawer-open");
+    },
   });
+  state.advisorOpen = advisorPaneCtl.isOpen();
   buildStaticChips();
   applyFacetConfigToDom();
 
-  wireSharedShortcuts({
+  wireFocusShortcuts({
     onTabIndex: (idx) => {
       const targetTab = TAB_ORDER[idx];
       if (targetTab) switchTab(targetTab);
@@ -6828,13 +5858,9 @@ function wireEvents() {
     }
   });
   const handleLogout = async () => {
-    closeSuiteSwitcherPopover();
-    if (_activeToastDismiss) _activeToastDismiss({ commitPending: true });
+    flushPendingUndoCommits({ keepalive: true });
     await apiJson("/api/auth/logout", { method: "POST" }).catch(() => {});
-    await clearOfflineActions().catch(() => {});
-    if (navigator.serviceWorker?.controller) {
-      navigator.serviceWorker.controller.postMessage({ type: "CLEAR_USER_CACHES" });
-    }
+    await purgeOnSignOut({ queue: offlineQueue, dataCachePrefix: "focus-data-" });
     state.user = null;
     state.suite = null;
     state.dashboard = null;
@@ -6853,14 +5879,16 @@ function wireEvents() {
     state.timelineRangeLoadingDays = 0;
     clearTimelineFilters({ closeBar: true });
     for (const s of Object.values(state.pendingDeletes)) s.clear();
-    updateSuiteAccountUser("");
-    renderSuiteSwitcher(null);
-    advisorPaneCtl?.setAdvisorOpen(false, { persist: false });
+    syncSuiteMenu(null, null);
+    setAdvisorOpenSafe(false, { persist: false });
+    await fetchPublicConfig();
     $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
     showAuthGate();
-    initGoogleSignIn();
+    mountGoogleSignIn();
   };
-  $("suite-logout-btn")?.addEventListener("click", handleLogout);
+  const suiteMenu = $("suite-menu");
+  suiteMenu?.addEventListener("tb-shortcuts", () => shortcutsCtl?.open());
+  suiteMenu?.addEventListener("tb-logout", handleLogout);
 
   // Timeline date navigation, date-jump & multi-day search/filter bar
   $("prev-day-btn").addEventListener("click", () => {
@@ -7074,8 +6102,11 @@ function wireEvents() {
   }
   $("edit-pulse-form").addEventListener("submit", submitEditPulse);
 
-  // Edit medication modal
-  $("edit-med-form").addEventListener("submit", submitEditMed);
+  // Unified Add / Edit medication modal
+  $("med-form").addEventListener("submit", submitMedForm);
+  $("med-dialog").addEventListener("close", () => {
+    state.editMedId = "";
+  });
 
   // Quick jump links from Log tab to Settings tab (preserves in-progress draft!)
   $("jump-tags-btn").addEventListener("click", () => switchTab("setup", "setup-tags-card"));
@@ -7104,68 +6135,71 @@ function wireEvents() {
     await loadDashboard();
   });
 
-  const applyExtractedMedTo = (fields, { nameId, doseId, typeId, notesId }) => {
-    if (!fields || typeof fields !== "object") return { touched: [] };
-    const touched = [];
-    if (fields.name) {
-      $(nameId).value = fields.name;
-      touched.push($(nameId));
+  const buildTzMultipart = ({ text, file, signal, extra = null }) => {
+    const fd = new FormData();
+    if (text) fd.append("text", text);
+    if (file) fd.append("file", file, file.name || "attachment.png");
+    if (extra) {
+      for (const [k, v] of Object.entries(extra)) {
+        if (v !== undefined && v !== null) fd.append(k, String(v));
+      }
     }
-    if (fields.dose) {
-      $(doseId).value = fields.dose;
-      touched.push($(doseId));
-    }
-    if (fields.med_type) {
-      $(typeId).value = normalizeMedTypeForSelect(fields.med_type);
-      touched.push($(typeId));
-    }
-    if (fields.notes) {
-      $(notesId).value = fields.notes;
-      touched.push($(notesId));
-    }
-    return { touched, focusEl: touched[0] || $(nameId) };
+    return {
+      method: "POST",
+      credentials: "same-origin",
+      headers: tzHeaders(),
+      body: fd,
+      signal,
+    };
   };
 
-  entryAutofillControllers.addMed = createEntryAutofillController({
-    dialogId: "add-med-dialog",
-    prefix: "add-med",
+  entryAutofillControllers.med = attachAutofillPane($("med-dialog"), {
     endpoint: "/api/medications/extract",
-    defaultFocusManualId: "new-med-name",
-    emptyError: "Paste a prescription label or attach a bottle photo first.",
-    applyExtracted: (res) =>
-      applyExtractedMedTo(res?.extracted, {
-        nameId: "new-med-name",
-        doseId: "new-med-dose",
-        typeId: "new-med-type",
-        notesId: "new-med-notes",
-      }),
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) => buildTzMultipart({ text, file, signal }),
+    onExtracted: (res, { setStatus }) => {
+      const fields = res?.extracted;
+      if (!fields || typeof fields !== "object") return [];
+      const touched = [];
+      if (fields.name) {
+        $("med-name").value = fields.name;
+        touched.push($("med-name"));
+      }
+      if (fields.dose) {
+        $("med-dose").value = fields.dose;
+        touched.push($("med-dose"));
+      }
+      if (fields.med_type) {
+        $("med-type").value = normalizeMedTypeForSelect(fields.med_type);
+        touched.push($("med-type"));
+      }
+      if (fields.notes) {
+        $("med-notes").value = fields.notes;
+        touched.push($("med-notes"));
+      }
+      if (touched.length) {
+        setStatus(
+          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review and save.`,
+          { tone: "ok" },
+        );
+      }
+      return touched;
+    },
   });
 
-  entryAutofillControllers.editMed = createEntryAutofillController({
-    dialogId: "edit-med-dialog",
-    prefix: "edit-med",
-    endpoint: "/api/medications/extract",
-    defaultFocusManualId: "edit-med-name",
-    emptyError: "Paste a prescription label or attach a bottle photo first.",
-    applyExtracted: (res) =>
-      applyExtractedMedTo(res?.extracted, {
-        nameId: "edit-med-name",
-        doseId: "edit-med-dose",
-        typeId: "edit-med-type",
-        notesId: "edit-med-notes",
-      }),
-  });
-
-  entryAutofillControllers.exp = createEntryAutofillController({
-    dialogId: "custom-exp-dialog",
-    prefix: "exp",
+  entryAutofillControllers.exp = attachAutofillPane($("custom-exp-dialog"), {
     endpoint: "/api/experiments/extract",
-    defaultFocusManualId: "custom-exp-name",
-    emptyError: "Paste a therapy note, ADHD tip screenshot, or idea first.",
-    extraFields: () => ({ mode: state.createAsHabit ? "habit" : "experiment" }),
-    applyExtracted: (res) => {
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) =>
+      buildTzMultipart({
+        text,
+        file,
+        signal,
+        extra: { mode: state.createAsHabit ? "habit" : "experiment" },
+      }),
+    onExtracted: (res, { setStatus }) => {
       const ex = res?.extracted;
-      if (!ex || typeof ex !== "object") return { touched: [] };
+      if (!ex || typeof ex !== "object") return [];
       const touched = [];
       if (ex.name) {
         $("custom-exp-name").value = ex.name;
@@ -7189,79 +6223,21 @@ function wireEvents() {
           $("custom-exp-days").value = td;
           touched.push($("custom-exp-days"));
           if (!state.editExpId && !state.createAsHabit) {
-            $("custom-exp-submit-btn").textContent = `Start ${td}-day test`;
+            setBtnLabel($("custom-exp-submit-btn"), `Start ${td}-day test`);
           }
         }
       }
-      return { touched, focusEl: touched[0] || $("custom-exp-name") };
+      if (touched.length) {
+        setStatus(
+          `Autofilled ${touched.length} field${touched.length === 1 ? "" : "s"}${res.photo_purged ? " (image purged)" : ""} — review and save.`,
+          { tone: "ok" },
+        );
+      }
+      return touched;
     },
   });
 
-  // Global clipboard paste: route pasted images/PDFs to any open Autofill modal
-  document.addEventListener("paste", (e) => {
-    if (e.defaultPrevented || $("app-shell")?.hidden) return;
-    const items = Array.from(e.clipboardData?.items || []);
-    const files = [];
-    for (const item of items) {
-      if (item.kind === "file" && (item.type.startsWith("image/") || item.type === "application/pdf")) {
-        const f = item.getAsFile();
-        if (f) files.push(f);
-      }
-    }
-    if (!files.length) return;
-    for (const ctrl of Object.values(entryAutofillControllers)) {
-      if (ctrl?.isOpen()) {
-        e.preventDefault();
-        ctrl.attachFile(files[0], { focusRun: true });
-        return;
-      }
-    }
-  });
-
   $("open-add-med-btn")?.addEventListener("click", openAddMedDialog);
-  $("add-med-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const name = $("new-med-name").value.trim();
-    if (!name) return;
-    try {
-      await apiJson("/api/medications", {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          dose: $("new-med-dose").value.trim(),
-          med_type: $("new-med-type").value,
-          notes: $("new-med-notes").value.trim(),
-        }),
-      });
-      $("add-med-form").reset();
-      $("add-med-dialog")?.close("");
-      showToast(`Added "${name}"`, { tone: "ok" });
-      await loadDashboard();
-    } catch (err) {
-      showToast(err.message, { tone: "danger" });
-    }
-  });
-
-function syncProfileTzUi(pinnedTz = "") {
-  const tzEl = $("profile-tz");
-  if (!tzEl) return;
-  const deviceTz = detectClientTimezone();
-  if (!state.profileTzDirty && document.activeElement !== tzEl) {
-    tzEl.value = pinnedTz;
-  }
-  tzEl.placeholder = deviceTz ? `Auto (${deviceTz})` : "Auto (device timezone)";
-  const hint = $("profile-tz-hint");
-  if (!hint) return;
-  if (!pinnedTz) {
-    hint.textContent = deviceTz
-      ? `Following device timezone automatically (${deviceTz}).`
-      : "Following device timezone automatically.";
-  } else if (deviceTz && pinnedTz !== deviceTz) {
-    hint.textContent = `Pinned to ${pinnedTz} (this device is in ${deviceTz}). Click Auto to follow your device.`;
-  } else {
-    hint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;
-  }
-}
 
   $("profile-notes").addEventListener("input", () => {
     state.profileNotesDirty = $("profile-notes").value !== state.profileNotesSaved;
@@ -7339,7 +6315,7 @@ function syncProfileTzUi(pinnedTz = "") {
   $("custom-exp-days").addEventListener("change", () => {
     if (!state.editExpId && !state.createAsHabit) {
       const days = Number($("custom-exp-days").value) || 7;
-      $("custom-exp-submit-btn").textContent = `Start ${days}-day test`;
+      setBtnLabel($("custom-exp-submit-btn"), `Start ${days}-day test`);
     }
   });
   $("save-idea-only-btn").addEventListener("click", async () => {
@@ -7459,31 +6435,36 @@ function syncProfileTzUi(pinnedTz = "") {
     openAdvisorWithPrompt(buildPrescriberQuestionsPrompt()),
   );
   $("copy-summary-btn").addEventListener("click", async () => {
-    const ok = await copyTextToClipboard(state.summaryMarkdown);
+    const ok = await copyText(state.summaryMarkdown);
     showToast(ok ? "Summary copied" : "Select and copy text manually", { tone: ok ? "ok" : "warm" });
   });
   $("print-summary-btn").addEventListener("click", () => window.print());
 
-  // AI Advisor sidebar
-  composerCtl = wireChatComposer($("advisor-form"), $("advisor-input"));
-  $("advisor-input").addEventListener("paste", (e) => {
-    const html = e.clipboardData?.getData("text/html") || "";
-    const mdTable = htmlTableToMarkdown(html);
-    if (!mdTable) return;
-    e.preventDefault();
-    const ta = $("advisor-input");
-    const start = ta.selectionStart ?? ta.value.length;
-    const end = ta.selectionEnd ?? ta.value.length;
-    const before = ta.value.slice(0, start);
-    const after = ta.value.slice(end);
-    const prefix = before && !before.endsWith("\n") ? "\n" : "";
-    ta.value = `${before}${prefix}${mdTable}${after}`;
-    const caret = before.length + prefix.length + mdTable.length;
-    ta.selectionStart = ta.selectionEnd = caret;
-    composerCtl?.resetHeight();
-    showToast("Formatted pasted table as Markdown.", { tone: "ok", durationMs: 2600 });
+  // AI Advisor sidebar (shared composer with IME guard & HTML-table paste)
+  composerCtl = initChatComposer({
+    textarea: $("advisor-input"),
+    form: $("advisor-form"),
+    onSubmit: (raw) => {
+      const val = String(raw || "").trim();
+      if (!val) return;
+      $("advisor-input").value = "";
+      composerCtl?.resize?.();
+      sendAdvisorMessage(val);
+    },
+    onTablePaste: (mdTable) => {
+      const ta = $("advisor-input");
+      const start = ta.selectionStart ?? ta.value.length;
+      const end = ta.selectionEnd ?? ta.value.length;
+      const before = ta.value.slice(0, start);
+      const after = ta.value.slice(end);
+      const prefix = before && !before.endsWith("\n") ? "\n" : "";
+      ta.value = `${before}${prefix}${mdTable}${after}`;
+      const caret = before.length + prefix.length + mdTable.length;
+      ta.selectionStart = ta.selectionEnd = caret;
+      composerCtl?.resize?.();
+      showToast("Formatted pasted table as Markdown.", { tone: "ok", durationMs: 2600 });
+    },
   });
-  $("chat-close-btn").addEventListener("click", () => advisorPaneCtl?.setAdvisorOpen(false));
   $("chat-reset-btn").addEventListener("click", async () => {
     const created = await apiJson("/api/advisor/threads", {
       method: "POST",
@@ -7536,14 +6517,6 @@ function syncProfileTzUi(pinnedTz = "") {
   for (const chip of document.querySelectorAll("[data-quick-prompt]")) {
     chip.addEventListener("click", () => sendAdvisorMessage(chip.dataset.quickPrompt));
   }
-  $("advisor-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const val = $("advisor-input").value.trim();
-    if (!val) return;
-    $("advisor-input").value = "";
-    composerCtl.resetHeight();
-    sendAdvisorMessage(val);
-  });
   $("chat-cancel-btn").addEventListener("click", async () => {
     if (!state.advisorStreaming || state.advisorCancelRequested) return;
     state.advisorCancelRequested = true;

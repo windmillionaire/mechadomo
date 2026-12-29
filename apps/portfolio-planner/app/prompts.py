@@ -5,6 +5,8 @@ import re
 from typing import Any
 
 from app.privacy import is_cusip_symbol
+from app.proposals import ALLOWED_PROPOSAL_ACTIONS, PROPOSAL_FENCE_TAG
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
 
 _PROPOSAL_FENCE_RE = re.compile(r"```portfolio-proposal\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
@@ -285,9 +287,9 @@ Allowed `proposal_type` values and payload shapes:
 6. `update_rebalance_action`: `{{"action_id": "act_...", "ticker": "VGIT", "amount_usd": 200000, "rationale": "...", "tax_note": "...", "is_completed": false}}` (modify an existing item on the Active Execution To-Do Checklist using its exact `action_id` above!)
 7. `remove_rebalance_action`: `{{"action_id": "act_..."}}` or `{{"action_ids": ["act_1", "act_2"]}}` (remove one or more items from the Active Execution To-Do Checklist using exact `action_id`s above!)
 
-Format each proposal block exactly as:
+Format each proposal block exactly as (always putting `"title"` first):
 ```portfolio-proposal
-{{"proposal_type": "...", "title": "Short button-friendly title", "summary": "One sentence explaining what Apply will do.", "payload": {{...}}}}
+{{"title": "Short button-friendly title", "action": "...", "summary": "One sentence explaining what Apply will do.", "payload": {{...}}}}
 ```
 {custom_block}
 ## User Request
@@ -361,36 +363,18 @@ Instructions:
 
 def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]]]:
     """Strip valid ```portfolio-proposal``` blocks from markdown and return (clean_markdown, proposals)."""
+    cleaned, raw_proposals, _malformed = extract_proposals_from_text(text or "", PROPOSAL_FENCE_TAG)
     proposals: list[dict[str, Any]] = []
-    allowed = {
-        "update_targets",
-        "update_policy",
-        "classify_holding",
-        "create_whatif",
-        "add_rebalance_action",
-        "update_rebalance_action",
-        "remove_rebalance_action",
-    }
-
-    def _collect(match: re.Match[str]) -> str:
-        raw = match.group(1).strip()
-        try:
-            obj = json.loads(raw)
-            if isinstance(obj, dict) and obj.get("proposal_type") in allowed and isinstance(obj.get("payload"), dict):
-                proposals.append(
-                    {
-                        "proposal_type": str(obj["proposal_type"]),
-                        "title": str(obj.get("title") or obj["proposal_type"]).strip()[:120],
-                        "summary": str(obj.get("summary") or "").strip()[:300],
-                        "payload": obj["payload"],
-                    }
-                )
-                return ""
-        except json.JSONDecodeError:
-            pass
-        return match.group(0)
-
-    cleaned = _PROPOSAL_FENCE_RE.sub(_collect, text or "").strip()
+    for prop in raw_proposals:
+        action = str(prop.get("action") or "").strip()
+        if action not in ALLOWED_PROPOSAL_ACTIONS:
+            continue
+        item = dict(prop)
+        item["action"] = action
+        item["proposal_type"] = action
+        item["title"] = str(item.get("title") or action).strip()[:120]
+        item["summary"] = str(item.get("summary") or "").strip()[:300]
+        proposals.append(item)
     return cleaned, proposals
 
 

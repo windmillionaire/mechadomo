@@ -19,4 +19,7 @@ dependencies = [
 ]
 
 [tool.setuptools]
-packages = ["toolbox_core"]
+packages = ["toolbox_core", "toolbox_core.ui"]
+
+[tool.setuptools.package-data]
+"toolbox_core.ui" = ["static/*", "static/**/*", "*.html", "*.json"]

@@ -7,12 +7,8 @@ from pathlib import Path
 from typing import Any
 
 from app.parsers import scrub_text
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
-
-_PROPOSAL_FENCE_RE = re.compile(
-    r"```giving-proposal[ \t]*(?:\r?\n|\s*)(.*?)\s*```",
-    re.DOTALL | re.IGNORECASE,
-)
 
 VALID_PROPOSAL_TYPES = frozenset(
     {
@@ -288,20 +284,20 @@ Your job is to help the donor allocate charitable dollars where they do the most
 - `/workspace/org_docs/` — extracted text from any uploaded charity Annual Impact Reports or 990 PDFs
 
 ## Optional 1-Click Apply Proposals
-Whenever your recommendation naturally translates into saving an audit scorecard, adding a vetted alternative charity, drafting a grant slate, assigning causes, updating cause targets, or updating the Giving Thesis, emit one or more fenced `giving-proposal` JSON blocks at the very end of your reply. Valid `proposal_type` values:
+Whenever your recommendation naturally translates into saving an audit scorecard, adding a vetted alternative charity, drafting a grant slate, assigning causes, updating cause targets, or updating the Giving Thesis, emit one or more fenced `giving-proposal` JSON blocks at the very end of your reply. Always put `"title"` first so live streaming previews display cleanly. Valid `action` values:
 1. `"upsert_org_audit"`:
-   `{{"proposal_type": "upsert_org_audit", "title": "Save Audit: Org Name (Keep)", "summary": "Concise 1-line verdict summary", "payload": {{"org_id": "org_...", "org_name": "Org Name", "ein": "123456789", "cause_slug": "global_health", "verdict": "core|keep|watch|trim|sunset", "score_evidence": 5, "score_cost_effectiveness": 5, "score_room_for_funding": 4, "score_transparency": 5, "score_alignment": 5, "external_ratings": {{"givewell": "...", "charity_navigator": "..."}}, "rationale_md": "Structured markdown (short paragraphs or bullet lists with **Strengths**, **Key Risks / Findings**, and **Recommendation**)"}}}}`
+   `{{"title": "Save Audit: Org Name (Keep)", "action": "upsert_org_audit", "summary": "Concise 1-line verdict summary", "payload": {{"org_id": "org_...", "org_name": "Org Name", "ein": "123456789", "cause_slug": "global_health", "verdict": "core|keep|watch|trim|sunset", "score_evidence": 5, "score_cost_effectiveness": 5, "score_room_for_funding": 4, "score_transparency": 5, "score_alignment": 5, "external_ratings": {{"givewell": "...", "charity_navigator": "..."}}, "rationale_md": "Structured markdown (short paragraphs or bullet lists with **Strengths**, **Key Risks / Findings**, and **Recommendation**)"}}}}`
 2. `"add_candidate_org"`:
-   `{{"proposal_type": "add_candidate_org", "title": "Add Candidate: Org Name", "summary": "Why this org is a compelling alternative", "payload": {{"name": "Org Name", "ein": "123456789", "cause_slug": "climate_env", "status": "candidate", "verdict": "unreviewed", "website": "https://...", "summary_notes": "Evidence base & fit rationale"}}}}`
+   `{{"title": "Add Candidate: Org Name", "action": "add_candidate_org", "summary": "Why this org is a compelling alternative", "payload": {{"name": "Org Name", "ein": "123456789", "cause_slug": "climate_env", "status": "candidate", "verdict": "unreviewed", "website": "https://...", "summary_notes": "Evidence base & fit rationale"}}}}`
 3. `"propose_grant_slate"`:
-   `{{"proposal_type": "propose_grant_slate", "title": "Draft Grant Slate: Q4 Rebalance ($10,000)", "summary": "Closes underweight cause gaps and deploys DAF cash", "payload": {{"title": "Q4 Rebalance Slate", "target_budget_usd": 10000, "notes": "...", "items": [{{"org_id": "org_...", "org_name": "Org Name", "amount_usd": 5000, "designation": "Where needed most", "rationale": "..."}}]}}}}`
+   `{{"title": "Draft Grant Slate: Q4 Rebalance ($10,000)", "action": "propose_grant_slate", "summary": "Closes underweight cause gaps and deploys DAF cash", "payload": {{"title": "Q4 Rebalance Slate", "target_budget_usd": 10000, "notes": "...", "items": [{{"org_id": "org_...", "org_name": "Org Name", "amount_usd": 5000, "designation": "Where needed most", "rationale": "..."}}]}}}}`
 4. `"update_cause_targets"`:
-   `{{"proposal_type": "update_cause_targets", "title": "Tailor Cause Buckets & Assign Orgs", "summary": "...", "payload": {{"causes": [{{"slug": "global_health", "name": "Global Health & Poverty", "target_pct": 65.0}}], "delete_slugs": ["animal_welfare"], "assignments": [{{"org_id": "org_...", "org_name": "Org Name", "cause_slug": "global_health"}}]}}}}`
+   `{{"title": "Tailor Cause Buckets & Assign Orgs", "action": "update_cause_targets", "summary": "...", "payload": {{"causes": [{{"slug": "global_health", "name": "Global Health & Poverty", "target_pct": 65.0}}], "delete_slugs": ["animal_welfare"], "assignments": [{{"org_id": "org_...", "org_name": "Org Name", "cause_slug": "global_health"}}]}}}}`
    *(Can rename/reweight existing buckets, create new buckets tailored to the user's actual donations, prune unused defaults via optional `delete_slugs`, AND assign organizations atomically via optional `assignments` in one click!)*
 5. `"assign_org_causes"`:
-   `{{"proposal_type": "assign_org_causes", "title": "Assign Cause Buckets", "summary": "...", "payload": {{"assignments": [{{"org_id": "org_...", "org_name": "Org Name", "cause_slug": "global_health"}}]}}}}`
+   `{{"title": "Assign Cause Buckets", "action": "assign_org_causes", "summary": "...", "payload": {{"assignments": [{{"org_id": "org_...", "org_name": "Org Name", "cause_slug": "global_health"}}]}}}}`
 6. `"update_giving_thesis"`:
-   `{{"proposal_type": "update_giving_thesis", "title": "Update Giving Thesis", "summary": "...", "payload": {{"mode": "append|replace", "thesis_notes": "...", "annual_giving_target_usd": null}}}}`
+   `{{"title": "Update Giving Thesis", "action": "update_giving_thesis", "summary": "...", "payload": {{"mode": "append|replace", "thesis_notes": "...", "annual_giving_target_usd": null}}}}`
 
 Valid cause slugs: {cause_slugs}
 {custom_block}
@@ -311,38 +307,17 @@ Valid cause slugs: {cause_slugs}
 
 
 def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]]]:
-    """Strip ```giving-proposal``` fenced blocks from assistant markdown and return parsed proposals."""
+    """Strip ```giving-proposal``` fenced blocks and return canonical v1 proposals."""
+    cleaned, raw_proposals, _malformed = extract_proposals_from_text(text or "", "giving-proposal")
     proposals: list[dict[str, Any]] = []
-
-    def _replace(match: re.Match[str]) -> str:
-        raw = match.group(1).strip()
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            return match.group(0)
-        items = obj if isinstance(obj, list) else [obj]
-        kept_any = False
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            ptype = str(item.get("proposal_type") or "").strip()
-            if ptype not in VALID_PROPOSAL_TYPES:
-                continue
-            payload = item.get("payload")
-            if not isinstance(payload, dict):
-                continue
-            proposals.append(
-                {
-                    "proposal_type": ptype,
-                    "title": str(item.get("title") or ptype.replace("_", " ").title()).strip()[:140],
-                    "summary": str(item.get("summary") or "").strip()[:400],
-                    "payload": payload,
-                }
-            )
-            kept_any = True
-        return "" if kept_any else match.group(0)
-
-    cleaned = _PROPOSAL_FENCE_RE.sub(_replace, text or "").strip()
+    for prop in raw_proposals:
+        action = str(prop.get("action") or "").strip()
+        if action not in VALID_PROPOSAL_TYPES:
+            continue
+        item = dict(prop)
+        # Keep legacy proposal_type alias alongside canonical action for backwards compatibility
+        item["proposal_type"] = action
+        proposals.append(item)
     return cleaned, proposals
 
 

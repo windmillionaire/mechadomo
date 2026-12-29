@@ -9,30 +9,29 @@
   <title>Tax Checkup</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
-  <link rel="stylesheet" href="/static/styles.css?v=12">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
-  <div id="live-announcer" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
-
   <!-- Auth Gate -->
-  <section id="auth-view" class="auth-view" hidden>
+  <section id="auth-view" class="auth-gate" hidden>
     <div class="auth-card">
       <div class="auth-brand">
-        <span class="brand-mark">T</span>
-        <span>Tax Checkup</span>
+        <span class="brand-mark" aria-hidden="true">T</span>
+        <h1>Tax Checkup</h1>
       </div>
       <p class="muted">
         Private Federal + California + New York / NYC 1040 workbench with 2026+ itemizer &amp; DAF bunching math,
         CA&rarr;NYC move planning, NYC Non-Primary Residence tracking, hobby LLC state guardrails, and an AI Tax Advisor.
       </p>
-      <div id="google-signin-slot" class="auth-btn-slot"></div>
-      <div id="dev-login-wrap" hidden>
+      <div id="google-signin-slot" class="google-slot"></div>
+      <div id="dev-login-wrap" class="dev-login-wrap" hidden>
         <button id="dev-login-btn" type="button" class="btn btn-primary" style="width:100%">
-          Sign in (Local Dev Bypass)
+          <span>Sign in (Local Dev Bypass)</span>
         </button>
       </div>
-      <p id="auth-error" class="text-danger" hidden></p>
+      <p id="auth-error" class="text-danger" role="alert" hidden></p>
     </div>
   </section>
 
@@ -46,20 +45,12 @@
           class="btn-icon advisor-toggle-btn"
           aria-expanded="false"
           aria-label="Open AI Tax Advisor"
-          title="AI Advisor (Ctrl/⌘+. or A)"
+          title="AI Advisor (Ctrl/Cmd+. or A)"
         >
-          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-            <path d="M2.25 11v3.5M21.75 11v3.5"/>
-            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <path d="M9.5 15.6h5"/>
-          </svg>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
 
-        <div class="brand-title">Tax Checkup</div>
+        <span class="brand-name">Tax Checkup</span>
       </div>
 
       <div class="topbar-right">
@@ -68,86 +59,58 @@
           <option value="2026" selected>2026</option>
           <option value="2025">2025</option>
         </select>
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
 
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="suite-shortcuts-btn" type="button" class="suite-util-action">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M6 2.5H3.5a1 1 0 0 0-1 1v9a1 1 0 0 0 1 1H6"/>
-                <path d="M10.5 11.2 13.7 8l-3.2-3.2"/>
-                <path d="M13.5 8H6"/>
-              </svg>
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
-    <div id="sample-banner" class="sample-banner" hidden>
+    <div id="sample-banner" class="sample-banner no-print" hidden>
       <div class="row-inline">
         <strong>Synthetic Sample Data Active</strong>
         <span class="muted">Single CA (2026) &rarr; NYC (2027) demo loaded, including NYC Pied-&agrave;-Terre surcharge &amp; hobby SMLLC. Switch years or clear anytime.</span>
       </div>
-      <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm">Clear Sample Data</button>
+      <button id="clear-sample-btn" type="button" class="btn btn-primary btn-sm"><span>Clear Sample Data</span></button>
     </div>
 
     <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Resizable Left AI Tax Advisor Drawer -->
-      <aside id="advisor-pane" class="advisor-pane" aria-label="AI Tax Advisor">
-        <div class="advisor-header">
-          <div>
-            <strong style="font-size:0.95rem;">AI Tax Advisor</strong>
+      <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Tax Advisor">
+        <div class="advisor-head">
+          <div class="advisor-head-copy">
+            <span class="advisor-head-title">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>AI Tax Advisor</span>
+            </span>
             <div class="meta-inline">Sandboxed agy · Paste screenshots + Python</div>
           </div>
           <div class="advisor-header-actions">
-            <button id="chat-new-btn" type="button" class="btn btn-sm">+ New</button>
-            <button id="chat-close-btn" type="button" class="btn-icon" aria-label="Close AI Advisor" title="Close AI Advisor"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+            <button id="chat-new-btn" type="button" class="btn btn-ghost btn-sm" title="Start a new thread">
+              <tb-icon name="plus" size="sm"></tb-icon>
+              <span>New</span>
+            </button>
+            <button id="chat-close-btn" type="button" class="btn-icon" aria-label="Close AI Advisor" title="Close AI Advisor">
+              <tb-icon name="close"></tb-icon>
+            </button>
           </div>
         </div>
 
         <div class="advisor-thread-bar">
+          <label for="chat-thread-select" class="visually-hidden">Select advisor thread</label>
           <select id="chat-thread-select" aria-label="Select advisor thread"></select>
-          <button id="chat-delete-thread-btn" type="button" class="btn btn-ghost btn-sm text-danger" hidden>Delete</button>
+          <button id="chat-delete-thread-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
 
-        <div id="advisor-messages" class="advisor-messages"></div>
+        <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <form id="advisor-form" class="advisor-composer" autocomplete="off">
+        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Tax Advisor">
           <div id="advisor-pending-attachments" class="attachment-chips" hidden></div>
+          <label for="advisor-input" class="visually-hidden">Message AI Tax Advisor</label>
           <textarea
             id="advisor-input"
             class="chat-input"
             rows="2"
             placeholder="Ask a tax question, paste a screenshot (Cmd/Ctrl+V), or attach an image…"
-            aria-label="Message AI Tax Advisor"
+            enterkeyhint="send"
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -157,12 +120,15 @@
           <div class="composer-bar">
             <div class="row-inline">
               <input id="chat-file-input" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
-              <button id="chat-attach-btn" type="button" class="btn btn-sm" title="Attach screenshot or image (or paste with Cmd/Ctrl+V)">Attach</button>
+              <button id="chat-attach-btn" type="button" class="btn btn-secondary btn-sm" title="Attach screenshot or image (or paste with Cmd/Ctrl+V)">
+                <tb-icon name="upload" size="sm"></tb-icon>
+                <span>Attach</span>
+              </button>
               <span id="advisor-status" class="meta-inline"></span>
             </div>
             <div class="row-inline">
-              <button id="chat-cancel-btn" type="button" class="btn btn-sm text-danger" hidden>Stop</button>
-              <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm">Send</button>
+              <button id="chat-cancel-btn" type="button" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+              <button id="chat-send-btn" type="submit" class="btn btn-primary btn-sm"><span>Send</span></button>
             </div>
           </div>
         </form>
@@ -170,34 +136,38 @@
 
       <div
         id="advisor-resizer"
-        class="pane-resizer"
+        class="pane-resizer no-print"
         role="separator"
         aria-orientation="vertical"
         aria-label="Resize AI Advisor panel"
+        aria-valuemin="340"
+        aria-valuemax="640"
+        aria-valuenow="500"
+        title="Drag to resize · Double-click to reset · Arrow keys adjust"
         tabindex="0"
       ></div>
-      <div id="advisor-scrim" class="drawer-scrim" hidden></div>
+      <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
 
       <!-- Main Workspace -->
-      <main id="workspace-main" class="workspace-main">
-        <div class="tabs-bar-wrap">
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
+        <div class="tabs-bar-wrap no-print">
           <div class="tabs-bar" role="tablist" aria-label="Tax Checkup sections">
             <button id="tab-btn-overview" type="button" class="tab-btn" role="tab" data-tab="overview" aria-selected="true" aria-controls="panel-overview">
-              Overview
+              <span>Overview</span>
             </button>
             <button id="tab-btn-documents" type="button" class="tab-btn" role="tab" data-tab="documents" aria-selected="false" aria-controls="panel-documents">
-              Documents
-              <span id="docs-pending-badge" class="tab-badge tab-badge-warn" hidden>0</span>
+              <span>Documents</span>
+              <span id="docs-pending-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
             </button>
             <button id="tab-btn-deductions" type="button" class="tab-btn" role="tab" data-tab="deductions" aria-selected="false" aria-controls="panel-deductions">
-              Deductions &amp; Giving
+              <span>Deductions &amp; Giving</span>
             </button>
             <button id="tab-btn-move" type="button" class="tab-btn" role="tab" data-tab="move" aria-selected="false" aria-controls="panel-move">
-              Move, Payments &amp; LLC
-              <span id="move-alerts-badge" class="tab-badge tab-badge-warn" hidden>0</span>
+              <span>Move, Payments &amp; LLC</span>
+              <span id="move-alerts-badge" class="tb-count tb-count-accent" hidden><span>0</span></span>
             </button>
             <button id="tab-btn-whatif" type="button" class="tab-btn" role="tab" data-tab="whatif" aria-selected="false" aria-controls="panel-whatif">
-              What-If &amp; Packet
+              <span>What-If &amp; Packet</span>
             </button>
           </div>
         </div>
@@ -210,8 +180,8 @@
               <p id="overview-status-sub" class="card-sub">Federal + California + NY / NYC estimate</p>
             </div>
             <div class="row-inline">
-              <button id="sync-bridges-btn" type="button" class="btn btn-sm" title="Sync Giving, Spending &amp; Portfolio bridges">
-                Sync Suite
+              <button id="sync-bridges-btn" type="button" class="btn btn-secondary btn-sm" title="Sync Giving, Spending &amp; Portfolio bridges">
+                <span>Sync Suite</span>
               </button>
             </div>
           </div>
@@ -223,8 +193,11 @@
                 <p class="card-sub">Load synthetic Single CA (2026) &rarr; NYC (2027) sample data to explore every calculator, or add your real W-2 / 1099 lines and sync Giving &amp; Spending.</p>
               </div>
               <div class="row-inline">
-                <button id="seed-demo-btn" type="button" class="btn btn-primary btn-sm">Load Sample Data</button>
-                <button id="empty-add-income-btn" type="button" class="btn btn-sm">+ Add Income</button>
+                <button id="seed-demo-btn" type="button" class="btn btn-primary btn-sm"><span>Load Sample Data</span></button>
+                <button id="empty-add-income-btn" type="button" class="btn btn-secondary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add Income</span>
+                </button>
               </div>
             </div>
           </div>
@@ -237,7 +210,10 @@
                 <h2 class="card-title">Tax Guardrails &amp; Action Items</h2>
                 <p class="card-sub">Deterministic checks on 2026+ SALT cliffs, 0.5% charitable floor, safe harbor, NYC Pied-&agrave;-Terre, and CA LLC compliance.</p>
               </div>
-              <button id="ask-advisor-alerts-btn" type="button" class="btn btn-ai btn-sm" title="Review active tax guardrails with AI Advisor"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Review Alerts</span></button>
+              <button id="ask-advisor-alerts-btn" type="button" class="btn btn-ai btn-sm" title="Review active tax guardrails with AI Advisor">
+                <tb-icon name="robot"></tb-icon>
+                <span>Review Alerts</span>
+              </button>
             </div>
             <div id="alerts-list" class="alert-list"></div>
           </div>
@@ -272,9 +248,12 @@
                 <p id="yoy-overview-sub" class="card-sub">Drop last year's Form 1040 / CA 540 PDF to compare every line side-by-side and auto-seed safe harbor.</p>
               </div>
               <div class="row-inline">
-                <span id="yoy-mode-pill" class="pill pill-muted" hidden>Summary</span>
-                <button id="goto-import-prior-btn" type="button" class="btn btn-sm">Import Prior Return PDF</button>
-                <button id="ask-advisor-yoy-btn" type="button" class="btn btn-ai btn-sm" title="Explain year-over-year changes with AI Advisor" hidden><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Explain Changes</span></button>
+                <span id="yoy-mode-pill" class="pill badge-quiet" hidden>Summary</span>
+                <button id="goto-import-prior-btn" type="button" class="btn btn-secondary btn-sm"><span>Import Prior Return PDF</span></button>
+                <button id="ask-advisor-yoy-btn" type="button" class="btn btn-ai btn-sm" title="Explain year-over-year changes with AI Advisor" hidden>
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Explain Changes</span>
+                </button>
               </div>
             </div>
             <div id="yoy-overview-empty" class="meta-inline">
@@ -302,7 +281,10 @@
                 <p class="card-sub">Track W-2, qualified/ordinary dividends, U.S. Treasury interest (exempt from CA &amp; NY!), capital gains, and state sourcing.</p>
               </div>
               <div class="row-inline">
-                <button id="add-income-btn" type="button" class="btn btn-primary btn-sm">+ Add Income</button>
+                <button id="add-income-btn" type="button" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add Income</span>
+                </button>
               </div>
             </div>
             <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Income ledger">
@@ -328,7 +310,7 @@
                 <h2 class="card-title">Connected Personal Toolbox Bridges</h2>
                 <p class="card-sub">Read-only localhost feeds from Portfolio Planner, Giving Planner, and Spending Tracker.</p>
               </div>
-              <button id="sync-bridges-card-btn" type="button" class="btn btn-sm">Sync Bridges Now</button>
+              <button id="sync-bridges-card-btn" type="button" class="btn btn-secondary btn-sm"><span>Sync Bridges Now</span></button>
             </div>
             <div id="bridges-grid" class="three-col-grid"></div>
           </div>
@@ -347,7 +329,10 @@
               <strong>Drop Prior-Year Form 1040 / CA 540 PDF, IRS / CA FTB / NY DTF Payment Screenshots, W-2, 1099s, 1098, DAF Receipt, or NYC DOF Notice</strong>
               <span class="muted">SSNs, IP PINs, routing/account numbers &amp; addresses scrubbed locally · Multi-row IRS/FTB payment history screenshots supported · Raw files purged immediately</span>
               <div class="row-inline">
-                <label class="btn btn-primary btn-sm" for="doc-file-input">Choose PDF / Image</label>
+                <label class="btn btn-primary btn-sm" for="doc-file-input">
+                  <tb-icon name="upload" size="sm"></tb-icon>
+                  <span>Choose PDF / Image</span>
+                </label>
                 <input id="doc-file-input" type="file" accept=".pdf,image/png,image/jpeg,image/webp" hidden>
               </div>
               <div id="extract-status" class="meta-inline" hidden></div>
@@ -359,8 +344,8 @@
                   <div id="extract-redactions-meta" class="meta-inline"></div>
                 </div>
                 <div class="row-inline">
-                  <button id="extract-import-btn" type="button" class="btn btn-primary btn-sm">Import Suggested Lines</button>
-                  <button id="extract-dismiss-btn" type="button" class="btn btn-sm">Dismiss</button>
+                  <button id="extract-import-btn" type="button" class="btn btn-primary btn-sm"><span>Import Suggested Lines</span></button>
+                  <button id="extract-dismiss-btn" type="button" class="btn btn-ghost btn-sm"><span>Dismiss</span></button>
                 </div>
               </div>
               <div id="extract-prior-panel" hidden>
@@ -399,8 +384,8 @@
                   </div>
                 </div>
                 <div class="row-inline" style="margin-bottom:0.5rem;">
-                  <label class="check-field"><input id="ext-replace-year" type="checkbox" checked><span>Replace existing items in return year</span></label>
-                  <label class="check-field"><input id="ext-seed-next" type="checkbox" checked><span>Auto-seed next year's Safe Harbor &amp; Carryforwards</span></label>
+                  <label class="check-field"><input id="ext-replace-year" type="checkbox" role="switch" checked><span>Replace existing items in return year</span></label>
+                  <label class="check-field"><input id="ext-seed-next" type="checkbox" role="switch" checked><span>Auto-seed next year's Safe Harbor &amp; Carryforwards</span></label>
                 </div>
               </div>
               <div id="extract-review-body"></div>
@@ -413,7 +398,10 @@
                 <h2 class="card-title">Expected Forms &amp; Missing-Document Radar</h2>
                 <p class="card-sub">Track every W-2, 1099, 1098, charity acknowledgment, NYC DOF notice, and CA Form 568 before filing.</p>
               </div>
-              <button id="add-doc-btn" type="button" class="btn btn-primary btn-sm">+ Add Expected Form</button>
+              <button id="add-doc-btn" type="button" class="btn btn-primary btn-sm">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add Expected Form</span>
+              </button>
             </div>
             <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Tax documents checklist">
               <table>
@@ -440,7 +428,7 @@
                 <h2 class="card-title">Standard vs. Itemized Divergence (Federal · CA · NY)</h2>
                 <p class="card-sub">Models 2026+ OBBBA $40,400 SALT cap &amp; $505k phase-down, 0.5% AGI charity floor, 35% top-bracket cap, CA 6% reduction, and NY Form IT-196 clawbacks.</p>
               </div>
-              <button id="sync-giving-btn" type="button" class="btn btn-sm">Sync Giving Planner</button>
+              <button id="sync-giving-btn" type="button" class="btn btn-secondary btn-sm"><span>Sync Giving Planner</span></button>
             </div>
             <div id="deduction-compare-grid" class="three-col-grid"></div>
           </div>
@@ -451,7 +439,10 @@
                 <h2 class="card-title">DAF Bunching &amp; CA vs. NYC Timing Simulator</h2>
                 <p class="card-sub">Compare annual cash giving against bunching 2–5 years of low-basis stock into your DAF before leaving CA vs. after arriving in NYC.</p>
               </div>
-              <button id="ask-advisor-bunch-btn" type="button" class="btn btn-ai btn-sm" title="Ask AI Advisor about CA vs. NYC DAF bunching timing"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Timing</span></button>
+              <button id="ask-advisor-bunch-btn" type="button" class="btn btn-ai btn-sm" title="Ask AI Advisor about CA vs. NYC DAF bunching timing">
+                <tb-icon name="robot"></tb-icon>
+                <span>Analyze Timing</span>
+              </button>
             </div>
             <form id="bunching-form" class="form-grid" autocomplete="off">
               <div class="field">
@@ -472,7 +463,7 @@
                 <input id="bunch-basis-input" type="number" min="0" max="100" step="any" value="25" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               </div>
               <div class="field" style="justify-content:flex-end;">
-                <button type="submit" class="btn btn-primary btn-sm">Recalculate Bunching</button>
+                <button type="submit" class="btn btn-primary btn-sm"><span>Recalculate Bunching</span></button>
               </div>
             </form>
             <div id="bunching-chart"></div>
@@ -484,7 +475,10 @@
                 <h2 class="card-title">Itemized &amp; Above-the-Line Deductions Ledger</h2>
                 <p class="card-sub">Single gifts &ge; $250 display receipt substantiation status automatically.</p>
               </div>
-              <button id="add-deduction-btn" type="button" class="btn btn-primary btn-sm">+ Add Deduction</button>
+              <button id="add-deduction-btn" type="button" class="btn btn-primary btn-sm">
+                <tb-icon name="plus" size="sm"></tb-icon>
+                <span>Add Deduction</span>
+              </button>
             </div>
             <div class="table-wrapper stackable" tabindex="0" role="region" aria-label="Deductions ledger">
               <table>
@@ -511,7 +505,10 @@
                 <h2 class="card-title">Tax Profile, CA &rarr; NYC Residency &amp; NYC Non-Primary Surcharge</h2>
                 <p class="card-sub">Configure filing status, move date, CA/NY day split, prior-year safe-harbor baseline, and NYC Pied-&agrave;-Terre surcharge exemption.</p>
               </div>
-              <a id="download-ics-btn" class="btn btn-sm" href="/api/reminders.ics?tax_year=2026" download>Export .ics Deadlines</a>
+              <a id="download-ics-btn" class="btn btn-secondary btn-sm" href="/api/reminders.ics?tax_year=2026" download>
+                <tb-icon name="download" size="sm"></tb-icon>
+                <span>Export .ics Deadlines</span>
+              </a>
             </div>
             <form id="profile-form" autocomplete="off">
               <div class="form-grid">
@@ -538,7 +535,7 @@
                 </div>
                 <div class="field" style="justify-content:center;">
                   <label class="check-field">
-                    <input id="prof-nyc-resident" type="checkbox">
+                    <input id="prof-nyc-resident" type="checkbox" role="switch">
                     <span>NYC Resident (5 Boroughs local tax)</span>
                   </label>
                 </div>
@@ -579,10 +576,10 @@
               <div class="sub-card" style="margin-top:0.85rem;">
                 <div class="row-inline" style="justify-content:space-between;">
                   <label class="check-field">
-                    <input id="prof-pied-enabled" type="checkbox">
+                    <input id="prof-pied-enabled" type="checkbox" role="switch">
                     <strong>Track NYC Non-Primary Residence Property Surcharge (Pied-&agrave;-Terre Tax, eff. Jul 1, 2026)</strong>
                   </label>
-                  <span id="pied-status-pill" class="pill pill-muted">Off</span>
+                  <span id="pied-status-pill" class="pill badge-quiet">Off</span>
                 </div>
                 <div class="form-grid" style="margin-top:0.45rem;">
                   <div class="field">
@@ -614,7 +611,7 @@
                 <textarea id="prof-notes" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
               </div>
               <div class="row-inline" style="margin-top:0.75rem; justify-content:flex-end;">
-                <button type="submit" class="btn btn-primary btn-sm">Save Tax Profile</button>
+                <button type="submit" class="btn btn-primary btn-sm"><span>Save Tax Profile</span></button>
               </div>
             </form>
           </div>
@@ -626,7 +623,10 @@
                 <p class="card-sub">Fed 90%/110%, CA 30/40/0/30 schedule, and NY/NYC split payments.</p>
               </div>
               <div class="row-inline">
-                <button id="add-payment-btn" type="button" class="btn btn-primary btn-sm">+ Log Payment</button>
+                <button id="add-payment-btn" type="button" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Log Payment</span>
+                </button>
               </div>
             </div>
             <div id="safe-harbor-grid" class="three-col-grid"></div>
@@ -653,8 +653,11 @@
                 <p class="card-sub">Federal $0-gross exclusion record + CA Form 568 ($800) / SOS cancellation &amp; NY IT-204-LL guardrails.</p>
               </div>
               <div class="row-inline">
-                <button id="sync-llc-btn" type="button" class="btn btn-sm">Sync from Spending</button>
-                <button id="add-entity-btn" type="button" class="btn btn-primary btn-sm">+ Add LLC</button>
+                <button id="sync-llc-btn" type="button" class="btn btn-secondary btn-sm"><span>Sync from Spending</span></button>
+                <button id="add-entity-btn" type="button" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add LLC</span>
+                </button>
               </div>
             </div>
             <div id="entities-list" class="alert-list"></div>
@@ -667,8 +670,14 @@
                 <p id="checklist-progress" class="card-sub">Track dated tax deadlines, NYC DOF exemption cutoffs, and CA &rarr; NYC move proof. Dated tasks export to .ics.</p>
               </div>
               <div class="row-inline">
-                <a id="checklist-ics-btn" class="btn btn-sm" href="/api/reminders.ics?tax_year=2026" download>Export .ics</a>
-                <button id="add-checklist-btn" type="button" class="btn btn-primary btn-sm">+ Add Task</button>
+                <a id="checklist-ics-btn" class="btn btn-secondary btn-sm" href="/api/reminders.ics?tax_year=2026" download>
+                  <tb-icon name="download" size="sm"></tb-icon>
+                  <span>Export .ics</span>
+                </a>
+                <button id="add-checklist-btn" type="button" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>Add Task</span>
+                </button>
               </div>
             </div>
             <div id="move-checklist-list" class="alert-list"></div>
@@ -684,8 +693,11 @@
                 <p class="card-sub">Test selling a Legacy stock lot pre- vs. post-move, Roth conversions, extra DAF gifts, or switching NYC primary-residence status.</p>
               </div>
               <div class="row-inline">
-                <button id="save-scenario-btn" type="button" class="btn btn-sm">Save Scenario</button>
-                <button id="ask-advisor-whatif-btn" type="button" class="btn btn-ai btn-sm" title="Analyze What-If scenario with AI Advisor"><svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg><span>Analyze Scenario</span></button>
+                <button id="save-scenario-btn" type="button" class="btn btn-secondary btn-sm"><span>Save Scenario</span></button>
+                <button id="ask-advisor-whatif-btn" type="button" class="btn btn-ai btn-sm" title="Analyze What-If scenario with AI Advisor">
+                  <tb-icon name="robot"></tb-icon>
+                  <span>Analyze Scenario</span>
+                </button>
               </div>
             </div>
             <form id="whatif-form" class="form-grid" autocomplete="off">
@@ -727,7 +739,7 @@
                 </select>
               </div>
               <div class="field" style="justify-content:flex-end;">
-                <button type="submit" class="btn btn-primary btn-sm">Run What-If</button>
+                <button type="submit" class="btn btn-primary btn-sm"><span>Run What-If</span></button>
               </div>
             </form>
             <div id="whatif-results" class="three-col-grid" hidden></div>
@@ -741,8 +753,11 @@
                 <p class="card-sub">Line-by-line summary grouped for 1040, Schedule A/B/D, CA 540/540NR, NY IT-201/IT-203, and carryforwards.</p>
               </div>
               <div class="row-inline">
-                <button id="print-packet-btn" type="button" class="btn btn-sm">Print / Save PDF</button>
-                <a id="export-json-btn" class="btn btn-primary btn-sm" href="/api/export?format=json&tax_year=2026" download>Export JSON Packet</a>
+                <button id="print-packet-btn" type="button" class="btn btn-secondary btn-sm"><span>Print / Save PDF</span></button>
+                <a id="export-json-btn" class="btn btn-primary btn-sm" href="/api/export?format=json&tax_year=2026" download>
+                  <tb-icon name="download" size="sm"></tb-icon>
+                  <span>Export JSON Packet</span>
+                </a>
               </div>
             </div>
             <div id="yoy-diff-strip" class="sub-card" hidden></div>
@@ -753,31 +768,35 @@
     </div>
   </div>
 
-  <!-- Income Modal -->
-  <dialog id="income-dialog" class="modal-dialog" closedby="any" aria-labelledby="income-dialog-title">
-    <div class="modal-head">
-      <h2 id="income-dialog-title" class="card-title">Add Income Item</h2>
-      <button type="button" class="btn-icon" data-close-dialog="income-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="modal-mode-bar">
-      <div class="segmented modal-mode-toggle" role="group" aria-label="Income entry mode">
-        <button type="button" id="inc-mode-autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" id="inc-mode-manual" aria-pressed="false">
-          <span>Manual</span>
+  <!-- Income Modal ([Robot Autofill | Manual]) -->
+  <dialog id="income-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="income-dialog-title">
+    <form id="income-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="income-dialog-title" class="tb-dialog-title">Add Income Item</h2>
+        <button type="button" class="btn-icon" commandfor="income-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-    </div>
-    <form id="income-form" autocomplete="off">
-      <div class="modal-body">
-        <div id="inc-autofill-pane" class="autofill-pane">
+      <div class="tb-dialog-body">
+        <div class="tb-segmented tb-segmented-full" role="group" aria-label="Income entry mode">
+          <button type="button" id="inc-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="inc-mode-manual" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
+        <p id="inc-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
+        <div id="inc-autofill-pane" class="tb-modal-pane" data-pane="autofill">
           <div class="field">
             <label for="inc-autofill-text">Paste W-2 / 1099 boxes or summary text</label>
             <textarea
               id="inc-autofill-text"
               rows="3"
+              data-autofill-text="true"
               placeholder="e.g. 'W-2 Acme Corp Box 1 wages $240,000, Box 2 fed withheld $52,000, Box 17 CA $18,500' — SSNs/EINs scrubbed locally..."
               autocomplete="off"
               data-1p-ignore="true"
@@ -787,29 +806,20 @@
             ></textarea>
           </div>
           <div id="inc-autofill-dropzone" class="autofill-dropzone">
-            <input id="inc-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" hidden>
-            <div class="autofill-dropzone-row">
-              <div class="autofill-dropzone-copy">
-                <strong>Attach W-2 / 1099 screenshot, photo, or PDF</strong>
-                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse · Digital PDFs scrub PII locally</span>
-              </div>
-              <button type="button" id="inc-autofill-browse-btn" class="btn btn-sm">Choose File</button>
+            <div class="autofill-dropzone-copy">
+              <strong>Attach W-2 / 1099 screenshot, photo, or PDF</strong>
+              <span class="muted">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop here, or browse · Digital PDFs scrub PII locally</span>
             </div>
-            <div id="inc-autofill-chip-slot" class="autofill-chip-slot" hidden></div>
-          </div>
-          <div class="autofill-actions">
-            <span id="inc-autofill-status" class="muted autofill-status" role="status" aria-live="polite"></span>
-            <button type="button" id="inc-autofill-submit-btn" class="btn btn-primary btn-sm">
-              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-              <span>Autofill Fields</span>
+            <button type="button" id="inc-autofill-browse-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose File</span>
             </button>
+            <input id="inc-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" data-autofill-file="true" hidden>
           </div>
+          <div id="inc-autofill-chip-slot" data-autofill-chip-slot="true" hidden></div>
         </div>
 
-        <div id="inc-manual-pane" class="manual-pane" hidden>
-          <div id="inc-autofill-banner" class="autofill-review-banner" role="status" aria-live="polite" hidden>
-            <span id="inc-autofill-banner-text">Autofilled — review &amp; save</span>
-          </div>
+        <div id="inc-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
           <div class="form-grid">
             <div class="field">
               <label for="inc-cat">Category</label>
@@ -874,38 +884,49 @@
           </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-sm" data-close-dialog="income-dialog">Cancel</button>
-        <button type="submit" id="inc-save-btn" class="btn btn-primary btn-sm" hidden>Save Income</button>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost btn-sm" commandfor="income-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="inc-autofill-submit-btn" class="btn btn-primary btn-sm btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill Fields</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" id="inc-save-btn" class="btn btn-primary btn-sm" data-pane-action="manual" hidden><span>Save Income</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- Deduction Modal -->
-  <dialog id="deduction-dialog" class="modal-dialog" closedby="any" aria-labelledby="deduction-dialog-title">
-    <div class="modal-head">
-      <h2 id="deduction-dialog-title" class="card-title">Add Deduction</h2>
-      <button type="button" class="btn-icon" data-close-dialog="deduction-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="modal-mode-bar">
-      <div class="segmented modal-mode-toggle" role="group" aria-label="Deduction entry mode">
-        <button type="button" id="ded-mode-autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" id="ded-mode-manual" aria-pressed="false">
-          <span>Manual</span>
+  <!-- Deduction Modal ([Robot Autofill | Manual]) -->
+  <dialog id="deduction-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="deduction-dialog-title">
+    <form id="deduction-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="deduction-dialog-title" class="tb-dialog-title">Add Deduction</h2>
+        <button type="button" class="btn-icon" commandfor="deduction-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-    </div>
-    <form id="deduction-form" autocomplete="off">
-      <div class="modal-body">
-        <div id="ded-autofill-pane" class="autofill-pane">
+      <div class="tb-dialog-body">
+        <div class="tb-segmented tb-segmented-full" role="group" aria-label="Deduction entry mode">
+          <button type="button" id="ded-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="ded-mode-manual" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
+        <p id="ded-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
+        <div id="ded-autofill-pane" class="tb-modal-pane" data-pane="autofill">
           <div class="field">
             <label for="ded-autofill-text">Paste 1098, property tax bill, or charity / DAF receipt text</label>
             <textarea
               id="ded-autofill-text"
               rows="3"
+              data-autofill-text="true"
               placeholder="e.g. 'Schwab Charitable DAF stock gift: 40 sh VTI FMV $11,400, cost basis $3,200 on 2026-11-18'..."
               autocomplete="off"
               data-1p-ignore="true"
@@ -915,29 +936,20 @@
             ></textarea>
           </div>
           <div id="ded-autofill-dropzone" class="autofill-dropzone">
-            <input id="ded-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" hidden>
-            <div class="autofill-dropzone-row">
-              <div class="autofill-dropzone-copy">
-                <strong>Attach 1098, property tax, or receipt screenshot / PDF</strong>
-                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse · Digital PDFs scrub PII locally</span>
-              </div>
-              <button type="button" id="ded-autofill-browse-btn" class="btn btn-sm">Choose File</button>
+            <div class="autofill-dropzone-copy">
+              <strong>Attach 1098, property tax, or receipt screenshot / PDF</strong>
+              <span class="muted">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop here, or browse · Digital PDFs scrub PII locally</span>
             </div>
-            <div id="ded-autofill-chip-slot" class="autofill-chip-slot" hidden></div>
-          </div>
-          <div class="autofill-actions">
-            <span id="ded-autofill-status" class="muted autofill-status" role="status" aria-live="polite"></span>
-            <button type="button" id="ded-autofill-submit-btn" class="btn btn-primary btn-sm">
-              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-              <span>Autofill Fields</span>
+            <button type="button" id="ded-autofill-browse-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose File</span>
             </button>
+            <input id="ded-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" data-autofill-file="true" hidden>
           </div>
+          <div id="ded-autofill-chip-slot" data-autofill-chip-slot="true" hidden></div>
         </div>
 
-        <div id="ded-manual-pane" class="manual-pane" hidden>
-          <div id="ded-autofill-banner" class="autofill-review-banner" role="status" aria-live="polite" hidden>
-            <span id="ded-autofill-banner-text">Autofilled — review &amp; save</span>
-          </div>
+        <div id="ded-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
           <div class="form-grid">
             <div class="field">
               <label for="ded-cat">Category</label>
@@ -974,7 +986,7 @@
             </div>
           </div>
           <label class="check-field">
-            <input id="ded-verified" type="checkbox">
+            <input id="ded-verified" type="checkbox" role="switch">
             <span>Written acknowledgment / tax receipt verified (required for gifts &ge; $250)</span>
           </label>
           <div class="field">
@@ -983,38 +995,49 @@
           </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-sm" data-close-dialog="deduction-dialog">Cancel</button>
-        <button type="submit" id="ded-save-btn" class="btn btn-primary btn-sm" hidden>Save Deduction</button>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost btn-sm" commandfor="deduction-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="ded-autofill-submit-btn" class="btn btn-primary btn-sm btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill Fields</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" id="ded-save-btn" class="btn btn-primary btn-sm" data-pane-action="manual" hidden><span>Save Deduction</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- Payment Modal -->
-  <dialog id="payment-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="payment-dialog-title">
-    <div class="modal-head">
-      <h2 id="payment-dialog-title" class="card-title">Log Tax Payment</h2>
-      <button type="button" class="btn-icon" data-close-dialog="payment-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="modal-mode-bar">
-      <div class="segmented modal-mode-toggle" role="group" aria-label="Payment entry mode">
-        <button type="button" id="pay-mode-autofill" aria-pressed="true">
-          <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-          <span>Autofill</span>
-        </button>
-        <button type="button" id="pay-mode-manual" aria-pressed="false">
-          <span>Manual</span>
+  <!-- Payment Modal ([Robot Autofill | Manual]) -->
+  <dialog id="payment-dialog" class="tb-dialog" closedby="any" aria-labelledby="payment-dialog-title">
+    <form id="payment-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="payment-dialog-title" class="tb-dialog-title">Log Tax Payment</h2>
+        <button type="button" class="btn-icon" commandfor="payment-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
         </button>
       </div>
-    </div>
-    <form id="payment-form" autocomplete="off">
-      <div class="modal-body">
-        <div id="pay-autofill-pane" class="autofill-pane">
+      <div class="tb-dialog-body">
+        <div class="tb-segmented tb-segmented-full" role="group" aria-label="Payment entry mode">
+          <button type="button" id="pay-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="pay-mode-manual" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
+        <p id="pay-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
+        <div id="pay-autofill-pane" class="tb-modal-pane" data-pane="autofill">
           <div class="field">
             <label for="pay-autofill-text">Paste IRS Direct Pay / CA FTB / NY DTF confirmation text</label>
             <textarea
               id="pay-autofill-text"
               rows="3"
+              data-autofill-text="true"
               placeholder="e.g. 'IRS Direct Pay 2026 Q2 1040-ES confirmation: $10,000 paid 2026-06-15'..."
               autocomplete="off"
               data-1p-ignore="true"
@@ -1024,29 +1047,20 @@
             ></textarea>
           </div>
           <div id="pay-autofill-dropzone" class="autofill-dropzone">
-            <input id="pay-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" hidden>
-            <div class="autofill-dropzone-row">
-              <div class="autofill-dropzone-copy">
-                <strong>Attach confirmation screenshot, photo, or PDF</strong>
-                <span class="muted">Paste (<kbd>Ctrl/⌘+V</kbd>), drop here, or browse</span>
-              </div>
-              <button type="button" id="pay-autofill-browse-btn" class="btn btn-sm">Choose File</button>
+            <div class="autofill-dropzone-copy">
+              <strong>Attach confirmation screenshot, photo, or PDF</strong>
+              <span class="muted">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop here, or browse</span>
             </div>
-            <div id="pay-autofill-chip-slot" class="autofill-chip-slot" hidden></div>
-          </div>
-          <div class="autofill-actions">
-            <span id="pay-autofill-status" class="muted autofill-status" role="status" aria-live="polite"></span>
-            <button type="button" id="pay-autofill-submit-btn" class="btn btn-primary btn-sm">
-              <svg class="ui-icon robot-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="3.4" x2="12" y2="6.5"/><circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/><rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/><path d="M2.25 11v3.5M21.75 11v3.5"/><circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/><circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/><path d="M9.5 15.6h5"/></svg>
-              <span>Autofill Fields</span>
+            <button type="button" id="pay-autofill-browse-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose File</span>
             </button>
+            <input id="pay-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" data-autofill-file="true" hidden>
           </div>
+          <div id="pay-autofill-chip-slot" data-autofill-chip-slot="true" hidden></div>
         </div>
 
-        <div id="pay-manual-pane" class="manual-pane" hidden>
-          <div id="pay-autofill-banner" class="autofill-review-banner" role="status" aria-live="polite" hidden>
-            <span id="pay-autofill-banner-text">Autofilled — review &amp; save</span>
-          </div>
+        <div id="pay-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
           <div class="field">
             <label for="pay-year">Applies to Tax Year</label>
             <select id="pay-year">
@@ -1091,21 +1105,30 @@
           </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-sm" data-close-dialog="payment-dialog">Cancel</button>
-        <button type="submit" id="pay-save-btn" class="btn btn-primary btn-sm" hidden>Save Payment</button>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost btn-sm" commandfor="payment-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="pay-autofill-submit-btn" class="btn btn-primary btn-sm btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill Fields</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" id="pay-save-btn" class="btn btn-primary btn-sm" data-pane-action="manual" hidden><span>Save Payment</span></button>
       </div>
     </form>
   </dialog>
 
   <!-- Expected Document Modal -->
-  <dialog id="doc-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="doc-dialog-title">
-    <div class="modal-head">
-      <h2 id="doc-dialog-title" class="card-title">Add Expected Form</h2>
-      <button type="button" class="btn-icon" data-close-dialog="doc-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="doc-form" autocomplete="off">
-      <div class="modal-body">
+  <dialog id="doc-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="doc-dialog-title">
+    <form id="doc-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="doc-dialog-title" class="tb-dialog-title">Add Expected Form</h2>
+        <button type="button" class="btn-icon" commandfor="doc-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
         <div class="field">
           <label for="doc-type">Form Type</label>
           <select id="doc-type">
@@ -1139,93 +1162,147 @@
           <input id="doc-notes" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-sm" data-close-dialog="doc-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Add Form</button>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost btn-sm" commandfor="doc-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary btn-sm"><span>Add Form</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- Side Entity (LLC) Modal -->
-  <dialog id="entity-dialog" class="modal-dialog" closedby="any" aria-labelledby="entity-dialog-title">
-    <div class="modal-head">
-      <h2 id="entity-dialog-title" class="card-title">Side Entity / Hobby LLC</h2>
-      <button type="button" class="btn-icon" data-close-dialog="entity-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="entity-form" autocomplete="off">
-      <div class="modal-body">
-        <div class="form-grid">
-          <div class="field">
-            <label for="ent-name">Entity Name</label>
-            <input id="ent-name" type="text" required placeholder="e.g. Creative Studio LLC" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="ent-type">Entity Structure</label>
-            <select id="ent-type">
-              <option value="single_member_llc">Single-Member LLC (Disregarded)</option>
-              <option value="multi_member_llc">Multi-Member LLC (Form 1065)</option>
-              <option value="sole_prop">Sole Proprietorship / Hobby</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="ent-state">Formation State</label>
-            <input id="ent-state" type="text" value="CA" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="ent-treatment">Federal Treatment</label>
-            <select id="ent-treatment">
-              <option value="hobby_unreported">Hobby — Excluded from 1040 ($0 Gross)</option>
-              <option value="hobby_sch1">Hobby — Report Gross Receipts (Sch. 1 Line 8j)</option>
-              <option value="business_sch_c">Profit-Seeking Business (Schedule C)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="ent-gross">Gross Revenue ($)</label>
-            <input id="ent-gross" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="ent-exp">Expenses ($)</label>
-            <input id="ent-exp" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
-          <div class="field">
-            <label for="ent-ca568">CA Form 568 / $800 Status</label>
-            <select id="ent-ca568">
-              <option value="pending">Pending ($800 Annual Tax Due)</option>
-              <option value="paid">Paid for Current Year</option>
-              <option value="final_filed">Final Return Filed</option>
-              <option value="cancelled">Cancelled / Surrendered with CA SOS</option>
-              <option value="na">Not Applicable (No CA Nexus)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label for="ent-renewal">Renewal / Cutoff Date</label>
-            <input id="ent-renewal" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-          </div>
+  <!-- Side Entity (LLC) Modal ([Robot Autofill | Manual]) -->
+  <dialog id="entity-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="entity-dialog-title">
+    <form id="entity-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="entity-dialog-title" class="tb-dialog-title">Side Entity / Hobby LLC</h2>
+        <button type="button" class="btn-icon" commandfor="entity-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div class="tb-segmented tb-segmented-full" role="group" aria-label="Side entity entry mode">
+          <button type="button" id="ent-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="ent-mode-manual" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
         </div>
-        <div class="row-inline">
-          <label class="check-field"><input id="ent-ca-nexus" type="checkbox" checked><span>CA Registered / Doing Business in CA</span></label>
-          <label class="check-field"><input id="ent-ny-nexus" type="checkbox"><span>NY Activity / Registered in NY</span></label>
+
+        <p id="ent-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
+        <div id="ent-autofill-pane" class="tb-modal-pane" data-pane="autofill">
+          <div class="field">
+            <label for="ent-autofill-text">Paste CA SOS filing, Form 568 / 3522 notice, or LLC details</label>
+            <textarea
+              id="ent-autofill-text"
+              rows="3"
+              data-autofill-text="true"
+              placeholder="e.g. 'Creative Studio LLC, single-member CA LLC, $0 gross revenue, $4,800 expenses, CA Form 568 pending due 2026-12-31'..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </div>
+          <div id="ent-autofill-dropzone" class="autofill-dropzone">
+            <div class="autofill-dropzone-copy">
+              <strong>Attach SOS / FTB notice screenshot, photo, or PDF</strong>
+              <span class="muted">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop here, or browse</span>
+            </div>
+            <button type="button" id="ent-autofill-browse-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose File</span>
+            </button>
+            <input id="ent-autofill-file" type="file" accept=".pdf,image/png,image/jpeg,image/webp,image/gif,.heic,.heif" data-autofill-file="true" hidden>
+          </div>
+          <div id="ent-autofill-chip-slot" data-autofill-chip-slot="true" hidden></div>
         </div>
-        <div class="field">
-          <label for="ent-notes">Compliance Notes</label>
-          <textarea id="ent-notes" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+
+        <div id="ent-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
+          <div class="form-grid">
+            <div class="field">
+              <label for="ent-name">Entity Name</label>
+              <input id="ent-name" type="text" required placeholder="e.g. Creative Studio LLC" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ent-type">Entity Structure</label>
+              <select id="ent-type">
+                <option value="single_member_llc">Single-Member LLC (Disregarded)</option>
+                <option value="multi_member_llc">Multi-Member LLC (Form 1065)</option>
+                <option value="sole_prop">Sole Proprietorship / Hobby</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ent-state">Formation State</label>
+              <input id="ent-state" type="text" value="CA" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ent-treatment">Federal Treatment</label>
+              <select id="ent-treatment">
+                <option value="hobby_unreported">Hobby — Excluded from 1040 ($0 Gross)</option>
+                <option value="hobby_sch1">Hobby — Report Gross Receipts (Sch. 1 Line 8j)</option>
+                <option value="business_sch_c">Profit-Seeking Business (Schedule C)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ent-gross">Gross Revenue ($)</label>
+              <input id="ent-gross" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ent-exp">Expenses ($)</label>
+              <input id="ent-exp" type="number" min="0" step="0.01" value="0" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+            <div class="field">
+              <label for="ent-ca568">CA Form 568 / $800 Status</label>
+              <select id="ent-ca568">
+                <option value="pending">Pending ($800 Annual Tax Due)</option>
+                <option value="paid">Paid for Current Year</option>
+                <option value="final_filed">Final Return Filed</option>
+                <option value="cancelled">Cancelled / Surrendered with CA SOS</option>
+                <option value="na">Not Applicable (No CA Nexus)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ent-renewal">Renewal / Cutoff Date</label>
+              <input id="ent-renewal" type="date" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            </div>
+          </div>
+          <div class="row-inline">
+            <label class="check-field"><input id="ent-ca-nexus" type="checkbox" role="switch" checked><span>CA Registered / Doing Business in CA</span></label>
+            <label class="check-field"><input id="ent-ny-nexus" type="checkbox" role="switch"><span>NY Activity / Registered in NY</span></label>
+          </div>
+          <div class="field">
+            <label for="ent-notes">Compliance Notes</label>
+            <textarea id="ent-notes" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
+          </div>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-sm" data-close-dialog="entity-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Entity</button>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost btn-sm" commandfor="entity-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="ent-autofill-submit-btn" class="btn btn-primary btn-sm btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill Fields</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" id="ent-save-btn" class="btn btn-primary btn-sm" data-pane-action="manual" hidden><span>Save Entity</span></button>
       </div>
     </form>
   </dialog>
 
   <!-- Checklist Task Modal -->
-  <dialog id="checklist-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="checklist-dialog-title">
-    <div class="modal-head">
-      <h2 id="checklist-dialog-title" class="card-title">Add Action Item</h2>
-      <button type="button" class="btn-icon" data-close-dialog="checklist-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <form id="checklist-form" autocomplete="off">
-      <div class="modal-body">
+  <dialog id="checklist-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="checklist-dialog-title">
+    <form id="checklist-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
+        <h2 id="checklist-dialog-title" class="tb-dialog-title">Add Action Item</h2>
+        <button type="button" class="btn-icon" commandfor="checklist-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
         <div class="field">
           <label for="chk-title">Task Title</label>
           <input id="chk-title" type="text" required placeholder="e.g. Pay NYC DOF Surcharge by Dec 31" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
@@ -1255,46 +1332,16 @@
           <input id="chk-notes" type="text" placeholder="Confirmation #, CPA follow-up, etc." autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" class="btn btn-sm" data-close-dialog="checklist-dialog">Cancel</button>
-        <button type="submit" class="btn btn-primary btn-sm">Save Task</button>
+      <div class="tb-dialog-foot">
+        <button type="button" class="btn btn-ghost btn-sm" commandfor="checklist-dialog" command="close"><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary btn-sm"><span>Save Task</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- Keyboard Shortcuts Dialog -->
-  <dialog id="shortcuts-dialog" class="modal-dialog modal-sm shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="modal-head">
-      <h2 id="shortcuts-dialog-title" class="card-title">Keyboard Shortcuts</h2>
-      <button type="button" class="btn-icon" data-close-dialog="shortcuts-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="modal-body">
-      <dl class="shortcuts-list">
-        <div class="shortcut-row"><dt><kbd>Ctrl/⌘</kbd> + <kbd>.</kbd> / <kbd>a</kbd></dt><dd>Toggle AI Advisor</dd></div>
-        <div class="shortcut-row"><dt><kbd>1</kbd> – <kbd>5</kbd></dt><dd>Switch sections</dd></div>
-        <div class="shortcut-row"><dt><kbd>?</kbd></dt><dd>Toggle keyboard shortcuts</dd></div>
-        <div class="shortcut-row"><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-      </dl>
-    </div>
-  </dialog>
+  <!-- Shared Clean Contrast Toast Host -->
+  <tb-toast-host id="toast-host"></tb-toast-host>
 
-  <!-- Generic Confirmation Dialog (native dialog element) -->
-  <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-title">
-    <div class="modal-head">
-      <h2 id="confirm-title" class="card-title">Confirm Action</h2>
-      <button type="button" class="btn-icon" data-close-dialog="confirm-dialog" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-    </div>
-    <div class="modal-body">
-      <p id="confirm-message"></p>
-    </div>
-    <div class="modal-foot">
-      <button id="confirm-cancel-btn" type="button" class="btn btn-sm" autofocus>Cancel</button>
-      <button id="confirm-ok-btn" type="button" class="btn btn-danger btn-sm">Confirm</button>
-    </div>
-  </dialog>
-
-  <div id="toast-region" role="region" aria-label="Notifications"></div>
-
-  <script type="module" src="/static/app.js?v=12"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

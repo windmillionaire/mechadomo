@@ -9,7 +9,8 @@
   <title>Decisions</title>
   <link rel="manifest" href="/manifest.json">
   <link rel="icon" href="/static/icon.svg" type="image/svg+xml">
-  <link rel="stylesheet" href="/static/styles.css?v=24">
+  <!-- TOOLBOX_UI_HEAD -->
+  <link rel="stylesheet" href="/static/styles.css">
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 </head>
 <body>
@@ -20,12 +21,12 @@
         <img src="/static/icon.svg" alt="" width="48" height="48">
       </div>
       <h1>Decisions</h1>
-      <p class="auth-sub">
+      <p class="auth-sub muted">
         Calm, one-step-at-a-time workspace to unload mental loops, weigh trade-offs cleanly, and close the loop.
       </p>
-      <div id="google-signin-slot" class="google-signin-slot"></div>
+      <div id="google-signin-slot" class="google-slot"></div>
       <div id="dev-login-wrap" class="dev-login-wrap" hidden>
-        <button type="button" id="dev-login-btn" class="btn btn-secondary">Continue as Local Dev</button>
+        <button type="button" id="dev-login-btn" class="btn btn-secondary"><span>Continue as Local Dev</span></button>
       </div>
       <p id="auth-error" class="error-banner" role="alert" hidden></p>
     </div>
@@ -41,17 +42,9 @@
           class="btn-icon advisor-toggle-btn"
           aria-expanded="false"
           aria-label="Open AI Adviser"
-          title="AI Adviser (Ctrl/⌘+. or A)"
+          title="AI Adviser (Ctrl/Cmd+. or A)"
         >
-          <svg class="robot-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <line x1="12" y1="3.4" x2="12" y2="6.5"/>
-            <circle cx="12" cy="2.9" r="1.25" fill="currentColor" stroke="none"/>
-            <rect x="4.5" y="6.5" width="15" height="12.5" rx="3.5"/>
-            <path d="M2.25 11v3.5M21.75 11v3.5"/>
-            <circle cx="9.25" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <circle cx="14.75" cy="12" r="1.25" fill="currentColor" stroke="none"/>
-            <path d="M9.5 15.6h5"/>
-          </svg>
+          <tb-icon name="robot" size="lg"></tb-icon>
         </button>
 
         <span class="brand-name">Decisions</span>
@@ -65,74 +58,43 @@
           aria-label="New Decision"
           title="New Decision (n)"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true">
-            <path d="M8 3.25v9.5M3.25 8h9.5"/>
-          </svg>
+          <tb-icon name="plus" size="md"></tb-icon>
         </button>
 
-        <button
-          id="suite-switcher-btn"
-          type="button"
-          class="btn-icon suite-switcher-btn"
-          popovertarget="suite-switcher-popover"
-          aria-label="App menu &amp; Personal Suite"
-          title="Personal Suite &amp; Account"
-        >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <rect x="1.5" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="1.5" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="1.5" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-            <rect x="9.3" y="9.3" width="5.2" height="5.2" rx="1.2"/>
-          </svg>
-        </button>
-
-        <nav id="suite-switcher-popover" class="suite-popover" popover="auto" aria-label="App menu and Personal Suite">
-          <div id="suite-apps-section" class="suite-apps-section">
-            <div class="suite-popover-header">Personal Suite</div>
-            <ul id="suite-app-list" class="suite-app-list"></ul>
-          </div>
-          <div id="suite-popover-footer" class="suite-popover-footer" hidden></div>
-          <div class="suite-menu-utils">
-            <button id="suite-shortcuts-btn" type="button" class="suite-action-row">
-              <span>Keyboard Shortcuts</span>
-              <kbd>?</kbd>
-            </button>
-          </div>
-          <div id="suite-account-section" class="suite-account-section">
-            <div id="suite-account-user" class="suite-account-user" hidden></div>
-            <button id="suite-logout-btn" type="button" class="suite-logout-action">
-              <span>Sign Out</span>
-            </button>
-          </div>
-        </nav>
+        <tb-suite-menu id="suite-menu"></tb-suite-menu>
       </div>
     </header>
 
     <div id="workspace-layout" class="workspace-layout advisor-collapsed">
       <!-- Resizable Left AI Adviser Split-Pane -->
       <aside id="advisor-pane" class="advisor-pane no-print" aria-label="AI Adviser">
-        <div class="advisor-header">
-          <div class="advisor-header-title">
-            <strong>AI Adviser</strong>
+        <div class="advisor-head">
+          <div class="advisor-head-copy">
+            <span class="advisor-head-title">
+              <tb-icon name="robot" size="md"></tb-icon>
+              <span>AI Adviser</span>
+            </span>
             <div id="advisor-context-subtitle" class="muted tiny">Drafts starter lists you can keep, edit, or delete</div>
           </div>
           <div class="advisor-header-actions">
-            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread">New Chat</button>
-            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Adviser" aria-label="Close AI Adviser"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+            <button type="button" id="chat-reset-btn" class="btn btn-ghost btn-sm" title="Start a fresh chat thread"><span>New</span></button>
+            <button type="button" id="chat-close-btn" class="btn-icon" title="Close AI Adviser" aria-label="Close AI Adviser">
+              <tb-icon name="close"></tb-icon>
+            </button>
           </div>
         </div>
 
         <div id="advisor-thread-bar" class="advisor-thread-bar" hidden>
           <label for="chat-thread-select" class="visually-hidden">Saved threads</label>
           <select id="chat-thread-select" aria-label="Switch saved thread"></select>
-          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden>Delete</button>
+          <button type="button" id="chat-delete-thread-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Delete</span></button>
         </div>
 
-        <div id="advisor-messages" class="advisor-messages" aria-live="polite"></div>
+        <div id="advisor-messages" class="chat-messages" aria-live="polite"></div>
 
-        <div id="advisor-prompts" class="advisor-prompts"></div>
+        <div id="advisor-prompts" class="advisor-prompts tb-chip-bar"></div>
 
-        <form id="advisor-form" class="advisor-composer" autocomplete="off" aria-label="Message AI Adviser">
+        <form id="advisor-form" class="chat-composer" autocomplete="off" aria-label="Message AI Adviser">
           <label for="advisor-input" class="visually-hidden">Message AI Adviser</label>
           <textarea
             id="advisor-input"
@@ -148,8 +110,8 @@
             data-form-type="other"
           ></textarea>
           <div class="advisor-composer-actions">
-            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden>Stop</button>
-            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm">Send</button>
+            <button type="button" id="advisor-cancel-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Stop</span></button>
+            <button type="submit" id="advisor-send-btn" class="btn btn-primary btn-sm"><span>Send</span></button>
           </div>
         </form>
       </aside>
@@ -165,21 +127,21 @@
       <div id="advisor-scrim" class="drawer-scrim no-print" hidden></div>
 
       <!-- Main Workspace -->
-      <main id="workspace-main" class="workspace-main">
+      <main id="workspace-main" class="workspace-main" tabindex="-1">
         <div class="tabs-bar-wrap no-print">
-          <nav class="tabs-bar" aria-label="Sections">
-            <button type="button" class="tab-btn active" data-tab="work" aria-current="page">
+          <nav class="tabs-bar" role="tablist" aria-label="Sections">
+            <button type="button" class="tab-btn active" role="tab" data-tab="work" aria-selected="true">
               <span>Workbench</span>
             </button>
-            <button type="button" class="tab-btn" data-tab="list">
+            <button type="button" class="tab-btn" role="tab" data-tab="list" aria-selected="false">
               <span>Decisions</span>
-              <span id="tab-badge-active" class="tab-badge" hidden>0</span>
+              <span id="tab-badge-active" class="tb-count" hidden><span>0</span></span>
             </button>
-            <button type="button" class="tab-btn" data-tab="journal">
+            <button type="button" class="tab-btn" role="tab" data-tab="journal" aria-selected="false">
               <span>Calibration</span>
-              <span id="tab-badge-due" class="tab-badge tab-badge-warm" hidden>0</span>
+              <span id="tab-badge-due" class="tb-count tb-count-warm" hidden><span>0</span></span>
             </button>
-            <button type="button" class="tab-btn" data-tab="settings">
+            <button type="button" class="tab-btn" role="tab" data-tab="settings" aria-selected="false">
               <span>Settings</span>
             </button>
           </nav>
@@ -191,7 +153,10 @@
             <div id="resume-strip" class="resume-strip" hidden>
               <div class="resume-strip-head">
                 <span class="eyebrow">Continue Where You Left Off</span>
-                <button type="button" id="resume-see-all-btn" class="btn btn-ghost btn-sm"><span>All decisions</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+                <button type="button" id="resume-see-all-btn" class="btn btn-ghost btn-sm">
+                  <span>All decisions</span>
+                  <tb-icon name="arrow-right"></tb-icon>
+                </button>
               </div>
               <div id="resume-list" class="resume-list"></div>
             </div>
@@ -223,19 +188,23 @@
                 </div>
 
                 <div class="start-actions-bar">
-                  <div class="seg-group" role="group" aria-label="Decision pace">
-                    <button type="button" class="seg-btn active" data-start-mode="guided" aria-pressed="true">
+                  <div class="tb-segmented" role="group" aria-label="Decision pace">
+                    <button type="button" data-start-mode="guided" aria-pressed="true">
                       <span>Guided</span>
                     </button>
-                    <button type="button" class="seg-btn" data-start-mode="quick" aria-pressed="false">
+                    <button type="button" data-start-mode="quick" aria-pressed="false">
                       <span>Quick · 3 steps</span>
                     </button>
-                    <button type="button" class="seg-btn" data-start-mode="deep" aria-pressed="false">
+                    <button type="button" data-start-mode="deep" aria-pressed="false">
                       <span>Deep · 5 steps</span>
                     </button>
                   </div>
                   <div class="action-row">
-                    <button type="submit" id="start-manual-btn" class="btn btn-primary">Start</button>
+                    <button type="button" id="start-autofill-btn" class="btn btn-ai">
+                      <tb-icon name="robot"></tb-icon>
+                      <span>Autofill</span>
+                    </button>
+                    <button type="submit" id="start-manual-btn" class="btn btn-primary"><span>Start</span></button>
                   </div>
                 </div>
               </form>
@@ -263,9 +232,15 @@
                   <p id="dec-pinned-question" class="pinned-question muted"></p>
                 </div>
                 <div class="decision-header-actions no-print">
-                  <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden>Upgrade to Deep</button>
-                  <button type="button" id="dec-export-md-btn" class="btn btn-ghost btn-sm" title="Download Markdown summary">Export .md</button>
-                  <button type="button" id="dec-close-btn" class="btn btn-ghost btn-sm"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>All Decisions</span></button>
+                  <button type="button" id="dec-promote-btn" class="btn btn-secondary btn-sm" hidden><span>Upgrade to Deep</span></button>
+                  <button type="button" id="dec-export-md-btn" class="btn btn-ghost btn-sm" title="Download Markdown summary">
+                    <tb-icon name="download" size="sm"></tb-icon>
+                    <span>Export .md</span>
+                  </button>
+                  <button type="button" id="dec-close-btn" class="btn btn-ghost btn-sm">
+                    <tb-icon name="arrow-left"></tb-icon>
+                    <span>All Decisions</span>
+                  </button>
                 </div>
               </div>
 
@@ -278,9 +253,15 @@
 
             <!-- Step Footer Navigation -->
             <div id="step-nav-footer" class="step-nav-footer no-print">
-              <button type="button" id="step-prev-btn" class="btn btn-secondary"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Back</span></button>
+              <button type="button" id="step-prev-btn" class="btn btn-secondary">
+                <tb-icon name="arrow-left"></tb-icon>
+                <span>Back</span>
+              </button>
               <span id="step-progress-label" class="muted tiny"></span>
-              <button type="button" id="step-next-btn" class="btn btn-primary"><span>Next Step</span><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg></button>
+              <button type="button" id="step-next-btn" class="btn btn-primary">
+                <span>Next Step</span>
+                <tb-icon name="arrow-right"></tb-icon>
+              </button>
             </div>
           </div>
         </section>
@@ -289,12 +270,12 @@
         <section id="tab-list" class="tab-panel" aria-label="All Decisions" hidden>
           <div class="work-container">
             <div class="list-toolbar">
-              <div class="filter-pills" role="group" aria-label="Filter decisions">
-                <button type="button" class="filter-btn active" data-list-filter="all" aria-pressed="true"><span>All</span></button>
-                <button type="button" class="filter-btn" data-list-filter="active" aria-pressed="false"><span>Active</span></button>
-                <button type="button" class="filter-btn" data-list-filter="due" aria-pressed="false"><span>Revisit Due</span></button>
-                <button type="button" class="filter-btn" data-list-filter="decided" aria-pressed="false"><span>Decided</span></button>
-                <button type="button" class="filter-btn" data-list-filter="archived" aria-pressed="false"><span>Archived</span></button>
+              <div class="tb-chip-bar" role="group" aria-label="Filter decisions">
+                <button type="button" class="tb-chip" data-list-filter="all" aria-pressed="true"><span>All</span></button>
+                <button type="button" class="tb-chip" data-list-filter="active" aria-pressed="false"><span>Active</span></button>
+                <button type="button" class="tb-chip" data-list-filter="due" aria-pressed="false"><span>Revisit Due</span></button>
+                <button type="button" class="tb-chip" data-list-filter="decided" aria-pressed="false"><span>Decided</span></button>
+                <button type="button" class="tb-chip" data-list-filter="archived" aria-pressed="false"><span>Archived</span></button>
               </div>
               <div class="list-search-wrap">
                 <label for="list-search-input" class="visually-hidden">Search decisions</label>
@@ -308,7 +289,10 @@
                   data-bwignore="true"
                   data-form-type="other"
                 >
-                <button type="button" id="list-new-btn" class="btn btn-primary btn-sm">+ New</button>
+                <button type="button" id="list-new-btn" class="btn btn-primary btn-sm">
+                  <tb-icon name="plus" size="sm"></tb-icon>
+                  <span>New</span>
+                </button>
               </div>
             </div>
             <div id="decisions-list" class="decisions-grid"></div>
@@ -383,7 +367,7 @@
                       data-bwignore="true"
                       data-form-type="other"
                     >
-                    <button type="button" id="detect-tz-btn" class="btn btn-secondary btn-sm">Use Browser TZ</button>
+                    <button type="button" id="detect-tz-btn" class="btn btn-secondary btn-sm"><span>Use Browser TZ</span></button>
                   </div>
                 </div>
                 <div class="field">
@@ -401,7 +385,7 @@
                   ></textarea>
                 </div>
                 <div class="action-row">
-                  <button type="submit" class="btn btn-primary">Save Preferences</button>
+                  <button type="submit" class="btn btn-primary"><span>Save Preferences</span></button>
                   <span id="settings-saved-msg" class="muted tiny" aria-live="polite"></span>
                 </div>
               </form>
@@ -411,7 +395,10 @@
               <h3>Backup &amp; Export</h3>
               <p class="muted">Download all of your decisions, options, scores, and outcome reviews as JSON.</p>
               <div class="action-row">
-                <a id="export-all-json-link" href="/api/export?format=json" class="btn btn-secondary" download>Download Full JSON</a>
+                <a id="export-all-json-link" href="/api/export?format=json" class="btn btn-secondary" download>
+                  <tb-icon name="download" size="sm"></tb-icon>
+                  <span>Download Full JSON</span>
+                </a>
               </div>
             </div>
           </div>
@@ -420,53 +407,281 @@
     </div>
   </div>
 
-  <!-- Pairwise Priority Check Dialog -->
-  <dialog id="pairwise-dialog" class="modal-dialog" closedby="any" aria-labelledby="pairwise-dialog-title">
-    <div class="modal-card">
-      <div class="modal-head">
+  <!-- New Decision Dialog (Shared 🤖 Autofill | Manual via attachAutofillPane) -->
+  <dialog id="new-decision-dialog" class="tb-dialog" closedby="any" aria-labelledby="new-decision-dialog-title">
+    <form id="new-decision-modal-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
         <div>
-          <h2 id="pairwise-dialog-title">Pairwise Priority Check</h2>
+          <h2 id="new-decision-dialog-title" class="tb-dialog-title">New Decision</h2>
+          <p class="muted tiny">Paste an email, offer, message, or screenshot — or enter details manually.</p>
+        </div>
+        <button type="button" id="new-decision-close-btn" class="btn-icon" commandfor="new-decision-dialog" command="close" aria-label="Close dialog">
+          <tb-icon name="close"></tb-icon>
+        </button>
+      </div>
+      <div class="tb-dialog-body">
+        <div id="new-decision-mode-toggle" class="tb-segmented tb-segmented-full" role="group" aria-label="Entry mode">
+          <button type="button" id="new-dec-mode-autofill" data-autofill-mode="autofill" data-ai aria-pressed="true">
+            <tb-icon name="robot"></tb-icon>
+            <span>Autofill</span>
+          </button>
+          <button type="button" id="new-dec-mode-manual" data-autofill-mode="manual" aria-pressed="false">
+            <span>Manual</span>
+          </button>
+        </div>
+
+        <p id="new-decision-autofill-status" class="autofill-status" data-autofill-status="true" role="status" hidden></p>
+
+        <!-- Autofill Pane -->
+        <div id="new-decision-autofill-pane" class="tb-modal-pane" data-pane="autofill">
+          <label class="tb-field" for="decision-autofill-text">
+            <span>Paste email, quote, message thread, or dilemma</span>
+            <textarea
+              id="decision-autofill-text"
+              class="tb-textarea"
+              rows="4"
+              data-autofill-text="true"
+              placeholder="e.g. Paste a job offer email, lease renewal notice, contractor quotes, or a messy brain dump..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </label>
+
+          <div id="decision-autofill-dropzone" class="autofill-dropzone">
+            <div class="autofill-dropzone-copy">
+              <span class="autofill-dropzone-title">Attach screenshot, photo, or PDF</span>
+              <span class="muted tiny">Paste (<kbd>Ctrl</kbd>/<kbd>Cmd</kbd>+<kbd>V</kbd>), drop an image/PDF, or choose a file.</span>
+            </div>
+            <button type="button" id="decision-autofill-pick-btn" class="btn btn-secondary btn-sm" data-autofill-pick="true">
+              <tb-icon name="upload" size="sm"></tb-icon>
+              <span>Choose file</span>
+            </button>
+            <input
+              id="decision-autofill-file"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf"
+              hidden
+              data-autofill-file="true"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </div>
+
+          <div id="decision-autofill-chip-slot" data-autofill-chip-slot="true" hidden></div>
+
+          <p class="muted tiny">
+            Extracts the decision question, options, priorities, deadline, and worries — then opens Manual so you can review before creating.
+          </p>
+        </div>
+
+        <!-- Manual Pane -->
+        <div id="new-decision-manual-pane" class="tb-modal-pane" data-pane="manual" hidden>
+          <input type="hidden" id="new-dec-mode-input" value="guided">
+          <input type="hidden" id="new-dec-rev-input" value="two_way">
+
+          <label class="tb-field" for="new-dec-title">
+            <span>Decision title or question</span>
+            <input
+              id="new-dec-title"
+              class="tb-input"
+              type="text"
+              placeholder="e.g. Accept Offer A or stay at current role?"
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            >
+          </label>
+
+          <div class="field">
+            <span class="field-label">Pace</span>
+            <div id="new-dec-pace-seg" class="tb-segmented tb-segmented-full" role="group" aria-label="Decision pace">
+              <button type="button" data-modal-mode="guided" aria-pressed="true"><span>Guided</span></button>
+              <button type="button" data-modal-mode="quick" aria-pressed="false"><span>Quick</span></button>
+              <button type="button" data-modal-mode="deep" aria-pressed="false"><span>Deep</span></button>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Reversibility</span>
+            <div id="new-dec-rev-seg" class="tb-segmented tb-segmented-full" role="group" aria-label="Reversibility">
+              <button type="button" data-modal-rev="two_way" aria-pressed="true"><span>Easy to undo</span></button>
+              <button type="button" data-modal-rev="costly" aria-pressed="false"><span>Costly</span></button>
+              <button type="button" data-modal-rev="one_way" aria-pressed="false"><span>Hard to undo</span></button>
+            </div>
+          </div>
+
+          <div class="form-grid-2">
+            <label class="tb-field" for="new-dec-question">
+              <span>Core question <span class="muted tiny">(optional)</span></span>
+              <input
+                id="new-dec-question"
+                class="tb-input"
+                type="text"
+                placeholder="What actually decides this?"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </label>
+            <label class="tb-field" for="new-dec-deadline">
+              <span>Deadline <span class="muted tiny">(optional)</span></span>
+              <input
+                id="new-dec-deadline"
+                class="tb-input"
+                type="text"
+                placeholder="e.g. Friday or 2026-06-01"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              >
+            </label>
+          </div>
+
+          <label class="tb-field" for="new-dec-dump">
+            <span>Context / brain dump <span class="muted tiny">(optional)</span></span>
+            <textarea
+              id="new-dec-dump"
+              class="tb-textarea"
+              rows="3"
+              placeholder="Key numbers, constraints, or thoughts..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </label>
+
+          <div class="form-grid-2">
+            <label class="tb-field" for="new-dec-options">
+              <span>Starter options <span class="muted tiny">(one per line)</span></span>
+              <textarea
+                id="new-dec-options"
+                class="tb-textarea"
+                rows="3"
+                placeholder="Option A&#10;Option B"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </label>
+            <label class="tb-field" for="new-dec-criteria">
+              <span>Starter priorities <span class="muted tiny">(one per line)</span></span>
+              <textarea
+                id="new-dec-criteria"
+                class="tb-textarea"
+                rows="3"
+                placeholder="Daily Energy&#10;Budget Comfort"
+                autocomplete="off"
+                data-1p-ignore="true"
+                data-lpignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+              ></textarea>
+            </label>
+          </div>
+
+          <label class="tb-field" for="new-dec-parked">
+            <span>Worries or unknowns to park <span class="muted tiny">(optional, one per line)</span></span>
+            <textarea
+              id="new-dec-parked"
+              class="tb-textarea"
+              rows="2"
+              placeholder="Any circling what-ifs..."
+              autocomplete="off"
+              data-1p-ignore="true"
+              data-lpignore="true"
+              data-bwignore="true"
+              data-form-type="other"
+            ></textarea>
+          </label>
+        </div>
+      </div>
+      <div class="tb-dialog-foot">
+        <button type="button" id="new-decision-cancel-btn" class="btn btn-ghost" commandfor="new-decision-dialog" command="close"><span>Cancel</span></button>
+        <button type="button" id="new-decision-extract-btn" class="btn btn-primary btn-loadable" data-pane-action="autofill" data-autofill-submit="true" data-loading="false">
+          <span class="btn-content">
+            <tb-icon name="robot"></tb-icon>
+            <span>Extract &amp; Fill</span>
+          </span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Extracting"></progress>
+        </button>
+        <button type="submit" id="new-decision-create-btn" class="btn btn-primary btn-loadable" data-pane-action="manual" data-loading="false" hidden>
+          <span class="btn-content"><span>Create Decision</span></span>
+          <progress class="tb-spinner tb-spinner-sm" aria-label="Creating"></progress>
+        </button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Pairwise Priority Check Dialog -->
+  <dialog id="pairwise-dialog" class="tb-dialog" closedby="any" aria-labelledby="pairwise-dialog-title">
+    <div class="tb-dialog-shell">
+      <div class="tb-dialog-head">
+        <div>
+          <h2 id="pairwise-dialog-title" class="tb-dialog-title">Pairwise Priority Check</h2>
           <p id="pairwise-progress" class="muted tiny"></p>
         </div>
-        <button type="button" id="pairwise-close-btn" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        <button type="button" id="pairwise-close-btn" class="btn-icon" commandfor="pairwise-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <div id="pairwise-body" class="modal-body"></div>
-      <div class="modal-foot">
-        <button type="button" id="pairwise-back-btn" class="btn btn-ghost"><svg class="ui-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 8H3M7 4L3 8l4 4"/></svg><span>Back</span></button>
+      <div id="pairwise-body" class="tb-dialog-body"></div>
+      <div class="tb-dialog-foot modal-foot-split">
+        <button type="button" id="pairwise-back-btn" class="btn btn-ghost">
+          <tb-icon name="arrow-left"></tb-icon>
+          <span>Back</span>
+        </button>
         <div class="modal-foot-right">
-          <button type="button" id="pairwise-cancel-btn" class="btn btn-secondary" autofocus>Cancel</button>
-          <button type="button" id="pairwise-apply-btn" class="btn btn-primary" hidden>Apply Weights</button>
+          <button type="button" id="pairwise-cancel-btn" class="btn btn-secondary" commandfor="pairwise-dialog" command="close" autofocus><span>Cancel</span></button>
+          <button type="button" id="pairwise-apply-btn" class="btn btn-primary" hidden><span>Apply Weights</span></button>
         </div>
       </div>
     </div>
   </dialog>
 
   <!-- Outcome Check-In Dialog -->
-  <dialog id="outcome-dialog" class="modal-dialog" closedby="any" aria-labelledby="outcome-dialog-title">
-    <form id="outcome-form" class="modal-card" autocomplete="off">
-      <div class="modal-head">
+  <dialog id="outcome-dialog" class="tb-dialog" closedby="any" aria-labelledby="outcome-dialog-title">
+    <form id="outcome-form" class="tb-dialog-shell" autocomplete="off">
+      <div class="tb-dialog-head">
         <div>
-          <h2 id="outcome-dialog-title">30-Second Check-In</h2>
+          <h2 id="outcome-dialog-title" class="tb-dialog-title">30-Second Check-In</h2>
           <p id="outcome-decision-subtitle" class="muted tiny"></p>
         </div>
-        <button type="button" id="outcome-close-btn" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
+        <button type="button" id="outcome-close-btn" class="btn-icon" commandfor="outcome-dialog" command="close" aria-label="Close">
+          <tb-icon name="close"></tb-icon>
+        </button>
       </div>
-      <div class="modal-body stack-md">
+      <div class="tb-dialog-body stack-md">
         <input type="hidden" id="outcome-decision-id" value="">
         <div class="field">
           <span class="field-label">Looking back, how does this choice feel?</span>
-          <div class="seg-group" role="group" aria-label="Outcome rating">
-            <button type="button" class="seg-btn active" data-outcome-rating="glad" aria-pressed="true"><span>Glad I chose it</span></button>
-            <button type="button" class="seg-btn" data-outcome-rating="mixed" aria-pressed="false"><span>Mixed</span></button>
-            <button type="button" class="seg-btn" data-outcome-rating="regret" aria-pressed="false"><span>Would pick differently</span></button>
+          <div class="tb-segmented tb-segmented-full" role="group" aria-label="Outcome rating">
+            <button type="button" data-outcome-rating="glad" aria-pressed="true"><span>Glad I chose it</span></button>
+            <button type="button" data-outcome-rating="mixed" aria-pressed="false"><span>Mixed</span></button>
+            <button type="button" data-outcome-rating="regret" aria-pressed="false"><span>Would pick differently</span></button>
           </div>
         </div>
         <div class="field">
           <span class="field-label">Did your main worry actually happen?</span>
-          <div class="seg-group" role="group" aria-label="Did main worry happen">
-            <button type="button" class="seg-btn active" data-worry-happened="no" aria-pressed="true"><span>No</span></button>
-            <button type="button" class="seg-btn" data-worry-happened="partly" aria-pressed="false"><span>Partly</span></button>
-            <button type="button" class="seg-btn" data-worry-happened="yes" aria-pressed="false"><span>Yes</span></button>
+          <div class="tb-segmented tb-segmented-full" role="group" aria-label="Did main worry happen">
+            <button type="button" data-worry-happened="no" aria-pressed="true"><span>No</span></button>
+            <button type="button" data-worry-happened="partly" aria-pressed="false"><span>Partly</span></button>
+            <button type="button" data-worry-happened="yes" aria-pressed="false"><span>Yes</span></button>
           </div>
         </div>
         <div class="field">
@@ -484,69 +699,16 @@
           ></textarea>
         </div>
       </div>
-      <div class="modal-foot">
-        <button type="button" id="outcome-cancel-btn" class="btn btn-secondary" autofocus>Cancel</button>
-        <button type="submit" class="btn btn-primary">Save Check-In</button>
+      <div class="tb-dialog-foot">
+        <button type="button" id="outcome-cancel-btn" class="btn btn-secondary" commandfor="outcome-dialog" command="close" autofocus><span>Cancel</span></button>
+        <button type="submit" class="btn btn-primary"><span>Save Check-In</span></button>
       </div>
     </form>
   </dialog>
 
-  <!-- Keyboard Shortcuts Dialog -->
-  <dialog id="shortcuts-dialog" class="modal-dialog modal-sm shortcuts-dialog" closedby="any" aria-labelledby="shortcuts-dialog-title">
-    <div class="modal-card">
-      <div class="modal-head">
-        <h2 id="shortcuts-dialog-title">Keyboard Shortcuts</h2>
-        <button type="button" id="shortcuts-dialog-close" class="btn-icon" aria-label="Close keyboard shortcuts"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-      </div>
-      <div class="modal-body">
-        <dl class="shortcuts-list">
-          <div><dt><kbd>Ctrl</kbd>/<kbd>⌘</kbd><kbd>.</kbd> or <kbd>a</kbd></dt><dd>Toggle AI Adviser</dd></div>
-          <div><dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>Switch tabs</dd></div>
-          <div><dt><kbd>n</kbd></dt><dd>Start new decision</dd></div>
-          <div><dt><kbd>?</kbd></dt><dd>Shortcuts help</dd></div>
-          <div><dt><kbd>Esc</kbd></dt><dd>Close drawer / dialog</dd></div>
-        </dl>
-      </div>
-    </div>
-  </dialog>
+  <!-- Fingernail-Free Clean Contrast Toast Host -->
+  <tb-toast-host id="toast-host"></tb-toast-host>
 
-  <!-- Generic Confirmation Dialog -->
-  <dialog id="confirm-dialog" class="modal-dialog modal-sm" closedby="any" aria-labelledby="confirm-dialog-title">
-    <form method="dialog" class="modal-card" autocomplete="off">
-      <div class="modal-head">
-        <h2 id="confirm-dialog-title">Confirm Action</h2>
-        <button type="submit" value="cancel" class="btn-icon" aria-label="Close"><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-      </div>
-      <div class="modal-body">
-        <p id="confirm-dialog-message"></p>
-      </div>
-      <div class="modal-foot">
-        <button type="submit" value="cancel" class="btn btn-secondary" autofocus>Cancel</button>
-        <button type="submit" id="confirm-dialog-ok" value="ok" class="btn btn-danger">Confirm</button>
-      </div>
-    </form>
-  </dialog>
-
-  <!-- Accessible Non-Intrusive Toast Region & Manual Popover -->
-  <p class="visually-hidden">Screen reader announcements</p>
-  <div id="sr-live-region" class="visually-hidden" aria-live="polite" aria-atomic="true"></div>
-  <div role="region" aria-label="Notifications" class="toast-region no-print">
-    <div id="undo-toast" class="undo-toast" popover="manual">
-      <span id="undo-toast-text" class="undo-toast-text"></span>
-      <div class="undo-toast-actions">
-        <button type="button" id="undo-toast-btn" class="btn btn-secondary btn-sm" hidden>Undo</button>
-        <button
-          type="button"
-          id="undo-toast-close"
-          class="btn-icon btn-icon-ghost"
-          popovertarget="undo-toast"
-          popovertargetaction="hide"
-          aria-label="Dismiss notification"
-        ><svg class="ui-icon" width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4l8 8M12 4l-8 8"/></svg></button>
-      </div>
-    </div>
-  </div>
-
-  <script type="module" src="/static/app.js?v=24"></script>
+  <script type="module" src="/static/app.js"></script>
 </body>
 </html>

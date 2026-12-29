@@ -6,93 +6,174 @@ import {
   renderCauseDonut,
   renderMonthlyFlowChart,
   renderOrg990MiniChart,
-} from "./charts.js?v=13";
-import { formatAuditMarkdown, renderMarkdown } from "./markdown.js?v=13";
+} from "./charts.js";
+import {
+  ariaNotify,
+  attachAutofillPane,
+  attachBackdropDismiss,
+  closeDialog,
+  confirmDialog,
+  copyText,
+  disableAutofill,
+  fetchBootstrap,
+  flashAutofilled,
+  flushPendingUndoCommits,
+  initAdvisorDrawer,
+  initChatAutoScroll,
+  initChatComposer,
+  initGoogleSignIn as tbInitGoogleSignIn,
+  initPaneResizer,
+  initShortcutsDialog,
+  openDialog,
+  purgeOnSignOut,
+  renderLiveActivity,
+  renderMarkdown,
+  renderProposalBatchBar,
+  renderProposalCard,
+  renderTurnFooter,
+  sanitizeStreamingProposals,
+  showToast as tbShowToast,
+  showUndoToast,
+  syncPendingProposalPlaceholder,
+  tbIcon,
+} from "toolbox-ui";
 
 const LS_PREFIX = "giving.";
 const PROPS_FENCE = "giving-proposal";
-const darkMedia = window.matchMedia("(prefers-color-scheme: dark)");
 const mobileMedia = window.matchMedia("(max-width: 960px)");
 
-const UI_ICON_PATHS = {
-  "arrow-left": "M13 8H3M7 4L3 8l4 4",
-  "arrow-right": "M3 8h10M9 4l4 4-4 4",
-  "arrow-up": "M8 13V3M4 7l4-4 4 4",
-  "arrow-down": "M8 3v10M4 9l4 4 4-4",
-  "arrow-up-right": "M5 11L11 5M6 5h5v5",
-  "chevron-left": "M10 3.5L5.5 8 10 12.5",
-  "chevron-right": "M6 3.5L10.5 8 6 12.5",
-  "close": "M4 4l8 8M12 4l-8 8",
-};
+const _ABBREV_END_RE = /\b(?:U\.S|U\.K|Dr|Mr|Mrs|Ms|St|vs|etc|e\.g|i\.e|Inc|Corp|Ltd|No|FY)$/i;
 
-function makeUiIcon(kind, extraClass = "") {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  const isSm = extraClass.split(/\s+/).includes("ui-icon-sm");
-  svg.setAttribute("class", extraClass ? `ui-icon ${extraClass}` : "ui-icon");
-  svg.setAttribute("width", isSm ? "12" : "14");
-  svg.setAttribute("height", isSm ? "12" : "14");
-  svg.setAttribute("viewBox", "0 0 16 16");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const path = document.createElementNS(ns, "path");
-  path.setAttribute("d", UI_ICON_PATHS[kind] || UI_ICON_PATHS["arrow-right"]);
-  svg.append(path);
-  return svg;
+function _splitTrailingSentence(text) {
+  const re = /\.\s+(?=[A-Z*])/g;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    const before = text.slice(0, m.index);
+    if (_ABBREV_END_RE.test(before)) continue;
+    return [text.slice(0, m.index + 1).trim(), text.slice(m.index + m[0].length).trim()];
+  }
+  return [text.trim(), ""];
 }
 
-function makeRobotIcon(size = 14) {
-  const ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("class", size <= 16 ? "ui-icon robot-icon" : "robot-icon");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
-  svg.setAttribute("viewBox", "0 0 24 24");
-  svg.setAttribute("fill", "none");
-  svg.setAttribute("stroke", "currentColor");
-  svg.setAttribute("stroke-width", "1.85");
-  svg.setAttribute("stroke-linecap", "round");
-  svg.setAttribute("stroke-linejoin", "round");
-  svg.setAttribute("aria-hidden", "true");
-  const line = document.createElementNS(ns, "line");
-  line.setAttribute("x1", "12");
-  line.setAttribute("y1", "3.4");
-  line.setAttribute("x2", "12");
-  line.setAttribute("y2", "6.5");
-  const dotTop = document.createElementNS(ns, "circle");
-  dotTop.setAttribute("cx", "12");
-  dotTop.setAttribute("cy", "2.9");
-  dotTop.setAttribute("r", "1.25");
-  dotTop.setAttribute("fill", "currentColor");
-  dotTop.setAttribute("stroke", "none");
-  const head = document.createElementNS(ns, "rect");
-  head.setAttribute("x", "4.5");
-  head.setAttribute("y", "6.5");
-  head.setAttribute("width", "15");
-  head.setAttribute("height", "12.5");
-  head.setAttribute("rx", "3.5");
-  const ears = document.createElementNS(ns, "path");
-  ears.setAttribute("d", "M2.25 11v3.5M21.75 11v3.5");
-  const eyeL = document.createElementNS(ns, "circle");
-  eyeL.setAttribute("cx", "9.25");
-  eyeL.setAttribute("cy", "12");
-  eyeL.setAttribute("r", "1.25");
-  eyeL.setAttribute("fill", "currentColor");
-  eyeL.setAttribute("stroke", "none");
-  const eyeR = document.createElementNS(ns, "circle");
-  eyeR.setAttribute("cx", "14.75");
-  eyeR.setAttribute("cy", "12");
-  eyeR.setAttribute("r", "1.25");
-  eyeR.setAttribute("fill", "currentColor");
-  eyeR.setAttribute("stroke", "none");
-  const mouth = document.createElementNS(ns, "path");
-  mouth.setAttribute("d", "M9.5 15.6h5");
-  svg.append(line, dotTop, head, ears, eyeL, eyeR, mouth);
-  return svg;
+function _expandInlineNumberedList(para) {
+  const firstMatch = /(?:^|[\s:—–-])\(1\)\s+/.exec(para);
+  if (!firstMatch) return para;
+  const marker1Idx = firstMatch.index + firstMatch[0].indexOf("(1)");
+  const secondCheck = /(?:^|[\s;,—–-])\(2\)\s+/.exec(para.slice(marker1Idx + 3));
+  if (!secondCheck) return para;
+
+  const lead = para.slice(0, marker1Idx).trim();
+  const body = para.slice(marker1Idx);
+
+  const items = [];
+  let cursor = 0;
+  let expected = 1;
+  let usedSemicolons = false;
+
+  while (expected <= 12) {
+    const curRe = new RegExp(`^\\(${expected}\\)\\s+`);
+    const curM = curRe.exec(body.slice(cursor));
+    if (!curM) break;
+    const itemStart = cursor + curM[0].length;
+    const nextRe = new RegExp(`(?:^|[\\s;,—–-])\\(${expected + 1}\\)\\s+`);
+    const nextM = nextRe.exec(body.slice(itemStart));
+    if (!nextM) {
+      items.push(body.slice(itemStart).trim());
+      break;
+    }
+    const rawSlice = body.slice(itemStart, itemStart + nextM.index + nextM[0].indexOf(`(${expected + 1})`));
+    if (/;\s*(?:and|or)?\s*$/i.test(rawSlice)) usedSemicolons = true;
+    const cleaned = rawSlice
+      .replace(/[;,]\s*(?:and|or)\s*$/i, "")
+      .replace(/[;,]\s*$/, "")
+      .trim();
+    items.push(cleaned);
+    cursor = itemStart + nextM.index + nextM[0].indexOf(`(${expected + 1})`);
+    expected += 1;
+  }
+
+  if (items.length < 2) return para;
+
+  let trailing = "";
+  if (usedSemicolons) {
+    const [lastItem, after] = _splitTrailingSentence(items[items.length - 1]);
+    items[items.length - 1] = lastItem;
+    trailing = after;
+  }
+
+  const out = [];
+  if (lead) out.push(lead);
+  out.push(items.map((it, idx) => `${idx + 1}. ${it}`).join("\n"));
+  if (trailing) out.push(trailing);
+  return out.join("\n\n");
+}
+
+function formatAuditMarkdown(source) {
+  const normalized = String(source || "").replace(/\r\n/g, "\n").trim();
+  if (!normalized) return "";
+
+  const lines = normalized.split("\n");
+  const blocks = [];
+  let buf = [];
+  let inCode = false;
+
+  const flushBuf = () => {
+    if (!buf.length) return;
+    blocks.push({ isCode: inCode, text: buf.join("\n") });
+    buf = [];
+  };
+
+  for (const line of lines) {
+    if (line.trimStart().startsWith("```")) {
+      if (inCode) {
+        buf.push(line);
+        flushBuf();
+        inCode = false;
+      } else {
+        flushBuf();
+        inCode = true;
+        buf.push(line);
+      }
+      continue;
+    }
+    if (inCode) {
+      buf.push(line);
+      continue;
+    }
+    if (!line.trim()) {
+      flushBuf();
+      continue;
+    }
+    buf.push(line);
+  }
+  flushBuf();
+
+  const formatted = [];
+  for (const b of blocks) {
+    if (b.isCode) {
+      formatted.push(b.text);
+      continue;
+    }
+    const firstLine = b.text.trimStart();
+    if (
+      /^#{1,6}\s+/.test(firstLine) ||
+      /^>/.test(firstLine) ||
+      /^\s*([-*]|\d+\.)\s+/.test(firstLine) ||
+      firstLine.includes("|")
+    ) {
+      formatted.push(b.text);
+      continue;
+    }
+    const withBreaks = b.text
+      .replace(/\n(?=\*\*[^*\n]{2,72}(?::\*\*|\*\*:))/g, "\n\n")
+      .replace(/([.!?)\]"'])\s+(?=\*\*[^*\n]{2,72}(?::\*\*|\*\*:))/g, "$1\n\n");
+
+    const subParas = withBreaks.split(/\n{2,}/);
+    for (const sp of subParas) {
+      formatted.push(_expandInlineNumberedList(sp.trim()));
+    }
+  }
+  return formatted.filter(Boolean).join("\n\n");
 }
 
 const QUICK_PROMPTS = [
@@ -132,29 +213,22 @@ const state = {
   editingGrantId: "",
   editingContribId: "",
   editingSlateId: "",
+  pendingOrgNotes: "",
   pendingImportFiles: [],
   pendingImportPreviews: [],
-  pendingDeletes: new Map(),
-  deferredToasts: [],
 };
 
 let _advisorThreadsInFlight = null;
-let _gsiRendered = false;
-let _userScrolledUp = false;
+let _gsiCtrl = null;
+let _advisorDrawer = null;
+let _paneResizer = null;
+let _chatAutoScroll = null;
+let _shortcutsCtrl = null;
 let _lastUserPrompt = "";
 let _dossierLoadSeq = 0;
 
 const $ = (id) => document.getElementById(id);
-
-function applyNoAutofill(el) {
-  if (!el) return el;
-  el.setAttribute("autocomplete", "off");
-  el.setAttribute("data-1p-ignore", "true");
-  el.setAttribute("data-lpignore", "true");
-  el.setAttribute("data-bwignore", "true");
-  el.setAttribute("data-form-type", "other");
-  return el;
-}
+const applyNoAutofill = disableAutofill;
 
 function lsGet(key, fallback = null) {
   try {
@@ -174,20 +248,7 @@ function lsSet(key, value) {
 }
 
 function announce(text) {
-  if (typeof document.ariaNotify === "function") {
-    try {
-      document.ariaNotify(text);
-      return;
-    } catch {
-      // fallback to live region
-    }
-  }
-  const el = $("live-announcer");
-  if (!el) return;
-  el.textContent = "";
-  window.setTimeout(() => {
-    el.textContent = text;
-  }, 20);
+  ariaNotify(text);
 }
 
 // ── API Helper ───────────────────────────────────────────────────────────────
@@ -217,186 +278,39 @@ async function apiFetch(url, opts = {}) {
   return data;
 }
 
-// ── Native-Popup-Free Confirm Dialog & 5s Undo Toasts ────────────────────────
+// ── Shared Dialogs, Confirm & D8-A 5s Undo Toasts ───────────────────────────
 
-function attachSafariDialogBackdropFallback(dialog) {
-  if (!dialog || "closedBy" in HTMLDialogElement.prototype) return;
-  dialog.addEventListener("click", (event) => {
-    if (event.target !== dialog) return;
-    const rect = dialog.getBoundingClientRect();
-    const inside =
-      rect.top <= event.clientY &&
-      event.clientY <= rect.top + rect.height &&
-      rect.left <= event.clientX &&
-      event.clientX <= rect.left + rect.width;
-    if (!inside) dialog.close();
-  });
+const openModal = openDialog;
+
+function confirmAction({ title = "Confirm Action", message = "", confirmLabel = "Confirm", danger = true } = {}) {
+  return confirmDialog({ title, message, confirmLabel, danger });
 }
 
-function openModal(dialog) {
-  if (!dialog) return;
-  dialog.returnValue = "";
-  if (!dialog.open) dialog.showModal();
-}
-
-function confirmAction({ title = "Confirm Action", message, confirmLabel = "Confirm", danger = true }) {
-  const dlg = $("confirm-dialog");
-  $("confirm-title").textContent = title;
-  $("confirm-message").textContent = message;
-  const okBtn = $("confirm-ok-btn");
-  const cancelBtn = $("confirm-cancel-btn");
-  okBtn.textContent = confirmLabel;
-  okBtn.className = danger ? "btn btn-danger btn-sm" : "btn btn-primary btn-sm";
-  dlg.returnValue = "";
-
-  return new Promise((resolve) => {
-    const cleanup = () => {
-      okBtn.removeEventListener("click", onOk);
-      cancelBtn.removeEventListener("click", onCancel);
-      dlg.removeEventListener("close", onClose);
-    };
-    const onOk = () => {
-      dlg.close("ok");
-    };
-    const onCancel = () => {
-      dlg.close("cancel");
-    };
-    const onClose = () => {
-      const ok = dlg.returnValue === "ok";
-      dlg.returnValue = "";
-      cleanup();
-      flushDeferredToasts();
-      resolve(ok);
-    };
-    okBtn.addEventListener("click", onOk);
-    cancelBtn.addEventListener("click", onCancel);
-    dlg.addEventListener("close", onClose);
-    dlg.showModal();
-    cancelBtn.focus();
-  });
-}
-
-function flushDeferredToasts() {
-  if (document.querySelector("dialog:modal")) return;
-  const queued = state.deferredToasts.splice(0, state.deferredToasts.length);
-  for (const args of queued) showToast(args);
-}
-
-function showToast({ message, tone = "normal", durationMs = 4500, undoAction = null, onExpire = null }) {
-  if (document.querySelector("dialog:modal")) {
-    state.deferredToasts.push({ message, tone, durationMs, undoAction, onExpire });
-    return;
-  }
-  const region = $("toast-region");
-  const toast = document.createElement("div");
-  toast.className = `toast-item${tone === "danger" ? " toast-danger" : ""}`;
-  toast.setAttribute("popover", "manual");
-
-  const span = document.createElement("span");
-  span.textContent = message;
-  const actions = document.createElement("div");
-  actions.className = "row-inline";
-  actions.style.flexWrap = "nowrap";
-
-  let settled = false;
-  let timer = null;
-  let remaining = durationMs;
-  let startedAt = Date.now();
-
-  const closeToast = (runExpire = false) => {
-    if (settled) return;
-    settled = true;
-    window.clearTimeout(timer);
-    try {
-      if (typeof toast.hidePopover === "function") toast.hidePopover();
-    } catch {
-      // ignore
-    }
-    toast.remove();
-    if (runExpire && typeof onExpire === "function") onExpire();
-  };
-
-  if (undoAction) {
-    const uBtn = document.createElement("button");
-    uBtn.type = "button";
-    uBtn.className = "btn btn-primary btn-sm";
-    uBtn.textContent = "Undo";
-    uBtn.addEventListener("click", () => {
-      closeToast(false);
-      undoAction();
+function showToast(msgOrOpts, opts = {}) {
+  if (typeof msgOrOpts === "object" && msgOrOpts !== null) {
+    const toneMap = { danger: "danger", ok: "ok", warm: "warm", accent: "accent" };
+    return tbShowToast(msgOrOpts.message || "", {
+      tone: toneMap[msgOrOpts.tone] || "accent",
+      durationMs: msgOrOpts.durationMs || 4500,
     });
-    actions.append(uBtn);
   }
-
-  const closeBtn = document.createElement("button");
-  closeBtn.type = "button";
-  closeBtn.className = "btn-icon btn-icon-ghost";
-  closeBtn.setAttribute("aria-label", "Dismiss notification");
-  closeBtn.append(makeUiIcon("close"));
-  closeBtn.addEventListener("click", () => closeToast(true));
-  actions.append(closeBtn);
-
-  toast.append(span, actions);
-  region.append(toast);
-
-  if (Object.hasOwn(HTMLElement.prototype, "popover") && typeof toast.showPopover === "function") {
-    try {
-      toast.showPopover();
-    } catch {
-      // fallback visible
-    }
-  } else {
-    toast.classList.add(":popover-open");
-  }
-
-  const startTimer = () => {
-    startedAt = Date.now();
-    timer = window.setTimeout(() => closeToast(true), remaining);
-  };
-  const pauseTimer = () => {
-    window.clearTimeout(timer);
-    remaining = Math.max(400, remaining - (Date.now() - startedAt));
-  };
-  toast.addEventListener("mouseenter", pauseTimer);
-  toast.addEventListener("mouseleave", startTimer);
-  toast.addEventListener("focusin", pauseTimer);
-  toast.addEventListener("focusout", startTimer);
-  startTimer();
-
-  announce(undoAction ? `${message}. Actions available.` : message);
+  return tbShowToast(String(msgOrOpts || ""), opts);
 }
 
-function scheduleUndoableDelete(key, { label, url, onOptimisticRemove, onRestore }) {
-  // Flush any prior pending delete with same key immediately
-  if (state.pendingDeletes.has(key)) {
-    const prev = state.pendingDeletes.get(key);
-    state.pendingDeletes.delete(key);
-    prev.commit();
-  }
+function scheduleUndoableDelete(_key, { label, url, onOptimisticRemove, onRestore }) {
   onOptimisticRemove();
-
-  const commit = () => {
-    if (!state.pendingDeletes.has(key)) return;
-    state.pendingDeletes.delete(key);
-    fetch(url, { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => {});
-  };
-
-  state.pendingDeletes.set(key, { commit });
-  showToast({
-    message: `Deleted ${label}.`,
+  showUndoToast(`Deleted ${label}.`, {
     durationMs: 5000,
-    undoAction: () => {
-      state.pendingDeletes.delete(key);
+    keepaliveUrl: url,
+    keepaliveMethod: "DELETE",
+    onUndo: () => {
       onRestore();
     },
-    onExpire: commit,
   });
 }
 
 function flushAllPendingDeletes() {
-  const entries = [...state.pendingDeletes.values()];
-  state.pendingDeletes.clear();
-  for (const entry of entries) entry.commit();
+  flushPendingUndoCommits({ keepalive: true });
 }
 
 // ── Auth & Live Dark-Mode Google Sign-In ─────────────────────────────────────
@@ -404,22 +318,22 @@ function flushAllPendingDeletes() {
 function initGoogleSignIn() {
   const cid = state.boot.google_oauth_client_id;
   const slot = $("google-signin-slot");
-  if (!slot) return;
-  slot.replaceChildren();
-  if (!cid) return;
+  if (!slot || !cid) return;
   if (!window.google?.accounts?.id) {
     window.setTimeout(initGoogleSignIn, 250);
     return;
   }
-  if (!_gsiRendered) {
-    window.google.accounts.id.initialize({
-      client_id: cid,
-      callback: async (response) => {
+  if (!_gsiCtrl) {
+    _gsiCtrl = tbInitGoogleSignIn({
+      slot,
+      clientId: cid,
+      width: 320,
+      onCredential: async (credential) => {
         try {
           $("auth-error").hidden = true;
           const data = await apiFetch("/api/auth/google", {
             method: "POST",
-            body: { credential: response.credential },
+            body: { credential },
           });
           await onAuthenticated(data);
         } catch (err) {
@@ -428,25 +342,16 @@ function initGoogleSignIn() {
         }
       },
     });
-    _gsiRendered = true;
+  } else {
+    _gsiCtrl.render();
   }
-  window.google.accounts.id.renderButton(slot, {
-    theme: darkMedia.matches ? "filled_black" : "outline",
-    size: "large",
-    width: 320,
-    text: "signin_with",
-  });
 }
-
-darkMedia.addEventListener("change", () => {
-  if (!$("auth-view").hidden) initGoogleSignIn();
-  if (state.suite) renderSuiteSwitcher();
-});
 
 function showAuthGate() {
   flushAllPendingDeletes();
   state.user = null;
   state.suite = null;
+  $("suite-menu")?.close?.();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   $("dev-login-wrap").hidden = !state.boot.dev_bypass_enabled;
@@ -458,116 +363,10 @@ async function onAuthenticated(authData) {
   state.suite = authData.suite || null;
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
-  const acctEl = $("suite-account-user");
-  if (acctEl) {
-    acctEl.textContent = state.user.email;
-    acctEl.hidden = false;
-  }
-  renderSuiteSwitcher();
+  $("suite-menu")?.setSuite?.(authData, state.user);
   applyHashState({ resetDefaults: false });
   restoreAdvisorState();
   await refreshAll();
-}
-
-// ── Suite Switcher (Allowlist-Aware + Right-Aligned Firefox Fallback) ────────
-
-function closeSuiteSwitcherPopover() {
-  const pop = $("suite-switcher-popover");
-  if (!pop) return;
-  try {
-    if (typeof pop.hidePopover === "function" && pop.matches(":popover-open")) {
-      pop.hidePopover();
-    }
-  } catch {
-    // ignore
-  }
-  pop.classList.remove(":popover-open");
-}
-
-function renderSuiteSwitcher() {
-  const btn = $("suite-switcher-btn");
-  const list = $("suite-app-list");
-  const footer = $("suite-popover-footer");
-  const apps = Array.isArray(state.suite?.suite_apps) ? state.suite.suite_apps : [];
-  const wakeOrigin = String(state.suite?.wake_origin || "").trim().replace(/\/+$/, "");
-
-  // Always accessible on desktop and mobile (menu also holds Keyboard Shortcuts & Account)
-  btn.hidden = false;
-
-  list.replaceChildren();
-  const isDark = darkMedia.matches;
-  for (const app of apps) {
-    const li = document.createElement("li");
-    const a = document.createElement("a");
-    a.className = "suite-app-link";
-    a.href = app.url;
-    if (app.current) a.setAttribute("aria-current", "page");
-    const dot = document.createElement("span");
-    dot.className = "suite-dot";
-    dot.style.background = isDark
-      ? app.color_dark || app.accent_dark || "#9aa3b2"
-      : app.color_light || app.accent || "#5c626b";
-    const lbl = document.createElement("span");
-    lbl.textContent = app.name || app.key;
-    a.append(dot, lbl);
-    li.append(a);
-    list.append(li);
-  }
-  $("suite-apps-section").hidden = apps.length === 0;
-
-  footer.replaceChildren();
-  if (wakeOrigin) {
-    const hub = document.createElement("a");
-    hub.className = "suite-app-link";
-    hub.href = wakeOrigin;
-    const hubLabel = document.createElement("span");
-    hubLabel.textContent = "Wake Hub";
-    hub.append(hubLabel, makeUiIcon("arrow-up-right"));
-    footer.append(hub);
-    if (state.suite?.is_admin) {
-      const adm = document.createElement("a");
-      adm.className = "suite-app-link";
-      adm.href = `${wakeOrigin}/admin`;
-      const admLabel = document.createElement("span");
-      admLabel.textContent = "Manage Allowlists";
-      adm.append(admLabel, makeUiIcon("arrow-up-right"));
-      footer.append(adm);
-    }
-    footer.hidden = false;
-  } else {
-    footer.hidden = true;
-  }
-}
-
-function wirePopoverPositionFallback(btnId, popId) {
-  const btn = $(btnId);
-  const pop = $(popId);
-  if (!btn || !pop) return;
-
-  const updatePos = () => {
-    const r = btn.getBoundingClientRect();
-    const right = Math.max(8, Math.round(window.innerWidth - r.right));
-    pop.style.setProperty("--suite-pop-top", `${Math.round(r.bottom + 6)}px`);
-    pop.style.setProperty("--suite-pop-right", `${right}px`);
-  };
-
-  if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      const open = pop.classList.toggle(":popover-open");
-      if (open) updatePos();
-    });
-    document.addEventListener("click", (e) => {
-      if (!pop.contains(e.target) && e.target !== btn) pop.classList.remove(":popover-open");
-    });
-  } else {
-    pop.addEventListener("toggle", (e) => {
-      if (e.newState === "open") updatePos();
-    });
-  }
-  window.addEventListener("resize", () => {
-    if (pop.matches(":popover-open") || pop.classList.contains(":popover-open")) updatePos();
-  });
 }
 
 // ── URL Routing (/orgs/<id> + Hash Filters) & Tabs ───────────────────────────
@@ -770,15 +569,15 @@ function renderTopbarAndYears() {
   if (!state.year && ov.available_years?.length) state.year = String(ov.available_years[0]);
   yrSel.value = state.year;
 
-  // Tab counters
+  // Tab counters (.tb-count with inner <span> for optical centering)
   const attnCount = Number(kpis.overdue_orgs_count || 0) + Number(kpis.unreviewed_active_count || 0);
   const orgBadge = $("orgs-attention-badge");
-  orgBadge.textContent = String(attnCount);
+  (orgBadge.querySelector("span") || orgBadge).textContent = String(attnCount);
   orgBadge.hidden = attnCount === 0;
 
   const draftSlates = (ov.slates || []).filter((s) => s.status === "draft").length;
   const slBadge = $("slates-count-badge");
-  slBadge.textContent = String(draftSlates);
+  (slBadge.querySelector("span") || slBadge).textContent = String(draftSlates);
   slBadge.hidden = draftSlates === 0;
 }
 
@@ -991,7 +790,7 @@ function renderOrgsTable() {
     const lbl = autoAssignBtn.querySelector("span");
     const nextText = `Auto-Assign ${unassignedCount} Causes`;
     if (lbl) lbl.textContent = nextText;
-    else autoAssignBtn.replaceChildren(makeRobotIcon(14), Object.assign(document.createElement("span"), { textContent: nextText }));
+    else autoAssignBtn.replaceChildren(tbIcon("robot"), Object.assign(document.createElement("span"), { textContent: nextText }));
   }
   const filtered = getFilteredOrgs();
 
@@ -1130,7 +929,7 @@ function renderOrgsTable() {
     aiBtn.className = "btn btn-ai btn-sm";
     const aiLbl = document.createElement("span");
     aiLbl.textContent = "AI Check";
-    aiBtn.append(makeRobotIcon(14), aiLbl);
+    aiBtn.append(tbIcon("robot"), aiLbl);
     aiBtn.setAttribute("aria-label", `AI Check ${o.name}`);
     aiBtn.addEventListener("click", () => promptOrgAiAudit(o));
     acts.append(reviewLink, aiBtn);
@@ -1203,7 +1002,7 @@ function renderLedgerTables() {
       delBtn.type = "button";
       delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
       delBtn.setAttribute("aria-label", `Delete grant to ${g.org_name}`);
-      delBtn.append(makeUiIcon("close"));
+      delBtn.append(tbIcon("close"));
       delBtn.addEventListener("click", () => {
         const snapshot = [...state.grants];
         scheduleUndoableDelete(`grant:${g.id}`, {
@@ -1311,7 +1110,7 @@ function renderLedgerTables() {
       delBtn.type = "button";
       delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
       delBtn.setAttribute("aria-label", "Delete contribution");
-      delBtn.append(makeUiIcon("close"));
+      delBtn.append(tbIcon("close"));
       delBtn.addEventListener("click", () => {
         const snapshot = [...state.contributions];
         scheduleUndoableDelete(`contrib:${c.id}`, {
@@ -1372,7 +1171,7 @@ function renderLedgerTables() {
       delBtn.type = "button";
       delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
       delBtn.setAttribute("aria-label", "Delete balance checkpoint");
-      delBtn.append(makeUiIcon("close"));
+      delBtn.append(tbIcon("close"));
       delBtn.addEventListener("click", async () => {
         const ok = await confirmAction({
           title: "Delete Checkpoint",
@@ -1447,7 +1246,7 @@ function renderSlates() {
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete slate ${s.title}`);
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
         title: "Delete Grant Slate",
@@ -1568,7 +1367,7 @@ function renderThesisSettings() {
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete cause ${c.name}`);
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.addEventListener("click", async () => {
       const ok = await confirmAction({
         title: "Delete Cause Bucket",
@@ -2113,7 +1912,7 @@ function renderOrg990Table(container, filings) {
       a.rel = "noopener noreferrer";
       const pdfLabel = document.createElement("span");
       pdfLabel.textContent = "PDF";
-      a.append(pdfLabel, makeUiIcon("arrow-up-right"));
+      a.append(pdfLabel, tbIcon("external", "sm"));
       a.setAttribute("aria-label", `Open FY${f.tax_year} Form 990 PDF`);
       tdPdf.append(a);
     } else {
@@ -2222,7 +2021,7 @@ function renderOrgDocumentsList(container, org, { onAfterDelete }) {
     delBtn.type = "button";
     delBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
     delBtn.setAttribute("aria-label", `Delete document ${d.filename}`);
-    delBtn.append(makeUiIcon("close"));
+    delBtn.append(tbIcon("close"));
     delBtn.addEventListener("click", async () => {
       await apiFetch(`/api/orgs/${org.id}/documents/${d.id}`, { method: "DELETE" });
       await onAfterDelete();
@@ -2323,7 +2122,7 @@ function renderOrgDossier(org) {
     ppLink.rel = "noopener noreferrer";
     const ppLabel = document.createElement("span");
     ppLabel.textContent = "ProPublica 990";
-    ppLink.append(ppLabel, makeUiIcon("arrow-up-right"));
+    ppLink.append(ppLabel, tbIcon("external", "sm"));
     metaLine.append(ppLink);
   }
   const webHref = safeExternalUrl(merged.website);
@@ -2335,7 +2134,7 @@ function renderOrgDossier(org) {
     wLink.rel = "noopener noreferrer";
     const wLabel = document.createElement("span");
     wLabel.textContent = "Website";
-    wLink.append(wLabel, makeUiIcon("arrow-up-right"));
+    wLink.append(wLabel, tbIcon("external", "sm"));
     metaLine.append(wLink);
   }
 
@@ -2485,7 +2284,7 @@ function renderOrgDossier(org) {
     aiBtn.className = "btn btn-ai btn-sm";
     const aiLbl = document.createElement("span");
     aiLbl.textContent = "Audit with AI";
-    aiBtn.append(makeRobotIcon(14), aiLbl);
+    aiBtn.append(tbIcon("robot"), aiLbl);
     aiBtn.addEventListener("click", () => promptOrgAiAudit(merged));
     const manBtn = document.createElement("button");
     manBtn.type = "button";
@@ -2544,253 +2343,13 @@ function renderOrgDossier(org) {
   });
 }
 
-// ── Shared Modal Autofill / Manual Toggle Controller ─────────────────────────
+// ── Shared Modal Autofill / Manual Toggle Controllers (toolbox-ui) ───────────
 
-function flashAutofilled(...elements) {
-  for (const el of elements) {
-    if (!el) continue;
-    el.classList.remove("autofilled-flash");
-    void el.offsetWidth;
-    el.classList.add("autofilled-flash");
-  }
-}
-
-function formatBytesCompact(bytes) {
-  if (!Number.isFinite(bytes) || bytes <= 0) return "";
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-function createModalAutofill({
-  dialogId,
-  autofillBtnId,
-  manualBtnId,
-  autofillPaneId,
-  manualPaneId,
-  textareaId,
-  dropzoneId,
-  dropHintId,
-  fileInputId,
-  fileChipId,
-  statusId,
-  bannerId,
-  runBtnId,
-  submitBtnId = "",
-  defaultHint = "Click to browse · PNG, JPG, WebP, GIF, HEIC, PDF",
-  onFocusManual = null,
-  onExtract = null,
-}) {
-  let pendingFile = null;
-  let previewUrl = "";
-
-  const setBanner = (msg) => {
-    const banner = $(bannerId);
-    if (!banner) return;
-    if (!msg) {
-      banner.hidden = true;
-      banner.replaceChildren();
-      return;
-    }
-    banner.replaceChildren();
-    const span = document.createElement("span");
-    span.textContent = msg;
-    const closeBtn = document.createElement("button");
-    closeBtn.type = "button";
-    closeBtn.className = "btn-chip-close";
-    closeBtn.setAttribute("aria-label", "Dismiss autofill notice");
-    closeBtn.append(makeUiIcon("close", "ui-icon-sm"));
-    closeBtn.addEventListener("click", () => {
-      banner.hidden = true;
-      banner.replaceChildren();
-    });
-    banner.append(span, closeBtn);
-    banner.hidden = false;
-  };
-
-  const setStatus = (msg) => {
-    const el = $(statusId);
-    if (!el) return;
-    el.textContent = msg || "";
-    el.hidden = !msg;
-  };
-
-  const clearFile = () => {
-    pendingFile = null;
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      previewUrl = "";
-    }
-    const chip = $(fileChipId);
-    if (chip) {
-      chip.replaceChildren();
-      chip.hidden = true;
-    }
-    const fileIn = $(fileInputId);
-    if (fileIn) fileIn.value = "";
-    const hint = $(dropHintId);
-    if (hint) hint.textContent = defaultHint;
-  };
-
-  const attachFile = (file) => {
-    if (!file) return false;
-    const allowedExt = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
-    const isSupported =
-      (file.type && (file.type.startsWith("image/") || file.type === "application/pdf")) ||
-      allowedExt.test(file.name || "");
-    if (!isSupported) {
-      setStatus("Unsupported file — attach PNG, JPEG, WebP, GIF, HEIC, or PDF.");
-      return false;
-    }
-    if (file.size > 12 * 1024 * 1024) {
-      setStatus("File exceeds the 12 MiB limit.");
-      return false;
-    }
-    clearFile();
-    pendingFile = file;
-
-    const chip = $(fileChipId);
-    if (chip) {
-      chip.replaceChildren();
-      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(file.name || "");
-      if (!isPdf && file.type && file.type.startsWith("image/") && !/heic|heif/i.test(file.type)) {
-        previewUrl = URL.createObjectURL(file);
-        const img = document.createElement("img");
-        img.className = "autofill-chip-thumb";
-        img.src = previewUrl;
-        img.alt = "";
-        chip.append(img);
-      } else {
-        const badge = document.createElement("span");
-        badge.className = "autofill-chip-badge";
-        badge.textContent = isPdf ? "PDF" : "IMG";
-        chip.append(badge);
-      }
-      const nameSpan = document.createElement("span");
-      nameSpan.className = "autofill-chip-name";
-      nameSpan.textContent = file.name || "attachment.png";
-      const sizeSpan = document.createElement("span");
-      sizeSpan.className = "autofill-chip-size num";
-      sizeSpan.textContent = formatBytesCompact(file.size);
-      const rmBtn = document.createElement("button");
-      rmBtn.type = "button";
-      rmBtn.className = "btn-chip-close btn-icon-danger";
-      rmBtn.setAttribute("aria-label", `Remove ${file.name || "attachment"}`);
-      rmBtn.append(makeUiIcon("close", "ui-icon-sm"));
-      rmBtn.addEventListener("click", () => clearFile());
-      chip.append(nameSpan, sizeSpan, rmBtn);
-      chip.hidden = false;
-    }
-    const hint = $(dropHintId);
-    if (hint) hint.textContent = "Attached — click Extract & Fill or drop another file to replace";
-    setStatus("");
-    return true;
-  };
-
-  const setMode = (mode, { focus = false } = {}) => {
-    const isAutofill = mode === "autofill";
-    $(autofillBtnId)?.setAttribute("aria-pressed", String(isAutofill));
-    $(manualBtnId)?.setAttribute("aria-pressed", String(!isAutofill));
-    const autoPane = $(autofillPaneId);
-    const manualPane = $(manualPaneId);
-    if (autoPane) autoPane.hidden = !isAutofill;
-    if (manualPane) manualPane.hidden = isAutofill;
-    if (submitBtnId) {
-      const runBtn = $(runBtnId);
-      const submitBtn = $(submitBtnId);
-      if (runBtn) runBtn.hidden = !isAutofill;
-      if (submitBtn) submitBtn.hidden = isAutofill;
-    }
-    if (focus) {
-      if (isAutofill) {
-        $(textareaId)?.focus();
-      } else if (typeof onFocusManual === "function") {
-        onFocusManual();
-      }
-    }
-  };
-
-  const reset = ({ mode = "autofill", banner = "" } = {}) => {
-    const ta = $(textareaId);
-    if (ta) ta.value = "";
-    clearFile();
-    setStatus("");
-    setBanner(banner);
-    setMode(mode);
-  };
-
-  const run = async () => {
-    const text = $(textareaId)?.value.trim() || "";
-    const file = pendingFile;
-    if (!text && !file) {
-      setStatus("Paste text/URL or attach a screenshot or PDF first.");
-      $(textareaId)?.focus();
-      return;
-    }
-    const runBtn = $(runBtnId);
-    const dz = $(dropzoneId);
-    if (runBtn) runBtn.disabled = true;
-    dz?.classList.add("is-loading");
-    setStatus("Extracting with Gemini Helium…");
-    try {
-      await onExtract({ text, file, setBanner, setStatus, setMode });
-    } catch (err) {
-      setStatus(err?.message || "Extraction failed. Switch to Manual to enter details.");
-    } finally {
-      if (runBtn) runBtn.disabled = false;
-      dz?.classList.remove("is-loading");
-    }
-  };
-
-  const wire = () => {
-    $(autofillBtnId)?.addEventListener("click", () => setMode("autofill", { focus: true }));
-    $(manualBtnId)?.addEventListener("click", () => setMode("manual", { focus: true }));
-    $(runBtnId)?.addEventListener("click", run);
-    $(textareaId)?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
-        if (e.isComposing || e.keyCode === 229) return;
-        e.preventDefault();
-        run();
-      }
-    });
-    const dz = $(dropzoneId);
-    const fileIn = $(fileInputId);
-    dz?.addEventListener("click", () => fileIn?.click());
-    dz?.addEventListener("keydown", (e) => {
-      if (e.key === "Enter" || e.key === " ") {
-        e.preventDefault();
-        fileIn?.click();
-      }
-    });
-    dz?.addEventListener("dragover", (e) => {
-      e.preventDefault();
-      dz.classList.add("dragover");
-    });
-    dz?.addEventListener("dragleave", () => dz.classList.remove("dragover"));
-    dz?.addEventListener("drop", (e) => {
-      e.preventDefault();
-      dz.classList.remove("dragover");
-      const file = e.dataTransfer?.files?.[0];
-      if (file && attachFile(file)) $(runBtnId)?.focus();
-    });
-    fileIn?.addEventListener("change", () => {
-      const file = fileIn.files?.[0];
-      if (file && attachFile(file)) $(runBtnId)?.focus();
-    });
-    $(dialogId)?.addEventListener("close", () => clearFile());
-  };
-
-  return {
-    dialogId,
-    attachFile,
-    clearFile,
-    reset,
-    run,
-    setBanner,
-    setMode,
-    setStatus,
-    wire,
-  };
+function resetAutofillCtrl(ctrl, { mode = "autofill", banner = "" } = {}) {
+  if (!ctrl) return;
+  ctrl.reset();
+  ctrl.setMode(mode, { animate: false });
+  if (banner) ctrl.setStatus(banner, { tone: "ok" });
 }
 
 let grantAutofillCtrl = null;
@@ -2827,7 +2386,7 @@ function openAddOrgModal() {
   $("propublica-picker").hidden = true;
   $("propublica-picker").replaceChildren();
   switchOrgModalTab("profile");
-  orgAutofillCtrl?.reset({ mode: "autofill" });
+  resetAutofillCtrl(orgAutofillCtrl, { mode: "autofill" });
   openModal($("org-modal"));
   $("org-autofill-text")?.focus();
 }
@@ -2849,7 +2408,7 @@ async function openOrgModal(orgId, { tab = null } = {}) {
   setOrgModalEditChromeVisible(true);
   const org = await apiFetch(`/api/orgs/${orgId}`);
   populateOrgModal(org);
-  orgAutofillCtrl?.reset({ mode: "manual" });
+  resetAutofillCtrl(orgAutofillCtrl, { mode: "manual" });
   const defaultTab = tab || ((org.audits || []).length ? "analysis" : "profile");
   switchOrgModalTab(defaultTab);
   openModal($("org-modal"));
@@ -3071,8 +2630,8 @@ function applyExtractedGrantFields(ext) {
     $("gr-memo").value = ext.memo;
     flashed.push($("gr-memo"));
   }
-  flashAutofilled(...flashed);
-  return flashed.length;
+  flashAutofilled(flashed);
+  return flashed;
 }
 
 function applyExtractedContribFields(ext) {
@@ -3106,8 +2665,8 @@ function applyExtractedContribFields(ext) {
     $("cn-memo").value = ext.memo;
     flashed.push($("cn-memo"));
   }
-  flashAutofilled(...flashed);
-  return flashed.length;
+  flashAutofilled(flashed);
+  return flashed;
 }
 
 function openGrantModal(grant = null, { defaultOrgName = "", initialMode = "", autofillBanner = "" } = {}) {
@@ -3123,7 +2682,7 @@ function openGrantModal(grant = null, { defaultOrgName = "", initialMode = "", a
   $("gr-designation").value = grant?.designation || "";
   $("gr-memo").value = grant?.memo || "";
   const mode = initialMode || (isEdit ? "manual" : "autofill");
-  grantAutofillCtrl?.reset({ mode, banner: autofillBanner });
+  resetAutofillCtrl(grantAutofillCtrl, { mode, banner: autofillBanner });
   openModal($("grant-modal"));
   if (mode === "autofill") {
     $("grant-autofill-text")?.focus();
@@ -3144,7 +2703,7 @@ function openContribModal(contrib = null, { initialMode = "", autofillBanner = "
   $("cn-basis").value = contrib?.cost_basis_usd ?? "";
   $("cn-memo").value = contrib?.memo || "";
   const mode = initialMode || (isEdit ? "manual" : "autofill");
-  contribAutofillCtrl?.reset({ mode, banner: autofillBanner });
+  resetAutofillCtrl(contribAutofillCtrl, { mode, banner: autofillBanner });
   openModal($("contrib-modal"));
   if (mode === "autofill") {
     $("contrib-autofill-text")?.focus();
@@ -3192,7 +2751,7 @@ function appendSlateItemRow(host, item = {}) {
   rmBtn.type = "button";
   rmBtn.className = "btn-icon btn-icon-ghost btn-icon-danger";
   rmBtn.setAttribute("aria-label", "Remove slate item");
-  rmBtn.append(makeUiIcon("close"));
+  rmBtn.append(tbIcon("close"));
   rmBtn.addEventListener("click", () => row.remove());
 
   top.append(orgSel, amtIn, rmBtn);
@@ -3207,132 +2766,26 @@ function appendSlateItemRow(host, item = {}) {
   host.append(row);
 }
 
-// ── AI Giving Advisor Split-Pane, Zero-Leak Streaming & Proposals ────────────
-
-function sanitizeStreamingProposals(rawText, fenceTag = PROPS_FENCE, { isFinal = false } = {}) {
-  const text = String(rawText || "");
-  const esc = fenceTag.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const completeRe = new RegExp(`\`\`\`${esc}(?:[ \\t]*(?:\\r?\\n|\\{))[\\s\\S]*?\`\`\``, "gi");
-  const openRe = new RegExp(`\`\`\`${esc}(?:[ \\t]*(?:\\r?\\n|\\{|$))`, "i");
-  const marker = `\`\`\`${fenceTag}`.toLowerCase();
-
-  let building = false;
-  const malformed = [];
-
-  let cleaned = text.replace(completeRe, (match) => {
-    if (isFinal) malformed.push(match);
-    else building = true;
-    return "";
-  });
-
-  const openM = cleaned.match(openRe);
-  if (openM && openM.index !== undefined) {
-    if (isFinal) malformed.push(cleaned.slice(openM.index));
-    else building = true;
-    cleaned = cleaned.slice(0, openM.index);
-  } else if (!isFinal) {
-    const low = cleaned.toLowerCase();
-    const maxLen = Math.min(marker.length, cleaned.length);
-    for (let k = maxLen; k >= 1; k -= 1) {
-      if (marker.startsWith(low.slice(-k))) {
-        cleaned = cleaned.slice(0, cleaned.length - k);
-        if (k >= 6) building = true;
-        break;
-      }
-    }
-  }
-  return { cleanText: cleaned.trimEnd(), buildingProposal: building, malformed };
-}
+// ── AI Giving Advisor Split-Pane, Zero-Leak Streaming & Canonical Proposals ──
 
 function setAdvisorOpen(open, { persist = true } = {}) {
   state.advisorOpen = Boolean(open);
-  const layout = $("workspace-layout");
-  layout.classList.toggle("advisor-collapsed", !state.advisorOpen);
+  if (_advisorDrawer) {
+    _advisorDrawer.setOpen(state.advisorOpen, { persist });
+  }
   const toggleBtn = $("toggle-advisor-btn");
   if (toggleBtn) {
-    toggleBtn.setAttribute("aria-expanded", String(state.advisorOpen));
     toggleBtn.setAttribute("aria-label", state.advisorOpen ? "Close AI Giving Advisor" : "Open AI Giving Advisor");
     toggleBtn.title = `${state.advisorOpen ? "Close" : "Open"} AI Giving Advisor (Ctrl/⌘+. or A)`;
   }
-  $("advisor-scrim").hidden = !(state.advisorOpen && mobileMedia.matches);
-  if (persist && !mobileMedia.matches) lsSet("advisorOpen", state.advisorOpen ? "1" : "0");
   if (state.advisorOpen) {
     ensureAdvisorThreadsLoaded();
   }
 }
 
 function restoreAdvisorState() {
-  const savedW = Number(lsGet("advisorWidthPx", "0"));
-  if (savedW >= 340) {
-    $("workspace-layout").style.setProperty("--advisor-width", `${savedW}px`);
-  }
   const savedOpen = lsGet("advisorOpen", "0") === "1";
   setAdvisorOpen(!mobileMedia.matches && savedOpen, { persist: false });
-}
-
-function wireAdvisorResizer() {
-  const resizer = $("advisor-resizer");
-  const layout = $("workspace-layout");
-  if (!resizer || !layout) return;
-
-  const clampWidth = (px) => {
-    const W = window.innerWidth;
-    const maxW = Math.max(460, Math.min(Math.floor(0.72 * W), W - 360));
-    return Math.max(340, Math.min(maxW, Math.round(px)));
-  };
-
-  let dragging = false;
-  resizer.addEventListener("pointerdown", (e) => {
-    dragging = true;
-    resizer.classList.add("dragging");
-    resizer.setPointerCapture(e.pointerId);
-  });
-  resizer.addEventListener("pointermove", (e) => {
-    if (!dragging) return;
-    const next = clampWidth(e.clientX);
-    layout.style.setProperty("--advisor-width", `${next}px`);
-    lsSet("advisorWidthPx", next);
-  });
-  const endDrag = (e) => {
-    if (!dragging) return;
-    dragging = false;
-    resizer.classList.remove("dragging");
-    try {
-      resizer.releasePointerCapture(e.pointerId);
-    } catch {
-      // ignore
-    }
-  };
-  resizer.addEventListener("pointerup", endDrag);
-  resizer.addEventListener("pointercancel", endDrag);
-  resizer.addEventListener("dblclick", () => {
-    layout.style.removeProperty("--advisor-width");
-    lsSet("advisorWidthPx", "0");
-  });
-  resizer.addEventListener("keydown", (e) => {
-    const cur = $("advisor-pane").getBoundingClientRect().width || 480;
-    if (e.key === "ArrowLeft") {
-      e.preventDefault();
-      const n = clampWidth(cur - 28);
-      layout.style.setProperty("--advisor-width", `${n}px`);
-      lsSet("advisorWidthPx", n);
-    } else if (e.key === "ArrowRight") {
-      e.preventDefault();
-      const n = clampWidth(cur + 28);
-      layout.style.setProperty("--advisor-width", `${n}px`);
-      lsSet("advisorWidthPx", n);
-    } else if (e.key === "Home") {
-      e.preventDefault();
-      const n = clampWidth(340);
-      layout.style.setProperty("--advisor-width", `${n}px`);
-      lsSet("advisorWidthPx", n);
-    } else if (e.key === "End") {
-      e.preventDefault();
-      const n = clampWidth(9999);
-      layout.style.setProperty("--advisor-width", `${n}px`);
-      lsSet("advisorWidthPx", n);
-    }
-  });
 }
 
 async function ensureAdvisorThreadsLoaded() {
@@ -3371,6 +2824,171 @@ async function loadActiveThread() {
   renderAdvisorMessages();
 }
 
+function buildToolTraceDetails(steps, { open = false } = {}) {
+  if (!Array.isArray(steps) || steps.length === 0) return null;
+  const details = document.createElement("details");
+  details.className = "tb-tool-trace";
+  if (open) details.open = true;
+
+  const summary = document.createElement("summary");
+  const toolNames = Array.from(new Set(steps.map((s) => s.tool || s.label || "tool"))).slice(0, 3);
+  const sumSpan = document.createElement("span");
+  sumSpan.textContent = `Ran ${steps.length} research step${steps.length === 1 ? "" : "s"} · ${toolNames.join(", ")}`;
+  summary.append(sumSpan);
+
+  const body = document.createElement("div");
+  body.className = "tb-tool-body";
+  for (const s of steps) {
+    const line = document.createElement("code");
+    const label = s.label || `${s.tool || "tool"}${s.detail ? `: ${s.detail}` : ""}`;
+    const dur = s.duration ? ` (${Number(s.duration).toFixed(1)}s)` : "";
+    line.textContent = `${label}${dur}`;
+    body.append(line);
+  }
+  details.append(summary, body);
+  return details;
+}
+
+function normalizeUiProposal(raw) {
+  if (!raw || typeof raw !== "object") return raw;
+  return {
+    ...raw,
+    action: raw.action || raw.proposal_type || "action",
+  };
+}
+
+function renderProposalGroup(container, proposals, malformedBlocks = []) {
+  if (!container) return;
+  const validProps = (Array.isArray(proposals) ? proposals : []).map(normalizeUiProposal);
+  const cardEntries = [];
+  let batchBar = null;
+
+  const updateBatchVisibility = () => {
+    if (!batchBar) return;
+    const pendingLeft = cardEntries.filter((e) => (e.prop.status || "pending") === "pending").length;
+    batchBar.hidden = pendingLeft < 2;
+  };
+
+  const applyOneProposal = async (prop) => {
+    const res = prop.id
+      ? await apiFetch(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/apply`, { method: "POST" })
+      : await apiFetch("/api/advisor/apply-proposal", { method: "POST", body: prop });
+    if (res.proposal) Object.assign(prop, normalizeUiProposal(res.proposal));
+    else prop.status = "applied";
+    updateBatchVisibility();
+    showToast(res.note || res.summary || `Applied "${prop.title || prop.action}".`, { tone: "ok" });
+    await refreshAll();
+  };
+
+  const dismissOneProposal = async (prop) => {
+    if (prop.id) {
+      await apiFetch(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/dismiss`, {
+        method: "POST",
+      }).catch(() => undefined);
+    }
+    prop.status = "dismissed";
+    updateBatchVisibility();
+  };
+
+  const undoOneProposal = async (prop) => {
+    if (!prop.id) throw new Error("Missing proposal id for undo.");
+    const res = await apiFetch(`/api/advisor/proposals/${encodeURIComponent(prop.id)}/undo`, {
+      method: "POST",
+    });
+    if (res.proposal) Object.assign(prop, normalizeUiProposal(res.proposal));
+    else prop.status = "undone";
+    showToast(res.summary || `Undid "${prop.title || prop.action}".`, { tone: "accent" });
+    await refreshAll();
+  };
+
+  const pendingItems = validProps.filter((p) => (p.status || "pending") === "pending");
+  if (pendingItems.length >= 2) {
+    batchBar = renderProposalBatchBar(pendingItems.length, {
+      onApplyAll: async () => {
+        const toApply = cardEntries.filter((e) => (e.prop.status || "pending") === "pending");
+        if (!toApply.length) return;
+        try {
+          const res = await apiFetch("/api/advisor/proposals/batch-apply", {
+            method: "POST",
+            body: {
+              proposal_ids: toApply.map((e) => e.prop.id).filter(Boolean),
+              proposals: toApply.map((e) => e.prop),
+            },
+          });
+          const byId = new Map((res.applied || []).map((p) => [p.id, normalizeUiProposal(p)]));
+          const failedIds = new Set((res.failed || []).map((p) => p?.id).filter(Boolean));
+          for (const entry of toApply) {
+            const updated = byId.get(entry.prop.id);
+            if (updated) {
+              Object.assign(entry.prop, updated);
+              entry.card.setProposalState("applied");
+            } else if (failedIds.has(entry.prop.id)) {
+              entry.prop.status = "failed";
+              entry.card.setProposalState("failed");
+            }
+          }
+          updateBatchVisibility();
+          await refreshAll();
+          const appliedCount = res.count || byId.size;
+          if (failedIds.size > 0) {
+            showToast(`Applied ${appliedCount}, ${failedIds.size} failed.`, { tone: "warm" });
+          } else {
+            showToast(`Applied ${appliedCount} proposals.`, { tone: "ok" });
+          }
+        } catch (err) {
+          showToast(err.message || "Could not apply all proposals.", { tone: "danger" });
+        }
+      },
+      onDismissAll: async () => {
+        const toDismiss = cardEntries.filter((e) => (e.prop.status || "pending") === "pending");
+        if (!toDismiss.length) return;
+        const ids = toDismiss.map((e) => e.prop.id).filter(Boolean);
+        if (ids.length) {
+          await apiFetch("/api/advisor/proposals/dismiss", {
+            method: "POST",
+            body: { proposal_ids: ids },
+          }).catch(() => undefined);
+        }
+        for (const entry of toDismiss) {
+          entry.prop.status = "dismissed";
+          entry.card.setProposalState("dismissed");
+        }
+        updateBatchVisibility();
+      },
+    });
+    container.append(batchBar);
+  }
+
+  for (const prop of validProps) {
+    const card = renderProposalCard(prop, {
+      onApply: () => applyOneProposal(prop),
+      onDismiss: () => dismissOneProposal(prop),
+      onUndo: prop.id ? () => undoOneProposal(prop) : null,
+      undoWindowMs: 10000,
+    });
+    cardEntries.push({ prop, card });
+    container.append(card);
+  }
+
+  for (const rawBad of malformedBlocks || []) {
+    container.append(
+      renderProposalCard({
+        state: "malformed",
+        title: "Unparsed proposal block (click to inspect)",
+        malformedRaw: rawBad,
+      }),
+    );
+  }
+}
+
+function getLastUserPrompt() {
+  const msgs = state.activeThread?.messages || [];
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i].role === "user" && msgs[i].content) return msgs[i].content;
+  }
+  return _lastUserPrompt;
+}
+
 function renderAdvisorMessages() {
   const host = $("advisor-messages");
   host.replaceChildren();
@@ -3379,7 +2997,11 @@ function renderAdvisorMessages() {
   if (!msgs.length) {
     const empty = document.createElement("div");
     empty.className = "advisor-empty";
-    empty.innerHTML = `<p class="muted" style="font-size:0.86rem;">Your sandboxed Giving Advisor can search GiveWell, Charity Navigator, and news, inspect your cached Form 990s &amp; uploaded annual reports, and propose 1-click audits or grant slates.</p>`;
+    const intro = document.createElement("p");
+    intro.className = "muted";
+    intro.style.fontSize = "0.86rem";
+    intro.textContent =
+      "Your sandboxed Giving Advisor can search GiveWell, Charity Navigator, and news, inspect your cached Form 990s & uploaded annual reports, and propose 1-click audits or grant slates.";
     const qp = document.createElement("div");
     qp.className = "quick-prompts";
     for (const p of QUICK_PROMPTS) {
@@ -3390,188 +3012,65 @@ function renderAdvisorMessages() {
       btn.addEventListener("click", () => sendAdvisorMessage(p));
       qp.append(btn);
     }
-    empty.append(qp);
+    empty.append(intro, qp);
     host.append(empty);
     return;
   }
 
-  for (const m of msgs) {
-    host.append(buildMessageNode(m));
-  }
-  host.scrollTop = host.scrollHeight;
+  const lastAssistantIdx = msgs.reduce((acc, m, idx) => (m.role === "assistant" ? idx : acc), -1);
+  msgs.forEach((m, idx) => {
+    host.append(buildMessageNode(m, { allowRetry: idx === lastAssistantIdx }));
+  });
+  _chatAutoScroll?.reset();
 }
 
-function buildMessageNode(m) {
+function buildMessageNode(m, { allowRetry = false } = {}) {
   const wrap = document.createElement("div");
-  wrap.className = `msg ${m.role === "user" ? "msg-user" : "msg-assistant"}`;
+  wrap.className = `chat-msg ${m.role === "user" ? "chat-msg-user" : "chat-msg-assistant"}`;
 
   if (m.role === "user") {
-    wrap.textContent = m.content;
+    const body = document.createElement("div");
+    body.className = "chat-body";
+    body.textContent = m.content;
+    wrap.append(body);
     return wrap;
   }
 
-  if ((m.tool_steps || []).length) {
-    const det = document.createElement("details");
-    det.className = "tool-steps-details";
-    const sum = document.createElement("summary");
-    sum.textContent = `${m.tool_steps.length} research / analysis step(s)`;
-    const ul = document.createElement("ul");
-    ul.className = "tool-steps-list";
-    for (const st of m.tool_steps) {
-      const li = document.createElement("li");
-      li.textContent = `${st.tool}${st.detail ? `: ${st.detail}` : ""}`;
-      ul.append(li);
-    }
-    det.append(sum, ul);
-    wrap.append(det);
+  const steps = m.tool_steps || m.steps || [];
+  if (steps.length) {
+    const trace = buildToolTraceDetails(steps, { open: false });
+    if (trace) wrap.append(trace);
   }
 
-  const { cleanText, malformed } = sanitizeStreamingProposals(m.content, PROPS_FENCE, { isFinal: true });
+  const sanitized = sanitizeStreamingProposals(m.content, PROPS_FENCE, { isFinal: true });
   const body = document.createElement("div");
-  body.className = "msg-body";
-  renderMarkdown(body, cleanText);
+  body.className = "chat-md";
+  renderMarkdown(body, sanitized.text);
   wrap.append(body);
 
-  if (malformed.length) {
-    const det = document.createElement("details");
-    det.className = "proposal-malformed";
-    const sum = document.createElement("summary");
-    sum.textContent = "Unparsed proposal block (click to inspect)";
-    const pre = document.createElement("pre");
-    pre.textContent = malformed.join("\n\n");
-    det.append(sum, pre);
-    wrap.append(det);
+  if ((m.proposals || []).length || sanitized.malformedBlocks.length) {
+    const stack = document.createElement("div");
+    stack.className = "chat-proposals-stack";
+    renderProposalGroup(stack, m.proposals || [], sanitized.malformedBlocks);
+    wrap.append(stack);
   }
 
-  if ((m.proposals || []).length) {
-    wrap.append(buildProposalsStack(m.proposals));
-  }
-
-  const foot = document.createElement("div");
-  foot.className = "msg-foot";
-  const left = document.createElement("span");
-  left.textContent = m.model || "AI Advisor";
-  const right = document.createElement("div");
-  right.className = "row-inline";
-  const cpBtn = document.createElement("button");
-  cpBtn.type = "button";
-  cpBtn.className = "btn btn-ghost btn-sm";
-  cpBtn.textContent = "Copy";
-  cpBtn.addEventListener("click", async () => {
-    await navigator.clipboard?.writeText?.(cleanText).catch(() => {});
-    cpBtn.textContent = "Copied ✓";
-    window.setTimeout(() => {
-      cpBtn.textContent = "Copy";
-    }, 1500);
-  });
-  const retryBtn = document.createElement("button");
-  retryBtn.type = "button";
-  retryBtn.className = "btn btn-ghost btn-sm";
-  retryBtn.textContent = "Retry";
-  retryBtn.addEventListener("click", () => {
-    const prevUser = [...(state.activeThread?.messages || [])].reverse().find((x) => x.role === "user");
-    if (prevUser) sendAdvisorMessage(prevUser.content);
-  });
-  right.append(cpBtn, retryBtn);
-  foot.append(left, right);
-  wrap.append(foot);
+  const retryPrompt = allowRetry ? getLastUserPrompt() : "";
+  wrap.append(
+    renderTurnFooter({
+      text: sanitized.text,
+      model: m.model || "",
+      onRetry: retryPrompt ? () => sendAdvisorMessage(retryPrompt) : null,
+    }),
+  );
 
   return wrap;
-}
-
-function buildProposalsStack(proposals) {
-  const stack = document.createElement("div");
-  stack.className = "proposals-stack";
-
-  const pending = proposals.filter((p) => p.status === "pending");
-  if (pending.length > 1) {
-    const bulk = document.createElement("div");
-    bulk.className = "row-inline";
-    const applyAll = document.createElement("button");
-    applyAll.type = "button";
-    applyAll.className = "btn btn-primary btn-sm";
-    applyAll.textContent = `Apply All (${pending.length})`;
-    applyAll.addEventListener("click", async () => {
-      applyAll.disabled = true;
-      for (const p of pending) {
-        await apiFetch(`/api/advisor/proposals/${p.id}/apply`, { method: "POST" }).catch(() => {});
-      }
-      showToast({ message: `Applied ${pending.length} proposals.` });
-      await Promise.all([refreshAll(), loadActiveThread()]);
-    });
-    const dismissAll = document.createElement("button");
-    dismissAll.type = "button";
-    dismissAll.className = "btn btn-sm";
-    dismissAll.textContent = "Dismiss All";
-    dismissAll.addEventListener("click", async () => {
-      for (const p of pending) {
-        await apiFetch(`/api/advisor/proposals/${p.id}/dismiss`, { method: "POST" }).catch(() => {});
-      }
-      await loadActiveThread();
-    });
-    bulk.append(applyAll, dismissAll);
-    stack.append(bulk);
-  }
-
-  for (const p of proposals) {
-    const card = document.createElement("div");
-    card.className = "proposal-card";
-    const title = document.createElement("div");
-    title.className = "row-inline";
-    title.innerHTML = `<strong>${escapeHtml(p.title)}</strong> <span class="badge">${escapeHtml(p.proposal_type.replace(/_/g, " "))}</span>`;
-    const sum = document.createElement("div");
-    sum.className = "meta-inline";
-    sum.textContent = p.summary || "";
-    card.append(title, sum);
-
-    if (p.status === "applied") {
-      const done = document.createElement("div");
-      done.className = "meta-inline text-ok";
-      done.textContent = `✓ ${p.result_note || "Applied"}`;
-      card.append(done);
-    } else if (p.status === "dismissed") {
-      const dis = document.createElement("div");
-      dis.className = "meta-inline";
-      dis.textContent = "Dismissed";
-      card.append(dis);
-    } else {
-      const acts = document.createElement("div");
-      acts.className = "proposal-actions";
-      const appBtn = document.createElement("button");
-      appBtn.type = "button";
-      appBtn.className = "btn btn-primary btn-sm";
-      appBtn.textContent = "Apply";
-      appBtn.addEventListener("click", async () => {
-        appBtn.disabled = true;
-        try {
-          const res = await apiFetch(`/api/advisor/proposals/${p.id}/apply`, { method: "POST" });
-          showToast({ message: res.note || "Proposal applied." });
-          await Promise.all([refreshAll(), loadActiveThread()]);
-        } catch (err) {
-          showToast({ message: err.message, tone: "danger" });
-          appBtn.disabled = false;
-        }
-      });
-      const disBtn = document.createElement("button");
-      disBtn.type = "button";
-      disBtn.className = "btn btn-sm";
-      disBtn.textContent = "Dismiss";
-      disBtn.addEventListener("click", async () => {
-        await apiFetch(`/api/advisor/proposals/${p.id}/dismiss`, { method: "POST" });
-        await loadActiveThread();
-      });
-      acts.append(appBtn, disBtn);
-      card.append(acts);
-    }
-    stack.append(card);
-  }
-  return stack;
 }
 
 async function openAdvisorWithPrompt(promptText, extraCtx = {}) {
   setAdvisorOpen(true);
   await ensureAdvisorThreadsLoaded();
-  if ($("org-modal").open) $("org-modal").close();
+  if ($("org-modal").open) closeDialog($("org-modal"));
   await sendAdvisorMessage(promptText, extraCtx);
 }
 
@@ -3582,7 +3081,6 @@ async function sendAdvisorMessage(messageText, extraCtx = {}) {
   if (!state.activeThreadId) return;
 
   state.streaming = true;
-  _userScrolledUp = false;
   _lastUserPrompt = msg;
   $("chat-send-btn").disabled = true;
   $("chat-cancel-btn").hidden = false;
@@ -3592,67 +3090,55 @@ async function sendAdvisorMessage(messageText, extraCtx = {}) {
   const emptyEl = host.querySelector(".advisor-empty");
   if (emptyEl) emptyEl.remove();
 
-  // Append user bubble + single live assistant bubble
-  const userBubble = document.createElement("div");
-  userBubble.className = "msg msg-user";
-  userBubble.textContent = msg;
-  host.append(userBubble);
+  host.append(buildMessageNode({ role: "user", content: msg }));
 
   const liveWrap = document.createElement("div");
-  liveWrap.className = "msg msg-assistant";
-  const activity = document.createElement("div");
-  activity.className = "chat-live-activity num";
-  activity.textContent = "Starting sandboxed advisor… 0s";
-  const stepsDet = document.createElement("details");
-  stepsDet.className = "tool-steps-details";
-  stepsDet.hidden = true;
-  stepsDet.open = true;
-  const stepsSum = document.createElement("summary");
-  stepsSum.textContent = "Researching…";
-  const stepsUl = document.createElement("ul");
-  stepsUl.className = "tool-steps-list";
-  stepsDet.append(stepsSum, stepsUl);
-
+  liveWrap.className = "chat-msg chat-msg-assistant";
+  const activityEl = document.createElement("div");
+  const traceSlot = document.createElement("div");
   const bodyEl = document.createElement("div");
-  bodyEl.className = "msg-body";
-  const pendingCard = document.createElement("div");
-  pendingCard.className = "proposal-card proposal-pending";
-  pendingCard.hidden = true;
-  pendingCard.textContent = "Preparing 1-click proposal…";
-
-  liveWrap.append(activity, stepsDet, bodyEl, pendingCard);
+  bodyEl.className = "chat-md";
+  const proposalSlot = document.createElement("div");
+  proposalSlot.className = "chat-proposals-stack";
+  const footerSlot = document.createElement("div");
+  liveWrap.append(activityEl, traceSlot, bodyEl, proposalSlot, footerSlot);
   host.append(liveWrap);
-  host.scrollTop = host.scrollHeight;
+  _chatAutoScroll?.reset();
 
-  const startedAt = Date.now();
-  let stepCount = 0;
-  let lastPendingKey = "";
+  const startedAt = performance.now();
+  let activityCtrl = renderLiveActivity(activityEl, { text: "Starting sandboxed advisor…", startedAt, active: true });
+  const liveSteps = [];
+  let traceCollapsed = false;
   let latestRaw = "";
+  let lastPaint = 0;
   let renderTimer = null;
 
-  const tickTimer = window.setInterval(() => {
-    const sec = Math.floor((Date.now() - startedAt) / 1000);
-    activity.textContent = stepCount > 0 ? `Researching & analyzing (${stepCount} step${stepCount === 1 ? "" : "s"})… ${sec}s` : `Thinking… ${sec}s`;
-  }, 1000);
+  const cancelPendingPaint = () => {
+    if (renderTimer !== null) {
+      window.clearTimeout(renderTimer);
+      renderTimer = null;
+    }
+  };
+
+  const refreshLiveTrace = ({ open = !traceCollapsed } = {}) => {
+    traceSlot.replaceChildren();
+    const trace = buildToolTraceDetails(liveSteps, { open });
+    if (trace) traceSlot.append(trace);
+  };
 
   const flushLiveRender = () => {
     renderTimer = null;
-    const { cleanText, buildingProposal } = sanitizeStreamingProposals(latestRaw, PROPS_FENCE, { isFinal: false });
-    if (cleanText) {
-      stepsDet.open = false;
-      renderMarkdown(bodyEl, cleanText);
-    }
-    if (buildingProposal) {
-      pendingCard.hidden = false;
-      if (!lastPendingKey) {
-        lastPendingKey = "building";
-        pendingCard.textContent = "Preparing 1-click proposal…";
+    const sanitized = sanitizeStreamingProposals(latestRaw, PROPS_FENCE, { isFinal: false });
+    if (sanitized.text) {
+      if (!traceCollapsed && liveSteps.length) {
+        traceCollapsed = true;
+        const det = traceSlot.querySelector("details.tb-tool-trace");
+        if (det) det.open = false;
       }
-    } else {
-      pendingCard.hidden = true;
-      lastPendingKey = "";
+      renderMarkdown(bodyEl, sanitized.text);
     }
-    if (!_userScrolledUp) host.scrollTop = host.scrollHeight;
+    syncPendingProposalPlaceholder(proposalSlot, sanitized);
+    _chatAutoScroll?.scrollToBottom();
   };
 
   try {
@@ -3670,73 +3156,150 @@ async function sendAdvisorMessage(messageText, extraCtx = {}) {
         client_context: { active_tab: state.activeTab, ...extraCtx },
       }),
     });
-    if (!resp.ok) {
+    if (resp.status === 401) {
+      showAuthGate();
+      return;
+    }
+    if (!resp.ok || !resp.body) {
       const errData = await resp.json().catch(() => ({}));
       throw new Error(errData.detail || `Advisor error (${resp.status})`);
     }
     const reader = resp.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
-    let currentEvent = "message";
 
     while (true) {
       const { value, done } = await reader.read();
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
 
-      for (const rawLine of lines) {
-        const line = rawLine.trimEnd();
-        if (line.startsWith("event:")) {
-          currentEvent = line.slice(6).trim();
-        } else if (line.startsWith("data:")) {
-          let payload = {};
-          try {
-            payload = JSON.parse(line.slice(5).trim());
-          } catch {
-            continue;
+      for (const frame of frames) {
+        let currentEvent = "message";
+        let evData = "";
+        for (const rawLine of frame.split("\n")) {
+          const line = rawLine.trimEnd();
+          if (line.startsWith("event:")) currentEvent = line.slice(6).trim();
+          else if (line.startsWith("data:")) evData += line.slice(5).trim();
+        }
+        if (!evData) continue;
+        let payload = {};
+        try {
+          payload = JSON.parse(evData);
+        } catch {
+          continue;
+        }
+        const kind = payload.type || currentEvent;
+        if (kind === "text_delta" || kind === "delta") {
+          if (kind === "text_delta") {
+            latestRaw += payload.text || "";
+          } else {
+            latestRaw = payload.content !== undefined ? payload.content : latestRaw + (payload.text || "");
           }
-          if (currentEvent === "delta") {
-            latestRaw = payload.content || "";
-            if (!renderTimer) renderTimer = window.setTimeout(flushLiveRender, 65);
-          } else if (currentEvent === "proposal_building") {
-            pendingCard.hidden = false;
-            const titles = (payload.titles || []).filter(Boolean);
-            const key = `${payload.count}:${titles.join("|")}`;
-            if (key !== lastPendingKey) {
-              lastPendingKey = key;
-              pendingCard.textContent = titles.length
-                ? `Preparing proposal: ${titles.join(" · ")}…`
-                : `Preparing ${payload.count || 1} proposal(s)…`;
-            }
-          } else if (currentEvent === "step") {
-            stepCount += 1;
-            stepsDet.hidden = false;
-            stepsSum.textContent = `${stepCount} tool step(s)`;
-            const li = document.createElement("li");
-            li.textContent = `${payload.tool}${payload.detail ? `: ${payload.detail}` : ""}`;
-            stepsUl.append(li);
-          } else if (currentEvent === "error") {
-            throw new Error(payload.error || "Advisor turn failed.");
-          } else if (currentEvent === "done") {
-            window.clearTimeout(renderTimer);
-            await ensureAdvisorThreadsLoaded();
+          const now = Date.now();
+          if (now - lastPaint >= 65) {
+            cancelPendingPaint();
+            lastPaint = now;
+            flushLiveRender();
+          } else if (renderTimer === null) {
+            renderTimer = window.setTimeout(() => {
+              lastPaint = Date.now();
+              flushLiveRender();
+            }, 65);
           }
+        } else if (kind === "proposal_building") {
+          syncPendingProposalPlaceholder(proposalSlot, {
+            buildingProposal: payload.building !== false,
+            pendingCount: payload.count || 1,
+            titles: (payload.titles || []).filter(Boolean),
+          });
+        } else if (kind === "tool_start" || kind === "tool_end" || kind === "step") {
+          const step = payload.step || {
+            tool: payload.tool || "tool",
+            detail: payload.detail || "",
+            label: payload.label || (payload.detail ? `${payload.tool}: ${payload.detail}` : payload.tool),
+            duration: payload.duration,
+          };
+          const idx = typeof step.index === "number" ? step.index : liveSteps.length;
+          liveSteps[idx] = step;
+          refreshLiveTrace({ open: !traceCollapsed });
+          activityCtrl = renderLiveActivity(activityEl, {
+            text: step.label || step.tool || "Researching…",
+            startedAt,
+            active: true,
+          });
+        } else if (kind === "status" && payload.status === "cancelled") {
+          cancelPendingPaint();
+          activityCtrl.stop();
+          renderLiveActivity(activityEl, { active: false });
+          showToast("Cancelled AI Giving Advisor turn.", { tone: "warm" });
+        } else if (kind === "error") {
+          throw new Error(payload.error || payload.message || "Advisor turn failed.");
+        } else if (kind === "done") {
+          cancelPendingPaint();
+          activityCtrl.stop();
+          renderLiveActivity(activityEl, { active: false });
+          const fallbackSanitized = sanitizeStreamingProposals(latestRaw, PROPS_FENCE, { isFinal: true });
+          const saved = payload.message || {
+            role: "assistant",
+            content: payload.clean_text || fallbackSanitized.text,
+            proposals: payload.proposals || [],
+            tool_steps: payload.steps || liveSteps,
+            model: payload.model || "",
+          };
+          const finalText = saved.content || fallbackSanitized.text;
+          renderMarkdown(bodyEl, finalText);
+          proposalSlot.replaceChildren();
+          const malformed = Array.isArray(payload.malformed_proposals)
+            ? payload.malformed_proposals
+            : fallbackSanitized.malformedBlocks;
+          renderProposalGroup(proposalSlot, saved.proposals || [], malformed);
+          const finalSteps = saved.tool_steps || payload.steps || liveSteps;
+          if (finalSteps.length) {
+            traceSlot.replaceChildren();
+            const trace = buildToolTraceDetails(finalSteps, { open: false });
+            if (trace) traceSlot.append(trace);
+          }
+          footerSlot.replaceChildren(
+            renderTurnFooter({
+              text: finalText,
+              model: saved.model || payload.model || "",
+              onRetry: () => sendAdvisorMessage(msg, extraCtx),
+            }),
+          );
+          if (state.activeThread) {
+            state.activeThread.messages = [
+              ...(state.activeThread.messages || []),
+              { role: "user", content: msg },
+              saved,
+            ];
+          }
+          const threads = await apiFetch("/api/advisor/threads").catch(() => null);
+          if (Array.isArray(threads)) {
+            state.advisorThreads = threads;
+            renderThreadSelect();
+          }
+          _chatAutoScroll?.scrollToBottom();
         }
       }
     }
   } catch (err) {
-    liveWrap.innerHTML = `<div class="text-danger">${escapeHtml(err.message)}</div>`;
+    cancelPendingPaint();
+    activityCtrl.stop();
+    renderLiveActivity(activityEl, { active: false });
+    const errDiv = document.createElement("div");
+    errDiv.className = "text-danger";
+    errDiv.textContent = err.message || "Advisor stream interrupted.";
     const rBtn = document.createElement("button");
     rBtn.type = "button";
     rBtn.className = "btn btn-sm";
     rBtn.textContent = "Retry";
     rBtn.addEventListener("click", () => sendAdvisorMessage(_lastUserPrompt, extraCtx));
-    liveWrap.append(rBtn);
+    bodyEl.replaceChildren(errDiv, rBtn);
   } finally {
-    window.clearInterval(tickTimer);
-    window.clearTimeout(renderTimer);
+    cancelPendingPaint();
+    activityCtrl.stop();
     state.streaming = false;
     $("chat-send-btn").disabled = false;
     $("chat-cancel-btn").hidden = true;
@@ -3757,39 +3320,61 @@ function escapeHtml(s) {
 function wireEvents() {
   // Dialog Safari backdrop fallbacks & close-button helpers
   document.querySelectorAll("dialog.modal-dialog").forEach((dlg) => {
-    attachSafariDialogBackdropFallback(dlg);
-    dlg.addEventListener("close", () => {
-      dlg.returnValue = "";
-      flushDeferredToasts();
-    });
+    attachBackdropDismiss(dlg);
   });
   document.querySelectorAll(".modal-close-x").forEach((btn) => {
-    btn.addEventListener("click", () => btn.closest("dialog")?.close());
+    btn.addEventListener("click", () => closeDialog(btn.closest("dialog")));
   });
 
-  wirePopoverPositionFallback("suite-switcher-btn", "suite-switcher-popover");
-  wireAdvisorResizer();
-
-  // Auto-grow fallback when CSS field-sizing is unsupported
-  const advInput = $("advisor-input");
-  if (!CSS.supports("field-sizing", "content")) {
-    advInput.addEventListener("input", () => {
-      advInput.style.height = "auto";
-      advInput.style.height = `${Math.min(220, advInput.scrollHeight)}px`;
-    });
-  }
-
-  // IME-safe Enter to send in Advisor composer
-  advInput.addEventListener("keydown", (e) => {
-    if (e.isComposing || e.keyCode === 229) return;
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      $("advisor-form").requestSubmit();
-    }
+  // Shared D9 pane resizer, advisor drawer, composer, and auto-scroll
+  _paneResizer = initPaneResizer({
+    resizer: $("advisor-resizer"),
+    container: $("workspace-layout"),
+    cssVar: "--advisor-width",
+    storageKey: `${LS_PREFIX}advisorWidthPx`,
+    minPx: 340,
+    maxRatio: 0.72,
+    minMainPx: 360,
   });
 
-  $("advisor-messages").addEventListener("wheel", () => { _userScrolledUp = true; }, { passive: true });
-  $("advisor-messages").addEventListener("touchmove", () => { _userScrolledUp = true; }, { passive: true });
+  _advisorDrawer = initAdvisorDrawer({
+    layout: $("workspace-layout"),
+    pane: $("advisor-pane"),
+    scrim: $("advisor-scrim"),
+    toggleBtn: $("toggle-advisor-btn"),
+    closeBtn: $("chat-close-btn"),
+    appShell: $("app-shell"),
+    storageKeyOpen: `${LS_PREFIX}advisorOpen`,
+    onOpen: () => {
+      state.advisorOpen = true;
+      ensureAdvisorThreadsLoaded();
+    },
+    onClose: () => {
+      state.advisorOpen = false;
+    },
+  });
+
+  initChatComposer({
+    textarea: $("advisor-input"),
+    form: $("advisor-form"),
+    onSubmit: (val) => sendAdvisorMessage(val),
+  });
+
+  _chatAutoScroll = initChatAutoScroll($("advisor-messages"));
+
+  // Shared D7 keyboard shortcuts dialog
+  _shortcutsCtrl = initShortcutsDialog({
+    dialog: $("shortcuts-dialog"),
+    appShell: $("app-shell"),
+    shortcuts: [
+      { description: "Toggle AI Giving Advisor", keys: ["Ctrl/⌘+.", "A"] },
+      { description: "Switch workspace tabs", keys: ["1", "2", "3", "4"] },
+      { description: "Focus search input", keys: ["/"] },
+      { description: "Previous / next org in dossier", keys: ["[", "]"] },
+      { description: "Show keyboard shortcuts", keys: ["?"] },
+      { description: "Close drawer or dialog", keys: ["Esc"] },
+    ],
+  });
 
   // Auth actions
   $("dev-login-btn").addEventListener("click", async () => {
@@ -3803,24 +3388,18 @@ function wireEvents() {
   });
 
   const doLogout = async () => {
-    closeSuiteSwitcherPopover();
+    $("suite-menu")?.close?.();
     flushAllPendingDeletes();
     await apiFetch("/api/auth/logout", { method: "POST" }).catch(() => {});
-    if (navigator.serviceWorker?.controller) {
-      navigator.serviceWorker.controller.postMessage({ type: "CLEAR_USER_CACHES" });
-    }
+    await purgeOnSignOut({ dataCachePrefix: "toolbox-giving-data-" });
     showAuthGate();
   };
-  $("suite-logout-btn").addEventListener("click", doLogout);
-  $("suite-shortcuts-btn").addEventListener("click", () => {
-    closeSuiteSwitcherPopover();
-    openModal($("shortcuts-dialog"));
-  });
 
-  // Advisor toggle & controls
-  $("toggle-advisor-btn").addEventListener("click", () => setAdvisorOpen(!state.advisorOpen));
-  $("chat-close-btn").addEventListener("click", () => setAdvisorOpen(false));
-  $("advisor-scrim").addEventListener("click", () => setAdvisorOpen(false));
+  const suiteMenu = $("suite-menu");
+  suiteMenu?.addEventListener("tb-logout", doLogout);
+  suiteMenu?.addEventListener("tb-shortcuts", () => _shortcutsCtrl?.open());
+
+  // Advisor thread & cancel controls
   $("chat-new-btn").addEventListener("click", async () => {
     const created = await apiFetch("/api/advisor/threads", { method: "POST", body: { title: "New Giving Audit" } });
     state.advisorThreads.unshift(created);
@@ -3843,10 +3422,6 @@ function wireEvents() {
     await apiFetch(`/api/advisor/threads/${state.activeThreadId}`, { method: "DELETE" });
     state.activeThreadId = "";
     await ensureAdvisorThreadsLoaded();
-  });
-  $("advisor-form").addEventListener("submit", (e) => {
-    e.preventDefault();
-    sendAdvisorMessage($("advisor-input").value);
   });
   $("chat-cancel-btn").addEventListener("click", () => {
     apiFetch("/api/advisor/cancel", { method: "POST" }).catch(() => {});
@@ -3956,7 +3531,7 @@ function wireEvents() {
       disBtn.type = "button";
       disBtn.className = "btn-icon btn-icon-ghost";
       disBtn.setAttribute("aria-label", "Dismiss");
-      disBtn.append(makeUiIcon("close"));
+      disBtn.append(tbIcon("close"));
       disBtn.addEventListener("click", () => { banner.hidden = true; });
       row.append(msgSpan, disBtn);
       banner.append(row);
@@ -3989,16 +3564,12 @@ function wireEvents() {
     if (!state.selectedOrgId) return;
     const url = `${window.location.origin}/orgs/${encodeURIComponent(state.selectedOrgId)}`;
     const btn = $("dossier-copy-link-btn");
-    try {
-      await navigator.clipboard?.writeText?.(url);
-    } catch {
-      // ignore
-    }
-    btn.textContent = "Copied ✓";
+    await copyText(url);
+    btn.textContent = "Copied";
     window.setTimeout(() => {
       btn.textContent = "Copy Link";
     }, 1600);
-    showToast({ message: "Copied charity link to clipboard." });
+    showToast("Copied charity link to clipboard.", { tone: "ok" });
   });
   $("dossier-ai-audit-btn").addEventListener("click", () => {
     const org = state.selectedOrgDetail || (state.overview?.organizations || []).find((o) => o.id === state.selectedOrgId);
@@ -4108,31 +3679,20 @@ function wireEvents() {
     }
   });
 
-  // Wire shared Autofill / Manual controllers for Grant, Contribution & Org modals
-  grantAutofillCtrl = createModalAutofill({
-    dialogId: "grant-modal",
-    autofillBtnId: "grant-mode-autofill-btn",
-    manualBtnId: "grant-mode-manual-btn",
-    autofillPaneId: "grant-autofill-pane",
-    manualPaneId: "grant-manual-pane",
-    textareaId: "grant-autofill-text",
-    dropzoneId: "grant-autofill-dropzone",
-    dropHintId: "grant-autofill-drop-hint",
-    fileInputId: "grant-autofill-file-input",
-    fileChipId: "grant-autofill-file-chip",
-    statusId: "grant-autofill-status",
-    bannerId: "grant-autofill-banner",
-    runBtnId: "grant-autofill-run-btn",
-    submitBtnId: "grant-submit-btn",
-    onFocusManual: () => $("gr-org-name")?.focus(),
-    onExtract: async ({ text, file, setBanner, setMode }) => {
+  // Wire shared toolbox-ui Autofill / Manual controllers for Grant, Contribution & Org modals
+  grantAutofillCtrl = attachAutofillPane($("grant-modal"), {
+    endpoint: "/api/extract-receipt",
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) => {
       const fd = new FormData();
       if (file) fd.append("file", file, file.name || "receipt.png");
       if (text) fd.append("text", text);
       fd.append("entry_kind", "grant");
-      const ext = await apiFetch("/api/extract-receipt", { method: "POST", body: fd });
+      return { method: "POST", credentials: "same-origin", body: fd, signal };
+    },
+    onExtracted: (ext, { setStatus }) => {
       if (ext.entry_kind === "contribution" && !ext.org_name && (ext.symbol || ext.shares) && !state.editingGrantId) {
-        $("grant-modal").close();
+        closeDialog($("grant-modal"));
         openContribModal(
           {
             contrib_date: ext.tx_date,
@@ -4145,68 +3705,47 @@ function wireEvents() {
           },
           { initialMode: "manual", autofillBanner: "Autofilled DAF contribution — review & save." },
         );
-        return;
+        return [];
       }
-      applyExtractedGrantFields(ext);
-      setMode("manual");
+      const flashed = applyExtractedGrantFields(ext);
       const bits = [ext.org_name, ext.amount_usd ? fmtExactUsd(ext.amount_usd) : "", ext.tx_date].filter(Boolean);
-      setBanner(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.");
-      ($("gr-org-name")?.value ? $("grant-submit-btn") : $("gr-org-name"))?.focus();
+      setStatus(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.", {
+        tone: "ok",
+      });
+      return flashed;
     },
   });
-  grantAutofillCtrl.wire();
 
-  contribAutofillCtrl = createModalAutofill({
-    dialogId: "contrib-modal",
-    autofillBtnId: "contrib-mode-autofill-btn",
-    manualBtnId: "contrib-mode-manual-btn",
-    autofillPaneId: "contrib-autofill-pane",
-    manualPaneId: "contrib-manual-pane",
-    textareaId: "contrib-autofill-text",
-    dropzoneId: "contrib-autofill-dropzone",
-    dropHintId: "contrib-autofill-drop-hint",
-    fileInputId: "contrib-autofill-file-input",
-    fileChipId: "contrib-autofill-file-chip",
-    statusId: "contrib-autofill-status",
-    bannerId: "contrib-autofill-banner",
-    runBtnId: "contrib-autofill-run-btn",
-    submitBtnId: "contrib-submit-btn",
-    onFocusManual: () => $("cn-symbol")?.focus(),
-    onExtract: async ({ text, file, setBanner, setMode }) => {
+  contribAutofillCtrl = attachAutofillPane($("contrib-modal"), {
+    endpoint: "/api/extract-receipt",
+    mode: "autofill",
+    buildRequest: ({ text, file, signal }) => {
       const fd = new FormData();
       if (file) fd.append("file", file, file.name || "confirmation.png");
       if (text) fd.append("text", text);
       fd.append("entry_kind", "contribution");
-      const ext = await apiFetch("/api/extract-receipt", { method: "POST", body: fd });
-      applyExtractedContribFields(ext);
-      setMode("manual");
+      return { method: "POST", credentials: "same-origin", body: fd, signal };
+    },
+    onExtracted: (ext, { setStatus }) => {
+      const flashed = applyExtractedContribFields(ext);
       const bits = [ext.symbol || ext.asset_kind, ext.amount_usd ? fmtExactUsd(ext.amount_usd) : "", ext.tx_date].filter(Boolean);
-      setBanner(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.");
-      ($("cn-fmv")?.value ? $("contrib-submit-btn") : $("cn-fmv"))?.focus();
+      setStatus(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.", {
+        tone: "ok",
+      });
+      return flashed;
     },
   });
-  contribAutofillCtrl.wire();
 
-  orgAutofillCtrl = createModalAutofill({
-    dialogId: "org-modal",
-    autofillBtnId: "org-mode-autofill-btn",
-    manualBtnId: "org-mode-manual-btn",
-    autofillPaneId: "org-autofill-pane",
-    manualPaneId: "org-manual-pane",
-    textareaId: "org-autofill-text",
-    dropzoneId: "org-autofill-dropzone",
-    dropHintId: "org-autofill-drop-hint",
-    fileInputId: "org-autofill-file-input",
-    fileChipId: "org-autofill-file-chip",
-    statusId: "org-autofill-status",
-    bannerId: "org-autofill-banner",
-    runBtnId: "org-autofill-run-btn",
-    onFocusManual: () => $("org-ed-name")?.focus(),
-    onExtract: async ({ text, file, setBanner, setMode }) => {
+  orgAutofillCtrl = attachAutofillPane($("org-modal"), {
+    endpoint: "/api/orgs/extract",
+    mode: "manual",
+    buildRequest: ({ text, file, signal }) => {
       const fd = new FormData();
       if (file) fd.append("file", file, file.name || "charity.png");
       if (text) fd.append("text", text);
-      const ext = await apiFetch("/api/orgs/extract", { method: "POST", body: fd });
+      return { method: "POST", credentials: "same-origin", body: fd, signal };
+    },
+    onExtracted: (ext, { setStatus }) => {
       const flashed = [];
       if (ext.name) {
         $("org-ed-name").value = ext.name;
@@ -4238,40 +3777,30 @@ function wireEvents() {
       } else {
         $("propublica-picker").hidden = true;
       }
-      flashAutofilled(...flashed);
-      setMode("manual");
       const bits = [
         ext.name,
         ext.ein_formatted ? `EIN ${ext.ein_formatted}` : "",
         ext.propublica?.matched ? "990 verified" : "",
       ].filter(Boolean);
-      setBanner(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.");
-      ($("org-ed-name")?.value ? $("org-profile-submit-btn") : $("org-ed-name"))?.focus();
+      setStatus(bits.length ? `Autofilled — review & save (${bits.join(" · ")})` : "Autofilled — review & save.", {
+        tone: "ok",
+      });
+      return flashed;
     },
   });
-  orgAutofillCtrl.wire();
 
-  document.addEventListener("paste", (e) => {
-    const controllers = [grantAutofillCtrl, contribAutofillCtrl, orgAutofillCtrl];
-    const activeCtrl = controllers.find((c) => c && $(c.dialogId)?.open);
-    if (!activeCtrl) return;
-    if (activeCtrl === orgAutofillCtrl && state.orgModalTab !== "profile") return;
-    const items = Array.from(e.clipboardData?.items || []);
-    for (const item of items) {
-      if (item.kind === "file") {
-        const f = item.getAsFile();
-        if (f && (f.type.startsWith("image/") || f.type === "application/pdf")) {
-          e.preventDefault();
-          const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
-          const named = f.name && f.name !== "image.png"
-            ? f
-            : new File([f], `capture_${Date.now()}.${ext}`, { type: f.type });
-          activeCtrl.setMode("autofill");
-          activeCtrl.attachFile(named);
-          return;
-        }
+  [
+    ["grant-autofill-text", () => grantAutofillCtrl],
+    ["contrib-autofill-text", () => contribAutofillCtrl],
+    ["org-autofill-text", () => orgAutofillCtrl],
+  ].forEach(([taId, getCtrl]) => {
+    $(taId)?.addEventListener("keydown", (e) => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+        e.preventDefault();
+        getCtrl()?.runExtract();
       }
-    }
+    });
   });
   $("org-audit-form").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -4517,37 +4046,23 @@ function wireEvents() {
     await refreshAll();
   });
 
-  // Global keyboard shortcuts (guarded when auth view or modal dialog is open)
+  // App-specific keyboard shortcuts (Advisor toggle & ? shortcuts handled by toolbox-ui)
   document.addEventListener("keydown", (e) => {
     const shell = $("app-shell");
     if (!shell || shell.hidden) return;
     const tag = (e.target?.tagName || "").toLowerCase();
     const inEditable = tag === "input" || tag === "textarea" || tag === "select" || e.target?.isContentEditable;
-    const openModal = document.querySelector("dialog:modal");
-    if (openModal) {
-      if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && openModal.id === "shortcuts-dialog") {
+    const activeModal = document.querySelector("dialog:modal");
+    if (activeModal) {
+      if (e.key === "?" && !e.metaKey && !e.ctrlKey && !e.altKey && !inEditable && activeModal.id === "shortcuts-dialog") {
         e.preventDefault();
-        openModal.close();
+        closeDialog(activeModal);
       }
       return;
     }
+    if (inEditable || e.metaKey || e.ctrlKey || e.altKey) return;
 
-    if ((e.metaKey || e.ctrlKey) && e.key === ".") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-      return;
-    }
-
-    if (e.key === "Escape" && state.advisorOpen && mobileMedia.matches) {
-      setAdvisorOpen(false);
-      return;
-    }
-    if (inEditable) return;
-
-    if (e.key === "a") {
-      e.preventDefault();
-      setAdvisorOpen(!state.advisorOpen);
-    } else if (e.key === "1") {
+    if (e.key === "1") {
       switchTab("overview");
     } else if (e.key === "2") {
       switchTab("orgs");
@@ -4573,12 +4088,6 @@ function wireEvents() {
         switchTab("orgs", { pushHistory: true });
         $("org-search-input")?.focus();
       }
-    } else if (e.key === "?") {
-      e.preventDefault();
-      closeSuiteSwitcherPopover();
-      const dlg = $("shortcuts-dialog");
-      if (dlg?.open) dlg.close();
-      else openModal(dlg);
     }
   });
 
@@ -4590,11 +4099,6 @@ function wireEvents() {
   };
   window.addEventListener("hashchange", onRouteChange);
   window.addEventListener("popstate", onRouteChange);
-
-  mobileMedia.addEventListener("change", () => {
-    renderSuiteSwitcher();
-    $("advisor-scrim").hidden = !(state.advisorOpen && mobileMedia.matches);
-  });
 }
 
 async function boot() {
@@ -4609,10 +4113,10 @@ async function boot() {
     navigator.serviceWorker.register("/sw.js").catch(() => {});
   }
 
-  try {
-    const me = await apiFetch("/api/me");
-    await onAuthenticated(me);
-  } catch {
+  const bootData = await fetchBootstrap();
+  if (bootData.authenticated && bootData.user) {
+    await onAuthenticated(bootData);
+  } else {
     showAuthGate();
   }
 }

@@ -1,44 +1,60 @@
+"""Shared ToolboxAgentRunner wrapper for Study Studio's persistent topic workspaces."""
+
 from __future__ import annotations
 
-import asyncio
-import json
-import os
-import tempfile
-import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 from app.config import Settings
-from toolbox_core.sandbox import (
-    build_docker_sandbox_args,
-    load_suite_feedback,
-    prepare_isolated_oauth_dir,
-    summarize_tool_step,
-)
+from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.sandbox import summarize_tool_step
 
 _summarize_tool_step = summarize_tool_step
 
 
-class DockerAgyRunner:
+class StudyAgentRunner(ToolboxAgentRunner):
+    """Study Studio runner backed by ``ToolboxAgentRunner``.
+
+    Automatically wires ``toolbox-feedback`` capture, mtime-cached ``data/custom_prompt.md``
+    injection, and secret-free ``/workspace/_toolbox_manifest.json`` generation while
+    preserving persistent topic workspaces, admin OAuth isolation, and cancellation.
+    """
+
     def __init__(self, settings: Settings) -> None:
-        self.settings = settings
-        self._active_containers: dict[str, str] = {}
-
-    def is_running(self, topic_id: str) -> bool:
-        return topic_id in self._active_containers
-
-    async def cancel(self, topic_id: str) -> bool:
-        name = self._active_containers.get(topic_id)
-        if not name:
-            return False
-        proc = await asyncio.create_subprocess_exec(
-            "docker", "kill", name,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.DEVNULL,
+        app_root = Path(__file__).resolve().parents[1]
+        repo_root = app_root.parents[1] if len(app_root.parents) >= 2 else app_root
+        super().__init__(
+            app_key="study",
+            settings=settings,
+            proposal_fence_tag="",
+            backend="docker",
+            enable_feedback=True,
+            inject_custom_prompt=True,
+            inject_proposal_instructions=False,
+            write_manifest=True,
+            default_timeout="10m",
+            default_memory="2g",
+            default_cpus="1.5",
+            default_pids_limit=256,
+            agent_image=settings.agent_image,
+            sandbox_network=settings.sandbox_network,
+            users_dir=settings.users_dir,
+            admin_gemini_dir=settings.admin_gemini_dir,
+            admin_auth_mode=settings.admin_auth_mode,
+            gemini_api_key=settings.gemini_api_key,
+            data_dir=settings.data_dir,
+            allowlist_file=settings.allowlist_file,
+            sentry_release=settings.sentry_release,
+            repo_root=repo_root,
+            capabilities={
+                "python_math_verification": True,
+                "photo_graded_practice_tests": True,
+                "isolated_html_artifacts": True,
+                "dual_port_artifacts": True,
+                "gemini_configured": bool(settings.gemini_api_key),
+            },
         )
-        await proc.wait()
-        return True
 
     def _build_docker_cmd(
         self,
@@ -54,79 +70,18 @@ class DockerAgyRunner:
         effort: str = "high",
         feedback_dir: Path | None = None,
     ) -> tuple[list[str], Path | None]:
-        env_file_path: Path | None = None
-        use_admin_oauth = user_role == "admin" and self.settings.admin_auth_mode != "api_key"
-        if use_admin_oauth:
-            src_gemini_dir = self.settings.admin_gemini_dir
-            src_gemini_dir.mkdir(parents=True, exist_ok=True)
-            gemini_dir = self.settings.users_dir / user_id / "gemini-state" / "admin-oauth" / topic_id
-            prepare_isolated_oauth_dir(src_gemini_dir, gemini_dir)
-            agy_settings: dict[str, Any] = {
-                "showThinking": True,
-                "disableSlashCommands": True,
-            }
-        else:
-            if not self.settings.gemini_api_key:
-                raise RuntimeError("GEMINI_API_KEY is not configured on the server.")
-            gemini_dir = self.settings.users_dir / user_id / "gemini-state"
-            gemini_dir.mkdir(parents=True, exist_ok=True)
-            agy_settings = {
-                "modelProvider": "gemini",
-                "showThinking": True,
-                "disableSlashCommands": True,
-                "customModelsConfig": {
-                    "customModels": {
-                        f"gemini-helium-{tier}": {
-                            "modelName": "gemini-api://gemini-helium",
-                            "label": f"gemini-helium-{tier}",
-                        }
-                        for tier in ("low", "medium", "high", "xhigh")
-                    }
-                },
-            }
-            fd, tmp_name = tempfile.mkstemp(prefix="study-env-", suffix=".env")
-            env_file_path = Path(tmp_name)
-            os.fchmod(fd, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(f"GEMINI_API_KEY={self.settings.gemini_api_key}\n")
-
-        mounts: list[tuple[Path, str]] = [
-            (topic_dir, "/workspace"),
-            (gemini_dir, "/home/student/.gemini"),
-        ]
-        if feedback_dir is not None:
-            mounts.append((feedback_dir, "/feedback"))
-
-        cmd = build_docker_sandbox_args(
+        cmd, env_file_path, _auth_mode = self.build_docker_cmd(
             container_name=container_name,
-            image=self.settings.agent_image,
-            network=self.settings.sandbox_network,
-            memory="2g",
-            cpus="1.5",
-            pids_limit=256,
-            mounts=mounts,
-            env_file=env_file_path,
+            user_id=user_id,
+            user_role=user_role,
+            scope_id=topic_id,
+            workspace_dir=topic_dir,
+            prompt=prompt,
+            conversation_id=conversation_id,
+            model=model,
+            effort=effort,
+            feedback_dir=feedback_dir,
         )
-        cmd.extend([
-            "agy",
-            "-p", prompt,
-            "--output-format", "stream-json",
-            "--dangerously-skip-permissions",
-            "--disable-slash-commands",
-            "--print-timeout", "10m",
-            "--settings", json.dumps(agy_settings),
-        ])
-        if conversation_id:
-            cmd.extend(["--conversation", conversation_id])
-        if model:
-            cmd.extend(["--model", model])
-        is_api_helium = (not use_admin_oauth) and model.startswith("gemini-helium-")
-        has_tier_suffix = model.endswith(("-low", "-medium", "-high", "-xhigh"))
-        if is_api_helium and has_tier_suffix:
-            cmd.extend(["--effort", model.rsplit("-", 1)[-1]])
-        elif effort and not has_tier_suffix:
-            cmd.extend(["--effort", effort])
-
         return cmd, env_file_path
 
     async def run_turn(
@@ -143,132 +98,68 @@ class DockerAgyRunner:
         effort: str = "high",
         active_tab: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
-        if topic_id in self._active_containers:
-            yield {"type": "error", "error": "Another turn is already running in this topic."}
-            return
-
-        container_name = f"study-run-{turn_id}"
-        turn_started = time.monotonic()
-        self._active_containers[topic_id] = container_name
-        env_file_path: Path | None = None
-        proc: asyncio.subprocess.Process | None = None
-        fb_mod = load_suite_feedback()
-        feedback_dir: Path | None = None
-        resolved_model = model
-
-        try:
-            effective_prompt = prompt
-            if fb_mod is not None:
-                feedback_dir = fb_mod.create_turn_feedback_dir()
-                effective_prompt = fb_mod.append_feedback_instructions(
-                    prompt,
-                    app_key="study",
-                    is_followup=bool(conversation_id),
-                )
-            try:
-                cmd, env_file_path = self._build_docker_cmd(
-                    container_name=container_name,
-                    user_id=user_id,
-                    user_role=user_role,
-                    topic_id=topic_id,
-                    topic_dir=topic_dir,
-                    prompt=effective_prompt,
-                    conversation_id=conversation_id,
-                    model=model,
-                    effort=effort,
-                    feedback_dir=feedback_dir,
-                )
-            except RuntimeError as exc:
-                yield {"type": "error", "error": str(exc)}
-                return
-
-            proc = await asyncio.create_subprocess_exec(
-                *cmd,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
-
-            stderr_chunks: list[str] = []
-
-            async def _drain_stderr() -> None:
-                assert proc and proc.stderr
-                while True:
-                    chunk = await proc.stderr.read(4096)
-                    if not chunk:
-                        break
-                    stderr_chunks.append(chunk.decode("utf-8", errors="replace"))
-
-            stderr_task = asyncio.create_task(_drain_stderr())
-
-            saw_result = False
-            assert proc.stdout is not None
-            while True:
-                raw_line = await proc.stdout.readline()
-                if not raw_line:
-                    break
-                line = raw_line.decode("utf-8", errors="replace").strip()
-                if not line:
-                    continue
-                try:
-                    event = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-
-                kind = event.get("event")
-                if kind == "init":
-                    init_model = (event.get("init") or {}).get("model")
-                    if init_model:
-                        resolved_model = str(init_model)
+        """Execute a sandboxed Study Studio turn via ``ToolboxAgentRunner.stream_turn``."""
+        async for ev in self.stream_turn(
+            prompt=prompt,
+            scope_id=topic_id,
+            user_id=user_id,
+            user_role=user_role,
+            workspace_dir=topic_dir,
+            conversation_id=conversation_id,
+            model=model,
+            effort=effort,
+            active_tab=active_tab,
+            turn_id=turn_id,
+        ):
+            etype = ev.get("type")
+            if etype == "status":
+                status = str(ev.get("status") or "")
+                if status == "running":
                     yield {
                         "type": "init",
-                        "conversation_id": event.get("conversation_id", ""),
-                        "model": init_model or model,
+                        "conversation_id": str(ev.get("conversation_id") or ""),
+                        "model": str(ev.get("model") or model),
                     }
-                elif kind == "step_update":
-                    su = event.get("step_update") or {}
-                    step_type = su.get("step_type")
-                    if step_type == "agent_response" and su.get("text_delta"):
-                        yield {"type": "delta", "text": su["text_delta"]}
-                    elif step_type == "tool":
-                        yield {"type": "step", "step": summarize_tool_step(su)}
-                elif kind == "result":
-                    saw_result = True
-                    res = event.get("result") or {}
+                elif status == "cancelled":
                     yield {
                         "type": "result",
-                        "conversation_id": res.get("conversation_id", conversation_id),
-                        "status": res.get("status", "SUCCESS"),
-                        "response": res.get("response", ""),
-                        "error": res.get("error", ""),
-                        "usage": res.get("usage") or {},
+                        "conversation_id": str(ev.get("conversation_id") or conversation_id),
+                        "status": "CANCELLED",
+                        "response": str(ev.get("content") or ""),
+                        "error": "Turn cancelled.",
+                        "usage": {},
                         "usage_is_cumulative": bool(conversation_id),
-                        "duration_seconds": round(time.monotonic() - turn_started, 2),
+                        "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                     }
-
-            await stderr_task
-            rc = await proc.wait()
-            if not saw_result:
-                err_text = "".join(stderr_chunks).strip()[-600:] or f"Agent process exited with code {rc}."
+            elif etype == "text_delta":
+                yield {"type": "delta", "text": str(ev.get("text") or "")}
+            elif etype in {"tool_start", "tool_end"}:
+                step = ev.get("step")
+                if isinstance(step, dict):
+                    yield {"type": "step", "step": step}
+            elif etype == "error":
+                yield {"type": "error", "error": str(ev.get("error") or ev.get("message") or "Agent error.")}
+            elif etype == "done":
+                raw_usage = ev.get("usage") or {}
+                usage = {
+                    "input_tokens": int(raw_usage.get("input_tokens") or 0),
+                    "output_tokens": int(raw_usage.get("output_tokens") or 0),
+                    "thinking_tokens": int(raw_usage.get("thinking_tokens") or 0),
+                    "cache_read_tokens": int(
+                        raw_usage.get("cache_read_tokens") or raw_usage.get("cached_tokens") or 0
+                    ),
+                }
                 yield {
                     "type": "result",
-                    "conversation_id": conversation_id,
-                    "status": "ERROR",
-                    "response": "",
-                    "error": err_text,
-                    "usage": {},
-                    "duration_seconds": 0.0,
+                    "conversation_id": str(ev.get("conversation_id") or conversation_id),
+                    "status": "SUCCESS",
+                    "response": str(ev.get("raw_text") or ev.get("content") or ""),
+                    "error": "",
+                    "usage": usage,
+                    "usage_is_cumulative": bool(conversation_id),
+                    "duration_seconds": float(ev.get("duration_seconds") or 0.0),
                 }
-        finally:
-            self._active_containers.pop(topic_id, None)
-            if fb_mod is not None and feedback_dir is not None:
-                fb_mod.ingest_turn_feedback(
-                    feedback_dir,
-                    app_key="study",
-                    allowlist_file=self.settings.allowlist_file,
-                    release=self.settings.sentry_release,
-                    model=resolved_model,
-                    user_role=user_role,
-                    active_tab=active_tab,
-                )
-            if env_file_path is not None:
-                env_file_path.unlink(missing_ok=True)
+
+
+# Backwards-compatible alias for callers/tests importing DockerAgyRunner
+DockerAgyRunner = StudyAgentRunner

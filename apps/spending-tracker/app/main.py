@@ -9,15 +9,17 @@ import re
 import threading
 import time
 from datetime import UTC, date, datetime, timedelta
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import SpendingAgentRunner
 from app.analytics import _detect_duplicate_candidates, compute_overview, find_cross_account_transfer_matches
 from app.auth import SESSION_COOKIE, SESSION_MAX_AGE, AuthError, TokenSigner, verify_google_credential
 from app.config import Settings, get_suite_apps_for_user, load_settings
@@ -37,11 +39,14 @@ from app.prompts import (
     build_advisor_prompt,
     extract_proposals_from_response,
 )
+from app.proposals import SpendingProposalContext, build_proposal_registry
 from app.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
 from toolbox_core.auth import install_origin_csrf_middleware
-from toolbox_core.bridges import verify_internal_bridge_request
+from toolbox_core.bootstrap import register_bootstrap_routes
+from toolbox_core.bridges import BridgeHub, verify_internal_bridge_request
 from toolbox_core.config import touch_activity
-from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import DEFAULT_UNDO_WINDOW_SECONDS, ProposalError
+from toolbox_core.ui import mount_app_static, mount_toolbox_ui, sw_response, toolbox_ui_head_tags
 
 logger = logging.getLogger("spending_tracker.main")
 
@@ -182,7 +187,93 @@ class ClearDataRequest(BaseModel):
     scope: str = "sample"  # "sample" | "all"
 
 
+class ProposalApplyRequest(BaseModel):
+    proposal_id: str = ""
+    id: str = ""
+
+
+class ProposalBatchRequest(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+
+
+class ProposalDismissRequest(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
+
+
+async def _parse_form_or_json_request(
+    request: Request,
+) -> tuple[dict[str, list[str]], dict[str, list[tuple[str, str, bytes]]]]:
+    """Parse multipart/form-data, urlencoded form, or JSON without requiring python-multipart."""
+    fields: dict[str, list[str]] = {}
+    files: dict[str, list[tuple[str, str, bytes]]] = {}
+    content_type = (request.headers.get("content-type") or "").strip()
+    ct_lower = content_type.lower()
+
+    if "application/json" in ct_lower:
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        if isinstance(body, dict):
+            for k, v in body.items():
+                if v is None:
+                    continue
+                if isinstance(v, bool):
+                    fields.setdefault(str(k), []).append("true" if v else "false")
+                elif isinstance(v, list):
+                    fields.setdefault(str(k), []).extend(str(item) for item in v)
+                else:
+                    fields.setdefault(str(k), []).append(str(v))
+        return fields, files
+
+    if "multipart/form-data" in ct_lower:
+        try:
+            form = await request.form()
+        except (RuntimeError, AssertionError):
+            raw_body = await request.body()
+            header_bytes = f"Content-Type: {content_type}\r\nMIME-Version: 1.0\r\n\r\n".encode(
+                "latin-1", errors="ignore"
+            )
+            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    name = str(part.get_param("name", header="content-disposition") or "")
+                    if not name:
+                        continue
+                    fname = part.get_filename()
+                    payload_bytes = part.get_payload(decode=True) or b""
+                    if fname is not None:
+                        mime = str(part.get_content_type() or "")
+                        files.setdefault(name, []).append((str(fname), mime, payload_bytes))
+                    else:
+                        fields.setdefault(name, []).append(payload_bytes.decode("utf-8", errors="replace"))
+            return fields, files
+
+        for key, value in form.multi_items():
+            if hasattr(value, "read") and hasattr(value, "filename"):
+                payload_bytes = await value.read()
+                files.setdefault(key, []).append(
+                    (
+                        str(getattr(value, "filename", "") or ""),
+                        str(getattr(value, "content_type", "") or ""),
+                        payload_bytes,
+                    )
+                )
+            else:
+                fields.setdefault(key, []).append(str(value))
+        return fields, files
+
+    if "application/x-www-form-urlencoded" in ct_lower:
+        raw_body = (await request.body()).decode("utf-8", errors="replace")
+        for key, vals in parse_qs(raw_body, keep_blank_values=True).items():
+            fields.setdefault(key, []).extend(vals)
+        return fields, files
+
+    return fields, files
 
 
 def _touch_activity(settings: Settings) -> None:
@@ -603,12 +694,20 @@ def create_spending_app(
     settings: Settings | None = None,
     extractor: Any | None = None,
     duplicate_reviewer: Any | None = None,
+    *,
+    proposal_undo_window_seconds: float = DEFAULT_UNDO_WINDOW_SECONDS,
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     db.renormalize_all_users_merchant_keys(normalize_merchant)
     signer = TokenSigner(cfg.app_secret_key)
-    runner = DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
+    bridge_hub = BridgeHub("spending", settings=cfg)
+    runner = SpendingAgentRunner(
+        cfg,
+        proposal_registry=proposal_registry,
+        bridge_hub=bridge_hub,
+    )
     receipt_extractor = extractor if extractor is not None else GeminiReceiptExtractor(cfg)
     dup_reviewer = duplicate_reviewer if duplicate_reviewer is not None else GeminiDuplicateReviewer(cfg)
     dup_review_enabled = (duplicate_reviewer is not None) or bool(cfg.gemini_api_key.strip())
@@ -623,11 +722,15 @@ def create_spending_app(
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = runner
+    app.state.proposal_registry = proposal_registry
+    app.state.bridge_hub = bridge_hub
     app.state.extractor = receipt_extractor
     app.state.duplicate_reviewer = dup_reviewer
     app.state.duplicate_review_manager = dup_review_manager
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.spending_origin,))
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
 
     def get_current_user(request: Request) -> dict[str, Any]:
         token = request.cookies.get(SESSION_COOKIE)
@@ -926,26 +1029,48 @@ def create_spending_app(
         )
 
     @app.get("/sw.js")
-    def service_worker_js() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "sw.js",
-            media_type="application/javascript",
-            headers={
-                "Cache-Control": "no-cache",
-                "Service-Worker-Allowed": "/",
-            },
+    def service_worker_js() -> Response:
+        cacheable_paths = [
+            "/api/bootstrap",
+            "/api/me",
+            "/api/overview",
+            "/api/transactions",
+            "/api/rules",
+            "/api/imports",
+            "/api/accounts",
+            "/api/categories",
+        ]
+        extra_js = (
+            f"self.__TOOLBOX_SW__.cacheableApiPaths = {json.dumps(cacheable_paths)};\n"
+            'self.__TOOLBOX_SW__.offlineHeader = "X-Toolbox-Offline-Cache";\n'
+            'self.__TOOLBOX_SW__.offlineMessage = "Server asleep or offline; cached data unavailable.";'
+        )
+        return sw_response(
+            "spending",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                static_url("styles.css"),
+                static_url("app.js"),
+                static_url("charts.js"),
+                static_url("icon.svg"),
+            ],
+            extra_routes_js=extra_js,
         )
 
     @app.get("/", response_class=HTMLResponse)
     def index_page() -> HTMLResponse:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        head_tags = toolbox_ui_head_tags("spending", include_advisor=True, include_importmap=True)
+        html = html.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+        html = html.replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+        html = html.replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
         boot_json = json.dumps(_public_boot_config()).replace("</", "<\\/")
         return HTMLResponse(
             content=html.replace("__BOOT_CONFIG_JSON__", boot_json),
             headers={"Cache-Control": "no-store"},
         )
-
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     # ── Auth & Config ─────────────────────────────────────────────────────────
 
@@ -986,17 +1111,31 @@ def create_spending_app(
         response.delete_cookie(key=SESSION_COOKIE, path="/")
         return {"ok": True}
 
-    @app.get("/api/me")
-    def me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        suite = get_suite_apps_for_user(
+    register_bootstrap_routes(
+        app,
+        app_key="spending",
+        get_current_user=get_current_user,
+        also_auth_me=True,
+        suite_builder=lambda user: get_suite_apps_for_user(
             email=user["email"],
             allowlist_file=cfg.allowlist_file,
             wake_origin=cfg.wake_origin,
             current_app_key="spending",
             base_domain=cfg.base_domain,
             user_role=str(user.get("role") or ""),
-        )
-        return {"user": user, "suite": suite}
+        ),
+        capabilities={
+            "advisor": True,
+            "proposals_undo": True,
+            "receipt_autofill": True,
+            "categorize_swarm": True,
+            "portfolio_bridge": bool(cfg.portfolio_bridge_url and cfg.portfolio_bridge_token),
+            "offline_queue": True,
+        },
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
 
     # ── Overview & Portfolio Context Bridge ───────────────────────────────────
 
@@ -1219,11 +1358,19 @@ def create_spending_app(
 
     @app.post("/api/imports/csv")
     async def import_csv_files(
-        account_id: str = Form(...),
-        force: bool = Form(default=False),
-        files: list[UploadFile] = File(...),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
+        fields, uploaded = await _parse_form_or_json_request(request)
+        account_id = (fields.get("account_id") or [""])[0].strip()
+        if not account_id:
+            raise HTTPException(status_code=422, detail="account_id is required.")
+        force_raw = (fields.get("force") or ["false"])[0].strip().lower()
+        force = force_raw in {"1", "true", "yes", "on"}
+        file_list = uploaded.get("files") or uploaded.get("file") or []
+        if not file_list:
+            raise HTTPException(status_code=422, detail="At least one CSV file is required.")
+
         account = db.get_account(user["id"], account_id)
         if not account:
             raise HTTPException(status_code=404, detail="Account not found.")
@@ -1239,10 +1386,10 @@ def create_spending_app(
         name_low = str(account.get("name") or "").lower()
         acct_type = str(account.get("account_type") or "checking")
 
-        for uf in files:
-            raw_bytes = await uf.read()
+        for fname, _mime, raw_bytes in file_list:
+            display_name = fname or "CSV"
             if len(raw_bytes) > MAX_UPLOAD_BYTES:
-                raise HTTPException(status_code=413, detail=f"{uf.filename or 'CSV'} exceeds 20 MB limit.")
+                raise HTTPException(status_code=413, detail=f"{display_name} exceeds 20 MB limit.")
             try:
                 text = raw_bytes.decode("utf-8-sig")
             except UnicodeDecodeError:
@@ -1251,7 +1398,7 @@ def create_spending_app(
             try:
                 parsed = parse_transactions_csv(text, account=account, categories=categories, rules=rules)
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=f"{uf.filename or 'CSV'}: {exc}") from exc
+                raise HTTPException(status_code=400, detail=f"{display_name}: {exc}") from exc
 
             if not force:
                 fmt = parsed["detected_format"]
@@ -1260,23 +1407,23 @@ def create_spending_app(
                 if fmt == "chase_checking" and (is_schwab_acct or acct_type == "credit_card"):
                     raise HTTPException(
                         status_code=409,
-                        detail=f"'{uf.filename or 'CSV'}' looks like a Chase Checking CSV, but Target Account is '{account['name']}'. Switch Target Account to a Chase Checking account first.",
+                        detail=f"'{display_name}' looks like a Chase Checking CSV, but Target Account is '{account['name']}'. Switch Target Account to a Chase Checking account first.",
                     )
                 if fmt == "chase_credit_card" and (is_schwab_acct or acct_type != "credit_card"):
                     raise HTTPException(
                         status_code=409,
-                        detail=f"'{uf.filename or 'CSV'}' looks like a Chase Credit Card CSV, but Target Account is '{account['name']}'. Switch Target Account to a Credit Card account first.",
+                        detail=f"'{display_name}' looks like a Chase Credit Card CSV, but Target Account is '{account['name']}'. Switch Target Account to a Credit Card account first.",
                     )
                 if fmt.startswith("schwab_") and (is_chase_acct or acct_type == "credit_card"):
                     raise HTTPException(
                         status_code=409,
-                        detail=f"'{uf.filename or 'CSV'}' looks like a Schwab CSV, but Target Account is '{account['name']}'. Switch Target Account to a Schwab account first.",
+                        detail=f"'{display_name}' looks like a Schwab CSV, but Target Account is '{account['name']}'. Switch Target Account to a Schwab account first.",
                     )
 
             imp = db.create_import_and_insert_transactions(
                 user["id"],
                 account_id=account["id"],
-                filename=uf.filename or "import.csv",
+                filename=fname or "import.csv",
                 detected_format=parsed["detected_format"],
                 rows_total=parsed["rows_total"],
                 rows_skipped=parsed["rows_skipped"],
@@ -1402,9 +1549,6 @@ def create_spending_app(
     @app.post("/api/transactions/extract-receipt")
     async def extract_receipt_transaction(
         request: Request,
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
-        scope: str = Form(default=""),
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         limits = cfg.effective_limits()
@@ -1413,14 +1557,16 @@ def create_spending_app(
             if used >= limits["member_monthly_token_limit"]:
                 raise HTTPException(status_code=429, detail="Monthly AI token quota reached.")
 
+        fields, uploaded = await _parse_form_or_json_request(request)
+        text = (fields.get("text") or [""])[0]
+        scope = (fields.get("scope") or [""])[0]
         clean_text = (text or "").strip()[:16000]
         raw_bytes: bytes | None = None
         mime_type = ""
         filename = ""
-        if file is not None:
-            raw_bytes = await file.read()
-            mime_type = file.content_type or ""
-            filename = file.filename or ""
+        file_entries = uploaded.get("file") or []
+        if file_entries:
+            filename, mime_type, raw_bytes = file_entries[0]
             if len(raw_bytes) > MAX_EXTRACT_BYTES:
                 raise HTTPException(
                     status_code=413,
@@ -2052,45 +2198,93 @@ def create_spending_app(
             user_settings=user_settings,
             portfolio_context=portfolio_ctx,
             client_context=body.context,
-            custom_prompt=load_custom_prompt(cfg.data_dir),
+            custom_prompt="",
         )
         model = cfg.resolve_auto_model(user["role"], workflow="chat")
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         turn_id = new_id("trn")
         active_tab = str((body.context or {}).get("active_tab") or "")
+        runner.prepare_workspace(ws_dir, user_role=user["role"], active_tab=active_tab)
 
         async def event_gen():
             sanitizer = StreamingProposalSanitizer("spending-proposal")
-            yield _sse("meta", {"thread_id": thread["id"], "thread_title": thread["title"], "user_message_id": user_msg["id"], "model": model})
-            async for ev in runner.run_turn(
-                scope_key=f"advisor:{user['id']}",
-                turn_id=turn_id,
-                user_id=user["id"],
-                user_role=user["role"],
-                workspace_dir=ws_dir,
-                prompt=prompt,
-                conversation_id=thread.get("agy_conversation_id") or "",
-                model=model,
-                effort=effort,
-                active_tab=active_tab,
-            ):
-                if ev["type"] == "delta":
+            streamed_clean = ""
+            yield _sse(
+                "meta",
+                {
+                    "thread_id": thread["id"],
+                    "thread_title": thread["title"],
+                    "user_message_id": user_msg["id"],
+                    "model": model,
+                },
+            )
+            use_legacy_run_turn = "run_turn" in getattr(runner, "__dict__", {})
+            if use_legacy_run_turn:
+                turn_stream = runner.run_turn(
+                    scope_key=f"advisor:{user['id']}",
+                    turn_id=turn_id,
+                    user_id=user["id"],
+                    user_role=user["role"],
+                    workspace_dir=ws_dir,
+                    prompt=prompt,
+                    conversation_id=thread.get("agy_conversation_id") or "",
+                    model=model,
+                    effort=effort,
+                    active_tab=active_tab,
+                )
+            else:
+                turn_stream = runner.stream_turn(
+                    scope_id=f"advisor:{user['id']}",
+                    turn_id=turn_id,
+                    user_id=user["id"],
+                    user_role=user["role"],
+                    workspace_dir=ws_dir,
+                    prompt=prompt,
+                    conversation_id=thread.get("agy_conversation_id") or "",
+                    model=model,
+                    effort=effort,
+                    active_tab=active_tab,
+                )
+
+            async for ev in turn_stream:
+                ev_type = ev.get("type")
+                if ev_type == "text_delta":
+                    chunk = str(ev.get("text") or "")
+                    if chunk:
+                        streamed_clean += chunk
+                        yield _sse("delta", {"content": streamed_clean, "text": chunk})
+                elif ev_type == "delta":
                     safe_content, prop_ev = sanitizer.feed_snapshot(ev.get("content") or "")
+                    streamed_clean = safe_content
                     yield _sse("delta", {"content": safe_content})
                     if prop_ev:
                         yield _sse("proposal_building", prop_ev)
-                elif ev["type"] == "done":
-                    raw_content = ev.get("content") or ""
+                elif ev_type in {"tool_start", "tool_end"}:
+                    step = dict(ev.get("step") or ev)
+                    yield _sse("step", step)
+                elif ev_type == "proposal_building":
+                    yield _sse("proposal_building", ev)
+                elif ev_type == "proposals":
+                    continue
+                elif ev_type == "done":
+                    raw_content = str(ev.get("raw_text") or ev.get("content") or "")
                     clean_content, parsed_props = extract_proposals_from_response(raw_content)
                     if ev.get("conversation_id"):
-                        db.update_chat_thread(user["id"], thread["id"], agy_conversation_id=ev["conversation_id"])
+                        db.update_chat_thread(
+                            user["id"],
+                            thread["id"],
+                            agy_conversation_id=ev["conversation_id"],
+                        )
                     asst_msg = db.add_chat_message(
                         user["id"],
                         thread["id"],
                         role="assistant",
                         content=clean_content,
                         steps=ev.get("steps") or [],
-                        context={"model": ev.get("model", model), "portfolio_connected": bool(portfolio_ctx.get("found"))},
+                        context={
+                            "model": ev.get("model", model),
+                            "portfolio_connected": bool(portfolio_ctx.get("found")),
+                        },
                     )
                     saved_props = [
                         db.create_chat_proposal(
@@ -2098,6 +2292,7 @@ def create_spending_app(
                             thread["id"],
                             asst_msg["id"],
                             proposal_type=p["proposal_type"],
+                            action=p.get("action") or p["proposal_type"],
                             title=p["title"],
                             summary=p["summary"],
                             payload=p["payload"],
@@ -2118,9 +2313,17 @@ def create_spending_app(
                         cached_tokens=int(usage.get("cached_tokens") or 0),
                         duration_seconds=float(ev.get("duration_seconds") or 0.0),
                     )
-                    yield _sse("done", {"message": asst_msg, "usage": usage})
+                    yield _sse(
+                        "done",
+                        {
+                            "message": asst_msg,
+                            "usage": usage,
+                            "model": ev.get("model") or model,
+                            "duration_seconds": float(ev.get("duration_seconds") or 0.0),
+                        },
+                    )
                 else:
-                    yield _sse(ev["type"], ev)
+                    yield _sse(str(ev_type or "status"), ev)
 
         return StreamingResponse(
             event_gen(),
@@ -2128,169 +2331,168 @@ def create_spending_app(
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
-    @app.post("/api/chat/proposals/{proposal_id}/apply")
-    def apply_chat_proposal(proposal_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        prop = db.get_chat_proposal(user["id"], proposal_id)
+    def _apply_proposal_for_user(user_id: str, proposal_id: str) -> dict[str, Any]:
+        prop = db.get_chat_proposal(user_id, proposal_id)
         if not prop:
             raise HTTPException(status_code=404, detail="Proposal not found.")
         if prop["status"] == "applied":
-            return {"proposal": prop, "detail": "Already applied."}
+            return {
+                "ok": True,
+                "proposal": prop,
+                "detail": "Already applied.",
+                "summary": "Already applied.",
+                "refresh_hints": [],
+            }
+        ctx = SpendingProposalContext(
+            db=db,
+            user_id=user_id,
+            reapply_rules_fn=_reapply_rules_to_user_transactions,
+        )
+        try:
+            res = proposal_registry.apply_one(prop, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, ProposalError):
+                raise HTTPException(status_code=cause.status_code, detail=str(cause)) from exc
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        norm = res["proposal"]
+        saved = db.update_proposal_state(
+            user_id,
+            proposal_id,
+            status=norm["status"],
+            applied_at=norm.get("applied_at") or "",
+            undo_payload=norm.get("undo_payload"),
+            meta=norm.get("meta") or {},
+        )
+        return {
+            "ok": True,
+            "proposal": saved or norm,
+            "detail": res["summary"],
+            "summary": res["summary"],
+            "refresh_hints": res.get("refresh_hints") or [],
+            "data": res.get("data") or {},
+        }
 
-        ptype = prop["proposal_type"]
-        payload = prop.get("payload") or {}
-        all_cats = db.list_categories(user["id"])
-        cat_by_slug = {c["slug"]: c for c in all_cats}
-        cat_by_name = {c["name"].strip().lower(): c for c in all_cats}
-        result_detail = ""
+    def _undo_proposal_for_user(user_id: str, proposal_id: str) -> dict[str, Any]:
+        prop = db.get_chat_proposal(user_id, proposal_id)
+        if not prop:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        ctx = SpendingProposalContext(
+            db=db,
+            user_id=user_id,
+            reapply_rules_fn=_reapply_rules_to_user_transactions,
+        )
+        try:
+            res = proposal_registry.undo_applied(prop, context=ctx)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        norm = res["proposal"]
+        saved = db.update_proposal_state(
+            user_id,
+            proposal_id,
+            status=norm["status"],
+            meta=norm.get("meta") or {},
+        )
+        return {
+            "ok": True,
+            "proposal": saved or norm,
+            "detail": res["summary"],
+            "summary": res["summary"],
+            "refresh_hints": res.get("refresh_hints") or [],
+        }
 
-        def _resolve_cat(ref: str) -> dict[str, Any] | None:
-            key = str(ref or "").strip()
-            if not key:
-                return None
-            return cat_by_slug.get(key) or cat_by_name.get(key.lower())
-
-        def _valid_hex_color(raw: Any, fallback: str = "#64748b") -> str:
-            s = str(raw or "").strip()
-            if len(s) == 7 and s.startswith("#") and all(ch in "0123456789abcdefABCDEF" for ch in s[1:]):
-                return s.lower()
-            return fallback
-
-        if ptype == "create_category":
-            name = str(payload.get("name") or "").strip()[:80]
-            if len(name) < 2:
-                raise HTTPException(status_code=400, detail="Proposal category name must be at least 2 characters.")
-            scope = "llc" if str(payload.get("entity_scope") or "").strip().lower() == "llc" else "personal"
-            req_slug = str(payload.get("slug") or "").strip()
-            existing = (
-                (cat_by_slug.get(req_slug) if req_slug else None)
-                or next((c for c in all_cats if c["entity_scope"] == scope and c["name"].strip().lower() == name.lower()), None)
-            )
-            if existing:
-                cat = existing
-                created_verb = f"Using existing category '{cat['name']}'"
-            else:
-                cat = db.create_category(
-                    user["id"],
-                    name=name,
-                    entity_scope=scope,
-                    color=_valid_hex_color(payload.get("color")),
-                    slug=req_slug,
-                )
-                created_verb = f"Created category '{cat['name']}'"
-
-            tx_ids = [str(x) for x in (payload.get("tx_ids") or []) if str(x).strip()]
-            mkeys = {str(x).strip().upper() for x in (payload.get("merchant_keys") or []) if str(x).strip()}
-            if mkeys:
-                all_txs = db.list_transactions(user["id"], limit=25000)
-                tx_ids.extend(t["id"] for t in all_txs if (t.get("merchant_key") or "").upper() in mkeys)
-            tx_ids = list(dict.fromkeys(tx_ids))
-            moved = 0
-            if tx_ids:
-                moved = db.bulk_update_transactions(
-                    user["id"],
-                    tx_ids,
-                    {"category_id": cat["id"], "entity_scope": scope, "triage_reviewed": True},
-                    mark_manual=True,
-                )
-            result_detail = f"{created_verb} and moved {moved} transaction(s)." if moved else f"{created_verb}."
-
-        elif ptype == "rename_category":
-            ref = str(payload.get("category_slug") or payload.get("old_name") or "").strip()
-            cat = _resolve_cat(ref)
-            if not cat:
-                raise HTTPException(status_code=404, detail=f"Category '{ref}' not found.")
-            new_name = str(payload.get("new_name") or payload.get("name") or "").strip()[:80]
-            if len(new_name) < 2:
-                raise HTTPException(status_code=400, detail="New category name must be at least 2 characters.")
-            cat_patch: dict[str, Any] = {"name": new_name}
-            if str(payload.get("color") or "").strip():
-                cat_patch["color"] = _valid_hex_color(payload.get("color"), fallback=cat.get("color") or "#64748b")
-            old_name = cat["name"]
-            db.update_category(user["id"], cat["id"], cat_patch)
-            result_detail = f"Renamed category '{old_name}' to '{new_name}'."
-
-        elif ptype == "create_rule":
-            pat = str(payload.get("pattern") or "").strip()
-            if len(pat) < 2 or is_generic_rule_pattern(pat):
-                raise HTTPException(status_code=400, detail=f"Proposal pattern '{pat}' is missing or too generic.")
-            req_slug = str(payload.get("category_slug") or "").strip()
-            cat = _resolve_cat(req_slug)
-            if req_slug and not cat:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Category '{req_slug}' does not exist yet — apply any 'Create Category' proposal first.",
-                )
-            db.upsert_rule(
-                user["id"],
-                pattern=pat,
-                match_type=str(payload.get("match_type") or "contains"),
-                account_scope=str(payload.get("account_scope") or "any"),
-                clean_merchant=str(payload.get("clean_merchant") or ""),
-                category_id=cat["id"] if cat else None,
-                flow_kind=str(payload.get("flow_kind") or ""),
-                entity_scope=str(payload.get("entity_scope") or ""),
-                is_one_off=payload.get("is_one_off"),
-                source="ai",
-            )
-            reapplied = _reapply_rules_to_user_transactions(db, user["id"]) if payload.get("apply_to_existing", True) else 0
-            result_detail = f"Saved rule for '{pat}' (updated {reapplied} existing transactions)."
-
-        elif ptype == "recategorize_transactions":
-            tx_ids = [str(x) for x in (payload.get("tx_ids") or []) if str(x).strip()]
-            mkeys = {str(x).strip().upper() for x in (payload.get("merchant_keys") or []) if str(x).strip()}
-            if mkeys:
-                all_txs = db.list_transactions(user["id"], limit=25000)
-                tx_ids.extend(t["id"] for t in all_txs if (t.get("merchant_key") or "").upper() in mkeys)
-            tx_ids = list(dict.fromkeys(tx_ids))
-            patch: dict[str, Any] = {"triage_reviewed": True}
-            if payload.get("category_slug"):
-                req_slug = str(payload["category_slug"]).strip()
-                cat = _resolve_cat(req_slug)
-                if not cat:
-                    raise HTTPException(
-                        status_code=400,
-                        detail=f"Category '{req_slug}' does not exist yet — apply any 'Create Category' proposal first.",
-                    )
-                patch["category_id"] = cat["id"]
-            if payload.get("flow_kind") in {"expense", "tax", "transfer", "income", "refund"}:
-                patch["flow_kind"] = payload["flow_kind"]
-            if payload.get("entity_scope") in {"personal", "llc"}:
-                patch["entity_scope"] = payload["entity_scope"]
-            if payload.get("is_one_off") is not None:
-                patch["is_one_off"] = bool(payload["is_one_off"])
-            if payload.get("memo"):
-                patch["memo"] = str(payload["memo"])
-            updated = db.bulk_update_transactions(user["id"], tx_ids, patch, mark_manual=True)
-            result_detail = f"Updated {updated} transaction(s)."
-
-        elif ptype == "flag_one_offs":
-            tx_ids = [str(x) for x in (payload.get("tx_ids") or []) if str(x).strip()]
-            patch = {"is_one_off": bool(payload.get("is_one_off", True))}
-            if payload.get("memo"):
-                patch["memo"] = str(payload["memo"])
-            updated = db.bulk_update_transactions(user["id"], tx_ids, patch, mark_manual=True)
-            result_detail = f"Flagged {updated} transaction(s)."
-
-        elif ptype == "update_life_notes":
-            cur = db.get_settings(user["id"]).get("life_notes") or ""
-            new_text = str(payload.get("notes") or "").strip()
-            mode = str(payload.get("mode") or "append").lower()
-            merged = new_text if (mode == "replace" or not cur.strip()) else f"{cur.rstrip()}\n\n{new_text}"
-            db.update_settings(user["id"], {"life_notes": merged})
-            result_detail = "Updated Life & Planning Notes."
-
-        else:
-            raise HTTPException(status_code=400, detail=f"Unsupported proposal type: {ptype}")
-
-        updated_prop = db.update_proposal_status(user["id"], proposal_id, "applied")
-        return {"proposal": updated_prop, "detail": result_detail}
+    @app.post("/api/chat/proposals/{proposal_id}/apply")
+    def apply_chat_proposal(proposal_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+        return _apply_proposal_for_user(user["id"], proposal_id)
 
     @app.post("/api/chat/proposals/{proposal_id}/dismiss")
     def dismiss_chat_proposal(proposal_id: str, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
         updated = db.update_proposal_status(user["id"], proposal_id, "dismissed")
         if not updated:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"proposal": updated}
+        return {"ok": True, "proposal": updated}
+
+    @app.post("/api/advisor/apply-proposal")
+    def advisor_apply_proposal(
+        body: ProposalApplyRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        pid = (body.proposal_id or body.id).strip()
+        if not pid:
+            raise HTTPException(status_code=400, detail="proposal_id is required.")
+        return _apply_proposal_for_user(user["id"], pid)
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def advisor_batch_apply_proposals(
+        body: ProposalBatchRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        results: list[dict[str, Any]] = []
+        applied_count = 0
+        failed_count = 0
+        refresh_hints: list[str] = []
+        for raw_pid in body.proposal_ids:
+            pid = str(raw_pid).strip()
+            if not pid:
+                continue
+            try:
+                res = _apply_proposal_for_user(user["id"], pid)
+                results.append(
+                    {
+                        "proposal_id": pid,
+                        "ok": True,
+                        "proposal": res["proposal"],
+                        "summary": res["summary"],
+                    }
+                )
+                applied_count += 1
+                for hint in res.get("refresh_hints") or []:
+                    if hint not in refresh_hints:
+                        refresh_hints.append(hint)
+            except HTTPException as exc:
+                failed_count += 1
+                results.append(
+                    {
+                        "proposal_id": pid,
+                        "ok": False,
+                        "status_code": exc.status_code,
+                        "detail": str(exc.detail),
+                    }
+                )
+        return {
+            "ok": failed_count == 0,
+            "applied_count": applied_count,
+            "failed_count": failed_count,
+            "results": results,
+            "refresh_hints": refresh_hints,
+        }
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def advisor_dismiss_proposals(
+        body: ProposalDismissRequest,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.append(body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="proposal_id or proposal_ids is required.")
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            updated = db.update_proposal_status(user["id"], pid, "dismissed")
+            if updated:
+                dismissed.append(updated)
+        if not dismissed:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        return {"ok": True, "dismissed": dismissed, "proposal": dismissed[0]}
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def advisor_undo_proposal(
+        proposal_id: str,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        return _undo_proposal_for_user(user["id"], proposal_id)
 
     # ── Sample Demo Data & Clear ──────────────────────────────────────────────
 

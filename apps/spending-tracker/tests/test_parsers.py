@@ -9,10 +9,10 @@ def _default_cats() -> list[dict]:
 
 
 def test_pii_scrubbing_and_merchant_normalization() -> None:
-    scrubbed = scrub_text("ORIG CO NAME:ACME LLC ACCT 123456789012 CALL 555-123-4567 a@b.com SSN 123-45-6789")
+    scrubbed = scrub_text("ORIG CO NAME:ACME LLC ACCT 123456789012 CALL 555-123-4567 a@example.com SSN 123-45-6789")
     assert "123-45-6789" not in scrubbed
     assert "555-123-4567" not in scrubbed
-    assert "a@b.com" not in scrubbed
+    assert "a@example.com" not in scrubbed
     assert "123456789012" not in scrubbed
     assert "****9012" in scrubbed
 

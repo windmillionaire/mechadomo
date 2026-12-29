@@ -10,25 +10,24 @@ import time
 import uuid
 from collections.abc import AsyncIterator
 from datetime import date, timedelta
+from email.parser import BytesParser
+from email.policy import default as email_default_policy
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 from fastapi import (
     Depends,
     FastAPI,
-    File,
-    Form,
     HTTPException,
     Query,
     Request,
     Response,
-    UploadFile,
 )
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
-from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from app.agent_runner import DockerAgyRunner
+from app.agent_runner import GivingAgentRunner
 from app.analytics import compute_overview
 from app.auth import (
     SESSION_COOKIE,
@@ -47,22 +46,196 @@ from app.extractor import (
     extract_pdf_text_local,
 )
 from app.parsers import parse_giving_csv
-from app.portfolio_bridge import fetch_portfolio_context
+from app.portfolio_bridge import build_bridge_hub, fetch_portfolio_context
 from app.prompts import (
-    StreamingProposalSanitizer,
     build_advisor_prompt,
     export_advisor_workspace,
-    extract_proposals_from_response,
 )
+from app.proposals import GivingProposalContext, build_proposal_registry
 from app.propublica import ProPublicaError, fetch_org_990, search_nonprofits
+from toolbox_core.agent_runner import format_sse_event
 from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
 from toolbox_core.bridges import verify_internal_bridge_request
 from toolbox_core.config import touch_activity
-from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.proposals import ProposalError, ProposalUndoExpiredError, normalize_proposal
+from toolbox_core.ui import (
+    mount_app_static,
+    mount_toolbox_ui,
+    sw_response,
+    toolbox_ui_head_tags,
+)
 
 logger = logging.getLogger("giving_planner.main")
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 _SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+
+_GIVING_SW_ROUTES_JS = r"""
+self.__TOOLBOX_SW__.cacheableApiPaths = [
+  "/api/bootstrap",
+  "/api/me",
+  "/api/overview",
+  "/api/orgs",
+  "/api/grants",
+  "/api/contributions",
+  "/api/causes",
+  "/api/slates"
+];
+self.__TOOLBOX_SW__.offlineHeader = "X-Giving-Offline-Cache";
+self.__TOOLBOX_SW__.offlineMessage = "Server asleep or offline; cached giving data unavailable.";
+self.__TOOLBOX_SW__.extraFetchHandler = function givingExtraFetch(event, helpers) {
+  const req = event.request;
+  if (req.method !== "GET") return false;
+  const url = new URL(req.url);
+  if (url.origin !== self.location.origin) return false;
+  const path = url.pathname;
+  const cfg = helpers.cfg;
+
+  if (path.startsWith("/orgs/")) {
+    event.respondWith(
+      (async function handleOrgRoute() {
+        const cache = await caches.open(cfg.shellCache);
+        try {
+          const resp = await helpers.fetchWithTimeout(req, cfg.shellTimeoutMs);
+          if (!helpers.isOriginUnavailable(resp) && resp.status === 200) {
+            cache.put("/", resp.clone());
+            return resp;
+          }
+        } catch {
+          // Offline or sleeping behind Wake Portal
+        }
+        const cached = (await cache.match("/")) || (await cache.match(req));
+        if (cached) return cached;
+        return fetch(req);
+      })()
+    );
+    return true;
+  }
+
+  if (path.startsWith("/api/orgs/") && path.split("/").length === 4) {
+    event.respondWith(
+      (async function handleOrgApi() {
+        const cache = await caches.open(cfg.dataCache);
+        try {
+          const resp = await helpers.fetchWithTimeout(req, cfg.apiTimeoutMs);
+          if (!helpers.isOriginUnavailable(resp) && resp.status === 200) {
+            cache.put(req, resp.clone());
+            return resp;
+          }
+          if (resp && (resp.status === 401 || resp.status === 403 || resp.status === 404)) {
+            return resp;
+          }
+        } catch {
+          // Offline or sleeping behind Wake Portal
+        }
+        const cached = await cache.match(req);
+        if (cached) {
+          const headers = new Headers(cached.headers);
+          headers.set(cfg.offlineHeader, "1");
+          return new Response(cached.body, {
+            status: cached.status,
+            statusText: cached.statusText,
+            headers: headers,
+          });
+        }
+        return new Response(
+          JSON.stringify({ detail: cfg.offlineMessage, offline: true }),
+          {
+            status: 503,
+            headers: {
+              "Content-Type": "application/json",
+              [cfg.offlineHeader]: "miss",
+            },
+          }
+        );
+      })()
+    );
+    return true;
+  }
+
+  return false;
+};
+""".strip()
+
+
+def _parse_bool_flag(raw: Any, default: bool = True) -> bool:
+    if isinstance(raw, bool):
+        return raw
+    if raw is None:
+        return default
+    val = str(raw).strip().lower()
+    if val in {"0", "false", "no", "off"}:
+        return False
+    if val in {"1", "true", "yes", "on"}:
+        return True
+    return default
+
+
+async def _parse_form_and_files(
+    request: Request,
+) -> tuple[dict[str, str], list[tuple[str, str, bytes, str]]]:
+    """Parse multipart/form-data, x-www-form-urlencoded, or JSON without requiring python-multipart."""
+    content_type = (request.headers.get("content-type") or "").lower()
+    fields: dict[str, str] = {}
+    files: list[tuple[str, str, bytes, str]] = []
+
+    if "application/json" in content_type or not content_type:
+        raw_body = await request.body()
+        if not raw_body.strip():
+            return fields, files
+        try:
+            obj = json.loads(raw_body.decode("utf-8"))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid JSON request body.") from exc
+        if not isinstance(obj, dict):
+            raise HTTPException(status_code=400, detail="Request body must be a JSON object.")
+        for k, v in obj.items():
+            if v is not None:
+                fields[str(k)] = v if isinstance(v, str) else json.dumps(v)
+        return fields, files
+
+    if "multipart/form-data" in content_type or "application/x-www-form-urlencoded" in content_type:
+        try:
+            form = await request.form()
+            for key, val in form.multi_items():
+                if hasattr(val, "read"):
+                    raw_bytes = await val.read()
+                    fname = str(getattr(val, "filename", "") or "")
+                    ctype = str(getattr(val, "content_type", "") or "")
+                    files.append((str(key), fname, raw_bytes, ctype))
+                else:
+                    fields[str(key)] = str(val)
+            return fields, files
+        except (RuntimeError, AssertionError) as exc:
+            if "python-multipart" not in str(exc):
+                raise HTTPException(status_code=400, detail="Could not parse form payload.") from exc
+
+        raw_body = await request.body()
+        if "multipart/form-data" in content_type:
+            raw_ct = request.headers.get("content-type") or ""
+            header_bytes = f"Content-Type: {raw_ct}\r\nMIME-Version: 1.0\r\n\r\n".encode("latin-1")
+            msg = BytesParser(policy=email_default_policy).parsebytes(header_bytes + raw_body)
+            if msg.is_multipart():
+                for part in msg.iter_parts():
+                    disp_name = str(part.get_param("name", header="content-disposition") or "").strip()
+                    part_filename = part.get_filename() or ""
+                    payload = part.get_payload(decode=True) or b""
+                    if part_filename or disp_name in {"file", "files", "image", "media"}:
+                        ctype = part.get_content_type() or ""
+                        files.append((disp_name or "file", part_filename, payload, ctype))
+                    elif disp_name:
+                        fields[disp_name] = payload.decode("utf-8", errors="replace")
+            return fields, files
+
+        parsed = parse_qs(raw_body.decode("utf-8", errors="replace"), keep_blank_values=True)
+        for k, vals in parsed.items():
+            fields[str(k)] = vals[0] if vals else ""
+        return fields, files
+
+    raise HTTPException(
+        status_code=415,
+        detail="Unsupported Content-Type. Send multipart/form-data, form-urlencoded, or application/json.",
+    )
 
 
 # ── Pydantic Request Schemas ─────────────────────────────────────────────────
@@ -234,6 +407,27 @@ class AdvisorMessageRequest(BaseModel):
     client_context: dict[str, Any] | None = None
 
 
+class ApplyProposalPayload(BaseModel):
+    proposal_id: str = ""
+    id: str = ""
+    action: str = ""
+    proposal_type: str = ""
+    title: str = ""
+    summary: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class BatchApplyProposalsPayload(BaseModel):
+    proposal_ids: list[str] = Field(default_factory=list)
+    proposals: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class DismissProposalsPayload(BaseModel):
+    proposal_id: str = ""
+    proposal_ids: list[str] = Field(default_factory=list)
+    reason: str = ""
+
+
 def _touch_activity(settings: Settings) -> None:
     touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
@@ -253,14 +447,21 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     signer = TokenSigner(cfg.app_secret_key)
-    runner = DockerAgyRunner(cfg)
+    proposal_registry = build_proposal_registry()
+    bridge_hub = build_bridge_hub(cfg)
+    runner = GivingAgentRunner(cfg, proposal_registry=proposal_registry, bridge_hub=bridge_hub)
+    applied_proposals_cache: dict[tuple[str, str], dict[str, Any]] = {}
 
     app = FastAPI(title="Giving Planner", docs_url=None, redoc_url=None)
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = runner
+    app.state.proposal_registry = proposal_registry
+    app.state.bridge_hub = bridge_hub
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.giving_origin,))
+    mount_toolbox_ui(app)
+    static_url = mount_app_static(app, STATIC_DIR)
 
     def _public_boot_config() -> dict[str, Any]:
         return {
@@ -383,23 +584,35 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(STATIC_DIR / "manifest.json", media_type="application/manifest+json")
 
     @app.get("/sw.js")
-    def service_worker() -> FileResponse:
-        return FileResponse(
-            STATIC_DIR / "sw.js",
-            media_type="application/javascript",
-            headers={"Cache-Control": "no-store"},
+    def service_worker() -> Response:
+        return sw_response(
+            "giving",
+            app_static_dir=STATIC_DIR,
+            extra_precache=[
+                "/",
+                "/manifest.json",
+                "/static/icon.svg",
+                static_url("styles.css"),
+                static_url("charts.js"),
+                static_url("app.js"),
+            ],
+            extra_routes_js=_GIVING_SW_ROUTES_JS,
         )
 
     @app.get("/", response_class=HTMLResponse)
     @app.get("/orgs/{org_id}", response_class=HTMLResponse)
     def index_page(org_id: str = "") -> HTMLResponse:
         _ = org_id
-        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        html_src = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        head_tags = toolbox_ui_head_tags("giving", include_advisor=True, include_importmap=True)
         boot_json = json.dumps(_public_boot_config()).replace("</", "<\\/")
-        rendered = html.replace("__BOOT_CONFIG_JSON__", boot_json)
+        rendered = (
+            html_src.replace("<!-- TOOLBOX_UI_HEAD -->", head_tags)
+            .replace('href="/static/styles.css"', f'href="{static_url("styles.css")}"')
+            .replace('src="/static/app.js"', f'src="{static_url("app.js")}"')
+            .replace("__BOOT_CONFIG_JSON__", boot_json)
+        )
         return HTMLResponse(content=rendered, headers={"Cache-Control": "no-store"})
-
-    app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     # ── Internal Bridge (for future lightweight Tax app) ─────────────────────
 
@@ -451,6 +664,34 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     def public_config() -> dict[str, Any]:
         return _public_boot_config()
 
+    def _user_capabilities(_user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "advisor": True,
+            "propublica_990": True,
+            "gemini_extract": bool(cfg.gemini_api_key),
+            "portfolio_bridge": bool(cfg.portfolio_bridge_url and cfg.portfolio_bridge_token),
+        }
+
+    def _user_bootstrap_extra(user: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "settings": db.get_user_settings(user["id"]),
+            "usage": db.get_monthly_usage(user["id"]),
+            "limits": cfg.effective_limits(),
+        }
+
+    def _bootstrap_for_user(user: dict[str, Any]) -> dict[str, Any]:
+        return build_bootstrap_payload(
+            "giving",
+            user["email"],
+            is_admin=(str(user.get("role") or "") == "admin"),
+            user_name=str(user.get("name") or ""),
+            user_role=str(user.get("role") or "member"),
+            user_extra={"id": user["id"], "picture": user.get("picture", "")},
+            suite=_suite_for_user(user),
+            capabilities=_user_capabilities(user),
+            extra=_user_bootstrap_extra(user),
+        )
+
     @app.post("/api/auth/google")
     def auth_google(body: GoogleAuthRequest, response: Response) -> dict[str, Any]:
         try:
@@ -465,7 +706,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         )
         _set_session_cookie(response, user)
         _touch_activity(cfg)
-        return {"user": user, "suite": _suite_for_user(user)}
+        return _bootstrap_for_user(user)
 
     @app.post("/api/auth/dev-login")
     def auth_dev_login(response: Response) -> dict[str, Any]:
@@ -479,23 +720,25 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         )
         _set_session_cookie(response, user)
         _touch_activity(cfg)
-        return {"user": user, "suite": _suite_for_user(user)}
+        return _bootstrap_for_user(user)
 
     @app.post("/api/auth/logout")
     def auth_logout(response: Response) -> dict[str, bool]:
         response.delete_cookie(key=SESSION_COOKIE, path="/")
         return {"ok": True}
 
-    @app.get("/api/me")
-    def api_me(user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-        usage = db.get_monthly_usage(user["id"])
-        return {
-            "user": user,
-            "suite": _suite_for_user(user),
-            "settings": db.get_user_settings(user["id"]),
-            "usage": usage,
-            "limits": cfg.effective_limits(),
-        }
+    register_bootstrap_routes(
+        app,
+        app_key="giving",
+        get_current_user=get_current_user,
+        capabilities=_user_capabilities,
+        extra_builder=_user_bootstrap_extra,
+        suite_builder=_suite_for_user,
+        also_auth_me=True,
+        allowlist_file=cfg.allowlist_file,
+        wake_origin=cfg.wake_origin,
+        base_domain=cfg.base_domain,
+    )
 
     # ── Overview, Settings, Sample & Export ──────────────────────────────────
 
@@ -633,25 +876,24 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/orgs/extract")
     async def api_extract_org(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
-        lookup_propublica: bool = Form(default=True),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        clean_text = (text or "").strip()[:16000]
+        fields, uploaded_files = await _parse_form_and_files(request)
+        clean_text = (fields.get("text") or "").strip()[:16000]
+        lookup_propublica = _parse_bool_flag(fields.get("lookup_propublica"), default=True)
         raw: bytes | None = None
         mime_type = ""
         filename = ""
-        if file is not None:
-            raw = await file.read()
-            mime_type = file.content_type or ""
-            filename = file.filename or ""
-            if len(raw) > MAX_EXTRACT_BYTES:
+        if uploaded_files:
+            _, filename, raw_bytes, mime_type = uploaded_files[0]
+            if len(raw_bytes) > MAX_EXTRACT_BYTES:
                 raise HTTPException(status_code=413, detail="File exceeds 12 MiB limit.")
-            if not raw:
+            if not raw_bytes:
                 if not clean_text:
                     raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-                raw = None
+            else:
+                raw = raw_bytes
 
         if raw is None and not clean_text:
             raise HTTPException(
@@ -885,26 +1127,29 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/orgs/{org_id}/documents", status_code=201)
     async def api_upload_org_doc(
         org_id: str,
-        file: UploadFile = File(...),
-        doc_kind: str = Form(default="impact_report"),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
         org = db.get_org(user["id"], org_id)
         if not org:
             raise HTTPException(status_code=404, detail="Organization not found.")
-        raw = await file.read()
+        fields, uploaded_files = await _parse_form_and_files(request)
+        doc_kind = fields.get("doc_kind") or "impact_report"
+        if not uploaded_files:
+            raise HTTPException(status_code=400, detail="Uploaded document is required.")
+        _, raw_fname, raw, raw_mime = uploaded_files[0]
         if not raw:
             raise HTTPException(status_code=400, detail="Uploaded document is empty.")
         if len(raw) > 20 * 1024 * 1024:
             raise HTTPException(status_code=413, detail="Document exceeds 20 MiB limit.")
 
-        orig_name = Path(file.filename or "report.pdf").name
+        orig_name = Path(raw_fname or "report.pdf").name
         safe_name = _SAFE_FILENAME_RE.sub("_", orig_name)[:120] or "report.pdf"
         docs_dir = cfg.user_org_docs_dir(user["id"])
         stored = docs_dir / f"{uuid.uuid4().hex[:8]}_{safe_name}"
         stored.write_bytes(raw)
 
-        mime = (file.content_type or "application/pdf").split(";")[0].strip().lower()
+        mime = (raw_mime or "application/pdf").split(";")[0].strip().lower()
         if mime == "application/pdf" or safe_name.lower().endswith(".pdf"):
             extracted = extract_pdf_text_local(raw)
         elif mime.startswith("text/") or safe_name.lower().endswith((".txt", ".md")):
@@ -957,11 +1202,13 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/import/preview")
     async def api_import_preview(
-        files: list[UploadFile] = File(...),
-        column_map: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        cmap = _parse_column_map(column_map)
+        fields, uploaded_files = await _parse_form_and_files(request)
+        if not uploaded_files:
+            raise HTTPException(status_code=400, detail="Provide at least one CSV file to preview.")
+        cmap = _parse_column_map(fields.get("column_map") or "")
         existing_g_fps = db.existing_grant_fingerprints(user["id"])
         existing_c_fps = db.existing_contribution_fingerprints(user["id"])
         existing_orgs = db.list_orgs(user["id"])
@@ -969,15 +1216,15 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         known_keys = {o["canonical_key"] for o in existing_orgs}
 
         previews: list[dict[str, Any]] = []
-        for f in files[:10]:
-            raw = await f.read()
+        for _, raw_fname, raw, _ in uploaded_files[:10]:
+            fname = raw_fname or "upload.csv"
             if not raw:
                 continue
             text = raw.decode("utf-8-sig", errors="replace")
             try:
-                parsed = parse_giving_csv(text, filename=f.filename or "upload.csv", column_map=cmap)
+                parsed = parse_giving_csv(text, filename=fname, column_map=cmap)
             except ValueError as exc:
-                previews.append({"filename": f.filename or "upload.csv", "error": str(exc)})
+                previews.append({"filename": fname, "error": str(exc)})
                 continue
 
             new_grants = [g for g in parsed["grants"] if g["fingerprint"] not in existing_g_fps]
@@ -1033,7 +1280,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
             previews.append(
                 {
-                    "filename": f.filename or "upload.csv",
+                    "filename": fname,
                     "detected_format": parsed["detected_format"],
                     "needs_mapping": parsed.get("needs_mapping", False),
                     "headers": parsed.get("headers", []),
@@ -1057,11 +1304,13 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/import/commit")
     async def api_import_commit(
-        files: list[UploadFile] = File(...),
-        column_map: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        cmap = _parse_column_map(column_map)
+        fields, uploaded_files = await _parse_form_and_files(request)
+        if not uploaded_files:
+            raise HTTPException(status_code=400, detail="Provide at least one CSV file to import.")
+        cmap = _parse_column_map(fields.get("column_map") or "")
         uid = user["id"]
         # Clear sample flag once real data is imported
         if db.get_user_settings(uid).get("is_sample_data"):
@@ -1072,9 +1321,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         results: list[dict[str, Any]] = []
         created_org_ids: list[str] = []
 
-        for f in files[:10]:
-            fname = f.filename or "upload.csv"
-            raw = await f.read()
+        for _, raw_fname, raw, _ in uploaded_files[:10]:
+            fname = raw_fname or "upload.csv"
             if not raw:
                 continue
             text = raw.decode("utf-8-sig", errors="replace")
@@ -1233,25 +1481,24 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
 
     @app.post("/api/extract-receipt")
     async def api_extract_receipt(
-        file: UploadFile | None = File(default=None),
-        text: str = Form(default=""),
-        entry_kind: str = Form(default=""),
+        request: Request,
         user: dict[str, Any] = Depends(get_current_user),
     ) -> dict[str, Any]:
-        clean_text = (text or "").strip()[:16000]
+        fields, uploaded_files = await _parse_form_and_files(request)
+        clean_text = (fields.get("text") or "").strip()[:16000]
+        entry_kind = (fields.get("entry_kind") or "").strip().lower()
         raw: bytes | None = None
         mime_type = ""
         filename = ""
-        if file is not None:
-            raw = await file.read()
-            mime_type = file.content_type or ""
-            filename = file.filename or ""
-            if len(raw) > MAX_EXTRACT_BYTES:
+        if uploaded_files:
+            _, filename, raw_bytes, mime_type = uploaded_files[0]
+            if len(raw_bytes) > MAX_EXTRACT_BYTES:
                 raise HTTPException(status_code=413, detail="File exceeds 12 MiB limit.")
-            if not raw:
+            if not raw_bytes:
                 if not clean_text:
                     raise HTTPException(status_code=400, detail="Uploaded file is empty.")
-                raw = None
+            else:
+                raw = raw_bytes
 
         if raw is None and not clean_text:
             raise HTTPException(
@@ -1267,7 +1514,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                 text=clean_text,
                 mime_type=mime_type,
                 filename=filename,
-                default_entry_kind=entry_kind.strip().lower(),
+                default_entry_kind=entry_kind,
             )
         except ExtractionError as exc:
             raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
@@ -1461,201 +1708,29 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
         except ValueError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    # ── AI Giving Advisor (SSE + Zero-Leak Proposals) ────────────────────────
+    # ── AI Giving Advisor (Shared ToolboxAgentRunner + Canonical Proposals v1) ──
 
-    def _apply_proposal(user_id: str, prop: dict[str, Any]) -> str:
-        ptype = prop.get("proposal_type", "")
-        payload = prop.get("payload") or {}
-        causes = db.list_causes(user_id)
-        cause_by_slug = {c["slug"]: c["id"] for c in causes}
+    def _remember_proposal(user_id: str, proposal: dict[str, Any]) -> None:
+        pid = str(proposal.get("id") or "")
+        if not pid:
+            return
+        stored = dict(proposal)
+        stored.setdefault("proposal_type", stored.get("action", ""))
+        db.replace_proposal(user_id, pid, stored)
+        applied_proposals_cache[(user_id, pid)] = stored
+        if len(applied_proposals_cache) > 400:
+            oldest_key = next(iter(applied_proposals_cache))
+            applied_proposals_cache.pop(oldest_key, None)
 
-        if ptype == "upsert_org_audit":
-            oid = str(payload.get("org_id") or "").strip()
-            org = db.get_org(user_id, oid) if oid else None
-            if not org and payload.get("org_name"):
-                org, _ = db.find_or_create_org(
-                    user_id,
-                    name=str(payload["org_name"]),
-                    ein=str(payload.get("ein") or ""),
-                    cause_bucket_id=cause_by_slug.get(str(payload.get("cause_slug") or "")),
-                )
-            if not org:
-                raise ValueError("Target organization not found.")
-            org_updates: dict[str, Any] = {}
-            if payload.get("ein"):
-                org_updates["ein"] = payload["ein"]
-            c_slug = str(payload.get("cause_slug") or "").strip()
-            if c_slug and c_slug in cause_by_slug:
-                org_updates["cause_bucket_id"] = cause_by_slug[c_slug]
-            if org_updates:
-                db.update_org(user_id, org["id"], org_updates)
-            db.add_org_audit(
-                user_id,
-                org["id"],
-                verdict=str(payload.get("verdict") or "keep"),
-                score_evidence=payload.get("score_evidence"),
-                score_cost_effectiveness=payload.get("score_cost_effectiveness"),
-                score_room_for_funding=payload.get("score_room_for_funding"),
-                score_transparency=payload.get("score_transparency"),
-                score_alignment=payload.get("score_alignment"),
-                external_ratings=payload.get("external_ratings") if isinstance(payload.get("external_ratings"), dict) else {},
-                rationale_md=str(payload.get("rationale_md") or ""),
-                created_by="advisor",
-            )
-            return f"Saved audit for {org['name']} (verdict: {payload.get('verdict', 'keep')})."
-
-        if ptype == "add_candidate_org":
-            nm = str(payload.get("name") or "").strip()
-            if not nm:
-                raise ValueError("Candidate organization name is required.")
-            c_slug = str(payload.get("cause_slug") or "").strip()
-            org, created = db.find_or_create_org(
-                user_id,
-                name=nm,
-                ein=str(payload.get("ein") or ""),
-                cause_bucket_id=cause_by_slug.get(c_slug),
-                status=str(payload.get("status") or "candidate"),
-                verdict=str(payload.get("verdict") or "unreviewed"),
-                website=str(payload.get("website") or ""),
-                summary_notes=str(payload.get("summary_notes") or ""),
-            )
-            return f"{'Added' if created else 'Updated'} {org['name']} in roster."
-
-        if ptype == "propose_grant_slate":
-            items_in = payload.get("items") or []
-            resolved_items = []
-            for it in items_in:
-                if not isinstance(it, dict):
-                    continue
-                oid = str(it.get("org_id") or "").strip()
-                if not oid or not db.get_org(user_id, oid):
-                    nm = str(it.get("org_name") or "").strip()
-                    if not nm:
-                        continue
-                    org, _ = db.find_or_create_org(user_id, name=nm, status="active")
-                    oid = org["id"]
-                amt = float(it.get("amount_usd") or 0.0)
-                if amt <= 0:
-                    continue
-                resolved_items.append(
-                    {
-                        "org_id": oid,
-                        "amount_usd": amt,
-                        "designation": str(it.get("designation") or ""),
-                        "rationale": str(it.get("rationale") or ""),
-                    }
-                )
-            if not resolved_items:
-                raise ValueError("Grant slate proposal contains no valid items.")
-            slate = db.create_or_replace_slate(
-                user_id,
-                title=str(payload.get("title") or "AI Draft Grant Slate"),
-                target_budget_usd=float(
-                    payload.get("target_budget_usd")
-                    or sum(i["amount_usd"] for i in resolved_items)
-                ),
-                notes=str(payload.get("notes") or ""),
-                items=resolved_items,
-            )
-            return f"Created draft slate '{slate['title']}' (${slate['total_planned_usd']:,.0f} across {len(resolved_items)} orgs)."
-
-        if ptype == "update_cause_targets":
-            palette = ["#4a6318", "#11645c", "#1e663b", "#1e4e79", "#a84624", "#7d2e5c", "#8f510c", "#4a3b96"]
-            updated_cnt = 0
-            deleted_cnt = 0
-            assigned_cnt = 0
-            for c_item in payload.get("causes") or []:
-                if not isinstance(c_item, dict):
-                    continue
-                slug = str(c_item.get("slug") or "").strip()
-                if slug in cause_by_slug:
-                    upd: dict[str, Any] = {}
-                    if c_item.get("target_pct") is not None:
-                        upd["target_pct"] = float(c_item["target_pct"])
-                    if c_item.get("name"):
-                        upd["name"] = str(c_item["name"])
-                    if c_item.get("color"):
-                        upd["color"] = str(c_item["color"])
-                    if c_item.get("description") is not None:
-                        upd["description"] = str(c_item["description"])
-                    db.update_cause(user_id, cause_by_slug[slug], upd)
-                    updated_cnt += 1
-                elif c_item.get("name"):
-                    color = str(c_item.get("color") or palette[len(cause_by_slug) % len(palette)])
-                    created = db.create_cause(
-                        user_id,
-                        name=str(c_item["name"]),
-                        target_pct=float(c_item.get("target_pct") or 0.0),
-                        color=color,
-                        description=str(c_item.get("description") or ""),
-                        slug=slug,
-                    )
-                    cause_by_slug[created["slug"]] = created["id"]
-                    updated_cnt += 1
-
-            for del_slug in payload.get("delete_slugs") or []:
-                ds = str(del_slug or "").strip()
-                if ds and ds in cause_by_slug:
-                    if db.delete_cause(user_id, cause_by_slug[ds]):
-                        cause_by_slug.pop(ds, None)
-                        deleted_cnt += 1
-
-            if payload.get("assignments"):
-                all_orgs = db.list_orgs(user_id)
-                org_by_key = {o["canonical_key"]: o["id"] for o in all_orgs}
-                for a in payload.get("assignments") or []:
-                    if not isinstance(a, dict):
-                        continue
-                    oid = str(a.get("org_id") or "").strip()
-                    if not oid and a.get("org_name"):
-                        oid = org_by_key.get(normalize_org_key(str(a["org_name"])), "")
-                    slug = str(a.get("cause_slug") or "").strip()
-                    if oid and slug in cause_by_slug:
-                        if db.update_org(user_id, oid, {"cause_bucket_id": cause_by_slug[slug]}):
-                            assigned_cnt += 1
-
-            parts = [f"Updated {updated_cnt} cause bucket(s)"]
-            if deleted_cnt:
-                parts.append(f"removed {deleted_cnt}")
-            if assigned_cnt:
-                parts.append(f"assigned {assigned_cnt} org(s)")
-            return ", ".join(parts) + "."
-
-        if ptype == "assign_org_causes":
-            cnt = 0
-            all_orgs = db.list_orgs(user_id)
-            org_by_key = {o["canonical_key"]: o["id"] for o in all_orgs}
-            for a in payload.get("assignments") or []:
-                if not isinstance(a, dict):
-                    continue
-                oid = str(a.get("org_id") or "").strip()
-                if not oid and a.get("org_name"):
-                    oid = org_by_key.get(normalize_org_key(str(a["org_name"])), "")
-                slug = str(a.get("cause_slug") or "").strip()
-                if slug and slug not in cause_by_slug and a.get("cause_name"):
-                    created = db.create_cause(user_id, name=str(a["cause_name"]), target_pct=0.0, slug=slug)
-                    cause_by_slug[created["slug"]] = created["id"]
-                if oid and slug in cause_by_slug:
-                    if db.update_org(user_id, oid, {"cause_bucket_id": cause_by_slug[slug]}):
-                        cnt += 1
-            return f"Assigned cause bucket for {cnt} organization(s)."
-
-        if ptype == "update_giving_thesis":
-            cur = db.get_user_settings(user_id)
-            mode = str(payload.get("mode") or "append").lower()
-            new_txt = str(payload.get("thesis_notes") or "").strip()
-            upd: dict[str, Any] = {}
-            if new_txt:
-                if mode == "replace" or not (cur.get("thesis_notes") or "").strip():
-                    upd["thesis_notes"] = new_txt
-                else:
-                    upd["thesis_notes"] = cur["thesis_notes"].rstrip() + "\n" + new_txt
-            if payload.get("annual_giving_target_usd") is not None:
-                upd["annual_giving_target_usd"] = max(0.0, float(payload["annual_giving_target_usd"]))
-            db.update_user_settings(user_id, upd)
-            return "Updated Giving Thesis & targets."
-
-        raise ValueError(f"Unsupported proposal type: {ptype}")
+    def _load_proposal_for_user(user_id: str, proposal_id: str) -> dict[str, Any] | None:
+        pid = (proposal_id or "").strip()
+        if not pid:
+            return None
+        found = db.find_proposal(user_id, pid)
+        if found is not None:
+            return dict(found[1])
+        cached = applied_proposals_cache.get((user_id, pid))
+        return dict(cached) if cached is not None else None
 
     @app.get("/api/advisor/threads")
     def api_list_threads(user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, Any]]:
@@ -1691,26 +1766,177 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
     def api_apply_proposal(
         proposal_id: str, user: dict[str, Any] = Depends(get_current_user)
     ) -> dict[str, Any]:
-        found = db.find_proposal(user["id"], proposal_id)
-        if not found:
+        stored = _load_proposal_for_user(user["id"], proposal_id)
+        if stored is None:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        _, prop = found
-        if prop.get("status") == "applied":
-            return {"ok": True, "already_applied": True, "note": prop.get("result_note", "Already applied.")}
+        if stored.get("status") == "applied":
+            note = str((stored.get("meta") or {}).get("result_summary") or stored.get("result_note") or "Already applied.")
+            return {"ok": True, "already_applied": True, "note": note, "summary": note, "proposal": stored}
+        ctx = GivingProposalContext(user_id=user["id"], db=db)
         try:
-            note = _apply_proposal(user["id"], prop)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        db.set_proposal_status(user["id"], proposal_id, "applied", note)
-        return {"ok": True, "note": note}
+            res = proposal_registry.apply_one(stored, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        applied_prop = res["proposal"]
+        note = str(res.get("summary") or "")
+        applied_prop["result_note"] = note
+        _remember_proposal(user["id"], applied_prop)
+        return {
+            "ok": True,
+            "note": note,
+            "summary": note,
+            "proposal": applied_prop,
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
+
+    @app.post("/api/advisor/apply-proposal")
+    def api_apply_proposal_envelope(
+        body: ApplyProposalPayload,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        lookup_id = (body.proposal_id or body.id or "").strip()
+        stored = _load_proposal_for_user(user["id"], lookup_id) if lookup_id else None
+        if stored is not None:
+            envelope = stored
+        else:
+            raw: dict[str, Any] = {
+                "action": (body.action or body.proposal_type).strip(),
+                "payload": body.payload or {},
+            }
+            if lookup_id:
+                raw["id"] = lookup_id
+            if body.title.strip():
+                raw["title"] = body.title.strip()
+            if body.summary.strip():
+                raw["summary"] = body.summary.strip()
+            try:
+                envelope = normalize_proposal(raw)
+            except ProposalError as exc:
+                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        ctx = GivingProposalContext(user_id=user["id"], db=db)
+        try:
+            res = proposal_registry.apply_one(envelope, context=ctx, raise_on_error=True)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+
+        applied_prop = res["proposal"]
+        note = str(res.get("summary") or "")
+        applied_prop["result_note"] = note
+        _remember_proposal(user["id"], applied_prop)
+        return {
+            "ok": True,
+            "note": note,
+            "summary": note,
+            "proposal": applied_prop,
+            "undoable": bool(res.get("undoable")),
+            "undo_window_seconds": float(res.get("undo_window_seconds") or 0.0),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
+
+    @app.post("/api/advisor/proposals/batch-apply")
+    def api_batch_apply_proposals(
+        body: BatchApplyProposalsPayload,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        targets: list[dict[str, Any]] = []
+        seen_ids: set[str] = set()
+        for pid in body.proposal_ids:
+            clean_pid = str(pid or "").strip()
+            if not clean_pid or clean_pid in seen_ids:
+                continue
+            found = _load_proposal_for_user(user["id"], clean_pid)
+            if found is not None:
+                targets.append(found)
+                seen_ids.add(clean_pid)
+        for raw_prop in body.proposals:
+            if not isinstance(raw_prop, dict):
+                continue
+            pid = str(raw_prop.get("id") or "").strip()
+            if pid and pid in seen_ids:
+                continue
+            stored = _load_proposal_for_user(user["id"], pid) if pid else None
+            targets.append(stored if stored is not None else raw_prop)
+            if pid:
+                seen_ids.add(pid)
+        if not targets:
+            raise HTTPException(status_code=400, detail="No proposals provided to apply.")
+
+        ctx = GivingProposalContext(user_id=user["id"], db=db)
+        batch_res = proposal_registry.apply_batch(targets, context=ctx)
+        for prop in batch_res.get("applied") or []:
+            _remember_proposal(user["id"], prop)
+        for prop in batch_res.get("failed") or []:
+            if isinstance(prop, dict) and prop.get("id"):
+                _remember_proposal(user["id"], prop)
+        return batch_res
+
+    @app.post("/api/advisor/proposals/dismiss")
+    def api_dismiss_proposals_batch(
+        body: DismissProposalsPayload,
+        user: dict[str, Any] = Depends(get_current_user),
+    ) -> dict[str, Any]:
+        ids = [str(pid).strip() for pid in body.proposal_ids if str(pid).strip()]
+        if body.proposal_id.strip():
+            ids.insert(0, body.proposal_id.strip())
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            raise HTTPException(status_code=400, detail="No proposal_id provided to dismiss.")
+        dismissed: list[dict[str, Any]] = []
+        for pid in ids:
+            stored = _load_proposal_for_user(user["id"], pid)
+            if stored is None or stored.get("status") != "pending":
+                continue
+            res = proposal_registry.dismiss_one(stored, reason=body.reason)
+            updated = res["proposal"]
+            _remember_proposal(user["id"], updated)
+            dismissed.append(updated)
+        return {"ok": True, "dismissed": dismissed, "count": len(dismissed)}
 
     @app.post("/api/advisor/proposals/{proposal_id}/dismiss")
     def api_dismiss_proposal(
         proposal_id: str, user: dict[str, Any] = Depends(get_current_user)
-    ) -> dict[str, bool]:
-        if not db.set_proposal_status(user["id"], proposal_id, "dismissed"):
+    ) -> dict[str, Any]:
+        stored = _load_proposal_for_user(user["id"], proposal_id)
+        if stored is None:
             raise HTTPException(status_code=404, detail="Proposal not found.")
-        return {"ok": True}
+        if stored.get("status") == "dismissed":
+            return {"ok": True, "proposal": stored}
+        try:
+            res = proposal_registry.dismiss_one(stored)
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        updated = res["proposal"]
+        _remember_proposal(user["id"], updated)
+        return {"ok": True, "proposal": updated}
+
+    @app.post("/api/advisor/proposals/{proposal_id}/undo")
+    def api_undo_proposal(
+        proposal_id: str, user: dict[str, Any] = Depends(get_current_user)
+    ) -> dict[str, Any]:
+        stored = _load_proposal_for_user(user["id"], proposal_id)
+        if stored is None:
+            raise HTTPException(status_code=404, detail="Proposal not found.")
+        ctx = GivingProposalContext(user_id=user["id"], db=db)
+        try:
+            res = proposal_registry.undo_applied(stored, context=ctx)
+        except ProposalUndoExpiredError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ProposalError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+        updated = res["proposal"]
+        _remember_proposal(user["id"], updated)
+        return {
+            "ok": True,
+            "proposal": updated,
+            "summary": res.get("summary", ""),
+            "refresh_hints": list(res.get("refresh_hints") or []),
+            "data": dict(res.get("data") or {}),
+        }
 
     @app.post("/api/advisor/threads/{thread_id}/messages")
     async def api_send_advisor_message(
@@ -1772,6 +1998,7 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             portfolio_context=p_ctx,
         )
 
+        # ToolboxAgentRunner automatically injects data/custom_prompt.md & toolbox-feedback
         prompt = build_advisor_prompt(
             user_message=user_msg,
             overview=ov,
@@ -1779,45 +2006,37 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
             settings=user_settings,
             portfolio_context=p_ctx,
             client_context=body.client_context,
-            custom_prompt=load_custom_prompt(cfg.data_dir),
         )
         model, effort = cfg.effective_models_for_role(user["role"])
         turn_id = uuid.uuid4().hex[:10]
         active_tab = str((body.client_context or {}).get("active_tab") or "")
-
-        def _sse(event_name: str, data: dict[str, Any]) -> str:
-            return f"event: {event_name}\ndata: {json.dumps(data)}\n\n"
+        bridges_manifest = bridge_hub.manifest_summary({"portfolio": p_ctx} if p_ctx else None)
 
         async def _stream() -> AsyncIterator[str]:
-            sanitizer = StreamingProposalSanitizer("giving-proposal")
-            yield _sse("start", {"thread_id": thread_id, "model": model, "effort": effort})
             try:
-                async for ev in runner.run_turn(
-                    scope_key=uid,
+                async for ev in runner.stream_turn(
+                    prompt=prompt,
+                    scope_id=uid,
                     turn_id=turn_id,
                     user_id=uid,
                     user_role=user["role"],
                     workspace_dir=ws_dir,
-                    prompt=prompt,
                     conversation_id=thread.get("conversation_id") or "",
                     model=model,
                     effort=effort,
                     active_tab=active_tab,
+                    bridges_status=bridges_manifest,
                 ):
-                    etype = ev.get("type")
-                    if etype == "delta":
-                        safe_text, prop_ev = sanitizer.feed_snapshot(str(ev.get("content") or ""))
-                        yield _sse("delta", {"content": safe_text})
-                        if prop_ev:
-                            yield _sse("proposal_building", prop_ev)
-                    elif etype == "step":
-                        yield _sse("step", ev["step"])
-                    elif etype == "error":
-                        yield _sse("error", {"error": ev.get("error", "Advisor error")})
-                        return
-                    elif etype == "done":
-                        raw_final = str(ev.get("content") or "")
-                        cleaned_md, proposals = extract_proposals_from_response(raw_final)
+                    if ev.get("type") == "done":
+                        raw_props = list(ev.get("proposals") or [])
+                        valid_props: list[dict[str, Any]] = []
+                        for p in raw_props:
+                            action = str(p.get("action") or "").strip()
+                            if proposal_registry.has(action):
+                                item = dict(p)
+                                item["proposal_type"] = action
+                                valid_props.append(item)
+                        cleaned_md = str(ev.get("clean_text") or "")
                         usage = ev.get("usage") or {}
                         resolved_m = str(ev.get("model") or model)
                         cost = _estimate_cost_usd(usage, resolved_m)
@@ -1829,8 +2048,8 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                             content=cleaned_md,
                             model=resolved_m,
                             effort=effort,
-                            tool_steps=ev.get("steps") or [],
-                            proposals=proposals,
+                            tool_steps=list(ev.get("steps") or []),
+                            proposals=valid_props,
                             input_tokens=int(usage.get("input_tokens") or 0),
                             output_tokens=int(usage.get("output_tokens") or 0),
                             cached_tokens=int(usage.get("cached_tokens") or 0),
@@ -1845,16 +2064,14 @@ def create_giving_app(settings: Settings | None = None) -> FastAPI:
                             cached_tokens=int(usage.get("cached_tokens") or 0),
                             cost_usd=cost,
                         )
-                        yield _sse(
-                            "done",
-                            {
-                                "message": saved_msg,
-                                "duration_seconds": ev.get("duration_seconds", 0),
-                            },
-                        )
+                        yield format_sse_event({**ev, "proposals": saved_msg["proposals"], "message": saved_msg})
+                    else:
+                        yield format_sse_event(ev)
             except asyncio.CancelledError:
                 await runner.cancel(uid)
                 raise
+            except Exception as exc:
+                yield format_sse_event({"type": "error", "error": str(exc), "message": str(exc)})
 
         return StreamingResponse(
             _stream(),

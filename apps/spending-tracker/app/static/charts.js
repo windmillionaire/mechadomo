@@ -1,3 +1,5 @@
+import { tbIcon } from "toolbox-ui";
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function svgEl(tag, attrs = {}, text = "") {
@@ -359,19 +361,7 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
         filterBtn.className = "btn btn-primary btn-sm donut-tip-action";
         const fLbl = document.createElement("span");
         fLbl.textContent = "Filter transactions";
-        const fSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-        fSvg.setAttribute("class", "ui-icon");
-        fSvg.setAttribute("viewBox", "0 0 16 16");
-        fSvg.setAttribute("fill", "none");
-        fSvg.setAttribute("stroke", "currentColor");
-        fSvg.setAttribute("stroke-width", "1.85");
-        fSvg.setAttribute("stroke-linecap", "round");
-        fSvg.setAttribute("stroke-linejoin", "round");
-        fSvg.setAttribute("aria-hidden", "true");
-        const fPath = document.createElementNS("http://www.w3.org/2000/svg", "path");
-        fPath.setAttribute("d", "M3 8h10M9 4l4 4-4 4");
-        fSvg.append(fPath);
-        filterBtn.append(fLbl, fSvg);
+        filterBtn.append(fLbl, tbIcon("arrow-right", "sm"));
         filterBtn.addEventListener("click", (e) => {
           e.stopPropagation();
           hideTooltip();

@@ -304,6 +304,8 @@ CREATE TABLE IF NOT EXISTS chat_proposals (
     title TEXT NOT NULL,
     summary TEXT NOT NULL DEFAULT '',
     payload_json TEXT NOT NULL DEFAULT '{}',
+    undo_payload_json TEXT NOT NULL DEFAULT '',
+    meta_json TEXT NOT NULL DEFAULT '{}',
     status TEXT NOT NULL DEFAULT 'pending',
     created_at TEXT NOT NULL,
     applied_at TEXT NOT NULL DEFAULT ''
@@ -387,6 +389,8 @@ class Database:
             ("holdings", "daf_priority", "INTEGER NOT NULL DEFAULT 0"),
             ("rebalance_plans", "daf_gift_usd", "REAL NOT NULL DEFAULT 0.0"),
             ("rebalance_plans", "cash_withdraw_usd", "REAL NOT NULL DEFAULT 0.0"),
+            ("chat_proposals", "undo_payload_json", "TEXT NOT NULL DEFAULT ''"),
+            ("chat_proposals", "meta_json", "TEXT NOT NULL DEFAULT '{}'"),
         ]
         for table, col, col_def in migrations:
             cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
@@ -1261,6 +1265,54 @@ class Database:
             d["splits"] = json.loads(d.pop("splits_json") or "[]")
             return d
 
+    def delete_classification(self, user_id: str, symbol_key: str) -> bool:
+        key = symbol_key.strip().upper()
+        with self._conn() as conn:
+            cur = conn.execute(
+                "DELETE FROM security_classifications WHERE user_id = ? AND symbol_key = ?",
+                (user_id, key),
+            )
+            return cur.rowcount > 0
+
+    def restore_target_buckets(self, user_id: str, buckets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Restore a full target bucket snapshot (preserving original bucket IDs for Undo)."""
+        now = utc_now()
+        with self._conn() as conn:
+            conn.execute("DELETE FROM target_buckets WHERE user_id = ?", (user_id,))
+            ordered = sorted(buckets, key=lambda b: (0 if not b.get("parent_id") else 1, int(b.get("sort_order") or 0)))
+            inserted_ids: set[str] = set()
+            for idx, b in enumerate(ordered):
+                bid = str(b.get("id") or new_id("bkt")).strip()
+                pid = str(b.get("parent_id") or "").strip() or None
+                if pid and pid not in inserted_ids:
+                    pid = None
+                conn.execute(
+                    """
+                    INSERT INTO target_buckets (
+                        id, user_id, parent_id, slug, name, target_pct,
+                        is_flyer_sleeve, preferred_tax_bucket, proxy_tickers_json,
+                        color, sort_order, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        bid,
+                        user_id,
+                        pid,
+                        str(b.get("slug") or f"bucket_{idx}").strip().lower(),
+                        str(b.get("name") or f"Bucket {idx}").strip(),
+                        round(float(b.get("target_pct") or 0.0), 4),
+                        1 if b.get("is_flyer_sleeve") else 0,
+                        str(b.get("preferred_tax_bucket") or "any").strip(),
+                        json.dumps(list(b.get("proxy_tickers") or [])),
+                        str(b.get("color") or "#1c6b5e").strip(),
+                        int(b.get("sort_order", idx)),
+                        str(b.get("created_at") or now),
+                        now,
+                    ),
+                )
+                inserted_ids.add(bid)
+        return self.list_target_buckets(user_id)
+
     # ── Staged Imports ────────────────────────────────────────────────────────
 
     def create_staged_import(
@@ -1589,6 +1641,94 @@ class Database:
             row["is_completed"] = bool(row["is_completed"])
             return row
 
+    def get_rebalance_action(self, user_id: str, action_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM rebalance_actions WHERE id = ? AND user_id = ?",
+                (action_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["wash_sale_warning"] = bool(d["wash_sale_warning"])
+            d["is_completed"] = bool(d["is_completed"])
+            return d
+
+    def restore_rebalance_actions(
+        self, user_id: str, actions: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Re-insert removed rebalance action snapshots with original IDs for Undo."""
+        now = utc_now()
+        restored: list[dict[str, Any]] = []
+        touched_plans: set[str] = set()
+        with self._conn() as conn:
+            for act in actions:
+                plan_id = str(act.get("plan_id") or "").strip()
+                if not plan_id:
+                    continue
+                plan = conn.execute(
+                    "SELECT id FROM rebalance_plans WHERE id = ? AND user_id = ?",
+                    (plan_id, user_id),
+                ).fetchone()
+                if not plan:
+                    continue
+                aid = str(act.get("id") or new_id("act")).strip()
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO rebalance_actions (
+                        id, plan_id, user_id, account_id, account_name, institution,
+                        tax_bucket, action, ticker, target_ticker, bucket_id, bucket_name,
+                        amount_usd, est_shares, est_price_usd, rationale, tax_note,
+                        est_tax_usd, wash_sale_warning, is_completed, executed_amount_usd,
+                        notes, sort_order, completed_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        aid,
+                        plan_id,
+                        user_id,
+                        act.get("account_id") or None,
+                        str(act.get("account_name") or ""),
+                        str(act.get("institution") or ""),
+                        str(act.get("tax_bucket") or "taxable"),
+                        str(act.get("action") or "buy"),
+                        str(act.get("ticker") or "").upper(),
+                        str(act.get("target_ticker") or "").upper(),
+                        str(act.get("bucket_id") or ""),
+                        str(act.get("bucket_name") or ""),
+                        round(float(act.get("amount_usd") or 0.0), 2),
+                        None if act.get("est_shares") is None else round(float(act["est_shares"]), 4),
+                        None if act.get("est_price_usd") is None else round(float(act["est_price_usd"]), 4),
+                        str(act.get("rationale") or ""),
+                        str(act.get("tax_note") or ""),
+                        round(float(act.get("est_tax_usd") or 0.0), 2),
+                        1 if act.get("wash_sale_warning") else 0,
+                        1 if act.get("is_completed") else 0,
+                        None
+                        if act.get("executed_amount_usd") in (None, "")
+                        else round(float(act["executed_amount_usd"]), 2),
+                        str(act.get("notes") or ""),
+                        int(act.get("sort_order") or 0),
+                        str(act.get("completed_at") or ""),
+                    ),
+                )
+                touched_plans.add(plan_id)
+                row = dict(conn.execute("SELECT * FROM rebalance_actions WHERE id = ?", (aid,)).fetchone())
+                row["wash_sale_warning"] = bool(row["wash_sale_warning"])
+                row["is_completed"] = bool(row["is_completed"])
+                restored.append(row)
+            for pid in touched_plans:
+                counts = conn.execute(
+                    "SELECT COUNT(*) AS total, COALESCE(SUM(is_completed), 0) AS done FROM rebalance_actions WHERE plan_id = ?",
+                    (pid,),
+                ).fetchone()
+                new_status = "completed" if counts["total"] > 0 and counts["done"] == counts["total"] else "active"
+                conn.execute(
+                    "UPDATE rebalance_plans SET status = ?, updated_at = ? WHERE id = ?",
+                    (new_status, now, pid),
+                )
+        return restored
+
     def delete_rebalance_action(self, user_id: str, action_id: str) -> bool:
         now = utc_now()
         with self._conn() as conn:
@@ -1707,6 +1847,18 @@ class Database:
             row = dict(conn.execute("SELECT * FROM whatif_scenarios WHERE id = ?", (sid,)).fetchone())
             row["last_result"] = json.loads(row.pop("last_result_json") or "{}")
             return row
+
+    def get_whatif_scenario(self, user_id: str, scenario_id: str) -> dict[str, Any] | None:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM whatif_scenarios WHERE id = ? AND user_id = ?",
+                (scenario_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            d = dict(row)
+            d["last_result"] = json.loads(d.pop("last_result_json") or "{}")
+            return d
 
     def delete_whatif_scenario(self, user_id: str, scenario_id: str) -> bool:
         with self._conn() as conn:
@@ -1908,6 +2060,24 @@ class Database:
             row["context"] = json.loads(row.pop("context_json") or "{}")
             return row
 
+    @staticmethod
+    def _hydrate_chat_proposal(raw: dict[str, Any]) -> dict[str, Any]:
+        d = dict(raw)
+        d["payload"] = json.loads(d.pop("payload_json") or "{}")
+        undo_raw = d.pop("undo_payload_json", "") or ""
+        try:
+            d["undo_payload"] = json.loads(undo_raw) if undo_raw else None
+        except json.JSONDecodeError:
+            d["undo_payload"] = None
+        meta_raw = d.pop("meta_json", "") or "{}"
+        try:
+            meta = json.loads(meta_raw)
+            d["meta"] = meta if isinstance(meta, dict) else {}
+        except json.JSONDecodeError:
+            d["meta"] = {}
+        d["action"] = str(d.get("proposal_type") or "")
+        return d
+
     def list_chat_messages(self, user_id: str, thread_id: str, limit: int = 80) -> list[dict[str, Any]]:
         with self._conn() as conn:
             rows = conn.execute(
@@ -1924,8 +2094,7 @@ class Database:
             ).fetchall()
             props_by_msg: dict[str, list[dict[str, Any]]] = {}
             for p in proposals:
-                pd = dict(p)
-                pd["payload"] = json.loads(pd.pop("payload_json") or "{}")
+                pd = self._hydrate_chat_proposal(dict(p))
                 props_by_msg.setdefault(pd["message_id"], []).append(pd)
             out = []
             for r in rows:
@@ -1942,26 +2111,40 @@ class Database:
         *,
         thread_id: str,
         message_id: str,
-        proposal_type: str,
+        proposal_type: str = "",
+        action: str = "",
         title: str,
         summary: str,
         payload: dict[str, Any],
+        meta: dict[str, Any] | None = None,
+        **_extra: Any,
     ) -> dict[str, Any]:
         now = utc_now()
         pid = new_id("prp")
+        resolved_type = (proposal_type or action or "").strip()
         with self._conn() as conn:
             conn.execute(
                 """
                 INSERT INTO chat_proposals (
                     id, thread_id, message_id, user_id, proposal_type, title, summary,
-                    payload_json, status, created_at, applied_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, '')
+                    payload_json, undo_payload_json, meta_json, status, created_at, applied_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, 'pending', ?, '')
                 """,
-                (pid, thread_id, message_id, user_id, proposal_type, title, summary, json.dumps(payload), now),
+                (
+                    pid,
+                    thread_id,
+                    message_id,
+                    user_id,
+                    resolved_type,
+                    title,
+                    summary,
+                    json.dumps(payload),
+                    json.dumps(meta or {}),
+                    now,
+                ),
             )
             row = dict(conn.execute("SELECT * FROM chat_proposals WHERE id = ?", (pid,)).fetchone())
-            row["payload"] = json.loads(row.pop("payload_json") or "{}")
-            return row
+            return self._hydrate_chat_proposal(row)
 
     def get_chat_proposal(self, user_id: str, proposal_id: str) -> dict[str, Any] | None:
         with self._conn() as conn:
@@ -1970,9 +2153,7 @@ class Database:
             ).fetchone()
             if not row:
                 return None
-            d = dict(row)
-            d["payload"] = json.loads(d.pop("payload_json") or "{}")
-            return d
+            return self._hydrate_chat_proposal(dict(row))
 
     def mark_chat_proposal(self, user_id: str, proposal_id: str, status: str) -> dict[str, Any] | None:
         now = utc_now() if status == "applied" else ""
@@ -1981,6 +2162,27 @@ class Database:
                 "UPDATE chat_proposals SET status = ?, applied_at = ? WHERE id = ? AND user_id = ?",
                 (status, now, proposal_id, user_id),
             )
+        return self.get_chat_proposal(user_id, proposal_id)
+
+    def update_chat_proposal_envelope(
+        self, user_id: str, proposal_id: str, envelope: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        status = str(envelope.get("status") or "pending")
+        applied_at = str(envelope.get("applied_at") or "")
+        undo_payload = envelope.get("undo_payload")
+        undo_json = json.dumps(undo_payload) if undo_payload is not None else ""
+        meta = envelope.get("meta") if isinstance(envelope.get("meta"), dict) else {}
+        with self._conn() as conn:
+            cur = conn.execute(
+                """
+                UPDATE chat_proposals
+                SET status = ?, applied_at = ?, undo_payload_json = ?, meta_json = ?
+                WHERE id = ? AND user_id = ?
+                """,
+                (status, applied_at, undo_json, json.dumps(meta), proposal_id, user_id),
+            )
+            if cur.rowcount <= 0:
+                return None
         return self.get_chat_proposal(user_id, proposal_id)
 
     def log_usage(

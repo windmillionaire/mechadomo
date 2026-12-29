@@ -12,17 +12,13 @@ def test_dom_id_parity_between_html_and_app_js() -> None:
 
     html_ids = set(re.findall(r'\bid="([^"]+)"', html))
     js_ids = set(re.findall(r'\$\("([a-zA-Z0-9_-]+)"\)', js))
-    js_ids |= set(re.findall(r'wirePopoverPositionFallback\("([^"]+)",\s*"([^"]+)"\)', js)[0] if False else set())
-    for m in re.finditer(r'wirePopoverPositionFallback\("([^"]+)",\s*"([^"]+)"\)', js):
-        js_ids.add(m.group(1))
-        js_ids.add(m.group(2))
 
     missing = sorted(js_ids - html_ids)
     assert not missing, f"app.js references DOM IDs not found in index.html: {missing}"
 
 
 def test_zero_native_popups_and_zero_manual_theme_toggles() -> None:
-    for fname in ("app.js", "charts.js", "markdown.js", "index.html", "styles.css"):
+    for fname in ("app.js", "charts.js", "index.html", "styles.css"):
         text = (STATIC_DIR / fname).read_text(encoding="utf-8")
         if fname.endswith(".js"):
             assert not re.search(r"\b(?:window\.)?(?:confirm|prompt|alert)\s*\(", text), f"Native popup in {fname}"
@@ -30,35 +26,29 @@ def test_zero_native_popups_and_zero_manual_theme_toggles() -> None:
         assert "theme-toggle" not in text, f"Manual theme toggle found in {fname}"
 
 
-def test_cache_bust_versions_consistent_across_html_js_and_sw() -> None:
-    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-    js = (STATIC_DIR / "app.js").read_text(encoding="utf-8")
-    sw = (STATIC_DIR / "sw.js").read_text(encoding="utf-8")
-
-    versions = set(re.findall(r"\?v=(\d+)", html + "\n" + js + "\n" + sw))
-    assert len(versions) == 1, f"Inconsistent ?v= cache-bust versions: {versions}"
-
-
-def test_google_signin_dark_mode_css_rule_present() -> None:
-    css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
-    assert "#google-signin-slot iframe" in css
-    assert "color-scheme: light;" in css
+def test_zero_manual_cache_bust_versions_and_deleted_duplicates() -> None:
+    assert not (STATIC_DIR / "markdown.js").exists()
+    assert not (STATIC_DIR / "sw.js").exists()
+    for fname in ("index.html", "app.js", "charts.js", "styles.css"):
+        text = (STATIC_DIR / fname).read_text(encoding="utf-8")
+        assert "?v=" not in text, f"Manual ?v= cache-bust query found in {fname}"
 
 
-def test_canonical_topbar_suite_menu_shortcuts_dialog_and_robot_ai() -> None:
+def test_canonical_makita_chassis_topbar_suite_menu_and_layer_app() -> None:
     html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
     css = (STATIC_DIR / "styles.css").read_text(encoding="utf-8")
 
     for required in (
+        "<!-- TOOLBOX_UI_HEAD -->",
         'class="topbar no-print"',
         'class="btn-icon advisor-toggle-btn"',
-        'class="robot-icon"',
-        'id="suite-switcher-btn"',
-        'id="suite-shortcuts-btn"',
-        'id="suite-account-section"',
+        '<tb-icon name="robot"',
+        '<tb-suite-menu id="suite-menu"></tb-suite-menu>',
+        '<tb-toast-host id="toast-host"></tb-toast-host>',
         'id="shortcuts-dialog"',
         'id="scope-filter-bar"',
         'class="btn btn-ai btn-sm"',
+        'class="tb-count tab-badge',
     ):
         assert required in html, f"Missing canonical markup: {required}"
 
@@ -70,14 +60,13 @@ def test_canonical_topbar_suite_menu_shortcuts_dialog_and_robot_ai() -> None:
         'id="shortcuts-btn"',
         'id="shortcuts-popover"',
         'id="suite-advisor-btn"',
-        'suite-mobile-actions',
+        'id="confirm-dialog"',
+        'id="toast-region"',
+        "suite-mobile-actions",
     ):
         assert removed not in html, f"Stale markup still present: {removed}"
 
-    assert "position-area: block-end span-inline-start;" in css
-    assert "var(--suite-pop-right, 12px)" in css
-    assert ".advisor-toggle-btn[aria-expanded=\"true\"]" in css
-    assert "overscroll-behavior: contain;" in css
+    assert "@layer app {" in css
 
 
 def test_close_button_svg_and_autofill_modal_contract() -> None:

@@ -5,11 +5,6 @@ import re
 from io import BytesIO
 from pathlib import Path
 
-import pillow_heif
-from PIL import Image, ImageOps
-
-pillow_heif.register_heif_opener()
-
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_EDGE = 2400
 
@@ -21,10 +16,25 @@ ALLOWED_EXTENSIONS = frozenset({
 CONVERT_TO_JPEG = frozenset({".heic", ".heif"})
 RESIZEABLE_IMAGES = frozenset({".jpg", ".jpeg", ".png", ".webp"})
 SAFE_CHAR_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_HEIF_REGISTERED = False
 
 
 class UploadError(ValueError):
     pass
+
+
+def _ensure_heif_opener() -> bool:
+    global _HEIF_REGISTERED
+    if _HEIF_REGISTERED:
+        return True
+    try:
+        import pillow_heif
+
+        pillow_heif.register_heif_opener()
+        _HEIF_REGISTERED = True
+        return True
+    except ImportError:
+        return False
 
 
 def sanitize_filename(original: str) -> tuple[str, str]:
@@ -38,6 +48,21 @@ def sanitize_filename(original: str) -> tuple[str, str]:
 
 
 def _process_image(raw: bytes, ext: str) -> tuple[bytes, str, str]:
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        if ext in CONVERT_TO_JPEG:
+            raise UploadError(
+                "HEIC/HEIF conversion is unavailable on this server. Please upload PNG, JPEG, WebP, GIF, or PDF."
+            ) from exc
+        mime = mimetypes.guess_type(f"x{ext}")[0] or "application/octet-stream"
+        return raw, ext, mime
+
+    if ext in CONVERT_TO_JPEG and not _ensure_heif_opener():
+        raise UploadError(
+            "HEIC/HEIF conversion is unavailable on this server. Please upload PNG, JPEG, WebP, GIF, or PDF."
+        )
+
     with Image.open(BytesIO(raw)) as img:
         img = ImageOps.exif_transpose(img)
         w, h = img.size
@@ -75,6 +100,8 @@ def save_upload(trip_dir: Path, original_name: str, raw: bytes) -> tuple[str, st
     if ext in CONVERT_TO_JPEG or ext in RESIZEABLE_IMAGES:
         try:
             payload, out_ext, mime = _process_image(raw, ext)
+        except UploadError:
+            raise
         except Exception as exc:
             raise UploadError("Could not read image file.") from exc
     else:

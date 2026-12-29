@@ -1,17 +1,12 @@
 from __future__ import annotations
 
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from app.privacy import scrub_text
+from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
-
-_PROPOSAL_FENCE_RE = re.compile(
-    r"```tax-proposal[ \t]*(?:\r?\n|\s*)(.*?)\s*```",
-    re.DOTALL | re.IGNORECASE,
-)
 
 VALID_PROPOSAL_TYPES = frozenset(
     {
@@ -270,24 +265,24 @@ Help the user make high-clarity decisions on their Federal Form 1040, California
 {scrub_text(str(profile.get('tax_notes') or '')) or '(none set yet)'}
 
 ## Optional 1-Click Apply Proposals
-When your advice naturally translates into adding, fixing, relabeling, moving across tax years, or deleting items in the user's ledger, ALWAYS emit 1-click fenced `tax-proposal` JSON blocks at the very end of your reply using the exact `id` values from `/workspace/tax_state.json` (the user has an **Apply All** button, so emit one proposal per action rather than asking them to edit/delete rows manually). Valid `proposal_type` values:
-1. `"add_income_item"`: `{{"proposal_type": "add_income_item", "title": "...", "summary": "...", "payload": {{"tax_year": 2026, "category": "w2|interest_bank|interest_treasury|div_ordinary|div_qualified|stcg|ltcg|ira_dist|other", "label": "...", "payer": "...", "amount_usd": 10000, "state_source": "auto|ca|ny|split|trailing_ca"}}}}`
-2. `"update_income_item"`: `{{"proposal_type": "update_income_item", "title": "...", "summary": "...", "payload": {{"item_id": "inc_...", "category": "...", "label": "...", "amount_usd": 10000, "state_source": "ca"}}}}`
-3. `"delete_income_item"`: `{{"proposal_type": "delete_income_item", "title": "...", "summary": "...", "payload": {{"item_id": "inc_..."}}}}`
-4. `"add_deduction_item"`: `{{"proposal_type": "add_deduction_item", "title": "...", "summary": "...", "payload": {{"tax_year": 2026, "category": "property_tax|mortgage_interest|charity_cash|charity_stock|hsa|state_income_tax|other_itemized", "label": "...", "recipient": "...", "amount_usd": 25000, "cost_basis_usd": 6000, "receipt_verified": true}}}}`
-5. `"update_deduction_item"`: `{{"proposal_type": "update_deduction_item", "title": "...", "summary": "...", "payload": {{"item_id": "ded_...", "amount_usd": 25000, "receipt_verified": true, "memo": "..."}}}}`
-6. `"delete_deduction_item"`: `{{"proposal_type": "delete_deduction_item", "title": "...", "summary": "...", "payload": {{"item_id": "ded_..."}}}}`
-7. `"add_tax_payment"`: `{{"proposal_type": "add_tax_payment", "title": "...", "summary": "...", "payload": {{"tax_year": 2026, "jurisdiction": "federal|ca|ny|nyc", "payment_type": "estimated_q1|estimated_q2|estimated_q3|estimated_q4|extension|balance_due|refund", "pay_date": "2027-01-15", "amount_usd": 8000, "memo": "..."}}}}`
-8. `"update_tax_payment"` *(edit quarter/amount/memo or reassign `tax_year`, e.g. move a Jan 15 Q4 payment or spring refund from 2026 to 2025)*: `{{"proposal_type": "update_tax_payment", "title": "Move 2026-01-15 IRS payment to 2025 Q4", "summary": "...", "payload": {{"payment_id": "pay_...", "tax_year": 2025, "payment_type": "estimated_q4", "memo": "2025 Q4 estimated"}}}}`
-9. `"delete_tax_payment"`: `{{"proposal_type": "delete_tax_payment", "title": "...", "summary": "...", "payload": {{"payment_id": "pay_..."}}}}`
-10. `"add_checklist_item"` *(create a dated tax or CA→NYC action item in the user's checklist; dated items also export to `.ics` calendar)*: `{{"proposal_type": "add_checklist_item", "title": "Pay NYC DOF Surcharge by Dec 31, 2026", "summary": "...", "payload": {{"title": "Pay $15,000 NYC DOF Non-Primary Surcharge", "detail": "Submit/postmark by Dec 31 to capture 2026 Federal SALT headroom + uncapped CA deduction.", "due_date": "2026-12-31", "category": "tax_deadline|nyc_exemption|llc_exit|domicile|payroll_brokerage", "notes": "..."}}}}`
-11. `"update_checklist_item"` *(assign/change a due date, edit text/notes, or mark a checklist step completed; include `step_id`, `step_key`, and `title` from `move_checklist`)*: `{{"proposal_type": "update_checklist_item", "title": "Set Dec 31, 2027 due date on NYC DOF exemption", "summary": "...", "payload": {{"step_id": "chk_...", "step_key": "nyc_dof_primary_exemption", "title": "File NYC DOF Primary Residence Exemption", "due_date": "2027-12-31", "completed": false, "notes": "..."}}}}`
-12. `"delete_checklist_item"`: `{{"proposal_type": "delete_checklist_item", "title": "...", "summary": "...", "payload": {{"step_id": "chk_..."}}}}`
-13. `"add_expected_document"`: `{{"proposal_type": "add_expected_document", "title": "...", "summary": "...", "payload": {{"form_type": "W-2|1099-INT|1099-DIV|1099-B|1098|DAF-Receipt|Charity-Receipt|NYC-DOF-Notice|CA-568", "issuer": "...", "notes": "..."}}}}`
-14. `"update_profile"` *(include `"tax_year"` when updating another year like `2027` while chatting in `2026`)*: `{{"proposal_type": "update_profile", "title": "...", "summary": "...", "payload": {{"tax_year": 2027, "residency_mode": "part_year_ca_to_ny", "move_date": "2027-06-01", "nyc_resident": true, "nyc_exempt_reason": "nyc_primary_resident"}}}}`
-15. `"update_side_entity"`: `{{"proposal_type": "update_side_entity", "title": "...", "summary": "...", "payload": {{"entity_id": "ent_...", "ca_568_status": "final_filed|cancelled|paid|pending", "notes": "..."}}}}`
-16. `"save_scenario"`: `{{"proposal_type": "save_scenario", "title": "...", "summary": "...", "payload": {{"name": "Scenario name", "params": {{"extra_daf_stock_usd": 50000, "extra_ltcg_usd": 0, "residency_mode": "ca_full"}}, "notes": "..."}}}}`
-17. `"update_tax_notes"`: `{{"proposal_type": "update_tax_notes", "title": "...", "summary": "...", "payload": {{"mode": "append|replace", "tax_notes": "..."}}}}`
+When your advice naturally translates into adding, fixing, relabeling, moving across tax years, or deleting items in the user's ledger, ALWAYS emit 1-click fenced `tax-proposal` JSON blocks at the very end of your reply using the exact `id` values from `/workspace/tax_state.json` (the user has an **Apply All** button, so emit one proposal per action rather than asking them to edit/delete rows manually). Always put `"title"` first, then `"action"`, `"summary"`, and `"payload"`. Valid `action` values:
+1. `"add_income_item"`: `{{"title": "...", "action": "add_income_item", "summary": "...", "payload": {{"tax_year": 2026, "category": "w2|interest_bank|interest_treasury|div_ordinary|div_qualified|stcg|ltcg|ira_dist|other", "label": "...", "payer": "...", "amount_usd": 10000, "state_source": "auto|ca|ny|split|trailing_ca"}}}}`
+2. `"update_income_item"`: `{{"title": "...", "action": "update_income_item", "summary": "...", "payload": {{"item_id": "inc_...", "category": "...", "label": "...", "amount_usd": 10000, "state_source": "ca"}}}}`
+3. `"delete_income_item"`: `{{"title": "...", "action": "delete_income_item", "summary": "...", "payload": {{"item_id": "inc_..."}}}}`
+4. `"add_deduction_item"`: `{{"title": "...", "action": "add_deduction_item", "summary": "...", "payload": {{"tax_year": 2026, "category": "property_tax|mortgage_interest|charity_cash|charity_stock|hsa|state_income_tax|other_itemized", "label": "...", "recipient": "...", "amount_usd": 25000, "cost_basis_usd": 6000, "receipt_verified": true}}}}`
+5. `"update_deduction_item"`: `{{"title": "...", "action": "update_deduction_item", "summary": "...", "payload": {{"item_id": "ded_...", "amount_usd": 25000, "receipt_verified": true, "memo": "..."}}}}`
+6. `"delete_deduction_item"`: `{{"title": "...", "action": "delete_deduction_item", "summary": "...", "payload": {{"item_id": "ded_..."}}}}`
+7. `"add_tax_payment"`: `{{"title": "...", "action": "add_tax_payment", "summary": "...", "payload": {{"tax_year": 2026, "jurisdiction": "federal|ca|ny|nyc", "payment_type": "estimated_q1|estimated_q2|estimated_q3|estimated_q4|extension|balance_due|refund", "pay_date": "2027-01-15", "amount_usd": 8000, "memo": "..."}}}}`
+8. `"update_tax_payment"` *(edit quarter/amount/memo or reassign `tax_year`, e.g. move a Jan 15 Q4 payment or spring refund from 2026 to 2025)*: `{{"title": "Move 2026-01-15 IRS payment to 2025 Q4", "action": "update_tax_payment", "summary": "...", "payload": {{"payment_id": "pay_...", "tax_year": 2025, "payment_type": "estimated_q4", "memo": "2025 Q4 estimated"}}}}`
+9. `"delete_tax_payment"`: `{{"title": "...", "action": "delete_tax_payment", "summary": "...", "payload": {{"payment_id": "pay_..."}}}}`
+10. `"add_checklist_item"` *(create a dated tax or CA→NYC action item in the user's checklist; dated items also export to `.ics` calendar)*: `{{"title": "Pay NYC DOF Surcharge by Dec 31, 2026", "action": "add_checklist_item", "summary": "...", "payload": {{"title": "Pay $15,000 NYC DOF Non-Primary Surcharge", "detail": "Submit/postmark by Dec 31 to capture 2026 Federal SALT headroom + uncapped CA deduction.", "due_date": "2026-12-31", "category": "tax_deadline|nyc_exemption|llc_exit|domicile|payroll_brokerage", "notes": "..."}}}}`
+11. `"update_checklist_item"` *(assign/change a due date, edit text/notes, or mark a checklist step completed; include `step_id`, `step_key`, and `title` from `move_checklist`)*: `{{"title": "Set Dec 31, 2027 due date on NYC DOF exemption", "action": "update_checklist_item", "summary": "...", "payload": {{"step_id": "chk_...", "step_key": "nyc_dof_primary_exemption", "title": "File NYC DOF Primary Residence Exemption", "due_date": "2027-12-31", "completed": false, "notes": "..."}}}}`
+12. `"delete_checklist_item"`: `{{"title": "...", "action": "delete_checklist_item", "summary": "...", "payload": {{"step_id": "chk_..."}}}}`
+13. `"add_expected_document"`: `{{"title": "...", "action": "add_expected_document", "summary": "...", "payload": {{"form_type": "W-2|1099-INT|1099-DIV|1099-B|1098|DAF-Receipt|Charity-Receipt|NYC-DOF-Notice|CA-568", "issuer": "...", "notes": "..."}}}}`
+14. `"update_profile"` *(include `"tax_year"` when updating another year like `2027` while chatting in `2026`)*: `{{"title": "...", "action": "update_profile", "summary": "...", "payload": {{"tax_year": 2027, "residency_mode": "part_year_ca_to_ny", "move_date": "2027-06-01", "nyc_resident": true, "nyc_exempt_reason": "nyc_primary_resident"}}}}`
+15. `"update_side_entity"`: `{{"title": "...", "action": "update_side_entity", "summary": "...", "payload": {{"entity_id": "ent_...", "ca_568_status": "final_filed|cancelled|paid|pending", "notes": "..."}}}}`
+16. `"save_scenario"`: `{{"title": "...", "action": "save_scenario", "summary": "...", "payload": {{"name": "Scenario name", "params": {{"extra_daf_stock_usd": 50000, "extra_ltcg_usd": 0, "residency_mode": "ca_full"}}, "notes": "..."}}}}`
+17. `"update_tax_notes"`: `{{"title": "...", "action": "update_tax_notes", "summary": "...", "payload": {{"mode": "append|replace", "tax_notes": "..."}}}}`
 
 {att_section}{custom_section}
 ## User Question
@@ -296,38 +291,26 @@ When your advice naturally translates into adding, fixing, relabeling, moving ac
 
 
 def extract_proposals_from_response(text: str) -> tuple[str, list[dict[str, Any]]]:
-    """Strip ```tax-proposal``` fenced blocks from assistant markdown and return parsed proposals."""
+    """Strip ```tax-proposal``` fenced blocks from assistant markdown and return canonical proposals."""
+    cleaned, raw_proposals, _malformed = extract_proposals_from_text(text or "", "tax-proposal")
     proposals: list[dict[str, Any]] = []
-
-    def _replace(match: re.Match[str]) -> str:
-        raw = match.group(1).strip()
-        try:
-            obj = json.loads(raw)
-        except json.JSONDecodeError:
-            return match.group(0)
-        items = obj if isinstance(obj, list) else [obj]
-        kept_any = False
-        for item in items:
-            if not isinstance(item, dict):
-                continue
-            ptype = str(item.get("proposal_type") or "").strip()
-            if ptype not in VALID_PROPOSAL_TYPES:
-                continue
-            payload = item.get("payload")
-            if not isinstance(payload, dict):
-                continue
-            proposals.append(
-                {
-                    "proposal_type": ptype,
-                    "title": str(item.get("title") or ptype.replace("_", " ").title()).strip()[:140],
-                    "summary": str(item.get("summary") or "").strip()[:400],
-                    "payload": payload,
-                }
-            )
-            kept_any = True
-        return "" if kept_any else match.group(0)
-
-    cleaned = _PROPOSAL_FENCE_RE.sub(_replace, text or "").strip()
+    for item in raw_proposals:
+        action = str(item.get("action") or "").strip()
+        if action not in VALID_PROPOSAL_TYPES:
+            continue
+        payload = item.get("payload")
+        if not isinstance(payload, dict):
+            continue
+        proposals.append(
+            {
+                "action": action,
+                "proposal_type": action,
+                "title": str(item.get("title") or action.replace("_", " ").title()).strip()[:160],
+                "summary": str(item.get("summary") or "").strip()[:400],
+                "payload": payload,
+                "meta": dict(item.get("meta") or {}),
+            }
+        )
     return cleaned, proposals
 
 
