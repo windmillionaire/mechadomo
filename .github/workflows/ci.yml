@@ -26,7 +26,7 @@ jobs:
 
       - name: Install suite, toolbox-core, and bundled app dependencies
         run: |
-          uv venv .venv --python 3.12
+          uv venv --clear .venv --python 3.12
           .venv/bin/python -c '
           import tomllib
           from pathlib import Path
