@@ -74,10 +74,12 @@ def require_user(request: Request) -> dict[str, Any]:
     return request.app.state.require_user(request)
 
 
-def public_config_payload(cfg: Settings) -> dict[str, Any]:
+def public_config_payload(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
+    dev_bypass = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
     return {
         "google_oauth_client_id": cfg.google_oauth_client_id,
-        "dev_bypass_enabled": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
+        "dev_bypass_enabled": dev_bypass,
+        "dev_bypass_active": dev_bypass,
         "artifact_origin": cfg.artifact_origin,
         "youtube_enabled": bool(cfg.youtube_api_key),
         "sentry_frontend_dsn": cfg.sentry_frontend_dsn,

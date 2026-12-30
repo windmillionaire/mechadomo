@@ -411,3 +411,48 @@ def test_timezone_awareness_on_review_checklists_exports_and_ics(tmp_path: Path,
     exp = client.get("/api/export?format=json")
     assert exp.status_code == 200
     assert "portfolio-export-2026-12-24.json" in exp.headers.get("Content-Disposition", "")
+
+
+def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> None:
+    app = create_portfolio_app(make_settings(tmp_path))
+    client = TestClient(app)
+
+    direct_pub = client.get("/api/public-config").json()
+    assert direct_pub["dev_bypass_enabled"] is True
+    assert direct_pub["dev_bypass_active"] is True
+    assert direct_pub["dev_bypass_email"] == "alice@example.com"
+
+    for proxy_headers in (
+        {"CF-Connecting-IP": "203.0.113.10"},
+        {"X-Forwarded-For": "203.0.113.10"},
+    ):
+        for config_path in ("/api/public-config", "/api/config"):
+            pub = client.get(config_path, headers=proxy_headers).json()
+            assert pub["dev_bypass_enabled"] is False
+            assert pub["dev_bypass_active"] is False
+            assert pub["dev_bypass_email"] == ""
+
+        resp = client.post(
+            "/api/auth/dev-login",
+            json={"email": "alice@example.com"},
+            headers={"Origin": "http://testserver", **proxy_headers},
+        )
+        assert resp.status_code == 403
+        assert "disabled" in resp.json()["detail"].lower()
+        assert "set-cookie" not in resp.headers
+
+    # HTTPS origin (secure_cookies=True) blocks dev-login and does not leak dev_bypass_email
+    https_cfg = make_settings(tmp_path / "https", origin="https://portfolio.example.com")
+    assert https_cfg.secure_cookies is True
+    https_client = TestClient(create_portfolio_app(https_cfg), base_url="https://portfolio.example.com")
+    https_pub = https_client.get("/api/public-config").json()
+    assert https_pub["dev_bypass_enabled"] is False
+    assert https_pub["dev_bypass_active"] is False
+    assert https_pub["dev_bypass_email"] == ""
+    https_login = https_client.post(
+        "/api/auth/dev-login",
+        json={"email": "alice@example.com"},
+        headers={"Origin": "https://portfolio.example.com"},
+    )
+    assert https_login.status_code == 403
+    assert "disabled" in https_login.json()["detail"].lower()

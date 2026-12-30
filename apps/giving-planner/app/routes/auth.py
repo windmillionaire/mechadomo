@@ -18,7 +18,7 @@ from app.routes.deps import (
     touch_app_activity,
 )
 from app.routes.schemas import GoogleAuthRequest
-from toolbox_core.auth import AuthError, verify_google_id_token
+from toolbox_core.auth import AuthError, is_dev_bypass_allowed, verify_google_id_token
 from toolbox_core.bridges import verify_internal_bridge_request
 
 router = APIRouter()
@@ -73,7 +73,7 @@ def internal_giving_context(
 @router.get("/api/public-config")
 @router.get("/api/config")
 def public_config(request: Request) -> dict[str, Any]:
-    return public_boot_config(get_settings(request))
+    return public_boot_config(get_settings(request), request=request)
 
 
 @router.post("/api/auth/google")
@@ -104,7 +104,7 @@ def auth_dev_login(request: Request, response: Response) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
     signer = get_signer(request)
-    if cfg.secure_cookies or not cfg.dev_bypass_email:
+    if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
         raise HTTPException(status_code=403, detail="Local dev bypass login is disabled.")
     user = db.upsert_user(
         email=cfg.dev_bypass_email,

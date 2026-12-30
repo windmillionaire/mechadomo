@@ -1135,3 +1135,90 @@ def test_old_spending_demo_account_keeps_manual_entries(tmp_path: Path) -> None:
     assert client.post("/api/data/clear", json={"scope": "sample"}).status_code == 200
     assert [r["id"] for r in db.list_transactions(uid)] == [manual["id"]]
     assert [a["id"] for a in db.list_accounts(uid)] == [acct]
+
+
+def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from app.main import SESSION_COOKIE
+    from toolbox_core.auth import TokenSigner
+
+    app = create_spending_app(_make_settings(tmp_path))
+    client = TestClient(app)
+
+    direct_pub = client.get("/api/public-config").json()
+    assert direct_pub["dev_bypass_enabled"] is True
+    assert direct_pub["dev_bypass_active"] is True
+    assert direct_pub["dev_bypass_email"] == "alice@example.com"
+
+    for proxy_headers in (
+        {"CF-Connecting-IP": "203.0.113.10"},
+        {"X-Forwarded-For": "203.0.113.10"},
+    ):
+        for config_path in ("/api/public-config", "/api/config"):
+            pub = client.get(config_path, headers=proxy_headers).json()
+            assert pub["dev_bypass_enabled"] is False
+            assert pub["dev_bypass_active"] is False
+            assert pub["dev_bypass_email"] == ""
+
+        resp = client.post(
+            "/api/auth/dev-login",
+            json={"email": "alice@example.com"},
+            headers={"Origin": "http://testserver", **proxy_headers},
+        )
+        assert resp.status_code == 403
+        assert "disabled" in resp.json()["detail"].lower()
+        assert "set-cookie" not in resp.headers
+
+    # Session dev-bypass fallback must also enforce loopback and not secure_cookies
+    dev_only_cfg = replace(
+        _make_settings(tmp_path / "devonly"),
+        admin_emails=frozenset(),
+        member_emails=frozenset(),
+        dev_bypass_email="devonly@example.com",
+    )
+    dev_only_app = create_spending_app(dev_only_cfg)
+    dev_client = TestClient(dev_only_app)
+    _login(dev_client, "devonly@example.com")
+    assert dev_client.get("/api/me").status_code == 200
+    assert (
+        dev_client.get("/api/me", headers={"CF-Connecting-IP": "203.0.113.10"}).status_code == 403
+    )
+
+    https_data_dir = tmp_path / "https" / "data"
+    https_cfg = replace(
+        dev_only_cfg,
+        data_dir=https_data_dir,
+        db_path=https_data_dir / "spending.db",
+        origin="https://spending.example.com",
+        spending_origin="https://spending.example.com",
+    )
+    assert https_cfg.secure_cookies is True
+    https_app = create_spending_app(https_cfg)
+    https_client = TestClient(https_app, base_url="https://spending.example.com")
+    https_pub = https_client.get("/api/public-config").json()
+    assert https_pub["dev_bypass_enabled"] is False
+    assert https_pub["dev_bypass_active"] is False
+    assert https_pub["dev_bypass_email"] == ""
+    assert (
+        https_client.post(
+            "/api/auth/dev-login",
+            json={"email": "devonly@example.com"},
+            headers={"Origin": "https://spending.example.com"},
+        ).status_code
+        == 403
+    )
+    user = https_app.state.db.upsert_user(
+        email="devonly@example.com",
+        name="Dev Only",
+        picture="",
+        role="admin",
+    )
+    signer = TokenSigner(
+        https_cfg.app_secret_key,
+        cookie_name=SESSION_COOKIE,
+        salt="spending-tracker-session-v1",
+    )
+    token = signer.sign_session(user["id"], user["email"], user["role"])
+    https_client.cookies.set(SESSION_COOKIE, token)
+    assert https_client.get("/api/me").status_code == 403

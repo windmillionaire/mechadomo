@@ -7,7 +7,6 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request, Response
 
 from app.routes.deps import (
-    SESSION_COOKIE,
     get_db,
     get_settings,
     get_signer,
@@ -16,14 +15,19 @@ from app.routes.deps import (
     touch_app_activity,
 )
 from app.routes.schemas import DevLoginRequest, GoogleAuthRequest
-from toolbox_core.auth import AuthError, verify_google_id_token
+from toolbox_core.auth import AuthError, is_dev_bypass_allowed, verify_google_id_token
 
 router = APIRouter()
 
 
 @router.get("/api/public-config")
 def public_config(request: Request) -> dict[str, Any]:
-    return public_config_payload(get_settings(request))
+    cfg = get_settings(request)
+    payload = public_config_payload(cfg)
+    dev_bypass = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
+    payload["dev_bypass_enabled"] = dev_bypass
+    payload["dev_bypass_active"] = dev_bypass
+    return payload
 
 
 @router.post("/api/auth/google")
@@ -55,7 +59,7 @@ def auth_dev_login(request: Request, req: DevLoginRequest, response: Response) -
     cfg = get_settings(request)
     db = get_db(request)
     signer = get_signer(request)
-    if cfg.secure_cookies or not cfg.dev_bypass_email:
+    if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
         raise HTTPException(status_code=403, detail="Dev bypass login is disabled.")
     email = (req.email or cfg.dev_bypass_email).strip().lower()
     role = cfg.role_for_email(email) or "admin"
@@ -66,6 +70,8 @@ def auth_dev_login(request: Request, req: DevLoginRequest, response: Response) -
 
 
 @router.post("/api/auth/logout")
-def auth_logout(response: Response) -> dict[str, bool]:
-    response.delete_cookie(key=SESSION_COOKIE, path="/")
+def auth_logout(request: Request, response: Response) -> dict[str, bool]:
+    cfg = get_settings(request)
+    signer = get_signer(request)
+    signer.clear_session_cookie(response, secure=cfg.secure_cookies)
     return {"ok": True}

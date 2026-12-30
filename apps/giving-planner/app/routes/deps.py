@@ -17,7 +17,7 @@ from app.config import Settings, get_suite_apps_for_user
 from app.db import Database
 from app.portfolio_bridge import fetch_portfolio_context
 from toolbox_core.app_routes import check_usage_budget
-from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner
+from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner, is_dev_bypass_allowed
 from toolbox_core.bootstrap import build_bootstrap_payload
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.config import touch_activity
@@ -69,12 +69,14 @@ def touch_app_activity(cfg: Settings) -> None:
     touch_activity(cfg.activity_touch_path, data_dir=cfg.data_dir)
 
 
-def public_boot_config(cfg: Settings) -> dict[str, Any]:
+def public_boot_config(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
+    dev_bypass = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
     return {
         "app_key": "giving",
         "app_name": "Giving Planner",
         "google_oauth_client_id": cfg.google_oauth_client_id,
-        "dev_bypass_enabled": bool(not cfg.secure_cookies and cfg.dev_bypass_email),
+        "dev_bypass_enabled": dev_bypass,
+        "dev_bypass_active": dev_bypass,
         "wake_origin": cfg.wake_origin,
         "base_domain": cfg.base_domain,
         "has_wake_hub": bool(cfg.wake_origin),

@@ -387,3 +387,56 @@ def test_android_web_share_target_manifest_sw_and_fallback(tmp_path: Path) -> No
     assert 'id="auth-share-note"' in html
     assert "drainPendingShares({ mode: \"offline\" })" in app_js
     assert "drainPendingShares({ mode: \"online\" })" in app_js
+
+
+def test_dev_bypass_blocked_on_proxied_requests_and_logout_cookie_flags(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner())
+    client = TestClient(app)
+
+    direct_pub = client.get("/api/public-config").json()
+    assert direct_pub["dev_bypass_enabled"] is True
+    assert direct_pub["dev_bypass_active"] is True
+
+    for proxy_headers in (
+        {"CF-Connecting-IP": "203.0.113.10"},
+        {"X-Forwarded-For": "203.0.113.10"},
+    ):
+        pub = client.get("/api/public-config", headers=proxy_headers).json()
+        assert pub["dev_bypass_enabled"] is False
+        assert pub["dev_bypass_active"] is False
+
+        resp = client.post(
+            "/api/auth/dev-login",
+            json={"email": "admin@example.com"},
+            headers={"Origin": "http://127.0.0.1:8120", **proxy_headers},
+        )
+        assert resp.status_code == 403
+        assert "disabled" in resp.json()["detail"].lower()
+        assert "set-cookie" not in resp.headers
+
+    # Logout emits HttpOnly and SameSite=lax (without Secure on HTTP)
+    _login(client, "admin@example.com")
+    logout_http = client.post("/api/auth/logout", headers={"Origin": "http://127.0.0.1:8120"})
+    assert logout_http.status_code == 200
+    cookie_http = (logout_http.headers.get("set-cookie") or "").lower()
+    assert "health_tracker_session=" in cookie_http
+    assert "httponly" in cookie_http
+    assert "samesite=lax" in cookie_http
+    assert "secure" not in cookie_http
+
+    # On HTTPS (secure_cookies=True), logout also emits Secure
+    https_cfg = replace(make_settings(tmp_path / "https"), origin="https://health.example.com")
+    assert https_cfg.secure_cookies is True
+    https_client = TestClient(create_health_app(https_cfg, runner=FakeRunner()))
+    logout_https = https_client.post(
+        "/api/auth/logout",
+        headers={"Origin": "https://health.example.com"},
+    )
+    assert logout_https.status_code == 200
+    cookie_https = (logout_https.headers.get("set-cookie") or "").lower()
+    assert "health_tracker_session=" in cookie_https
+    assert "httponly" in cookie_https
+    assert "samesite=lax" in cookie_https
+    assert "secure" in cookie_https

@@ -42,6 +42,58 @@ def test_auth_boundary_and_healthz(tmp_path: Path) -> None:
     assert client.get("/api/auth/me").status_code == 401
 
 
+def test_dev_bypass_blocked_on_proxied_requests_and_logout_cookie_flags(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    app = create_learn_app(settings)
+    client = TestClient(app, base_url="http://127.0.0.1:8190")
+
+    direct_pub = client.get("/api/public-config").json()
+    assert direct_pub["dev_bypass_enabled"] is True
+    assert direct_pub["dev_bypass_active"] is True
+
+    for proxy_headers in (
+        {"CF-Connecting-IP": "203.0.113.10"},
+        {"X-Forwarded-For": "203.0.113.10"},
+    ):
+        pub = client.get("/api/public-config", headers=proxy_headers).json()
+        assert pub["dev_bypass_enabled"] is False
+        assert pub["dev_bypass_active"] is False
+
+        for endpoint in ("/api/auth/dev", "/api/auth/dev-login"):
+            resp = client.post(
+                endpoint,
+                headers={"Origin": "http://127.0.0.1:8190", **proxy_headers},
+            )
+            assert resp.status_code == 403
+            assert "disabled" in resp.json()["detail"].lower()
+            assert "set-cookie" not in resp.headers
+
+    # Logout emits HttpOnly and SameSite=lax (without Secure on HTTP)
+    assert client.post("/api/auth/dev").status_code == 200
+    logout_http = client.post("/api/auth/logout", headers={"Origin": "http://127.0.0.1:8190"})
+    assert logout_http.status_code == 200
+    cookie_http = (logout_http.headers.get("set-cookie") or "").lower()
+    assert "learn_session=" in cookie_http
+    assert "httponly" in cookie_http
+    assert "samesite=lax" in cookie_http
+    assert "secure" not in cookie_http
+
+    # On HTTPS (secure_cookies=True), logout also emits Secure
+    https_cfg = make_settings(tmp_path / "https", origin="https://learn.example.com")
+    assert https_cfg.secure_cookies is True
+    https_client = TestClient(create_learn_app(https_cfg), base_url="https://learn.example.com")
+    logout_https = https_client.post(
+        "/api/auth/logout",
+        headers={"Origin": "https://learn.example.com"},
+    )
+    assert logout_https.status_code == 200
+    cookie_https = (logout_https.headers.get("set-cookie") or "").lower()
+    assert "learn_session=" in cookie_https
+    assert "httponly" in cookie_https
+    assert "samesite=lax" in cookie_https
+    assert "secure" in cookie_https
+
+
 def test_isolated_artifact_server_path_prefix_and_security(tmp_path: Path) -> None:
     settings = make_settings(tmp_path)
     signer = LearnTokenSigner(settings.app_secret_key)

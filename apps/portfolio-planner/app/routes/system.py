@@ -14,6 +14,7 @@ from app.routes.deps import (
     public_boot_config,
     suite_for_user,
 )
+from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.bridges import verify_internal_bridge_request
 from toolbox_core.config import touch_activity
 
@@ -51,8 +52,8 @@ def auth_dev_login(body: DevLoginRequest, request: Request, response: Response) 
     cfg = request.app.state.settings
     db = request.app.state.db
     signer = request.app.state.signer
-    if cfg.secure_cookies or not cfg.dev_bypass_email:
-        raise HTTPException(status_code=404, detail="Dev login is disabled.")
+    if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
+        raise HTTPException(status_code=403, detail="Dev login is disabled.")
     email = (body.email or cfg.dev_bypass_email).strip().lower()
     role = cfg.role_for_email(email) or "admin"
     user = db.upsert_user(email=email, name=email.split("@")[0].title(), picture="", role=role)

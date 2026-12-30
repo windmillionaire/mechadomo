@@ -31,6 +31,7 @@ from toolbox_core.auth import (
     check_queue_owner,
     healthz_response,
     install_origin_csrf_middleware,
+    is_dev_bypass_allowed,
 )
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.config import touch_activity
@@ -74,11 +75,14 @@ class _CookieOnlyAuthSettings:
         self.activity_file = base.activity_file
         self.data_dir = base.data_dir
 
-    def role_for_email(self, email: str) -> str | None:
+    def role_for_email(self, email: str, *, request: Request | None = None) -> str | None:
         live = self._base.role_for_email(email)
         if live:
             return live
-        if self._base.dev_bypass_email and email == self._base.dev_bypass_email:
+        if (
+            is_dev_bypass_allowed(self._base.dev_bypass_email, self._base.secure_cookies, request=request)
+            and email == self._base.dev_bypass_email.strip().lower()
+        ):
             return "admin"
         return None
 
@@ -127,7 +131,12 @@ def create_spending_app(
 
     install_origin_csrf_middleware(app, get_allowed_origins=(cfg.spending_origin,))
 
-    def _public_boot_config() -> dict[str, Any]:
+    def _public_boot_config(request: Request | None = None) -> dict[str, Any]:
+        dev_allowed = is_dev_bypass_allowed(
+            cfg.dev_bypass_email,
+            cfg.secure_cookies,
+            request=request,
+        )
         return {
             "app_key": cfg.app_key,
             "app_name": "Spending Tracker",
@@ -136,8 +145,9 @@ def create_spending_app(
             "wake_origin": cfg.wake_origin,
             "base_domain": cfg.base_domain,
             "has_wake_hub": bool(cfg.wake_origin),
-            "dev_bypass_enabled": bool(cfg.dev_bypass_email and not cfg.secure_cookies),
-            "dev_bypass_email": cfg.dev_bypass_email if (cfg.dev_bypass_email and not cfg.secure_cookies) else "",
+            "dev_bypass_enabled": dev_allowed,
+            "dev_bypass_active": dev_allowed,
+            "dev_bypass_email": cfg.dev_bypass_email if dev_allowed else "",
             "categorize_model": cfg.categorize_model,
             "categorize_max_workers": cfg.categorize_max_workers,
             "portfolio_bridge_configured": bool(cfg.portfolio_bridge_url and cfg.portfolio_bridge_token),
@@ -203,7 +213,7 @@ def create_spending_app(
         claims = signer.read_session_from_request(request)
         if claims:
             email = str(claims.get("email") or "").strip().lower()
-            if not auth_settings.role_for_email(email):
+            if not auth_settings.role_for_email(email, request=request):
                 signer.clear_session_cookie(response, secure=cfg.secure_cookies)
                 raise HTTPException(status_code=403, detail="Access removed from allowlist.")
         user = core_current_user(request, response)
@@ -249,13 +259,13 @@ def create_spending_app(
 
     @app.get("/api/public-config")
     @app.get("/api/config")
-    def public_config() -> dict[str, Any]:
-        return _public_boot_config()
+    def public_config(request: Request) -> dict[str, Any]:
+        return _public_boot_config(request=request)
 
     @app.post("/api/auth/dev-login")
-    def auth_dev_login(body: DevLoginRequest, response: Response) -> dict[str, Any]:
-        if cfg.secure_cookies or not cfg.dev_bypass_email:
-            raise HTTPException(status_code=404, detail="Dev login is disabled.")
+    def auth_dev_login(body: DevLoginRequest, request: Request, response: Response) -> dict[str, Any]:
+        if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
+            raise HTTPException(status_code=403, detail="Dev login is disabled.")
         email = (body.email or cfg.dev_bypass_email).strip().lower()
         role = cfg.role_for_email(email) or "admin"
         user = db.upsert_user(email=email, name=email.split("@")[0].title(), picture="", role=role)

@@ -23,7 +23,7 @@ router = APIRouter()
 
 @router.get("/api/public-config")
 def api_public_config(request: Request) -> dict[str, Any]:
-    return public_config_payload(get_settings(request))
+    return public_config_payload(get_settings(request), request=request)
 
 
 @router.post("/api/auth/google")
@@ -54,7 +54,7 @@ def auth_dev(request: Request, response: Response) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
     signer = get_signer(request)
-    if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies):
+    if not is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request):
         raise HTTPException(status_code=403, detail="Local dev sign-in is disabled.")
     role = cfg.role_for_email(cfg.dev_bypass_email) or "admin"
     user = db.upsert_user(
@@ -68,8 +68,9 @@ def auth_dev(request: Request, response: Response) -> dict[str, Any]:
 
 @router.post("/api/auth/logout")
 def auth_logout(request: Request, response: Response) -> dict[str, bool]:
+    cfg = get_settings(request)
     signer = get_signer(request)
-    response.delete_cookie(key=signer.cookie_name, path="/")
+    signer.clear_session_cookie(response, secure=cfg.secure_cookies)
     return {"ok": True}
 
 
