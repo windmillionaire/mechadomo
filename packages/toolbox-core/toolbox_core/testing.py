@@ -1,4 +1,4 @@
-"""Reusable UX, autofill-suppression, dark-mode Google Sign-In, and 13-point app contract test helpers."""
+"""Reusable UX, autofill-suppression, dark-mode Google Sign-In, and 19-point app contract test helpers."""
 
 from __future__ import annotations
 
@@ -8,9 +8,12 @@ import json
 import re
 import shutil
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import Any
+
+from toolbox_core.csp import extract_importmap_sha256
 
 REQUIRED_INPUT_ATTRS: dict[str, str] = {
     "autocomplete": "off",
@@ -1606,6 +1609,648 @@ def assert_ux_and_autofill_hygiene(
     assert not violations, "UX & autofill hygiene violations:\n- " + "\n- ".join(violations)
 
 
+_FORBIDDEN_CUSTOM_AUTH_ROUTES: frozenset[str] = frozenset(
+    {
+        "/api/auth/google",
+        "/api/auth/dev",
+        "/api/auth/dev-login",
+        "/api/auth/logout",
+    }
+)
+_ROUTER_ROUTES_MUTATION_METHODS: frozenset[str] = frozenset(
+    {"remove", "pop", "clear", "insert", "append", "extend"}
+)
+_PRAGMA_JOURNAL_MODE_RE = re.compile(r"\bPRAGMA\s+journal_mode\b", re.IGNORECASE)
+_PRAGMA_TABLE_INFO_RE = re.compile(r"\bPRAGMA\s+table_info\s*\(", re.IGNORECASE)
+_CREATE_ADVISOR_IMPORT_RE = re.compile(
+    r"""\bimport\s*\{[^}]*\bcreateAdvisorController\b[^}]*\}\s*from\s*['"]toolbox-ui(?:/[^'"]*)?['"]""",
+    re.DOTALL,
+)
+_CREATE_ADVISOR_CALL_RE = re.compile(r"""\bcreateAdvisorController\s*\(""")
+_CSP_SHA256_RE = re.compile(r"""'sha256-[A-Za-z0-9+/=]+'""")
+
+
+def _iter_parsed_py_files(py_dir: Path, app_root: Path) -> list[tuple[Path, str, str, ast.Module | None]]:
+    out: list[tuple[Path, str, str, ast.Module | None]] = []
+    for py_file in _iter_py_files(py_dir):
+        rel = _rel_label(py_file, app_root)
+        text = py_file.read_text(encoding="utf-8", errors="replace")
+        try:
+            tree: ast.Module | None = ast.parse(text, filename=rel)
+        except SyntaxError:
+            tree = None
+        out.append((py_file, rel, text, tree))
+    return out
+
+
+def _is_router_routes_expr(node: ast.AST) -> bool:
+    if isinstance(node, ast.Subscript):
+        return _is_router_routes_expr(node.value)
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "routes"
+        and isinstance(node.value, ast.Attribute)
+        and node.value.attr == "router"
+    )
+
+
+def _is_dev_bypass_allowed_with_request(call: ast.Call) -> bool:
+    if _call_helper_name(call) != "is_dev_bypass_allowed":
+        return False
+    if len(call.args) >= 3:
+        arg = call.args[2]
+        return not (isinstance(arg, ast.Constant) and arg.value is None)
+    for kw in call.keywords:
+        if kw.arg == "request":
+            return not (isinstance(kw.value, ast.Constant) and kw.value.value is None)
+    return False
+
+
+def _collect_scope_dev_bypass_usage(nodes: Sequence[ast.AST]) -> tuple[bool, list[int]]:
+    """Inspect one lexical scope (excluding nested defs/classes and validate_https_runtime calls)."""
+    has_guarded_call = False
+    attr_read_lines: list[int] = []
+
+    def _visit(node: ast.AST) -> None:
+        nonlocal has_guarded_call
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            return
+        if isinstance(node, ast.Call):
+            callee = _call_helper_name(node)
+            if callee == "validate_https_runtime":
+                return
+            if _is_dev_bypass_allowed_with_request(node):
+                has_guarded_call = True
+            if (
+                callee == "getattr"
+                and len(node.args) >= 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "dev_bypass_email"
+            ):
+                attr_read_lines.append(node.lineno)
+        elif (
+            isinstance(node, ast.Attribute)
+            and node.attr == "dev_bypass_email"
+            and isinstance(node.ctx, ast.Load)
+        ):
+            attr_read_lines.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            _visit(child)
+
+    for stmt in nodes:
+        _visit(stmt)
+    return has_guarded_call, attr_read_lines
+
+
+def _extract_docstring_node_ids(tree: ast.Module) -> set[int]:
+    """Return ``id(expr.value)`` for module, class, and function docstrings so SQL checks skip docs."""
+    doc_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)) and node.body:
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                doc_ids.add(id(first.value))
+    return doc_ids
+
+
+def _string_fragment_from_expr(node: ast.AST) -> str | None:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        parts: list[str] = []
+        for val in node.values:
+            if isinstance(val, ast.Constant) and isinstance(val.value, str):
+                parts.append(val.value)
+            else:
+                parts.append("{}")
+        return "".join(parts)
+    return None
+
+
+def audit_auth_and_csrf_contract(app_dir: Path | str) -> list[str]:
+    """Point 15: enforce unified ``install_origin_csrf_middleware`` + ``register_auth_routes`` contract."""
+    app_root = _resolve_app_root(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir():
+        return [f"Missing Python app/ directory in {app_root}"]
+
+    parsed_files = _iter_parsed_py_files(py_dir, app_root)
+    violations: list[str] = []
+    has_csrf_middleware = False
+    has_register_auth = False
+
+    for py_file, rel, text, tree in parsed_files:
+        if tree is None:
+            if "install_origin_csrf_middleware(" in text:
+                has_csrf_middleware = True
+            if "register_auth_routes(" in text:
+                has_register_auth = True
+            if re.search(r"\brouter\.routes\s*(?:\[:\])?\s*=", text):
+                violations.append(
+                    f"{rel}: mutates app.router.routes directly; pass aliases/options to register_auth_routes()"
+                )
+            continue
+
+        const_str, _ = _collect_module_str_constants(tree)
+        router_prefixes: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                if _call_helper_name(node.value) == "APIRouter":
+                    pref = ""
+                    for kw in node.value.keywords:
+                        if kw.arg == "prefix":
+                            val = _eval_ast_str(kw.value, const_str)
+                            if val:
+                                pref = val.rstrip("/")
+                    if pref:
+                        for target in node.targets:
+                            if isinstance(target, ast.Name):
+                                router_prefixes[target.id] = pref
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                callee = _call_helper_name(node)
+                if callee == "install_origin_csrf_middleware":
+                    has_csrf_middleware = True
+                elif callee == "register_auth_routes":
+                    has_register_auth = True
+                elif isinstance(node.func, ast.Attribute) and node.func.attr == "delete_cookie":
+                    violations.append(
+                        f"{rel}:{node.lineno} calls bare delete_cookie(); "
+                        "use TokenSigner.clear_session_cookie() via register_auth_routes()"
+                    )
+                elif (
+                    isinstance(node.func, ast.Attribute)
+                    and node.func.attr in _ROUTER_ROUTES_MUTATION_METHODS
+                    and _is_router_routes_expr(node.func.value)
+                ):
+                    violations.append(
+                        f"{rel}:{node.lineno} mutates app.router.routes via .{node.func.attr}(); "
+                        "configure route aliases cleanly instead"
+                    )
+                elif callee == "is_dev_bypass_allowed" and not _is_dev_bypass_allowed_with_request(node):
+                    violations.append(
+                        f"{rel}:{node.lineno} calls is_dev_bypass_allowed() without request=... "
+                        "(missing loopback/proxy guard)"
+                    )
+
+            elif isinstance(node, ast.Assign):
+                if any(_is_router_routes_expr(t) for t in node.targets):
+                    violations.append(
+                        f"{rel}:{node.lineno} mutates app.router.routes directly; "
+                        "configure route aliases via register_auth_routes() instead"
+                    )
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)):
+                if _is_router_routes_expr(node.target):
+                    violations.append(
+                        f"{rel}:{node.lineno} mutates app.router.routes directly; "
+                        "configure route aliases via register_auth_routes() instead"
+                    )
+            elif isinstance(node, ast.Delete):
+                if any(_is_router_routes_expr(t) for t in node.targets):
+                    violations.append(
+                        f"{rel}:{node.lineno} deletes from app.router.routes directly; "
+                        "configure route aliases via register_auth_routes() instead"
+                    )
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in node.decorator_list:
+                    if not (
+                        isinstance(dec, ast.Call)
+                        and isinstance(dec.func, ast.Attribute)
+                        and dec.func.attr in {"get", "post", "put", "patch", "delete", "api_route"}
+                    ):
+                        continue
+                    raw_path: str | None = None
+                    if dec.args:
+                        raw_path = _eval_ast_str(dec.args[0], const_str)
+                    else:
+                        for kw in dec.keywords:
+                            if kw.arg == "path":
+                                raw_path = _eval_ast_str(kw.value, const_str)
+                    if raw_path is None:
+                        continue
+                    router_var = dec.func.value.id if isinstance(dec.func.value, ast.Name) else ""
+                    pref = router_prefixes.get(router_var, "")
+                    full_path = f"{pref}{raw_path}" if (pref and raw_path.startswith("/")) else (
+                        f"{pref}/{raw_path}" if pref else raw_path
+                    )
+                    norm_path = full_path.rstrip("/") or "/"
+                    if norm_path in _FORBIDDEN_CUSTOM_AUTH_ROUTES:
+                        violations.append(
+                            f"{rel}:{dec.lineno} defines custom auth route {norm_path!r}; "
+                            "delegate auth routes to toolbox_core.app_routes.register_auth_routes()"
+                        )
+
+        # Unguarded dev_bypass_email reads outside app/config.py
+        if py_file.name != "config.py":
+            mod_guarded, mod_lines = _collect_scope_dev_bypass_usage(tree.body)
+            if mod_lines and not mod_guarded:
+                violations.append(
+                    f"{rel}:{mod_lines[0]} reads dev_bypass_email without guarding via "
+                    "is_dev_bypass_allowed(..., request=...)"
+                )
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    fn_guarded, fn_lines = _collect_scope_dev_bypass_usage(node.body)
+                    if fn_lines and not fn_guarded:
+                        violations.append(
+                            f"{rel}:{fn_lines[0]} reads dev_bypass_email in {node.name}() without "
+                            "guarding via is_dev_bypass_allowed(..., request=...)"
+                        )
+
+    if not has_csrf_middleware:
+        violations.append(
+            "Backend app/**/*.py missing install_origin_csrf_middleware(...) wiring"
+        )
+    if not has_register_auth:
+        violations.append(
+            "Backend app/**/*.py missing register_auth_routes(...) wiring"
+        )
+
+    return violations
+
+
+def _walk_sqlite_ast(
+    node: ast.AST,
+    *,
+    rel: str,
+    enclosing_fn: str,
+    sqlite_mod_aliases: set[str],
+    sqlite_connect_aliases: set[str],
+    doc_ids: set[int],
+    seen_journal_lines: set[int],
+    seen_table_info_lines: set[int],
+    violations: list[str],
+) -> None:
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        enclosing_fn = node.name
+    elif isinstance(node, ast.Call):
+        if (
+            isinstance(node.func, ast.Attribute)
+            and node.func.attr == "connect"
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in sqlite_mod_aliases
+        ) or (
+            isinstance(node.func, ast.Name)
+            and node.func.id in sqlite_connect_aliases
+        ):
+            violations.append(
+                f"{rel}:{node.lineno} uses raw sqlite3.connect(); "
+                "use toolbox_core.sqlite.SQLiteDatabase or sqlite_connection() instead"
+            )
+
+    if id(node) not in doc_ids:
+        fragment = _string_fragment_from_expr(node)
+        if fragment:
+            lineno = getattr(node, "lineno", 1)
+            if _PRAGMA_JOURNAL_MODE_RE.search(fragment) and lineno not in seen_journal_lines:
+                seen_journal_lines.add(lineno)
+                violations.append(
+                    f"{rel}:{lineno} executes 'PRAGMA journal_mode' in app code; "
+                    "WAL mode is initialized once by toolbox_core.sqlite.SQLiteDatabase / init_wal_mode()"
+                )
+            if (
+                _PRAGMA_TABLE_INFO_RE.search(fragment)
+                and enclosing_fn not in {"ensure_columns", "run_migrations"}
+                and lineno not in seen_table_info_lines
+            ):
+                seen_table_info_lines.add(lineno)
+                violations.append(
+                    f"{rel}:{lineno} runs ad-hoc 'PRAGMA table_info(' outside "
+                    "ensure_columns/run_migrations"
+                )
+        if isinstance(node, ast.JoinedStr):
+            return
+
+    for child in ast.iter_child_nodes(node):
+        _walk_sqlite_ast(
+            child,
+            rel=rel,
+            enclosing_fn=enclosing_fn,
+            sqlite_mod_aliases=sqlite_mod_aliases,
+            sqlite_connect_aliases=sqlite_connect_aliases,
+            doc_ids=doc_ids,
+            seen_journal_lines=seen_journal_lines,
+            seen_table_info_lines=seen_table_info_lines,
+            violations=violations,
+        )
+
+
+def audit_sqlite_chassis_contract(app_dir: Path | str) -> list[str]:
+    """Point 16: enforce ``SQLiteDatabase`` / ``sqlite_connection`` and ``run_migrations`` hygiene."""
+    app_root = _resolve_app_root(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir():
+        return [f"Missing Python app/ directory in {app_root}"]
+
+    parsed_files = _iter_parsed_py_files(py_dir, app_root)
+    violations: list[str] = []
+
+    for _, rel, text, tree in parsed_files:
+        if tree is None:
+            if "sqlite3.connect(" in text:
+                violations.append(
+                    f"{rel}: uses raw sqlite3.connect(); use toolbox_core.sqlite.SQLiteDatabase instead"
+                )
+            continue
+
+        sqlite_mod_aliases: set[str] = {"sqlite3"}
+        sqlite_connect_aliases: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "sqlite3":
+                        sqlite_mod_aliases.add(alias.asname or "sqlite3")
+            elif isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
+                for alias in node.names:
+                    if alias.name == "connect":
+                        sqlite_connect_aliases.add(alias.asname or "connect")
+
+        _walk_sqlite_ast(
+            tree,
+            rel=rel,
+            enclosing_fn="",
+            sqlite_mod_aliases=sqlite_mod_aliases,
+            sqlite_connect_aliases=sqlite_connect_aliases,
+            doc_ids=_extract_docstring_node_ids(tree),
+            seen_journal_lines=set(),
+            seen_table_info_lines=set(),
+            violations=violations,
+        )
+
+    return violations
+
+
+def audit_advisor_chassis_contract(
+    app_dir: Path | str,
+    static_dir: Path | None = None,
+) -> list[str]:
+    """Point 17: require ``register_advisor_routes`` in backend and ``createAdvisorController`` in static JS."""
+    app_root = _resolve_app_root(app_dir)
+    resolved_static = static_dir if static_dir is not None else _resolve_static_dir(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir():
+        return [f"Missing Python app/ directory in {app_root}"]
+
+    violations: list[str] = []
+    has_register_advisor = False
+    for _, _, text, tree in _iter_parsed_py_files(py_dir, app_root):
+        if tree is None:
+            if "register_advisor_routes(" in text:
+                has_register_advisor = True
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and _call_helper_name(node) == "register_advisor_routes":
+                has_register_advisor = True
+                break
+        if has_register_advisor:
+            break
+
+    if not has_register_advisor:
+        violations.append(
+            "Backend app/**/*.py missing register_advisor_routes(...) wiring "
+            "(Advisor apps must use toolbox_core.app_routes.register_advisor_routes)"
+        )
+
+    js_files = _iter_static_files(resolved_static, "*.js")
+    has_import = False
+    has_call = False
+    for js_file in js_files:
+        cleaned = _strip_js_comments_preserving_lines(
+            js_file.read_text(encoding="utf-8", errors="replace")
+        )
+        if _CREATE_ADVISOR_IMPORT_RE.search(cleaned):
+            has_import = True
+        if _CREATE_ADVISOR_CALL_RE.search(cleaned):
+            has_call = True
+
+    if not has_import or not has_call:
+        missing_bits = []
+        if not has_import:
+            missing_bits.append('import from "toolbox-ui"')
+        if not has_call:
+            missing_bits.append("invocation")
+        violations.append(
+            f"Static JS missing createAdvisorController() {' and '.join(missing_bits)} "
+            "(Advisor apps must delegate drawer streaming/proposals to createAdvisorController)"
+        )
+
+    return violations
+
+
+def _is_unbounded_read_call(call: ast.Call) -> bool:
+    if not isinstance(call.func, ast.Attribute):
+        return False
+    attr = call.func.attr
+    if attr == "body":
+        return not call.args and not call.keywords
+    if attr == "read":
+        if not call.args and not call.keywords:
+            return True
+        if len(call.args) == 1 and not call.keywords:
+            arg = call.args[0]
+            if isinstance(arg, ast.Constant) and arg.value is None:
+                return True
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, int) and arg.value <= 0:
+                return True
+            if (
+                isinstance(arg, ast.UnaryOp)
+                and isinstance(arg.op, ast.USub)
+                and isinstance(arg.operand, ast.Constant)
+                and isinstance(arg.operand.value, int)
+            ):
+                return True
+    return False
+
+
+def audit_multipart_uploads_contract(app_dir: Path | str) -> list[str]:
+    """Point 18: forbid raw ``BytesParser`` in ``app/`` and unbounded ``await *.body()``/``read()`` in ``app/routes/``."""
+    app_root = _resolve_app_root(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir():
+        return [f"Missing Python app/ directory in {app_root}"]
+
+    violations: list[str] = []
+    for py_file, rel, text, tree in _iter_parsed_py_files(py_dir, app_root):
+        in_routes = "routes" in py_file.relative_to(py_dir).parts
+        if tree is None:
+            if "BytesParser" in text:
+                violations.append(
+                    f"{rel}: uses BytesParser directly; delegate to toolbox_core.uploads.parse_multipart_or_json()"
+                )
+            continue
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.module == "email.parser":
+                imported = {alias.name for alias in node.names}
+                if "BytesParser" in imported or "*" in imported:
+                    violations.append(
+                        f"{rel}:{node.lineno} imports BytesParser from email.parser; "
+                        "use toolbox_core.uploads.parse_multipart_or_json() instead"
+                    )
+            elif (
+                isinstance(node, ast.Attribute)
+                and node.attr == "BytesParser"
+            ):
+                violations.append(
+                    f"{rel}:{node.lineno} references email.parser.BytesParser; "
+                    "use toolbox_core.uploads.parse_multipart_or_json() instead"
+                )
+            elif (
+                in_routes
+                and isinstance(node, ast.Await)
+                and isinstance(node.value, ast.Call)
+                and _is_unbounded_read_call(node.value)
+            ):
+                attr = node.value.func.attr if isinstance(node.value.func, ast.Attribute) else "read"
+                if attr == "body":
+                    violations.append(
+                        f"{rel}:{node.lineno} calls unbounded 'await *.body()' in routes; "
+                        "use toolbox_core.uploads.read_request_body_capped() or parse_multipart_or_json()"
+                    )
+                else:
+                    violations.append(
+                        f"{rel}:{node.lineno} calls unbounded 'await *.read()' without a chunk-size limit; "
+                        "use toolbox_core.uploads.read_upload_capped() or parse_multipart_or_json()"
+                    )
+
+    return violations
+
+
+def _parse_csp_directives(csp_header: str) -> dict[str, str]:
+    directives: dict[str, str] = {}
+    for part in csp_header.split(";"):
+        stripped = part.strip()
+        if not stripped:
+            continue
+        tokens = stripped.split(None, 1)
+        directives[tokens[0].lower()] = tokens[1] if len(tokens) > 1 else ""
+    return directives
+
+
+def audit_runtime_security_contract(
+    app_dir: Path | str,
+    *,
+    app: Any = None,
+    client: Any = None,
+) -> list[str]:
+    """Point 19: verify disabled OpenAPI/docs, shell/CSRF CSP wiring, and optional live ASGI CSP + 404 checks."""
+    app_root = _resolve_app_root(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir():
+        return [f"Missing Python app/ directory in {app_root}"]
+
+    violations: list[str] = []
+    fastapi_calls = 0
+    has_shell_routes = False
+    has_csrf_middleware = False
+
+    for _, rel, text, tree in _iter_parsed_py_files(py_dir, app_root):
+        if tree is None:
+            if "register_shell_routes(" in text:
+                has_shell_routes = True
+            if "install_origin_csrf_middleware(" in text:
+                has_csrf_middleware = True
+            continue
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = _call_helper_name(node)
+            if callee == "register_shell_routes":
+                has_shell_routes = True
+            elif callee == "install_origin_csrf_middleware":
+                has_csrf_middleware = True
+            elif callee == "FastAPI":
+                fastapi_calls += 1
+                kw_map = {kw.arg: kw.value for kw in node.keywords if kw.arg is not None}
+                bad_kws: list[str] = []
+                for req_kw in ("openapi_url", "docs_url", "redoc_url"):
+                    val = kw_map.get(req_kw)
+                    if not (isinstance(val, ast.Constant) and val.value is None):
+                        bad_kws.append(f"{req_kw}=None")
+                if bad_kws:
+                    violations.append(
+                        f"{rel}:{node.lineno} FastAPI(...) must disable OpenAPI/docs via {', '.join(bad_kws)}"
+                    )
+
+    if fastapi_calls == 0:
+        violations.append("No FastAPI(...) constructor found in app/**/*.py")
+    if not has_shell_routes:
+        violations.append(
+            "Backend app/**/*.py missing register_shell_routes(...) wiring "
+            "(required for Content-Security-Policy with SHA-256 importmap hash)"
+        )
+    if not has_csrf_middleware:
+        violations.append(
+            "Backend app/**/*.py missing install_origin_csrf_middleware(...) wiring "
+            "(required for fallback CSP and origin/CSRF headers)"
+        )
+
+    if app is not None:
+        for attr in ("openapi_url", "docs_url", "redoc_url"):
+            if getattr(app, attr, None) is not None:
+                violations.append(f"Live FastAPI app must set {attr}=None (got {getattr(app, attr)!r})")
+
+    if client is not None or app is not None:
+        owned_client: Any = None
+        if client is not None:
+            live_client = client
+        else:
+            from fastapi.testclient import TestClient
+
+            owned_client = TestClient(app)
+            live_client = owned_client.__enter__()
+
+        try:
+            home = live_client.get("/")
+            if home.status_code != 200:
+                violations.append(f"Live GET / returned HTTP {home.status_code}; expected 200")
+            else:
+                csp = str(home.headers.get("content-security-policy") or "").strip()
+                if not csp:
+                    violations.append("Live GET / response missing Content-Security-Policy header")
+                else:
+                    directives = _parse_csp_directives(csp)
+                    script_src = directives.get("script-src", "")
+                    if not script_src:
+                        violations.append("Live GET / Content-Security-Policy missing script-src directive")
+                    else:
+                        if "'unsafe-inline'" in script_src:
+                            violations.append(
+                                "Live GET / Content-Security-Policy must not allow 'unsafe-inline' in script-src"
+                            )
+                        if "'unsafe-eval'" in script_src:
+                            violations.append(
+                                "Live GET / Content-Security-Policy must not allow 'unsafe-eval' in script-src"
+                            )
+                        if not _CSP_SHA256_RE.search(script_src):
+                            violations.append(
+                                "Live GET / Content-Security-Policy script-src missing 'sha256-...' importmap hash"
+                            )
+                        else:
+                            expected_hash = extract_importmap_sha256(home.text)
+                            if expected_hash and expected_hash not in script_src:
+                                violations.append(
+                                    f"Live GET / Content-Security-Policy script-src missing exact importmap hash {expected_hash}"
+                                )
+
+            for doc_path in ("/openapi.json", "/docs", "/redoc"):
+                resp = live_client.get(doc_path)
+                if resp.status_code != 404:
+                    violations.append(
+                        f"Live GET {doc_path} returned HTTP {resp.status_code}; expected 404"
+                    )
+        finally:
+            if owned_client is not None:
+                owned_client.__exit__(None, None, None)
+
+    return violations
+
+
 def assert_toolbox_app_contract(
     app_dir: Path | str,
     *,
@@ -1617,12 +2262,19 @@ def assert_toolbox_app_contract(
     allow_manual_v: bool = True,
     check_js_syntax: bool = True,
     check_api_routes: bool = True,
+    strict_auth_csrf: bool = False,
+    strict_sqlite_chassis: bool = False,
+    strict_advisor_chassis: bool = False,
+    strict_multipart_uploads: bool = False,
+    strict_runtime_security: bool = False,
+    app: Any = None,
+    client: Any = None,
     ignored_ids: Iterable[str] = (),
     ignored_api_routes: Iterable[str] = (),
     check_dollar_helper: bool = True,
     strict_readonly_copy: bool = False,
 ) -> None:
-    """Assert the full Personal Toolbox application contract."""
+    """Assert the full 19-point Personal Toolbox application contract."""
     app_root = _resolve_app_root(app_dir)
     static_dir = _resolve_static_dir(app_dir)
     if not static_dir.is_dir():
@@ -1695,6 +2347,26 @@ def assert_toolbox_app_contract(
     # 14. Static JS/HTML /api/... references match backend app/**/*.py route declarations
     if check_api_routes:
         violations.extend(audit_js_api_routes(app_root, ignored_routes=ignored_api_routes))
+
+    # 15. Auth & CSRF consolidation (install_origin_csrf_middleware + register_auth_routes, zero hacks)
+    if strict_auth_csrf:
+        violations.extend(audit_auth_and_csrf_contract(app_root))
+
+    # 16. SQLite chassis & migration hygiene (no raw sqlite3.connect, no PRAGMA journal_mode/table_info)
+    if strict_sqlite_chassis:
+        violations.extend(audit_sqlite_chassis_contract(app_root))
+
+    # 17. Advisor chassis consolidation (register_advisor_routes + createAdvisorController)
+    if strict_advisor_chassis:
+        violations.extend(audit_advisor_chassis_contract(app_root, static_dir=static_dir))
+
+    # 18. Streaming byte-capped multipart upload hygiene (no raw BytesParser or unbounded body/read)
+    if strict_multipart_uploads:
+        violations.extend(audit_multipart_uploads_contract(app_root))
+
+    # 19. Runtime security (disabled OpenAPI/docs, CSP wiring, optional live ASGI CSP + 404 check)
+    if strict_runtime_security:
+        violations.extend(audit_runtime_security_contract(app_root, app=app, client=client))
 
     assert not violations, (
         f"[{app_key}] Personal Toolbox contract violations ({len(violations)}):\n- "

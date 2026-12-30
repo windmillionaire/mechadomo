@@ -37,6 +37,8 @@ def _make_scaffold_repo(tmp_path: Path) -> Path:
     shutil.copy2(REPO_ROOT / "catalog.json", root / "catalog.json")
     (root / "packages").mkdir()
     (root / "packages" / "toolbox-core").symlink_to(REPO_ROOT / "packages" / "toolbox-core")
+    if (REPO_ROOT / "types").is_dir():
+        (root / "types").symlink_to(REPO_ROOT / "types")
     return root
 
 
@@ -378,6 +380,8 @@ def test_jewel_palette_is_fresh_and_wcag_aa_compliant() -> None:
 def test_scaffold_templates_generate_thin_contract_passing_apps(
     tmp_path: Path, template: str
 ) -> None:
+    import suite.dev_tools as dev_tools
+
     root = _make_scaffold_repo(tmp_path)
     key = f"demo-{template}"
     res = scaffold_app(root, key, f"Demo {template.title()}", template=template)
@@ -388,10 +392,34 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
     assert cat.get(key).group == ("studio" if template == "studio" else "advisor")
 
     app_dir = root / "apps-local" / key
+    assert (app_dir / "app" / "db.py").is_file()
+    assert (app_dir / "app" / "static" / "icon.svg").is_file()
     assert (app_dir / "app" / "static" / "manifest.json").is_file()
     assert (app_dir / "app" / "static" / "js" / "dom.js").is_file()
     assert (app_dir / "app" / "routes" / "deps.py").is_file()
+
+    # Zero raw sqlite3.connect handles or PRAGMA journal_mode in generated backend code
+    all_py = "\n".join(p.read_text(encoding="utf-8") for p in sorted((app_dir / "app").rglob("*.py")))
+    assert "sqlite3.connect(" not in all_py
+    assert "PRAGMA journal_mode" not in all_py
+    assert "SQLiteDatabase" in (app_dir / "app" / "db.py").read_text(encoding="utf-8")
+    assert "run_migrations" in (app_dir / "app" / "db.py").read_text(encoding="utf-8")
+    assert "openapi_url=None" in (app_dir / "app" / "main.py").read_text(encoding="utf-8")
+    assert "/static/icon.svg" in (app_dir / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "/static/icon.svg" in (app_dir / "app" / "static" / "manifest.json").read_text(encoding="utf-8")
+
+    test_app_src = (app_dir / "tests" / "test_app.py").read_text(encoding="utf-8")
+    for flag in (
+        "strict_auth_csrf=True",
+        "strict_sqlite_chassis=True",
+        "strict_multipart_uploads=True",
+        "strict_runtime_security=True",
+        f"strict_advisor_chassis={template == 'advisor'!r}",
+    ):
+        assert flag in test_app_src
+
     if template == "advisor":
+        assert "AdvisorStoreMixin" in (app_dir / "app" / "db.py").read_text(encoding="utf-8")
         assert (app_dir / "app" / "prompts.py").is_file()
         assert (app_dir / "app" / "static" / "js" / "advisor.js").is_file()
         assert (app_dir / "app" / "routes" / "items.py").is_file()
@@ -413,6 +441,29 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
     assert not checks["ty"].get("skipped")
     assert checks["node --check"]["ok"] is True
     assert checks["oxlint"]["ok"] is True
+
+    # Verify tsc --noEmit --checkJs passes on the scaffolded app's static JS modules
+    tsc_cmd = dev_tools._find_tsc_cmd(REPO_ROOT)
+    if tsc_cmd:
+        tsconfig_data = json.loads((REPO_ROOT / "tsconfig.json").read_text(encoding="utf-8"))
+        tsconfig_data["include"] = [
+            "types/toolbox-globals.d.ts",
+            "packages/toolbox-core/toolbox_core/ui/static/*.js",
+            f"apps-local/{key}/app/static/**/*.js",
+        ]
+        scaffold_tsconfig = root / f"tsconfig.{key}.json"
+        scaffold_tsconfig.write_text(json.dumps(tsconfig_data, indent=2) + "\n", encoding="utf-8")
+        tsc_proc = subprocess.run(
+            [*tsc_cmd, "-p", str(scaffold_tsconfig)],
+            cwd=str(root),
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert tsc_proc.returncode == 0, (
+            f"tsc --noEmit --checkJs failed for {template} template:\n"
+            f"{tsc_proc.stdout}\n{tsc_proc.stderr}"
+        )
 
 
 def test_ui_lab_runner_and_cli_dispatch(

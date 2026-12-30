@@ -69,7 +69,7 @@ class _DummyResp:
         return self._payload
 
 
-# ── 13-Point Personal Toolbox Contract ───────────────────────────────────────
+# ── 19-Point Personal Toolbox Contract ───────────────────────────────────────
 
 
 def test_toolbox_app_contract() -> None:
@@ -82,6 +82,11 @@ def test_toolbox_app_contract() -> None:
         require_pwa=True,
         require_feedback=True,
         allow_manual_v=False,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis=True,
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
     )
 
 

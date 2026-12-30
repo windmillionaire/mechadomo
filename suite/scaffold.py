@@ -147,6 +147,182 @@ def load_settings(app_dir: Path | None = None) -> Settings:
 '''
 
 
+def _render_db_py(key: str, name: str, template: str) -> str:
+    del key
+    is_advisor = template == "advisor"
+    is_studio = template == "studio"
+    doc = _py_docstring(f"SQLite persistence layer for {name} (backed by toolbox_core.sqlite.SQLiteDatabase).")
+
+    if is_studio:
+        return f'''{doc}
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from toolbox_core.sqlite import Migration, SQLiteDatabase, run_migrations
+
+SCHEMA_SQL = """
+CREATE TABLE IF NOT EXISTS workspaces (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_email TEXT NOT NULL,
+    title TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_workspaces_user_id
+ON workspaces (user_email, id DESC);
+"""
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "initial_baseline", lambda _conn: None),
+)
+
+
+class AppDB(SQLiteDatabase):
+    """Thread-safe WAL SQLite store for Studio workspaces."""
+
+    def __init__(self, db_path: Path | str) -> None:
+        super().__init__(db_path)
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
+
+    def list_workspaces(self, user_email: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, title, created_at FROM workspaces "
+                "WHERE user_email = ? ORDER BY id DESC LIMIT ?",
+                (user_email, max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_workspace(self, workspace_id: int, user_email: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT id, title, created_at FROM workspaces WHERE id = ? AND user_email = ?",
+                (workspace_id, user_email),
+            ).fetchone()
+        return dict(row) if row is not None else None
+
+    def create_workspace(self, user_email: str, title: str) -> dict[str, Any]:
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO workspaces (user_email, title, created_at) VALUES (?, ?, ?)",
+                (user_email, title, now),
+            )
+            rec_id = int(cur.lastrowid or 0)
+        return {{"id": rec_id, "title": title, "created_at": now}}
+
+    def delete_workspace(self, workspace_id: int, user_email: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM workspaces WHERE id = ? AND user_email = ?",
+                (workspace_id, user_email),
+            )
+        return cur.rowcount > 0
+'''
+
+    advisor_imports = (
+        "from toolbox_core.advisor_store import (\n"
+        "    AdvisorStoreConfig,\n"
+        "    AdvisorStoreMixin,\n"
+        "    build_advisor_schema_sql,\n"
+        ")\n"
+        if is_advisor
+        else ""
+    )
+    advisor_schema_block = (
+        'ADVISOR_CONFIG = AdvisorStoreConfig(\n'
+        '    owner_col="user_email",\n'
+        '    threads_table="advisor_threads",\n'
+        '    messages_table="advisor_messages",\n'
+        '    proposals_mode="table",\n'
+        '    proposals_table="advisor_proposals",\n'
+        '    usage_table="ai_usage",\n'
+        '    default_thread_title="AI Advisor",\n'
+        ')\n\n'
+        'SCHEMA_SQL = (\n'
+        '    """\n'
+        'CREATE TABLE IF NOT EXISTS items (\n'
+        '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+        '    user_email TEXT NOT NULL,\n'
+        '    text TEXT NOT NULL,\n'
+        '    created_at TEXT NOT NULL\n'
+        ');\n'
+        'CREATE INDEX IF NOT EXISTS idx_items_user_id\n'
+        'ON items (user_email, id DESC);\n'
+        '"""\n'
+        '    + "\\n"\n'
+        '    + build_advisor_schema_sql(ADVISOR_CONFIG)\n'
+        ')\n'
+        if is_advisor
+        else 'SCHEMA_SQL = """\n'
+        'CREATE TABLE IF NOT EXISTS items (\n'
+        '    id INTEGER PRIMARY KEY AUTOINCREMENT,\n'
+        '    user_email TEXT NOT NULL,\n'
+        '    text TEXT NOT NULL,\n'
+        '    created_at TEXT NOT NULL\n'
+        ');\n'
+        'CREATE INDEX IF NOT EXISTS idx_items_user_id\n'
+        'ON items (user_email, id DESC);\n'
+        '"""\n'
+    )
+    base_cls = "AdvisorStoreMixin, SQLiteDatabase" if is_advisor else "SQLiteDatabase"
+    advisor_cfg_attr = "\n    ADVISOR_STORE_CONFIG = ADVISOR_CONFIG\n" if is_advisor else ""
+
+    return f'''{doc}
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+{advisor_imports}from toolbox_core.sqlite import Migration, SQLiteDatabase, run_migrations
+
+{advisor_schema_block}
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "initial_baseline", lambda _conn: None),
+)
+
+
+class AppDB({base_cls}):
+    """Thread-safe WAL SQLite store backed by toolbox_core.sqlite.SQLiteDatabase."""
+{advisor_cfg_attr}
+    def __init__(self, db_path: Path | str) -> None:
+        super().__init__(db_path)
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
+
+    def list_items(self, user_email: str, *, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, text, created_at FROM items "
+                "WHERE user_email = ? ORDER BY id DESC LIMIT ?",
+                (user_email, max(1, int(limit))),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def create_item(self, user_email: str, text: str) -> dict[str, Any]:
+        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "INSERT INTO items (user_email, text, created_at) VALUES (?, ?, ?)",
+                (user_email, text, now),
+            )
+            rec_id = int(cur.lastrowid or 0)
+        return {{"id": rec_id, "text": text, "created_at": now}}
+
+    def delete_item(self, item_id: int, user_email: str) -> bool:
+        with self.transaction() as conn:
+            cur = conn.execute(
+                "DELETE FROM items WHERE id = ? AND user_email = ?",
+                (item_id, user_email),
+            )
+        return cur.rowcount > 0
+'''
+
+
 def _render_prompts_py(key: str, name: str) -> str:
     doc = _py_docstring(f"Canonical ProposalRegistry and prompt builder for {name}.")
     advisor_intro = f"You are the {name} AI Advisor. Help the user manage their entries clearly and propose structured changes when helpful."
@@ -154,13 +330,12 @@ def _render_prompts_py(key: str, name: str) -> str:
 
 from __future__ import annotations
 
-import sqlite3
-from datetime import UTC, datetime
-from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, Field
 from toolbox_core.proposals import ProposalRegistry
+
+from app.db import AppDB
 
 FENCE_TAG = "{key}-proposal"
 
@@ -169,25 +344,19 @@ class AddItemPayload(BaseModel):
     text: str = Field(min_length=1, max_length=500, description="Entry text to save.")
 
 
-def build_proposal_registry(db_path: Path) -> ProposalRegistry:
+def build_proposal_registry(db: AppDB) -> ProposalRegistry:
     registry = ProposalRegistry(app_key={key!r}, fence_tag=FENCE_TAG)
 
     @registry.action("add_item", schema=AddItemPayload, description="Save a new entry.", refresh_hints=("items",))
     def apply_add_item(payload: AddItemPayload, ctx: dict[str, Any]) -> dict[str, Any]:
-        now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-        with sqlite3.connect(db_path, timeout=30.0) as conn:
-            cur = conn.execute(
-                "INSERT INTO items (user_email, text, created_at) VALUES (?, ?, ?)",
-                (ctx["user_email"], payload.text.strip()[:500], now),
-            )
-            item_id = int(cur.lastrowid or 0)
+        rec = db.create_item(ctx["user_email"], payload.text.strip()[:500])
+        item_id = int(rec["id"])
         return {{"summary": f"Saved #{{item_id}}", "result": {{"id": item_id}}, "undo_payload": {{"item_id": item_id}}}}
 
     @registry.register_undo("add_item")
     def undo_add_item(undo_payload: dict[str, Any], ctx: dict[str, Any]) -> dict[str, Any]:
         item_id = int(undo_payload.get("item_id") or 0)
-        with sqlite3.connect(db_path, timeout=30.0) as conn:
-            conn.execute("DELETE FROM items WHERE id = ? AND user_email = ?", (item_id, ctx["user_email"]))
+        db.delete_item(item_id, ctx["user_email"])
         return {{"summary": f"Reverted #{{item_id}}"}}
 
     return registry
@@ -222,9 +391,8 @@ def _render_domain_router_py(name: str, template: str) -> str:
 
 from __future__ import annotations
 
-import sqlite3
+import asyncio
 from collections.abc import AsyncIterator
-from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -232,6 +400,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from toolbox_core.agent_runner import format_sse_event
 
+from app.db import AppDB
 from app.routes.deps import get_current_user
 
 router = APIRouter(prefix="/api/workspaces")
@@ -246,17 +415,11 @@ class StudioTurnPayload(BaseModel):
     model: str = "gemini-helium-medium"
 
 
-def _require_workspace(request: Request, workspace_id: int, user_email: str) -> dict[str, Any]:
-    cfg = request.app.state.settings
-    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-        conn.row_factory = sqlite3.Row
-        row = conn.execute(
-            "SELECT id, title, created_at FROM workspaces WHERE id = ? AND user_email = ?",
-            (workspace_id, user_email),
-        ).fetchone()
+def _require_workspace(db: AppDB, workspace_id: int, user_email: str) -> dict[str, Any]:
+    row = db.get_workspace(workspace_id, user_email)
     if row is None:
         raise HTTPException(status_code=404, detail="Workspace not found.")
-    return dict(row)
+    return row
 
 
 @router.get("")
@@ -264,14 +427,8 @@ def list_workspaces(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    cfg = request.app.state.settings
-    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT id, title, created_at FROM workspaces WHERE user_email = ? ORDER BY id DESC LIMIT 100",
-            (user["email"],),
-        ).fetchall()
-    return {{"workspaces": [dict(r) for r in rows]}}
+    db: AppDB = request.app.state.db
+    return {{"workspaces": db.list_workspaces(user["email"])}}
 
 
 @router.post("")
@@ -283,15 +440,8 @@ def create_workspace(
     val = body.title.strip()[:500]
     if not val:
         raise HTTPException(status_code=400, detail="Value is required.")
-    cfg = request.app.state.settings
-    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-        cur = conn.execute(
-            "INSERT INTO workspaces (user_email, title, created_at) VALUES (?, ?, ?)",
-            (user["email"], val, now),
-        )
-        rec_id = int(cur.lastrowid or 0)
-    return {{"workspace": {{"id": rec_id, "title": val, "created_at": now}}}}
+    db: AppDB = request.app.state.db
+    return {{"workspace": db.create_workspace(user["email"], val)}}
 
 
 @router.delete("/{{workspace_id}}")
@@ -300,12 +450,8 @@ def delete_workspace(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, bool]:
-    cfg = request.app.state.settings
-    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-        conn.execute(
-            "DELETE FROM workspaces WHERE id = ? AND user_email = ?",
-            (workspace_id, user["email"]),
-        )
+    db: AppDB = request.app.state.db
+    db.delete_workspace(workspace_id, user["email"])
     return {{"ok": True}}
 
 
@@ -316,11 +462,12 @@ async def stream_turn(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> StreamingResponse:
-    _require_workspace(request, workspace_id, user["email"])
+    db: AppDB = request.app.state.db
+    await asyncio.to_thread(_require_workspace, db, workspace_id, user["email"])
     cfg = request.app.state.settings
     runner = request.app.state.runner
     ws_dir = cfg.data_dir / "workspaces" / str(workspace_id)
-    ws_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(ws_dir.mkdir, parents=True, exist_ok=True)
 
     async def _events() -> AsyncIterator[str]:
         async for ev in runner.stream_turn(
@@ -346,7 +493,8 @@ async def cancel_turn(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, bool]:
-    _require_workspace(request, workspace_id, user["email"])
+    db: AppDB = request.app.state.db
+    await asyncio.to_thread(_require_workspace, db, workspace_id, user["email"])
     runner = request.app.state.runner
     return {{"ok": True, "cancelled": await runner.cancel(f"{{user['email']}}:ws:{{workspace_id}}")}}
 '''
@@ -356,13 +504,12 @@ async def cancel_turn(
 
 from __future__ import annotations
 
-import sqlite3
-from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
+from app.db import AppDB
 from app.routes.deps import get_current_user
 
 router = APIRouter(prefix="/api/items")
@@ -377,14 +524,8 @@ def list_items(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    cfg = request.app.state.settings
-    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-        conn.row_factory = sqlite3.Row
-        rows = conn.execute(
-            "SELECT id, text, created_at FROM items WHERE user_email = ? ORDER BY id DESC LIMIT 100",
-            (user["email"],),
-        ).fetchall()
-    return {{"items": [dict(r) for r in rows]}}
+    db: AppDB = request.app.state.db
+    return {{"items": db.list_items(user["email"])}}
 
 
 @router.post("")
@@ -396,15 +537,8 @@ def create_item(
     val = body.text.strip()[:500]
     if not val:
         raise HTTPException(status_code=400, detail="Value is required.")
-    cfg = request.app.state.settings
-    now = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-        cur = conn.execute(
-            "INSERT INTO items (user_email, text, created_at) VALUES (?, ?, ?)",
-            (user["email"], val, now),
-        )
-        rec_id = int(cur.lastrowid or 0)
-    return {{"item": {{"id": rec_id, "text": val, "created_at": now}}}}
+    db: AppDB = request.app.state.db
+    return {{"item": db.create_item(user["email"], val)}}
 
 
 @router.delete("/{{record_id}}")
@@ -413,12 +547,8 @@ def delete_item(
     request: Request,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, bool]:
-    cfg = request.app.state.settings
-    with sqlite3.connect(cfg.db_path, timeout=30.0) as conn:
-        conn.execute(
-            "DELETE FROM items WHERE id = ? AND user_email = ?",
-            (record_id, user["email"]),
-        )
+    db: AppDB = request.app.state.db
+    db.delete_item(record_id, user["email"])
     return {{"ok": True}}
 '''
 
@@ -430,8 +560,6 @@ def _render_main_py(key: str, name: str, template: str) -> str:
     is_studio = template == "studio"
     include_advisor_css = is_advisor or is_studio
 
-    table_name = "workspaces" if is_studio else "items"
-    col_name = "title" if is_studio else "text"
     router_mod = "workspaces" if is_studio else "items"
     caps_expr = (
         '{"advisor": True, "autofill": True, "proposals_undo": True, "pwa": True}'
@@ -477,7 +605,7 @@ def _render_main_py(key: str, name: str, template: str) -> str:
         if is_advisor
         else ""
     )
-    typing_import = "from typing import Any\n" if is_advisor else ""
+    typing_import = "from collections.abc import Callable, Mapping\nfrom pathlib import Path\nfrom typing import Any\n" if is_advisor else "from collections.abc import Callable\nfrom pathlib import Path\n"
     extract_schema = (
         '\nEXTRACT_SCHEMA: dict[str, Any] = {\n'
         '    "type": "OBJECT",\n'
@@ -491,7 +619,7 @@ def _render_main_py(key: str, name: str, template: str) -> str:
     ai_wiring = ""
     if is_advisor:
         ai_wiring = (
-            "    registry = build_proposal_registry(cfg.db_path)\n"
+            "    registry = build_proposal_registry(db)\n"
             "    runner = ToolboxAgentRunner(\n"
             "        app_key=cfg.app_key,\n"
             "        settings=cfg,\n"
@@ -500,14 +628,42 @@ def _render_main_py(key: str, name: str, template: str) -> str:
             "        inject_proposal_instructions=True,\n"
             "    )\n"
             "    app.state.proposal_registry = registry\n"
-            "    app.state.runner = runner\n"
+            "    app.state.runner = runner\n\n"
+            "    def _record_advisor_usage(\n"
+            "        user: dict[str, Any],\n"
+            "        model: str,\n"
+            "        usage: Mapping[str, Any],\n"
+            '        auth_mode: str = "api_key",\n'
+            "    ) -> None:\n"
+            "        db.record_ai_usage(\n"
+            '            user["email"],\n'
+            '            workflow="advisor",\n'
+            "            model=model,\n"
+            "            usage=usage,\n"
+            "            auth_mode=auth_mode,\n"
+            "        )\n\n"
+            "    def _record_extract_usage(\n"
+            "        user: dict[str, Any],\n"
+            "        model: str,\n"
+            "        usage: Mapping[str, Any],\n"
+            "    ) -> None:\n"
+            "        db.record_ai_usage(\n"
+            '            user["email"],\n'
+            '            workflow="extract",\n'
+            "            model=model,\n"
+            "            usage=usage,\n"
+            '            auth_mode="api_key",\n'
+            "        )\n\n"
             "    register_advisor_routes(\n"
             "        app,\n"
             "        settings=cfg,\n"
             "        get_current_user=current_user,\n"
             "        runner=runner,\n"
             "        proposal_registry=registry,\n"
+            "        store=db,\n"
             "        system_prompt_builder=build_system_prompt,\n"
+            "        get_monthly_usage=db.get_monthly_usage,\n"
+            "        record_usage=_record_advisor_usage,\n"
             "    )\n"
             "    register_extract_endpoint(\n"
             '        app,\n'
@@ -515,6 +671,7 @@ def _render_main_py(key: str, name: str, template: str) -> str:
             "        schema=EXTRACT_SCHEMA,\n"
             '        system_prompt="Extract one concise entry summary.",\n'
             "        get_current_user=current_user,\n"
+            "        record_usage=_record_extract_usage,\n"
             "        api_key=cfg.gemini_api_key,\n"
             "    )\n"
         )
@@ -528,28 +685,15 @@ def _render_main_py(key: str, name: str, template: str) -> str:
 
 from __future__ import annotations
 
-import sqlite3
-from collections.abc import Callable
-from pathlib import Path
 {typing_import}
 from fastapi import FastAPI
 {extra_core_imports}
 from app.config import Settings, load_settings
+from app.db import AppDB
 {prompts_import}from app.routes.{router_mod} import router as domain_router
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 {extract_schema}
-
-def _init_db(db_path: Path) -> None:
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path, timeout=30.0) as conn:
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS {table_name} ("
-            "id INTEGER PRIMARY KEY AUTOINCREMENT, user_email TEXT NOT NULL, "
-            "{col_name} TEXT NOT NULL, created_at TEXT NOT NULL)"
-        )
-
 
 def create_app(
     *,
@@ -558,13 +702,14 @@ def create_app(
 ) -> FastAPI:
     cfg = settings or load_settings()
     cfg.validate_runtime()
-    _init_db(cfg.db_path)
+    db = AppDB(cfg.db_path)
 
     signer = TokenSigner(cfg.app_secret_key, cookie_name=f"{{cfg.app_key}}_session", salt=f"{{cfg.app_key}}-v1")
     current_user = make_current_user_dependency(cfg, signer)
 
-    app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None)
+    app = FastAPI(title=cfg.app_name, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
+    app.state.db = db
     app.state.current_user = current_user
 
     install_origin_csrf_middleware(app, get_allowed_origins=[cfg.origin], exempt_prefixes=("/healthz",))
@@ -573,6 +718,7 @@ def create_app(
         settings=cfg,
         static_dir=STATIC_DIR,
         include_advisor={include_advisor_css!r},
+        extra_precache=["/", "/manifest.json", "/static/icon.svg"],
     )
     register_auth_routes(
         app,
@@ -610,16 +756,37 @@ if __name__ == "__main__":
 '''
 
 
-def _render_manifest_json(name: str, tagline: str) -> str:
+def _render_icon_svg(accent_light: str, accent_dark: str) -> str:
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">\n'
+        f'  <rect width="64" height="64" rx="16" fill="{accent_light}"/>\n'
+        '  <rect x="14" y="16" width="36" height="32" rx="6" fill="#ffffff" fill-opacity="0.95"/>\n'
+        f'  <rect x="20" y="23" width="24" height="4.5" rx="2.25" fill="{accent_light}"/>\n'
+        f'  <rect x="20" y="31.5" width="16" height="4.5" rx="2.25" fill="{accent_dark}"/>\n'
+        f'  <circle cx="42" cy="34" r="3.2" fill="{accent_light}"/>\n'
+        "</svg>\n"
+    )
+
+
+def _render_manifest_json(name: str, tagline: str, accent_light: str) -> str:
     return json.dumps(
         {
             "name": name,
             "short_name": name[:16],
             "description": tagline or f"Private {name} workspace",
             "start_url": "/",
+            "scope": "/",
             "display": "standalone",
             "background_color": "#f8f7f4",
-            "theme_color": "#f8f7f4",
+            "theme_color": accent_light,
+            "icons": [
+                {
+                    "src": "/static/icon.svg",
+                    "sizes": "any",
+                    "type": "image/svg+xml",
+                    "purpose": "any maskable",
+                }
+            ],
         },
         indent=2,
     ) + "\n"
@@ -637,6 +804,7 @@ def _render_index_html_minimal(name: str, tagline: str) -> str:
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>{safe_name}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <link rel="manifest" href="/manifest.json">
   <!-- toolbox:ui-head -->
   <link rel="stylesheet" href="/static/styles.css">
@@ -687,6 +855,7 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>{safe_name}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <link rel="manifest" href="/manifest.json">
   <!-- toolbox:ui-head -->
   <link rel="stylesheet" href="/static/styles.css">
@@ -777,6 +946,7 @@ def _render_index_html_studio(name: str, tagline: str) -> str:
   <meta name="theme-color" content="#f8f7f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#131518" media="(prefers-color-scheme: dark)">
   <title>{safe_name}</title>
+  <link rel="icon" type="image/svg+xml" href="/static/icon.svg">
   <link rel="manifest" href="/manifest.json">
   <!-- toolbox:ui-head -->
   <link rel="stylesheet" href="/static/styles.css">
@@ -857,9 +1027,16 @@ def _render_styles_css(accent_light: str, accent_dark: str, accent_dark_fg: str,
 
 
 def _render_dom_js() -> str:
-    return """export const $ = (id) => document.getElementById(id);
+    return """/** @param {string} id @returns {any} */
+export const $ = (id) => document.getElementById(id);
 
+/**
+ * @param {string} url
+ * @param {Record<string, any>} [options]
+ * @returns {Promise<any>}
+ */
 export async function apiJson(url, options = {}) {
+  /** @type {RequestInit} */
   const opts = { credentials: "same-origin", cache: "no-store", ...options };
   if (opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)) {
     opts.headers = { "Content-Type": "application/json", ...opts.headers };
@@ -879,7 +1056,9 @@ def _render_items_js(*, include_autofill: bool) -> str:
     endpoint: "/api/items/extract",
     onExtracted: (data) => {
       const fields = data?.fields || data;
-      const inp = $("item-modal").querySelector('input[name="text"]');
+      const inp = /** @type {HTMLInputElement | null} */ (
+        $("item-modal").querySelector('input[name="text"]')
+      );
       if (inp && fields?.text) {
         inp.value = String(fields.text);
         return [inp];
@@ -890,7 +1069,9 @@ def _render_items_js(*, include_autofill: bool) -> str:
   $("add-item-btn")?.addEventListener("click", () => $("item-modal")?.open?.({ mode: "autofill" }));
   $("item-modal")?.querySelector("form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const inp = $("item-modal").querySelector('input[name="text"]');
+    const inp = /** @type {HTMLInputElement | null} */ (
+      $("item-modal").querySelector('input[name="text"]')
+    );
     if (!inp?.value.trim()) return;
     await apiJson("/api/items", { method: "POST", body: { text: inp.value.trim() } });
     inp.value = "";
@@ -958,7 +1139,8 @@ def _render_advisor_js(key: str) -> str:
 }} from "toolbox-ui";
 import {{ $ }} from "./dom.js";
 
-export function initAdvisor({{ onDataChanged }} = {{}}) {{
+/** @param {{{{ onDataChanged?: (() => any) | null }}}} [options] */
+export function initAdvisor({{ onDataChanged = null }} = {{}}) {{
   initAdvisorDrawer({{
     layout: $("workspace-layout"),
     pane: $("advisor-pane"),
@@ -990,6 +1172,7 @@ export function initAdvisor({{ onDataChanged }} = {{}}) {{
     stopBtn: $("advisor-stop-btn"),
     activityEl: $("advisor-activity"),
     fenceTag: "{key}-proposal",
+    useThreads: true,
     onDataChanged,
   }});
 }}
@@ -1212,7 +1395,8 @@ boot();
 """
 
     advisor_import = 'import { initAdvisor } from "./js/advisor.js";\n' if template == "advisor" else ""
-    advisor_init = "  initAdvisor({ onDataChanged: () => loadItems() });\n" if template == "advisor" else ""
+    advisor_init = "  const advisorCtrl = initAdvisor({ onDataChanged: () => loadItems() });\n" if template == "advisor" else ""
+    advisor_load = "    await advisorCtrl?.ensureLoaded?.();\n" if template == "advisor" else ""
     return f"""import {{ fetchBootstrap, initGoogleSignIn }} from "toolbox-ui";
 {advisor_import}import {{ $ }} from "./js/dom.js";
 import {{ loadItems, wireItemsUI }} from "./js/items.js";
@@ -1227,7 +1411,7 @@ async function boot() {{
     $("auth-gate").hidden = true;
     $("app-shell").hidden = false;
     await loadItems();
-  }};
+{advisor_load}  }};
 
   const showAuthGate = () => {{
     $("app-shell").hidden = true;
@@ -1275,6 +1459,7 @@ boot();
 
 def _render_test_app_py(key: str, name: str, port: int, template: str) -> str:
     doc = _py_docstring(f"Starter contract and endpoint tests for {name}.")
+    is_advisor = template == "advisor"
     require_ai = template in {"advisor", "studio"}
     extra_stdlib_top = "from collections.abc import AsyncIterator\n" if require_ai else ""
     extra_stdlib_bot = "from typing import Any\n" if require_ai else ""
@@ -1287,7 +1472,7 @@ def _render_test_app_py(key: str, name: str, port: int, template: str) -> str:
         '    assert client.delete(f"/api/items/{r.json()[\'item\'][\'id\']}").status_code == 200\n'
     )
     extra_tests = ""
-    if template == "advisor":
+    if is_advisor:
         extra_tests = (
             '\n\ndef test_proposal_apply_and_10s_undo(tmp_path: Path) -> None:\n'
             '    client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))\n'
@@ -1295,23 +1480,35 @@ def _render_test_app_py(key: str, name: str, port: int, template: str) -> str:
             '    assert res["ok"] is True and res["undoable"] is True and len(client.get("/api/items").json()["items"]) == 1\n'
             '    assert client.post("/api/advisor/proposals/undo", json={"proposal": res["proposal"]}).json()["ok"] is True\n'
             '    assert client.get("/api/items").json()["items"] == []\n'
-            '\n\ndef test_advisor_stream_and_cancel(tmp_path: Path) -> None:\n'
+            '\n\ndef test_advisor_stream_threads_persistence_and_cancel(tmp_path: Path) -> None:\n'
             '    app = create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com"))\n'
             '    seen: dict[str, Any] = {}\n'
             '\n'
             '    async def _fake_stream_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:\n'
             '        seen.update(kwargs)\n'
             '        yield {"type": "text_delta", "text": "Hello"}\n'
-            '        yield {"type": "done", "clean_text": "Hello", "proposals": []}\n'
+            '        yield {\n'
+            '            "type": "done",\n'
+            '            "clean_text": "Hello",\n'
+            '            "proposals": [],\n'
+            '            "usage": {"input_tokens": 25, "output_tokens": 15, "cached_tokens": 0},\n'
+            '        }\n'
             '\n'
             '    app.state.runner.stream_turn = _fake_stream_turn\n'
             '    client = TestClient(app)\n'
+            '    assert client.get("/api/advisor/threads/missing-thread/messages").status_code == 404\n'
+            '    assert client.get("/api/advisor/threads").json()["threads"] == []\n'
             '    resp = client.post("/api/advisor/stream", json={"message": "Plan my day"})\n'
             '    assert resp.status_code == 200\n'
             '    assert "event: text_delta" in resp.text and "event: done" in resp.text\n'
             '    assert seen["user_id"] == "admin@example.com" and seen["user_role"] == "admin"\n'
             '    assert seen["workspace_dir"] is not None\n'
             '    assert "user_email" not in seen\n'
+            '    threads = client.get("/api/advisor/threads").json()["threads"]\n'
+            '    assert len(threads) == 1\n'
+            '    msgs = client.get(f"/api/advisor/threads/{threads[0][\'id\']}/messages").json()["messages"]\n'
+            '    assert [m["role"] for m in msgs] == ["user", "assistant"]\n'
+            '    assert app.state.db.get_monthly_usage("admin@example.com")["total_tokens"] == 40\n'
             '    assert client.post("/api/advisor/cancel").json() == {"ok": True, "cancelled": False}\n'
         )
     elif template == "studio":
@@ -1371,11 +1568,22 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
     return Settings(**cfg)
 
 
-def test_toolbox_app_contract() -> None:
+def test_toolbox_app_contract(tmp_path: Path) -> None:
     assert_ux_and_autofill_hygiene(APP_DIR)
     assert_toolbox_app_contract(
-        APP_DIR, app_key={key!r}, strict_ui_chassis=True,
-        require_advisor={require_ai!r}, require_pwa=True, require_feedback={require_ai!r}, allow_manual_v=False,
+        APP_DIR,
+        app_key={key!r},
+        strict_ui_chassis=True,
+        require_advisor={require_ai!r},
+        require_pwa=True,
+        require_feedback={require_ai!r},
+        allow_manual_v=False,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis={is_advisor!r},
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
+        app=create_app(settings=_make_settings(tmp_path)),
     )
 
 
@@ -1384,11 +1592,13 @@ def test_healthz_chassis_and_auth_boundary(tmp_path: Path) -> None:
     assert client.get("/healthz").json() == {{"ok": True, "app": {key!r}}}
     assert client.get("/api/public-config").json()["app_key"] == {key!r}
     assert client.get("/api/bootstrap").status_code == 401 and client.get("/api/me").status_code == 401
-    assert "/_toolbox/ui/v/" in client.get("/").text
+    home = client.get("/")
+    assert "/_toolbox/ui/v/" in home.text and "/icon.svg" in home.text
     assert client.get("/_toolbox/ui/manifest.json").status_code == 200
     sw_resp = client.get("/sw.js")
     assert sw_resp.status_code == 200 and "/js/dom.js" in sw_resp.text
-    assert client.get("/manifest.json").status_code == 200
+    manifest = client.get("/manifest.json")
+    assert manifest.status_code == 200 and manifest.json()["icons"][0]["src"].endswith("/icon.svg")
 
 
 def test_dev_bypass_bootstrap_and_crud(tmp_path: Path) -> None:
@@ -1522,16 +1732,18 @@ def scaffold_app(
         app_dir / "app" / "config.py": _render_config_py(
             norm_key, clean_name, clean_tagline, env_prefix, chosen_port, include_ai=include_ai
         ),
+        app_dir / "app" / "db.py": _render_db_py(norm_key, clean_name, norm_template),
         app_dir / "app" / "routes" / "__init__.py": f"{_py_docstring(f'{clean_name} API routers.')}\n",
         app_dir / "app" / "routes" / "deps.py": _render_routes_deps_py(clean_name),
         app_dir / "app" / "routes" / domain_router_file: _render_domain_router_py(clean_name, norm_template),
         app_dir / "app" / "main.py": _render_main_py(norm_key, clean_name, norm_template),
         app_dir / "app" / "run_server.py": _render_run_server_py(clean_name),
         app_dir / "app" / "static" / "index.html": html_src,
+        app_dir / "app" / "static" / "icon.svg": _render_icon_svg(chosen_light, chosen_dark),
         app_dir / "app" / "static" / "styles.css": _render_styles_css(chosen_light, chosen_dark, dark_fg, norm_template),
         app_dir / "app" / "static" / "app.js": _render_app_js(norm_key, norm_template),
         app_dir / "app" / "static" / "js" / "dom.js": _render_dom_js(),
-        app_dir / "app" / "static" / "manifest.json": _render_manifest_json(clean_name, clean_tagline),
+        app_dir / "app" / "static" / "manifest.json": _render_manifest_json(clean_name, clean_tagline, chosen_light),
         app_dir / "tests" / "test_app.py": _render_test_app_py(norm_key, clean_name, chosen_port, norm_template),
     }
     if norm_template == "studio":
@@ -1606,7 +1818,7 @@ def scaffold_app(
         "registered_in": str(local_catalog_path) if registered else "",
         "files_created": created_files,
         "next_steps": [
-            f"Run `./setup.sh test --app {norm_key} --json` to verify the 13-point contract and starter endpoints.",
+            f"Run `./setup.sh test --app {norm_key} --json` to verify the 19-point contract and starter endpoints.",
             "Run `./setup.sh ui-lab` to inspect shared UI primitives across Light/Dark and all jewel accents.",
         ],
     }

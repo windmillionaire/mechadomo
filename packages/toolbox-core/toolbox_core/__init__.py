@@ -178,8 +178,13 @@ from toolbox_core.sqlite import (
 from toolbox_core.testing import (
     assert_toolbox_app_contract,
     assert_ux_and_autofill_hygiene,
+    audit_advisor_chassis_contract,
+    audit_auth_and_csrf_contract,
     audit_close_button_glyphs,
     audit_js_api_routes,
+    audit_multipart_uploads_contract,
+    audit_runtime_security_contract,
+    audit_sqlite_chassis_contract,
 )
 from toolbox_core.tz import (
     DEFAULT_TZ,
@@ -414,8 +419,13 @@ __all__ = [
     # testing
     "assert_toolbox_app_contract",
     "assert_ux_and_autofill_hygiene",
+    "audit_advisor_chassis_contract",
+    "audit_auth_and_csrf_contract",
     "audit_close_button_glyphs",
     "audit_js_api_routes",
+    "audit_multipart_uploads_contract",
+    "audit_runtime_security_contract",
+    "audit_sqlite_chassis_contract",
     # tz
     "DEFAULT_TZ",
     "TZ_COOKIE",

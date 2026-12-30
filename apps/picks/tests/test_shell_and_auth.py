@@ -23,6 +23,11 @@ def test_ux_and_autofill_hygiene() -> None:
         require_pwa=True,
         require_feedback=True,
         allow_manual_v=False,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis=True,
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
     )
     static_dir = APP_DIR / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")

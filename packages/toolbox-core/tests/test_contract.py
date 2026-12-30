@@ -1,4 +1,4 @@
-"""Unit tests for the 13-point Personal Toolbox contract suite (`toolbox_core.testing`)."""
+"""Unit tests for the 19-point Personal Toolbox contract suite (`toolbox_core.testing`)."""
 
 from __future__ import annotations
 
@@ -7,10 +7,18 @@ import shutil
 from pathlib import Path
 
 import pytest
+from fastapi import FastAPI
+from fastapi.responses import HTMLResponse
+from fastapi.testclient import TestClient
 
+from toolbox_core.app_routes import register_shell_routes
+from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.config import BaseToolboxSettings
 from toolbox_core.testing import (
     assert_toolbox_app_contract,
     assert_ux_and_autofill_hygiene,
+    audit_advisor_chassis_contract,
+    audit_auth_and_csrf_contract,
     audit_cache_bust_versions,
     audit_chrome_glyphs,
     audit_dom_id_parity,
@@ -18,10 +26,13 @@ from toolbox_core.testing import (
     audit_ios_antizoom_css,
     audit_js_api_routes,
     audit_js_syntax,
+    audit_multipart_uploads_contract,
     audit_no_manual_theme_toggles,
     audit_public_repo_hygiene,
     audit_pwa_contract,
+    audit_runtime_security_contract,
     audit_shared_ui_chassis,
+    audit_sqlite_chassis_contract,
     audit_toolbox_ui_js_usage,
 )
 
@@ -554,3 +565,352 @@ register_auth_routes(app, include_dev_login=False)
     assert any("/api/config" in item for item in v2)
     assert any("/api/auth/dev" in item and "/api/auth/dev-login" not in item for item in v2)
     assert any("/api/auth/dev-login" in item for item in v2)
+
+
+def _write_full_19_point_app(root: Path) -> Path:
+    app_root = _write_full_contract_app(root, with_chassis=True)
+    app_py = app_root / "app"
+    static = app_py / "static"
+    routes = app_py / "routes"
+    routes.mkdir(exist_ok=True)
+    (routes / "__init__.py").write_text("", encoding="utf-8")
+    (routes / "items.py").write_text(
+        """from fastapi import APIRouter, Request
+from toolbox_core.uploads import parse_multipart_or_json
+
+router = APIRouter(prefix="/api/items")
+
+
+@router.post("/upload")
+async def upload_item(request: Request) -> dict[str, int]:
+    form = await parse_multipart_or_json(request)
+    return {"files": len(form.files)}
+""",
+        encoding="utf-8",
+    )
+    (app_py / "db.py").write_text(
+        """\"\"\"SQLite store. Never sets PRAGMA journal_mode or ad-hoc PRAGMA table_info(\"\"\"
+from pathlib import Path
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
+
+SCHEMA_SQL = "CREATE TABLE IF NOT EXISTS items (id INTEGER PRIMARY KEY, text TEXT NOT NULL);"
+
+
+class DemoDB(SQLiteDatabase):
+    def __init__(self, db_path: Path) -> None:
+        super().__init__(db_path)
+        run_migrations(
+            self,
+            (Migration(1, "init", lambda conn: ensure_columns(conn, "items", ())),),
+            baseline_sql=SCHEMA_SQL,
+        )
+""",
+        encoding="utf-8",
+    )
+    (app_py / "config.py").write_text(
+        """from dataclasses import dataclass
+from toolbox_core.config import validate_https_runtime
+
+
+@dataclass
+class Settings:
+    app_secret_key: str = "a" * 64
+    secure_cookies: bool = False
+    dev_bypass_email: str = ""
+
+    def validate_runtime(self) -> None:
+        validate_https_runtime(self.app_secret_key, self.secure_cookies, self.dev_bypass_email)
+""",
+        encoding="utf-8",
+    )
+    (app_py / "main.py").write_text(
+        """from fastapi import FastAPI, Request
+from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.app_routes import (
+    register_advisor_routes,
+    register_auth_routes,
+    register_shell_routes,
+)
+from toolbox_core.auth import install_origin_csrf_middleware, is_dev_bypass_allowed
+from toolbox_core.proposals import ProposalRegistry
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+install_origin_csrf_middleware(app, get_allowed_origins=("http://127.0.0.1:8210",))
+register_shell_routes(app, settings=None, static_dir=".")
+register_auth_routes(app, settings=None, signer=None, get_current_user=None)
+register_advisor_routes(app, settings=None, get_current_user=None, runner=None, proposal_registry=None)
+registry = ProposalRegistry(app_key="demo", fence_tag="demo-proposal")
+
+
+def public_extra(cfg, request: Request) -> dict[str, object]:
+    allowed = is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request)
+    return {"dev_bypass_email": cfg.dev_bypass_email if allowed else ""}
+""",
+        encoding="utf-8",
+    )
+    js_dir = static / "js"
+    js_dir.mkdir(exist_ok=True)
+    (js_dir / "advisor.js").write_text(
+        """import { createAdvisorController } from "toolbox-ui";
+
+export function mountAdvisor() {
+  return createAdvisorController({ fenceTag: "demo-proposal" });
+}
+""",
+        encoding="utf-8",
+    )
+    return app_root
+
+
+def test_full_19_point_contract_passes_on_compliant_app(tmp_path: Path) -> None:
+    app_root = _write_full_19_point_app(tmp_path / "good-19")
+    assert_toolbox_app_contract(
+        app_root,
+        app_key="demo",
+        strict_ui_chassis=True,
+        require_advisor=True,
+        require_pwa=True,
+        require_feedback=True,
+        allow_manual_v=False,
+        check_js_syntax=True,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis=True,
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
+    )
+
+
+def test_contract_point_15_auth_and_csrf_violations(tmp_path: Path) -> None:
+    app_root = _write_full_19_point_app(tmp_path / "p15-ok")
+    assert audit_auth_and_csrf_contract(app_root) == []
+
+    # Missing install_origin_csrf_middleware & register_auth_routes, router.routes hack,
+    # bare delete_cookie, custom auth routes, and unguarded dev_bypass_email checks
+    bad_root = _write_full_19_point_app(tmp_path / "p15-bad")
+    (bad_root / "app" / "main.py").write_text(
+        """from fastapi import APIRouter, FastAPI, Request, Response
+from toolbox_core.auth import is_dev_bypass_allowed
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+app.router.routes[:] = [r for r in app.router.routes]
+auth_router = APIRouter(prefix="/api/auth")
+
+
+@app.post("/api/auth/google")
+def custom_google() -> dict[str, bool]:
+    return {"ok": True}
+
+
+@auth_router.post("/dev-login")
+def custom_dev(cfg, response: Response) -> dict[str, bool]:
+    if not cfg.dev_bypass_email:
+        response.delete_cookie("demo_session")
+    return {"ok": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies)}
+
+
+def bad_none_request(cfg) -> bool:
+    return is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=None)
+""",
+        encoding="utf-8",
+    )
+    violations = audit_auth_and_csrf_contract(bad_root)
+    assert any("install_origin_csrf_middleware" in v for v in violations)
+    assert any("register_auth_routes" in v for v in violations)
+    assert any("router.routes" in v for v in violations)
+    assert any("delete_cookie" in v for v in violations)
+    assert any("/api/auth/google" in v for v in violations)
+    assert any("/api/auth/dev-login" in v for v in violations)
+    assert sum("without request=" in v for v in violations) == 2
+    assert any("without guarding" in v for v in violations)
+    with pytest.raises(AssertionError, match="router.routes"):
+        assert_toolbox_app_contract(bad_root, app_key="demo", strict_auth_csrf=True, check_js_syntax=False)
+
+
+def test_contract_point_16_sqlite_chassis_violations(tmp_path: Path) -> None:
+    app_root = _write_full_19_point_app(tmp_path / "p16-ok")
+    assert audit_sqlite_chassis_contract(app_root) == []
+
+    bad_root = _write_full_19_point_app(tmp_path / "p16-bad")
+    (bad_root / "app" / "db.py").write_text(
+        """import sqlite3
+from sqlite3 import connect as raw_connect
+
+SCHEMA_SQL = "PRAGMA journal_mode = WAL; CREATE TABLE items (id INTEGER);"
+
+
+def init(path: str) -> None:
+    conn = sqlite3.connect(path)
+    conn2 = raw_connect(path)
+    conn.execute("PRAGMA table_info(items)")
+    conn2.close()
+    conn.close()
+""",
+        encoding="utf-8",
+    )
+    violations = audit_sqlite_chassis_contract(bad_root)
+    assert sum("sqlite3.connect()" in v for v in violations) == 2
+    assert any("PRAGMA journal_mode" in v for v in violations)
+    assert any("PRAGMA table_info(" in v for v in violations)
+    with pytest.raises(AssertionError, match="sqlite3.connect"):
+        assert_toolbox_app_contract(bad_root, app_key="demo", strict_sqlite_chassis=True, check_js_syntax=False)
+
+
+def test_contract_point_17_advisor_chassis_violations(tmp_path: Path) -> None:
+    app_root = _write_full_19_point_app(tmp_path / "p17-ok")
+    assert audit_advisor_chassis_contract(app_root) == []
+
+    bad_root = _write_full_19_point_app(tmp_path / "p17-bad")
+    (bad_root / "app" / "main.py").write_text(
+        (bad_root / "app" / "main.py").read_text(encoding="utf-8").replace("register_advisor_routes", "noop_advisor"),
+        encoding="utf-8",
+    )
+    (bad_root / "app" / "static" / "js" / "advisor.js").write_text(
+        "// import { createAdvisorController } from 'toolbox-ui'; createAdvisorController({});\nexport const x = 1;\n",
+        encoding="utf-8",
+    )
+    violations = audit_advisor_chassis_contract(bad_root)
+    assert any("register_advisor_routes" in v for v in violations)
+    assert any("createAdvisorController" in v for v in violations)
+    with pytest.raises(AssertionError, match="createAdvisorController"):
+        assert_toolbox_app_contract(
+            bad_root,
+            app_key="demo",
+            strict_advisor_chassis=True,
+            check_js_syntax=False,
+        )
+
+
+def test_contract_point_18_multipart_uploads_violations(tmp_path: Path) -> None:
+    app_root = _write_full_19_point_app(tmp_path / "p18-ok")
+    # Bounded chunked read in routes is allowed
+    (app_root / "app" / "routes" / "chunked.py").write_text(
+        """async def read_chunk(upload) -> bytes:
+    return await upload.read(65536)
+""",
+        encoding="utf-8",
+    )
+    assert audit_multipart_uploads_contract(app_root) == []
+
+    bad_root = _write_full_19_point_app(tmp_path / "p18-bad")
+    (bad_root / "app" / "routes" / "uploads.py").write_text(
+        """from email.parser import BytesParser
+
+
+async def bad_route(request, upload):
+    raw = await request.body()
+    part = await upload.read()
+    neg = await upload.read(-1)
+    return BytesParser(), raw, part, neg
+""",
+        encoding="utf-8",
+    )
+    violations = audit_multipart_uploads_contract(bad_root)
+    assert any("BytesParser" in v for v in violations)
+    assert any("await *.body()" in v for v in violations)
+    assert sum("await *.read()" in v for v in violations) == 2
+    with pytest.raises(AssertionError, match="BytesParser"):
+        assert_toolbox_app_contract(
+            bad_root,
+            app_key="demo",
+            strict_multipart_uploads=True,
+            check_js_syntax=False,
+        )
+
+
+def test_contract_point_19_runtime_security_static_and_live_asgi(tmp_path: Path) -> None:
+    app_root = _write_full_19_point_app(tmp_path / "p19-static")
+    assert audit_runtime_security_contract(app_root) == []
+
+    # Static check catches missing openapi_url/docs_url/redoc_url=None and missing shell/CSRF wiring
+    bad_static = _write_full_19_point_app(tmp_path / "p19-bad-static")
+    (bad_static / "app" / "main.py").write_text(
+        'from fastapi import FastAPI\napp = FastAPI(docs_url=None)\n',
+        encoding="utf-8",
+    )
+    sv = audit_runtime_security_contract(bad_static)
+    assert any("openapi_url=None" in v and "redoc_url=None" in v for v in sv)
+    assert any("register_shell_routes" in v for v in sv)
+    assert any("install_origin_csrf_middleware" in v for v in sv)
+
+    # Live ASGI check passes on a properly wired FastAPI shell app (both app= and client=)
+    live_root = _write_full_19_point_app(tmp_path / "p19-live")
+    static_dir = live_root / "app" / "static"
+    (static_dir / "index.html").write_text(
+        """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Live Demo</title>
+  <!-- toolbox:ui-head -->
+  <link rel="stylesheet" href="/static/styles.css">
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <div id="google-signin-slot"></div>
+  <form id="note-form" autocomplete="off">
+    <input id="note-input" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+  </form>
+</body>
+</html>
+""",
+        encoding="utf-8",
+    )
+    cfg = BaseToolboxSettings(
+        app_key="demo",
+        app_name="Live Demo",
+        tagline="Live check",
+        origin="http://127.0.0.1:8210",
+        port=8210,
+        app_secret_key="a" * 64,
+        google_oauth_client_id="",
+        admin_emails=frozenset({"admin@example.com"}),
+        member_emails=frozenset(),
+        allowlist_file=None,
+        wake_origin="",
+        base_domain="",
+        dev_bypass_email="",
+        data_dir=tmp_path / "live-data",
+        db_path=tmp_path / "live-data" / "demo.db",
+        activity_file=tmp_path / "live-data" / ".last-active",
+    )
+    good_app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+    install_origin_csrf_middleware(good_app, get_allowed_origins=(cfg.origin,))
+    register_shell_routes(good_app, settings=cfg, static_dir=static_dir, include_advisor=True)
+
+    assert audit_runtime_security_contract(live_root, app=good_app) == []
+    with TestClient(good_app) as live_client:
+        assert audit_runtime_security_contract(live_root, client=live_client) == []
+        assert_toolbox_app_contract(
+            live_root,
+            app_key="demo",
+            strict_ui_chassis=True,
+            require_advisor=True,
+            require_pwa=True,
+            require_feedback=True,
+            allow_manual_v=False,
+            strict_auth_csrf=True,
+            strict_sqlite_chassis=True,
+            strict_advisor_chassis=True,
+            strict_multipart_uploads=True,
+            strict_runtime_security=True,
+            client=live_client,
+        )
+
+    # Live ASGI check catches script-src 'unsafe-inline', missing sha256 hash, and enabled /openapi.json / /docs / /redoc
+    bad_live_app = FastAPI()
+
+    @bad_live_app.get("/")
+    def bad_home() -> HTMLResponse:
+        return HTMLResponse(
+            '<html><head><script type="importmap">{"imports":{}}</script></head><body></body></html>',
+            headers={"Content-Security-Policy": "default-src 'self'; script-src 'self' 'unsafe-inline'"},
+        )
+
+    live_v = audit_runtime_security_contract(live_root, app=bad_live_app)
+    assert any("openapi_url=None" in v for v in live_v)
+    assert any("'unsafe-inline'" in v for v in live_v)
+    assert any("'sha256-...'" in v for v in live_v)
+    assert any("/openapi.json" in v for v in live_v)
+    assert any("/docs" in v for v in live_v)
+    assert any("/redoc" in v for v in live_v)

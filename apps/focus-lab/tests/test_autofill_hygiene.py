@@ -5,7 +5,7 @@ from pathlib import Path
 from toolbox_core.testing import assert_toolbox_app_contract
 
 
-def test_focus_lab_full_13_point_toolbox_contract() -> None:
+def test_focus_lab_full_19_point_toolbox_contract() -> None:
     assert_toolbox_app_contract(
         Path(__file__).resolve().parents[1],
         app_key="focus",
@@ -14,4 +14,9 @@ def test_focus_lab_full_13_point_toolbox_contract() -> None:
         require_pwa=True,
         require_feedback=True,
         allow_manual_v=False,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis=True,
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
     )

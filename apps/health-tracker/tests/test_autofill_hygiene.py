@@ -43,7 +43,7 @@ def _make_contract_settings(tmp_path: Path):
     return make_settings(tmp_path)
 
 
-def test_health_full_13_point_toolbox_contract() -> None:
+def test_health_full_19_point_toolbox_contract() -> None:
     assert_toolbox_app_contract(
         APP_DIR,
         app_key="health",
@@ -52,6 +52,11 @@ def test_health_full_13_point_toolbox_contract() -> None:
         require_pwa=True,
         require_feedback=True,
         allow_manual_v=False,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis=True,
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
     )
 
 

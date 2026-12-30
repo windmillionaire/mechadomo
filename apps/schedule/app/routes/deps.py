@@ -283,20 +283,29 @@ def public_config_payload(cfg: Settings, request: Request | None = None) -> dict
     }
 
 
-def capabilities_for_user(cfg: Settings, user: dict[str, Any]) -> dict[str, Any]:
+def capabilities_for_user(
+    cfg: Settings,
+    user: dict[str, Any],
+    request: Request | None = None,
+) -> dict[str, Any]:
     role = str(user.get("role") or "member")
     return {
         "gemini_configured": bool(cfg.gemini_api_key),
         "admin_subscription_active": role == "admin" and cfg.admin_auth_mode != "api_key",
-        "dev_bypass": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
+        "dev_bypass": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request),
     }
 
 
-def extra_bootstrap_for_user(cfg: Settings, db: ScheduleDB, user: dict[str, Any]) -> dict[str, Any]:
+def extra_bootstrap_for_user(
+    cfg: Settings,
+    db: ScheduleDB,
+    user: dict[str, Any],
+    request: Request | None = None,
+) -> dict[str, Any]:
     return {
         "profile": db.get_profile(user["id"]),
         "google_client_id": cfg.google_oauth_client_id,
-        "dev_bypass": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies),
+        "dev_bypass": is_dev_bypass_allowed(cfg.dev_bypass_email, cfg.secure_cookies, request=request),
         "sentry_dsn": cfg.sentry_frontend_dsn,
         "sentry_environment": cfg.sentry_environment,
         "sentry_release": cfg.sentry_release,

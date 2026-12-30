@@ -30,7 +30,7 @@ def _login(client: TestClient, email: str = "alice@example.com") -> None:
     login(client, email)
 
 
-def test_portfolio_full_13_point_toolbox_contract() -> None:
+def test_portfolio_full_19_point_toolbox_contract() -> None:
     assert_toolbox_app_contract(
         APP_DIR,
         app_key="portfolio",
@@ -39,6 +39,11 @@ def test_portfolio_full_13_point_toolbox_contract() -> None:
         require_pwa=True,
         require_feedback=True,
         allow_manual_v=False,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis=True,
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
     )
 
 

@@ -49,6 +49,11 @@ def test_static_html_disables_autofill_on_non_auth_forms() -> None:
         require_pwa=True,
         require_feedback=True,
         allow_manual_v=False,
+        strict_auth_csrf=True,
+        strict_sqlite_chassis=True,
+        strict_advisor_chassis=False,
+        strict_multipart_uploads=True,
+        strict_runtime_security=True,
     )
 
 
