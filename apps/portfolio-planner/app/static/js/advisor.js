@@ -1,21 +1,10 @@
-/* AI Advisor split-pane drawer, SSE streaming, thread history, attachments, and 1-click proposals. */
+/* AI Portfolio Advisor split-pane adapter (D9 createAdvisorController + attachments). */
 
 import {
-  ariaNotify,
-  copyText,
-  focusIfFinePointer,
+  createAdvisorController,
   initAdvisorDrawer,
-  initChatAutoScroll,
-  initChatComposer,
   initPaneResizer,
-  readSSEStream,
-  renderLiveActivity,
   renderMarkdown,
-  renderProposalBatchBar,
-  renderProposalCard,
-  renderTurnFooter,
-  sanitizeStreamingProposals,
-  syncPendingProposalPlaceholder,
   tbIcon,
 } from "toolbox-ui";
 import { fmtUsd } from "../charts.js";
@@ -30,26 +19,24 @@ import {
 } from "./dom.js";
 import { actions, state } from "./state.js";
 
+const DEFAULT_ATTACHMENT_PROMPT =
+  "Please read the attached image/notes and propose 1-click target bucket and Investment Policy updates to match my plan.";
+
+/** @type {import("toolbox-ui").AdvisorDrawerController | null} */
 let advisorDrawerCtrl = null;
-let _advisorThreadInFlight = null;
+/** @type {import("toolbox-ui").AdvisorController | null} */
+let advisorCtrl = null;
 
 export function setAdvisorOpen(open, opts) {
   advisorDrawerCtrl?.setOpen(open, opts);
 }
 
 export function openAdvisorWithPrompt(promptText) {
-  setAdvisorOpen(true);
-  const input = $("advisor-input");
-  if (!input) return;
-  input.value = String(promptText || "");
-  input.dispatchEvent(new Event("input", { bubbles: true }));
-  if (focusIfFinePointer(input)) {
-    try {
-      input.setSelectionRange(input.value.length, input.value.length);
-    } catch {
-      /* ignore */
-    }
+  if (advisorCtrl) {
+    void advisorCtrl.openWithPrompt(String(promptText || ""), { autoSend: false, focus: true });
+    return;
   }
+  setAdvisorOpen(true);
 }
 
 export function wireAdvisorSplitPane(appPrefix) {
@@ -85,124 +72,7 @@ export function wireAdvisorSplitPane(appPrefix) {
   };
 }
 
-export function wireAdvisorSidebar() {
-  wireAdvisorSplitPane("portfolio");
-  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-quick-prompt]")).forEach((btn) => {
-    btn.addEventListener("click", () => {
-      $("advisor-input").value = btn.dataset.quickPrompt;
-      $("advisor-form").requestSubmit();
-    });
-  });
-
-  $("chat-reset-btn").addEventListener("click", async () => {
-    const data = await api("/api/chat/reset", { method: "POST" });
-    state.activeThreadId = data.thread?.id || "";
-    state.chatThreads = data.threads || [];
-    state.chatMessages = [];
-    state.chatAttachments = [];
-    renderThreadSelector();
-    renderAdvisorAttachments();
-    renderChatMessages();
-    showToast("Started fresh thread (previous threads remain saved in the dropdown).");
-  });
-
-  $("chat-thread-select").addEventListener("change", async () => {
-    const tid = $("chat-thread-select").value;
-    if (!tid || tid === state.activeThreadId) return;
-    await loadChatThread(tid);
-  });
-
-  $("chat-delete-thread-btn").addEventListener("click", async () => {
-    if (!state.activeThreadId) return;
-    const ok = await confirmAction({
-      title: "Delete this advisor thread?",
-      body: "All messages and proposal cards in this thread will be removed permanently.",
-      confirmLabel: "Delete Thread",
-      danger: true,
-    });
-    if (!ok) return;
-    try {
-      const data = await api(`/api/chat/threads/${state.activeThreadId}`, { method: "DELETE" });
-      state.activeThreadId = data.thread?.id || "";
-      state.chatThreads = data.threads || [];
-      state.chatMessages = data.messages || [];
-      renderThreadSelector();
-      renderChatMessages();
-      showToast("Deleted thread.");
-    } catch (err) {
-      showToast(err.message, true);
-    }
-  });
-
-  $("chat-cancel-btn").addEventListener("click", async () => {
-    await api("/api/chat/cancel", { method: "POST" });
-    showToast("Cancelled running advisor turn.");
-  });
-
-  const advisorFileIn = $("advisor-file-input");
-  $("chat-attach-btn").addEventListener("click", () => advisorFileIn.click());
-  advisorFileIn.addEventListener("change", async () => {
-    const files = Array.from(advisorFileIn.files || []);
-    advisorFileIn.value = "";
-    if (files.length) await uploadAdvisorFiles(files);
-  });
-
-  const advisorInput = $("advisor-input");
-  const composerCtrl = initChatComposer({
-    textarea: advisorInput,
-    form: $("advisor-form"),
-    onSubmit: async () => {
-      if (state.chatStreaming) return;
-      let message = advisorInput.value.trim();
-      if (!message && state.chatAttachments.length > 0) {
-        message = "Please read the attached image/notes and propose 1-click target bucket and Investment Policy updates to match my plan.";
-      }
-      if (!message) return;
-      advisorInput.value = "";
-      composerCtrl.resize();
-      await sendAdvisorMessage(message);
-    },
-    onTablePaste: (mdTable) => {
-      const start = advisorInput.selectionStart ?? advisorInput.value.length;
-      const end = advisorInput.selectionEnd ?? advisorInput.value.length;
-      const prefix = start > 0 && !advisorInput.value.slice(0, start).endsWith("\n") ? "\n" : "";
-      const insert = `${prefix}${mdTable}\n`;
-      advisorInput.value = advisorInput.value.slice(0, start) + insert + advisorInput.value.slice(end);
-      const pos = start + insert.length;
-      advisorInput.setSelectionRange(pos, pos);
-      composerCtrl.resize();
-      showToast("Formatted pasted table cleanly for AI Advisor.");
-    },
-    onPasteFiles: async (rawFiles) => {
-      const namedFiles = rawFiles.map((f) => {
-        if (f.name && f.name !== "image.png") return f;
-        const ext = (f.type || "").split("/")[1] || "png";
-        return new File([f], `pasted_note_${Date.now()}.${ext}`, { type: f.type || "image/png" });
-      });
-      if (namedFiles.length) await uploadAdvisorFiles(namedFiles);
-    },
-  });
-
-  // Allow dragging images/notes directly onto the AI Advisor pane
-  const advisorPane = $("advisor-pane");
-  advisorPane.addEventListener("dragover", (e) => {
-    if (e.dataTransfer?.types?.includes("Files")) {
-      e.preventDefault();
-      advisorPane.style.outline = "2px dashed var(--accent)";
-    }
-  });
-  advisorPane.addEventListener("dragleave", () => {
-    advisorPane.style.outline = "";
-  });
-  advisorPane.addEventListener("drop", async (e) => {
-    advisorPane.style.outline = "";
-    const files = Array.from(e.dataTransfer?.files || []);
-    if (files.length) {
-      e.preventDefault();
-      await uploadAdvisorFiles(files);
-    }
-  });
-}
+// ── Attachment Upload, Drag-and-Drop & Chip Adapter ──────────────────────────
 
 async function uploadAdvisorFiles(files) {
   for (const file of files) {
@@ -224,6 +94,7 @@ async function uploadAdvisorFiles(files) {
 
 function renderAdvisorAttachments() {
   const wrap = $("advisor-attachments");
+  if (!wrap) return;
   wrap.replaceChildren();
   if (!state.chatAttachments.length) {
     wrap.hidden = true;
@@ -255,21 +126,52 @@ function renderAdvisorAttachments() {
   });
 }
 
-function renderThreadSelector() {
-  const sel = $("chat-thread-select");
-  if (!sel) return;
-  sel.replaceChildren();
-  const threads = state.chatThreads || [];
-  for (const t of threads) {
-    const dt = (t.updated_at || t.created_at || "").slice(0, 10);
-    const cnt = t.message_count ?? 0;
-    const title = t.display_title || t.title || "Thread";
-    sel.append(el("option", { value: t.id, textContent: `${dt} · ${title} (${cnt})` }));
-  }
-  if (state.activeThreadId) sel.value = state.activeThreadId;
-  const delBtn = $("chat-delete-thread-btn");
-  if (delBtn) delBtn.hidden = threads.length <= 1;
+function wireAttachmentControls() {
+  const advisorFileIn = $("advisor-file-input");
+  $("chat-attach-btn")?.addEventListener("click", () => advisorFileIn?.click());
+  advisorFileIn?.addEventListener("change", async () => {
+    const files = Array.from(advisorFileIn.files || []);
+    advisorFileIn.value = "";
+    if (files.length) await uploadAdvisorFiles(files);
+  });
+
+  // Allow submitting with attachments even when the textarea is empty
+  const advisorInput = $("advisor-input");
+  const advisorForm = $("advisor-form");
+  const ensureAttachmentPrompt = () => {
+    if (advisorInput && !advisorInput.value.trim() && state.chatAttachments.length > 0) {
+      advisorInput.value = DEFAULT_ATTACHMENT_PROMPT;
+    }
+  };
+  advisorForm?.addEventListener("submit", ensureAttachmentPrompt);
+  advisorInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      ensureAttachmentPrompt();
+    }
+  });
+
+  // Drag-and-drop images/notes directly onto the AI Advisor pane
+  const advisorPane = $("advisor-pane");
+  advisorPane?.addEventListener("dragover", (e) => {
+    if (e.dataTransfer?.types?.includes("Files")) {
+      e.preventDefault();
+      advisorPane.style.outline = "2px dashed var(--accent)";
+    }
+  });
+  advisorPane?.addEventListener("dragleave", () => {
+    advisorPane.style.outline = "";
+  });
+  advisorPane?.addEventListener("drop", async (e) => {
+    advisorPane.style.outline = "";
+    const files = Array.from(e.dataTransfer?.files || []);
+    if (files.length) {
+      e.preventDefault();
+      await uploadAdvisorFiles(files);
+    }
+  });
 }
+
+// ── Domain Formatters & Proposal Previews ────────────────────────────────────
 
 function updateAdvisorModelSubtitle(modelName) {
   const sub = $("advisor-model-subtitle");
@@ -277,32 +179,7 @@ function updateAdvisorModelSubtitle(modelName) {
   sub.textContent = modelName ? `Sandboxed agy · ${modelName}` : "Sandboxed agy · Live context";
 }
 
-export async function loadChatThread(threadId = "", { preserveScroll = false } = {}) {
-  const targetId = threadId || state.activeThreadId;
-  if (_advisorThreadInFlight && _advisorThreadInFlight.targetId === targetId) {
-    return _advisorThreadInFlight.promise;
-  }
-  const qs = targetId ? `?thread_id=${encodeURIComponent(targetId)}` : "";
-  const promise = (async () => {
-    const data = await api(`/api/chat/thread${qs}`);
-    state.activeThreadId = data.thread?.id || "";
-    state.chatThreads = data.threads || [];
-    state.chatMessages = data.messages || [];
-    if (data.default_model) {
-      state.defaultModel = data.default_model;
-      updateAdvisorModelSubtitle(state.defaultModel);
-    }
-    renderThreadSelector();
-    renderChatMessages({ preserveScroll });
-  })().finally(() => {
-    if (_advisorThreadInFlight?.promise === promise) {
-      _advisorThreadInFlight = null;
-    }
-  });
-  _advisorThreadInFlight = { targetId, promise };
-  return promise;
-}
-
+/** @param {import("toolbox-ui").ToolTraceStep} st */
 function friendlyToolStep(st) {
   const tool = String(st?.tool || "tool");
   const labelMap = {
@@ -338,27 +215,36 @@ function parseUserMessageAttachments(rawContent) {
   return { body, attachments };
 }
 
-function buildUserMessageEl(rawContent) {
-  const { body, attachments } = parseUserMessageAttachments(rawContent);
+/**
+ * @param {string} rawContent
+ * @param {string[]} [extraAttachments=[]]
+ */
+function buildUserMessageEl(rawContent, extraAttachments = []) {
+  const parsed = parseUserMessageAttachments(rawContent);
+  const attachments = parsed.attachments.length ? parsed.attachments : extraAttachments;
   const msgEl = el("div", { className: "chat-msg chat-msg-user" });
-  if (body) {
-    msgEl.append(el("div", { style: { whiteSpace: "pre-wrap", overflowX: "auto" }, textContent: body }));
+  if (parsed.body) {
+    msgEl.append(el("div", { style: { whiteSpace: "pre-wrap", overflowX: "auto" }, textContent: parsed.body }));
   }
   if (attachments.length) {
     msgEl.append(
       el(
         "div",
         { className: "chat-user-attachments" },
-        attachments.map((name) => el("span", { className: "attach-chip" }, tbIcon("upload", "sm"), el("span", { textContent: name }))),
+        attachments.map((name) =>
+          el("span", { className: "attach-chip" }, tbIcon("upload", "sm"), el("span", { textContent: name })),
+        ),
       ),
     );
   }
   return msgEl;
 }
 
+/** @param {import("toolbox-ui").ProposalEnvelope} prop */
 function renderProposalPayloadPreview(prop) {
   const p = prop.payload || {};
   const ptype = prop.action || prop.proposal_type;
+  /** @type {Array<[string, string]>} */
   const rows = [];
 
   if (ptype === "update_targets" && Array.isArray(p.buckets)) {
@@ -462,66 +348,73 @@ async function refreshAfterProposalMutation() {
   ]);
 }
 
-function buildPortfolioProposalCard(prop) {
-  const normalized = {
-    ...prop,
-    action: prop.action || prop.proposal_type,
-    actionLabel: formatProposalTypeLabel(prop.action || prop.proposal_type),
-  };
-
-  const attachPreview = (card) => {
-    if (!card || card.dataset.state === "building" || card.dataset.state === "malformed") return;
-    if (card.querySelector(".proposal-preview, .proposal-raw-details")) return;
-    const anchor = card.querySelector(".tb-proposal-actions, .tb-proposal-undo-bar") || card.lastElementChild;
-    const preview = renderProposalPayloadPreview(normalized);
-    if (anchor && anchor !== card.firstElementChild) {
-      card.insertBefore(preview, anchor);
-    } else {
-      card.append(preview);
-    }
-  };
-
-  const card = renderProposalCard(normalized, {
-    undoWindowMs: 10000,
-    onApply: async () => {
-      const data = await api(`/api/chat/proposals/${prop.id}/apply`, { method: "POST" });
-      if (data?.proposal) {
-        Object.assign(prop, data.proposal);
-        Object.assign(normalized, data.proposal);
-      }
-      await refreshAfterProposalMutation();
-      showToast(data?.summary || `Applied: ${prop.title}`, { tone: "ok" });
-      queueMicrotask(() => attachPreview(card));
+function ensureAdvisorCtrl() {
+  if (advisorCtrl) return advisorCtrl;
+  const advisorInput = $("advisor-input");
+  advisorCtrl = createAdvisorController({
+    messagesEl: $("advisor-messages"),
+    formEl: $("advisor-form"),
+    inputEl: advisorInput,
+    sendBtn: $("chat-send-btn"),
+    stopBtn: $("chat-cancel-btn"),
+    statusEl: $("advisor-status"),
+    threadSelectEl: $("chat-thread-select"),
+    newThreadBtn: $("chat-reset-btn"),
+    deleteThreadBtn: $("chat-delete-thread-btn"),
+    drawerCtrl: advisorDrawerCtrl,
+    fenceTag: "portfolio-proposal",
+    useThreads: true,
+    defaultThreadTitle: "Portfolio Advisor",
+    hideThreadBarWhenSingle: false,
+    streamUrl: "/api/advisor/stream",
+    cancelUrl: "/api/advisor/cancel",
+    threadsUrl: "/api/advisor/threads",
+    getThreadMessagesUrl: (tid) => `/api/advisor/threads/${encodeURIComponent(tid)}/messages`,
+    applyProposalUrl: "/api/advisor/proposals/apply",
+    batchApplyUrl: "/api/advisor/proposals/batch-apply",
+    dismissUrl: "/api/advisor/proposals/dismiss",
+    undoProposalUrl: "/api/advisor/proposals/undo",
+    getHeaders: () => tzHeaders(),
+    getCreateThreadBody: () => {
+      state.chatAttachments = [];
+      renderAdvisorAttachments();
+      return { title: "New Thread" };
     },
-    onDismiss: async () => {
-      const data = await api(`/api/chat/proposals/${prop.id}/dismiss`, { method: "POST" });
-      if (data?.proposal) {
-        Object.assign(prop, data.proposal);
-        Object.assign(normalized, data.proposal);
-      }
-      queueMicrotask(() => attachPreview(card));
+    formatThreadOption: (t) => {
+      const dt = (t.updated_at || t.created_at || "").slice(0, 10);
+      const cnt = t.message_count ?? 0;
+      const title = t.display_title || t.title || "Thread";
+      return `${dt} · ${title} (${cnt})`;
     },
-    onUndo: async () => {
-      const data = await api(`/api/chat/proposals/${prop.id}/undo`, { method: "POST" });
-      if (data?.proposal) {
-        Object.assign(prop, data.proposal);
-        Object.assign(normalized, data.proposal);
-      }
-      await refreshAfterProposalMutation();
-      showToast(data?.summary || `Undid: ${prop.title}`, { tone: "warm" });
-      queueMicrotask(() => attachPreview(card));
+    confirmDeleteThread: () =>
+      confirmAction({
+        title: "Delete this advisor thread?",
+        body: "All messages and proposal cards in this thread will be removed permanently.",
+        confirmLabel: "Delete Thread",
+        danger: true,
+      }),
+    onThreadsChanged: (nextThreads, nextActiveId) => {
+      state.chatThreads = nextThreads;
+      state.activeThreadId = nextActiveId;
     },
-  });
-  attachPreview(card);
-  return card;
-}
-
-export function renderChatMessages({ preserveScroll = false } = {}) {
-  const box = $("advisor-messages");
-  const prevTop = box.scrollTop;
-  box.replaceChildren();
-  if (!state.chatMessages.length) {
-    box.append(
+    getRequestBody: ({ message, threadId }) => {
+      const pendingAttachments = [...state.chatAttachments];
+      state.chatAttachments = [];
+      renderAdvisorAttachments();
+      const cleanMessage = parseUserMessageAttachments(message).body || message;
+      return {
+        message: cleanMessage,
+        thread_id: threadId,
+        pricing_mode: state.pricingMode,
+        attachments: pendingAttachments,
+        context: {
+          active_tab: state.activeTab,
+          selected_plan_id: state.selectedPlanId || "",
+          whatif: state.whatifResult || null,
+        },
+      };
+    },
+    renderEmptyState: () =>
       el(
         "div",
         { className: "chat-msg chat-msg-assistant" },
@@ -532,361 +425,106 @@ export function renderChatMessages({ preserveScroll = false } = {}) {
             "Ask me to explain your drift, formalize your existing target plan into buckets & IPS guardrails, research a weird 401(k) ticker, or critique your active What-If flyer.",
         }),
       ),
-    );
-    return;
-  }
-
-  let lastAssistantIdx = -1;
-  state.chatMessages.forEach((msg, i) => {
-    if (msg.role === "assistant") lastAssistantIdx = i;
-  });
-
-  state.chatMessages.forEach((m, msgIdx) => {
-    if (m.role === "user") {
-      box.append(buildUserMessageEl(m.content));
-      return;
-    }
-
-    const msgEl = el("div", { className: "chat-msg chat-msg-assistant" });
-    const steps = m.steps || [];
-    const parsed = sanitizeStreamingProposals(m.content, "portfolio-proposal", { isFinal: true });
-
-    if (steps.length > 0) {
-      const det = el(
-        "details",
-        { className: "tb-tool-trace" },
-        el("summary", { textContent: `Verified with ${steps.length} tool step${steps.length === 1 ? "" : "s"}` }),
-        el(
-          "div",
-          { className: "tb-tool-body" },
-          steps.map((st) => el("div", { textContent: `• ${friendlyToolStep(st)}` })),
-        ),
-      );
-      msgEl.append(det);
-    }
-
-    const mdWrap = el("div", { className: "chat-md" });
-    renderMarkdown(mdWrap, parsed.text);
-    msgEl.append(mdWrap);
-
-    for (const rawBlock of parsed.malformedBlocks || []) {
-      msgEl.append(
-        renderProposalCard({
-          state: "malformed",
-          title: "Unparsed proposal block (click to inspect)",
-          malformedRaw: rawBlock,
-        }),
-      );
-    }
-
-    const proposals = m.proposals || [];
-    const pendingProps = proposals.filter((p) => p.status === "pending");
-    if (pendingProps.length >= 2) {
-      const batchBar = renderProposalBatchBar(pendingProps.length, {
-        onApplyAll: async () => {
-          batchBar.querySelectorAll("button").forEach((b) => {
-            b.disabled = true;
-          });
-          try {
-            const res = await api("/api/chat/proposals/batch-apply", {
-              method: "POST",
-              body: { proposal_ids: pendingProps.map((p) => p.id) },
-            });
-            const appliedCount = (res.applied || []).length;
-            await Promise.all([refreshAfterProposalMutation(), loadChatThread("", { preserveScroll: true })]);
-            showToast(`Applied ${appliedCount} proposal(s).`, { tone: "ok" });
-          } catch (err) {
-            showToast(err.message, true);
-            await Promise.all([refreshAfterProposalMutation(), loadChatThread("", { preserveScroll: true })]);
-          }
-        },
-        onDismissAll: async () => {
-          batchBar.querySelectorAll("button").forEach((b) => {
-            b.disabled = true;
-          });
-          try {
-            await api("/api/chat/proposals/dismiss", {
-              method: "POST",
-              body: { proposal_ids: pendingProps.map((p) => p.id) },
-            });
-            await loadChatThread("", { preserveScroll: true });
-            showToast(`Dismissed ${pendingProps.length} proposal(s).`);
-          } catch (err) {
-            showToast(err.message, true);
-            await loadChatThread("", { preserveScroll: true });
-          }
-        },
-      });
-      msgEl.append(batchBar);
-    }
-
-    for (const prop of proposals) {
-      msgEl.append(buildPortfolioProposalCard(prop));
-    }
-
-    const canRetry = msgIdx === lastAssistantIdx || Boolean(m.isError);
-    let prevUserText = "";
-    if (canRetry) {
-      prevUserText = m.retryMessage || "";
-      if (!prevUserText) {
-        for (let j = msgIdx - 1; j >= 0; j -= 1) {
-          if (state.chatMessages[j].role === "user") {
-            prevUserText = parseUserMessageAttachments(state.chatMessages[j].content).body;
-            break;
-          }
-        }
+    quickPromptSelector: "[data-quick-prompt]",
+    quickPromptRoot: $("advisor-pane"),
+    renderMarkdownFn: (container, text) => {
+      container.classList.add("chat-md");
+      renderMarkdown(container, text);
+    },
+    renderUserBubble: (msg) => {
+      const extraNames = !msg.id && state.chatAttachments.length
+        ? state.chatAttachments.map((a) => a.filename)
+        : [];
+      return buildUserMessageEl(msg.content || "", extraNames);
+    },
+    formatToolStep: friendlyToolStep,
+    formatToolSummary: (steps, live) =>
+      live
+        ? `Working (${steps.length} tool step${steps.length === 1 ? "" : "s"} so far)`
+        : `Verified with ${steps.length} tool step${steps.length === 1 ? "" : "s"}`,
+    formatProposal: (prop) => ({
+      ...prop,
+      action: prop.action || prop.proposal_type,
+      actionLabel: formatProposalTypeLabel(prop.action || prop.proposal_type),
+    }),
+    renderProposalPreview: (prop) => renderProposalPayloadPreview(prop),
+    decorateTurnFooter: (footerEl, msg) => {
+      const modelLabel = msg.model || /** @type {any} */ (msg).context?.model || state.defaultModel;
+      if (modelLabel && !footerEl.querySelector(".chat-model-pill")) {
+        const pill = document.createElement("span");
+        pill.className = "chat-model-pill";
+        pill.textContent = String(modelLabel);
+        footerEl.append(pill);
       }
-    }
-
-    const modelLabel = m.context?.model || state.defaultModel;
-    msgEl.append(
-      renderTurnFooter({
-        text: parsed.text || "",
-        model: modelLabel,
-        onCopy: async (txt) => {
-          const ok = await copyText(txt);
-          if (ok) ariaNotify("Copied response to clipboard");
-          else showToast("Unable to copy to clipboard.", true);
-        },
-        onRetry: prevUserText
-          ? () => {
-              if (!state.chatStreaming) sendAdvisorMessage(prevUserText);
-            }
-          : null,
-      }),
-    );
-
-    box.append(msgEl);
+    },
+    notify: (msg, opts) => showToast(msg, opts),
+    onDataChanged: async () => {
+      await refreshAfterProposalMutation();
+    },
+    onEvent: (evType, ev) => {
+      if ((evType === "init" || evType === "meta" || evType === "done") && ev?.model) {
+        state.defaultModel = String(ev.model);
+        updateAdvisorModelSubtitle(state.defaultModel);
+      }
+      if (evType === "done" || evType === "error") {
+        state.chatMessages = advisorCtrl?.getMessages() || [];
+      }
+    },
+    onTablePaste: (mdTable) => {
+      if (!advisorInput) return;
+      const start = advisorInput.selectionStart ?? advisorInput.value.length;
+      const end = advisorInput.selectionEnd ?? advisorInput.value.length;
+      const prefix = start > 0 && !advisorInput.value.slice(0, start).endsWith("\n") ? "\n" : "";
+      const insert = `${prefix}${mdTable}\n`;
+      advisorInput.value = advisorInput.value.slice(0, start) + insert + advisorInput.value.slice(end);
+      const pos = start + insert.length;
+      advisorInput.setSelectionRange(pos, pos);
+      advisorInput.dispatchEvent(new Event("input", { bubbles: true }));
+      showToast("Formatted pasted table cleanly for AI Advisor.");
+    },
+    onPasteFiles: async (rawFiles) => {
+      const namedFiles = rawFiles.map((f) => {
+        if (f.name && f.name !== "image.png") return f;
+        const ext = (f.type || "").split("/")[1] || "png";
+        return new File([f], `pasted_note_${Date.now()}.${ext}`, { type: f.type || "image/png" });
+      });
+      if (namedFiles.length) await uploadAdvisorFiles(namedFiles);
+    },
+    onUnauthorized: () => {
+      actions.showAuthView("Session expired — please sign in again.");
+    },
   });
-  box.scrollTop = preserveScroll ? prevTop : box.scrollHeight;
+  return advisorCtrl;
+}
+
+export function wireAdvisorSidebar() {
+  wireAdvisorSplitPane("portfolio");
+  wireAttachmentControls();
+  ensureAdvisorCtrl();
+}
+
+export async function loadChatThread(threadId = "", _opts = {}) {
+  const ctrl = ensureAdvisorCtrl();
+  if (threadId) {
+    await ctrl.selectThread(threadId);
+  } else {
+    await ctrl.ensureLoaded({ force: true });
+  }
+  state.activeThreadId = ctrl.getThreadId();
+  state.chatThreads = ctrl.getThreads();
+  state.chatMessages = ctrl.getMessages();
+}
+
+export function renderChatMessages() {
+  if (!advisorCtrl || advisorCtrl.isStreaming()) return;
+  if (advisorCtrl.getMessages().length === 0) {
+    advisorCtrl.clear();
+  }
 }
 
 export async function sendAdvisorMessage(message) {
-  state.chatStreaming = true;
-  $("chat-send-btn").disabled = true;
-  $("chat-cancel-btn").hidden = false;
-  $("advisor-status").textContent = "Thinking in sandboxed agy...";
-
-  const pendingAttachments = [...state.chatAttachments];
-  state.chatAttachments = [];
-  renderAdvisorAttachments();
-
-  const userDisplay = pendingAttachments.length
-    ? `${message}\n\n_(Attached: ${pendingAttachments.map((a) => a.filename).join(", ")})_`
-    : message;
-
-  const box = $("advisor-messages");
-  if (!state.chatMessages.length) {
-    box.replaceChildren();
-  }
-
-  state.chatMessages.push({ role: "user", content: userDisplay, steps: [], proposals: [] });
-  box.append(buildUserMessageEl(userDisplay));
-
-  const liveMsg = {
-    role: "assistant",
-    content: "",
-    steps: [],
-    proposals: [],
-    streaming: true,
-    serverProposalEvent: null,
-  };
-  state.chatMessages.push(liveMsg);
-
-  const startedAt = performance.now();
-  const activityHost = el("div", { className: "chat-live-activity" });
-  const stepsSummaryEl = el("summary");
-  const stepsBodyEl = el("div", { className: "tb-tool-body" });
-  const stepsDetailsEl = el("details", { className: "tb-tool-trace", hidden: true }, stepsSummaryEl, stepsBodyEl);
-  const mdWrapEl = el("div", { className: "chat-md", hidden: true });
-  const pendingWrapEl = el("div");
-  const liveBubbleEl = el(
-    "div",
-    { className: "chat-msg chat-msg-assistant" },
-    activityHost,
-    stepsDetailsEl,
-    mdWrapEl,
-    pendingWrapEl,
-  );
-  box.append(liveBubbleEl);
-
-  const scrollCtrl = initChatAutoScroll(box);
-  scrollCtrl.scrollToBottom(true);
-
-  let renderedStepCount = 0;
-  let lastRenderedText = "";
-  let lastStatusLabel = "";
-  let userToggledSteps = false;
-  let renderTimer = null;
-
-  stepsSummaryEl.addEventListener("click", () => {
-    userToggledSteps = true;
-  });
-
-  const liveActivityCtrl = renderLiveActivity(activityHost, {
-    text: "Thinking in sandboxed agy...",
-    startedAt,
-    active: true,
-  });
-
-  const renderLiveBubble = () => {
-    const parsed = sanitizeStreamingProposals(liveMsg.content, "portfolio-proposal", { isFinal: false });
-    const srvProp = liveMsg.serverProposalEvent;
-    const isBuildingProposal = Boolean(
-      parsed.buildingProposal || parsed.pendingCount > 0 || srvProp?.building || (srvProp?.titles || []).length > 0,
-    );
-    const pendingCount = Math.max(parsed.pendingCount || 0, Number(srvProp?.count || 0), (srvProp?.titles || []).length);
-    const pendingTitles = Array.from(
-      new Set([...(srvProp?.titles || []), ...(parsed.titles || [])].filter(Boolean)),
-    );
-    const hasProse = parsed.text.trim().length > 0;
-
-    let statusLabel = "Thinking in sandboxed agy...";
-    if (isBuildingProposal) {
-      statusLabel = "Preparing 1-click Apply proposal...";
-    } else if (hasProse) {
-      statusLabel = "Writing response...";
-    } else if (liveMsg.steps.length > 0) {
-      statusLabel = friendlyToolStep(liveMsg.steps[liveMsg.steps.length - 1]);
-    }
-
-    if (statusLabel !== lastStatusLabel) {
-      lastStatusLabel = statusLabel;
-      renderLiveActivity(activityHost, { text: statusLabel, startedAt, active: true });
-      $("advisor-status").textContent = isBuildingProposal
-        ? "Building proposal..."
-        : hasProse
-          ? "Writing response..."
-          : statusLabel;
-    }
-
-    if (liveMsg.steps.length > 0) {
-      stepsDetailsEl.hidden = false;
-      stepsSummaryEl.textContent = `Working (${liveMsg.steps.length} tool step${liveMsg.steps.length === 1 ? "" : "s"} so far)`;
-      while (renderedStepCount < liveMsg.steps.length) {
-        stepsBodyEl.append(el("div", { textContent: `• ${friendlyToolStep(liveMsg.steps[renderedStepCount])}` }));
-        renderedStepCount += 1;
-      }
-      if (!userToggledSteps) {
-        stepsDetailsEl.open = !hasProse;
-      }
-    }
-
-    if (hasProse && parsed.text !== lastRenderedText) {
-      mdWrapEl.hidden = false;
-      renderMarkdown(mdWrapEl, parsed.text);
-      lastRenderedText = parsed.text;
-    }
-
-    syncPendingProposalPlaceholder(pendingWrapEl, {
-      buildingProposal: isBuildingProposal,
-      pendingCount,
-      titles: pendingTitles,
-    });
-
-    scrollCtrl.scrollToBottom();
-  };
-
-  const scheduleRender = () => {
-    if (renderTimer !== null) return;
-    renderTimer = window.setTimeout(() => {
-      renderTimer = null;
-      renderLiveBubble();
-    }, 60);
-  };
-
-  const stopLive = () => {
-    if (renderTimer !== null) {
-      window.clearTimeout(renderTimer);
-      renderTimer = null;
-    }
-    liveActivityCtrl.stop();
-    renderLiveActivity(activityHost, { active: false });
-  };
-
-  try {
-    const resp = await fetch("/api/chat/stream", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: tzHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        message,
-        thread_id: state.activeThreadId || "",
-        pricing_mode: state.pricingMode,
-        attachments: pendingAttachments,
-        context: {
-          active_tab: state.activeTab,
-          selected_plan_id: state.selectedPlanId || "",
-          whatif: state.whatifResult || null,
-        },
-      }),
-    });
-    if (!resp.ok || !resp.body) {
-      throw new Error(`Advisor request failed (${resp.status})`);
-    }
-    let sawDone = false;
-    let keepScroll = false;
-    await readSSEStream(resp, (evName, payload) => {
-      if (evName === "init" && payload?.model) {
-        state.defaultModel = payload.model;
-        updateAdvisorModelSubtitle(payload.model);
-      } else if (evName === "delta" || evName === "text_delta") {
-        liveMsg.content += payload?.text || "";
-        scheduleRender();
-      } else if (evName === "proposal_building") {
-        liveMsg.serverProposalEvent = payload;
-        scheduleRender();
-      } else if (evName === "step" || evName === "tool_start" || evName === "tool_end") {
-        liveMsg.steps.push(payload?.step || payload);
-        scheduleRender();
-      } else if (evName === "error") {
-        liveMsg.errorMessage = payload?.error || payload?.message || "Advisor error";
-        showToast(liveMsg.errorMessage, true);
-      } else if (evName === "done") {
-        sawDone = true;
-        stopLive();
-        keepScroll = !scrollCtrl.isFollowing();
-        scrollCtrl.destroy();
-        liveMsg.streaming = false;
-      }
-    });
-    if (sawDone) {
-      await loadChatThread(state.activeThreadId, { preserveScroll: keepScroll });
-    } else {
-      await loadChatThread();
-      if (liveMsg.errorMessage) {
-        state.chatMessages.push({
-          role: "assistant",
-          content: `**Turn failed:** ${liveMsg.errorMessage}`,
-          steps: liveMsg.steps,
-          proposals: [],
-          isError: true,
-          retryMessage: message,
-          context: { model: state.defaultModel },
-        });
-        renderChatMessages();
-      }
-    }
-  } catch (err) {
-    showToast(err.message, true);
-    await loadChatThread();
-    state.chatMessages.push({
-      role: "assistant",
-      content: `**Turn failed:** ${err.message}`,
-      steps: liveMsg.steps,
-      proposals: [],
-      isError: true,
-      retryMessage: message,
-      context: { model: state.defaultModel },
-    });
-    renderChatMessages();
-  } finally {
-    stopLive();
-    scrollCtrl.destroy();
-    liveMsg.streaming = false;
-    state.chatStreaming = false;
-    $("chat-send-btn").disabled = false;
-    $("chat-cancel-btn").hidden = true;
-    $("advisor-status").textContent = "Ready";
-  }
+  const clean = String(message || "").trim() || (state.chatAttachments.length > 0 ? DEFAULT_ATTACHMENT_PROMPT : "");
+  if (!clean) return;
+  setAdvisorOpen(true);
+  await ensureAdvisorCtrl().send(clean);
 }

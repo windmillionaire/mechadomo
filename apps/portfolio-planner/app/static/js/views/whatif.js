@@ -113,7 +113,7 @@ export function wireWhatIfControls() {
     scheduleWhatIf(false);
   });
 
-  document.querySelectorAll("[data-wif-preset]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-wif-preset]")).forEach((btn) => {
     btn.addEventListener("click", () => {
       $("wif-sizing-mode").value = "pct_portfolio";
       updateWhatIfSliderBounds();

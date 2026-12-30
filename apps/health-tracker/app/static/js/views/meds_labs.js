@@ -534,7 +534,7 @@ export function computeMedAdherence30d(med, medEvents) {
     const [sy, sm, sd] = med.started_on.slice(0, 10).split("-").map(Number);
     const startDt = new Date(sy, sm - 1, sd);
     if (!Number.isNaN(startDt.getTime())) {
-      const diff = Math.floor((todayDt - startDt) / 86400000) + 1;
+      const diff = Math.floor((todayDt.getTime() - startDt.getTime()) / 86400000) + 1;
       daysActive = Math.max(1, Math.min(30, diff));
     }
   }

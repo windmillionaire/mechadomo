@@ -106,7 +106,7 @@ async function refreshPortfolioContext() {
 
 function switchTab(tabName, { updateHash = true } = {}) {
   state.activeTab = tabName;
-  for (const btn of document.querySelectorAll('[role="tab"]')) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tab"]'))) {
     const selected = btn.dataset.tab === tabName;
     btn.setAttribute("aria-selected", String(selected));
     if (selected) {
@@ -114,7 +114,7 @@ function switchTab(tabName, { updateHash = true } = {}) {
     }
   }
   swapPanel($("workspace-main"), () => {
-    for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
+    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tabpanel"]'))) {
       panel.hidden = panel.id !== `panel-${tabName}`;
     }
   });
@@ -269,7 +269,7 @@ function wireEvents() {
   });
 
   // Tabs (with keyboard Left/Right arrow navigation)
-  const tabs = [...document.querySelectorAll('[role="tab"]')];
+  const tabs = /** @type {HTMLElement[]} */ ([...document.querySelectorAll('[role="tab"]')]);
   tabs.forEach((btn, idx) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
     btn.addEventListener("keydown", (e) => {
@@ -282,12 +282,12 @@ function wireEvents() {
     });
   });
 
-  document.querySelectorAll("[data-jump-tab]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-jump-tab]")).forEach((btn) => {
     btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab));
   });
 
   // Scope & Timeframe controls
-  document.querySelectorAll("[data-scope]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-scope]")).forEach((btn) => {
     btn.addEventListener("click", async () => {
       state.scope = btn.dataset.scope;
       document.querySelectorAll("[data-scope]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));

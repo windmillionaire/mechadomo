@@ -27,6 +27,7 @@ export function tzHeaders(extra = {}) {
   return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
 }
 
+/** @returns {Promise<any>} */
 export async function api(path, options = {}) {
   /** @type {any} */
   const opts = { credentials: "same-origin", redirect: "manual", ...options };

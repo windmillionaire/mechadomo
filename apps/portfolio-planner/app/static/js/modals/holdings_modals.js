@@ -267,7 +267,7 @@ export function wireHoldingsModals() {
       showHoldingAutofillBanner(bannerMsg);
       return filled;
     },
-    onError: (err, { setStatus }) => {
+    onError: (err) => {
       const rawText = (hldText?.value || "").trim();
       if (rawText) {
         const fallbackRows = parseQuickPasteRows(rawText, holdingAutofillState.lastPastedHtml);
@@ -277,11 +277,12 @@ export function wireHoldingsModals() {
           showHoldingAutofillBanner("Autofilled locally (offline fallback) — review & save");
           flashAutofilled(filled);
           filled[0]?.focus?.();
-          setStatus("");
+          holdingAutofillCtrl?.setStatus?.("");
           return;
         }
       }
-      setStatus(err?.message || "Extraction failed — try Manual entry.", { tone: "danger" });
+      const errMsg = /** @type {{ message?: string } | null} */ (err)?.message;
+      holdingAutofillCtrl?.setStatus?.(errMsg || "Extraction failed — try Manual entry.", { tone: "danger" });
     },
   });
 

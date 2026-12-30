@@ -172,6 +172,7 @@ export const state = {
 
 export const pendingDeletes = new Map();
 
+/** @type {Record<string, (...args: any[]) => any>} */
 export const appHooks = {
   showAuthGate: () => {},
   initGoogleSignIn: () => {},

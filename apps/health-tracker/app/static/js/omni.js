@@ -154,7 +154,7 @@ export function isInstalledPwaMode() {
   } catch {
     /* ignore */
   }
-  return Boolean(window.navigator?.standalone);
+  return Boolean(/** @type {Navigator & { standalone?: boolean }} */ (window.navigator)?.standalone);
 }
 
 export function consumeShareQueryParams() {
@@ -326,7 +326,9 @@ export async function submitOmniPayload({
         headers: tzHeaders(owner ? { "X-Toolbox-Queue-Owner": owner } : {}),
       });
     } catch (netErr) {
-      const offlineErr = new Error(netErr?.message || "Network unreachable");
+      const offlineErr = /** @type {Error & { isOfflineError?: boolean }} */ (
+        new Error(netErr?.message || "Network unreachable", { cause: netErr })
+      );
       offlineErr.isOfflineError = true;
       throw offlineErr;
     }
@@ -334,12 +336,14 @@ export async function submitOmniPayload({
       appHooks.showAuthGate();
       $("dev-login-wrap").hidden = !state.config.dev_bypass_enabled;
       appHooks.initGoogleSignIn();
-      const authErr = new Error("Please sign in.");
+      const authErr = /** @type {Error & { isAuthError?: boolean }} */ (new Error("Please sign in."));
       authErr.isAuthError = true;
       throw authErr;
     }
     if (resp.status === 530 || resp.status === 503) {
-      const offlineErr = new Error("Server asleep or unreachable.");
+      const offlineErr = /** @type {Error & { isOfflineError?: boolean }} */ (
+        new Error("Server asleep or unreachable.")
+      );
       offlineErr.isOfflineError = true;
       throw offlineErr;
     }

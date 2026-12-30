@@ -730,7 +730,7 @@ export function wireTransactionsEvents() {
   $("tx-load-more-btn").addEventListener("click", () => {
     actions.refreshTransactions({ append: true });
   });
-  document.querySelectorAll("#tx-table thead .sort-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#tx-table thead .sort-btn")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const col = btn.dataset.sort;
       if (!col) return;

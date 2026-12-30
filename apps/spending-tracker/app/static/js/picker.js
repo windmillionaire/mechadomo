@@ -128,6 +128,11 @@ export function buildCategoryPickerOptions(entityScope, { valueKey = "id", inclu
   return opts;
 }
 
+/**
+ * @typedef {HTMLDivElement & { getValue: () => string, setValue: (val: string) => void }} CategoryPickerElement
+ */
+
+/** @returns {CategoryPickerElement} */
 export function createCategoryPicker({
   options,
   value = "",
@@ -135,7 +140,7 @@ export function createCategoryPicker({
   extraClass = "",
   onChange = null,
 }) {
-  const wrap = document.createElement("div");
+  const wrap = /** @type {CategoryPickerElement} */ (document.createElement("div"));
   wrap.className = `cat-picker ${extraClass}`.trim();
 
   const dot = document.createElement("span");

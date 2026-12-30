@@ -2,7 +2,6 @@
 
 import {
   focusIfFinePointer,
-  initChatComposer,
   initShortcutsDialog,
   purgeOnSignOut,
   renderLiveActivity,
@@ -17,13 +16,10 @@ import {
 import { clearPendingLogs, clearPendingShares, logQueue } from "../offline_queue.js";
 import {
   createLiveTurnController,
-  createNewThread,
   formatToolStepLabel,
-  handleAdvisorSubmit,
   loadThreadDetail,
   loadThreads,
   openAdvisorWithPrompt,
-  renderAdvisorMessages,
   setAdvisorOpen,
   startOrOpenDailyCheckin,
   streamSse,
@@ -37,7 +33,6 @@ import {
   loadDoctorSummary,
   loadTimelineOnly,
   readHashState,
-  scheduleUndoableDelete,
   writeHashState,
 } from "./api.js";
 import {
@@ -106,14 +101,14 @@ export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}
   const safeTab = VALID_TABS.includes(tabName) ? tabName : "today";
   state.activeTab = safeTab;
   let activeBtn = null;
-  for (const btn of document.querySelectorAll('.tabs-bar [role="tab"]')) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.tabs-bar [role="tab"]'))) {
     const isSel = btn.dataset.tab === safeTab;
     btn.setAttribute("aria-selected", String(isSel));
     if (isSel) activeBtn = btn;
   }
   scrollIntoViewSafe(activeBtn, { block: "nearest", inline: "center" });
-  swapPanel(document.querySelector(".workspace-main"), () => {
-    for (const panel of document.querySelectorAll('[role="tabpanel"]')) {
+  swapPanel(/** @type {HTMLElement | null} */ (document.querySelector(".workspace-main")), () => {
+    for (const panel of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[role="tabpanel"]'))) {
       panel.hidden = panel.id !== `panel-${safeTab}`;
     }
   });
@@ -160,23 +155,6 @@ export function applyHashStateOnLoadOrChange({ loadData = false } = {}) {
 
 export function wireEvents() {
   state.advisorController = wireAdvisorSplitPane("health");
-  initChatComposer({
-    textarea: $("advisor-input"),
-    form: $("advisor-form"),
-    onTablePaste: (mdTable) => {
-      const textarea = $("advisor-input");
-      if (!textarea) return;
-      const start = textarea.selectionStart ?? textarea.value.length;
-      const end = textarea.selectionEnd ?? textarea.value.length;
-      const prefix = start > 0 && !textarea.value.slice(0, start).endsWith("\n") ? "\n" : "";
-      const insert = `${prefix}${mdTable}\n`;
-      textarea.value = textarea.value.slice(0, start) + insert + textarea.value.slice(end);
-      const pos = start + insert.length;
-      textarea.selectionStart = textarea.selectionEnd = pos;
-      textarea.dispatchEvent(new Event("input", { bubbles: true }));
-      showToast("Formatted pasted table for AI Advisor", { tone: "accent" });
-    },
-  });
   wireTablePaste($("omni-input"), { label: "Omni-Log" });
   wireSharedShortcuts({
     onTabIndex: (idx) => {
@@ -238,10 +216,10 @@ export function wireEvents() {
     loadAllData();
   });
 
-  for (const btn of document.querySelectorAll('.tabs-bar [role="tab"]')) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('.tabs-bar [role="tab"]'))) {
     btn.addEventListener("click", () => switchTab(btn.dataset.tab, { syncHash: true, replaceHash: false }));
   }
-  for (const btn of document.querySelectorAll("[data-jump-tab]")) {
+  for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-jump-tab]"))) {
     btn.addEventListener("click", () => switchTab(btn.dataset.jumpTab, { syncHash: true, replaceHash: false }));
   }
 
@@ -531,8 +509,8 @@ export function wireEvents() {
     const tid = state.latestWeeklyReviewThreadId;
     if (!tid) return;
     setAdvisorOpen(true);
-    state.activeThreadId = tid;
     await loadThreads();
+    await loadThreadDetail(tid);
   });
 
   $("generate-weekly-review-btn").addEventListener("click", async () => {
@@ -661,66 +639,7 @@ export function wireEvents() {
     }
   });
 
-  // Advisor controls (toggle/close wired inside wireAdvisorSplitPane; Enter/auto-grow wired by initChatComposer)
-  $("chat-reset-btn").addEventListener("click", createNewThread);
-  $("chat-thread-select").addEventListener("change", (e) => {
-    state.activeThreadId = e.target.value;
-    loadThreadDetail(state.activeThreadId);
-  });
-  $("chat-delete-thread-btn").addEventListener("click", () => {
-    if (!state.activeThreadId || state.threads.length <= 1) return;
-    const tid = state.activeThreadId;
-    const deletedThread = state.threads.find((t) => t.id === tid);
-    const prevThreads = [...state.threads];
-    const prevMessages = [...state.activeMessages];
-    const prevProposals = [...state.activeProposals];
-    scheduleUndoableDelete({
-      key: `thread:${tid}`,
-      label: `thread "${deletedThread?.title || "Health Advisor"}"`,
-      deleteUrl: `/api/advisor/threads/${tid}`,
-      removeLocal: () => {
-        state.threads = state.threads.filter((t) => t.id !== tid);
-        const sel = $("chat-thread-select");
-        sel.replaceChildren();
-        for (const th of state.threads) {
-          const opt = document.createElement("option");
-          opt.value = th.id;
-          opt.textContent = th.title || "Health Advisor";
-          sel.append(opt);
-        }
-        state.activeThreadId = state.threads[0]?.id || "";
-        sel.value = state.activeThreadId;
-        $("chat-delete-thread-btn").hidden = state.threads.length <= 1;
-        if (state.activeThreadId) {
-          loadThreadDetail(state.activeThreadId).catch(() => {});
-        }
-      },
-      restoreLocal: () => {
-        state.threads = prevThreads;
-        state.activeThreadId = tid;
-        state.activeMessages = prevMessages;
-        state.activeProposals = prevProposals;
-        const sel = $("chat-thread-select");
-        sel.replaceChildren();
-        for (const th of state.threads) {
-          const opt = document.createElement("option");
-          opt.value = th.id;
-          opt.textContent = th.title || "Health Advisor";
-          sel.append(opt);
-        }
-        sel.value = state.activeThreadId;
-        $("chat-delete-thread-btn").hidden = state.threads.length <= 1;
-        renderAdvisorMessages();
-      },
-      onCommitted: () => loadThreads(),
-    });
-  });
-  $("chat-cancel-btn").addEventListener("click", () =>
-    apiJson("/api/advisor/cancel", { method: "POST" }).catch((err) =>
-      showToast(`Cancel failed: ${err.message}`, { tone: "danger" }),
-    ),
-  );
-  $("advisor-form").addEventListener("submit", handleAdvisorSubmit);
+  // Advisor composer, threads, proposals & [data-quick-prompt] are wired by createAdvisorController
   $("evening-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
   $("advisor-checkin-btn")?.addEventListener("click", () => startOrOpenDailyCheckin());
   $("push-enable-btn")?.addEventListener("click", enablePushOnThisDevice);
@@ -735,9 +654,6 @@ export function wireEvents() {
     const t = $("push-morning-time");
     if (t) t.disabled = !e.target.checked;
   });
-  for (const btn of document.querySelectorAll("[data-quick-prompt]")) {
-    btn.addEventListener("click", () => openAdvisorWithPrompt(btn.dataset.quickPrompt));
-  }
   $("ask-corrs-btn").addEventListener("click", () =>
     openAdvisorWithPrompt(
       "Run a Python correlation & lag analysis across my last 90 days of health logs (sleep, BP, weight, energy vs. caffeine, alcohol, sodium, meals, walks, and meds). Highlight the strongest actionable levers.",

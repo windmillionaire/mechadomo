@@ -144,7 +144,6 @@ export function wireModalForms() {
     prefix: "if",
     endpoint: "/api/interventions/extract",
     defaultFocusManualId: "if-title",
-    emptyError: "Paste doctor advice, a screenshot, or a habit idea first.",
     applyExtracted: (res) => applyInterventionFields(res?.extracted),
     offlineFallback: (rawText) => {
       const parsed = parseInterventionQuickFill(rawText);
@@ -158,7 +157,6 @@ export function wireModalForms() {
     prefix: "mf",
     endpoint: "/api/meds/extract",
     defaultFocusManualId: "mf-name",
-    emptyError: "Paste medication text or attach a bottle photo first.",
     applyExtracted: (res) => applyMedFields(res?.extracted),
     offlineFallback: (rawText) => {
       const parsed = parseMedQuickFill(rawText);
@@ -172,7 +170,6 @@ export function wireModalForms() {
     prefix: "lf",
     endpoint: "/api/labs/extract",
     defaultFocusManualId: "lf-bio",
-    emptyError: "Paste lab results or attach a MyChart screenshot / PDF first.",
     onReset: clearExtractedLabItems,
     applyExtracted: (res) => {
       const items =
@@ -198,7 +195,6 @@ export function wireModalForms() {
     prefix: "pf",
     endpoint: "/api/protocols/extract",
     defaultFocusManualId: "pf-title",
-    emptyError: "Paste a discharge sheet, care guide, or attach a handout photo / PDF first.",
     applyExtracted: (res) => applyProtocolFields(res?.extracted),
   });
 

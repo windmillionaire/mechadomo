@@ -782,7 +782,7 @@ export function wireImportEvents() {
     chase_llc_checking: { name: "Chase LLC Checking", institution: "Chase", account_type: "checking", entity_scope: "llc" },
     schwab_checking: { name: "Schwab Checking", institution: "Schwab", account_type: "checking", entity_scope: "personal" },
   };
-  document.querySelectorAll("[data-preset]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-preset]")).forEach((btn) => {
     btn.addEventListener("click", async () => {
       const p = PRESETS[btn.dataset.preset];
       if (!p) return;
@@ -820,18 +820,19 @@ export function wireImportEvents() {
   });
   $("cat-apply-btn").addEventListener("click", applyCategorizeSuggestions);
   $("cat-select-all-btn").addEventListener("click", () => {
-    document.querySelectorAll(".cat-row-check").forEach((c) => { c.checked = true; });
+    /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll(".cat-row-check")).forEach((c) => { c.checked = true; });
     updateCatSelectionCount();
   });
   $("cat-select-high-btn").addEventListener("click", () => {
-    document.querySelectorAll("#categorize-results-tbody tr").forEach((tr) => {
+    /** @type {NodeListOf<HTMLTableRowElement>} */ (document.querySelectorAll("#categorize-results-tbody tr")).forEach((tr) => {
       const s = state.swarmSuggestions[Number(tr.dataset.idx)];
-      tr.querySelector(".cat-row-check").checked = s && s.confidence !== "low";
+      const chk = /** @type {HTMLInputElement | null} */ (tr.querySelector(".cat-row-check"));
+      if (chk) chk.checked = Boolean(s && s.confidence !== "low");
     });
     updateCatSelectionCount();
   });
   $("cat-select-none-btn").addEventListener("click", () => {
-    document.querySelectorAll(".cat-row-check").forEach((c) => { c.checked = false; });
+    /** @type {NodeListOf<HTMLInputElement>} */ (document.querySelectorAll(".cat-row-check")).forEach((c) => { c.checked = false; });
     updateCatSelectionCount();
   });
   $("cat-filter-input").addEventListener("input", (e) => {

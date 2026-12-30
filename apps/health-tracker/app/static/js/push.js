@@ -22,7 +22,10 @@ export function isIosBrowser() {
 }
 
 export function isStandalonePwa() {
-  return Boolean(window.navigator.standalone || window.matchMedia?.("(display-mode: standalone)")?.matches);
+  return Boolean(
+    /** @type {Navigator & { standalone?: boolean }} */ (window.navigator)?.standalone ||
+      window.matchMedia?.("(display-mode: standalone)")?.matches,
+  );
 }
 
 export function detectDeviceLabel() {

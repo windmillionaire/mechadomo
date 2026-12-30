@@ -315,9 +315,9 @@ function renderAll() {
 
   return commitTransition(
     () => {
-      const mainPane = document.querySelector(".workspace-main");
+      const mainPane = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
       const hScrollers = [...document.querySelectorAll(".h-scroll-fade, .labs-table-wrapper, .table-wrapper")];
-      const savedHScroll = hScrollers.map((el) => [el, el.scrollLeft]);
+      const savedHScroll = hScrollers.map((el) => ({ el, left: el.scrollLeft }));
 
       preserveViewportState(
         mainPane,
@@ -364,7 +364,7 @@ function renderAll() {
         { focusContainer: mainPane },
       );
 
-      for (const [el, left] of savedHScroll) {
+      for (const { el, left } of savedHScroll) {
         if (el.isConnected && left > 0) {
           el.scrollLeft = Math.min(left, Math.max(0, el.scrollWidth - el.clientWidth));
         }

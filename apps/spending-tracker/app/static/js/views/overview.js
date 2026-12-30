@@ -673,7 +673,7 @@ export function wireOverviewEvents() {
     window.requestAnimationFrame(() => window.print());
   });
 
-  document.querySelectorAll("[data-trend-mode]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-trend-mode]")).forEach((btn) => {
     btn.addEventListener("click", () => {
       state.trendMode = btn.dataset.trendMode;
       document.querySelectorAll("[data-trend-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b === btn)));

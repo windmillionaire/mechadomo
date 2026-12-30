@@ -547,7 +547,8 @@ export function renderCategoryDonut(container, categories, totalUsd, onSelectCat
       showTooltipFor(c, btn, { isTouch: false });
     });
     btn.addEventListener("blur", (e) => {
-      if (tooltipOpenedByTouch || tooltip.contains(e.relatedTarget)) return;
+      const rel = e.relatedTarget instanceof Node ? e.relatedTarget : null;
+      if (tooltipOpenedByTouch || (rel && tooltip.contains(rel))) return;
       scheduleHide(80);
     });
     btn.addEventListener("click", () => {

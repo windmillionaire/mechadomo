@@ -338,7 +338,8 @@ function attachInteractiveStage({
     }
   });
   stage.addEventListener("focusout", (ev) => {
-    if (!stage.contains(ev.relatedTarget) && pinnedIdx === -1) {
+    const rel = ev.relatedTarget instanceof Node ? ev.relatedTarget : null;
+    if ((!rel || !stage.contains(rel)) && pinnedIdx === -1) {
       hideTooltip();
     }
   });

@@ -16,7 +16,7 @@ export function renderSettingsTab() {
     schwab_checking: "schwab checking",
   };
   let anyPresetVisible = false;
-  document.querySelectorAll("[data-preset]").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-preset]")).forEach((btn) => {
     const nm = presetNames[btn.dataset.preset] || "";
     const exists = existingNames.has(nm);
     btn.hidden = exists;
@@ -541,7 +541,7 @@ export function wireSettingsEvents() {
     $("rules-source-filter").value = "";
     renderRulesManager();
   });
-  document.querySelectorAll("#rules-table thead .sort-btn").forEach((btn) => {
+  /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#rules-table thead .sort-btn")).forEach((btn) => {
     btn.addEventListener("click", () => {
       const col = btn.dataset.ruleSort;
       if (!col) return;

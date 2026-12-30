@@ -14,6 +14,7 @@ export function enqueuePendingLog(item, owner) {
   return logQueue.enqueue("omni", payload, client_id, owner);
 }
 
+/** @returns {Promise<Array<Record<string, any>>>} */
 export async function listPendingLogs() {
   const records = await logQueue.list();
   // Health v1 captures predate the shared queue and stored fields at the top level.
