@@ -47,6 +47,9 @@ jobs:
           npm run check
           npm test
 
+      - name: Install root dev npm dependencies (happy-dom for frontend smoke suite)
+        run: npm ci
+
       - name: Run ruff, ty, node --check, oxlint, tsc, and pytest across suite, core, and all bundled apps
         env:
           TOOLBOX_CI_STRICT: "1"
