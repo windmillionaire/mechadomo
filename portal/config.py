@@ -16,6 +16,7 @@ from toolbox_core.config import (
 
 _APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
+VALID_TRUSTED_PROXY_MODES: frozenset[str] = frozenset({"cloud_run", "cloudflare", "direct"})
 
 DEFAULT_ACCENT_LIGHT = "#5c626b"
 DEFAULT_ACCENT_DARK = "#9aa3b2"
@@ -160,6 +161,21 @@ class Settings:
     gcs_feedback_object: str = "feedback.json"
     local_feedback_file: Path | None = None
     catalog_root: Path | None = None
+    trusted_proxy_mode: str = "cloud_run"
+    edge_shared_secret: str = ""
+
+    def __post_init__(self) -> None:
+        mode = (self.trusted_proxy_mode or "cloud_run").strip().lower()
+        if mode not in VALID_TRUSTED_PROXY_MODES:
+            raise ValueError(
+                f"PORTAL_TRUSTED_PROXY_MODE must be one of "
+                f"{', '.join(sorted(VALID_TRUSTED_PROXY_MODES))} (got {self.trusted_proxy_mode!r})."
+            )
+        if mode != self.trusted_proxy_mode:
+            object.__setattr__(self, "trusted_proxy_mode", mode)
+        secret = (self.edge_shared_secret or "").strip()
+        if secret != self.edge_shared_secret:
+            object.__setattr__(self, "edge_shared_secret", secret)
 
     @property
     def effective_local_feedback_file(self) -> Path:
@@ -231,4 +247,8 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         config_cache_ttl_sec=float(os.environ.get("CONFIG_CACHE_TTL_SEC", "30.0") or "30.0"),
         dev_bypass_email=os.environ.get("WAKE_HUB_DEV_BYPASS_EMAIL", "").strip().lower(),
         catalog_root=root,
+        trusted_proxy_mode=(
+            os.environ.get("PORTAL_TRUSTED_PROXY_MODE", "cloud_run").strip().lower() or "cloud_run"
+        ),
+        edge_shared_secret=os.environ.get("PORTAL_EDGE_SHARED_SECRET", "").strip(),
     )

@@ -7,7 +7,6 @@ import math
 import re
 import threading
 import time
-from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -31,6 +30,7 @@ from portal.feedback_store import (
 )
 from portal.store import AppConfigStore, ConfigSnapshot, ConfigValidationError, ConflictError, _compute_etag
 from portal.vm import GCEVMController, VMController, probe_health_urls
+from toolbox_core.ratelimit import SlidingWindowRateLimiter, extract_client_ip
 from toolbox_core.ui import mount_app_static, mount_toolbox_ui, toolbox_ui_head_tags
 
 logger = logging.getLogger("wake_hub.portal")
@@ -85,76 +85,72 @@ def _render_portal_html(filename: str, static_url: Callable[[str], str]) -> HTML
     )
 
 
+PORTAL_EDGE_SECRET_HEADER = "X-Portal-Edge-Secret"
+
 DEFAULT_RATE_LIMITS: dict[str, tuple[int, float]] = {
     "auth": (20, 60.0),
+    "auth_global": (120, 60.0),
+    "internal_auth_fail": (20, 60.0),
     "wake": (10, 60.0),
     "status": (120, 60.0),
 }
 
 
-class SlidingWindowRateLimiter:
-    """Thread-safe in-memory sliding-window rate limiter keyed by caller identity."""
+class _PortalRateLimiter(SlidingWindowRateLimiter):
+    """Wraps a per-subject SlidingWindowRateLimiter with isolated global-cap & lockout state.
 
-    def __init__(
-        self,
-        *,
-        clock: Callable[[], float] | None = None,
-        max_keys: int = 2048,
-    ) -> None:
-        self._clock = clock or time.monotonic
-        self._max_keys = max(64, max_keys)
-        self._lock = threading.Lock()
-        self._buckets: dict[str, deque[float]] = {}
+    Keeping global safety caps in a dedicated limiter prevents high-cardinality per-IP traffic
+    (e.g., distributed auth or ``/internal/*`` probes) from evicting global buckets, while
+    ``reset()`` clears primary, global, and lockout state together.
+    """
+
+    def __init__(self, primary: SlidingWindowRateLimiter) -> None:
+        raw_clock = getattr(primary, "_clock", None)
+        resolved_clock: Callable[[], float] = raw_clock if callable(raw_clock) else time.monotonic
+        super().__init__(clock=resolved_clock, max_keys=64)
+        self._primary = primary
+        self._global = SlidingWindowRateLimiter(clock=resolved_clock, max_keys=64)
+        self._lockout_lock = threading.Lock()
+        self._lockouts: dict[str, float] = {}
+        self._max_lockouts = max(64, int(getattr(primary, "_max_keys", 2048)))
 
     def check_and_record(self, key: str, *, limit: int, window_sec: float) -> tuple[bool, int]:
-        """Record a request if under ``limit`` in the last ``window_sec``.
+        return self._primary.check_and_record(key, limit=limit, window_sec=window_sec)
 
-        Returns ``(allowed, retry_after_sec)``.
-        """
-        if limit <= 0 or window_sec <= 0:
-            return True, 0
+    def check_and_record_global(self, key: str, *, limit: int, window_sec: float) -> tuple[bool, int]:
+        return self._global.check_and_record(key, limit=limit, window_sec=window_sec)
+
+    def blocked_retry_after(self, key: str) -> int:
         now = self._clock()
-        cutoff = now - window_sec
-        with self._lock:
-            bucket = self._buckets.get(key)
-            if bucket is None:
-                if len(self._buckets) >= self._max_keys:
-                    stale = [k for k, dq in self._buckets.items() if not dq or dq[-1] <= cutoff]
-                    for k in stale:
-                        del self._buckets[k]
-                    if len(self._buckets) >= self._max_keys:
-                        oldest_key = min(
-                            self._buckets,
-                            key=lambda k: self._buckets[k][-1] if self._buckets[k] else 0.0,
-                        )
-                        del self._buckets[oldest_key]
-                bucket = deque()
-                self._buckets[key] = bucket
-            while bucket and bucket[0] <= cutoff:
-                bucket.popleft()
-            if len(bucket) >= limit:
-                retry_after = max(1, math.ceil(bucket[0] + window_sec - now))
-                return False, retry_after
-            bucket.append(now)
-            return True, 0
+        with self._lockout_lock:
+            until = self._lockouts.get(key)
+            if until is None:
+                return 0
+            remaining = until - now
+            if remaining <= 0:
+                del self._lockouts[key]
+                return 0
+            return max(1, math.ceil(remaining))
+
+    def mark_blocked(self, key: str, retry_after_sec: int) -> None:
+        if retry_after_sec <= 0:
+            return
+        now = self._clock()
+        with self._lockout_lock:
+            if key not in self._lockouts and len(self._lockouts) >= self._max_lockouts:
+                expired = [k for k, exp in self._lockouts.items() if exp <= now]
+                for k in expired:
+                    del self._lockouts[k]
+                if len(self._lockouts) >= self._max_lockouts:
+                    oldest = min(self._lockouts, key=self._lockouts.__getitem__)
+                    del self._lockouts[oldest]
+            self._lockouts[key] = now + retry_after_sec
 
     def reset(self) -> None:
-        with self._lock:
-            self._buckets.clear()
-
-
-def _client_ip(request: Request) -> str:
-    cf_ip = (request.headers.get("cf-connecting-ip") or "").strip()
-    if cf_ip:
-        return cf_ip
-    xff = (request.headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        first = xff.split(",", 1)[0].strip()
-        if first:
-            return first
-    if request.client and request.client.host:
-        return request.client.host.strip()
-    return "unknown"
+        self._primary.reset()
+        self._global.reset()
+        with self._lockout_lock:
+            self._lockouts.clear()
 
 
 class GoogleAuthRequest(BaseModel):
@@ -227,13 +223,22 @@ def create_app(
     prober = health_prober or probe_health_urls
     verifier = google_verifier or verify_google_credential
     signer = SessionSigner(cfg.app_secret_key)
-    limiter = rate_limiter or SlidingWindowRateLimiter()
+    primary_limiter = rate_limiter or SlidingWindowRateLimiter()
+    limiter = _PortalRateLimiter(primary_limiter)
     effective_rate_limits = {**DEFAULT_RATE_LIMITS, **(rate_limits or {})}
 
-    app = FastAPI(title=cfg.hub_title, docs_url=None, redoc_url=None)
+    app = FastAPI(title=cfg.hub_title, docs_url=None, redoc_url=None, openapi_url=None)
     app.state.rate_limiter = limiter
     mount_toolbox_ui(app)
     static_url = mount_app_static(app, STATIC_DIR)
+
+    def _request_client_ip(request: Request) -> str:
+        return extract_client_ip(
+            request,
+            proxy_mode=cfg.trusted_proxy_mode,
+            shared_secret=cfg.edge_shared_secret,
+            shared_secret_header=PORTAL_EDGE_SECRET_HEADER,
+        )
 
     def _enforce_rate_limit(bucket_name: str, subject: str) -> None:
         limit, window_sec = effective_rate_limits.get(bucket_name, (0, 0.0))
@@ -248,6 +253,61 @@ def create_app(
                 detail="Too many requests. Please try again shortly.",
                 headers={"Retry-After": str(retry_after)},
             )
+
+    def _enforce_auth_rate_limits(client_ip: str) -> None:
+        global_limit, global_window = effective_rate_limits.get("auth_global", (0, 0.0))
+        global_key = "auth_global:all"
+        if global_limit > 0 and global_window > 0:
+            blocked_for = limiter.blocked_retry_after(global_key)
+            if blocked_for > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many requests. Please try again shortly.",
+                    headers={"Retry-After": str(blocked_for)},
+                )
+        _enforce_rate_limit("auth", client_ip)
+        if global_limit > 0 and global_window > 0:
+            allowed, retry_after = limiter.check_and_record_global(
+                global_key,
+                limit=global_limit,
+                window_sec=global_window,
+            )
+            if not allowed:
+                limiter.mark_blocked(global_key, retry_after)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many requests. Please try again shortly.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+
+    def _require_sync_token(request: Request) -> None:
+        limit, window_sec = effective_rate_limits.get("internal_auth_fail", (0, 0.0))
+        client_ip = _request_client_ip(request)
+        key = f"internal_auth_fail:{client_ip}"
+        if limit > 0 and window_sec > 0:
+            blocked_for = limiter.blocked_retry_after(key)
+            if blocked_for > 0:
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed authentication attempts. Please try again shortly.",
+                    headers={"Retry-After": str(blocked_for)},
+                )
+        if verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
+            return
+        if limit > 0 and window_sec > 0:
+            allowed, retry_after = limiter.check_and_record(
+                key,
+                limit=limit,
+                window_sec=window_sec,
+            )
+            if not allowed:
+                limiter.mark_blocked(key, retry_after)
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many failed authentication attempts. Please try again shortly.",
+                    headers={"Retry-After": str(retry_after)},
+                )
+        raise HTTPException(status_code=401, detail="Invalid sync token.")
 
     @app.middleware("http")
     async def security_headers(request: Request, call_next):
@@ -360,7 +420,7 @@ def create_app(
         request: Request,
         response: Response,
     ) -> dict[str, Any]:
-        _enforce_rate_limit("auth", _client_ip(request))
+        _enforce_auth_rate_limits(_request_client_ip(request))
         try:
             profile = verifier(body.credential, cfg.google_oauth_client_id)
         except AuthError as exc:
@@ -394,7 +454,7 @@ def create_app(
         session: tuple[dict[str, str], ConfigSnapshot] = Depends(current_session),
     ) -> dict[str, Any]:
         user, snap = session
-        _enforce_rate_limit("status", f"{user['email']}:{_client_ip(request)}")
+        _enforce_rate_limit("status", f"{user['email']}:{_request_client_ip(request)}")
         is_super = cfg.is_super_admin(user["email"])
         try:
             vm_status = vm_ctrl.get_status()
@@ -422,7 +482,7 @@ def create_app(
         session: tuple[dict[str, str], ConfigSnapshot] = Depends(current_session),
     ) -> dict[str, str]:
         user, _snap = session
-        _enforce_rate_limit("wake", f"{user['email']}:{_client_ip(request)}")
+        _enforce_rate_limit("wake", f"{user['email']}:{_request_client_ip(request)}")
         try:
             vm_status = vm_ctrl.start()
         except RuntimeError as exc:
@@ -493,10 +553,8 @@ def create_app(
             "accents": catalog_apps,
         }
 
-    @app.get("/internal/allowlists")
+    @app.get("/internal/allowlists", dependencies=[Depends(_require_sync_token)])
     def internal_allowlists(request: Request, response: Response) -> Any:
-        if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
-            raise HTTPException(status_code=401, detail="Invalid sync token.")
         snap = config_store.load(force_refresh=True)
         payload = snap.allowlists_payload()
         # Hash the served payload (not the stored doc) so payload-shape upgrades
@@ -508,12 +566,10 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         return payload
 
-    @app.post("/internal/feedback")
+    @app.post("/internal/feedback", dependencies=[Depends(_require_sync_token)])
     def internal_ingest_feedback(
-        body: InternalFeedbackIngestRequest, request: Request
+        body: InternalFeedbackIngestRequest,
     ) -> dict[str, Any]:
-        if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
-            raise HTTPException(status_code=401, detail="Invalid sync token.")
         rejections: list[dict[str, Any]] = []
         try:
             counts = fb_store.ingest_batch(body.events, rejections=rejections)
@@ -521,17 +577,14 @@ def create_app(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"ok": True, **counts, **({"rejections": rejections} if rejections else {})}
 
-    @app.get("/internal/feedback")
+    @app.get("/internal/feedback", dependencies=[Depends(_require_sync_token)])
     def internal_list_feedback(
-        request: Request,
         status: str = "",
         app_key: str = "",
         category: str = "",
         trigger: str = "",
         limit: int = 0,
     ) -> dict[str, Any]:
-        if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
-            raise HTTPException(status_code=401, detail="Invalid sync token.")
         items, counts = fb_store.list_items(
             status=status,
             app_key=app_key,
@@ -542,14 +595,11 @@ def create_app(
         )
         return {"items": items, "counts": counts}
 
-    @app.patch("/internal/feedback/{item_id}")
+    @app.patch("/internal/feedback/{item_id}", dependencies=[Depends(_require_sync_token)])
     def internal_patch_feedback(
         item_id: str,
         body: InternalFeedbackPatchRequest,
-        request: Request,
     ) -> dict[str, Any]:
-        if not verify_sync_token(request.headers.get("Authorization"), cfg.sync_token):
-            raise HTTPException(status_code=401, detail="Invalid sync token.")
         if body.status is None and body.admin_notes is None:
             raise HTTPException(
                 status_code=400,

@@ -21,7 +21,35 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
+try:
+    from google.api_core.exceptions import NotFound as _GCSNotFound
+    from google.api_core.exceptions import PreconditionFailed as _GCSPreconditionFailed
+except ImportError:  # pragma: no cover - optional GCS dependency in local-only envs
+    _GCSNotFound = None  # type: ignore[assignment]
+    _GCSPreconditionFailed = None  # type: ignore[assignment]
+
 logger = logging.getLogger("wake_hub.store")
+
+
+def _is_not_found(exc: BaseException) -> bool:
+    if _GCSNotFound is not None and isinstance(exc, _GCSNotFound):
+        return True
+    return exc.__class__.__name__ == "NotFound"
+
+
+def _is_precondition_failed(exc: BaseException) -> bool:
+    if _GCSPreconditionFailed is not None and isinstance(exc, _GCSPreconditionFailed):
+        return True
+    return exc.__class__.__name__ == "PreconditionFailed"
+
+
+def _is_older_gcs_generation(candidate: str, current: str) -> bool:
+    try:
+        cand_int = int(candidate)
+        curr_int = int(current)
+    except (TypeError, ValueError):
+        return False
+    return cand_int > 0 and curr_int > 0 and cand_int < curr_int
 
 APP_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -352,6 +380,15 @@ class ConfigSnapshot:
         }
 
 
+class _RefreshFlight:
+    __slots__ = ("error", "event", "snapshot")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.snapshot: ConfigSnapshot | None = None
+        self.error: BaseException | None = None
+
+
 class AppConfigStore:
     """Stores canonical apps.json in GCS (with generation locking) or a local JSON file."""
 
@@ -370,16 +407,30 @@ class AppConfigStore:
         self._cache_ttl_sec = max(0.0, cache_ttl_sec)
         self._allow_loopback_health_url = allow_loopback_health_url
         self._lock = threading.Lock()
+        self._client_lock = threading.Lock()
+        self._local_write_lock = threading.Lock()
         self._cached: ConfigSnapshot | None = None
         self._cached_at: float = 0.0
+        self._seq: int = 0
+        self._cached_from_seq: int = 0
+        self._inflight_refresh: _RefreshFlight | None = None
         self._gcs_client: Any = None
 
-    def _get_gcs_blob(self) -> Any:
-        if self._gcs_client is None:
-            from google.cloud import storage
+    def _next_seq_locked(self) -> int:
+        self._seq += 1
+        return self._seq
 
-            self._gcs_client = storage.Client()
-        return self._gcs_client.bucket(self._gcs_bucket).blob(self._gcs_object)
+    def _get_gcs_blob(self) -> Any:
+        client = self._gcs_client
+        if client is None:
+            with self._client_lock:
+                client = self._gcs_client
+                if client is None:
+                    from google.cloud import storage
+
+                    client = storage.Client()
+                    self._gcs_client = client
+        return client.bucket(self._gcs_bucket).blob(self._gcs_object)
 
     def _parse_doc(self, raw_bytes: bytes) -> dict[str, Any]:
         parsed = json.loads(raw_bytes.decode("utf-8"))
@@ -395,17 +446,17 @@ class AppConfigStore:
 
     def _read_uncached(self) -> ConfigSnapshot:
         if self._gcs_bucket:
-            from google.api_core.exceptions import NotFound
-
             blob = self._get_gcs_blob()
             try:
                 raw = blob.download_as_bytes()
                 generation = str(blob.generation or 0)
                 doc = self._parse_doc(raw)
                 return ConfigSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
-            except NotFound:
-                doc = default_config_doc()
-                return ConfigSnapshot(doc=doc, generation="0", etag=_compute_etag(doc))
+            except Exception as exc:
+                if _is_not_found(exc):
+                    doc = default_config_doc()
+                    return ConfigSnapshot(doc=doc, generation="0", etag=_compute_etag(doc))
+                raise
 
         assert self._local_path is not None
         if not self._local_path.is_file():
@@ -417,6 +468,10 @@ class AppConfigStore:
         return ConfigSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
 
     def load(self, *, force_refresh: bool = False) -> ConfigSnapshot:
+        flight_to_wait: _RefreshFlight | None = None
+        my_flight: _RefreshFlight | None = None
+        my_seq = 0
+
         with self._lock:
             now = time.monotonic()
             if (
@@ -425,10 +480,50 @@ class AppConfigStore:
                 and (now - self._cached_at) < self._cache_ttl_sec
             ):
                 return self._cached
+
+            if not force_refresh and self._inflight_refresh is not None:
+                flight_to_wait = self._inflight_refresh
+            else:
+                my_flight = _RefreshFlight()
+                self._inflight_refresh = my_flight
+                my_seq = self._next_seq_locked()
+
+        if flight_to_wait is not None:
+            flight_to_wait.event.wait()
+            if flight_to_wait.error is not None:
+                raise flight_to_wait.error
+            assert flight_to_wait.snapshot is not None
+            return flight_to_wait.snapshot
+
+        assert my_flight is not None
+        try:
             snap = self._read_uncached()
-            self._cached = snap
-            self._cached_at = now
-            return snap
+        except BaseException as exc:
+            with self._lock:
+                my_flight.error = exc
+                if self._inflight_refresh is my_flight:
+                    self._inflight_refresh = None
+                my_flight.event.set()
+            raise
+
+        with self._lock:
+            is_older_gcs = (
+                bool(self._gcs_bucket)
+                and self._cached is not None
+                and _is_older_gcs_generation(snap.generation, self._cached.generation)
+            )
+            if (my_seq >= self._cached_from_seq and not is_older_gcs) or self._cached is None:
+                self._cached = snap
+                self._cached_at = time.monotonic()
+                self._cached_from_seq = my_seq
+                result_snap = snap
+            else:
+                result_snap = self._cached
+            my_flight.snapshot = result_snap
+            if self._inflight_refresh is my_flight:
+                self._inflight_refresh = None
+            my_flight.event.set()
+            return result_snap
 
     def save(
         self,
@@ -456,51 +551,57 @@ class AppConfigStore:
         }
         payload = (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8")
 
-        with self._lock:
-            if self._gcs_bucket:
-                from google.api_core.exceptions import PreconditionFailed
-
-                blob = self._get_gcs_blob()
-                kwargs: dict[str, Any] = {"content_type": "application/json"}
-                if expected_generation is not None and expected_generation != "":
-                    try:
-                        gen_int = int(expected_generation)
-                    except (TypeError, ValueError) as exc:
-                        raise ConfigValidationError(
-                            f"Invalid generation token: {expected_generation!r}"
-                        ) from exc
-                    if gen_int < 0:
-                        raise ConfigValidationError(
-                            f"Invalid generation token: {expected_generation!r}"
-                        )
-                    kwargs["if_generation_match"] = gen_int
+        if self._gcs_bucket:
+            kwargs: dict[str, Any] = {"content_type": "application/json"}
+            if expected_generation is not None and expected_generation != "":
                 try:
-                    blob.upload_from_string(payload, **kwargs)
-                except PreconditionFailed as exc:
+                    gen_int = int(expected_generation)
+                except (TypeError, ValueError) as exc:
+                    raise ConfigValidationError(
+                        f"Invalid generation token: {expected_generation!r}"
+                    ) from exc
+                if gen_int < 0:
+                    raise ConfigValidationError(
+                        f"Invalid generation token: {expected_generation!r}"
+                    )
+                kwargs["if_generation_match"] = gen_int
+            blob = self._get_gcs_blob()
+            try:
+                blob.upload_from_string(payload, **kwargs)
+            except Exception as exc:
+                if _is_precondition_failed(exc):
                     raise ConflictError(
                         "Configuration was modified by another request. Reload and try again."
                     ) from exc
-                snap = ConfigSnapshot(
-                    doc=doc,
-                    generation=str(blob.generation or 0),
-                    etag=_compute_etag(doc),
-                )
-            else:
-                assert self._local_path is not None
-                with _local_file_lock(self._local_path):
-                    current = self._read_uncached()
-                    if (
-                        expected_generation is not None
-                        and expected_generation != ""
-                        and expected_generation != current.generation
-                    ):
-                        raise ConflictError(
-                            "Configuration was modified by another request. Reload and try again."
-                        )
-                    _atomic_write_bytes(self._local_path, payload, prefix=".apps.")
-                generation = hashlib.sha256(payload).hexdigest()[:16]
-                snap = ConfigSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
+                raise
+            snap = ConfigSnapshot(
+                doc=doc,
+                generation=str(blob.generation or 0),
+                etag=_compute_etag(doc),
+            )
+        else:
+            assert self._local_path is not None
+            with self._local_write_lock, _local_file_lock(self._local_path):
+                current = self._read_uncached()
+                if (
+                    expected_generation is not None
+                    and expected_generation != ""
+                    and expected_generation != current.generation
+                ):
+                    raise ConflictError(
+                        "Configuration was modified by another request. Reload and try again."
+                    )
+                _atomic_write_bytes(self._local_path, payload, prefix=".apps.")
+            generation = hashlib.sha256(payload).hexdigest()[:16]
+            snap = ConfigSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
 
-            self._cached = snap
-            self._cached_at = time.monotonic()
-            return snap
+        with self._lock:
+            if not (
+                self._gcs_bucket
+                and self._cached is not None
+                and _is_older_gcs_generation(snap.generation, self._cached.generation)
+            ):
+                self._cached = snap
+                self._cached_at = time.monotonic()
+                self._cached_from_seq = self._next_seq_locked()
+        return snap

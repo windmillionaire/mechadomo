@@ -8,10 +8,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from portal.auth import AuthError
-from portal.config import Settings, load_portal_catalog
+from portal.config import Settings, load_portal_catalog, load_settings
 from portal.feedback_store import FeedbackStore
-from portal.main import SlidingWindowRateLimiter, create_app
-from portal.store import AppConfigStore, ConfigValidationError, _validate_url
+from portal.main import PORTAL_EDGE_SECRET_HEADER, SlidingWindowRateLimiter, create_app
+from portal.store import AppConfigStore, ConfigValidationError, ConflictError, _validate_url
 
 CSRF_HEADERS = {"X-Requested-With": "WakeHub"}
 
@@ -1098,3 +1098,828 @@ def test_local_stores_atomic_write_and_temp_cleanup_on_error(
             ]
         )
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_settings_proxy_mode_loading_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("PORTAL_TRUSTED_PROXY_MODE", raising=False)
+    monkeypatch.delenv("PORTAL_EDGE_SHARED_SECRET", raising=False)
+    monkeypatch.setenv("LOCAL_CONFIG_FILE", str(tmp_path / "apps.json"))
+
+    default_cfg = load_settings(tmp_path)
+    assert default_cfg.trusted_proxy_mode == "cloud_run"
+    assert default_cfg.edge_shared_secret == ""
+
+    monkeypatch.setenv("PORTAL_TRUSTED_PROXY_MODE", "  CloudFlare ")
+    monkeypatch.setenv("PORTAL_EDGE_SHARED_SECRET", "  edge-token-999  ")
+    cf_cfg = load_settings(tmp_path)
+    assert cf_cfg.trusted_proxy_mode == "cloudflare"
+    assert cf_cfg.edge_shared_secret == "edge-token-999"
+
+    monkeypatch.setenv("PORTAL_TRUSTED_PROXY_MODE", "direct")
+    direct_cfg = load_settings(tmp_path)
+    assert direct_cfg.trusted_proxy_mode == "direct"
+
+    monkeypatch.setenv("PORTAL_TRUSTED_PROXY_MODE", "invalid_proxy")
+    with pytest.raises(ValueError, match="PORTAL_TRUSTED_PROXY_MODE"):
+        load_settings(tmp_path)
+
+    with pytest.raises(ValueError, match="PORTAL_TRUSTED_PROXY_MODE"):
+        _make_settings(tmp_path, trusted_proxy_mode="bogus")
+
+
+def test_openapi_docs_and_redoc_are_disabled(tmp_path: Path) -> None:
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+    )
+    assert app.openapi_url is None
+    assert app.docs_url is None
+    assert app.redoc_url is None
+
+    client = TestClient(app)
+    assert client.get("/openapi.json").status_code == 404
+    assert client.get("/docs").status_code == 404
+    assert client.get("/redoc").status_code == 404
+
+
+def test_cloud_run_and_direct_modes_block_spoofed_ip_rate_limit_bypass(tmp_path: Path) -> None:
+    now = [1000.0]
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),  # default trusted_proxy_mode="cloud_run"
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+        rate_limiter=SlidingWindowRateLimiter(clock=lambda: now[0]),
+        rate_limits={"auth": (2, 60.0), "auth_global": (100, 60.0)},
+    )
+    client = TestClient(app)
+
+    # Attacker rotates CF-Connecting-IP and prepends leftmost X-Forwarded-For values,
+    # while Google Frontend appends the real TCP peer IP as rightmost X-Forwarded-For.
+    r1 = client.post(
+        "/api/auth/google",
+        json={"credential": "bad"},
+        headers={
+            **CSRF_HEADERS,
+            "CF-Connecting-IP": "198.51.100.1",
+            "X-Forwarded-For": "198.51.100.10, 203.0.113.50",
+        },
+    )
+    assert r1.status_code == 403
+
+    r2 = client.post(
+        "/api/auth/google",
+        json={"credential": "bad"},
+        headers={
+            **CSRF_HEADERS,
+            "CF-Connecting-IP": "198.51.100.2",
+            "X-Forwarded-For": "198.51.100.11, 203.0.113.50",
+        },
+    )
+    assert r2.status_code == 403
+
+    # 3rd attempt from same real rightmost XFF IP MUST be rate-limited even with fresh spoofed headers.
+    r3 = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:kid@example.com"},
+        headers={
+            **CSRF_HEADERS,
+            "CF-Connecting-IP": "198.51.100.3",
+            "X-Forwarded-For": "198.51.100.12, 203.0.113.50",
+        },
+    )
+    assert r3.status_code == 429
+    assert int(r3.headers["Retry-After"]) >= 1
+
+    # A different real rightmost XFF IP is unaffected and succeeds.
+    r_other = client.post(
+        "/api/auth/google",
+        json={"credential": "valid:kid@example.com"},
+        headers={
+            **CSRF_HEADERS,
+            "CF-Connecting-IP": "198.51.100.1",
+            "X-Forwarded-For": "198.51.100.10, 203.0.113.99",
+        },
+    )
+    assert r_other.status_code == 200
+
+    # In "direct" mode, all forwarding headers (including rightmost XFF) are ignored.
+    direct_app = create_app(
+        settings=_make_settings(tmp_path, trusted_proxy_mode="direct"),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+        rate_limiter=SlidingWindowRateLimiter(clock=lambda: now[0]),
+        rate_limits={"auth": (1, 60.0), "auth_global": (100, 60.0)},
+    )
+    direct_client = TestClient(direct_app)
+    assert (
+        direct_client.post(
+            "/api/auth/google",
+            json={"credential": "bad"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.1",
+                "X-Forwarded-For": "203.0.113.1",
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        direct_client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.2",
+                "X-Forwarded-For": "203.0.113.2",
+            },
+        ).status_code
+        == 429
+    )
+
+
+def test_cloudflare_mode_with_and_without_edge_shared_secret(tmp_path: Path) -> None:
+    now = [2000.0]
+    store = _seed_store(tmp_path)
+
+    # Without PORTAL_EDGE_SHARED_SECRET, cloudflare mode trusts CF-Connecting-IP directly.
+    cf_open_app = create_app(
+        settings=_make_settings(tmp_path, trusted_proxy_mode="cloudflare", edge_shared_secret=""),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+        rate_limiter=SlidingWindowRateLimiter(clock=lambda: now[0]),
+        rate_limits={"auth": (1, 60.0), "auth_global": (100, 60.0)},
+    )
+    cf_open = TestClient(cf_open_app)
+    assert (
+        cf_open.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.1",
+                "X-Forwarded-For": "203.0.113.5",
+            },
+        ).status_code
+        == 200
+    )
+    # Same CF-Connecting-IP is throttled.
+    assert (
+        cf_open.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.1",
+                "X-Forwarded-For": "203.0.113.5",
+            },
+        ).status_code
+        == 429
+    )
+    # Different CF-Connecting-IP behind the same Cloudflare proxy XFF succeeds.
+    assert (
+        cf_open.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.2",
+                "X-Forwarded-For": "203.0.113.5",
+            },
+        ).status_code
+        == 200
+    )
+
+    # With PORTAL_EDGE_SHARED_SECRET set, CF-Connecting-IP is trusted ONLY on constant-time header match.
+    cf_secret_app = create_app(
+        settings=_make_settings(
+            tmp_path,
+            trusted_proxy_mode="cloudflare",
+            edge_shared_secret="edge-secret-token-42",
+        ),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+        rate_limiter=SlidingWindowRateLimiter(clock=lambda: now[0]),
+        rate_limits={"auth": (1, 60.0), "auth_global": (100, 60.0)},
+    )
+    cf_secret = TestClient(cf_secret_app)
+
+    # Missing or wrong secret ignores CF-Connecting-IP and keys by rightmost X-Forwarded-For.
+    assert (
+        cf_secret.post(
+            "/api/auth/google",
+            json={"credential": "bad"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.10",
+                "X-Forwarded-For": "198.51.100.99, 203.0.113.7",
+            },
+        ).status_code
+        == 403
+    )
+    assert (
+        cf_secret.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.11",
+                "X-Forwarded-For": "198.51.100.98, 203.0.113.7",
+                PORTAL_EDGE_SECRET_HEADER: "wrong-secret",
+            },
+        ).status_code
+        == 429
+    )
+
+    # Matching secret honors CF-Connecting-IP (isolated from the untrusted 203.0.113.7 bucket).
+    assert (
+        cf_secret.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.20",
+                "X-Forwarded-For": "203.0.113.7",
+                PORTAL_EDGE_SECRET_HEADER: "edge-secret-token-42",
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        cf_secret.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.20",
+                "X-Forwarded-For": "203.0.113.8",
+                PORTAL_EDGE_SECRET_HEADER: "edge-secret-token-42",
+            },
+        ).status_code
+        == 429
+    )
+    assert (
+        cf_secret.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={
+                **CSRF_HEADERS,
+                "CF-Connecting-IP": "198.51.100.21",
+                "X-Forwarded-For": "203.0.113.7",
+                PORTAL_EDGE_SECRET_HEADER: "edge-secret-token-42",
+            },
+        ).status_code
+        == 200
+    )
+
+
+def test_auth_google_global_safety_cap_prevents_distributed_eviction(tmp_path: Path) -> None:
+    now = [3000.0]
+    verifier_calls = 0
+
+    def counting_verifier(credential: str, client_id: str) -> dict[str, str]:
+        nonlocal verifier_calls
+        verifier_calls += 1
+        return _fake_verifier(credential, client_id)
+
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=counting_verifier,
+        rate_limiter=SlidingWindowRateLimiter(clock=lambda: now[0], max_keys=64),
+        rate_limits={"auth": (2, 60.0), "auth_global": (4, 60.0)},
+    )
+    client = TestClient(app)
+
+    # Single-IP flood stops at per-IP limit (2) and does NOT drain global slots for other IPs.
+    for _ in range(2):
+        assert (
+            client.post(
+                "/api/auth/google",
+                json={"credential": "valid:kid@example.com"},
+                headers={**CSRF_HEADERS, "X-Forwarded-For": "203.0.113.1"},
+            ).status_code
+            == 200
+        )
+    for _ in range(5):
+        assert (
+            client.post(
+                "/api/auth/google",
+                json={"credential": "valid:kid@example.com"},
+                headers={**CSRF_HEADERS, "X-Forwarded-For": "203.0.113.1"},
+            ).status_code
+            == 429
+        )
+
+    # Two more distinct IPs fill the remaining global slots (4/4).
+    for ip in ("203.0.113.2", "203.0.113.3"):
+        assert (
+            client.post(
+                "/api/auth/google",
+                json={"credential": "valid:kid@example.com"},
+                headers={**CSRF_HEADERS, "X-Forwarded-For": ip},
+            ).status_code
+            == 200
+        )
+    assert verifier_calls == 4
+
+    # Distributed flood across 80 unique IPs (> max_keys=64) cannot evict or bypass auth_global.
+    for i in range(10, 90):
+        resp = client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={**CSRF_HEADERS, "X-Forwarded-For": f"198.51.100.{i}"},
+        )
+        assert resp.status_code == 429
+        assert int(resp.headers["Retry-After"]) >= 1
+    assert verifier_calls == 4
+
+    # Window expiry restores access.
+    now[0] += 61.0
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={**CSRF_HEADERS, "X-Forwarded-For": "203.0.113.200"},
+        ).status_code
+        == 200
+    )
+
+    # Reset clears both per-IP and global lockout state.
+    for ip in ("203.0.113.201", "203.0.113.202", "203.0.113.203"):
+        assert (
+            client.post(
+                "/api/auth/google",
+                json={"credential": "valid:kid@example.com"},
+                headers={**CSRF_HEADERS, "X-Forwarded-For": ip},
+            ).status_code
+            == 200
+        )
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={**CSRF_HEADERS, "X-Forwarded-For": "203.0.113.204"},
+        ).status_code
+        == 429
+    )
+    app.state.rate_limiter.reset()
+    assert (
+        client.post(
+            "/api/auth/google",
+            json={"credential": "valid:kid@example.com"},
+            headers={**CSRF_HEADERS, "X-Forwarded-For": "203.0.113.204"},
+        ).status_code
+        == 200
+    )
+
+
+def test_internal_endpoints_failed_auth_rate_limiting(tmp_path: Path) -> None:
+    now = [4000.0]
+    store = _seed_store(tmp_path)
+    app = create_app(
+        settings=_make_settings(tmp_path),
+        store=store,
+        vm=FakeVM(),
+        google_verifier=_fake_verifier,
+        rate_limiter=SlidingWindowRateLimiter(clock=lambda: now[0]),
+        rate_limits={"internal_auth_fail": (2, 60.0)},
+    )
+    client = TestClient(app)
+    valid_auth = {"Authorization": "Bearer sync-secret-token-123"}
+
+    # Legitimate authenticated calls never consume the failed-auth budget.
+    for _ in range(5):
+        assert (
+            client.get(
+                "/internal/allowlists",
+                headers={**valid_auth, "X-Forwarded-For": "203.0.113.10"},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.get(
+                "/internal/feedback",
+                headers={**valid_auth, "X-Forwarded-For": "203.0.113.10"},
+            ).status_code
+            == 200
+        )
+
+    # Failed attempts across /internal/* endpoints share one per-IP failure bucket (cloud_run rightmost XFF).
+    assert (
+        client.get(
+            "/internal/allowlists",
+            headers={
+                "Authorization": "Bearer wrong-1",
+                "CF-Connecting-IP": "198.51.100.1",
+                "X-Forwarded-For": "198.51.100.50, 203.0.113.77",
+            },
+        ).status_code
+        == 401
+    )
+    assert (
+        client.post(
+            "/internal/feedback",
+            json={"events": []},
+            headers={
+                "Authorization": "Bearer wrong-2",
+                "CF-Connecting-IP": "198.51.100.2",
+                "X-Forwarded-For": "198.51.100.51, 203.0.113.77",
+            },
+        ).status_code
+        == 401
+    )
+
+    # 3rd failed attempt trips 429 even on another /internal/* route and with rotated spoofed headers.
+    throttled = client.patch(
+        "/internal/feedback/fb_missing",
+        json={"status": "done"},
+        headers={
+            "Authorization": "Bearer wrong-3",
+            "CF-Connecting-IP": "198.51.100.3",
+            "X-Forwarded-For": "198.51.100.52, 203.0.113.77",
+        },
+    )
+    assert throttled.status_code == 429
+    assert int(throttled.headers["Retry-After"]) >= 1
+
+    # While locked out, even a valid token from the throttled IP is blocked with 429.
+    assert (
+        client.get(
+            "/internal/allowlists",
+            headers={**valid_auth, "X-Forwarded-For": "203.0.113.77"},
+        ).status_code
+        == 429
+    )
+
+    # A different IP with valid credentials remains completely unaffected.
+    assert (
+        client.get(
+            "/internal/allowlists",
+            headers={**valid_auth, "X-Forwarded-For": "203.0.113.10"},
+        ).status_code
+        == 200
+    )
+
+    # Sliding window expiry lifts the lockout.
+    now[0] += 61.0
+    assert (
+        client.get(
+            "/internal/allowlists",
+            headers={**valid_auth, "X-Forwarded-For": "203.0.113.77"},
+        ).status_code
+        == 200
+    )
+
+
+def test_gcs_config_store_releases_lock_during_slow_io_and_coalesces_refresh() -> None:
+    import threading
+    import time
+
+    from google.api_core.exceptions import PreconditionFailed
+
+    def _payload_bytes(app_name: str) -> bytes:
+        return json.dumps(
+            {
+                "version": 1,
+                "updated_at": "2026-12-30T00:00:00Z",
+                "updated_by": "super@example.com",
+                "apps": {
+                    "study": {
+                        "name": app_name,
+                        "url": "https://study.example.com",
+                        "admins": ["super@example.com"],
+                        "members": [],
+                    }
+                },
+            }
+        ).encode("utf-8")
+
+    class SlowFakeBlob:
+        def __init__(self) -> None:
+            self.generation = 1
+            self.payload = _payload_bytes("Study v1")
+            self.download_calls = 0
+            self.download_started = threading.Event()
+            self.allow_download = threading.Event()
+            self.allow_download.set()
+            self.upload_started = threading.Event()
+            self.allow_upload = threading.Event()
+            self.allow_upload.set()
+            self.fail_next_upload = False
+
+        def download_as_bytes(self) -> bytes:
+            self.download_calls += 1
+            self.download_started.set()
+            assert self.allow_download.wait(timeout=5.0)
+            return self.payload
+
+        def upload_from_string(self, data: bytes, **kwargs: object) -> None:
+            self.upload_started.set()
+            assert self.allow_upload.wait(timeout=5.0)
+            if self.fail_next_upload:
+                self.fail_next_upload = False
+                raise PreconditionFailed("generation mismatch")
+            self.payload = data
+            self.generation += 1
+
+    # 1) Cold-cache single-flight coalescing: 5 concurrent callers trigger only 1 GCS download,
+    #    and self._lock is NOT held while download_as_bytes() blocks.
+    blob = SlowFakeBlob()
+    blob.allow_download.clear()
+    store = AppConfigStore(gcs_bucket="unit-test-bucket", cache_ttl_sec=30.0)
+    store._get_gcs_blob = lambda: blob  # type: ignore[method-assign]
+
+    results: list[str] = []
+    errors: list[BaseException] = []
+    res_lock = threading.Lock()
+
+    def _cold_reader() -> None:
+        try:
+            snap = store.load()
+            with res_lock:
+                results.append(snap.apps["study"]["name"])
+        except BaseException as exc:
+            with res_lock:
+                errors.append(exc)
+
+    threads = [threading.Thread(target=_cold_reader) for _ in range(5)]
+    for t in threads:
+        t.start()
+
+    assert blob.download_started.wait(timeout=2.0)
+    # Give peer threads a moment to join the in-flight refresh
+    time.sleep(0.05)
+    assert store._lock.acquire(blocking=False), "self._lock must NOT be held during GCS download"
+    store._lock.release()
+
+    blob.allow_download.set()
+    for t in threads:
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+
+    assert not errors
+    assert results == ["Study v1"] * 5
+    assert blob.download_calls == 1
+
+    # 2) Warm reader returns immediately while a slow force_refresh=True download is blocked.
+    blob.payload = _payload_bytes("Study v2")
+    blob.generation = 2
+    blob.download_started.clear()
+    blob.allow_download.clear()
+
+    refreshed: list[str] = []
+
+    def _forced_refresh() -> None:
+        refreshed.append(store.load(force_refresh=True).apps["study"]["name"])
+
+    refresh_thread = threading.Thread(target=_forced_refresh)
+    refresh_thread.start()
+    assert blob.download_started.wait(timeout=2.0)
+
+    t0 = time.monotonic()
+    warm_snap = store.load(force_refresh=False)
+    elapsed = time.monotonic() - t0
+    assert warm_snap.apps["study"]["name"] == "Study v1"
+    assert elapsed < 0.5, f"Warm load blocked behind slow force_refresh ({elapsed:.2f}s)"
+
+    blob.allow_download.set()
+    refresh_thread.join(timeout=2.0)
+    assert not refresh_thread.is_alive()
+    assert refreshed == ["Study v2"]
+    assert store.load().apps["study"]["name"] == "Study v2"
+
+    # 3) Warm reader returns immediately while a slow GCS save() upload is blocked.
+    blob.upload_started.clear()
+    blob.allow_upload.clear()
+    saved_gen: list[str] = []
+
+    def _slow_save() -> None:
+        snap = store.save(
+            updated_by="super@example.com",
+            expected_generation="2",
+            apps={
+                "study": {
+                    "name": "Study v3",
+                    "url": "https://study.example.com",
+                    "admins": ["super@example.com"],
+                    "members": [],
+                }
+            },
+        )
+        saved_gen.append(snap.generation)
+
+    save_thread = threading.Thread(target=_slow_save)
+    save_thread.start()
+    assert blob.upload_started.wait(timeout=2.0)
+
+    assert store._lock.acquire(blocking=False), "self._lock must NOT be held during GCS upload"
+    store._lock.release()
+    t0 = time.monotonic()
+    during_upload_snap = store.load()
+    assert during_upload_snap.apps["study"]["name"] == "Study v2"
+    assert (time.monotonic() - t0) < 0.5
+
+    blob.allow_upload.set()
+    save_thread.join(timeout=2.0)
+    assert not save_thread.is_alive()
+    assert saved_gen == ["3"]
+    assert store.load().apps["study"]["name"] == "Study v3"
+
+    # 4) PreconditionFailed maps cleanly to ConflictError outside lock.
+    blob.fail_next_upload = True
+    with pytest.raises(ConflictError):
+        store.save(
+            updated_by="super@example.com",
+            expected_generation="3",
+            apps={
+                "study": {
+                    "name": "Study v4",
+                    "url": "https://study.example.com",
+                    "admins": ["super@example.com"],
+                    "members": [],
+                }
+            },
+        )
+
+    # 5) A failing single-flight download wakes all waiters with the error and clears in-flight state.
+    err_store = AppConfigStore(gcs_bucket="unit-test-bucket", cache_ttl_sec=30.0)
+    err_started = threading.Event()
+    err_release = threading.Event()
+    err_attempts = 0
+
+    class FlakyBlob:
+        generation = 1
+
+        def download_as_bytes(self) -> bytes:
+            nonlocal err_attempts
+            err_attempts += 1
+            if err_attempts == 1:
+                err_started.set()
+                assert err_release.wait(timeout=5.0)
+                raise RuntimeError("transient gcs outage")
+            return _payload_bytes("Recovered")
+
+    flaky_blob = FlakyBlob()
+    err_store._get_gcs_blob = lambda: flaky_blob  # type: ignore[method-assign]
+    err_seen: list[str] = []
+    err_lock = threading.Lock()
+
+    def _expect_err() -> None:
+        try:
+            err_store.load()
+        except RuntimeError as exc:
+            with err_lock:
+                err_seen.append(str(exc))
+
+    err_threads = [threading.Thread(target=_expect_err) for _ in range(3)]
+    for t in err_threads:
+        t.start()
+    assert err_started.wait(timeout=2.0)
+    time.sleep(0.05)
+    err_release.set()
+    for t in err_threads:
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+
+    assert err_seen == ["transient gcs outage"] * 3
+    assert err_store.load().apps["study"]["name"] == "Recovered"
+
+
+def test_gcs_feedback_store_releases_lock_during_slow_io_coalesces_and_retries() -> None:
+    import threading
+    import time
+
+    from google.api_core.exceptions import PreconditionFailed
+
+    class SlowFeedbackBlob:
+        def __init__(self) -> None:
+            self.generation = 1
+            self.payload = json.dumps({"version": 1, "updated_at": "", "items": []}).encode("utf-8")
+            self.download_calls = 0
+            self.upload_calls = 0
+            self.download_started = threading.Event()
+            self.allow_download = threading.Event()
+            self.allow_download.set()
+            self.upload_started = threading.Event()
+            self.allow_upload = threading.Event()
+            self.allow_upload.set()
+            self.fail_first_upload = False
+
+        def download_as_bytes(self) -> bytes:
+            self.download_calls += 1
+            self.download_started.set()
+            assert self.allow_download.wait(timeout=5.0)
+            return self.payload
+
+        def upload_from_string(self, data: bytes, **kwargs: object) -> None:
+            self.upload_calls += 1
+            if self.fail_first_upload:
+                self.fail_first_upload = False
+                self.generation += 1
+                raise PreconditionFailed("concurrent write")
+            self.upload_started.set()
+            assert self.allow_upload.wait(timeout=5.0)
+            self.payload = data
+            self.generation += 1
+
+    # 1) Cold-cache single-flight coalescing & lock release during slow download.
+    blob = SlowFeedbackBlob()
+    blob.allow_download.clear()
+    fb_store = FeedbackStore(gcs_bucket="unit-test-bucket", cache_ttl_sec=30.0)
+    fb_store._get_gcs_blob = lambda: blob  # type: ignore[method-assign]
+
+    gens: list[str] = []
+    res_lock = threading.Lock()
+
+    def _cold_reader() -> None:
+        snap = fb_store.load()
+        with res_lock:
+            gens.append(snap.generation)
+
+    threads = [threading.Thread(target=_cold_reader) for _ in range(4)]
+    for t in threads:
+        t.start()
+
+    assert blob.download_started.wait(timeout=2.0)
+    time.sleep(0.05)
+    assert fb_store._lock.acquire(blocking=False), "self._lock must NOT be held during GCS download"
+    fb_store._lock.release()
+
+    blob.allow_download.set()
+    for t in threads:
+        t.join(timeout=2.0)
+        assert not t.is_alive()
+
+    assert gens == ["1"] * 4
+    assert blob.download_calls == 1
+
+    # 2) Warm reader returns immediately while slow force_refresh=True download is blocked.
+    blob.download_started.clear()
+    blob.allow_download.clear()
+    refresh_thread = threading.Thread(target=lambda: fb_store.load(force_refresh=True))
+    refresh_thread.start()
+    assert blob.download_started.wait(timeout=2.0)
+
+    t0 = time.monotonic()
+    warm = fb_store.load(force_refresh=False)
+    assert warm.generation == "1"
+    assert (time.monotonic() - t0) < 0.5
+
+    blob.allow_download.set()
+    refresh_thread.join(timeout=2.0)
+    assert not refresh_thread.is_alive()
+
+    # 3) PreconditionFailed triggers retry cleanly AND warm readers are never blocked during slow GCS upload.
+    blob.fail_first_upload = True
+    blob.upload_started.clear()
+    blob.allow_upload.clear()
+    ingest_out: list[dict[str, int]] = []
+    ingest_err: list[BaseException] = []
+
+    def _ingest() -> None:
+        try:
+            res = fb_store.ingest_batch(
+                [
+                    {
+                        "event_id": "ev_gcs_lock_001",
+                        "app_key": "study",
+                        "category": "feature_idea",
+                        "title": "Non-blocking GCS feedback save",
+                        "detail": "Ensure feedback store releases lock across GCS I/O.",
+                    }
+                ]
+            )
+            ingest_out.append(res)
+        except BaseException as exc:
+            ingest_err.append(exc)
+
+    writer = threading.Thread(target=_ingest)
+    writer.start()
+    assert blob.upload_started.wait(timeout=2.0)
+
+    assert fb_store._lock.acquire(blocking=False), "self._lock must NOT be held during GCS upload"
+    fb_store._lock.release()
+    t0 = time.monotonic()
+    during_upload = fb_store.load()
+    assert during_upload.summary_counts()["total"] == 0
+    assert (time.monotonic() - t0) < 0.5
+
+    blob.allow_upload.set()
+    writer.join(timeout=2.0)
+    assert not writer.is_alive()
+    assert not ingest_err
+    assert ingest_out == [{"accepted": 1, "merged": 0, "deduped": 0, "rejected": 0}]
+    assert blob.upload_calls == 2
+    assert fb_store.load().summary_counts()["total"] == 1

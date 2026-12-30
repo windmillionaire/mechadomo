@@ -21,7 +21,35 @@ try:
 except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
+try:
+    from google.api_core.exceptions import NotFound as _GCSNotFound
+    from google.api_core.exceptions import PreconditionFailed as _GCSPreconditionFailed
+except ImportError:  # pragma: no cover - optional GCS dependency in local-only envs
+    _GCSNotFound = None  # type: ignore[assignment]
+    _GCSPreconditionFailed = None  # type: ignore[assignment]
+
 logger = logging.getLogger("wake_hub.feedback_store")
+
+
+def _is_not_found(exc: BaseException) -> bool:
+    if _GCSNotFound is not None and isinstance(exc, _GCSNotFound):
+        return True
+    return exc.__class__.__name__ == "NotFound"
+
+
+def _is_precondition_failed(exc: BaseException) -> bool:
+    if _GCSPreconditionFailed is not None and isinstance(exc, _GCSPreconditionFailed):
+        return True
+    return exc.__class__.__name__ == "PreconditionFailed"
+
+
+def _is_older_gcs_generation(candidate: str, current: str) -> bool:
+    try:
+        cand_int = int(candidate)
+        curr_int = int(current)
+    except (TypeError, ValueError):
+        return False
+    return cand_int > 0 and curr_int > 0 and cand_int < curr_int
 
 
 @contextmanager
@@ -344,6 +372,15 @@ class FeedbackSnapshot:
         }
 
 
+class _FeedbackRefreshFlight:
+    __slots__ = ("error", "event", "snapshot")
+
+    def __init__(self) -> None:
+        self.event = threading.Event()
+        self.snapshot: FeedbackSnapshot | None = None
+        self.error: BaseException | None = None
+
+
 class FeedbackStore:
     """Stores categorized agent/user-requested feedback in GCS or a local JSON file."""
 
@@ -360,16 +397,30 @@ class FeedbackStore:
         self._local_path = local_path
         self._cache_ttl_sec = max(0.0, cache_ttl_sec)
         self._lock = threading.Lock()
+        self._client_lock = threading.Lock()
+        self._local_write_lock = threading.Lock()
         self._cached: FeedbackSnapshot | None = None
         self._cached_at: float = 0.0
+        self._seq: int = 0
+        self._cached_from_seq: int = 0
+        self._inflight_refresh: _FeedbackRefreshFlight | None = None
         self._gcs_client: Any = None
 
-    def _get_gcs_blob(self) -> Any:
-        if self._gcs_client is None:
-            from google.cloud import storage
+    def _next_seq_locked(self) -> int:
+        self._seq += 1
+        return self._seq
 
-            self._gcs_client = storage.Client()
-        return self._gcs_client.bucket(self._gcs_bucket).blob(self._gcs_object)
+    def _get_gcs_blob(self) -> Any:
+        client = self._gcs_client
+        if client is None:
+            with self._client_lock:
+                client = self._gcs_client
+                if client is None:
+                    from google.cloud import storage
+
+                    client = storage.Client()
+                    self._gcs_client = client
+        return client.bucket(self._gcs_bucket).blob(self._gcs_object)
 
     def _parse_doc(self, raw_bytes: bytes) -> dict[str, Any]:
         parsed = json.loads(raw_bytes.decode("utf-8"))
@@ -391,17 +442,17 @@ class FeedbackStore:
 
     def _read_uncached(self) -> FeedbackSnapshot:
         if self._gcs_bucket:
-            from google.api_core.exceptions import NotFound
-
             blob = self._get_gcs_blob()
             try:
                 raw = blob.download_as_bytes()
                 generation = str(blob.generation or 0)
                 doc = self._parse_doc(raw)
                 return FeedbackSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
-            except NotFound:
-                doc = _default_doc()
-                return FeedbackSnapshot(doc=doc, generation="0", etag=_compute_etag(doc))
+            except Exception as exc:
+                if _is_not_found(exc):
+                    doc = _default_doc()
+                    return FeedbackSnapshot(doc=doc, generation="0", etag=_compute_etag(doc))
+                raise
 
         assert self._local_path is not None
         if not self._local_path.is_file():
@@ -435,19 +486,32 @@ class FeedbackStore:
             generation = hashlib.sha256(payload).hexdigest()[:16]
             snap = FeedbackSnapshot(doc=doc, generation=generation, etag=_compute_etag(doc))
 
-        self._cached = snap
-        self._cached_at = time.monotonic()
+        with self._lock:
+            if not (
+                self._gcs_bucket
+                and self._cached is not None
+                and _is_older_gcs_generation(snap.generation, self._cached.generation)
+            ):
+                self._cached = snap
+                self._cached_at = time.monotonic()
+                self._cached_from_seq = self._next_seq_locked()
         return snap
 
     def _mutate_with_retry(self, mutator: Any) -> Any:
-        with self._lock:
+        # In local-file mode serialize writes via _local_write_lock + flock;
+        # in GCS mode perform all network I/O outside self._lock using if_generation_match.
+        use_local_lock = not self._gcs_bucket and self._local_path is not None
+        write_guard = self._local_write_lock if use_local_lock else nullcontext()
+        with write_guard:
             lock_ctx = (
                 _local_file_lock(self._local_path)
-                if (not self._gcs_bucket and self._local_path is not None)
+                if (use_local_lock and self._local_path is not None)
                 else nullcontext()
             )
             with lock_ctx:
                 for attempt in range(4):
+                    with self._lock:
+                        read_seq = self._next_seq_locked()
                     snap = self._read_uncached()
                     doc_copy = {
                         "version": snap.doc.get("version", 1),
@@ -456,19 +520,26 @@ class FeedbackStore:
                     }
                     result, changed = mutator(doc_copy)
                     if not changed:
-                        self._cached = snap
-                        self._cached_at = time.monotonic()
+                        with self._lock:
+                            if read_seq >= self._cached_from_seq or self._cached is None:
+                                self._cached = snap
+                                self._cached_at = time.monotonic()
+                                self._cached_from_seq = read_seq
                         return result
                     try:
                         self._write_doc(doc_copy, snap.generation)
                         return result
                     except Exception as exc:
-                        if exc.__class__.__name__ == "PreconditionFailed" and attempt < 3:
+                        if _is_precondition_failed(exc) and attempt < 3:
                             continue
                         raise
                 raise RuntimeError("Exceeded retry attempts saving feedback store.")
 
     def load(self, *, force_refresh: bool = False) -> FeedbackSnapshot:
+        flight_to_wait: _FeedbackRefreshFlight | None = None
+        my_flight: _FeedbackRefreshFlight | None = None
+        my_seq = 0
+
         with self._lock:
             now = time.monotonic()
             if (
@@ -477,10 +548,50 @@ class FeedbackStore:
                 and (now - self._cached_at) < self._cache_ttl_sec
             ):
                 return self._cached
+
+            if not force_refresh and self._inflight_refresh is not None:
+                flight_to_wait = self._inflight_refresh
+            else:
+                my_flight = _FeedbackRefreshFlight()
+                self._inflight_refresh = my_flight
+                my_seq = self._next_seq_locked()
+
+        if flight_to_wait is not None:
+            flight_to_wait.event.wait()
+            if flight_to_wait.error is not None:
+                raise flight_to_wait.error
+            assert flight_to_wait.snapshot is not None
+            return flight_to_wait.snapshot
+
+        assert my_flight is not None
+        try:
             snap = self._read_uncached()
-            self._cached = snap
-            self._cached_at = now
-            return snap
+        except BaseException as exc:
+            with self._lock:
+                my_flight.error = exc
+                if self._inflight_refresh is my_flight:
+                    self._inflight_refresh = None
+                my_flight.event.set()
+            raise
+
+        with self._lock:
+            is_older_gcs = (
+                bool(self._gcs_bucket)
+                and self._cached is not None
+                and _is_older_gcs_generation(snap.generation, self._cached.generation)
+            )
+            if (my_seq >= self._cached_from_seq and not is_older_gcs) or self._cached is None:
+                self._cached = snap
+                self._cached_at = time.monotonic()
+                self._cached_from_seq = my_seq
+                result_snap = snap
+            else:
+                result_snap = self._cached
+            my_flight.snapshot = result_snap
+            if self._inflight_refresh is my_flight:
+                self._inflight_refresh = None
+            my_flight.event.set()
+            return result_snap
 
     def summary_counts(self) -> dict[str, int]:
         return self.load().summary_counts()
