@@ -39,6 +39,11 @@ export function createAccentStore() {
     }
   }
 
+  /**
+   * @param {HTMLElement} el
+   * @param {string} appKey
+   * @param {readonly [string, string]} [vars]
+   */
   function apply(el, appKey, [lightVar, darkVar] = ["--app-accent-light", "--app-accent-dark"]) {
     const meta = accents[appKey];
     const light =
@@ -271,7 +276,8 @@ export function wireToggleAllControl({
     document.addEventListener(
       "command",
       (event) => {
-        if (event.command === "--toggle-all" && event.target === container) {
+        const cmdEvent = /** @type {Event & { command?: string }} */ (event);
+        if (cmdEvent.command === "--toggle-all" && cmdEvent.target === container) {
           runToggle();
         }
       },
@@ -286,7 +292,9 @@ export function wireToggleAllControl({
 
 export function wirePortalDialogs(root = document) {
   for (const dialog of root.querySelectorAll('dialog[closedby="any"]')) {
-    attachBackdropDismiss(dialog);
+    if (dialog instanceof HTMLDialogElement) {
+      attachBackdropDismiss(dialog);
+    }
   }
 }
 

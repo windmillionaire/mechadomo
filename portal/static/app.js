@@ -10,7 +10,7 @@ import {
   showToast,
 } from "./portal_common.js";
 
-const APP_ACCENT_VARS = ["--app-accent-light", "--app-accent-dark"];
+const APP_ACCENT_VARS = /** @type {const} */ (["--app-accent-light", "--app-accent-dark"]);
 
 const accents = createAccentStore();
 const state = {
@@ -30,26 +30,26 @@ const els = {
   wakingView: document.getElementById("waking-view"),
   wakingTitle: document.getElementById("waking-title"),
   wakingMessage: document.getElementById("waking-message"),
-  wakingProgress: document.getElementById("waking-progress"),
+  wakingProgress: /** @type {HTMLProgressElement | null} */ (document.getElementById("waking-progress")),
   wakingError: document.getElementById("waking-error"),
-  wakingDirectLink: document.getElementById("waking-direct-link"),
-  wakingBackBtn: document.getElementById("waking-back-btn"),
+  wakingDirectLink: /** @type {HTMLAnchorElement | null} */ (document.getElementById("waking-direct-link")),
+  wakingBackBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("waking-back-btn")),
   chooserView: document.getElementById("chooser-view"),
   hubTitle: document.getElementById("hub-title"),
   userEmail: document.getElementById("user-email"),
-  feedbackLink: document.getElementById("feedback-link"),
+  feedbackLink: /** @type {HTMLAnchorElement | null} */ (document.getElementById("feedback-link")),
   feedbackCount: document.getElementById("feedback-count"),
-  adminLink: document.getElementById("admin-link"),
-  signoutBtn: document.getElementById("signout-btn"),
+  adminLink: /** @type {HTMLAnchorElement | null} */ (document.getElementById("admin-link")),
+  signoutBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("signout-btn")),
   chooserBanner: document.getElementById("chooser-banner"),
   vmBadge: document.getElementById("vm-badge"),
   vmBadgeText: document.getElementById("vm-badge-text"),
   vmHint: document.getElementById("vm-hint"),
-  wakeVmBtn: document.getElementById("wake-vm-btn"),
-  refreshStatusBtn: document.getElementById("refresh-status-btn"),
+  wakeVmBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("wake-vm-btn")),
+  refreshStatusBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("refresh-status-btn")),
   appList: document.getElementById("app-list"),
   emptyApps: document.getElementById("empty-apps"),
-  emptyAdminLink: document.getElementById("empty-admin-link"),
+  emptyAdminLink: /** @type {HTMLAnchorElement | null} */ (document.getElementById("empty-admin-link")),
 };
 
 function showView(name) {

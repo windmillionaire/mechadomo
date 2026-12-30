@@ -17,7 +17,7 @@ import {
   wireToggleAllControl,
 } from "./portal_common.js";
 
-const APP_ACCENT_VARS = ["--app-accent-light", "--app-accent-dark"];
+const APP_ACCENT_VARS = /** @type {const} */ (["--app-accent-light", "--app-accent-dark"]);
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const APP_KEY_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const RESERVED_KEYS = new Set(["admin", "api", "internal", "static", "healthz", "auth", "feedback"]);
@@ -44,27 +44,27 @@ const els = {
   adminHeading: document.getElementById("admin-heading"),
   adminUserEmail: document.getElementById("admin-user-email"),
   feedbackCount: document.getElementById("admin-feedback-count"),
-  signoutBtn: document.getElementById("signout-btn"),
+  signoutBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("signout-btn")),
   adminBanner: document.getElementById("admin-banner"),
   adminError: document.getElementById("admin-error"),
   vmBadge: document.getElementById("vm-badge"),
   vmBadgeText: document.getElementById("vm-badge-text"),
-  toggleAllBtn: document.getElementById("toggle-all-btn"),
-  wakeVmBtn: document.getElementById("wake-vm-btn"),
-  refreshStatusBtn: document.getElementById("refresh-status-btn"),
-  addAppBtn: document.getElementById("add-app-btn"),
+  toggleAllBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("toggle-all-btn")),
+  wakeVmBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("wake-vm-btn")),
+  refreshStatusBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("refresh-status-btn")),
+  addAppBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-app-btn")),
   appsList: document.getElementById("admin-apps-list"),
   adminEmpty: document.getElementById("admin-empty"),
   unsavedBadge: document.getElementById("unsaved-badge"),
   metaInfo: document.getElementById("meta-info"),
-  reloadBtn: document.getElementById("reload-config-btn"),
-  saveBtn: document.getElementById("save-config-btn"),
-  addAppDialog: document.getElementById("add-app-dialog"),
-  addAppForm: document.getElementById("add-app-form"),
+  reloadBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("reload-config-btn")),
+  saveBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("save-config-btn")),
+  addAppDialog: /** @type {HTMLDialogElement | null} */ (document.getElementById("add-app-dialog")),
+  addAppForm: /** @type {HTMLFormElement | null} */ (document.getElementById("add-app-form")),
   addAppFormError: document.getElementById("add-app-form-error"),
-  addAppClose: document.getElementById("add-app-close"),
-  addAppCancel: document.getElementById("add-app-cancel"),
-  deleteAppDialog: document.getElementById("delete-app-dialog"),
+  addAppClose: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-app-close")),
+  addAppCancel: /** @type {HTMLButtonElement | null} */ (document.getElementById("add-app-cancel")),
+  deleteAppDialog: /** @type {HTMLDialogElement | null} */ (document.getElementById("delete-app-dialog")),
   deleteAppMessage: document.getElementById("delete-app-message"),
 };
 
@@ -129,11 +129,12 @@ function syncFieldAria(el, forceCheck = false) {
 document.addEventListener(
   "blur",
   (e) => {
-    if (e.target.matches?.("input, textarea")) {
-      if (!supportsUserInvalid && e.target.value !== "") {
-        syncFieldAria(e.target, true);
+    const target = e.target;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+      if (!supportsUserInvalid && target.value !== "") {
+        syncFieldAria(target, true);
       } else {
-        syncFieldAria(e.target, false);
+        syncFieldAria(target, false);
       }
     }
   },
@@ -141,10 +142,11 @@ document.addEventListener(
 );
 
 document.addEventListener("input", (e) => {
-  if (e.target.matches?.("input, textarea")) {
-    e.target.setCustomValidity("");
-    if (e.target.hasAttribute("aria-invalid")) {
-      syncFieldAria(e.target, !supportsUserInvalid);
+  const target = e.target;
+  if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) {
+    target.setCustomValidity("");
+    if (target.hasAttribute("aria-invalid")) {
+      syncFieldAria(target, !supportsUserInvalid);
     }
   }
 });
@@ -286,7 +288,7 @@ function buildAllowlistBox(appKey, app, roleKey, titleText) {
   input.id = inputId;
   input.type = "text";
   input.placeholder = "user@example.com";
-  input.autocorrect = "off";
+  input.setAttribute("autocorrect", "off");
   input.autocapitalize = "none";
   input.spellcheck = false;
   disableAutofill(input);
@@ -681,7 +683,7 @@ function renderApps() {
       input.setAttribute("aria-invalid", "false");
       disableAutofill(input);
       if (spec.identifier) {
-        input.autocorrect = "off";
+        input.setAttribute("autocorrect", "off");
         input.autocapitalize = "none";
         input.spellcheck = false;
       }
@@ -835,10 +837,10 @@ els.addAppForm.addEventListener("submit", (e) => {
 
   const urlInput = els.addAppForm.elements.namedItem("url");
   const healthInput = els.addAppForm.elements.namedItem("health_url");
-  if (urlInput && /\s/.test(url)) {
+  if (urlInput instanceof HTMLInputElement && /\s/.test(url)) {
     urlInput.setCustomValidity("App URL must not contain spaces.");
   }
-  if (healthInput && rawHealth && /\s/.test(rawHealth)) {
+  if (healthInput instanceof HTMLInputElement && rawHealth && /\s/.test(rawHealth)) {
     healthInput.setCustomValidity("Health URL must not contain spaces.");
   }
 

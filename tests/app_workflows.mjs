@@ -5,6 +5,9 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
+import { readSSEStream } from "../packages/toolbox-core/toolbox_core/ui/static/advisor.js";
+import { rafThrottle } from "../packages/toolbox-core/toolbox_core/ui/static/motion.js";
+
 function readJsSources(dir) {
   const sources = [];
   for (const entry of readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name))) {
@@ -49,7 +52,7 @@ test("Study retains drafts on pre-save failures and clears only after turn_start
     const { submitPracticeTestFromIframe } = handlers("study-studio", [
       "submitPracticeTestFromIframe", "streamTurnRequest", "saveTestDraft", "clearSavedTestDraft", "testDraftKey",
     ], {
-      state, getActivePracticeTestSlug: () => "test", TextDecoder, tzHeaders: noop,
+      state, getActivePracticeTestSlug: () => "test", readSSEStream, rafThrottle, tzHeaders: noop,
       fetch: async () => {
         savedBeforeRequest = storage.size;
         if (status === "offline") throw new TypeError("Failed to fetch");
@@ -179,5 +182,264 @@ test("Language batches, retains rejected IDs and resumes after an interrupted sy
       await syncPendingReviews();
     }
     assert.deepEqual(pending.map((item) => item.client_id), ["0"]);
+  }
+});
+
+test("Study streamTurnRequest coalesces deltas via rafThrottle and cancels pending rAF on done/error", async () => {
+  const prevWindow = globalThis.window;
+  let nextFrameId = 1;
+  /** @type {Map<number, () => void>} */
+  const pendingFrames = new Map();
+  let cancelledCount = 0;
+  globalThis.window = /** @type {any} */ ({
+    requestAnimationFrame: (cb) => {
+      const id = nextFrameId++;
+      pendingFrames.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      if (pendingFrames.delete(id)) cancelledCount += 1;
+    },
+  });
+
+  try {
+    const noop = () => {};
+    const getBoundingClientRect = () => ({ top: 0 });
+    const renders = [];
+    const appendedErrors = [];
+    const state = {
+      activeTopicId: "topic-1",
+      streaming: false,
+      bgRunning: false,
+      turns: [],
+      artifacts: [],
+      topics: [],
+    };
+    const sseChunk = (ev, data) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`;
+    const enc = new TextEncoder();
+
+    // Case 1: multiple deltas coalesce into 1 rAF; trailing delta before done is cancelled
+    let controller;
+    const body1 = new ReadableStream({
+      start(c) { controller = c; },
+    });
+    const { streamTurnRequest } = handlers("study-studio", ["streamTurnRequest"], {
+      state, readSSEStream, rafThrottle, tzHeaders: noop,
+      fetch: async () => new Response(body1, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      api: async () => ({ topics: [] }),
+      document: {
+        createElement: () => ({ className: "", textContent: "" }),
+      },
+      renderTurnElement: () => ({
+        wrap: { dataset: {}, getBoundingClientRect },
+        promptText: { textContent: "" },
+        prose: {
+          replaceChildren: noop,
+          append: (node) => appendedErrors.push(node.textContent),
+        },
+        renderSteps: noop,
+        updateFooter: noop,
+        setLiveStatus: noop,
+        collapseSteps: noop,
+      }),
+      renderProseSafe: (_el, md, opts) => renders.push({ md, isFinal: Boolean(opts?.isFinal) }),
+      renderArtifacts: noop, renderPinnedPopover: noop, updateComposerPlaceholder: noop,
+      refreshMemberQuota: noop, renderTopicList: noop, openPreview: async () => {},
+      previewUrl: () => "", stopRunningTopicPoll: noop, syncComposerBusyControls: noop,
+      syncRetryButtonsState: noop, describeLiveActivity: noop, formatElapsed: noop,
+      clearInterval: noop, setInterval: noop, showToast: noop,
+      els: {
+        modelSelect: { value: "auto" }, effortSelect: { value: "medium" },
+        stopBtn: {}, starterCards: {}, turnList: { append: noop },
+        artifactFrame: { src: "" },
+        chatScroll: { addEventListener: noop, removeEventListener: noop, getBoundingClientRect, scrollTop: 0, scrollHeight: 100, clientHeight: 100 },
+      },
+    });
+
+    const reqPromise = streamTurnRequest({ url: "/api/topics/topic-1/turns", body: {}, initialPrompt: "Hi" });
+    await new Promise((r) => setTimeout(r, 0));
+    controller.enqueue(enc.encode(
+      sseChunk("delta", { text: "He" })
+      + sseChunk("delta", { text: "llo " })
+      + sseChunk("delta", { text: "world" }),
+    ));
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(pendingFrames.size, 1, "rapid deltas must coalesce into a single rAF frame");
+    assert.equal(renders.length, 0, "no synchronous markdown rebuild before rAF fires");
+
+    // Flush the single coalesced frame
+    for (const [id, cb] of Array.from(pendingFrames.entries())) {
+      pendingFrames.delete(id);
+      cb();
+    }
+    assert.deepEqual(renders, [{ md: "Hello world", isFinal: false }]);
+
+    // Enqueue another delta immediately followed by done — pending rAF must be cancelled before final render
+    controller.enqueue(enc.encode(
+      sseChunk("delta", { text: " stale" })
+      + sseChunk("done", { turn_id: "t1", status: "COMPLETED", response: "Final answer", steps: [], artifacts: [] }),
+    ));
+    controller.close();
+    assert.equal(await reqPromise, true);
+    assert.equal(pendingFrames.size, 0, "done must cancel pending rAF frame");
+    assert.ok(cancelledCount >= 1, "cancelAnimationFrame must be called on done");
+    assert.deepEqual(renders[renders.length - 1], { md: "Final answer", isFinal: true });
+
+    // Case 2: error SSE event cancels pending rAF so stale delta cannot overwrite error banner
+    renders.length = 0;
+    appendedErrors.length = 0;
+    cancelledCount = 0;
+    let errCtrl;
+    const body2 = new ReadableStream({
+      start(c) { errCtrl = c; },
+    });
+    const { streamTurnRequest: streamTurnErr } = handlers("study-studio", ["streamTurnRequest"], {
+      state: { activeTopicId: "topic-1", streaming: false, bgRunning: false, turns: [], artifacts: [], topics: [] },
+      readSSEStream, rafThrottle, tzHeaders: noop,
+      fetch: async () => new Response(body2, { status: 200, headers: { "Content-Type": "text/event-stream" } }),
+      api: async () => ({ topics: [] }),
+      document: { createElement: () => ({ className: "", textContent: "" }) },
+      renderTurnElement: () => ({
+        wrap: { dataset: {}, getBoundingClientRect },
+        promptText: { textContent: "" },
+        prose: { replaceChildren: noop, append: (node) => appendedErrors.push(node.textContent) },
+        renderSteps: noop, updateFooter: noop, setLiveStatus: noop, collapseSteps: noop,
+      }),
+      renderProseSafe: (_el, md, opts) => renders.push({ md, isFinal: Boolean(opts?.isFinal) }),
+      renderArtifacts: noop, renderPinnedPopover: noop, updateComposerPlaceholder: noop,
+      refreshMemberQuota: noop, renderTopicList: noop, openPreview: async () => {},
+      previewUrl: () => "", stopRunningTopicPoll: noop, syncComposerBusyControls: noop,
+      syncRetryButtonsState: noop, describeLiveActivity: noop, formatElapsed: noop,
+      clearInterval: noop, setInterval: noop, showToast: noop,
+      els: {
+        modelSelect: { value: "auto" }, effortSelect: { value: "medium" },
+        stopBtn: {}, starterCards: {}, turnList: { append: noop },
+        artifactFrame: { src: "" },
+        chatScroll: { addEventListener: noop, removeEventListener: noop, getBoundingClientRect, scrollTop: 0, scrollHeight: 100, clientHeight: 100 },
+      },
+    });
+    const errPromise = streamTurnErr({ url: "/api/topics/topic-1/turns", body: {}, initialPrompt: "Hi" });
+    await new Promise((r) => setTimeout(r, 0));
+    errCtrl.enqueue(enc.encode(
+      sseChunk("delta", { text: "partial" })
+      + sseChunk("error", { error: "Stream failed" }),
+    ));
+    errCtrl.close();
+    await errPromise;
+    assert.equal(pendingFrames.size, 0, "error must cancel pending rAF frame");
+    assert.equal(renders.length, 0, "stale rAF render must not fire after error");
+    assert.deepEqual(appendedErrors, ["Stream failed"]);
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+});
+
+test("Travel createLiveTurnController & consumeSsePost coalesce deltas via rafThrottle and cancel on done/error", async () => {
+  const prevWindow = globalThis.window;
+  let nextFrameId = 1;
+  /** @type {Map<number, () => void>} */
+  const pendingFrames = new Map();
+  let cancelledCount = 0;
+  let clearedIntervals = 0;
+  globalThis.window = /** @type {any} */ ({
+    requestAnimationFrame: (cb) => {
+      const id = nextFrameId++;
+      pendingFrames.set(id, cb);
+      return id;
+    },
+    cancelAnimationFrame: (id) => {
+      if (pendingFrames.delete(id)) cancelledCount += 1;
+    },
+    setInterval: () => 42,
+    clearInterval: () => { clearedIntervals += 1; },
+  });
+
+  try {
+    const renders = [];
+    const toasts = [];
+    const noop = () => {};
+    const state = {
+      streamingTurns: new Map(),
+      completedTurnIds: new Set(),
+      scrollController: null,
+      liveTurnId: "",
+      tripDetail: null,
+    };
+    const sseChunk = (ev, data) => `event: ${ev}\ndata: ${JSON.stringify(data)}\n\n`;
+    const enc = new TextEncoder();
+
+    const { createLiveTurnController, consumeSsePost } = handlers(
+      "travel-planner",
+      ["createLiveTurnController", "consumeSsePost"],
+      {
+        window: globalThis.window,
+        state,
+        rafThrottle,
+        readSSEStream,
+        apiFetch: async (_url, opts) => {
+          const parsed = JSON.parse(opts.body);
+          const stream = new ReadableStream({
+            start(c) {
+              if (parsed.mode === "error") {
+                c.enqueue(enc.encode(sseChunk("delta", { turn_id: "t-err", text: "partial" })));
+                c.enqueue(enc.encode(sseChunk("error", { turn_id: "t-err", error: "Travel err" })));
+              } else {
+                c.enqueue(enc.encode(sseChunk("delta", { turn_id: "t-ok", text: "part1" })));
+                c.enqueue(enc.encode(sseChunk("delta", { turn_id: "t-ok", text: "part2" })));
+                c.enqueue(enc.encode(sseChunk("done", { turn_id: "t-ok" })));
+              }
+              c.close();
+            },
+          });
+          return new Response(stream, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+        },
+        handleTurnStarted: noop,
+        handleTurnDelta: (p) => state.streamingTurns.get(p.turn_id)?.controller?.scheduleRender(),
+        handleTurnStep: noop,
+        handleTurnDone: (p) => {
+          const rec = state.streamingTurns.get(p.turn_id);
+          rec?.controller?.finish();
+          state.streamingTurns.delete(p.turn_id);
+        },
+        updateRunningState: noop,
+        showToast: (msg) => toasts.push(msg),
+      },
+    );
+
+    // Direct controller test: rapid scheduleRender coalesces to 1 rAF; finish cancels pending rAF + interval
+    const ctrl = createLiveTurnController((info) => renders.push(info));
+    ctrl.startElapsed(noop);
+    ctrl.scheduleRender();
+    ctrl.scheduleRender();
+    ctrl.scheduleRender();
+    assert.equal(pendingFrames.size, 1);
+    assert.equal(renders.length, 0);
+    for (const [id, cb] of Array.from(pendingFrames.entries())) {
+      pendingFrames.delete(id);
+      cb();
+    }
+    assert.equal(renders.length, 1);
+    ctrl.scheduleRender();
+    assert.equal(pendingFrames.size, 1);
+    ctrl.finish();
+    assert.equal(pendingFrames.size, 0);
+    assert.equal(cancelledCount, 1);
+    assert.equal(clearedIntervals, 1);
+
+    // consumeSsePost error path cancels pending rAF immediately and finally cleans up leftover turn
+    cancelledCount = 0;
+    const errCtrl = createLiveTurnController((info) => renders.push(info));
+    state.liveTurnId = "t-err";
+    state.streamingTurns.set("t-err", { controller: errCtrl, liveActivityEl: { remove: noop } });
+    await consumeSsePost("/api/trips/1/turns", { mode: "error" });
+    assert.equal(pendingFrames.size, 0);
+    assert.ok(cancelledCount >= 1);
+    assert.deepEqual(toasts, ["Travel err"]);
+    assert.equal(state.streamingTurns.size, 0);
+    assert.equal(state.liveTurnId, "");
+  } finally {
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
   }
 });

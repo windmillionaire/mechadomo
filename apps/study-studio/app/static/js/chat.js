@@ -1,6 +1,7 @@
 import {
   ariaNotify,
   copyText,
+  rafThrottle,
   readSSEStream,
   scrollIntoViewSafe,
   showToast,
@@ -582,13 +583,10 @@ export async function streamTurnRequest({
     ui.collapseSteps();
   };
 
-  let renderTimer = null;
-  const cancelRenderTimer = () => {
-    if (renderTimer !== null) {
-      clearTimeout(renderTimer);
-      renderTimer = null;
-    }
-  };
+  const flushLiveMarkdown = rafThrottle(() => {
+    renderProseSafe(ui.prose, liveTurn.response_md, { isFinal: false });
+    keepTurnTopInView();
+  });
 
   try {
     const resp = await fetch(url, {
@@ -607,15 +605,6 @@ export async function streamTurnRequest({
       throw new Error(msg);
     }
 
-    const scheduleLiveMarkdown = () => {
-      if (renderTimer !== null) return;
-      renderTimer = setTimeout(() => {
-        renderTimer = null;
-        renderProseSafe(ui.prose, liveTurn.response_md, { isFinal: false });
-        keepTurnTopInView();
-      }, 65);
-    };
-
     let donePayload = null;
     const handleEvent = (evName, payload) => {
       if (evName === "turn_started") {
@@ -631,7 +620,7 @@ export async function streamTurnRequest({
           ui.collapseSteps({ respectUser: true });
         }
         refreshLiveStatus();
-        scheduleLiveMarkdown();
+        flushLiveMarkdown();
       } else if (evName === "step") {
         const st = payload.step;
         const existingIdx = st && st.index !== undefined && st.index !== null
@@ -646,46 +635,23 @@ export async function streamTurnRequest({
         refreshLiveStatus();
         keepTurnTopInView();
       } else if (evName === "error") {
+        flushLiveMarkdown.cancel();
         liveTurn.error = payload.error || "Agent error";
         const errP = document.createElement("p");
         errP.className = "error-banner";
         errP.textContent = liveTurn.error;
         ui.prose.append(errP);
       } else if (evName === "done") {
+        flushLiveMarkdown.cancel();
         donePayload = payload;
       }
     };
 
-    if (typeof readSSEStream === "function") {
-      await readSSEStream(resp, handleEvent);
-    } else {
-      const reader = resp.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let currentEvent = "message";
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const chunks = buffer.split("\n\n");
-        buffer = chunks.pop() || "";
-
-        for (const chunk of chunks) {
-          let evName = currentEvent;
-          let dataLine = "";
-          for (const line of chunk.split("\n")) {
-            if (line.startsWith("event:")) evName = line.slice(6).trim();
-            if (line.startsWith("data:")) dataLine += line.slice(5).trim();
-          }
-          if (!dataLine) continue;
-          handleEvent(evName, JSON.parse(dataLine));
-        }
-      }
-    }
+    await readSSEStream(resp, handleEvent);
 
     if (donePayload) {
       const payload = donePayload;
-      cancelRenderTimer();
+      flushLiveMarkdown.cancel();
       liveTurn.id = payload.turn_id;
       liveTurn.is_pinned = false;
       ui.wrap.dataset.turnId = payload.turn_id;
@@ -743,6 +709,7 @@ export async function streamTurnRequest({
     }
     return true;
   } catch (err) {
+    flushLiveMarkdown.cancel();
     liveTurn.status = "ERROR";
     liveTurn.error = err.message || "Request failed.";
     ui.prose.replaceChildren();
@@ -753,7 +720,7 @@ export async function streamTurnRequest({
     ui.updateFooter(liveTurn, { isLatest: true });
     return false;
   } finally {
-    cancelRenderTimer();
+    flushLiveMarkdown.cancel();
     els.chatScroll.removeEventListener("wheel", disableAutoScroll);
     els.chatScroll.removeEventListener("touchmove", disableAutoScroll);
     stopLiveIndicators();

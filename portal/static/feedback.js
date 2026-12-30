@@ -14,7 +14,7 @@ import {
   wireToggleAllControl,
 } from "./portal_common.js";
 
-const APP_ACCENT_VARS = ["--app-accent-light", "--app-accent-dark"];
+const APP_ACCENT_VARS = /** @type {const} */ (["--app-accent-light", "--app-accent-dark"]);
 
 const CATEGORY_LABELS = {
   missing_tool: "Missing Tool",
@@ -78,19 +78,19 @@ const els = {
   cntPlanned: document.getElementById("cnt-planned"),
   cntDone: document.getElementById("cnt-done"),
   cntAll: document.getElementById("cnt-all"),
-  copyVisibleBtn: document.getElementById("copy-visible-btn"),
-  toggleAllBtn: document.getElementById("toggle-all-btn"),
-  refreshBtn: document.getElementById("refresh-btn"),
-  filterForm: document.getElementById("filter-form"),
-  filterApp: document.getElementById("filter-app"),
-  filterCategory: document.getElementById("filter-category"),
-  filterTrigger: document.getElementById("filter-trigger"),
-  groupBy: document.getElementById("group-by"),
-  filterQuery: document.getElementById("filter-query"),
+  copyVisibleBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("copy-visible-btn")),
+  toggleAllBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("toggle-all-btn")),
+  refreshBtn: /** @type {HTMLButtonElement | null} */ (document.getElementById("refresh-btn")),
+  filterForm: /** @type {HTMLFormElement | null} */ (document.getElementById("filter-form")),
+  filterApp: /** @type {HTMLSelectElement | null} */ (document.getElementById("filter-app")),
+  filterCategory: /** @type {HTMLSelectElement | null} */ (document.getElementById("filter-category")),
+  filterTrigger: /** @type {HTMLSelectElement | null} */ (document.getElementById("filter-trigger")),
+  groupBy: /** @type {HTMLSelectElement | null} */ (document.getElementById("group-by")),
+  filterQuery: /** @type {HTMLInputElement | null} */ (document.getElementById("filter-query")),
   listContainer: document.getElementById("feedback-list-container"),
   empty: document.getElementById("feedback-empty"),
   emptyMsg: document.getElementById("feedback-empty-msg"),
-  deleteDialog: document.getElementById("delete-feedback-dialog"),
+  deleteDialog: /** @type {HTMLDialogElement | null} */ (document.getElementById("delete-feedback-dialog")),
   deleteMessage: document.getElementById("delete-feedback-message"),
 };
 
@@ -194,7 +194,9 @@ function updateCountsUI() {
   setCountPill(els.cntAll, c.total || 0);
 
   for (const btn of els.statusPills.querySelectorAll("button[data-status]")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.status === state.filters.status));
+    if (btn instanceof HTMLButtonElement) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.status === state.filters.status));
+    }
   }
 }
 
@@ -634,8 +636,9 @@ async function enterFeedbackIfAllowed() {
 }
 
 els.statusPills.addEventListener("click", (e) => {
-  const btn = e.target.closest("button[data-status]");
-  if (!btn) return;
+  const target = e.target;
+  const btn = target instanceof Element ? target.closest("button[data-status]") : null;
+  if (!(btn instanceof HTMLButtonElement)) return;
   state.filters.status = btn.dataset.status || "open";
   updateCountsUI();
   renderList();

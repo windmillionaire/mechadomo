@@ -1,6 +1,7 @@
 import {
   initChatAutoScroll,
   initChatComposer,
+  rafThrottle,
   readSSEStream,
   renderTurnFooter,
   tbIcon,
@@ -148,16 +149,11 @@ export function narrateToolStep(step) {
 
 export function createLiveTurnController(renderBubbleFn) {
   const startedAt = Date.now();
-  let renderTimer = null;
   let elapsedTimer = null;
 
-  const scheduleRender = () => {
-    if (renderTimer !== null) return;
-    renderTimer = window.setTimeout(() => {
-      renderTimer = null;
-      renderBubbleFn({ elapsedSec: Math.max(0, Math.round((Date.now() - startedAt) / 1000)) });
-    }, 65);
-  };
+  const scheduleRender = rafThrottle(() => {
+    renderBubbleFn({ elapsedSec: Math.max(0, Math.round((Date.now() - startedAt) / 1000)) });
+  });
 
   const startElapsed = (onTick) => {
     elapsedTimer = window.setInterval(() => {
@@ -165,18 +161,19 @@ export function createLiveTurnController(renderBubbleFn) {
     }, 1000);
   };
 
+  const cancelRender = () => {
+    scheduleRender.cancel();
+  };
+
   const finish = () => {
-    if (renderTimer !== null) {
-      window.clearTimeout(renderTimer);
-      renderTimer = null;
-    }
+    scheduleRender.cancel();
     if (elapsedTimer !== null) {
       window.clearInterval(elapsedTimer);
       elapsedTimer = null;
     }
   };
 
-  return { scheduleRender, startElapsed, finish };
+  return { scheduleRender, cancelRender, startElapsed, finish };
 }
 
 export function clearStreamingControllers() {
@@ -240,6 +237,8 @@ export function renderAssistantContent(mdWrap, pendingHost, rawMarkdown, { isFin
 }
 
 export function attachStreamingTurnRecord(turnId, elNode, initialBuffer = "", initialSteps = []) {
+  const prevRec = state.streamingTurns.get(turnId);
+  if (prevRec) prevRec.controller?.finish();
   if (!state.scrollController) {
     state.scrollController = initChatAutoScroll(chatScroll);
   } else {
@@ -700,8 +699,18 @@ export async function consumeSsePost(url, bodyObj) {
       else if (eventName === "delta") handleTurnDelta(payload);
       else if (eventName === "step") handleTurnStep(payload);
       else if (eventName === "done") handleTurnDone(payload);
-      else if (eventName === "error") showToast(payload.error || "Agent error");
+      else if (eventName === "error") {
+        const errTurnId = payload.turn_id || state.liveTurnId;
+        const activeRec = errTurnId ? state.streamingTurns.get(errTurnId) : null;
+        activeRec?.controller?.cancelRender?.();
+        showToast(payload.error || "Agent error");
+      }
     });
+  } catch (err) {
+    if (state.liveTurnId) {
+      state.streamingTurns.get(state.liveTurnId)?.controller?.cancelRender?.();
+    }
+    throw err;
   } finally {
     if (state.liveTurnId) {
       const leftover = state.streamingTurns.get(state.liveTurnId);
