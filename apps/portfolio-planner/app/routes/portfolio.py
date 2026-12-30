@@ -16,9 +16,15 @@ from pydantic import BaseModel, Field
 from app.market_data import _is_quotable_symbol
 from app.privacy import suggest_classification
 from app.reminders import generate_review_ics
-from app.routes.deps import build_full_overview, get_current_user
+from app.routes.deps import (
+    build_full_overview,
+    get_current_user,
+    request_tz,
+    resolve_effective_policy,
+)
 from toolbox_core.csv_safe import sanitize_csv_row
-from toolbox_core.tz import resolve_request_tz, today_in_tz
+from toolbox_core.preferences import SuitePrefsDB
+from toolbox_core.tz import today_in_tz
 
 logger = logging.getLogger("portfolio_planner.routes.portfolio")
 router = APIRouter()
@@ -68,6 +74,7 @@ class PolicyUpdateRequest(BaseModel):
     other_annual_income_usd: float | None = Field(default=None, ge=0.0)
     outside_assets: list[OutsideAssetPayload] | None = None
     ips_notes: str | None = None
+    sync_suite_tax_rates: bool | None = None
 
 
 class SplitItem(BaseModel):
@@ -162,13 +169,15 @@ def portfolio_overview(
     pricing_mode: str = Query(default="statement", pattern="^(statement|live)$"),
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    ref_today = today_in_tz(resolve_request_tz(request))
+    ref_today = today_in_tz(request_tz(request, user))
     return build_full_overview(
         request.app.state.db,
         request.app.state.market,
         user["id"],
         pricing_mode=pricing_mode,
         today=ref_today,
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=str(user.get("email") or ""),
     )
 
 
@@ -191,25 +200,41 @@ def refresh_prices(
     )
     if symbols:
         market.refresh_symbols(symbols, force=True, include_analytics=include_analytics)
-    ref_today = today_in_tz(resolve_request_tz(request))
-    return build_full_overview(db, market, user["id"], pricing_mode="live", today=ref_today)
+    ref_today = today_in_tz(request_tz(request, user))
+    return build_full_overview(
+        db,
+        market,
+        user["id"],
+        pricing_mode="live",
+        today=ref_today,
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=str(user.get("email") or ""),
+    )
 
 
 @router.post("/api/portfolio/mark-reviewed")
 def mark_reviewed(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     db = request.app.state.db
     market = request.app.state.market
-    ref_today = today_in_tz(resolve_request_tz(request))
-    policy = db.update_policy(user["id"], {"last_reviewed_at": ref_today.isoformat()})
-    overview = build_full_overview(db, market, user["id"], pricing_mode="statement", today=ref_today)
-    return {"policy": policy, "review_status": overview["review_status"]}
+    ref_today = today_in_tz(request_tz(request, user))
+    db.update_policy(user["id"], {"last_reviewed_at": ref_today.isoformat()})
+    overview = build_full_overview(
+        db,
+        market,
+        user["id"],
+        pricing_mode="statement",
+        today=ref_today,
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=str(user.get("email") or ""),
+    )
+    return {"policy": overview["policy"], "review_status": overview["review_status"]}
 
 
 @router.get("/api/reminders/calendar.ics")
 def download_review_ics(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> Response:
     cfg = request.app.state.settings
     db = request.app.state.db
-    tz = resolve_request_tz(request)
+    tz = request_tz(request, user)
     policy = db.get_policy(user["id"])
     ics_body = generate_review_ics(
         policy=policy,
@@ -235,9 +260,17 @@ def export_portfolio_data(
     """Authenticated, strictly user-scoped data portability export (JSON or holdings CSV)."""
     db = request.app.state.db
     market = request.app.state.market
-    tz = resolve_request_tz(request)
+    tz = request_tz(request, user)
     ref_today = today_in_tz(tz)
-    overview = build_full_overview(db, market, user["id"], pricing_mode=pricing_mode, today=ref_today)
+    overview = build_full_overview(
+        db,
+        market,
+        user["id"],
+        pricing_mode=pricing_mode,
+        today=ref_today,
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=str(user.get("email") or ""),
+    )
     today = ref_today.isoformat()
     base_headers = {
         "Cache-Control": "no-store",
@@ -371,8 +404,47 @@ def update_policy(
     body: PolicyUpdateRequest,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    policy = request.app.state.db.update_policy(user["id"], body.model_dump(exclude_unset=True))
-    return {"policy": policy}
+    patch = body.model_dump(exclude_unset=True)
+    explicit_sync = patch.pop("sync_suite_tax_rates", None)
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    email = str(user.get("email") or "").strip().lower()
+    if isinstance(prefs_db, SuitePrefsDB) and email:
+        fin = prefs_db.get_prefs(email).get("finance_defaults") or {}
+        if explicit_sync is not None:
+            prefs_db.update_app_override(
+                email,
+                "portfolio",
+                values={"sync_suite_tax_rates": bool(explicit_sync)},
+            )
+            if explicit_sync:
+                if fin.get("ltcg_rate_pct") is not None:
+                    patch["default_ltcg_rate_pct"] = float(fin["ltcg_rate_pct"])
+                if fin.get("stcg_rate_pct") is not None:
+                    patch["default_stcg_rate_pct"] = float(fin["stcg_rate_pct"])
+        elif "default_ltcg_rate_pct" in patch or "default_stcg_rate_pct" in patch:
+            ltcg_diff = (
+                "default_ltcg_rate_pct" in patch
+                and fin.get("ltcg_rate_pct") is not None
+                and abs(float(patch["default_ltcg_rate_pct"]) - float(fin["ltcg_rate_pct"])) > 1e-6
+            )
+            stcg_diff = (
+                "default_stcg_rate_pct" in patch
+                and fin.get("stcg_rate_pct") is not None
+                and abs(float(patch["default_stcg_rate_pct"]) - float(fin["stcg_rate_pct"])) > 1e-6
+            )
+            if ltcg_diff or stcg_diff:
+                prefs_db.update_app_override(
+                    email,
+                    "portfolio",
+                    values={"sync_suite_tax_rates": False},
+                )
+    raw_policy = request.app.state.db.update_policy(user["id"], patch)
+    effective_policy, _fin = resolve_effective_policy(
+        raw_policy,
+        suite_prefs_db=prefs_db,
+        user_email=email,
+    )
+    return {"policy": effective_policy}
 
 
 @router.put("/api/classifications")

@@ -17,6 +17,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+from toolbox_core.overrides import get_override_errors
+
 from app.db import PicksDB, utc_now
 
 logger = logging.getLogger("picks.sync")
@@ -38,6 +40,7 @@ class ExternalSyncManager:
         self._lock = threading.Lock()
         self._module: ModuleType | None = None
         self._module_sig: tuple[int, int] | None = None
+        self._load_error: str = ""
         self._timers: dict[str, threading.Timer] = {}
         self._active_users: set[str] = set()
         self._progress: dict[str, str] = {}
@@ -53,6 +56,7 @@ class ExternalSyncManager:
             with self._lock:
                 self._module = None
                 self._module_sig = None
+                self._load_error = ""
             return None
         try:
             st = path.stat()
@@ -65,16 +69,85 @@ class ExternalSyncManager:
         try:
             spec = importlib.util.spec_from_file_location("picks_custom_sync_hook", path)
             if spec is None or spec.loader is None:
+                with self._lock:
+                    self._load_error = "Could not create module spec for custom_sync_hook.py."
                 return None
             mod = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mod)
             with self._lock:
                 self._module = mod
                 self._module_sig = sig
+                self._load_error = ""
             return mod
         except Exception as exc:
             logger.warning("Failed loading custom_sync_hook.py: %s", exc)
+            with self._lock:
+                self._module = None
+                self._module_sig = None
+                self._load_error = str(exc)[:300]
             return None
+
+    def get_hook_status_entries(self) -> list[dict[str, Any]]:
+        """Return admin-visible status/error entries for data/custom_sync_hook.py and other custom_* hooks."""
+        hooks: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        if self.hook_path.is_file():
+            seen.add(self.hook_path.name)
+            mod = self._load_hook()
+            with self._lock:
+                load_err = self._load_error
+            if mod is None:
+                hooks.append(
+                    {
+                        "filename": self.hook_path.name,
+                        "status": "error",
+                        "error": load_err or "Failed to load custom_sync_hook.py.",
+                    }
+                )
+            else:
+                status = "ok"
+                err_msg = ""
+                check_fn = getattr(mod, "check_ready", None)
+                if callable(check_fn):
+                    try:
+                        chk = check_fn()
+                        if isinstance(chk, dict) and not bool(chk.get("ready", True)):
+                            status = "error"
+                            err_msg = str(chk.get("detail") or "Connector setup incomplete.")[:300]
+                    except Exception as exc:
+                        status = "error"
+                        err_msg = str(exc)[:300]
+                hooks.append(
+                    {
+                        "filename": self.hook_path.name,
+                        "status": status,
+                        "error": err_msg,
+                    }
+                )
+
+        if self.data_dir.is_dir():
+            override_errors = get_override_errors(self.data_dir)
+            try:
+                for path in sorted(self.data_dir.iterdir()):
+                    name = path.name
+                    if name == "custom_prompt.md" or name in seen or not name.startswith("custom_"):
+                        continue
+                    seen.add(name)
+                    err = override_errors.get(name, "")
+                    hooks.append(
+                        {
+                            "filename": name,
+                            "status": "error" if err else "ok",
+                            "error": err,
+                        }
+                    )
+            except OSError:
+                pass
+            for name, err in sorted(override_errors.items()):
+                if name == "custom_prompt.md" or name in seen:
+                    continue
+                hooks.append({"filename": name, "status": "error", "error": err})
+        return hooks
 
     def get_status(self, user_email: str) -> dict[str, Any]:
         mod = self._load_hook()

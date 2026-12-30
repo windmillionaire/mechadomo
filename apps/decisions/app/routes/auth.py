@@ -37,7 +37,7 @@ def patch_profile(
         default_mode=req.default_mode,
         notes=req.notes,
     )
-    effective_tz = user_tz(request, db, user["id"], updated)
+    effective_tz = user_tz(request, db, user["id"], updated, user=user)
     return {"profile": {**updated, "effective_timezone": effective_tz}}
 
 

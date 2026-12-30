@@ -4,9 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from fastapi.responses import JSONResponse
 
-from app.exports import build_ics_calendar, build_offline_plan_payload
+from app.exports import build_ics_calendar, build_offline_plan_payload, build_user_export_payload
 from app.routes.deps import (
     get_current_user,
     get_db,
@@ -340,4 +341,23 @@ def export_trip_ics(
         content=ics_body,
         media_type="text/calendar; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{safe_slug}.ics"'},
+    )
+
+
+@router.get("/api/export")
+def export_user_trips(
+    request: Request,
+    fmt: str = Query(default="json", alias="format"),
+    user: dict[str, Any] = Depends(get_current_user),
+) -> JSONResponse:
+    if (fmt or "json").strip().lower() != "json":
+        raise HTTPException(status_code=400, detail="Only format=json is supported.")
+    db = get_db(request)
+    payload = build_user_export_payload(db, user)
+    return JSONResponse(
+        content=payload,
+        headers={
+            "Content-Disposition": 'attachment; filename="travel-export.json"',
+            "Cache-Control": "no-store",
+        },
     )

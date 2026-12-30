@@ -1,6 +1,14 @@
 /* Picks — Add to Library (AI Research & Add), Edit Item & CSV Import Modals */
 
-import { closeDialog, focusIfFinePointer, openDialog, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
+import {
+  closeDialog,
+  focusIfFinePointer,
+  getTimezoneHeaders,
+  openDialog,
+  safeHttpUrl,
+  showToast,
+  tbIcon,
+} from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
 import { $, googleSearchUrl, isAcceptedAttachment, renderRatingButtons, setBtnLoading } from "../dom.js";
 import { appHooks, state } from "../state.js";
@@ -223,6 +231,7 @@ export function initAddItemDialog() {
       const resp = await fetch("/api/library/quick-add", {
         method: "POST",
         credentials: "same-origin",
+        headers: getTimezoneHeaders(state.suitePrefs),
         body: fd,
         signal: _addItemAbort.signal,
       });
@@ -707,13 +716,15 @@ export function initItemDetailDialog() {
   });
 }
 
+export function openCsvDialog() {
+  $("csv-medium-select").value = state.medium;
+  $("csv-file-input").value = "";
+  $("csv-status").textContent = "";
+  openDialog($("csv-dialog"));
+}
+
 export function initCsvDialog() {
-  $("open-csv-btn").addEventListener("click", () => {
-    $("csv-medium-select").value = state.medium;
-    $("csv-file-input").value = "";
-    $("csv-status").textContent = "";
-    openDialog($("csv-dialog"));
-  });
+  $("open-csv-btn").addEventListener("click", () => openCsvDialog());
   $("csv-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const file = $("csv-file-input").files?.[0];

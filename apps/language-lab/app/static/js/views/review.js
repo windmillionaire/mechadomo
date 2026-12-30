@@ -178,7 +178,7 @@ export function renderReviewTab() {
         speakBtn.classList.remove("recording");
         speakBtn.disabled = true;
         const evalStart = Date.now();
-        const modeLabel = state.user?.accent_mode === "fast" ? "Fast Helium" : "Neon";
+        const modeLabel = state.user?.accent_mode === "fast" ? "Fast" : "Detailed";
         spLabel.textContent = `Grading (${modeLabel})...`;
         const gradeTimer = window.setInterval(() => {
           const s = Math.max(1, Math.floor((Date.now() - evalStart) / 1000));
@@ -220,9 +220,9 @@ export function renderReviewTab() {
   modeChip.type = "button";
   modeChip.className = "tb-chip";
   modeChip.setAttribute("aria-pressed", String(state.user?.accent_mode !== "fast"));
-  modeChip.title = "Tap to toggle between Neon 2-Pass and Fast Helium (~1s)";
+  modeChip.title = "Tap to toggle between Detailed 2-Pass and Fast (~1s)";
   const mcSpan = document.createElement("span");
-  mcSpan.textContent = state.user?.accent_mode === "fast" ? "Fast Helium" : "Neon 2-Pass";
+  mcSpan.textContent = state.user?.accent_mode === "fast" ? "Fast" : "Detailed 2-Pass";
   modeChip.append(mcSpan);
   modeChip.addEventListener("click", () => actions.toggleAccentMode?.());
 

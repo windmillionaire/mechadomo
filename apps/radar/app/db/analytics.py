@@ -13,6 +13,7 @@ from app.db.schema import (
     _parse_date_safe,
     normalize_key,
     today_iso_utc,
+    utc_now,
 )
 
 
@@ -316,4 +317,17 @@ class AnalyticsMixin(EventsMixin):
                 ],
                 "places_by_city": places_by_city,
             },
+        }
+
+    def export_user_data(self, user_email: str, *, today_iso: str = "") -> dict[str, Any]:
+        """Export the user's places (with visit logs), events, preferences, and taste summary."""
+        email = user_email.strip().lower()
+        eff_today = today_iso or today_iso_utc()
+        return {
+            "exported_at": utc_now(),
+            "user_email": email,
+            "preferences": self.get_preferences(email),
+            "taste_summary": self.build_taste_summary(email),
+            "places": self.list_places(email, include_visits=True),
+            "events": self.list_events(email, window="all", today_iso=eff_today),
         }

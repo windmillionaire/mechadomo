@@ -182,5 +182,4 @@ export function wireDecksEvents() {
   $("edit-profile-btn").addEventListener("click", () => actions.openProfileDialog?.("edit"));
   $("new-profile-btn").addEventListener("click", () => actions.openProfileDialog?.("new"));
   $("open-placement-btn").addEventListener("click", () => actions.openPlacementDialog?.());
-  $("open-usage-btn").addEventListener("click", () => actions.openUsageDialog?.());
 }

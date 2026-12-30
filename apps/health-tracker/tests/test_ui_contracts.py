@@ -61,11 +61,13 @@ def test_stage3_static_cache_multifile_and_interactive_charts(tmp_path: Path) ->
     ):
         assert asset in sw_js
 
-    # Dedicated Settings tab puts Push Reminders at top (before Profile) and hides in print
+    # Dedicated Profile tab (id="tab-settings" preserved for bookmarks/e2e) + unified <tb-settings-modal>
     assert 'id="tab-settings"' in html
     assert 'id="panel-settings"' in html
+    assert '<tb-settings-modal id="settings-modal"></tb-settings-modal>' in html
     settings_html = html[html.index('id="panel-settings"') :]
-    assert settings_html.index('id="push-card"') < settings_html.index('id="profile-form"')
+    assert 'id="profile-form"' in settings_html
+    assert 'id="push-card"' not in settings_html
     assert "#panel-settings" in css
     assert '"settings"' in app_js
     # Chromium text-box-trim anonymous-flex-item guard for text-only buttons in shared chassis
@@ -498,8 +500,8 @@ def test_omni_log_clean_chips_and_busy_feedback_contract() -> None:
     assert 'showToast(`Synced ${synced} queued log${synced > 1 ? "s" : ""}`, { tone: "ok", durationMs: 4000 })' in app_js
     assert 'Synced ${synced} queued log${synced > 1 ? "s" : ""}!' not in app_js
 
-    # 5 concise tabs (Today, Habits, Trends, Medical, Settings) with Doctor Visit Summary disclosure in Medical
-    for tab_label in ("<span>Today</span>", "<span>Habits</span>", "<span>Trends</span>", "<span>Medical</span>", "<span>Settings</span>"):
+    # 5 concise tabs (Today, Habits, Trends, Medical, Profile) with Doctor Visit Summary disclosure in Medical
+    for tab_label in ("<span>Today</span>", "<span>Habits</span>", "<span>Trends</span>", "<span>Medical</span>", "<span>Profile</span>"):
         assert tab_label in html, f"Missing concise tab label {tab_label}"
     assert 'id="tab-doctor"' not in html
     assert 'id="panel-doctor"' not in html

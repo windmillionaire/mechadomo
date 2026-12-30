@@ -2843,12 +2843,6 @@
     margin-inline-end: auto;
   }
 
-  .usage-table-wrap {
-    display: flex;
-    flex-direction: column;
-    gap: 0.65rem;
-  }
-
   /* ── Responsive: Tablet Auto-Drawer (<=1180px) & Mobile Tabs (<=820px) ── */
   .mobile-only {
     display: none !important;

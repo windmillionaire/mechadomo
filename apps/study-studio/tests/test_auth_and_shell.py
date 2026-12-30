@@ -428,3 +428,103 @@ def test_pwa_manifest_sw_and_versioned_static_assets(tmp_path: Path) -> None:
     r_ui = client.get(m_ui.group(1))
     assert r_ui.status_code == 200
     assert "immutable" in (r_ui.headers.get("cache-control") or "")
+
+
+def test_unified_settings_suite_prefs_ai_tier_and_clean_model_labels(tmp_path: Path) -> None:
+    settings = replace(
+        make_settings(tmp_path),
+        admin_default_model="auto",
+        member_default_model="auto",
+    )
+    runner = FakeAgentRunner()
+    client = TestClient(create_studio_app(settings, runner=runner))
+    db = Database(settings.db_path)
+    admin = db.upsert_user(email="admin@example.com", name="Admin", role="admin")
+    son = db.upsert_user(email="son@example.com", name="Son", role="member")
+    admin_cookies = auth_cookie(settings, admin)
+    son_cookies = auth_cookie(settings, son)
+
+    # Display labels never leak internal codenames
+    me_admin = client.get("/api/bootstrap", cookies=admin_cookies).json()
+    for m in me_admin["available_models"]:
+        assert "neon" not in m["label"].lower()
+        assert "helium" not in m["label"].lower()
+    assert "suite_prefs" in me_admin
+
+    # GET /api/suite/settings for member hides admin block and exposes default_level + JSON export
+    member_settings = client.get("/api/suite/settings", cookies=son_cookies)
+    assert member_settings.status_code == 200
+    ms = member_settings.json()
+    assert ms["admin"] is None
+    assert ms["app"]["key"] == "study"
+    assert ms["app"]["values"]["default_level"] == "college"
+    assert any(e["url"] == "/api/export?format=json" for e in ms["data_actions"]["exports"])
+    assert ms["data_actions"]["print"] is True
+    assert ms["usage"]["supported"] is True
+
+    # PATCH /api/suite/app-settings persists default_level to users.default_level
+    patched_app = client.patch(
+        "/api/suite/app-settings",
+        json={"values": {"default_level": "high_school"}, "ai_notes": "Show intermediate algebra steps."},
+        cookies=son_cookies,
+        headers=CSRF_HEADERS,
+    )
+    assert patched_app.status_code == 200
+    assert patched_app.json()["values"]["default_level"] == "high_school"
+    assert patched_app.json()["ai_notes"] == "Show intermediate algebra steps."
+    assert client.get("/api/bootstrap", cookies=son_cookies).json()["default_level"] == "high_school"
+
+    # PATCH /api/suite/settings persists ai_tier + pinned timezone and affects turn routing
+    patched_suite = client.patch(
+        "/api/suite/settings",
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "America/Los_Angeles",
+            "ai_tier": "fast",
+            "suite_ai_notes": "Keep explanations concise.",
+        },
+        cookies=son_cookies,
+        headers=CSRF_HEADERS,
+    )
+    assert patched_suite.status_code == 200
+    assert patched_suite.json()["suite_prefs"]["timezone"] == "America/Los_Angeles"
+    assert patched_suite.json()["suite_prefs"]["ai_tier"] == "fast"
+
+    topic = client.post(
+        "/api/topics",
+        json={"title": "Kinematics"},
+        cookies=son_cookies,
+        headers=CSRF_HEADERS,
+    ).json()["topic"]
+    assert topic["level"] == "high_school"
+    turn = client.post(
+        f"/api/topics/{topic['id']}/turns",
+        json={"prompt": "Explain acceleration"},
+        cookies=son_cookies,
+        headers=CSRF_HEADERS,
+    )
+    assert turn.status_code == 200
+    assert runner.calls[-1]["model"] == "gemini-helium-low"
+
+    # Admin custom prompt edit is admin-only
+    assert (
+        client.put(
+            "/api/suite/admin/custom-prompt",
+            json={"content": "Nope"},
+            cookies=son_cookies,
+            headers=CSRF_HEADERS,
+        ).status_code
+        == 403
+    )
+    admin_settings = client.get("/api/suite/settings", cookies=admin_cookies).json()
+    assert admin_settings["admin"] is not None
+    assert admin_settings["admin"]["custom_prompt"]["editable"] is True
+    saved_prompt = client.put(
+        "/api/suite/admin/custom-prompt",
+        json={"content": "Verify units on all physics answers."},
+        cookies=admin_cookies,
+        headers=CSRF_HEADERS,
+    )
+    assert saved_prompt.status_code == 200
+    assert saved_prompt.json()["exists"] is True
+    assert (settings.data_dir / "custom_prompt.md").read_text(encoding="utf-8") == "Verify units on all physics answers."

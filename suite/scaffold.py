@@ -575,6 +575,7 @@ def _render_main_py(key: str, name: str, template: str) -> str:
             "    make_current_user_dependency,\n"
             "    register_advisor_routes,\n"
             "    register_auth_routes,\n"
+            "    register_settings_routes,\n"
             "    register_shell_routes,\n"
             ")\n"
             "from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware\n"
@@ -586,6 +587,7 @@ def _render_main_py(key: str, name: str, template: str) -> str:
             "from toolbox_core.app_routes import (\n"
             "    make_current_user_dependency,\n"
             "    register_auth_routes,\n"
+            "    register_settings_routes,\n"
             "    register_shell_routes,\n"
             ")\n"
             "from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware\n"
@@ -595,6 +597,7 @@ def _render_main_py(key: str, name: str, template: str) -> str:
             "from toolbox_core.app_routes import (\n"
             "    make_current_user_dependency,\n"
             "    register_auth_routes,\n"
+            "    register_settings_routes,\n"
             "    register_shell_routes,\n"
             ")\n"
             "from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware\n"
@@ -728,6 +731,11 @@ def create_app(
         google_verifier=google_verifier,
         capabilities={caps_expr},
     )
+    register_settings_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+    )
 {ai_wiring}    app.include_router(domain_router)
     return app
 
@@ -837,6 +845,7 @@ def _render_index_html_minimal(name: str, tagline: str) -> str:
       </section>
     </main>
   </div>
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 </body>
 </html>
@@ -928,6 +937,7 @@ def _render_index_html_advisor(name: str, tagline: str) -> str:
       </label>
     </template>
   </tb-autofill-modal>
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 </body>
 </html>
@@ -997,6 +1007,7 @@ def _render_index_html_studio(name: str, tagline: str) -> str:
       </section>
     </div>
   </div>
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 </body>
 </html>
@@ -1027,7 +1038,9 @@ def _render_styles_css(accent_light: str, accent_dark: str, accent_dark_fg: str,
 
 
 def _render_dom_js() -> str:
-    return """/** @param {string} id @returns {any} */
+    return """import { getTimezoneHeaders } from "toolbox-ui";
+
+/** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
 /**
@@ -1038,6 +1051,7 @@ export const $ = (id) => document.getElementById(id);
 export async function apiJson(url, options = {}) {
   /** @type {RequestInit} */
   const opts = { credentials: "same-origin", cache: "no-store", ...options };
+  opts.headers = { ...getTimezoneHeaders(), ...opts.headers };
   if (opts.body && typeof opts.body === "object" && !(opts.body instanceof FormData)) {
     opts.headers = { "Content-Type": "application/json", ...opts.headers };
     opts.body = JSON.stringify(opts.body);
@@ -1159,6 +1173,7 @@ export function initAdvisor({{ onDataChanged = null }} = {{}}) {{
     appShell: $("app-shell"),
     shortcuts: [
       {{ keys: ["Ctrl/Cmd", "."], label: "Toggle AI Advisor" }},
+      {{ keys: [","], label: "Settings" }},
       {{ keys: ["?"], label: "Keyboard shortcuts" }},
     ],
   }});
@@ -1335,7 +1350,12 @@ export function wireStudioUI() {
 def _render_app_js(key: str, template: str) -> str:
     del key
     if template == "studio":
-        return """import { fetchBootstrap, initGoogleSignIn } from "toolbox-ui";
+        return """import {
+  fetchBootstrap,
+  initGoogleSignIn,
+  initSettingsModal,
+  initToolboxTimezone,
+} from "toolbox-ui";
 import { $ } from "./js/dom.js";
 import { loadWorkspaces, wireStudioUI } from "./js/workspaces.js";
 
@@ -1343,8 +1363,15 @@ async function boot() {
   let publicConfig = null;
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
   wireStudioUI();
+  initSettingsModal({
+    onSuiteSaved: (prefs) => {
+      initToolboxTimezone(prefs);
+    },
+    onDataChanged: () => loadWorkspaces(),
+  });
 
   const enterApp = async (payload) => {
+    initToolboxTimezone(payload.suite_prefs);
     $("suite-menu")?.setSuite?.(payload.suite, payload.user);
     $("auth-gate").hidden = true;
     $("app-shell").hidden = false;
@@ -1397,7 +1424,12 @@ boot();
     advisor_import = 'import { initAdvisor } from "./js/advisor.js";\n' if template == "advisor" else ""
     advisor_init = "  const advisorCtrl = initAdvisor({ onDataChanged: () => loadItems() });\n" if template == "advisor" else ""
     advisor_load = "    await advisorCtrl?.ensureLoaded?.();\n" if template == "advisor" else ""
-    return f"""import {{ fetchBootstrap, initGoogleSignIn }} from "toolbox-ui";
+    return f"""import {{
+  fetchBootstrap,
+  initGoogleSignIn,
+  initSettingsModal,
+  initToolboxTimezone,
+}} from "toolbox-ui";
 {advisor_import}import {{ $ }} from "./js/dom.js";
 import {{ loadItems, wireItemsUI }} from "./js/items.js";
 
@@ -1405,8 +1437,15 @@ async function boot() {{
   let publicConfig = null;
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {{}});
   wireItemsUI();
+  initSettingsModal({{
+    onSuiteSaved: (prefs) => {{
+      initToolboxTimezone(prefs);
+    }},
+    onDataChanged: () => loadItems(),
+  }});
 {advisor_init}
   const enterApp = async (payload) => {{
+    initToolboxTimezone(payload.suite_prefs);
     $("suite-menu")?.setSuite?.(payload.suite, payload.user);
     $("auth-gate").hidden = true;
     $("app-shell").hidden = false;
@@ -1563,6 +1602,7 @@ def _make_settings(tmp_path: Path, **overrides) -> Settings:
         "allowlist_file": None, "wake_origin": "", "base_domain": "", "dev_bypass_email": "",
         "data_dir": tmp_path / "data", "db_path": tmp_path / "data" / "{key}.db",
         "activity_file": tmp_path / "data" / ".last-active",
+        "suite_prefs_db": tmp_path / "suite_prefs.db",
     }}
     cfg.update(overrides)
     return Settings(**cfg)
@@ -1583,6 +1623,7 @@ def test_toolbox_app_contract(tmp_path: Path) -> None:
         strict_advisor_chassis={is_advisor!r},
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
         app=create_app(settings=_make_settings(tmp_path)),
     )
 
@@ -1605,6 +1646,9 @@ def test_dev_bypass_bootstrap_and_crud(tmp_path: Path) -> None:
     client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="admin@example.com")))
     boot = client.get("/api/bootstrap").json()
     assert boot["authenticated"] is True and boot["user"]["email"] == "admin@example.com" and "suite_apps" in boot["suite"]
+    assert "suite_prefs" in boot
+    settings_resp = client.get("/api/suite/settings")
+    assert settings_resp.status_code == 200 and "suite_prefs" in settings_resp.json()
 {crud}{extra_tests}'''
 
 
@@ -1818,7 +1862,7 @@ def scaffold_app(
         "registered_in": str(local_catalog_path) if registered else "",
         "files_created": created_files,
         "next_steps": [
-            f"Run `./setup.sh test --app {norm_key} --json` to verify the 19-point contract and starter endpoints.",
+            f"Run `./setup.sh test --app {norm_key} --json` to verify the 20-point contract and starter endpoints.",
             "Run `./setup.sh ui-lab` to inspect shared UI primitives across Light/Dark and all jewel accents.",
         ],
     }

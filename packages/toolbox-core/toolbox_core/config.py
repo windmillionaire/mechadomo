@@ -7,13 +7,15 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
+
+from toolbox_core.preferences import resolve_suite_prefs_db_path
 
 logger = logging.getLogger("toolbox_core.config")
 
@@ -57,6 +59,7 @@ WEAK_APP_SECRETS: frozenset[str] = frozenset(
 _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     "study": {
         "name": "Study Studio",
+        "category": "learning",
         "group": "studio",
         "accent_light": "#1e4e79",
         "accent_dark": "#6cb2eb",
@@ -66,6 +69,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "travel": {
         "name": "Travel Planner",
+        "category": "planning",
         "group": "studio",
         "accent_light": "#a84624",
         "accent_dark": "#f09471",
@@ -75,6 +79,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "portfolio": {
         "name": "Portfolio Planner",
+        "category": "finance",
         "group": "advisor",
         "accent_light": "#1e663b",
         "accent_dark": "#6ed494",
@@ -84,6 +89,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "spending": {
         "name": "Spending Tracker",
+        "category": "finance",
         "group": "advisor",
         "accent_light": "#7d2e5c",
         "accent_dark": "#e38ec0",
@@ -93,6 +99,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "health": {
         "name": "Health Tracker",
+        "category": "wellbeing",
         "group": "advisor",
         "accent_light": "#11645c",
         "accent_dark": "#5cd3c5",
@@ -102,6 +109,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "focus": {
         "name": "Focus Lab",
+        "category": "wellbeing",
         "group": "advisor",
         "accent_light": "#4a3b96",
         "accent_dark": "#a89cf2",
@@ -111,6 +119,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "language": {
         "name": "Language Lab",
+        "category": "learning",
         "group": "advisor",
         "accent_light": "#8f510c",
         "accent_dark": "#f0b35c",
@@ -120,6 +129,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "giving": {
         "name": "Giving Planner",
+        "category": "finance",
         "group": "advisor",
         "accent_light": "#4a6318",
         "accent_dark": "#add468",
@@ -129,6 +139,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "decisions": {
         "name": "Decisions",
+        "category": "wellbeing",
         "group": "advisor",
         "accent_light": "#0e6478",
         "accent_dark": "#67d4ec",
@@ -138,6 +149,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "schedule": {
         "name": "Schedule",
+        "category": "planning",
         "group": "advisor",
         "accent_light": "#1d4ed8",
         "accent_dark": "#8ab4ff",
@@ -147,6 +159,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "learn": {
         "name": "Learn",
+        "category": "learning",
         "group": "advisor",
         "accent_light": "#7c2d8f",
         "accent_dark": "#df9bf0",
@@ -156,6 +169,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "picks": {
         "name": "Picks",
+        "category": "personal",
         "group": "advisor",
         "accent_light": "#7a4424",
         "accent_dark": "#e8a57d",
@@ -165,6 +179,7 @@ _FALLBACK_APP_META: dict[str, dict[str, Any]] = {
     },
     "radar": {
         "name": "Radar",
+        "category": "personal",
         "group": "advisor",
         "accent_light": "#9b1c31",
         "accent_dark": "#f27c8e",
@@ -331,6 +346,7 @@ def load_catalog_suite_apps(root_dir: Path | str | None = None) -> list[dict[str
                 "key": key,
                 "name": str(entry.get("name") or key.replace("-", " ").title()).strip(),
                 "tagline": str(entry.get("tagline") or "").strip(),
+                "category": str(entry.get("category") or "").strip().lower(),
                 "group": str(entry.get("group") or "advisor").strip().lower(),
                 "accent_name": str(accent.get("name") or "").strip(),
                 "accent_light": str(accent.get("light") or "#5c626b").strip(),
@@ -366,6 +382,7 @@ def get_catalog_app_meta(app_key: str, *, root_dir: Path | str | None = None) ->
         "key": clean_key,
         "name": str(fb.get("name") or clean_key.replace("-", " ").title() or "Toolbox App"),
         "tagline": "",
+        "category": str(fb.get("category") or "").strip().lower(),
         "group": str(fb.get("group") or "advisor"),
         "accent_name": "",
         "accent_light": str(fb.get("accent_light") or "#5c626b"),
@@ -380,6 +397,74 @@ def get_catalog_app_meta(app_key: str, *, root_dir: Path | str | None = None) ->
         "provides_bridge": None,
         "consumes_bridges": [],
     }
+
+
+def should_show_finance_defaults(
+    current_app_key: str,
+    suite_apps: Sequence[Mapping[str, Any]] = (),
+    *,
+    root_dir: Path | str | None = None,
+) -> bool:
+    """Return True if the current app is in category ``finance`` or user has >= 2 finance apps."""
+    catalog_apps = load_catalog_suite_apps(root_dir)
+    cat_by_key = {a["key"]: str(a.get("category") or "").strip().lower() for a in catalog_apps}
+    cur_key = (current_app_key or "").strip().lower()
+    cur_cat = cat_by_key.get(cur_key) or str(
+        get_catalog_app_meta(cur_key, root_dir=root_dir).get("category") or ""
+    ).strip().lower()
+    if cur_cat == "finance":
+        return True
+    finance_keys: set[str] = set()
+    for entry in suite_apps:
+        if not isinstance(entry, Mapping):
+            continue
+        key = str(entry.get("key") or "").strip().lower()
+        if not key:
+            continue
+        entry_cat = (
+            str(entry.get("category") or "").strip().lower()
+            or cat_by_key.get(key)
+            or str((_FALLBACK_APP_META.get(key) or {}).get("category") or "").strip().lower()
+        )
+        if entry_cat == "finance":
+            finance_keys.add(key)
+    return len(finance_keys) >= 2
+
+
+def format_model_tier_label(model_id: str) -> str:
+    """Map an internal model ID or tier name to a clean user-facing label without codenames.
+
+    Always returns one of ``"Fast"``, ``"Balanced"``, ``"Deep"``, or ``"Extra Deep"``.
+    """
+    raw = (model_id or "").strip().lower()
+    if not raw or raw in {"auto", "default"}:
+        return "Balanced"
+    if raw in {"extra deep", "extra_deep", "xhigh"} or raw.endswith("-xhigh") or "carbon" in raw:
+        return "Extra Deep"
+    if (
+        raw == "deep"
+        or ("neon" in raw and ("-high" in raw or not any(t in raw for t in ("-low", "-medium"))))
+        or "-pro" in raw
+    ):
+        return "Deep"
+    if (
+        raw == "fast"
+        or raw.endswith("-low")
+        or raw in {"gemini-helium", "gemini-4-helium"}
+        or "flash-lite" in raw
+    ):
+        return "Fast"
+    if (
+        raw == "balanced"
+        or "-medium" in raw
+        or ("helium" in raw and "-high" in raw)
+        or "hydrogen" in raw
+        or "flash" in raw
+    ):
+        return "Balanced"
+    if raw.endswith("-high"):
+        return "Deep"
+    return "Balanced"
 
 
 def _read_non_secret_env_keys(env_path: Path, keys: Iterable[str]) -> dict[str, str]:
@@ -967,8 +1052,9 @@ class AllowlistPolicyCache:
         heavy: bool = False,
         *,
         admin_auth_mode: str | None = None,
+        tier: str = "auto",
     ) -> str:
-        """Resolve an effective model name for ``role`` and optional ``requested`` override."""
+        """Resolve an effective model name for ``role``, optional ``requested`` override, and ``tier``."""
         req = (requested or "").strip()
         if req and req.lower() not in {"auto", "default"}:
             return req
@@ -980,6 +1066,14 @@ class AllowlistPolicyCache:
             "api-key",
             "gemini",
         }
+        clean_tier = (tier or "auto").strip().lower()
+        if clean_tier == "fast":
+            return "gemini-helium-low"
+        if clean_tier == "balanced":
+            return defaults["admin_chat"] if is_admin_sub else defaults["member_chat"]
+        if clean_tier == "deep":
+            return defaults["admin_heavy"] if is_admin_sub else defaults["member_heavy"]
+
         if is_admin_sub:
             return defaults["admin_heavy"] if heavy else defaults["admin_chat"]
         return defaults["member_heavy"] if heavy else defaults["member_chat"]
@@ -1150,9 +1244,19 @@ class BaseToolboxSettings:
     sandbox_egress: str = ""
     restricted_network: str = ""
     egress_allow_hosts: tuple[str, ...] = ()
+    push_worker_url: str = ""
+    push_api_token: str = ""
+    vapid_public_key: str = ""
+    suite_prefs_db: Path | None = None
     _policy_cache: AllowlistPolicyCache = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
+        resolved_prefs_db = (
+            Path(self.suite_prefs_db).expanduser()
+            if self.suite_prefs_db is not None
+            else resolve_suite_prefs_db_path(self.data_dir)
+        )
+        object.__setattr__(self, "suite_prefs_db", resolved_prefs_db)
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,
@@ -1174,6 +1278,28 @@ class BaseToolboxSettings:
     @property
     def secure_cookies(self) -> bool:
         return self.origin.startswith("https://")
+
+    @property
+    def effective_push_worker_url(self) -> str:
+        raw = (self.push_worker_url or "").strip().rstrip("/")
+        if raw:
+            return raw
+        if (self.origin or "").strip().startswith("https://"):
+            return self.origin.strip().rstrip("/")
+        return ""
+
+    @property
+    def push_configured(self) -> bool:
+        return bool(
+            self.effective_push_worker_url
+            and (self.push_api_token or "").strip()
+            and (self.vapid_public_key or "").strip()
+        )
+
+    def resolve_suite_prefs_db(self) -> Path:
+        if self.suite_prefs_db is not None:
+            return Path(self.suite_prefs_db).expanduser()
+        return resolve_suite_prefs_db_path(self.data_dir)
 
     def user_workspace_dir(self, user_id: str) -> Path:
         safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(user_id))[:80] or "user"
@@ -1199,8 +1325,20 @@ class BaseToolboxSettings:
     def effective_limits(self) -> dict[str, int | float]:
         return self._policy_cache.effective_limits()
 
-    def resolve_auto_model(self, role: str, workflow: str = "chat", requested: str = "") -> str:
-        return self._policy_cache.resolve_auto_model(role, requested=requested, heavy=(workflow != "chat"))
+    def resolve_auto_model(
+        self,
+        role: str,
+        workflow: str = "chat",
+        requested: str = "",
+        *,
+        tier: str = "auto",
+    ) -> str:
+        return self._policy_cache.resolve_auto_model(
+            role,
+            requested=requested,
+            heavy=(workflow != "chat"),
+            tier=tier,
+        )
 
     def suite_payload(self, email: str, user_role: str) -> dict[str, Any]:
         return build_suite_switcher_payload(
@@ -1324,6 +1462,10 @@ def load_base_settings_kwargs(
         "app_monthly_usd_limit": _safe_float_env("APP_MONTHLY_USD_LIMIT", 0.0),
         "sentry_backend_dsn": os.environ.get("SENTRY_BACKEND_DSN", "").strip(),
         "sentry_environment": os.environ.get("SENTRY_ENVIRONMENT", "development").strip(),
+        "push_worker_url": os.environ.get("PUSH_WORKER_URL", "").strip().rstrip("/"),
+        "push_api_token": os.environ.get("PUSH_API_TOKEN", "").strip(),
+        "vapid_public_key": os.environ.get("VAPID_PUBLIC_KEY", "").strip(),
+        "suite_prefs_db": resolve_suite_prefs_db_path(data_dir),
     }
 
 

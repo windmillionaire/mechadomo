@@ -1,6 +1,13 @@
 /* Radar — Single `+` Add to Radar Modal (Multimodal Autofill + Mobile My Location Chooser) */
 
-import { closeDialog, focusIfFinePointer, openDialog, showToast, tbIcon } from "toolbox-ui";
+import {
+  closeDialog,
+  focusIfFinePointer,
+  getTimezoneHeaders,
+  openDialog,
+  showToast,
+  tbIcon,
+} from "toolbox-ui";
 import { apiJson } from "../api.js";
 import {
   $,
@@ -558,6 +565,7 @@ export function initAddDialog() {
       const resp = await fetch("/api/quick-add", {
         method: "POST",
         credentials: "same-origin",
+        headers: getTimezoneHeaders(state.suitePrefs),
         body: fd,
         signal: _addAbort.signal,
       });

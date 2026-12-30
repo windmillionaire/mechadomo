@@ -1,4 +1,4 @@
-import { createAdvisorController, renderMarkdown } from "toolbox-ui";
+import { createAdvisorController, formatModelLabel, renderMarkdown } from "toolbox-ui";
 import { tzHeaders } from "./api.js";
 import { $, confirmAction, llcLabel, scopeLabel, showToast } from "./dom.js";
 import { actions, controllers, state } from "./state.js";
@@ -187,7 +187,7 @@ function ensureAdvisorCtrl() {
       if (ctxModel && !footerEl.querySelector(".chat-model-pill")) {
         const pill = document.createElement("span");
         pill.className = "chat-model-pill";
-        pill.textContent = String(ctxModel);
+        pill.textContent = formatModelLabel(ctxModel);
         footerEl.append(pill);
       }
     },
@@ -197,7 +197,7 @@ function ensureAdvisorCtrl() {
     },
     onEvent: (evType, ev) => {
       if (evType === "meta" && ev?.model && $("advisor-subhead")) {
-        $("advisor-subhead").textContent = `${ev.model} · Spending + Portfolio context`;
+        $("advisor-subhead").textContent = `${formatModelLabel(ev.model)} · Spending + Portfolio context`;
       }
       if (evType === "done" || evType === "error") {
         state.messages = advisorCtrl?.getMessages() || [];

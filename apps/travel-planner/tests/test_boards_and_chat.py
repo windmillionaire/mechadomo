@@ -167,10 +167,24 @@ def test_shared_chat_dual_billing_artifacts_approvals_decisions_and_schedule(
     )
 
     # Admin usage summary bills API key turns for Alice and $0 API cost for Admin subscription turns
-    usage_rows = {u["email"]: u for u in admin.get("/api/admin/usage").json()["users"]}
-    assert usage_rows["admin@example.com"]["estimated_cost_usd"] == 0.0
-    assert usage_rows["alice@example.com"]["turns"] == 2
-    assert usage_rows["alice@example.com"]["input_tokens"] == 1000
+    usage_payload = admin.get("/api/admin/usage").json()
+    usage_rows = {u["email"]: u for u in usage_payload["app"]["by_user"]}
+    assert usage_rows["admin@example.com"]["cost_usd"] == 0.0
+    assert usage_rows["alice@example.com"]["calls"] == 2
+    assert usage_rows["alice@example.com"]["total_tokens"] == 1400
+    assert usage_rows["alice@example.com"]["cost_usd"] > 0.0
+    # Canonical /api/usage and /api/usage/summary aliases match
+    assert admin.get("/api/usage").json()["app"]["total_tokens"] == usage_payload["app"]["total_tokens"]
+    assert admin.get("/api/usage/summary").json()["app"]["total_tokens"] == usage_payload["app"]["total_tokens"]
+    # Member gets personal usage only (app=None) and 403 on CSV export
+    alice_usage = alice.get("/api/usage")
+    assert alice_usage.status_code == 200
+    assert alice_usage.json()["app"] is None
+    assert alice_usage.json()["me"]["total_tokens"] == 1400
+    assert alice.get("/api/usage?format=csv").status_code == 403
+    admin_csv = admin.get("/api/usage?format=csv")
+    assert admin_csv.status_code == 200
+    assert "alice@example.com" in admin_csv.text
 
     # 5. Admin locks route-classic with apply_legs=True & start date 2026-11-10 -> auto-populates Tokyo & Kyoto legs
     lock_res = admin.post(

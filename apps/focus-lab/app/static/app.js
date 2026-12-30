@@ -1,6 +1,8 @@
 import {
   commitTransition,
   flushPendingUndoCommits,
+  initSettingsModal,
+  initToolboxTimezone,
   preserveViewportState,
   scrollIntoViewSafe,
   swapPanel,
@@ -45,7 +47,6 @@ import {
   applyFacetConfigToDom,
   refs,
   state,
-  syncProfileTzUi,
 } from "./js/state.js";
 import {
   dealLabCards,
@@ -196,7 +197,8 @@ function updateTabBadges() {
 }
 
 function switchTab(tabName, focusScrollTargetId = "", { syncHash = true } = {}) {
-  const next = ALL_PANELS.includes(tabName) ? tabName : "log";
+  const mapped = tabName === "customize" ? "setup" : tabName;
+  const next = ALL_PANELS.includes(mapped) ? mapped : "log";
   const changed = next !== state.activeTab;
   state.activeTab = next;
   if (syncHash) {
@@ -295,15 +297,6 @@ async function loadDashboard() {
       },
       { label: "focus:dashboard" },
     );
-    if (data.profile) {
-      state.profileNotesSaved = data.profile.notes || "";
-      state.profileTzSaved = (data.profile.timezone || "").trim();
-      const notesEl = $("profile-notes");
-      if (notesEl && !state.profileNotesDirty && document.activeElement !== notesEl) {
-        notesEl.value = state.profileNotesSaved;
-      }
-      syncProfileTzUi(state.profileTzSaved);
-    }
   } catch (err) {
     if (err.status === 401 || err.status === 403) {
       showAuthGate("Session expired. Sign in again to continue.");
@@ -370,6 +363,23 @@ function wireEvents() {
   wireSetupEvents();
   wireModalEvents();
   wireAuthEvents();
+  initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: (suitePrefs) => {
+      state.suitePrefs = suitePrefs || null;
+      initToolboxTimezone(state.suitePrefs);
+      if (state.user) loadDashboard();
+    },
+    onAppSaved: () => {
+      if (state.user) loadDashboard();
+    },
+    onDeepLink: ({ tab }) => {
+      if (tab) switchTab(tab);
+    },
+    onBridgeRefreshed: () => {
+      if (state.user) loadDashboard();
+    },
+  });
   applyFacetConfigToDom();
 
   refs.shortcutsCtl = wireFocusShortcuts({
@@ -479,6 +489,19 @@ function wireEvents() {
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    const msg = event.data || {};
+    if (msg.type === "OPEN_URL" && typeof msg.url === "string") {
+      try {
+        const target = new URL(msg.url, window.location.origin);
+        if (target.origin === window.location.origin && target.hash) {
+          window.location.hash = target.hash;
+        }
+      } catch {
+        /* ignore invalid URL */
+      }
+    }
+  });
 }
 
 wireEvents();

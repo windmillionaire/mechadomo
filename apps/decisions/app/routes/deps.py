@@ -17,6 +17,7 @@ from app.guided import ai_context_bundle
 from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner, is_dev_bypass_allowed
 from toolbox_core.bootstrap import build_bootstrap_payload
 from toolbox_core.config import check_usage_budget, touch_activity
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
 
@@ -31,6 +32,11 @@ def get_settings(request: Request) -> Settings:
 
 def get_db(request: Request) -> DecisionsDB:
     return request.app.state.db
+
+
+def get_suite_prefs_db(request: Request) -> SuitePrefsDB | None:
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    return prefs_db if isinstance(prefs_db, SuitePrefsDB) else None
 
 
 def get_signer(request: Request) -> TokenSigner:
@@ -81,9 +87,20 @@ def user_tz(
     db: DecisionsDB,
     user_id: str,
     profile: dict[str, Any] | None = None,
+    *,
+    user: dict[str, Any] | None = None,
 ) -> str:
     prof = profile if profile is not None else db.get_profile(user_id)
-    return resolve_request_tz(request, pinned_tz=prof.get("timezone", ""))
+    suite_tz: str | None = None
+    prefs_db = get_suite_prefs_db(request)
+    if prefs_db is not None:
+        email = str(user.get("email") or "").strip().lower() if isinstance(user, dict) else ""
+        if not email:
+            u_row = db.get_user(user_id)
+            email = str(u_row.get("email") or "").strip().lower() if u_row else ""
+        if email:
+            suite_tz = effective_suite_tz(prefs_db.get_prefs(email))
+    return resolve_request_tz(request, pinned_tz=prof.get("timezone", ""), suite_tz=suite_tz)
 
 
 def bundle_response(bundle: dict[str, Any]) -> dict[str, Any]:
@@ -237,7 +254,7 @@ def extra_bootstrap_for_user(
     request: Request | None = None,
 ) -> dict[str, Any]:
     profile = db.get_profile(user["id"])
-    tz = user_tz(request, db, user["id"], profile) if request is not None else (profile.get("timezone") or "UTC")
+    tz = user_tz(request, db, user["id"], profile, user=user) if request is not None else (profile.get("timezone") or "UTC")
     return {
         "profile": {
             **profile,

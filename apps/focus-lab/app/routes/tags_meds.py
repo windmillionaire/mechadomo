@@ -194,6 +194,68 @@ async def extract_medication_from_input(
     }
 
 
+@router.post("/api/medications/import-health")
+def import_medications_from_health(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Non-destructively import active medication regimen items from Health Tracker."""
+    rt = get_runtime(request)
+    hub = rt.bridge_hub
+    if hub is None or "health" not in hub.configured_apps():
+        raise HTTPException(status_code=503, detail="Health Tracker bridge is not configured.")
+
+    res = hub.fetch_one("health", email=user["email"])
+    if not res.get("connected"):
+        raise HTTPException(
+            status_code=502,
+            detail=str(res.get("reason") or "Health Tracker is currently unreachable."),
+        )
+
+    raw_items = (res.get("data") or {}).get("med_regimen") or []
+    existing = rt.db.list_medications(user["id"])
+    existing_names = {str(m.get("name") or "").strip().lower() for m in existing if m.get("name")}
+
+    imported: list[dict[str, Any]] = []
+    skipped: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "").strip()[:80]
+        if not name:
+            continue
+        if name.lower() in existing_names:
+            skipped.append(name)
+            continue
+        kind = str(item.get("kind") or "medication").strip().lower()
+        med_type = "supplement" if kind == "supplement" else "other"
+        dose = str(item.get("dose") or "").strip()[:60]
+        slot = str(item.get("schedule_slot") or "").strip().replace("_", " ").title()
+        raw_notes = str(item.get("notes") or "").strip()
+        note_parts = [p for p in (slot, raw_notes) if p]
+        notes = " · ".join(note_parts)[:300]
+        created = rt.db.create_medication(
+            user["id"],
+            {
+                "name": name,
+                "dose": dose,
+                "med_type": med_type,
+                "notes": notes,
+            },
+        )
+        imported.append(created)
+        existing_names.add(name.lower())
+
+    return {
+        "ok": True,
+        "imported": imported,
+        "imported_count": len(imported),
+        "skipped": skipped,
+        "skipped_count": len(skipped),
+        "medications": rt.db.list_medications(user["id"]),
+    }
+
+
 @router.patch("/api/medications/{med_id}")
 def patch_medication(
     request: Request,

@@ -1,4 +1,4 @@
-/* Picks — Settings Tab: Taste Notes, Rating/Genre Stats, Exports & External Sync Connector */
+/* Picks — Taste Tab: Rating/Genre Stats, Top Creators, Taste Notes & External Sync Connector */
 
 import { showToast } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
@@ -236,12 +236,6 @@ export function wireSettingsEvents() {
     } catch (err) {
       showToast(err.message || "Could not save notes.", { tone: "danger" });
     }
-  });
-  $("export-json-btn").addEventListener("click", () => {
-    window.location.href = "/api/export?format=json";
-  });
-  $("export-csv-btn").addEventListener("click", () => {
-    window.location.href = `/api/export?format=csv&medium=${encodeURIComponent(state.medium)}`;
   });
 
   $("sync-pull-btn").addEventListener("click", () => runSyncPull(false));

@@ -42,6 +42,7 @@ def test_giving_full_19_point_toolbox_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 
@@ -285,3 +286,71 @@ def test_giving_advisor_sse_stream_non_phantom_404_and_usage(tmp_path: Path) -> 
     assert undone.status_code == 200
     assert undone.json()["ok"] is True
     assert all(o["name"] != "GiveDirectly" for o in client.get("/api/orgs").json())
+
+
+def test_giving_unified_settings_and_finance_defaults(tmp_path: Path) -> None:
+    client = _make_client(tmp_path)
+    assert client.get("/api/config").status_code == 404
+    assert client.post("/api/auth/dev-login").status_code == 200
+
+    res = client.get("/api/suite/settings")
+    assert res.status_code == 200
+    data = res.json()
+    schema_keys = [f["key"] for f in data["app"]["schema"]]
+    assert "daf_provider" in schema_keys
+    assert "annual_giving_target_usd" in schema_keys
+    assert "target_pct_of_portfolio" in schema_keys
+    assert "review_cadence_months" in schema_keys
+    assert "sync_suite_tax_rates" in schema_keys
+    assert data["app"]["deep_links"][0]["label"] == "Thesis & Causes"
+    assert any(b["name"] == "portfolio_context" for b in data["bridges"]["consumes"])
+    assert any(b["name"] == "giving_context" for b in data["bridges"]["provides"])
+    assert any(h["filename"] == "custom_parsers.py" for h in data["admin"]["custom_hooks"])
+
+    # Update Suite Finance Defaults and app settings (un-orphaning target_pct_of_portfolio) + Thesis Notes
+    patched_suite = client.patch(
+        "/api/suite/settings",
+        json={
+            "finance_defaults": {
+                "marginal_tax_rate_pct": 45.2,
+                "ltcg_rate_pct": 28.5,
+            }
+        },
+    )
+    assert patched_suite.status_code == 200
+    patched_app = client.patch(
+        "/api/suite/app-settings",
+        json={
+            "values": {
+                "daf_provider": "Fidelity Charitable",
+                "target_pct_of_portfolio": 2.5,
+            },
+            "ai_notes": "Prioritize cost-effective global health grants.",
+        },
+    )
+    assert patched_app.status_code == 200
+    ov = client.get("/api/overview").json()
+    assert ov["settings"]["daf_provider"] == "Fidelity Charitable"
+    assert ov["settings"]["target_pct_of_portfolio"] == 2.5
+    assert ov["settings"]["thesis_notes"] == "Prioritize cost-effective global health grants."
+    assert ov["settings"]["marginal_fed_state_rate_pct"] == 45.2
+    assert ov["settings"]["ltcg_rate_pct"] == 28.5
+    assert ov["settings"]["tax_rates_source"] == "suite"
+
+    # Manual rate override breaks sync cleanly; explicit re-sync restores Suite defaults
+    ov_custom = client.patch("/api/settings", json={"marginal_fed_state_rate_pct": 39.0}).json()
+    assert ov_custom["marginal_fed_state_rate_pct"] == 39.0
+    assert ov_custom["sync_suite_tax_rates"] is False
+    assert ov_custom["tax_rates_source"] == "settings"
+
+    ov_resynced = client.patch("/api/settings", json={"sync_suite_tax_rates": True}).json()
+    assert ov_resynced["marginal_fed_state_rate_pct"] == 45.2
+    assert ov_resynced["sync_suite_tax_rates"] is True
+    assert ov_resynced["tax_rates_source"] == "suite"
+
+    # Portfolio context endpoint & usage endpoint
+    assert client.get("/api/portfolio-context").status_code == 200
+    usage = client.get("/api/usage").json()
+    assert usage["supported"] is True
+    assert usage["app"] is not None
+    assert isinstance(usage["app"]["by_user"], list)

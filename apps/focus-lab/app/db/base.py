@@ -4,7 +4,10 @@ import sqlite3
 from pathlib import Path
 
 from app.db.schema import SCHEMA_SQL
+from toolbox_core.push import build_push_schema_sql
 from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
+
+PUSH_SCHEMA_SQL = build_push_schema_sql("user_email")
 
 
 def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
@@ -39,8 +42,13 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
     ensure_columns(conn, "usage_events", (("est_usd", "REAL NOT NULL DEFAULT 0.0"),))
 
 
+def _migrate_v2_push_tables(conn: sqlite3.Connection) -> None:
+    conn.executescript(PUSH_SCHEMA_SQL)
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "push_reminders_tables", _migrate_v2_push_tables),
 )
 
 
@@ -52,4 +60,8 @@ class FocusDBBase(SQLiteDatabase):
         self._init_db()
 
     def _init_db(self) -> None:
-        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
+        run_migrations(
+            self,
+            MIGRATIONS,
+            baseline_sql=f"{SCHEMA_SQL}\n\n{PUSH_SCHEMA_SQL}",
+        )

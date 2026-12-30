@@ -1,4 +1,4 @@
-"""Reusable UX, autofill-suppression, dark-mode Google Sign-In, and 19-point app contract test helpers."""
+"""Reusable UX, autofill-suppression, dark-mode Google Sign-In, and 20-point app contract test helpers."""
 
 from __future__ import annotations
 
@@ -161,8 +161,10 @@ _CUSTOM_ELEMENT_IMPLICIT_IDS: dict[str, frozenset[str]] = {
             "suite-account-user",
             "suite-logout-btn",
             "suite-shortcuts-btn",
+            "suite-settings-btn",
         }
     ),
+    "tb-settings-modal": frozenset({"tb-settings-dialog", "settings-dialog"}),
     "tb-toast-host": frozenset({"toast-host", "toast-region"}),
     "tb-confirm-dialog": frozenset({"confirm-dialog"}),
     "tb-shortcuts-dialog": frozenset({"shortcuts-dialog"}),
@@ -1250,6 +1252,18 @@ _CORE_HELPER_ROUTES: dict[str, tuple[str, ...]] = {
         "/api/auth/me",
     ),
     "register_advisor_routes": tuple(f"/api/advisor{suffix}" for suffix in _ADVISOR_ROUTE_SUFFIXES),
+    "register_settings_routes": (
+        "/api/suite/settings",
+        "/api/suite/app-settings",
+        "/api/suite/admin/custom-prompt",
+        "/api/usage",
+    ),
+    "register_push_routes": (
+        "/api/push/settings",
+        "/api/push/subscribe",
+        "/api/push/preferences",
+        "/api/push/test",
+    ),
 }
 
 
@@ -1381,6 +1395,14 @@ def _extract_core_helper_routes_from_text(text: str) -> set[str]:
                     continue
                 for suffix in suffixes:
                     routes.add(f"{clean_pref}{suffix}")
+        elif helper == "register_settings_routes":
+            routes.update(_CORE_HELPER_ROUTES["register_settings_routes"])
+            for alias in _eval_ast_str_seq(kw_map.get("usage_aliases"), const_str, const_seq):
+                clean = alias.strip().rstrip("/") or "/"
+                if clean.startswith("/api/"):
+                    routes.add(clean)
+        elif helper == "register_push_routes":
+            routes.update(_CORE_HELPER_ROUTES["register_push_routes"])
 
     return routes
 
@@ -2251,6 +2273,280 @@ def audit_runtime_security_contract(
     return violations
 
 
+_ALLOWED_CONFIG_ROUTES: frozenset[str] = frozenset({"/api/public-config", "/api/admin/config"})
+_INTERNAL_MODEL_CODENAME_RE = re.compile(
+    r"\b(?:(?:gemini[- ]?4[- ]?)?neon|(?:gemini[- ]?)?helium)\b",
+    re.IGNORECASE,
+)
+_USER_FACING_HTML_ATTRS: frozenset[str] = frozenset(
+    {"placeholder", "title", "aria-label", "alt", "label", "data-label"}
+)
+_JS_STRING_LITERAL_RE = re.compile(
+    r"""(?P<import_from>\b(?:import|export)\b[^\n;]*?\bfrom\s*)?"""
+    r"""(?:(?P<dq>"(?:\\.|[^"\\\n])*")|(?P<sq>'(?:\\.|[^'\\\n])*')|(?P<tpl>`(?:\\.|[^`\\])*`))"""
+)
+_JS_TPL_EXPR_RE = re.compile(r"\$\{[^}]*\}")
+_MODEL_TABLE_NAMES: frozenset[str] = frozenset({"ADMIN_MODELS", "MEMBER_MODELS"})
+
+
+class _HtmlCodenameParser(HTMLParser):
+    def __init__(self, filename: str) -> None:
+        super().__init__(convert_charrefs=True)
+        self.filename = filename
+        self.violations: list[str] = []
+        self._in_ignored_tag = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        tag_l = tag.lower()
+        if tag_l in {"script", "style"}:
+            self._in_ignored_tag += 1
+            return
+        line, _ = self.getpos()
+        for attr_name, attr_val in attrs:
+            if not attr_val:
+                continue
+            if attr_name.lower() in _USER_FACING_HTML_ATTRS:
+                m = _INTERNAL_MODEL_CODENAME_RE.search(attr_val)
+                if m:
+                    self.violations.append(
+                        f"{self.filename}:{line} leaked internal model codename {m.group(0)!r} "
+                        f"in <{tag_l} {attr_name}=...>"
+                    )
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() in {"script", "style"} and self._in_ignored_tag > 0:
+            self._in_ignored_tag -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._in_ignored_tag > 0 or not data.strip():
+            return
+        m = _INTERNAL_MODEL_CODENAME_RE.search(data)
+        if m:
+            line, _ = self.getpos()
+            self.violations.append(
+                f"{self.filename}:{line} leaked internal model codename {m.group(0)!r} in HTML text"
+            )
+
+
+def _walk_json_strings(obj: Any, path: str = "") -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    if isinstance(obj, str):
+        out.append((path or "$", obj))
+    elif isinstance(obj, dict):
+        for k, v in obj.items():
+            out.extend(_walk_json_strings(v, f"{path}.{k}" if path else str(k)))
+    elif isinstance(obj, list):
+        for idx, v in enumerate(obj):
+            out.extend(_walk_json_strings(v, f"{path}[{idx}]"))
+    return out
+
+
+def _audit_model_label_table(
+    rel: str,
+    target_name: str,
+    value_node: ast.AST | None,
+    violations: list[str],
+) -> None:
+    if not isinstance(value_node, (ast.Tuple, ast.List)):
+        return
+    for elt in value_node.elts:
+        if isinstance(elt, (ast.Tuple, ast.List)) and len(elt.elts) >= 2:
+            label_node = elt.elts[1]
+            if isinstance(label_node, ast.Constant) and isinstance(label_node.value, str):
+                m = _INTERNAL_MODEL_CODENAME_RE.search(label_node.value)
+                if m:
+                    violations.append(
+                        f"{rel}:{label_node.lineno} {target_name} display label "
+                        f"{label_node.value!r} leaks internal model codename {m.group(0)!r}"
+                    )
+        elif isinstance(elt, ast.Dict):
+            for k_node, v_node in zip(elt.keys, elt.values, strict=False):
+                if (
+                    isinstance(k_node, ast.Constant)
+                    and str(k_node.value or "").lower() in {"label", "name", "title", "description"}
+                    and isinstance(v_node, ast.Constant)
+                    and isinstance(v_node.value, str)
+                ):
+                    m = _INTERNAL_MODEL_CODENAME_RE.search(v_node.value)
+                    if m:
+                        violations.append(
+                            f"{rel}:{v_node.lineno} {target_name} display label "
+                            f"{v_node.value!r} leaks internal model codename {m.group(0)!r}"
+                        )
+
+
+def audit_settings_and_copy_contract(
+    app_dir: Path | str,
+    *,
+    static_dir: Path | None = None,
+) -> list[str]:
+    """Point 20: enforce unified settings wiring, zero ``*/config`` routes, and zero leaked codenames."""
+    app_root = _resolve_app_root(app_dir)
+    resolved_static = static_dir if static_dir is not None else _resolve_static_dir(app_dir)
+    py_dir = app_root / "app"
+    if not py_dir.is_dir():
+        return [f"Missing Python app/ directory in {app_root}"]
+
+    violations: list[str] = []
+    has_register_settings = False
+
+    # 1 & 2c & 3a: Inspect app/**/*.py
+    for _, rel, text, tree in _iter_parsed_py_files(py_dir, app_root):
+        if tree is None:
+            if "register_settings_routes(" in text:
+                has_register_settings = True
+            continue
+
+        const_str, const_seq = _collect_module_str_constants(tree)
+        router_prefixes: dict[str, str] = {}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
+                if _call_helper_name(node.value) == "APIRouter":
+                    pref = ""
+                    for kw in node.value.keywords:
+                        if kw.arg == "prefix":
+                            val = _eval_ast_str(kw.value, const_str)
+                            if val:
+                                pref = val.rstrip("/")
+                    if pref:
+                        for target in node.targets:
+                            if isinstance(target, ast.Name):
+                                router_prefixes[target.id] = pref
+
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                callee = _call_helper_name(node)
+                if callee == "register_settings_routes":
+                    has_register_settings = True
+                elif callee == "register_auth_routes":
+                    for kw in node.keywords:
+                        if kw.arg == "public_config_aliases":
+                            for alias in _eval_ast_str_seq(kw.value, const_str, const_seq):
+                                norm_alias = alias.strip().rstrip("/") or "/"
+                                if (
+                                    norm_alias == "/config" or norm_alias.endswith("/config")
+                                ) and norm_alias not in _ALLOWED_CONFIG_ROUTES:
+                                    violations.append(
+                                        f"{rel}:{node.lineno} forbidden '*/config' route alias "
+                                        f"{norm_alias!r}; use '/api/public-config' or '/api/suite/settings'"
+                                    )
+                elif isinstance(node.func, ast.Attribute) and node.func.attr == "add_api_route":
+                    raw_path = _eval_ast_str(node.args[0], const_str) if node.args else None
+                    if raw_path is None:
+                        for kw in node.keywords:
+                            if kw.arg == "path":
+                                raw_path = _eval_ast_str(kw.value, const_str)
+                    if raw_path:
+                        norm_p = raw_path.strip().rstrip("/") or "/"
+                        if (
+                            norm_p == "/config" or norm_p.endswith("/config")
+                        ) and norm_p not in _ALLOWED_CONFIG_ROUTES:
+                            violations.append(
+                                f"{rel}:{node.lineno} forbidden '*/config' API route {norm_p!r}; "
+                                "use '/api/suite/settings' or '/api/suite/app-settings'"
+                            )
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                for dec in node.decorator_list:
+                    if not (
+                        isinstance(dec, ast.Call)
+                        and isinstance(dec.func, ast.Attribute)
+                        and dec.func.attr in {"get", "post", "put", "patch", "delete", "api_route"}
+                    ):
+                        continue
+                    raw_path = _eval_ast_str(dec.args[0], const_str) if dec.args else None
+                    if raw_path is None:
+                        for kw in dec.keywords:
+                            if kw.arg == "path":
+                                raw_path = _eval_ast_str(kw.value, const_str)
+                    if raw_path is None:
+                        continue
+                    router_var = dec.func.value.id if isinstance(dec.func.value, ast.Name) else ""
+                    pref = router_prefixes.get(router_var, "")
+                    full_path = (
+                        f"{pref}{raw_path}"
+                        if (pref and raw_path.startswith("/"))
+                        else (f"{pref}/{raw_path}" if pref else raw_path)
+                    )
+                    norm_path = full_path.strip().rstrip("/") or "/"
+                    if (
+                        norm_path == "/config" or norm_path.endswith("/config")
+                    ) and norm_path not in _ALLOWED_CONFIG_ROUTES:
+                        violations.append(
+                            f"{rel}:{dec.lineno} forbidden '*/config' API route {norm_path!r}; "
+                            "use '/api/suite/settings' or '/api/suite/app-settings'"
+                        )
+            elif isinstance(node, ast.Assign):
+                for target in node.targets:
+                    if isinstance(target, ast.Name) and target.id in _MODEL_TABLE_NAMES:
+                        _audit_model_label_table(rel, target.id, node.value, violations)
+            elif isinstance(node, ast.AnnAssign):
+                if isinstance(node.target, ast.Name) and node.target.id in _MODEL_TABLE_NAMES:
+                    _audit_model_label_table(rel, node.target.id, node.value, violations)
+
+    if not has_register_settings:
+        violations.append(
+            "Backend app/**/*.py missing register_settings_routes(...) wiring"
+        )
+
+    # 2a, 2b & 3b: Inspect static HTML, manifest.json, and JS
+    has_settings_ui = False
+    if resolved_static.is_dir():
+        for html_file in _iter_static_files(resolved_static, "*.html"):
+            label = _rel_label(html_file, resolved_static)
+            cleaned_html = _strip_html_comments_preserving_lines(
+                html_file.read_text(encoding="utf-8", errors="replace")
+            )
+            if "<tb-settings-modal" in cleaned_html:
+                has_settings_ui = True
+            parser = _HtmlCodenameParser(label)
+            parser.feed(cleaned_html)
+            violations.extend(parser.violations)
+
+        manifest_file = resolved_static / "manifest.json"
+        if manifest_file.is_file():
+            try:
+                manifest_doc = json.loads(manifest_file.read_text(encoding="utf-8"))
+                for key_path, str_val in _walk_json_strings(manifest_doc):
+                    m = _INTERNAL_MODEL_CODENAME_RE.search(str_val)
+                    if m:
+                        violations.append(
+                            f"manifest.json ({key_path}) leaks internal model codename {m.group(0)!r}"
+                        )
+            except (OSError, ValueError):
+                pass
+
+        for js_file in _iter_static_files(resolved_static, "*.js"):
+            label = _rel_label(js_file, resolved_static)
+            cleaned_js = _strip_js_comments_preserving_lines(
+                js_file.read_text(encoding="utf-8", errors="replace")
+            )
+            if "initSettingsModal(" in cleaned_js:
+                has_settings_ui = True
+            for sm in _JS_STRING_LITERAL_RE.finditer(cleaned_js):
+                if sm.group("import_from"):
+                    continue
+                raw_lit = sm.group("dq") or sm.group("sq") or sm.group("tpl") or ""
+                if len(raw_lit) < 2:
+                    continue
+                inner = raw_lit[1:-1]
+                if sm.group("tpl"):
+                    inner = _JS_TPL_EXPR_RE.sub(" ", inner)
+                cm = _INTERNAL_MODEL_CODENAME_RE.search(inner)
+                if cm:
+                    line_no = cleaned_js.count("\n", 0, sm.start()) + 1
+                    violations.append(
+                        f"{label}:{line_no} JS UI string leaks internal model codename {cm.group(0)!r}"
+                    )
+
+    if not has_settings_ui:
+        violations.append(
+            "Static UI missing unified settings modal wiring "
+            "(<tb-settings-modal in static HTML or initSettingsModal( in static JS)"
+        )
+
+    return violations
+
+
 def assert_toolbox_app_contract(
     app_dir: Path | str,
     *,
@@ -2267,6 +2563,7 @@ def assert_toolbox_app_contract(
     strict_advisor_chassis: bool = False,
     strict_multipart_uploads: bool = False,
     strict_runtime_security: bool = False,
+    strict_settings_contract: bool = True,
     app: Any = None,
     client: Any = None,
     ignored_ids: Iterable[str] = (),
@@ -2274,7 +2571,7 @@ def assert_toolbox_app_contract(
     check_dollar_helper: bool = True,
     strict_readonly_copy: bool = False,
 ) -> None:
-    """Assert the full 19-point Personal Toolbox application contract."""
+    """Assert the full 20-point Personal Toolbox application contract."""
     app_root = _resolve_app_root(app_dir)
     static_dir = _resolve_static_dir(app_dir)
     if not static_dir.is_dir():
@@ -2367,6 +2664,10 @@ def assert_toolbox_app_contract(
     # 19. Runtime security (disabled OpenAPI/docs, CSP wiring, optional live ASGI CSP + 404 check)
     if strict_runtime_security:
         violations.extend(audit_runtime_security_contract(app_root, app=app, client=client))
+
+    # 20. Unified settings wiring, zero */config routes, and zero leaked internal model codenames
+    if strict_settings_contract:
+        violations.extend(audit_settings_and_copy_contract(app_root, static_dir=static_dir))
 
     assert not violations, (
         f"[{app_key}] Personal Toolbox contract violations ({len(violations)}):\n- "

@@ -1,3 +1,5 @@
+import { formatModelLabel } from "toolbox-ui";
+
 export const BOOT = JSON.parse(document.getElementById("travel-boot")?.textContent || "{}");
 
 export function initSentry() {
@@ -38,6 +40,7 @@ export const EXTRACTABLE_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
 export const state = {
   me: null,
   suite: null,
+  suitePrefs: null,
   trips: [],
   activeTripId: "",
   tripDetail: null,
@@ -110,9 +113,19 @@ export function syncUrlHash({ replace = true } = {}) {
 
 // ── Shared Value & File Helpers ─────────────────────────────────────────
 
+export function getDefaultHomeOrigin() {
+  return String(state.suitePrefs?.home_city || "").trim();
+}
+
+export function getDefaultCurrency() {
+  const raw = String(state.suitePrefs?.default_currency || "USD").trim().toUpperCase();
+  return /^[A-Z]{3}$/.test(raw) ? raw : "USD";
+}
+
 export function setCurrencySelectValue(sel, currencyCode) {
   if (!sel) return;
-  const code = String(currencyCode || "USD").trim().toUpperCase().slice(0, 8) || "USD";
+  const fallback = getDefaultCurrency();
+  const code = String(currencyCode || fallback).trim().toUpperCase().slice(0, 8) || fallback;
   if (!Array.from(sel.options).some((o) => o.value === code)) {
     sel.append(new Option(code, code));
   }
@@ -122,7 +135,7 @@ export function setCurrencySelectValue(sel, currencyCode) {
 export function modelLabelFor(modelId) {
   if (!modelId) return "";
   const hit = (state.me?.available_models || []).find((m) => m.id === modelId);
-  return hit ? hit.label : modelId;
+  return hit ? hit.label : formatModelLabel(modelId);
 }
 
 export function formatCompactTokens(n) {

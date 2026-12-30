@@ -4,7 +4,7 @@ import { makeUiIcon, showToast, tbIcon } from "toolbox-ui";
 import { renderMiniSparkline } from "../../charts.js";
 import { openAdvisorWithPrompt } from "../advisor.js";
 import { apiJson, loadAllData, scheduleUndoableDelete } from "../api.js";
-import { $, detectClientTimezone, localIsoDate, setText } from "../dom.js";
+import { $, localIsoDate, setText } from "../dom.js";
 import {
   currentProfile,
   formatLabFlagLabel,
@@ -672,10 +672,9 @@ export function renderMedsLabsProfile(prof) {
   // Dirty-guard Profile fields so background refreshes never clobber unsaved user edits
   if (state.profileDirty) return;
 
-  const units = prof.units || "us";
+  const units = state.suitePrefs?.units || prof.units || "us";
   $("prof-age").value = prof.age ?? "";
   $("prof-sex").value = prof.sex ?? "";
-  $("prof-units").value = units;
   updateProfileUnitLabels(units);
   $("prof-height").value =
     prof.height_in != null
@@ -683,25 +682,6 @@ export function renderMedsLabsProfile(prof) {
         ? (Number(prof.height_in) * CM_PER_IN).toFixed(1)
         : prof.height_in
       : "";
-  const pinnedTz = (prof.timezone || "").trim();
-  const deviceTz = detectClientTimezone();
-  $("prof-tz").value = pinnedTz;
-  $("prof-tz").placeholder = deviceTz ? `Auto (${deviceTz})` : "Auto (device timezone)";
-  const tzHint = $("prof-tz-hint");
-  if (tzHint) {
-    if (!pinnedTz) {
-      tzHint.textContent = deviceTz
-        ? `Following device timezone automatically (${deviceTz}).`
-        : "Following device timezone automatically.";
-      tzHint.className = "muted";
-    } else if (deviceTz && pinnedTz !== deviceTz) {
-      tzHint.textContent = `Pinned to ${pinnedTz} (device: ${deviceTz}). Select Auto to follow device.`;
-      tzHint.className = "text-warm";
-    } else {
-      tzHint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;
-      tzHint.className = "muted";
-    }
-  }
   $("prof-target-weight").value =
     prof.target_weight_lb != null
       ? units === "metric"
@@ -712,7 +692,6 @@ export function renderMedsLabsProfile(prof) {
   $("prof-target-bp").value = prof.target_bp_sys ?? 120;
   $("prof-target-bp-dia").value = prof.target_bp_dia ?? 80;
   $("prof-goals").value = prof.goals_text || "";
-  $("prof-notes").value = prof.health_notes || "";
   $("prof-doc-q").value = (prof.doctor_questions || []).join("\n");
 }
 
@@ -935,7 +914,7 @@ export function renderDoctorSummary(doc) {
   } else {
     const emptyQ = document.createElement("p");
     emptyQ.className = "muted tiny";
-    emptyQ.textContent = "None queued yet — add questions in Settings or via the AI Advisor.";
+    emptyQ.textContent = "None queued yet — add questions in Profile or via the AI Advisor.";
     qSec.append(emptyQ);
   }
   host.append(qSec);

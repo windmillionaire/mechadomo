@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import UTC, datetime
 from typing import Any
 
 from app.db.ledger import LedgerMixin
@@ -51,6 +52,33 @@ class AdvisorMixin(AdvisorStoreMixin, LedgerMixin):
         out = super().get_monthly_usage(owner, month_key=month_key)
         out["month_key"] = out["month"]
         return out
+
+    def monthly_usage_by_user(self, month_key: str | None = None) -> list[dict[str, Any]]:
+        month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT COALESCE(NULLIF(u.email, ''), l.user_id) AS email,
+                       COALESCE(SUM(l.input_tokens + l.output_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(l.cost_usd), 0.0) AS cost_usd,
+                       COUNT(*) AS calls
+                FROM usage_ledger l
+                LEFT JOIN users u ON u.id = l.user_id
+                WHERE l.month_key = ?
+                GROUP BY COALESCE(NULLIF(u.email, ''), l.user_id)
+                ORDER BY total_tokens DESC, email ASC
+                """,
+                (month,),
+            ).fetchall()
+        return [
+            {
+                "email": str(r["email"] or ""),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": round(float(r["cost_usd"] or 0.0), 6),
+                "calls": int(r["calls"] or 0),
+            }
+            for r in rows
+        ]
 
     # ── Legacy route/test aliases ────────────────────────────────────────────
 

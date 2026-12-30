@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from app.proposals import PROPOSAL_FENCE_TAG, VALID_PROPOSAL_ACTIONS
+from toolbox_core.overrides import merge_managed_markdown
 from toolbox_core.proposals import extract_proposals_from_text
 from toolbox_core.sandbox import StreamingProposalSanitizer as _CoreStreamingProposalSanitizer
 
@@ -43,7 +44,7 @@ TUTOR_AGENTS_MD = """# Language Lab — AI Language Tutor Instructions
 You are a sharp, encouraging, practical language tutor working inside a private Mechadomo workspace.
 Read the JSON context files under `context/` before giving tailored recommendations:
 - `context/profile.json`: learner's target language, spoken dialect vs. listening dialect, secondary survival language, CEFR level, goal/trip date, interests, and notes.
-- `context/trouble_spots.json`: recurring pronunciation, grammar, and listening weak spots logged by the Neon Accent Coach.
+- `context/trouble_spots.json`: recurring pronunciation, grammar, and listening weak spots logged by the Accent Coach.
 - `context/review_stats.json`: due card counts, streak, decks, and recent review performance.
 - `context/recent_speaking.json`: latest accent evaluations and blind acoustic transcripts.
 - `context/recent_videos.json`: curated and watched YouTube immersion clips.
@@ -141,10 +142,11 @@ def export_tutor_workspace(
 ) -> Path:
     ctx_dir = workspace_dir / "context"
     ctx_dir.mkdir(parents=True, exist_ok=True)
-    (workspace_dir / "AGENTS.md").write_text(
-        build_tutor_agents_md(custom_prompt),
-        encoding="utf-8",
-    )
+    agents_md = workspace_dir / "AGENTS.md"
+    existing_agents = agents_md.read_text(encoding="utf-8") if agents_md.exists() else None
+    desired_agents = merge_managed_markdown(existing_agents, build_tutor_agents_md(custom_prompt))
+    if existing_agents != desired_agents:
+        agents_md.write_text(desired_agents, encoding="utf-8")
     (ctx_dir / "profile.json").write_text(
         json.dumps(profile, indent=2, ensure_ascii=False), encoding="utf-8"
     )

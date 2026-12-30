@@ -58,11 +58,13 @@ def test_tutor_streaming_zero_leak_and_proposal_apply_plus_placement_and_export(
     ).json()
     assert pl["profile"]["cefr_level"] == "B1"
 
-    # Export JSON & CSV + Admin usage
+    # Export JSON & CSV + standardized Admin usage alias
     assert client.get("/api/export?format=json").status_code == 200
     assert "deck,card_type,front" in client.get("/api/export?format=csv").text
     usage = client.get("/api/admin/usage").json()
-    assert usage["calls"] >= 2
+    assert usage["supported"] is True
+    assert usage["me"]["calls"] >= 2
+    assert sum(row["calls"] for row in usage["app"]["by_user"]) >= 2
 
 
 def test_proposal_batch_apply_dismiss_and_10s_compensating_undo(tmp_path: Path) -> None:

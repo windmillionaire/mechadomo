@@ -50,7 +50,6 @@ export function renderOverview() {
     state.grants.length > 0 ||
     state.contributions.length > 0;
   $("empty-state-card").hidden = hasAny || !ov.can_seed_sample;
-  $("settings-seed-sample-btn").disabled = !ov.can_seed_sample;
 
   const grid = $("kpi-grid");
   grid.replaceChildren();
@@ -106,7 +105,7 @@ export function renderOverview() {
 
   $("cause-alloc-sub").textContent =
     ov.target_pct_sum && Math.abs(ov.target_pct_sum - 100) > 0.5
-      ? `Cause targets currently sum to ${ov.target_pct_sum.toFixed(1)}% (adjust in Thesis & Settings).`
+      ? `Cause targets currently sum to ${ov.target_pct_sum.toFixed(1)}% (adjust in Thesis & Causes).`
       : "Vertical ticks mark target weights.";
 
   renderCauseAllocationBars($("cause-bars-host"), ov.cause_allocation, (causeId) => {

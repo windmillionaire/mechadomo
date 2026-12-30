@@ -4,7 +4,7 @@ import { closeDialog, initShortcutsDialog, showToast } from "toolbox-ui";
 import { initAdvisorControllers, renderAdvisorQuickChips } from "./advisor.js";
 import { api, refreshDecisions, setCurrentBundle } from "./api.js";
 import { onAuthenticated, signOut } from "./auth.js";
-import { $, getClientTz } from "./dom.js";
+import { $ } from "./dom.js";
 import { initNewDecisionDialog, openNewDecisionDialog, renderPairwiseStep } from "./modals/dialogs.js";
 import { state } from "./state.js";
 import { renderCalibrationTab, renderDecisionsList } from "./views/list_calibration.js";
@@ -26,8 +26,9 @@ export function bindEvents() {
     appShell: $("app-shell"),
     shortcuts: [
       { description: "Toggle AI Adviser", keys: ["Ctrl/Cmd", ".", "or", "a"] },
-      { description: "Switch tabs (Workbench / Decisions / Calibration / Settings)", keys: ["1", "2", "3", "4"] },
+      { description: "Switch tabs (Workbench / Decisions / Calibration)", keys: ["1", "2", "3"] },
       { description: "New Decision (Autofill / Manual)", keys: ["n"] },
+      { description: "Open Settings", keys: [","] },
       { description: "Show keyboard shortcuts", keys: ["?"] },
       { description: "Close dialog / drawer", keys: ["Esc"] },
     ],
@@ -35,16 +36,6 @@ export function bindEvents() {
 
   const suiteMenu = $("suite-menu");
   if (suiteMenu) {
-    suiteMenu.setUtilities([
-      {
-        id: "suite-export-btn",
-        label: "Export JSON",
-        icon: "download",
-        onClick: () => {
-          window.location.href = "/api/export?format=json";
-        },
-      },
-    ]);
     suiteMenu.addEventListener("tb-shortcuts", () => _shortcutsCtrl?.open());
     suiteMenu.addEventListener("tb-logout", () => signOut());
   }
@@ -246,37 +237,7 @@ export function bindEvents() {
     }
   });
 
-  // Settings form
-  $("detect-tz-btn").addEventListener("click", () => {
-    $("settings-timezone").value = getClientTz();
-  });
-  $("settings-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      const data = await api("/api/profile", {
-        method: "PATCH",
-        body: {
-          default_mode: $("settings-default-mode").value,
-          timezone: $("settings-timezone").value.trim(),
-          notes: $("settings-notes").value.trim(),
-        },
-      });
-      state.profile = data.profile;
-      state.startMode = data.profile.default_mode || "guided";
-      for (const b of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-start-mode]"))) {
-        b.setAttribute("aria-pressed", String(b.dataset.startMode === state.startMode));
-      }
-      renderTemplatesGrid();
-      $("settings-saved-msg").textContent = "Saved.";
-      window.setTimeout(() => {
-        $("settings-saved-msg").textContent = "";
-      }, 2000);
-    } catch (err) {
-      showToast(err.message || "Could not save preferences.");
-    }
-  });
-
-  // Global keyboard shortcuts (guarded — advisor a / Cmd+. and ? handled by shared controllers)
+  // Global keyboard shortcuts (guarded — advisor a / Cmd+., Settings ,, and ? handled by shared controllers)
   document.addEventListener("keydown", (e) => {
     const appShell = $("app-shell");
     if (appShell?.hidden) return;
@@ -293,8 +254,6 @@ export function bindEvents() {
       setActiveTab("list");
     } else if (e.key === "3") {
       setActiveTab("journal");
-    } else if (e.key === "4") {
-      setActiveTab("settings");
     } else if (e.key === "n") {
       e.preventDefault();
       openNewDecisionDialog({ mode: "autofill" });

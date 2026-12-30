@@ -15,9 +15,12 @@ from app.config import Settings
 from app.db import FocusDB
 from app.extractor import MAX_EXTRACT_BYTES
 from toolbox_core.auth import TokenSigner
+from toolbox_core.bridges import BridgeHub
 from toolbox_core.config import check_usage_budget
 from toolbox_core.gemini_extract import resolve_media_mime
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.push import PushBackgroundDispatcher, resolve_push_dispatcher
 from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import parse_multipart_or_json
 
@@ -34,6 +37,10 @@ class AppRuntime:
     proposal_registry: ProposalRegistry
     coach: Any
     extractor: Any
+    suite_prefs_db: SuitePrefsDB | None = None
+    push_client: Any = None
+    push_dispatcher: PushBackgroundDispatcher | None = None
+    bridge_hub: BridgeHub | None = None
 
 
 def get_runtime(request: Request) -> AppRuntime:
@@ -60,9 +67,36 @@ def user_tz(
     request: Request,
     uid: str,
     profile: dict[str, Any] | None = None,
+    *,
+    user: dict[str, Any] | None = None,
 ) -> str:
     prof = profile if profile is not None else rt.db.get_profile(uid)
-    return resolve_request_tz(request, pinned_tz=prof.get("timezone"))
+    suite_tz: str | None = None
+    if rt.suite_prefs_db is not None:
+        email = str(user.get("email") or "").strip().lower() if isinstance(user, dict) else ""
+        if not email:
+            u_row = rt.db.get_user(uid)
+            email = str(u_row.get("email") or "").strip().lower() if u_row else ""
+        if email:
+            suite_tz = effective_suite_tz(rt.suite_prefs_db.get_prefs(email))
+    return resolve_request_tz(request, pinned_tz=prof.get("timezone"), suite_tz=suite_tz)
+
+
+def fire_focus_push_mark_done(
+    rt: AppRuntime,
+    user_email: str,
+    local_date: str,
+    *,
+    slot: str = "evening",
+) -> None:
+    push = rt.push_client
+    if push is None or not getattr(push, "configured", False):
+        return
+    clean_email = str(user_email or "").strip().lower()
+    if not clean_email:
+        return
+    dispatcher = resolve_push_dispatcher(push, rt.push_dispatcher)
+    dispatcher.submit_mark_done(push, clean_email, slot, local_date)
 
 
 def check_usage_limits(rt: AppRuntime, user: dict[str, Any], auth_mode: str) -> None:

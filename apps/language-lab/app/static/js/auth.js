@@ -2,6 +2,7 @@ import {
   fetchBootstrap,
   flushPendingUndoCommits,
   initGoogleSignIn,
+  initToolboxTimezone,
   purgeOnSignOut,
   showToast,
 } from "toolbox-ui";
@@ -48,6 +49,7 @@ export function ensureGoogleSignIn() {
 export function showAuthGate() {
   flushPendingUndoCommits({ keepalive: true });
   state.user = null;
+  state.suitePrefs = null;
   reviewQueue.setUserScope(state.user?.id);
   state.suite = null;
   $("app-shell").hidden = true;
@@ -92,7 +94,7 @@ export function syncProfileChrome() {
     $("kpi-goal-value").textContent = p.cefr_level || "A2";
   }
 
-  const mode = state.user?.accent_mode === "fast" ? "fast" : "neon";
+  const mode = state.user?.accent_mode === "fast" ? "fast" : "deep";
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("#speak-mode-toggle button[data-accent-mode]")).forEach((btn) => {
     btn.setAttribute("aria-pressed", String(btn.dataset.accentMode === mode));
   });
@@ -112,27 +114,26 @@ export function syncProfileChrome() {
     opt.selected = prof.id === p.id;
     sel.append(opt);
   }
-
-  $("open-usage-btn").hidden = state.user?.role !== "admin";
 }
 
 export async function setAccentMode(targetMode) {
-  const next = targetMode === "fast" ? "fast" : "neon";
-  if ((state.user?.accent_mode === "fast" ? "fast" : "neon") === next) return;
+  const next = targetMode === "fast" ? "fast" : "deep";
+  if ((state.user?.accent_mode === "fast" ? "fast" : "deep") === next) return;
   try {
     const res = await apiJson("/api/preferences", {
       method: "PATCH",
       body: JSON.stringify({ accent_mode: next }),
     });
-    if (state.user) state.user.accent_mode = res.accent_mode;
+    const normalized = res.accent_mode === "fast" ? "fast" : "deep";
+    if (state.user) state.user.accent_mode = normalized;
     syncProfileChrome();
     if (state.activeTab === "review" && !state.recorder) {
       actions.renderReviewTab?.();
     }
     showToast(
-      res.accent_mode === "fast"
-        ? "Switched to Fast Helium (~1s flashcard checks)."
-        : "Switched to Two-Pass Gemini Neon (deep accent coaching).",
+      normalized === "fast"
+        ? "Switched to Fast (~1s flashcard checks)."
+        : "Switched to Detailed 2-Pass (deep accent coaching).",
       { tone: "accent" },
     );
   } catch (err) {
@@ -141,7 +142,7 @@ export async function setAccentMode(targetMode) {
 }
 
 export function toggleAccentMode() {
-  const next = state.user?.accent_mode === "fast" ? "neon" : "fast";
+  const next = state.user?.accent_mode === "fast" ? "deep" : "fast";
   return setAccentMode(next);
 }
 
@@ -160,6 +161,11 @@ export async function bootAuthenticated() {
 
   const raw = boot.raw || {};
   state.user = boot.user;
+  if (state.user) {
+    state.user.accent_mode = state.user.accent_mode === "fast" ? "fast" : "deep";
+  }
+  state.suitePrefs = raw.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs ?? undefined);
   reviewQueue.setUserScope(state.user?.id);
   await reviewQueue.claimUnowned(state.user.email);
   state.profile = raw.profile || null;

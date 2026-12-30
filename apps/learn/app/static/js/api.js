@@ -1,10 +1,11 @@
 /* Learn — Authenticated JSON API Fetch Wrapper */
 
+import { getTimezoneHeaders } from "toolbox-ui";
 import { setOfflineBanner } from "./offline.js";
 import { appHooks, state } from "./state.js";
 
 export async function apiJson(path, options = {}) {
-  const headers = { ...options.headers };
+  const headers = { ...getTimezoneHeaders(state.suitePrefs ?? undefined), ...options.headers };
   let body = options.body;
   if (body && typeof body === "object" && !(body instanceof FormData)) {
     headers["Content-Type"] = "application/json";

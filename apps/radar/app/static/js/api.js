@@ -1,5 +1,6 @@
 /* Radar — JSON Fetch Wrapper & Shared Data Loaders */
 
+import { getTimezoneHeaders } from "toolbox-ui";
 import { localTodayIso } from "./dates.js";
 import { appHooks, state } from "./state.js";
 
@@ -7,7 +8,11 @@ export async function apiJson(path, options = {}) {
   /** @type {RequestInit} */
   const opts = {
     credentials: "same-origin",
-    headers: { "Content-Type": "application/json", ...options.headers },
+    headers: {
+      "Content-Type": "application/json",
+      ...getTimezoneHeaders(state.suitePrefs),
+      ...options.headers,
+    },
     ...options,
   };
   const res = await fetch(path, opts);

@@ -6,16 +6,18 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
+from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.tz import today_iso_in_tz
 
 from app.config import Settings
 from app.db import VALID_MEDIA, PicksDB
 from app.prompts import write_workspace_context
 from app.proposals import PicksProposalContext
-from app.routes.deps import get_monthly_usage_for_budget, record_ai_usage
+from app.routes.deps import get_monthly_usage_for_budget, record_ai_usage, resolve_picks_tz
 from app.sync_hooks import ExternalSyncManager
 
 
@@ -28,6 +30,7 @@ def register_picks_advisor_routes(
     runner: ToolboxAgentRunner,
     proposal_registry: ProposalRegistry,
     get_current_user_dep: Callable[..., Any],
+    suite_prefs_db: SuitePrefsDB | None = None,
 ) -> APIRouter:
     """Register Picks' AI Curator thread, SSE stream, and proposal routes via ``register_advisor_routes``."""
 
@@ -36,6 +39,7 @@ def register_picks_advisor_routes(
         body: Any,
         workspace_dir: Path,
         thread: dict[str, Any] | None,
+        request: Request | None = None,
     ) -> TurnPrepResult:
         raw_medium = str(getattr(body, "medium", "") or "").strip().lower()
         thread_medium = str((thread or {}).get("medium") or "book").strip().lower()
@@ -47,12 +51,15 @@ def register_picks_advisor_routes(
         taste_summary = db.compute_taste_summary(user["email"], medium)
         raw_trail_id = str(getattr(body, "trail_id", "") or "").strip()
         active_trail = db.get_trail(user["email"], raw_trail_id) if raw_trail_id else None
+        tz_name = resolve_picks_tz(request, user, suite_prefs_db)
         write_workspace_context(
             workspace_dir,
             data_dir=cfg.data_dir,
             medium=medium,
             taste_summary=taste_summary,
             active_trail=active_trail,
+            today_iso=today_iso_in_tz(tz_name),
+            timezone=tz_name,
         )
         active_tab = str(getattr(body, "active_tab", "") or "").strip() or "explore"
         return TurnPrepResult(active_tab=active_tab)
@@ -94,4 +101,5 @@ def register_picks_advisor_routes(
         default_thread_title="Curator Chat",
         get_monthly_usage=lambda email: get_monthly_usage_for_budget(db, email),
         record_usage=_record_advisor_usage,
+        suite_prefs_db=suite_prefs_db,
     )

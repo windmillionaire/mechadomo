@@ -10,11 +10,14 @@ from typing import Any
 from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import JSONResponse
 
+from app.portfolio_bridge import fetch_portfolio_context
 from app.routes.deps import (
     build_user_overview,
     get_current_user,
     get_db,
     get_settings,
+    request_tz,
+    resolve_effective_user_settings,
 )
 from app.routes.schemas import (
     CauseCreateRequest,
@@ -23,6 +26,8 @@ from app.routes.schemas import (
     SettingsUpdateRequest,
 )
 from toolbox_core.csv_safe import sanitize_csv_row
+from toolbox_core.preferences import SuitePrefsDB
+from toolbox_core.tz import today_in_tz
 
 _OPTIONAL_CLEAR_BODY = Body(default=None)
 
@@ -41,6 +46,8 @@ def api_overview(
 ) -> dict[str, Any]:
     cfg = get_settings(request)
     db = get_db(request)
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    ref_today = today_in_tz(request_tz(request, user))
     ov, _ = build_user_overview(
         cfg,
         db,
@@ -50,8 +57,9 @@ def api_overview(
         channel=channel,
         custom_from=custom_from,
         custom_to=custom_to,
+        reference_date=ref_today,
+        suite_prefs_db=prefs_db,
     )
-    ov["settings"] = db.get_user_settings(user["id"])
     ov["causes"] = db.list_causes(user["id"])
     ov["checkpoints"] = db.list_daf_checkpoints(user["id"])[:10]
     ov["slates"] = db.list_slates(user["id"])
@@ -60,13 +68,61 @@ def api_overview(
     return ov
 
 
+@router.get("/api/portfolio-context")
+def api_portfolio_context(
+    request: Request,
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    cfg = get_settings(request)
+    ctx = fetch_portfolio_context(cfg, user["email"])
+    return {"portfolio": ctx, "ok": bool(ctx.get("ok") and ctx.get("found"))}
+
+
 @router.patch("/api/settings")
 def api_update_settings(
     request: Request,
     body: SettingsUpdateRequest,
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
-    return get_db(request).update_user_settings(user["id"], body.model_dump(exclude_none=True))
+    db = get_db(request)
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    updates = body.model_dump(exclude_none=True)
+    sync_flag = updates.pop("sync_suite_tax_rates", None)
+    email = str(user.get("email") or "").strip().lower()
+
+    if isinstance(prefs_db, SuitePrefsDB) and email:
+        fin = prefs_db.get_prefs(email).get("finance_defaults") or {}
+        if sync_flag is not None:
+            enabled = bool(sync_flag)
+            prefs_db.update_app_override(email, "giving", values={"sync_suite_tax_rates": enabled})
+            if enabled:
+                if "marginal_fed_state_rate_pct" not in updates and fin.get("marginal_tax_rate_pct") is not None:
+                    updates["marginal_fed_state_rate_pct"] = float(fin["marginal_tax_rate_pct"])
+                if "ltcg_rate_pct" not in updates and fin.get("ltcg_rate_pct") is not None:
+                    updates["ltcg_rate_pct"] = float(fin["ltcg_rate_pct"])
+        elif "marginal_fed_state_rate_pct" in updates or "ltcg_rate_pct" in updates:
+            # Manual tax-rate override disables automatic Suite rate sync when diverging
+            suite_marg = fin.get("marginal_tax_rate_pct")
+            suite_ltcg = fin.get("ltcg_rate_pct")
+            diverged = False
+            if (
+                "marginal_fed_state_rate_pct" in updates
+                and suite_marg is not None
+                and abs(float(updates["marginal_fed_state_rate_pct"]) - float(suite_marg)) > 0.01
+            ):
+                diverged = True
+            if (
+                "ltcg_rate_pct" in updates
+                and suite_ltcg is not None
+                and abs(float(updates["ltcg_rate_pct"]) - float(suite_ltcg)) > 0.01
+            ):
+                diverged = True
+            if diverged:
+                prefs_db.update_app_override(email, "giving", values={"sync_suite_tax_rates": False})
+
+    raw = db.update_user_settings(user["id"], updates)
+    effective, _ = resolve_effective_user_settings(raw, suite_prefs_db=prefs_db, user_email=email)
+    return effective
 
 
 @router.post("/api/sample/seed")

@@ -58,6 +58,11 @@
         shellTimeoutMs: 2800,
         apiTimeoutMs: 3200,
         autoSkipWaiting: false,
+        enablePush: false,
+        pushDefaultTitle: "",
+        pushDefaultUrl: "/",
+        pushDefaultBadge: "/icon.svg",
+        pushDefaultTag: "",
         extraFetchHandler: null,
         onPushSubscriptionChange: null,
       },
@@ -124,9 +129,159 @@
       }
     });
 
+    if (cfg.enablePush === true) {
+      globalScope.addEventListener("push", function onPush(/** @type {PushEvent} */ event) {
+        const defaultTitle = String(cfg.pushDefaultTitle || cfg.appKey || "Mechadomo");
+        const defaultUrl = String(cfg.pushDefaultUrl || "/");
+        const defaultBadge = String(cfg.pushDefaultBadge || "/icon.svg");
+        const defaultTag = String(
+          cfg.pushDefaultTag || (cfg.appKey ? String(cfg.appKey) + "-reminder" : "toolbox-reminder"),
+        );
+
+        let data = {
+          title: defaultTitle,
+          body: "",
+          url: defaultUrl,
+          tag: defaultTag,
+          badge: defaultBadge,
+          rule_id: "",
+        };
+
+        if (event && event.data) {
+          try {
+            const parsed = event.data.json();
+            if (parsed && typeof parsed === "object") {
+              data = Object.assign({}, data, parsed);
+            }
+          } catch {
+            try {
+              const txt = event.data.text();
+              if (txt) data.body = txt;
+            } catch {
+              // keep defaults
+            }
+          }
+        }
+
+        const options = {
+          body: String(data.body || ""),
+          badge: String(data.badge || defaultBadge),
+          tag: String(data.tag || defaultTag),
+          renotify: true,
+          data: {
+            url: String(data.url || defaultUrl),
+            rule_id: String(data.rule_id || ""),
+          },
+        };
+        if (data.icon) {
+          options.icon = String(data.icon);
+        }
+
+        event.waitUntil(
+          globalScope.registration.showNotification(String(data.title || defaultTitle), options),
+        );
+      });
+
+      globalScope.addEventListener(
+        "notificationclick",
+        function onNotificationClick(/** @type {NotificationEvent} */ event) {
+          event.notification.close();
+          const notifData = event.notification && event.notification.data;
+          const rawUrl = (notifData && notifData.url) || String(cfg.pushDefaultUrl || "/");
+          const targetUrl = new URL(rawUrl, globalScope.location.origin).href;
+          const wantsCheckin = String(rawUrl).indexOf("checkin=1") !== -1;
+
+          event.waitUntil(
+            (async function focusOrOpenWindow() {
+              const windowClients = await globalScope.clients.matchAll({
+                type: "window",
+                includeUncontrolled: true,
+              });
+              for (let i = 0; i < windowClients.length; i += 1) {
+                const client = windowClients[i];
+                if (
+                  client &&
+                  typeof client.url === "string" &&
+                  client.url.startsWith(globalScope.location.origin)
+                ) {
+                  try {
+                    await client.focus();
+                    client.postMessage({
+                      type: wantsCheckin ? "OPEN_DAILY_CHECKIN" : "OPEN_URL",
+                      url: targetUrl,
+                    });
+                    return;
+                  } catch {
+                    // Fall through to openWindow
+                  }
+                }
+              }
+              if (globalScope.clients.openWindow) {
+                await globalScope.clients.openWindow(targetUrl);
+              }
+            })(),
+          );
+        },
+      );
+    }
+
     globalScope.addEventListener("pushsubscriptionchange", function onPushSubChange(/** @type {PushSubscriptionChangeEvent} */ event) {
       if (typeof cfg.onPushSubscriptionChange === "function") {
         event.waitUntil(Promise.resolve(cfg.onPushSubscriptionChange(event)));
+        return;
+      }
+      if (cfg.enablePush === true) {
+        event.waitUntil(
+          (async function autoResubscribeAndNotify() {
+            let newEndpoint = "";
+            try {
+              let sub = event.newSubscription || null;
+              if (!sub) {
+                const appServerKey =
+                  event.oldSubscription &&
+                  event.oldSubscription.options &&
+                  event.oldSubscription.options.applicationServerKey;
+                if (appServerKey && globalScope.registration && globalScope.registration.pushManager) {
+                  sub = await globalScope.registration.pushManager.subscribe({
+                    userVisibleOnly: true,
+                    applicationServerKey: appServerKey,
+                  });
+                }
+              }
+              if (sub && typeof sub.toJSON === "function") {
+                const json = sub.toJSON();
+                if (json && json.endpoint && json.keys && json.keys.p256dh && json.keys.auth) {
+                  newEndpoint = String(json.endpoint);
+                  await fetch("/api/push/subscribe", {
+                    method: "POST",
+                    credentials: "include",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      endpoint: json.endpoint,
+                      p256dh: json.keys.p256dh,
+                      auth: json.keys.auth,
+                      device_label: "PWA (auto-refreshed)",
+                    }),
+                  });
+                }
+              }
+            } catch {
+              // App will also self-heal on next open
+            }
+            const clients = await globalScope.clients.matchAll({
+              type: "window",
+              includeUncontrolled: true,
+            });
+            clients.forEach(function postToClient(client) {
+              client.postMessage({
+                type: "TOOLBOX_PUSH_SUBSCRIPTION_CHANGED",
+                oldEndpoint: event.oldSubscription ? event.oldSubscription.endpoint : "",
+                newEndpoint:
+                  newEndpoint || (event.newSubscription ? event.newSubscription.endpoint : ""),
+              });
+            });
+          })(),
+        );
         return;
       }
       event.waitUntil(

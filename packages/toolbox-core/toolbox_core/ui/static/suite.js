@@ -46,6 +46,8 @@ import { safeHttpUrl } from "./url.js";
  * @typedef {object} SuiteSwitcherOptions
  * @property {HTMLElement | null} [button]
  * @property {HTMLElement | null} [popover]
+ * @property {boolean} [showSettings]
+ * @property {(() => void) | null} [onSettings]
  * @property {(() => void) | null} [onShortcuts]
  * @property {(() => void) | null} [onLogout]
  * @property {SuiteUtility[]} [extraUtilities]
@@ -176,6 +178,8 @@ function safeHref(raw, allowRelative = false) {
 export function initSuiteSwitcher({
   button = null,
   popover = null,
+  showSettings = true,
+  onSettings = null,
   onShortcuts = null,
   onLogout = null,
   extraUtilities = [],
@@ -314,7 +318,7 @@ export function initSuiteSwitcher({
         const hubLabel = document.createElement("span");
         hubLabel.textContent = "Wake Hub";
         hubMain.append(hubLabel);
-        hubLink.append(hubMain, tbIcon("external", "sm"));
+        hubLink.append(hubMain, tbIcon("external", 14));
         sec.append(hubLink);
 
         if (isAdmin) {
@@ -326,7 +330,7 @@ export function initSuiteSwitcher({
           const alLabel = document.createElement("span");
           alLabel.textContent = "Manage Allowlists";
           alMain.append(alLabel);
-          alLink.append(alMain, tbIcon("external", "sm"));
+          alLink.append(alMain, tbIcon("external", 14));
           sec.append(alLink);
         }
       }
@@ -334,9 +338,34 @@ export function initSuiteSwitcher({
       frag.append(sec);
     }
 
-    // 2. Utilities (extra app actions + Keyboard Shortcuts)
+    // 2. Utilities (built-in Settings row + extra app actions + Keyboard Shortcuts)
     const utilsSec = document.createElement("div");
     utilsSec.className = "suite-section suite-utils";
+
+    const hasCustomSettings = extraUtilities.some((u) => u && u.id === "suite-settings-btn");
+    if (showSettings && !hasCustomSettings) {
+      const settingsBtn = document.createElement("button");
+      settingsBtn.type = "button";
+      settingsBtn.id = "suite-settings-btn";
+      settingsBtn.className = "suite-row";
+      const stMain = document.createElement("span");
+      stMain.className = "suite-row-main";
+      const stLabel = document.createElement("span");
+      stLabel.textContent = "Settings";
+      stMain.append(tbIcon("settings", "md"), stLabel);
+      const stKbd = document.createElement("kbd");
+      stKbd.textContent = ",";
+      settingsBtn.append(stMain, stKbd);
+      settingsBtn.addEventListener("click", () => {
+        hidePopoverSafe(popover);
+        if (typeof onSettings === "function") {
+          onSettings();
+        } else {
+          popover.dispatchEvent(new CustomEvent("tb-settings", { bubbles: true }));
+        }
+      });
+      utilsSec.append(settingsBtn);
+    }
 
     for (const util of extraUtilities) {
       if (!util || !util.label) continue;
@@ -346,7 +375,7 @@ export function initSuiteSwitcher({
       if (util.id) btn.id = util.id;
       const main = document.createElement("span");
       main.className = "suite-row-main";
-      if (util.icon) main.append(tbIcon(util.icon, "sm"));
+      if (util.icon) main.append(tbIcon(util.icon, "md"));
       const txt = document.createElement("span");
       txt.textContent = util.label;
       main.append(txt);
@@ -371,7 +400,7 @@ export function initSuiteSwitcher({
     scMain.className = "suite-row-main";
     const scLabel = document.createElement("span");
     scLabel.textContent = "Keyboard Shortcuts";
-    scMain.append(tbIcon("keyboard", "sm"), scLabel);
+    scMain.append(tbIcon("keyboard", "md"), scLabel);
     const kbd = document.createElement("kbd");
     kbd.textContent = "?";
     shortcutsBtn.append(scMain, kbd);
@@ -400,7 +429,7 @@ export function initSuiteSwitcher({
     loMain.className = "suite-row-main";
     const loLabel = document.createElement("span");
     loLabel.textContent = "Sign Out";
-    loMain.append(tbIcon("logout", "sm"), loLabel);
+    loMain.append(tbIcon("logout", "md"), loLabel);
     logoutBtn.append(loMain);
     logoutBtn.addEventListener("click", () => {
       hidePopoverSafe(popover);
@@ -440,6 +469,10 @@ const BaseElement = /** @type {typeof HTMLElement} */ (
 
 /** Light-DOM Custom Element: <tb-suite-menu></tb-suite-menu> */
 export class TbSuiteMenuElement extends BaseElement {
+  static get observedAttributes() {
+    return ["no-settings"];
+  }
+
   constructor() {
     super();
     /** @type {boolean} */
@@ -452,10 +485,45 @@ export class TbSuiteMenuElement extends BaseElement {
     this._button = null;
     /** @type {HTMLElement | null} */
     this._popover = null;
+    /** @type {SuitePayload | null} */
+    this._lastPayload = null;
+    /** @type {SuiteUser | null} */
+    this._lastUser = null;
+    /** @type {boolean} */
+    this._hasRendered = false;
+  }
+
+  /** @returns {void} */
+  _mountController() {
+    if (!this._button || !this._popover) return;
+    this._ctrl?.destroy();
+    this._ctrl = initSuiteSwitcher({
+      button: this._button,
+      popover: this._popover,
+      showSettings: !this.hasAttribute("no-settings"),
+      extraUtilities: this._extraUtilities,
+      onSettings: () => {
+        this.dispatchEvent(new CustomEvent("tb-settings", { bubbles: true }));
+      },
+      onShortcuts: () => {
+        this.dispatchEvent(new CustomEvent("tb-shortcuts", { bubbles: true }));
+      },
+      onLogout: () => {
+        this.dispatchEvent(new CustomEvent("tb-logout", { bubbles: true }));
+      },
+    });
   }
 
   connectedCallback() {
-    if (this._initialized) return;
+    if (this._initialized) {
+      if (!this._ctrl && this._button && this._popover) {
+        this._mountController();
+        if (this._hasRendered) {
+          this._ctrl?.render(this._lastPayload, this._lastUser);
+        }
+      }
+      return;
+    }
     this._initialized = true;
 
     const btnId = this.getAttribute("button-id") || "suite-switcher-btn";
@@ -487,21 +555,29 @@ export class TbSuiteMenuElement extends BaseElement {
 
     this._button = btn;
     this._popover = pop;
-    this._ctrl = initSuiteSwitcher({
-      button: btn,
-      popover: pop,
-      extraUtilities: this._extraUtilities,
-      onShortcuts: () => {
-        this.dispatchEvent(new CustomEvent("tb-shortcuts", { bubbles: true }));
-      },
-      onLogout: () => {
-        this.dispatchEvent(new CustomEvent("tb-logout", { bubbles: true }));
-      },
-    });
+    this._mountController();
+    if (this._hasRendered) {
+      this._ctrl?.render(this._lastPayload, this._lastUser);
+    }
   }
 
   disconnectedCallback() {
     this._ctrl?.destroy();
+    this._ctrl = null;
+  }
+
+  /**
+   * @param {string} _name
+   * @param {string | null} oldVal
+   * @param {string | null} newVal
+   * @returns {void}
+   */
+  attributeChangedCallback(_name, oldVal, newVal) {
+    if (oldVal === newVal || !this._initialized) return;
+    this._mountController();
+    if (this._hasRendered) {
+      this._ctrl?.render(this._lastPayload, this._lastUser);
+    }
   }
 
   /**
@@ -511,18 +587,10 @@ export class TbSuiteMenuElement extends BaseElement {
   setUtilities(utilities) {
     this._extraUtilities = Array.isArray(utilities) ? utilities : [];
     if (this._initialized && this._button && this._popover) {
-      this._ctrl?.destroy();
-      this._ctrl = initSuiteSwitcher({
-        button: this._button,
-        popover: this._popover,
-        extraUtilities: this._extraUtilities,
-        onShortcuts: () => {
-          this.dispatchEvent(new CustomEvent("tb-shortcuts", { bubbles: true }));
-        },
-        onLogout: () => {
-          this.dispatchEvent(new CustomEvent("tb-logout", { bubbles: true }));
-        },
-      });
+      this._mountController();
+      if (this._hasRendered) {
+        this._ctrl?.render(this._lastPayload, this._lastUser);
+      }
     }
   }
 
@@ -532,6 +600,9 @@ export class TbSuiteMenuElement extends BaseElement {
    * @returns {void}
    */
   setSuite(payload, user = null) {
+    this._lastPayload = payload;
+    this._lastUser = user;
+    this._hasRendered = true;
     if (!this._initialized) this.connectedCallback();
     this._ctrl?.render(payload, user);
   }

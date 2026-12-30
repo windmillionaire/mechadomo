@@ -2,6 +2,7 @@
 
 import {
   createAdvisorController,
+  formatModelLabel,
   initAdvisorDrawer,
   initPaneResizer,
   renderMarkdown,
@@ -176,7 +177,8 @@ function wireAttachmentControls() {
 function updateAdvisorModelSubtitle(modelName) {
   const sub = $("advisor-model-subtitle");
   if (!sub) return;
-  sub.textContent = modelName ? `Sandboxed agy · ${modelName}` : "Sandboxed agy · Live context";
+  const label = modelName ? formatModelLabel(modelName) : "";
+  sub.textContent = label ? `Live context · ${label}` : "Live portfolio context";
 }
 
 /** @param {import("toolbox-ui").ToolTraceStep} st */
@@ -453,7 +455,7 @@ function ensureAdvisorCtrl() {
       if (modelLabel && !footerEl.querySelector(".chat-model-pill")) {
         const pill = document.createElement("span");
         pill.className = "chat-model-pill";
-        pill.textContent = String(modelLabel);
+        pill.textContent = formatModelLabel(modelLabel);
         footerEl.append(pill);
       }
     },

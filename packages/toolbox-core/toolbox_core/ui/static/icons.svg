@@ -141,4 +141,9 @@
     <circle cx="10.5" cy="8" r="1.4" fill="var(--surface, #fff)"/>
     <circle cx="6.5" cy="11.5" r="1.4" fill="var(--surface, #fff)"/>
   </symbol>
+
+  <symbol id="tb-icon-bell" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M12.25 10.75H3.75c.95-.95 1.25-2.1 1.25-4a3 3 0 0 1 6 0c0 1.9.3 3.05 1.25 4z"/>
+    <path d="M6.65 12.75a1.5 1.5 0 0 0 2.7 0"/>
+  </symbol>
 </svg>

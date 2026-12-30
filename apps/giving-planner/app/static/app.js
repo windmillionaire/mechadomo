@@ -1,6 +1,14 @@
 /* Giving Planner — Thin Entrypoint: Refresh Coordinator, Hook Registration, Global Events & Boot */
 
-import { attachBackdropDismiss, closeDialog, fetchBootstrap, initShortcutsDialog } from "toolbox-ui";
+import {
+  attachBackdropDismiss,
+  closeDialog,
+  fetchBootstrap,
+  getEffectiveTimezone,
+  initSettingsModal,
+  initShortcutsDialog,
+  initToolboxTimezone,
+} from "toolbox-ui";
 import {
   initAdvisorShell,
   openAdvisorWithPrompt,
@@ -42,6 +50,7 @@ import { populateDatalistsAndSelects, renderOverview, renderTopbarAndYears } fro
 import { renderThesisSettings, wireThesisEvents } from "./js/views/thesis.js";
 
 let _shortcutsCtrl = null;
+let _lastTz = "";
 
 async function refreshAll() {
   const qs = new URLSearchParams({ timeframe: state.timeframe, channel: state.channel });
@@ -109,6 +118,7 @@ function wireEvents() {
     appShell: $("app-shell"),
     shortcuts: [
       { description: "Toggle AI Giving Advisor", keys: ["Ctrl/⌘+.", "A"] },
+      { description: "Open Settings", keys: [","] },
       { description: "Switch workspace tabs", keys: ["1", "2", "3", "4"] },
       { description: "Focus search input", keys: ["/"] },
       { description: "Previous / next org in dossier", keys: ["[", "]"] },
@@ -117,10 +127,34 @@ function wireEvents() {
     ],
   });
 
+  // Unified Suite & App Settings Modal (uses toolbox-ui default fetch wrapper)
+  initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: async (prefs) => {
+      state.suitePrefs = prefs || null;
+      _lastTz = initToolboxTimezone(state.suitePrefs);
+      await refreshAll();
+    },
+    onAppSaved: async () => {
+      await refreshAll();
+    },
+    onDataChanged: async () => {
+      await refreshAll();
+    },
+    onBridgeRefreshed: async () => {
+      await refreshAll();
+    },
+    onDeepLink: ({ tab }) => {
+      if (tab) switchTab(tab);
+    },
+  });
+
   // Feature-module event wiring
   initAdvisorShell();
   wireAdvisorEvents();
-  wireAuthEvents({ onShortcuts: () => _shortcutsCtrl?.open() });
+  wireAuthEvents({
+    onShortcuts: () => _shortcutsCtrl?.open(),
+  });
   wireOrgsEvents();
   wireDossierEvents();
   wireOrgModalEvents();
@@ -264,6 +298,14 @@ function wireEvents() {
   };
   window.addEventListener("hashchange", onRouteChange);
   window.addEventListener("popstate", onRouteChange);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    const nextTz = getEffectiveTimezone(state.suitePrefs);
+    if (nextTz && nextTz !== _lastTz) {
+      _lastTz = initToolboxTimezone(state.suitePrefs);
+      if (state.user) refreshAll().catch(() => {});
+    }
+  });
 }
 
 async function boot() {
@@ -272,6 +314,7 @@ async function boot() {
   } catch {
     state.boot = {};
   }
+  _lastTz = initToolboxTimezone(null);
   wireEvents();
 
   if ("serviceWorker" in navigator) {
@@ -280,6 +323,8 @@ async function boot() {
 
   const bootData = await fetchBootstrap();
   if (bootData.authenticated && bootData.user) {
+    state.suitePrefs = bootData.raw?.suite_prefs || null;
+    _lastTz = initToolboxTimezone(state.suitePrefs);
     await onAuthenticated(bootData);
   } else {
     showAuthGate();

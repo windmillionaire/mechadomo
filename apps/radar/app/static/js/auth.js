@@ -1,9 +1,12 @@
 /* Radar — Google Sign-In, Dev Login, Auth Gate & Sign-Out */
 
 import {
+  disablePushOnThisDevice,
   flushPendingUndoCommits,
   initGoogleSignIn,
+  initToolboxTimezone,
   purgeOnSignOut,
+  syncPushSubscriptionOnLoad,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
 import { $ } from "./dom.js";
@@ -57,8 +60,14 @@ export function showAuthGate() {
 export async function onSignedIn(payload) {
   state.user = payload.user;
   state.suite = payload.suite || null;
+  state.suitePrefs = payload.suite_prefs || payload.raw?.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   state.capabilities = payload.capabilities || state.capabilities;
   state.preferences = payload.preferences || state.preferences;
+  const savedRadius = Number(state.preferences?.default_radius_miles);
+  if (Number.isFinite(savedRadius) && savedRadius >= 0.5 && savedRadius <= 50) {
+    state.nearMe.radiusMiles = savedRadius;
+  }
   state.facets = payload.facets || state.facets;
 
   $("auth-view").hidden = true;
@@ -86,11 +95,13 @@ export async function onSignedIn(payload) {
   if (state.mode === "place") {
     appHooks.tryAutoLocateNearbyPlaces();
   }
+  void syncPushSubscriptionOnLoad();
   await appHooks.drainPendingShares();
 }
 
 export async function signOut() {
   flushPendingUndoCommits({ keepalive: true });
+  await disablePushOnThisDevice({ silent: true });
   try {
     await fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" });
   } catch {

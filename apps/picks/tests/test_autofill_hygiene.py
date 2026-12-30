@@ -5,7 +5,7 @@ from pathlib import Path
 from toolbox_core.testing import assert_toolbox_app_contract
 
 
-def test_picks_full_19_point_toolbox_contract() -> None:
+def test_picks_full_20_point_toolbox_contract() -> None:
     assert_toolbox_app_contract(
         Path(__file__).resolve().parents[1],
         app_key="picks",
@@ -19,4 +19,5 @@ def test_picks_full_19_point_toolbox_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )

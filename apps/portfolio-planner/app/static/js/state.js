@@ -8,6 +8,7 @@ export const state = {
   config: null,
   user: null,
   suite: null,
+  suitePrefs: null,
   pricingMode: "statement",
   activeTab: "overview",
   advisorOpen: false,

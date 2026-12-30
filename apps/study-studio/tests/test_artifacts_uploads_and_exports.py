@@ -357,7 +357,9 @@ def test_topic_markdown_export_user_export_and_usage_month_csv(tmp_path: Path) -
 
     summary = client.get(f"/api/usage/summary?month={month}", cookies=auth_cookie(settings, admin)).json()
     assert summary["month"] == month
-    assert month in summary["available_months"]
+    assert summary["supported"] is True
+    assert summary["app"] is not None
+    assert any(row["email"] == "son@example.com" for row in summary["app"]["by_user"])
 
     csv_res = client.get(f"/api/usage/export?month={month}", cookies=auth_cookie(settings, admin))
     assert csv_res.status_code == 200

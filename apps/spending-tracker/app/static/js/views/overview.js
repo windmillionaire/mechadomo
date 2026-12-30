@@ -1,6 +1,5 @@
 import { preserveViewportState, tbIcon } from "toolbox-ui";
 import { fmtExactUsd, fmtUsd, renderCategoryBars, renderCategoryDonut, renderMonthlyTrendChart } from "../../charts.js";
-import { downloadExport } from "../api.js";
 import { $, formatMonthLabel, llcLabel, scopeLabel } from "../dom.js";
 import { actions, controllers, state } from "../state.js";
 
@@ -664,14 +663,6 @@ export function wireOverviewEvents() {
     actions.openAdvisorWithPrefill(
       `Using my Portfolio Planner net worth and fixed-income runway, compare my implied withdrawal rate and runway with vs. without ${llcLabel()} spend.`,
     );
-  });
-
-  $("overview-export-tax-btn").addEventListener("click", () => downloadExport("tax_csv"));
-  $("overview-print-btn").addEventListener("click", () => {
-    if (state.activeTab !== "overview") {
-      actions.switchTab("overview", { updateHash: false });
-    }
-    window.requestAnimationFrame(() => window.print());
   });
 
   /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-trend-mode]")).forEach((btn) => {

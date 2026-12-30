@@ -126,6 +126,7 @@ export const state = {
   user: null,
   config: {},
   suite: null,
+  suitePrefs: null,
   days: 30,
   activeTab: "today",
   timelineFilter: "all",

@@ -19,9 +19,10 @@ from app.routes.deps import (
     get_current_user,
     parse_bool_flag,
     parse_upload_request,
+    request_tz,
     safe_filename,
 )
-from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
+from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter()
 
@@ -132,7 +133,7 @@ def create_snapshot(
     as_of = (
         body.as_of_date[:10]
         if re.match(r"^\d{4}-\d{2}-\d{2}", body.as_of_date or "")
-        else today_iso_in_tz(resolve_request_tz(request))
+        else today_iso_in_tz(request_tz(request, user))
     )
     try:
         snap = request.app.state.db.create_snapshot(
@@ -300,7 +301,7 @@ async def extract_holding_screenshot(
     extracted = res.get("extracted") or {}
     model_used = str(res.get("model") or "gemini-helium")
     usage = res.get("usage") or {}
-    req_tz = resolve_request_tz(request)
+    req_tz = request_tz(request, user)
 
     def _finalize_extraction() -> dict[str, Any]:
         db.log_usage(

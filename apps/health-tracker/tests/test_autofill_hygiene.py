@@ -43,7 +43,7 @@ def _make_contract_settings(tmp_path: Path):
     return make_settings(tmp_path)
 
 
-def test_health_full_19_point_toolbox_contract() -> None:
+def test_health_full_20_point_toolbox_contract() -> None:
     assert_toolbox_app_contract(
         APP_DIR,
         app_key="health",
@@ -57,6 +57,7 @@ def test_health_full_19_point_toolbox_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 
@@ -84,19 +85,20 @@ def test_health_chassis_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
     assert icons_svg.status_code == 200
     assert "immutable" in icons_svg.headers.get("cache-control", "")
 
-    # 3. Dynamic /sw.js preserves Web Push + Android Web Share Target + narrow /_toolbox/push/ bypass
+    # 3. Dynamic /sw.js enables shared Web Push runtime + Android Web Share Target + narrow /_toolbox/push/ bypass
     sw_res = client.get("/sw.js")
     assert sw_res.status_code == 200
     assert "no-cache" in sw_res.headers.get("cache-control", "")
     assert sw_res.headers.get("service-worker-allowed") == "/"
     sw_text = sw_res.text
     assert f"/_toolbox/ui/v/{ui_hash}/sw-runtime.js" in sw_text
-    assert 'addEventListener("push"' in sw_text
-    assert 'addEventListener("notificationclick"' in sw_text
-    assert "onPushSubscriptionChange" in sw_text
+    assert '"enablePush": true' in sw_text or "enablePush: true" in sw_text
     assert 'url.pathname === "/share-target"' in sw_text
     assert "/static/v/" in sw_text
     sw_runtime = (UI_STATIC_DIR / "sw-runtime.js").read_text(encoding="utf-8")
+    assert 'addEventListener("push"' in sw_runtime
+    assert '"notificationclick"' in sw_runtime
+    assert 'addEventListener("pushsubscriptionchange"' in sw_runtime
     assert 'path.startsWith("/_toolbox/push/")' in sw_runtime
     assert 'path.startsWith("/_toolbox/")' not in sw_runtime
 

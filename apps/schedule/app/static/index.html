@@ -556,8 +556,8 @@
           </div>
         </section>
 
-        <!-- Tab 4: Routine & Settings -->
-        <section id="tab-routine" class="tab-panel" aria-label="Routine and settings" hidden>
+        <!-- Tab 4: Routine Presets & Tags -->
+        <section id="tab-routine" class="tab-panel" aria-label="Routine" hidden>
           <div class="panel-container">
             <section class="card routine-section">
               <div class="section-head">
@@ -574,43 +574,8 @@
             </section>
 
             <section class="card routine-section">
-              <h3>Preferences &amp; Tags</h3>
+              <h3>Tag Palette</h3>
               <form id="profile-form" class="profile-form" autocomplete="off">
-                <div class="form-grid-2">
-                  <div class="field">
-                    <label for="prof-buffer">Default realism buffer (%)</label>
-                    <input
-                      type="number"
-                      id="prof-buffer"
-                      name="buffer_pct"
-                      min="0"
-                      max="50"
-                      step="5"
-                      value="20"
-                      autocomplete="off"
-                      data-1p-ignore="true"
-                      data-lpignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                    >
-                    <span class="muted tiny">Reserves unscheduled slack inside every day's capacity bar.</span>
-                  </div>
-                  <div class="field">
-                    <label for="prof-timezone">Timezone</label>
-                    <input
-                      type="text"
-                      id="prof-timezone"
-                      name="timezone"
-                      placeholder="America/Los_Angeles"
-                      autocomplete="off"
-                      data-1p-ignore="true"
-                      data-lpignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                    >
-                    <span class="muted tiny">Auto-detected from your browser if left blank.</span>
-                  </div>
-                </div>
                 <div class="field">
                   <label for="prof-tags">Tags (comma-separated)</label>
                   <input
@@ -625,26 +590,8 @@
                     data-form-type="other"
                   >
                 </div>
-                <div class="field">
-                  <label for="prof-notes">Notes for the AI Advisor (optional)</label>
-                  <textarea
-                    id="prof-notes"
-                    name="notes"
-                    rows="3"
-                    placeholder="e.g. Focus best after 10am; keep Friday evenings open"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  ></textarea>
-                </div>
                 <div class="form-actions">
-                  <button type="submit" class="btn btn-primary btn-sm"><span>Save Preferences</span></button>
-                  <a href="/api/export?format=json" class="btn btn-ghost btn-sm" download="schedule-export.json">
-                    <tb-icon name="download" size="sm"></tb-icon>
-                    <span>Export JSON</span>
-                  </a>
+                  <button type="submit" class="btn btn-primary btn-sm"><span>Save Tags</span></button>
                 </div>
               </form>
             </section>
@@ -1027,7 +974,7 @@
               id="pd-name"
               required
               maxlength="80"
-              placeholder="e.g., Spring Break, School Week"
+              placeholder="Spring Break, School Week"
               autocomplete="off"
               data-1p-ignore="true"
               data-lpignore="true"
@@ -1078,7 +1025,7 @@
           <textarea
             id="pd-anchors"
             rows="2"
-            placeholder="School (08:30–15:30)&#10;Practice (Tue/Thu 16:00–17:30)"
+            placeholder="School 08:30–15:30&#10;Practice Tue/Thu 16:00"
             autocomplete="off"
             data-1p-ignore="true"
             data-lpignore="true"
@@ -1097,6 +1044,7 @@
     </form>
   </dialog>
 
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 
   <script type="module" src="/static/app.js"></script>

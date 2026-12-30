@@ -257,7 +257,7 @@ export function wireSpeakEvents() {
         btn.classList.remove("recording");
         btn.disabled = true;
         const evalStart = Date.now();
-        lbl.textContent = state.user?.accent_mode === "fast" ? "Evaluating (Fast)..." : "Evaluating with Neon...";
+        lbl.textContent = state.user?.accent_mode === "fast" ? "Evaluating (Fast)..." : "Evaluating (2-Pass)...";
         const evalTimer = window.setInterval(() => {
           const s = Math.max(1, Math.floor((Date.now() - evalStart) / 1000));
           lbl.textContent = `Evaluating (${s}s)...`;

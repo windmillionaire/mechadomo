@@ -68,6 +68,7 @@ export const state = {
   user: null,
   profile: null,
   suite: null,
+  suitePrefs: null,
   googleClientId: "",
   devBypass: false,
   today: "",

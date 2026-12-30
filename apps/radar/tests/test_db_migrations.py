@@ -26,7 +26,12 @@ def test_radar_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) == 30_000
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        assert {"push_preferences", "push_subscriptions"} <= tables
 
     with db.connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -124,7 +129,12 @@ def test_radar_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path) 
     assert "description" in _table_cols(db, "places")
     assert "description" in _table_cols(db, "events")
     with db.connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {
+            str(r[0])
+            for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
+        }
+        assert {"push_preferences", "push_subscriptions"} <= tables
 
     db2 = RadarDB(db_path)
     p = db2.get_place("alice@example.com", "plc_old")

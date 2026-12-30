@@ -10,7 +10,7 @@ from app.routes.labs import router as labs_router
 from app.routes.meds import router as meds_router
 from app.routes.omni import router as omni_router
 from app.routes.profile import router as profile_router
-from app.routes.push import router as push_router
+from app.routes.push import register_health_push_routes
 from app.routes.vitals import router as vitals_router
 
 ALL_ROUTERS = (
@@ -22,7 +22,6 @@ ALL_ROUTERS = (
     labs_router,
     interventions_router,
     advisor_router,
-    push_router,
 )
 
 __all__ = [
@@ -34,7 +33,7 @@ __all__ = [
     "meds_router",
     "omni_router",
     "profile_router",
-    "push_router",
     "register_health_advisor_routes",
+    "register_health_push_routes",
     "vitals_router",
 ]

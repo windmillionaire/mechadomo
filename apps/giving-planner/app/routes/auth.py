@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import date
 from typing import Any
 
 from fastapi import APIRouter, Query, Request
@@ -11,8 +10,10 @@ from app.routes.deps import (
     build_user_overview,
     get_db,
     get_settings,
+    request_tz,
 )
 from toolbox_core.bridges import verify_internal_bridge_request
+from toolbox_core.tz import today_in_tz
 
 router = APIRouter()
 
@@ -33,7 +34,9 @@ def internal_giving_context(
     if not user:
         return {"found": False, "email": norm_email}
 
-    yr = tax_year or date.today().year
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    ref_today = today_in_tz(request_tz(request, user))
+    yr = tax_year or ref_today.year
     ov, _ = build_user_overview(
         cfg,
         db,
@@ -42,6 +45,8 @@ def internal_giving_context(
         year=yr,
         channel="all",
         include_portfolio=False,
+        reference_date=ref_today,
+        suite_prefs_db=prefs_db,
     )
     kpis = ov["kpis"]
     return {

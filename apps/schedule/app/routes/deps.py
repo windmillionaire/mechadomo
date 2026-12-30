@@ -16,8 +16,9 @@ from app.planner import compute_day_capacity, date_range_iso, summarize_day
 from toolbox_core.auth import TokenSigner, is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget
 from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
-from toolbox_core.tz import resolve_request_tz, today_iso_in_tz, validate_tz
+from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
 from toolbox_core.uploads import parse_multipart_or_json
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
@@ -96,13 +97,22 @@ async def parse_form_or_multipart(
     return parsed.fields, uploaded
 
 
-def user_today(request: Request, db: ScheduleDB, user_id: str) -> str:
+def user_today(request: Request, db: ScheduleDB, user_id: str, *, user_email: str = "") -> str:
     prof = db.get_profile(user_id)
-    pinned = prof.get("timezone") or None
-    tz_name = resolve_request_tz(request, pinned_tz=pinned)
-    header_tz = validate_tz(request.headers.get("x-timezone"))
-    if header_tz and not pinned:
-        db.update_profile(user_id, {"timezone": header_tz})
+    suite_tz: str | None = None
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    if isinstance(prefs_db, SuitePrefsDB):
+        email = (user_email or "").strip().lower()
+        if not email:
+            u_row = db.get_user(user_id)
+            email = str((u_row or {}).get("email") or "").strip().lower()
+        if email:
+            suite_tz = effective_suite_tz(prefs_db.get_prefs(email))
+    tz_name = resolve_request_tz(
+        request,
+        suite_tz=suite_tz,
+        fallback_tz=prof.get("timezone") or None,
+    )
     return today_iso_in_tz(tz_name)
 
 

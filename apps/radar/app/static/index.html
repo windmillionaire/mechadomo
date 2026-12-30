@@ -187,7 +187,7 @@
 
               <!-- Location Prompt (shown until browser location is granted) -->
               <div id="now-location-prompt" class="card now-prompt-card">
-                <p class="muted">Share your location to show saved places within 5 miles (checked locally, no external calls).</p>
+                <p id="now-location-prompt-text" class="muted">Share your location to show saved places within 5 miles (checked locally, no external calls).</p>
                 <div>
                   <button type="button" id="now-enable-loc-btn" class="btn btn-primary btn-sm btn-loadable" data-loading="false">
                     <span class="btn-content">
@@ -199,10 +199,10 @@
                 </div>
               </div>
 
-              <!-- Nearby Saved Places Results (within 5 mi) -->
+              <!-- Nearby Saved Places Results -->
               <div id="now-nearby-section" class="now-section" hidden>
                 <div class="section-bar">
-                  <h2>Within 5 Miles</h2>
+                  <h2 id="now-nearby-heading">Within 5 Miles</h2>
                   <span id="now-nearby-meta" class="muted tiny"></span>
                 </div>
                 <div id="now-nearby-list" class="shelf-list"></div>
@@ -367,7 +367,7 @@
                       id="events-search-input"
                       class="tb-input"
                       type="search"
-                      placeholder="Search events, venues, areas..."
+                      placeholder="Search events, venues..."
                       autocomplete="off"
                       data-1p-ignore="true"
                       data-lpignore="true"
@@ -438,7 +438,7 @@
                     class="tb-input"
                     type="search"
                     enterkeyhint="go"
-                    placeholder="Cuisine, vibe, or neighborhood..."
+                    placeholder="Cuisine, vibe, neighborhood"
                     autocomplete="off"
                     data-1p-ignore="true"
                     data-lpignore="true"
@@ -1127,6 +1127,7 @@
     </div>
   </dialog>
 
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
   <script type="module" src="/static/app.js"></script>
 </body>

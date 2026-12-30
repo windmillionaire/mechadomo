@@ -10,6 +10,7 @@ export const INTELLIGIBILITY_META = {
 export const state = {
   config: { google_oauth_client_id: "", dev_bypass_enabled: false },
   user: null,
+  suitePrefs: null,
   profile: null,
   profiles: [],
   presets: [],

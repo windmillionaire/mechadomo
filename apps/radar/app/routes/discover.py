@@ -13,6 +13,7 @@ from toolbox_core.gemini_extract import (
     extract_structured_json_with_usage,
     register_extract_endpoint,
 )
+from toolbox_core.tz import today_iso_in_tz
 from toolbox_core.uploads import parse_multipart_or_json
 from toolbox_core.url_safe import sanitize_http_url
 
@@ -32,6 +33,8 @@ from app.routes.deps import (
     get_db,
     get_settings,
     resolve_main_hook,
+    resolve_radar_tz,
+    trigger_radar_daily_summary,
 )
 from app.routes.schemas import DiscoverRequest
 
@@ -202,6 +205,7 @@ async def api_quick_add(
     prompt = build_capture_extract_prompt(
         home_city=prefs.get("home_city", ""),
         home_area=prefs.get("home_area", ""),
+        today_iso=today_iso_in_tz(resolve_radar_tz(request, user)),
         entity_hint=hint,
     )
     expand_fn = resolve_main_hook("expand_google_maps_short_links", expand_google_maps_short_links)
@@ -288,6 +292,7 @@ async def api_quick_add(
             return saved_ev, was_created, db.get_facets(user["email"])
 
         saved_event, created, facets = await asyncio.to_thread(_save_event_and_facets)
+        trigger_radar_daily_summary(request, user)
         return {
             "ok": True,
             "entity_type": "event",
@@ -341,6 +346,7 @@ async def api_quick_add(
 
 @router.post("/api/discover")
 def api_discover(
+    request: Request,
     body: DiscoverRequest,
     user: dict[str, Any] = Depends(get_current_user),
     cfg: Settings = Depends(get_settings),
@@ -351,6 +357,7 @@ def api_discover(
         check_radar_usage_budget(cfg, db, user)
     try:
         if kind == "event":
+            eff_today = body.today.strip() or today_iso_in_tz(resolve_radar_tz(request, user))
             discover_events_fn = resolve_main_hook("discover_events", discover_events)
             res = discover_events_fn(
                 settings=cfg,
@@ -367,7 +374,7 @@ def api_discover(
                 surprise=body.surprise,
                 exclude_names=body.exclude_names,
                 live_web=body.live_web,
-                today_iso=body.today,
+                today_iso=eff_today,
             )
             return _sanitize_discover_response(res, is_event=True)
         discover_places_fn = resolve_main_hook("discover_places", discover_places)

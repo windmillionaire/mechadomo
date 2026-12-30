@@ -23,9 +23,11 @@ from app.routes.deps import (
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
+    register_settings_routes,
     register_shell_routes,
 )
 from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.preferences import SuitePrefsDB
 
 logger = logging.getLogger("schedule.main")
 
@@ -40,11 +42,13 @@ def create_schedule_app(
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = ScheduleDB(cfg.db_path)
+    suite_prefs_db = SuitePrefsDB(cfg.resolve_suite_prefs_db())
     signer = make_session_signer(cfg.app_secret_key)
     proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
     runner = coach_runner or ScheduleAgentRunner(cfg, proposal_registry=proposal_registry)
 
     app = FastAPI(title="Schedule", version="0.2.0", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.suite_prefs_db = suite_prefs_db
     install_origin_csrf_middleware(app, get_allowed_origins=lambda: [cfg.app_origin])
 
     register_shell_routes(
@@ -99,6 +103,129 @@ def create_schedule_app(
         root_dir=cfg.root_dir,
         public_config_extra=lambda req: public_config_payload(cfg, request=req),
         dev_login_aliases=("/api/auth/dev-login",),
+        suite_prefs_db=suite_prefs_db,
+    )
+
+    def _get_schedule_app_settings(user: dict[str, Any]) -> dict[str, Any]:
+        prof = db.get_profile(user["id"])
+        return {
+            "buffer_pct": int(prof["buffer_pct"]),
+            "default_daily_mins": int(prof["default_daily_mins"]),
+        }
+
+    def _patch_schedule_app_settings(user: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+        unknown = set(values.keys()) - {"buffer_pct", "default_daily_mins"}
+        if unknown:
+            raise ValueError(f"Unknown app setting(s): {', '.join(sorted(unknown))}")
+        updates: dict[str, Any] = {}
+        if "buffer_pct" in values and values["buffer_pct"] is not None:
+            raw_buf = values["buffer_pct"]
+            if isinstance(raw_buf, bool):
+                raise ValueError("buffer_pct must be a number between 0 and 50.")
+            try:
+                num_buf = float(raw_buf)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("buffer_pct must be a number between 0 and 50.") from exc
+            if num_buf < 0 or num_buf > 50:
+                raise ValueError("buffer_pct must be between 0 and 50.")
+            updates["buffer_pct"] = int(round(num_buf))
+        if "default_daily_mins" in values and values["default_daily_mins"] is not None:
+            raw_mins = values["default_daily_mins"]
+            if isinstance(raw_mins, bool):
+                raise ValueError("default_daily_mins must be a number between 30 and 720.")
+            try:
+                num_mins = float(raw_mins)
+            except (TypeError, ValueError) as exc:
+                raise ValueError("default_daily_mins must be a number between 30 and 720.") from exc
+            if num_mins < 30 or num_mins > 720:
+                raise ValueError("default_daily_mins must be between 30 and 720.")
+            updates["default_daily_mins"] = int(round(num_mins))
+        if updates:
+            db.update_profile(user["id"], updates)
+        return _get_schedule_app_settings(user)
+
+    def _schedule_usage_builder(
+        user: dict[str, Any],
+        month: str,
+        *,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        limits = cfg.effective_limits()
+        me_raw = db.monthly_usage(user["id"], month_key=month)
+        is_user_admin = user.get("role") == "admin"
+        result: dict[str, Any] = {
+            "supported": True,
+            "me": {
+                "total_tokens": int(me_raw.get("total_tokens") or 0),
+                "cost_usd": float(me_raw.get("cost_usd") or 0.0),
+                "token_limit": 0 if is_user_admin else int(limits.get("member_monthly_token_limit") or 0),
+                "usd_limit": 0.0 if is_user_admin else float(limits.get("member_monthly_usd_limit") or 0.0),
+            },
+            "limits": limits,
+        }
+        if is_admin:
+            app_raw = db.monthly_usage(None, month_key=month)
+            result["app"] = {
+                "total_tokens": int(app_raw.get("total_tokens") or 0),
+                "cost_usd": float(app_raw.get("cost_usd") or 0.0),
+                "token_limit": int(limits.get("app_monthly_token_limit") or 0),
+                "usd_limit": float(limits.get("app_monthly_usd_limit") or 0.0),
+                "by_user": db.monthly_usage_by_user(month),
+            }
+        return result
+
+    register_settings_routes(
+        app,
+        settings=cfg,
+        get_current_user=_current_user,
+        suite_prefs_db=suite_prefs_db,
+        app_schema=(
+            {
+                "key": "buffer_pct",
+                "type": "number",
+                "label": "Default realism buffer (%)",
+                "help": "Unscheduled slack reserved inside each day's capacity.",
+                "min": 0,
+                "max": 50,
+                "step": 5,
+                "default": 20,
+            },
+            {
+                "key": "default_daily_mins",
+                "type": "number",
+                "label": "Default daily capacity (minutes)",
+                "help": "Fallback open minutes when a routine preset omits a weekday.",
+                "min": 30,
+                "max": 720,
+                "step": 15,
+                "default": 240,
+            },
+        ),
+        get_app_settings=_get_schedule_app_settings,
+        patch_app_settings=_patch_schedule_app_settings,
+        ai_notes_config={
+            "label": "Advisor notes",
+            "placeholder": "Focus windows, energy patterns, or constraints",
+            "max_length": 2000,
+            "get": lambda user: db.get_profile(user["id"]).get("notes", ""),
+            "set": lambda user, notes: db.update_profile(user["id"], {"notes": notes}),
+        },
+        deep_links=(
+            {
+                "label": "Routine Presets & Tags",
+                "description": "Manage weekly templates, recurring anchors, and tags.",
+                "tab": "routine",
+                "hash": "#tab=routine",
+            },
+        ),
+        usage_builder=_schedule_usage_builder,
+        data_actions={
+            "exports": [{"label": "Export JSON", "url": "/api/export?format=json"}],
+            "print": False,
+        },
+        allow_admin_prompt_edit=True,
+        root_dir=cfg.root_dir,
+        suite_builder=lambda user: suite_for_user(cfg, user),
     )
 
     app.state.current_user = _current_user

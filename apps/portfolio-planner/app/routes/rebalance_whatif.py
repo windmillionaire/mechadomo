@@ -11,8 +11,8 @@ from app.portfolio_engine import (
     analyze_whatif_scenario,
     apply_completed_plan_as_interim_snapshots,
 )
-from app.routes.deps import build_full_overview, get_current_user
-from toolbox_core.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
+from app.routes.deps import build_full_overview, get_current_user, request_tz
+from toolbox_core.tz import today_in_tz, today_iso_in_tz
 
 router = APIRouter()
 
@@ -105,7 +105,7 @@ def create_rebalance_plan(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     db = request.app.state.db
-    today_s = today_iso_in_tz(resolve_request_tz(request))
+    today_s = today_iso_in_tz(request_tz(request, user))
     title = body.title.strip() or f"{today_s} — Action Checklist"
     resolved_actions: list[dict[str, Any]] = []
     for act in body.actions or []:
@@ -219,7 +219,7 @@ def apply_plan_interim(
 ) -> dict[str, Any]:
     try:
         snaps = apply_completed_plan_as_interim_snapshots(
-            request.app.state.db, user["id"], plan_id, today=today_in_tz(resolve_request_tz(request))
+            request.app.state.db, user["id"], plan_id, today=today_in_tz(request_tz(request, user))
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -248,7 +248,15 @@ def whatif_analyze(
 ) -> dict[str, Any]:
     db = request.app.state.db
     market = request.app.state.market
-    overview = build_full_overview(db, market, user["id"], pricing_mode=body.pricing_mode)
+    overview = build_full_overview(
+        db,
+        market,
+        user["id"],
+        pricing_mode=body.pricing_mode,
+        today=today_in_tz(request_tz(request, user)),
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=str(user.get("email") or ""),
+    )
     cand_sym = body.ticker.strip().upper()
     held_syms = [h["ticker"].upper() for h in overview["holdings"] if h.get("ticker") and not h.get("is_cash")]
     all_syms = sorted(set(held_syms) | {cand_sym})
@@ -317,7 +325,7 @@ def promote_whatif_to_plan(
     if not target_plan:
         target_plan = db.create_rebalance_plan(
             user["id"],
-            title=f"{today_iso_in_tz(resolve_request_tz(request))} — Action Checklist",
+            title=f"{today_iso_in_tz(request_tz(request, user))} — Action Checklist",
             mode="full_tax_aware",
             new_cash_usd=body.trade_usd if body.funding_source == "new_cash" else 0.0,
             min_trade_usd=250.0,
@@ -331,7 +339,15 @@ def promote_whatif_to_plan(
 
     # Optional trim sell leg first if funding by trimming an existing holding
     if body.funding_source == "trim_holding" and body.trim_holding_id:
-        overview = build_full_overview(db, market, user["id"], pricing_mode="statement")
+        overview = build_full_overview(
+            db,
+            market,
+            user["id"],
+            pricing_mode="statement",
+            today=today_in_tz(request_tz(request, user)),
+            suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+            user_email=str(user.get("email") or ""),
+        )
         trim_h = next((h for h in overview["holdings"] if h["id"] == body.trim_holding_id), None)
         if trim_h:
             created_actions.append(

@@ -129,12 +129,18 @@ export function initAdvisor() {
       today: localTodayIso(),
     }),
     starterPrompts: () => {
-      const home = state.preferences?.home_area || state.preferences?.home_city || "Brooklyn";
-      return [
-        `What's on my list near ${home}?`,
-        "What's going on next month?",
-        `Scout dinner spots in ${home}`,
-      ];
+      const home = state.preferences?.home_area || state.preferences?.home_city || "";
+      return home
+        ? [
+            `What's on my list near ${home}?`,
+            "What's going on next month?",
+            `Scout dinner spots in ${home}`,
+          ]
+        : [
+            "What's on my list nearby?",
+            "What's going on next month?",
+            "Scout dinner spots around town",
+          ];
     },
     renderEmptyState: renderRadarEmptyState,
     canUndoProposal: (prop) => prop.action !== "run_discover",

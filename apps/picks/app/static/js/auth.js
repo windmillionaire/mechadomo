@@ -4,6 +4,7 @@ import {
   fetchBootstrap,
   flushPendingUndoCommits,
   initGoogleSignIn,
+  initToolboxTimezone,
   purgeOnSignOut,
 } from "toolbox-ui";
 import { apiJson, refreshAllData } from "./api.js";
@@ -58,6 +59,8 @@ export function showAuthGate() {
 export async function onSignedIn(payload) {
   state.user = payload.user;
   state.suite = payload.suite || null;
+  state.suitePrefs = payload.suite_prefs || payload.raw?.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   state.capabilities = payload.capabilities || state.capabilities;
   state.sync = payload.sync || payload.raw?.sync || null;
 

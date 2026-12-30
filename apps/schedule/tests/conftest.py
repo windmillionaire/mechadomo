@@ -40,6 +40,7 @@ class FakeCoachRunner:
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         self.calls.append(
             {
@@ -47,7 +48,9 @@ class FakeCoachRunner:
                 "user_id": user_id,
                 "prompt": prompt,
                 "conversation_id": conversation_id,
+                "model": model,
                 "active_tab": active_tab,
+                "user_suite_notes": user_suite_notes,
             }
         )
         text = self.responses.pop(0) if self.responses else "Done."

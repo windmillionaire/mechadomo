@@ -6,6 +6,7 @@ export const TAB_ORDER = ["overview", "transactions", "import", "settings"];
 export const state = {
   user: null,
   suite: null,
+  suitePrefs: null,
   activeTab: "overview",
   scope: "combined",
   timeframe: "12m",
@@ -69,6 +70,7 @@ export const state = {
 export const controllers = {
   advisorPaneCtrl: null,
   shortcutsCtrl: null,
+  settingsModalCtrl: null,
   googleSignInCtrl: null,
   txAutofillCtrl: null,
   txCategoryFilterPicker: null,

@@ -26,8 +26,7 @@ logger = logging.getLogger("spending_tracker.config")
 APP_KEY = "spending"
 APP_NAME = "Spending Tracker"
 APP_TAGLINE = (
-    "Personal & LLC cashflow tracker with local Chase/Schwab CSV parsing, "
-    "parallel AI categorization, and Portfolio Planner runway context"
+    "Personal and LLC cashflow tracking, CSV imports, and runway context"
 )
 ENV_PREFIX = "SPENDING"
 DEFAULT_PORT = 8110
@@ -102,6 +101,8 @@ class Settings(BaseToolboxSettings):
             )
             object.__setattr__(self, "activity_file", resolved_activity)
             object.__setattr__(self, "activity_touch_path", resolved_activity)
+
+        super().__post_init__()
 
         cache = AllowlistPolicyCache(
             self.allowlist_file,

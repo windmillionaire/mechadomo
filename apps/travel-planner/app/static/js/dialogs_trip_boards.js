@@ -6,7 +6,7 @@ import { consumeSsePost } from "./chat.js";
 import { $, modelSelect, showToast } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
 import { setMobilePanel } from "./layout.js";
-import { BOOT, setCurrencySelectValue, state } from "./state.js";
+import { BOOT, getDefaultCurrency, getDefaultHomeOrigin, setCurrencySelectValue, state } from "./state.js";
 import { loadTrips, renderUploads } from "./workspace.js";
 
 const tripDialog = $("trip-dialog");
@@ -36,9 +36,12 @@ export function configureTripBoardDialogs(handlers = {}) {
 
 export async function openTripDialog(existingTrip = null) {
   editingTripId = existingTrip?.id || "";
+  const defaultOrigin = getDefaultHomeOrigin();
+  const originInput = $("trip-origin-input");
   $("trip-dialog-title").textContent = existingTrip ? "Trip Settings & Access" : "New Trip";
   $("trip-title-input").value = existingTrip?.title || "";
-  $("trip-origin-input").value = existingTrip?.home_origin || "";
+  originInput.value = existingTrip ? (existingTrip.home_origin || "") : defaultOrigin;
+  originInput.placeholder = defaultOrigin ? defaultOrigin.slice(0, 30) : "e.g. NYC (JFK/EWR)";
   $("trip-stage-select").value = existingTrip?.current_stage || "destinations";
   $("trip-budget-input").value = existingTrip?.budget_notes || "";
   $("trip-desc-input").value = existingTrip?.description || "";
@@ -200,7 +203,7 @@ export function openManualOptionDialog(artifact, { option = null, groupId = "", 
       initPrice = option?.estimated_cost ?? "";
     }
     $("opt-price-input").value = initPrice;
-    setCurrencySelectValue($("opt-currency-select"), option?.currency || "USD");
+    setCurrencySelectValue($("opt-currency-select"), option?.currency || getDefaultCurrency());
     $("opt-url-input").value = option?.booking_url || option?.links?.[0]?.url || "";
     $("opt-notes-input").value =
       option?.tagline || option?.summary || option?.why_go || option?.notes || "";
@@ -358,7 +361,7 @@ export function initTripAndBoardDialogs() {
     const sub = $("opt-sub-input").value.trim();
     const priceRaw = $("opt-price-input").value;
     const price = priceRaw !== "" ? Number(priceRaw) : null;
-    const currency = $("opt-currency-select").value || "USD";
+    const currency = $("opt-currency-select").value || getDefaultCurrency();
     const url = $("opt-url-input").value.trim();
     const notes = $("opt-notes-input").value.trim();
 

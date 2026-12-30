@@ -17,6 +17,7 @@ import pytest
 from suite.backup import (
     _backup_lock,
     resolve_allowlist_dir,
+    resolve_suite_prefs_db,
     run_backup,
     run_restore,
     stage_backup,
@@ -1143,3 +1144,224 @@ def test_live_restore_verifies_under_backup_lock(tmp_path, monkeypatch):
 
     monkeypatch.setattr(backup, "_verify_staged_manifest", interleave)
     assert run_restore(root, source=str(dest), manage_systemd=False)["ok"]
+
+
+def test_suite_prefs_db_resolution_wal_backup_integrity_and_restore_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+
+    # 1. resolve_suite_prefs_db defaults to ~/.config/toolbox/suite_prefs.db and honors TOOLBOX_SUITE_PREFS_DB
+    monkeypatch.delenv("TOOLBOX_SUITE_PREFS_DB", raising=False)
+    default_sp = resolve_suite_prefs_db(root)
+    assert default_sp == (tmp_path / "home" / ".config" / "toolbox" / "suite_prefs.db").resolve()
+
+    custom_sp = tmp_path / "custom-prefs" / "suite_prefs.db"
+    monkeypatch.setenv("TOOLBOX_SUITE_PREFS_DB", str(custom_sp))
+    assert resolve_suite_prefs_db(root) == custom_sp.resolve()
+
+    # 2. WAL-safe backup captures uncheckpointed WAL row and verifies integrity
+    custom_sp.parent.mkdir(parents=True, exist_ok=True)
+    _init_wal_db(custom_sp, "suite_user_prefs", ["tz:UTC"])
+    dest = tmp_path / "backup_dest"
+    live_conn = sqlite3.connect(custom_sp)
+    try:
+        live_conn.execute("PRAGMA journal_mode = WAL;")
+        live_conn.execute("PRAGMA wal_autocheckpoint = 0;")
+        live_conn.execute("INSERT INTO suite_user_prefs (note) VALUES ('wal-pref-row');")
+        live_conn.commit()
+        wal_path = custom_sp.with_name(custom_sp.name + "-wal")
+        assert wal_path.is_file() and wal_path.stat().st_size > 0
+        res = run_backup(root, backend="local", target=str(dest))
+    finally:
+        live_conn.close()
+    assert res["ok"] is True
+    assert res["suite_prefs"]["integrity"] == "ok"
+    assert res["suite_prefs"]["db_bytes"] > 0
+
+    latest = dest / "latest"
+    manifest = json.loads((latest / "manifest.json").read_text(encoding="utf-8"))
+    sp_meta = manifest["suite_prefs"]
+    assert sp_meta["filename"] == "suite_prefs.db"
+    assert sp_meta["integrity"] == "ok"
+    assert sp_meta["bytes"] > 0
+    assert len(sp_meta["sha256"]) == 64
+
+    backed_sp = latest / "suite-prefs" / "suite_prefs.db"
+    assert backed_sp.is_file()
+    with contextlib.closing(sqlite3.connect(backed_sp)) as conn:
+        rows = [r[0] for r in conn.execute("SELECT note FROM suite_user_prefs ORDER BY id").fetchall()]
+    assert rows == ["tz:UTC", "wal-pref-row"]
+
+    # --if-changed skips when unchanged, then detects suite_prefs.db mutations
+    assert run_backup(root, backend="local", target=str(dest), if_changed=True)["status"] == "unchanged"
+    with contextlib.closing(sqlite3.connect(custom_sp)) as conn:
+        conn.execute("INSERT INTO suite_user_prefs (note) VALUES ('v2-pref');")
+        conn.commit()
+    res_v2 = run_backup(root, backend="local", target=str(dest), if_changed=True)
+    assert res_v2["status"] == "ok"
+    assert res_v2["content_digest"] != res["content_digest"]
+
+    # Dry-run verifies suite_prefs integrity and catches tampering
+    dry = run_restore(root, source=str(dest), dry_run=True, manage_systemd=False)
+    assert dry["ok"] is True
+    assert dry["verified_suite_prefs"] is True
+
+    orig_bytes = backed_sp.read_bytes()
+    backed_sp.write_bytes(b"corrupted-sqlite-bytes")
+    with pytest.raises(ValueError, match="SHA-256 mismatch for suite_prefs"):
+        run_restore(root, source=str(dest), dry_run=True, manage_systemd=False)
+    backed_sp.write_bytes(orig_bytes)
+
+    # 3. Single-app restore (apps=["spending"], restore_overlay=False) must NOT clobber suite_prefs.db
+    with contextlib.closing(sqlite3.connect(custom_sp)) as conn:
+        conn.execute("DELETE FROM suite_user_prefs;")
+        conn.execute("INSERT INTO suite_user_prefs (note) VALUES ('live-only-pref');")
+        conn.commit()
+
+    single_res = run_restore(
+        root, source=str(dest), apps=["spending"], manage_systemd=False, restore_overlay=False
+    )
+    assert single_res["ok"] is True
+    assert "restored_suite_prefs" not in single_res
+    with contextlib.closing(sqlite3.connect(custom_sp)) as conn:
+        live_rows = [r[0] for r in conn.execute("SELECT note FROM suite_user_prefs").fetchall()]
+    assert live_rows == ["live-only-pref"]
+
+    # 4. Full restore (apps=None) stops ALL active configured app services, takes WAL pre-restore snapshot,
+    #    replaces suite_prefs.db atomically (0600), unlinks WAL sidecars, and recovers all stopped services
+    import stat
+
+    monkeypatch.setattr("suite.backup.probe_local_healthz", lambda port: True)
+    monkeypatch.setattr("suite.backup.shutil.which", lambda name: f"/usr/bin/{name}")
+
+    # Create a backup that only includes ["spending"] + suite_prefs, while health/language/giving are also configured & active!
+    subset_dest = tmp_path / "subset_dest"
+    run_backup(root, backend="local", target=str(subset_dest), apps=["spending"])
+
+    svc_calls: list[list[str]] = []
+
+    def _fake_systemctl(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        svc_calls.append(list(cmd))
+        if cmd[:3] == ["systemctl", "--user", "is-active"]:
+            return subprocess.CompletedProcess(cmd, 0, "active\n", "")
+        if cmd[:3] in (["systemctl", "--user", "stop"], ["systemctl", "--user", "start"]):
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        return subprocess.CompletedProcess(cmd, 3, "", "inactive")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_systemctl)
+
+    # First verify single-app restore WITHOUT restore_overlay only stops spending (not health/language/giving)
+    res_single_svc = run_restore(
+        root, source=str(subset_dest), apps=["spending"], manage_systemd=True, restore_overlay=False
+    )
+    assert res_single_svc["ok"] is True
+    stopped_single = [c[3] for c in svc_calls if c[:3] == ["systemctl", "--user", "stop"]]
+    assert stopped_single == ["spending-tracker.service"]
+
+    # Now run full restore (apps=None) with an uncheckpointed live WAL write:
+    # must stop ALL configured apps (spending, health, language, giving)
+    svc_calls.clear()
+    wal_conn = sqlite3.connect(custom_sp)
+    try:
+        wal_conn.execute("PRAGMA journal_mode = WAL;")
+        wal_conn.execute("PRAGMA wal_autocheckpoint = 0;")
+        wal_conn.execute("INSERT INTO suite_user_prefs (note) VALUES ('pre-restore-live-wal');")
+        wal_conn.commit()
+        wal_file = custom_sp.with_name(custom_sp.name + "-wal")
+        assert wal_file.is_file() and wal_file.stat().st_size > 0
+        full_res = run_restore(root, source=str(subset_dest), apps=None, manage_systemd=True)
+    finally:
+        wal_conn.close()
+    assert full_res["ok"] is True
+    assert "restored_suite_prefs" in full_res
+    stopped_full = [c[3] for c in svc_calls if c[:3] == ["systemctl", "--user", "stop"]]
+    started_full = [c[3] for c in svc_calls if c[:3] == ["systemctl", "--user", "start"]]
+    expected_svcs = {
+        "spending-tracker.service",
+        "health-tracker.service",
+        "language-lab.service",
+        "giving-planner.service",
+    }
+    assert set(stopped_full) == expected_svcs
+    assert set(started_full) == expected_svcs
+    assert stat.S_IMODE(custom_sp.stat().st_mode) == 0o600
+    assert not custom_sp.with_name(custom_sp.name + "-wal").exists()
+    assert not custom_sp.with_name(custom_sp.name + "-shm").exists()
+
+    # Pre-restore snapshot captured the uncheckpointed live WAL row
+    pre_snaps = list(custom_sp.parent.glob("suite_prefs.db.pre-restore-*"))
+    assert len(pre_snaps) == 1
+    with contextlib.closing(sqlite3.connect(pre_snaps[0])) as conn:
+        snap_rows = [r[0] for r in conn.execute("SELECT note FROM suite_user_prefs ORDER BY id").fetchall()]
+    assert "pre-restore-live-wal" in snap_rows
+
+    # Live suite_prefs.db now has the restored backup contents
+    with contextlib.closing(sqlite3.connect(custom_sp)) as conn:
+        restored_rows = [
+            r[0] for r in conn.execute("SELECT note FROM suite_user_prefs ORDER BY id").fetchall()
+        ]
+    assert restored_rows == ["live-only-pref"]
+
+    # 5. Single-app restore WITH restore_overlay=True ALSO restores suite_prefs.db & stops all configured apps
+    with contextlib.closing(sqlite3.connect(custom_sp)) as conn:
+        conn.execute("DELETE FROM suite_user_prefs;")
+        conn.commit()
+    svc_calls.clear()
+    overlay_res = run_restore(
+        root, source=str(dest), apps=["spending"], manage_systemd=True, restore_overlay=True
+    )
+    assert overlay_res["ok"] is True
+    assert "restored_suite_prefs" in overlay_res
+    stopped_ov = [c[3] for c in svc_calls if c[:3] == ["systemctl", "--user", "stop"]]
+    assert set(stopped_ov) == expected_svcs
+    with contextlib.closing(sqlite3.connect(custom_sp)) as conn:
+        ov_rows = [r[0] for r in conn.execute("SELECT note FROM suite_user_prefs ORDER BY id").fetchall()]
+    assert ov_rows == ["tz:UTC", "wal-pref-row", "v2-pref"]
+
+
+def test_suite_prefs_remote_subset_alternating_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _setup_backup_fixture(tmp_path, monkeypatch)
+    sp_path = tmp_path / "suite_prefs.db"
+    monkeypatch.setenv("TOOLBOX_SUITE_PREFS_DB", str(sp_path))
+    _init_wal_db(sp_path, "prefs", ["gen0"])
+
+    dest = tmp_path / "remote"
+    dest.mkdir()
+    monkeypatch.setattr("suite.backup.shutil.which", lambda name: name)
+
+    def _fake_rclone(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        src, dst = map(Path, cmd[-2:])
+        if not src.exists():
+            return subprocess.CompletedProcess(cmd, 4, "", "object not found")
+        if src.is_dir():
+            if dst.exists():
+                shutil.rmtree(dst)
+            shutil.copytree(src, dst)
+        else:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, dst)
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr("suite.backup.subprocess.run", _fake_rclone)
+
+    # Gen 1 (alternate_overlay=False), Gen 2 (alternate_overlay=True), Gen 3 (alternate_overlay=False)
+    for idx in range(3):
+        with contextlib.closing(sqlite3.connect(sp_path)) as conn:
+            conn.execute("INSERT INTO prefs (note) VALUES (?)", (f"rev-{idx}",))
+            conn.commit()
+        r = run_backup(root, backend="rclone", target=str(dest), apps=["spending"])
+        assert r["ok"] is True
+        manifest = json.loads((dest / "latest" / "manifest.json").read_text(encoding="utf-8"))
+        assert bool(manifest.get("alternate_overlay")) == (idx % 2 == 1)
+        assert manifest["suite_prefs"]["integrity"] == "ok"
+
+        sp_path.unlink()
+        res = run_restore(root, source=str(dest), apps=None, manage_systemd=False)
+        assert res["ok"] is True
+        assert "restored_suite_prefs" in res
+        with contextlib.closing(sqlite3.connect(sp_path)) as conn:
+            notes = [row[0] for row in conn.execute("SELECT note FROM prefs ORDER BY id").fetchall()]
+        assert notes[-1] == f"rev-{idx}"

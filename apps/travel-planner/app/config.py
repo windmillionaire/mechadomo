@@ -22,6 +22,7 @@ from toolbox_core.config import (
 from toolbox_core.config import (
     derive_suite_app_url as _core_derive_suite_app_url,
 )
+from toolbox_core.preferences import resolve_suite_prefs_db_path
 from toolbox_core.runtime import detect_git_release
 
 logger = logging.getLogger("travel_planner.config")
@@ -116,6 +117,12 @@ class Settings(BaseToolboxSettings):
     sentry_frontend_dsn: str = ""
 
     def __post_init__(self) -> None:
+        resolved_prefs_db = (
+            Path(self.suite_prefs_db).expanduser()
+            if self.suite_prefs_db is not None
+            else resolve_suite_prefs_db_path(self.data_dir)
+        )
+        object.__setattr__(self, "suite_prefs_db", resolved_prefs_db)
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,
@@ -170,11 +177,30 @@ class Settings(BaseToolboxSettings):
             ),
         }
 
-    def resolve_auto_model(self, role: str, workflow: str = "chat", requested: str = "") -> str:
-        if requested.strip():
-            return requested.strip()
+    def resolve_auto_model(
+        self,
+        role: str,
+        workflow: str = "chat",
+        requested: str = "",
+        *,
+        tier: str = "auto",
+    ) -> str:
+        req = (requested or "").strip()
+        if req and req.lower() not in {"auto", "default"}:
+            return req
         defaults = self.effective_model_defaults()
         is_admin_sub = role == "admin" and self.admin_auth_mode != "api_key"
+        clean_tier = (tier or "auto").strip().lower()
+        if clean_tier == "fast":
+            return "gemini-helium-low"
+        if clean_tier == "balanced":
+            return defaults["admin_chat"] if is_admin_sub else defaults["member_chat"]
+        if clean_tier == "deep":
+            if is_admin_sub:
+                if workflow == "day_plan" and not defaults["_has_admin_heavy_override"]:
+                    return "gemini-4-neon-xhigh"
+                return defaults["admin_heavy"]
+            return defaults["member_heavy"]
         if is_admin_sub:
             if workflow in {"chat", "board_refine"}:
                 return defaults["admin_chat"]

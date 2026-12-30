@@ -267,12 +267,3 @@ export function renderCalibrationTab() {
     }
   }
 }
-
-// ── Tab 4: Settings ──────────────────────────────────────────────────────────
-
-export function renderSettingsTab() {
-  const prof = state.profile || {};
-  $("settings-default-mode").value = prof.default_mode || "guided";
-  $("settings-timezone").value = prof.timezone || "";
-  $("settings-notes").value = prof.notes || "";
-}

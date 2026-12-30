@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from typing import Any
 
 from toolbox_core.advisor_store import AdvisorStoreConfig, AdvisorStoreMixin
@@ -136,6 +137,39 @@ class AdvisorMixin(AdvisorStoreMixin, BaseRadarDB):
                 "items": _json_loads(r["items_json"], []),
                 "refinement_chips": _json_loads(r["refinement_chips_json"], []),
                 "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
+    def get_monthly_usage_by_user(self, *, month_key: str | None = None) -> list[dict[str, Any]]:
+        """Aggregate monthly AI usage per user for admin usage reporting."""
+        month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()[:7]
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT user_email,
+                       COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                       COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                       COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+                       COALESCE(SUM(total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(cost_usd), 0.0) AS cost_usd,
+                       COUNT(*) AS calls
+                FROM usage_events
+                WHERE created_at LIKE ?
+                GROUP BY user_email
+                ORDER BY total_tokens DESC, user_email ASC
+                """,
+                (f"{month}%",),
+            ).fetchall()
+        return [
+            {
+                "email": str(r["user_email"]),
+                "input_tokens": int(r["input_tokens"] or 0),
+                "output_tokens": int(r["output_tokens"] or 0),
+                "cached_tokens": int(r["cached_tokens"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": round(float(r["cost_usd"] or 0.0), 6),
+                "calls": int(r["calls"] or 0),
             }
             for r in rows
         ]

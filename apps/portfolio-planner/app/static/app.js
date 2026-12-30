@@ -1,6 +1,11 @@
 /* Portfolio Planner frontend entrypoint — wires feature ES modules and bootstraps the app. */
 
-import { fetchBootstrap, preserveViewportState } from "toolbox-ui";
+import {
+  fetchBootstrap,
+  initSettingsModal,
+  initToolboxTimezone,
+  preserveViewportState,
+} from "toolbox-ui";
 import {
   loadChatThread,
   openAdvisorWithPrompt,
@@ -124,6 +129,29 @@ async function bootstrap() {
   wireRebalanceControls();
   wireWhatIfControls();
   wireAdvisorSidebar();
+  initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: async (suitePrefs) => {
+      state.suitePrefs = suitePrefs || null;
+      initToolboxTimezone(state.suitePrefs);
+      if (state.user) await refreshOverview();
+    },
+    onAppSaved: async () => {
+      if (state.user) await refreshOverview();
+    },
+    onDeepLink: (detail) => {
+      if (detail?.tab) setActiveTab(detail.tab);
+    },
+    onDataChanged: async () => {
+      state.whatifResult = null;
+      await Promise.all([
+        refreshOverview(),
+        refreshImports(),
+        refreshRebalancePlans(),
+        refreshWhatIfScenarios(),
+      ]);
+    },
+  });
 
   applyStateFromHash({ triggerRefresh: false });
   let lastNavUrl = "";
@@ -170,6 +198,8 @@ async function bootstrap() {
   const boot = await fetchBootstrap({ urls: ["/api/bootstrap", "/api/me"] });
   if (boot.authenticated && boot.user) {
     state.user = boot.user;
+    state.suitePrefs = boot.raw?.suite_prefs || null;
+    initToolboxTimezone(state.suitePrefs);
     state.suite = boot.suite || {
       suite_apps: boot.raw?.suite_apps || [],
       wake_origin: boot.raw?.wake_origin || "",
@@ -183,6 +213,6 @@ async function bootstrap() {
 
 syncTimezoneCookie();
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") syncTimezoneCookie();
+  if (document.visibilityState === "visible") initToolboxTimezone(state.suitePrefs);
 });
 bootstrap();

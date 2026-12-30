@@ -1,6 +1,6 @@
 /* Giving Planner — Auth Gate, Dark-Mode Google Sign-In & Logout Lifecycle */
 
-import { initGoogleSignIn as tbInitGoogleSignIn, purgeOnSignOut } from "toolbox-ui";
+import { initGoogleSignIn as tbInitGoogleSignIn, initToolboxTimezone, purgeOnSignOut } from "toolbox-ui";
 import { apiFetch } from "./api.js";
 import { $, flushAllPendingDeletes } from "./dom.js";
 import { applyHashState } from "./routing.js";
@@ -45,6 +45,7 @@ export function showAuthGate() {
   appHooks.clearPendingImport();
   state.user = null;
   state.suite = null;
+  state.suitePrefs = null;
   $("suite-menu")?.close?.();
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
@@ -55,6 +56,8 @@ export function showAuthGate() {
 export async function onAuthenticated(authData) {
   state.user = authData.user;
   state.suite = authData.suite || null;
+  state.suitePrefs = authData.suite_prefs || authData.raw?.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   $("auth-view").hidden = true;
   $("app-shell").hidden = false;
   $("suite-menu")?.setSuite?.(authData, state.user);

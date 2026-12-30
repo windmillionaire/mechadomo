@@ -1,6 +1,24 @@
-/* Radar — Location-Agnostic Calendar Date Utilities (Temporal-first, UTC-drift-free) */
+/* Radar — Location-Agnostic Calendar Date Utilities (Timezone-Aware, UTC-Drift-Free) */
+
+import { getEffectiveTimezone } from "toolbox-ui";
+import { state } from "./state.js";
 
 export function localTodayIso() {
+  const tz = getEffectiveTimezone(state.suitePrefs);
+  try {
+    const parts = new Intl.DateTimeFormat("en-CA", {
+      timeZone: tz,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(new Date());
+    const y = parts.find((p) => p.type === "year")?.value;
+    const m = parts.find((p) => p.type === "month")?.value;
+    const d = parts.find((p) => p.type === "day")?.value;
+    if (y && m && d) return `${y}-${m}-${d}`;
+  } catch {
+    // Fall through to browser local date
+  }
   if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal?.Now?.plainDateISO) {
     return globalThis.Temporal.Now.plainDateISO().toString();
   }

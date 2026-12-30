@@ -24,12 +24,14 @@ from app.routes.deps import (
     check_usage_limits,
     get_current_user,
     parse_upload_request,
+    request_tz,
     safe_filename,
 )
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
+from toolbox_core.config import format_model_tier_label
 from toolbox_core.overrides import load_custom_prompt
-from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
+from toolbox_core.tz import today_iso_in_tz
 from toolbox_core.uploads import UploadError, process_image_bytes
 
 router = APIRouter()
@@ -181,11 +183,13 @@ class _PortfolioRunnerProxy(ToolboxAgentRunner):
         }
 
 
-def _proposal_ctx(request: Request, user_id: str, summary: str = "") -> PortfolioProposalContext:
+def _proposal_ctx(
+    request: Request, user: dict[str, Any], summary: str = ""
+) -> PortfolioProposalContext:
     return PortfolioProposalContext(
-        user_id=user_id,
+        user_id=user["id"],
         db=request.app.state.db,
-        today_iso=today_iso_in_tz(resolve_request_tz(request)),
+        today_iso=today_iso_in_tz(request_tz(request, user)),
         proposal_summary=summary,
     )
 
@@ -199,17 +203,24 @@ def get_chat_thread(
     cfg = request.app.state.settings
     db = request.app.state.db
     runner = request.app.state.runner
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    suite_ai_tier = (
+        str(prefs_db.get_prefs(user["email"]).get("ai_tier") or "auto")
+        if prefs_db is not None
+        else "auto"
+    )
     thread = db.get_chat_thread(user["id"], thread_id) if thread_id else None
     if not thread:
         thread = db.get_or_create_default_thread(user["id"])
     messages = db.list_chat_messages(user["id"], thread["id"])
     threads = db.list_chat_threads(user["id"])
+    resolved_model = cfg.resolve_auto_model(user["role"], workflow="chat", tier=suite_ai_tier)
     return {
         "thread": thread,
         "threads": threads,
         "messages": messages,
         "is_running": runner.is_running(f"chat:{user['id']}"),
-        "default_model": cfg.resolve_auto_model(user["role"], workflow="chat"),
+        "default_model": format_model_tier_label(resolved_model),
     }
 
 
@@ -353,7 +364,14 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
                     f"{body.message.strip()}\n\n_(Attached: {att_names})_",
                 )
 
-        overview = build_full_overview(cur_db, market, uid, pricing_mode=pricing_mode)
+        overview = build_full_overview(
+            cur_db,
+            market,
+            uid,
+            pricing_mode=pricing_mode,
+            suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+            user_email=str(user.get("email") or ""),
+        )
         plans = cur_db.list_rebalance_plans(uid)
         sel_plan_id = str(client_context.get("selected_plan_id") or "").strip()
         active_plan = next((p for p in plans if p["id"] == sel_plan_id), None) if sel_plan_id else None
@@ -372,7 +390,6 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
             treasury_curve=treasury_curve,
             custom_prompt=load_custom_prompt(cur_cfg.data_dir),
         )
-        model = cur_cfg.resolve_auto_model(user["role"], workflow="chat")
 
         # Drop an up-to-date sanitized portfolio JSON summary inside /workspace for Python verification scripts
         (ws_dir / "portfolio_state.json").write_text(
@@ -440,7 +457,6 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
         return TurnPrepResult(
             prompt=prompt,
             workspace_dir=ws_dir,
-            model=model,
             active_tab=active_tab,
             fallback_prompt=_build_recovery_prompt,
         )
@@ -474,10 +490,11 @@ def register_portfolio_advisor_routes(app: FastAPI) -> None:
         legacy_prefixes=("/api/chat",),
         owner_key_fn=lambda user: str(user["id"]),
         scope_id_builder=lambda user, _tid: f"chat:{user['id']}",
-        proposal_context_builder=lambda user, request, _body: _proposal_ctx(request, user["id"]),
+        proposal_context_builder=lambda user, request, _body: _proposal_ctx(request, user),
         prepare_turn=_prepare_turn,
         check_budget=_check_budget,
         record_usage=_record_usage,
         default_thread_title="Portfolio Advisor",
         include_thread_chat_aliases=True,
+        suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

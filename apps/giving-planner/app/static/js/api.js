@@ -1,10 +1,19 @@
 /* Giving Planner — Authenticated Fetch Client */
 
-import { appHooks } from "./state.js";
+import { getTimezoneHeaders } from "toolbox-ui";
+import { appHooks, state } from "./state.js";
+
+export function tzHeaders() {
+  return getTimezoneHeaders(state.suitePrefs);
+}
 
 export async function apiFetch(url, opts = {}) {
   /** @type {any} */
-  const fetchOpts = { credentials: "same-origin", ...opts };
+  const fetchOpts = {
+    credentials: "same-origin",
+    ...opts,
+    headers: { ...tzHeaders(), ...opts.headers },
+  };
   if (fetchOpts.body && !(fetchOpts.body instanceof FormData) && typeof fetchOpts.body === "object") {
     fetchOpts.headers = { "Content-Type": "application/json", ...fetchOpts.headers };
     fetchOpts.body = JSON.stringify(fetchOpts.body);

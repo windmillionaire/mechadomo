@@ -26,7 +26,9 @@ def test_focus_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
         assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
         assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert {"push_preferences", "push_subscriptions"} <= tables
 
     with db._connect() as conn:
         conn.execute("PRAGMA user_version = 99;")
@@ -134,7 +136,9 @@ def test_focus_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path) 
     assert "est_usd" in _table_cols(db, "usage_events")
 
     with db._connect() as conn:
-        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 2
+        tables = {str(r[0]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        assert {"push_preferences", "push_subscriptions"} <= tables
 
     # Re-instantiating hits fast-path and preserves legacy data intact.
     db2 = FocusDB(db_path)

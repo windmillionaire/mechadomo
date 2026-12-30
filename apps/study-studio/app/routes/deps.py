@@ -15,27 +15,28 @@ from app.config import Settings
 from app.db import Database
 from app.practice_tests import is_valid_practice_test_slug
 from toolbox_core.config import check_usage_budget, touch_activity
+from toolbox_core.preferences import SuitePrefsDB
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
-    ("gemini-4-neon-low", "Gemini Neon (Low)"),
-    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
-    ("gemini-4-neon-high", "Gemini Neon (High)"),
-    ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
-    ("gemini-helium-low", "Gemini Helium (Low)"),
-    ("gemini-helium-medium", "Gemini Helium (Medium)"),
-    ("gemini-helium-high", "Gemini Helium (High)"),
-    ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
+    ("gemini-4-neon-low", "Deep (Low)"),
+    ("gemini-4-neon-medium", "Deep (Medium)"),
+    ("gemini-4-neon-high", "Deep (High)"),
+    ("gemini-4-neon-xhigh", "Deep (Extra High)"),
+    ("gemini-helium-low", "Fast (Low)"),
+    ("gemini-helium-medium", "Fast (Medium)"),
+    ("gemini-helium-high", "Fast (High)"),
+    ("gemini-helium-xhigh", "Fast (Extra High)"),
 )
 
 MEMBER_MODELS: tuple[tuple[str, str], ...] = (
-    ("gemini-helium-low", "Gemini Helium (Low)"),
-    ("gemini-helium-medium", "Gemini Helium (Medium)"),
-    ("gemini-helium-high", "Gemini Helium (High)"),
-    ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
-    ("gemini-4-neon-low", "Gemini Neon (Low)"),
-    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
-    ("gemini-4-neon-high", "Gemini Neon (High)"),
-    ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
+    ("gemini-helium-low", "Fast (Low)"),
+    ("gemini-helium-medium", "Fast (Medium)"),
+    ("gemini-helium-high", "Fast (High)"),
+    ("gemini-helium-xhigh", "Fast (Extra High)"),
+    ("gemini-4-neon-low", "Deep (Low)"),
+    ("gemini-4-neon-medium", "Deep (Medium)"),
+    ("gemini-4-neon-high", "Deep (High)"),
+    ("gemini-4-neon-xhigh", "Deep (Extra High)"),
 )
 
 _ARTIFACT_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
@@ -55,6 +56,25 @@ def get_artifact_signer(request: Request) -> ArtifactTokenSigner:
 
 def get_runner(request: Request) -> Any:
     return request.app.state.runner
+
+
+def get_suite_prefs_db(request: Request) -> SuitePrefsDB:
+    return request.app.state.suite_prefs_db
+
+
+def load_user_ai_prefs(request: Request, user: dict[str, Any]) -> tuple[str, str]:
+    """Return ``(ai_tier, combined_ai_notes)`` from SuitePrefsDB for ``user``."""
+    prefs_db = get_suite_prefs_db(request)
+    email = str(user.get("email") or "").strip().lower()
+    if not email:
+        return "auto", ""
+    suite_prefs = prefs_db.get_prefs(email)
+    ai_tier = str(suite_prefs.get("ai_tier") or "auto").strip().lower()
+    suite_notes = str(suite_prefs.get("suite_ai_notes") or "").strip()
+    app_override = prefs_db.get_app_override(email, "study")
+    app_notes = str(app_override.get("ai_notes") or "").strip()
+    parts = [p for p in (suite_notes, app_notes) if p]
+    return ai_tier, "\n\n".join(parts)
 
 
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:
@@ -91,12 +111,14 @@ def resolve_model(
     requested: str | None,
     topic_model: str,
     workflow: str,
+    *,
+    tier: str = "auto",
 ) -> str:
     chosen = (requested if requested is not None else topic_model) or ""
     chosen = chosen.strip()
     if chosen and chosen.lower() != "auto":
         return chosen
-    return cfg.resolve_auto_model(user["role"], workflow)
+    return cfg.resolve_auto_model(user["role"], workflow, tier=tier)
 
 
 def check_member_budget(

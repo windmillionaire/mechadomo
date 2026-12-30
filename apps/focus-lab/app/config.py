@@ -126,8 +126,11 @@ class Settings(BaseToolboxSettings):
     admin_heavy_model: str = ""
     member_chat_model: str = ""
     member_heavy_model: str = ""
+    health_bridge_url: str = ""
+    health_bridge_token: str = ""
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,
@@ -204,4 +207,6 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         admin_heavy_model=os.environ.get("ADMIN_HEAVY_MODEL", "").strip(),
         member_chat_model=os.environ.get("MEMBER_CHAT_MODEL", "").strip(),
         member_heavy_model=os.environ.get("MEMBER_HEAVY_MODEL", "").strip(),
+        health_bridge_url=os.environ.get("HEALTH_BRIDGE_URL", "").strip(),
+        health_bridge_token=os.environ.get("HEALTH_BRIDGE_TOKEN", "").strip(),
     )

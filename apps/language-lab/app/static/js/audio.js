@@ -1,4 +1,4 @@
-import { showToast } from "toolbox-ui";
+import { formatModelLabel, showToast } from "toolbox-ui";
 import { apiFetch, apiJson } from "./api.js";
 import { INTELLIGIBILITY_META, actions, state } from "./state.js";
 
@@ -189,7 +189,7 @@ export async function evaluateAudioBlob({
   fd.append("video_id", videoId);
   fd.append("drill_id", drillId);
   fd.append("duration_sec", String(durationSec.toFixed(2)));
-  fd.append("mode", state.user?.accent_mode || "neon");
+  fd.append("mode", state.user?.accent_mode === "fast" ? "fast" : "deep");
   return apiJson("/api/speak/evaluate", { method: "POST", body: fd });
 }
 
@@ -209,7 +209,9 @@ export function renderFeedbackCard(container, result, { targetText = "", voiceDi
   badge.textContent = meta.label;
   const modelMeta = document.createElement("span");
   modelMeta.className = "muted tiny";
-  modelMeta.textContent = `${attempt.eval_mode === "fast" ? "Fast Helium" : "Neon 2-Pass"} · ${attempt.model_used || ""}`;
+  const modeLabel = attempt.eval_mode === "fast" ? "Fast" : "Detailed 2-Pass";
+  const tierLabel = attempt.model_used ? formatModelLabel(attempt.model_used) : "";
+  modelMeta.textContent = tierLabel ? `${modeLabel} · ${tierLabel}` : modeLabel;
   head.append(badge, modelMeta);
   card.append(head);
 

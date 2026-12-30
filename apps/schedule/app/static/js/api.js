@@ -1,7 +1,6 @@
 /* Schedule — HTTP API Fetch & Offline Queue Replay */
 
-import { checkServerAwake, showToast } from "toolbox-ui";
-import { browserTimezone } from "./dom.js";
+import { checkServerAwake, getTimezoneHeaders, showToast } from "toolbox-ui";
 import {
   offlineQueue,
   refreshOfflineQueueCount,
@@ -12,8 +11,10 @@ import { loadBoard, state } from "./state.js";
 
 export async function apiFetch(path, options = {}) {
   const headers = new Headers(options.headers || {});
-  const tz = browserTimezone();
-  if (tz) headers.set("X-Timezone", tz);
+  const tzHeaders = getTimezoneHeaders(state.suitePrefs);
+  if (tzHeaders["X-Timezone"] && !headers.has("X-Timezone")) {
+    headers.set("X-Timezone", tzHeaders["X-Timezone"]);
+  }
   if (options.body && typeof options.body === "object" && !(options.body instanceof FormData)) {
     headers.set("Content-Type", "application/json");
     options = { ...options, body: JSON.stringify(options.body) };

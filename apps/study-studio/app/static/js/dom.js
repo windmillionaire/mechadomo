@@ -108,11 +108,6 @@ export const els = {
   testDifficultySelect: $("test-difficulty-select"),
   testMixSelect: $("test-mix-select"),
   testFocusInput: $("test-focus-input"),
-  usageDialog: $("usage-dialog"),
-  usageDialogClose: $("usage-dialog-close"),
-  usageMonthSelect: $("usage-month-select"),
-  usageExportCsvBtn: $("usage-export-csv-btn"),
-  usageTableWrap: $("usage-table-wrap"),
 };
 
 export function setCountBadge(el, count) {

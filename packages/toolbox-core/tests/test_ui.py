@@ -43,6 +43,9 @@ EXPECTED_STATIC_FILES = {
     "icons.js",
     "motion.js",
     "suite.js",
+    "tz.js",
+    "push.js",
+    "settings.js",
     "dialog.js",
     "toast.js",
     "autofill.js",
@@ -85,6 +88,7 @@ EXPECTED_ICONS = {
     "filter",
     "undo",
     "settings",
+    "bell",
 }
 
 

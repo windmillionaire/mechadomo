@@ -20,6 +20,7 @@ from toolbox_core.config import (
 from toolbox_core.config import (
     derive_suite_app_url as _core_derive_suite_app_url,
 )
+from toolbox_core.preferences import resolve_suite_prefs_db_path
 from toolbox_core.runtime import detect_git_release
 
 logger = logging.getLogger("schedule.config")
@@ -122,6 +123,12 @@ class Settings(BaseToolboxSettings):
     sentry_frontend_dsn: str = ""
 
     def __post_init__(self) -> None:
+        resolved_prefs_db = (
+            Path(self.suite_prefs_db).expanduser()
+            if self.suite_prefs_db is not None
+            else resolve_suite_prefs_db_path(self.data_dir)
+        )
+        object.__setattr__(self, "suite_prefs_db", resolved_prefs_db)
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,

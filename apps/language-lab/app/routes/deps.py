@@ -15,7 +15,9 @@ from app.db import Database
 from app.youtube import YouTubeCurator
 from toolbox_core.auth import TokenSigner, is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import MAX_UPLOAD_BYTES, parse_multipart_or_json
 
 RECORDING_RETENTION_SECONDS = 30 * 24 * 3600
@@ -27,6 +29,7 @@ class AppRuntime:
 
     cfg: Settings
     db: Database
+    suite_prefs_db: SuitePrefsDB
     signer: TokenSigner
     coach: GeminiAudioCoach
     tts: GeminiTTSClient
@@ -37,6 +40,12 @@ class AppRuntime:
 
 def get_runtime(request: Request) -> AppRuntime:
     return request.app.state.runtime
+
+
+def resolve_user_tz(request: Request, rt: AppRuntime, user: dict[str, Any]) -> str:
+    """Resolve request timezone honoring the user's pinned Suite timezone."""
+    suite_tz = effective_suite_tz(rt.suite_prefs_db.get_prefs(str(user.get("email") or "")))
+    return resolve_request_tz(request, suite_tz=suite_tz)
 
 
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:

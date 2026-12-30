@@ -610,7 +610,7 @@ class TurnsMixin(DatabaseBase):
                 entry["estimated_cost_usd"] += float(r["cost_usd"] or 0.0)
             result = list(by_user.values())
             for entry in result:
-                entry["estimated_cost_usd"] = round(entry["estimated_cost_usd"], 2)
+                entry["estimated_cost_usd"] = round(entry["estimated_cost_usd"], 6)
             return result
 
     # ── Pending Plan Updates (Member Confirmations Awaiting Admin Approval) ──

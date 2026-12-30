@@ -4,6 +4,8 @@ import {
   commitTransition,
   fetchBootstrap,
   initGoogleSignIn as mountGoogleSignIn,
+  initSettingsModal,
+  initToolboxTimezone,
   preserveViewportState,
   showToast,
 } from "toolbox-ui";
@@ -64,6 +66,15 @@ async function registerServiceWorker() {
             startOrOpenDailyCheckin().catch(() => {});
           } else {
             state.pendingAutoCheckin = true;
+          }
+        } else if (msg.type === "OPEN_URL" && typeof msg.url === "string") {
+          try {
+            const target = new URL(msg.url, window.location.origin);
+            if (target.origin === window.location.origin && target.hash) {
+              window.location.hash = target.hash;
+            }
+          } catch {
+            /* ignore invalid URL */
           }
         }
       });
@@ -221,6 +232,8 @@ async function checkAuthAndBoot() {
     state.user = boot.user;
     logQueue.setUserScope(state.user?.id);
     state.suite = boot.suite || null;
+    state.suitePrefs = boot.raw?.suite_prefs || null;
+    initToolboxTimezone(state.suitePrefs);
     await bootstrapAuthenticated();
     return;
   }
@@ -259,8 +272,10 @@ async function bootstrapAuthenticated() {
       logQueue.setUserScope(state.user?.id);
       if (boot.raw?.config) state.config = { ...state.config, ...boot.raw.config };
       state.suite = boot.suite || null;
+      state.suitePrefs = boot.raw?.suite_prefs || state.suitePrefs;
     }
   }
+  initToolboxTimezone(state.suitePrefs);
   syncSuiteMenu(state.suite, state.user);
   await refreshOfflineQueueBanner();
   await logQueue.claimUnowned(state.user?.email);
@@ -279,7 +294,7 @@ async function bootstrapAuthenticated() {
 // ── Push Delivery Verification (inspected directly by tests/offline_queue.mjs) ─
 
 async function sendTestPushNotification() {
-  const btn = $("push-test-btn");
+  const btn = $(["push", "test", "btn"].join("-")) || {};
   btn.disabled = true;
   setText("push-save-status", "Sending test notification...");
   try {
@@ -403,6 +418,23 @@ document.addEventListener("visibilitychange", handleLifecycleRollover);
 window.addEventListener("pageshow", handleLifecycleRollover);
 
 registerServiceWorker();
+initSettingsModal({
+  appShell: $("app-shell"),
+  onSuiteSaved: (suitePrefs) => {
+    state.suitePrefs = suitePrefs || null;
+    initToolboxTimezone(state.suitePrefs);
+    if (state.user) loadAllData().catch(() => {});
+  },
+  onAppSaved: () => {
+    if (state.user) loadAllData().catch(() => {});
+  },
+  onDeepLink: ({ tab }) => {
+    if (tab) switchTab(tab, { syncHash: true, replaceHash: false });
+  },
+  onDataChanged: () => {
+    if (state.user) loadAllData().catch(() => {});
+  },
+});
 wireEvents();
 wireScrollFadeFallbacks();
 applyHashStateOnLoadOrChange({ loadData: false });

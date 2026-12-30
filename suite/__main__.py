@@ -906,7 +906,7 @@ def _build_parser() -> _JSONArgumentParser:
         help="Compute APP_ROUTES and commands without writing files.",
     )
 
-    # push-setup [--write-env PATH] [--app APP] [--dry-run]
+    # push-setup [--write-env PATH] [--app APP | --all] [--dry-run]
     p_push = subparsers.add_parser(
         "push-setup",
         parents=[json_parent],
@@ -921,8 +921,15 @@ def _build_parser() -> _JSONArgumentParser:
     p_push.add_argument(
         "--app",
         dest="app_key",
-        default="health",
-        help="Primary app key for push env hint (default: health).",
+        default=None,
+        help="Single app key for push env hint (default: all push-enabled catalog apps).",
+    )
+    p_push.add_argument(
+        "--all",
+        dest="all_apps",
+        action="store_true",
+        default=False,
+        help="Emit push env hints for all catalog apps declaring PUSH_API_TOKEN (default when --app is omitted).",
     )
     p_push.add_argument(
         "--dry-run",
@@ -1951,6 +1958,7 @@ def _dispatch(args: argparse.Namespace, root: Path) -> tuple[int, dict[str, Any]
             root,
             write_env=args.write_env,
             app_key=args.app_key,
+            all_apps=args.all_apps,
             dry_run=args.dry_run,
         )
         return _status_to_exit_code(payload), payload, False

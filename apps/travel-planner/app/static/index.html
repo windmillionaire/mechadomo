@@ -948,24 +948,7 @@
     </form>
   </dialog>
 
-  <!-- Admin Usage Dialog -->
-  <dialog id="usage-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="usage-dialog-title">
-    <form class="tb-dialog-shell" method="dialog" autocomplete="off">
-      <div class="tb-dialog-head">
-        <h2 id="usage-dialog-title" class="tb-dialog-title">Monthly API Usage</h2>
-        <button type="submit" value="close" class="btn-icon" aria-label="Close dialog">
-          <tb-icon name="close"></tb-icon>
-        </button>
-      </div>
-      <div class="tb-dialog-body">
-        <div id="usage-table-wrap" class="usage-table-wrap"></div>
-      </div>
-      <div class="tb-dialog-foot">
-        <button type="submit" value="close" class="btn btn-primary">Close</button>
-      </div>
-    </form>
-  </dialog>
-
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
   <script type="module" src="/static/app.js"></script>
 </body>

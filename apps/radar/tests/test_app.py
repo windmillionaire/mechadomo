@@ -87,6 +87,7 @@ def test_toolbox_app_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 
@@ -135,6 +136,8 @@ def test_healthz_chassis_pwa_and_auth_boundary(tmp_path: Path) -> None:
     sw_match = re.search(r"self\.__TOOLBOX_SW__\s*=\s*(\{[\s\S]*?\});", sw.text)
     assert sw_match is not None
     sw_cfg = json.loads(sw_match.group(1))
+    assert sw_cfg["enablePush"] is True
+    assert sw_cfg["pushDefaultUrl"] == "/#tab=now"
     extra_precache = sw_cfg["extraPrecache"]
     static_root = APP_DIR / "app" / "static"
     assert not any(u.endswith("/sw-extra.js") for u in extra_precache)
@@ -1089,5 +1092,233 @@ def test_extract_usage_budget_recording_and_oversized_upload_413(tmp_path: Path)
         content=b"",
     )
     assert oversized.status_code == 413
+
+
+# ── Unified Settings, Suite Sync, Default Radius, Full Export & Web Push ─────
+
+
+def test_unified_settings_suite_sync_radius_usage_and_export(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path, dev_bypass_email="admin@example.com")
+    app = create_app(settings=settings)
+    seen_stream: dict[str, Any] = {}
+
+    async def _fake_stream(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen_stream.update(kwargs)
+        yield {"type": "done", "clean_text": "Scouted.", "proposals": [], "steps": [], "model": kwargs.get("model", "")}
+
+    app.state.runner.stream_turn = _fake_stream
+    client = TestClient(app)
+
+    # 1. GET /api/suite/settings exposes schema, ai_notes, push, bridge, usage, export, admin
+    st = client.get("/api/suite/settings")
+    assert st.status_code == 200
+    data = st.json()
+    assert data["app"]["key"] == "radar"
+    assert [f["key"] for f in data["app"]["schema"]] == ["default_radius_miles"]
+    assert data["app"]["values"]["default_radius_miles"] == 5
+    assert data["app"]["ai_notes"]["supported"] is True
+    assert data["push"]["supported"] is True
+    assert data["push"]["slots"][0]["id"] == "daily"
+    assert data["push"]["slots"][0]["label"] == "Radar Events & Deadlines"
+    assert data["push"]["slots"][0]["supports_skip_if_done"] is False
+    assert data["push"]["slots"][0]["url"] == "/#tab=now"
+    assert data["bridges"]["provides"] == [{"name": "radar_context", "active": True}]
+    assert data["data_actions"]["exports"][0]["url"] == "/api/export?format=json"
+    assert data["data_actions"]["print"] is True
+    assert data["usage"]["supported"] is True
+    assert data["admin"]["custom_prompt"]["editable"] is True
+
+    # 2. Tier-1 Suite settings update syncs home_city & home_area into Radar + forwards ai_tier & suite_ai_notes
+    patch_suite = client.patch(
+        "/api/suite/settings",
+        json={
+            "home_city": "Seattle",
+            "home_area": "Capitol Hill",
+            "timezone_mode": "pinned",
+            "timezone": "America/Los_Angeles",
+            "ai_tier": "fast",
+            "suite_ai_notes": "Prefer walkable neighborhoods.",
+        },
+    )
+    assert patch_suite.status_code == 200
+    boot = client.get("/api/bootstrap").json()
+    assert boot["suite_prefs"]["home_city"] == "Seattle"
+    assert boot["preferences"]["home_city"] == "Seattle"
+    assert boot["preferences"]["home_area"] == "Capitol Hill"
+    assert client.get("/api/facets").json()["home_city"] == "Seattle"
+
+    # Mirror reverse direction: PATCH /api/preferences updates suite_prefs too
+    client.patch("/api/preferences", json={"home_city": "Portland", "home_area": "Alberta"})
+    assert app.state.suite_prefs_db.get_prefs("admin@example.com")["home_city"] == "Portland"
+    assert app.state.suite_prefs_db.get_prefs("admin@example.com")["home_area"] == "Alberta"
+
+    # Fallback when Radar user_preferences is blank for a separate user
+    app.state.suite_prefs_db.update_prefs("member@example.com", {"home_city": "Boston", "home_area": "Back Bay"})
+    mem_prefs = app.state.db.get_preferences("member@example.com")
+    assert mem_prefs["home_city"] == "Boston" and mem_prefs["home_area"] == "Back Bay"
+
+    # 3. App settings update persists default_radius_miles & taste_notes and affects /api/now default radius
+    patch_app = client.patch(
+        "/api/suite/app-settings",
+        json={
+            "values": {"default_radius_miles": 1.0},
+            "ai_notes": "Love espresso bars and indie bookshops.",
+        },
+    )
+    assert patch_app.status_code == 200
+    assert patch_app.json()["values"]["default_radius_miles"] == 1
+    assert patch_app.json()["ai_notes"] == "Love espresso bars and indie bookshops."
+    assert client.get("/api/bootstrap").json()["preferences"]["default_radius_miles"] == 1.0
+    assert client.get("/api/bootstrap").json()["preferences"]["taste_notes"] == "Love espresso bars and indie bookshops."
+
+    # Place 0.1 mi away vs place ~2.0 mi away -> default /api/now (no radius_miles param) respects 1.0 mi setting!
+    client.post(
+        "/api/places",
+        json={"name": "Close Cafe", "city": "Portland", "lat": 45.5589, "lng": -122.6485, "status": "want"},
+    )
+    client.post(
+        "/api/places",
+        json={"name": "Farther Spot", "city": "Portland", "lat": 45.5231, "lng": -122.6765, "status": "want"},
+    )
+    now_default = client.get("/api/now", params={"lat": 45.5590, "lng": -122.6486}).json()
+    assert [p["name"] for p in now_default["nearby_places"]] == ["Close Cafe"]
+
+    # 4. Advisor receives suite_ai_notes and fast tier without crashing proxy
+    sr = client.post("/api/advisor/stream", json={"message": "What's nearby?"})
+    assert sr.status_code == 200
+    assert seen_stream.get("user_suite_notes") == "Prefer walkable neighborhoods."
+    assert "helium" in str(seen_stream.get("model") or "")
+
+    # 5. Usage endpoint & admin custom prompt boundary
+    app.state.db.record_usage("admin@example.com", workflow="discover_places", model="gemini-helium", input_tokens=200, output_tokens=100)
+    u_admin = client.get("/api/usage")
+    assert u_admin.status_code == 200
+    assert u_admin.json()["me"]["total_tokens"] == 300
+    assert u_admin.json()["app"]["by_user"][0]["email"] == "admin@example.com"
+    assert client.get("/api/usage?format=csv").status_code == 200
+    assert client.put("/api/suite/admin/custom-prompt", json={"content": "Prefer local spots."}).status_code == 200
+
+    mem_client = TestClient(create_app(settings=_make_settings(tmp_path, dev_bypass_email="member@example.com")))
+    assert mem_client.get("/api/suite/settings").json()["admin"] is None
+    assert mem_client.get("/api/usage").json()["app"] is None
+    assert mem_client.get("/api/usage?format=csv").status_code == 403
+    assert mem_client.put("/api/suite/admin/custom-prompt", json={"content": "nope"}).status_code == 403
+
+    # 6. Full JSON export includes places (with visits), events, preferences & taste_summary
+    place_id = client.get("/api/places").json()["places"][0]["id"]
+    client.post(f"/api/places/{place_id}/visits", json={"visited_on": "2026-06-10", "notes": "Great espresso", "rating": "Great"})
+    client.post("/api/events", json={"title": "Summer Print Fair", "start_date": "2026-07-12", "city": "Portland"})
+
+    exp = client.get("/api/export?format=json")
+    assert exp.status_code == 200
+    assert 'filename="radar-export.json"' in (exp.headers.get("content-disposition") or "")
+    exp_body = exp.json()
+    assert exp_body["user_email"] == "admin@example.com"
+    assert exp_body["preferences"]["taste_notes"] == "Love espresso bars and indie bookshops."
+    assert len(exp_body["places"]) == 2
+    assert any(p.get("visits") for p in exp_body["places"])
+    assert len(exp_body["events"]) == 1
+    assert "taste_summary" in exp_body
+    assert client.get("/api/export?format=xml").status_code == 400
+
+
+def test_radar_web_push_subscribe_daily_summary_and_suite_resync(tmp_path: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    sync_calls: list[dict[str, Any]] = []
+    summary_calls: list[dict[str, Any]] = []
+    test_calls: list[dict[str, Any]] = []
+
+    class _FakePushClient:
+        configured = True
+
+        def sync_subscription(self, **kwargs: Any) -> dict[str, Any]:
+            sync_calls.append(kwargs)
+            return {"ok": True}
+
+        def delete_subscription(self, **_kwargs: Any) -> None:
+            return None
+
+        def list_active_sub_ids(self, **_kwargs: Any) -> set[str] | None:
+            return None
+
+        def update_daily_summary_safe(self, **kwargs: Any) -> bool:
+            summary_calls.append(kwargs)
+            return True
+
+        def send_test(self, **kwargs: Any) -> dict[str, Any]:
+            test_calls.append(kwargs)
+            return {"ok": True, "results": []}
+
+    settings = _make_settings(
+        tmp_path,
+        dev_bypass_email="admin@example.com",
+        push_api_token="fake-push-token",
+        vapid_public_key="fake-vapid-pub",
+    )
+    app = create_app(settings=settings, push_client=_FakePushClient())
+    with TestClient(app) as client:
+        # Subscribe device
+        sub = client.post(
+            "/api/push/subscribe",
+            json={
+                "endpoint": "https://push.example.test/sub/abc123",
+                "p256dh": "key_p256dh",
+                "auth": "key_auth",
+                "device_label": "Desktop Browser",
+            },
+            headers={"X-Timezone": "America/New_York"},
+        )
+        assert sub.status_code == 200
+        assert sub.json()["synced"] is True
+        assert len(sync_calls) == 1
+        assert sync_calls[0]["timezone"] == "America/New_York"
+        assert sync_calls[0]["reminders"][0]["id"] == "daily"
+        assert sync_calls[0]["reminders"][0]["skip_if_done"] is False
+        assert sync_calls[0]["reminders"][0]["url"] == "/#tab=now"
+
+        # Add an event with a ticket deadline tomorrow -> triggers coalesced daily-summary update!
+        today_dt = datetime.now(UTC).date()
+        tomorrow_iso = (today_dt + timedelta(days=1)).isoformat()
+        next_week_iso = (today_dt + timedelta(days=6)).isoformat()
+        ev = client.post(
+            "/api/events",
+            json={
+                "title": "Rooftop Film Night",
+                "start_date": next_week_iso,
+                "ticket_deadline": tomorrow_iso,
+                "status": "want",
+            },
+            headers={"X-Timezone": "UTC"},
+        )
+        assert ev.status_code == 200
+        app.state.push_dispatcher.flush(timeout=5.0)
+        assert len(summary_calls) >= 1
+        assert summary_calls[-1]["slot"] == "daily"
+        assert "Rooftop Film Night" in summary_calls[-1]["body"]
+
+        # Suite settings change (pinned TZ + quiet hours) resyncs Worker KV immediately
+        patch_suite = client.patch(
+            "/api/suite/settings",
+            json={
+                "timezone_mode": "pinned",
+                "timezone": "America/Chicago",
+                "quiet_hours_start": "22:00",
+                "quiet_hours_end": "07:00",
+            },
+        )
+        assert patch_suite.status_code == 200
+        assert len(sync_calls) == 2
+        assert sync_calls[-1]["timezone"] == "America/Chicago"
+        assert sync_calls[-1]["quiet_hours_start"] == "22:00"
+        assert sync_calls[-1]["quiet_hours_end"] == "07:00"
+
+        # Test push delivers live summary payload
+        t_res = client.post("/api/push/test", json={})
+        assert t_res.status_code == 200
+        assert len(test_calls) == 1
+        assert test_calls[0]["title"] == "Radar Events & Deadlines"
+        assert "Rooftop Film Night" in test_calls[0]["body"]
+        assert test_calls[0]["url"] == "/#tab=now"
 
 

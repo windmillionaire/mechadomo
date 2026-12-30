@@ -564,3 +564,158 @@ def test_phase6_db_connection_closure_csv_sanitization_and_usd_quota(tmp_path: P
     blocked_app = u2_client.post(f"/api/advisor/threads/{th2['id']}/chat", json={"message": "hi", "today": "2026-12-24"})
     assert blocked_app.status_code == 429
     assert "app" in blocked_app.json()["detail"].lower()
+
+
+def test_focus_suite_settings_push_mark_done_and_health_med_import(tmp_path: Path, monkeypatch) -> None:
+    from dataclasses import replace
+
+    class FakeFocusPushClient:
+        def __init__(self) -> None:
+            self.configured = True
+            self.synced: list[dict] = []
+            self.deleted: list[str] = []
+            self.marked_done: list[dict] = []
+            self.test_calls: list[dict] = []
+
+        def sync_subscription(self, **kwargs):
+            self.synced.append(kwargs)
+            return {"ok": True}
+
+        def delete_subscription(self, *, sub_id: str, **_kwargs):
+            self.deleted.append(sub_id)
+
+        def list_active_sub_ids(self, **_kwargs):
+            return None
+
+        def mark_done_safe(self, *, user_id: str = "", slot: str = "", local_date: str = "", **_kwargs):
+            self.marked_done.append({"user_id": user_id, "slot": slot, "local_date": local_date})
+            return True
+
+        def send_test(self, **kwargs):
+            self.test_calls.append(kwargs)
+            return {"ok": True, "sent": 1, "total": 1, "results": []}
+
+    # 1. Unconfigured health bridge returns 503 on import-health & hides bridge button
+    cfg_plain = make_settings(tmp_path / "plain")
+    app_plain = create_focus_app(cfg_plain, coach_runner=FakeCoachRunner("ok"))
+    c_plain = TestClient(app_plain)
+    login_as(c_plain, cfg_plain, "admin@example.com")
+    assert c_plain.get("/api/dashboard?today=2026-12-24").json()["health_bridge_configured"] is False
+    assert c_plain.post("/api/medications/import-health").status_code == 503
+
+    # 2. Configured push + health bridge + suite settings
+    cfg = replace(
+        make_settings(tmp_path / "full"),
+        push_worker_url="https://focus.example.com",
+        push_api_token="focus-push-token-1234",
+        vapid_public_key="BTestFocusVapidPublicKeyValue0123456789abcdefghijklmnopqrstuvwxyz",
+        health_bridge_url="http://127.0.0.1:8120/internal/context",
+        health_bridge_token="shared-health-token-999",
+    )
+    fake_push = FakeFocusPushClient()
+    runner = FakeCoachRunner("Focus note reply")
+    app = create_focus_app(cfg, coach_runner=runner, push_client=fake_push)
+    client = TestClient(app)
+    login_as(client, cfg, "admin@example.com")
+
+    # Service worker enables shared Web Push runtime targeting /#tab=log
+    sw_text = client.get("/sw.js").text
+    assert '"enablePush": true' in sw_text or "enablePush: true" in sw_text
+    assert "/#tab=log" in sw_text
+
+    # GET /api/suite/settings exposes Push slots, Focus Notes, health_context bridge, exports, deep links
+    st = client.get("/api/suite/settings", headers={"X-Timezone": "America/Los_Angeles"})
+    assert st.status_code == 200, st.text
+    st_body = st.json()
+    assert st_body["push"]["supported"] is True
+    assert st_body["push"]["configured"] is True
+    slot_ids = [s["id"] for s in st_body["push"]["slots"]]
+    assert slot_ids == ["evening", "morning"]
+    assert st_body["push"]["slots"][0]["enabled"] is True
+    assert st_body["push"]["slots"][1]["enabled"] is False
+    assert st_body["app"]["ai_notes"]["label"] == "Focus Notes"
+    assert any(b["from_app"] == "health" and b["configured"] for b in st_body["bridges"]["consumes"])
+
+    # PATCH /api/suite/app-settings saves Focus Notes
+    notes_res = client.patch("/api/suite/app-settings", json={"ai_notes": "Deep work before noon."})
+    assert notes_res.status_code == 200
+    assert client.get("/api/profile").json()["profile"]["notes"] == "Deep work before noon."
+
+    # Subscribe push device (keyed by lowercase email), then PATCH /api/suite/settings -> resyncs TZ + quiet hours
+    sub = client.post(
+        "/api/push/subscribe",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/focus-device-1",
+            "p256dh": "BTestFocusP256dhKey123456",
+            "auth": "TestFocusAuth123",
+            "device_label": "Android PWA",
+        },
+    )
+    assert sub.status_code == 200
+    assert len(fake_push.synced) == 1
+    assert fake_push.synced[0]["user_id"] == "admin@example.com"
+
+    suite_patch = client.patch(
+        "/api/suite/settings",
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "America/Chicago",
+            "quiet_hours_start": "23:00",
+            "quiet_hours_end": "07:00",
+            "suite_ai_notes": "Keep recommendations under 3 bullets.",
+        },
+    )
+    assert suite_patch.status_code == 200
+    assert len(fake_push.synced) == 2
+    assert fake_push.synced[-1]["timezone"] == "America/Chicago"
+    assert fake_push.synced[-1]["quiet_hours_start"] == "23:00"
+    assert fake_push.synced[-1]["quiet_hours_end"] == "07:00"
+
+    # Logging a daily check-in fires mark_done for evening (and morning on took_med)
+    assert (
+        client.post(
+            "/api/pulses",
+            json={"local_date": "2026-12-24", "focus": 3, "med_event": "took_med"},
+        ).status_code
+        == 200
+    )
+    app.state.push_dispatcher.flush(timeout=3.0)
+    marked_slots = {(m["user_id"], m["slot"], m["local_date"]) for m in fake_push.marked_done}
+    assert ("admin@example.com", "evening", "2026-12-24") in marked_slots
+    assert ("admin@example.com", "morning", "2026-12-24") in marked_slots
+
+    # Advisor prompt inherits suite_ai_notes
+    th = client.post("/api/advisor/threads", json={"title": "Suite Notes"}).json()["thread"]
+    assert client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Review my week"}).status_code == 200
+    assert "Keep recommendations under 3 bullets." in runner.calls[-1]["prompt"]
+
+    # Non-destructive POST /api/medications/import-health imports new items and skips existing ones
+    client.post("/api/medications", json={"name": "Vyvanse", "dose": "30 mg", "med_type": "stimulant"})
+    monkeypatch.setattr(
+        app.state.bridge_hub,
+        "fetch_one",
+        lambda target, *, email, **_kw: {
+            "app_key": target,
+            "configured": True,
+            "connected": True,
+            "found": True,
+            "data": {
+                "med_regimen": [
+                    {"name": "Vyvanse", "kind": "medication", "dose": "20 mg", "schedule_slot": "morning", "notes": "Old"},
+                    {"name": "Magnesium Glycinate", "kind": "supplement", "dose": "400 mg", "schedule_slot": "bedtime", "notes": "Sleep"},
+                ]
+            },
+        },
+    )
+    imp = client.post("/api/medications/import-health")
+    assert imp.status_code == 200, imp.text
+    imp_body = imp.json()
+    assert imp_body["imported_count"] == 1
+    assert imp_body["skipped_count"] == 1
+    assert imp_body["imported"][0]["name"] == "Magnesium Glycinate"
+    assert imp_body["imported"][0]["med_type"] == "supplement"
+    # Existing Vyvanse dose was NOT overwritten
+    meds = {m["name"]: m for m in imp_body["medications"]}
+    assert meds["Vyvanse"]["dose"] == "30 mg"
+    assert meds["Magnesium Glycinate"]["dose"] == "400 mg"

@@ -19,9 +19,9 @@ from app.routes.deps import (
     get_current_user,
     get_runtime,
     parse_form_or_json,
+    resolve_user_tz,
 )
 from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES, ExtractionError
-from toolbox_core.tz import resolve_request_tz
 
 router = APIRouter()
 
@@ -85,7 +85,7 @@ def review_queue(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     prof = rt.db.get_active_profile(user["id"])
-    tz = resolve_request_tz(request)
+    tz = resolve_user_tz(request, rt, user)
     queue = rt.db.get_due_queue(user["id"], prof["id"], deck=deck, limit=limit, tz_name=tz)
     return {"profile": prof, "effective_timezone": tz, **queue}
 

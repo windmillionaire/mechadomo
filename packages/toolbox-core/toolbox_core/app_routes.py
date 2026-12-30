@@ -7,17 +7,25 @@ endpoint boilerplate across apps so bug fixes and security hardening land in one
 from __future__ import annotations
 
 import asyncio
+import csv
 import hashlib
 import inspect
+import io
 import json
+import logging
+import math
+import os
+import re
+import tempfile
 import threading
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, NoReturn
 
-from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -35,8 +43,21 @@ from toolbox_core.auth import (
     verify_google_id_token,
 )
 from toolbox_core.bootstrap import build_bootstrap_payload, register_bootstrap_routes
-from toolbox_core.config import check_usage_budget, touch_activity
+from toolbox_core.config import (
+    check_usage_budget,
+    get_catalog_app_meta,
+    should_show_finance_defaults,
+    touch_activity,
+)
 from toolbox_core.csp import CSPPolicy, build_csp_header
+from toolbox_core.csv_safe import sanitize_csv_row
+from toolbox_core.overrides import clear_override_caches, get_override_errors
+from toolbox_core.preferences import (
+    MAX_APP_AI_NOTES_LEN,
+    SuitePrefsDB,
+    default_suite_prefs,
+    resolve_settings_suite_prefs_db,
+)
 from toolbox_core.proposals import (
     ProposalError,
     ProposalRegistry,
@@ -58,8 +79,24 @@ from toolbox_core.ui import (
     toolbox_ui_head_tags,
 )
 
+logger = logging.getLogger("toolbox_core.app_routes")
+
 _HEAD_MARKERS: tuple[str, ...] = ("<!-- TOOLBOX_UI_HEAD -->", "<!-- toolbox:ui-head -->")
 _OPTIONAL_BODY = Body(default=None)
+_REQUIRED_BODY = Body(...)
+_MONTH_KEY_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+_TIME_HHMM_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+_MAX_CUSTOM_PROMPT_LEN = 8000
+_PUSH_RESYNC_PREF_KEYS: frozenset[str] = frozenset(
+    {
+        "timezone_mode",
+        "timezone",
+        "quiet_hours_start",
+        "quiet_hours_end",
+        "reminder_morning_time",
+        "reminder_evening_time",
+    }
+)
 
 
 def _normalize_path_aliases(aliases: Sequence[str] | str) -> list[str]:
@@ -230,6 +267,10 @@ def register_shell_routes(
     modulepreload_entry: str | None = "app.js",
     enable_gzip: bool = True,
     csp_policy: CSPPolicy | None = None,
+    enable_push: bool = False,
+    push_default_title: str = "",
+    push_default_url: str = "/",
+    push_default_badge: str = "/icon.svg",
 ) -> Callable[[str], str]:
     """Mount shared UI chassis, content-hashed static files, ``/healthz``, ``/``, ``/manifest.json``, and ``/sw.js``.
 
@@ -307,20 +348,31 @@ def register_shell_routes(
     @app.get("/sw.js")
     def service_worker_file() -> Response:
         base_precache = list(extra_precache) if extra_precache is not None else ["/", "/manifest.json"]
-        return sw_response(
-            settings.app_key,
-            app_static_dir=static_root,
-            extra_precache=base_precache,
-            extra_routes_js=extra_sw_routes_js,
-            extra_sw_routes_file=extra_sw_routes_file,
-            sw_cacheable_api_paths=sw_cacheable_api_paths,
-            sw_offline_header=sw_offline_header,
-            sw_extra_keep_caches=sw_extra_keep_caches,
-            prefix=ui_prefix,
-            static_prefix=static_prefix,
-            static_url=static_url,
-            auto_precache_static=auto_precache_static,
-        )
+        sw_kwargs: dict[str, Any] = {
+            "app_static_dir": static_root,
+            "extra_precache": base_precache,
+            "extra_routes_js": extra_sw_routes_js,
+            "extra_sw_routes_file": extra_sw_routes_file,
+            "sw_cacheable_api_paths": sw_cacheable_api_paths,
+            "sw_offline_header": sw_offline_header,
+            "sw_extra_keep_caches": sw_extra_keep_caches,
+            "prefix": ui_prefix,
+            "static_prefix": static_prefix,
+            "static_url": static_url,
+            "auto_precache_static": auto_precache_static,
+        }
+        sw_params = inspect.signature(sw_response).parameters
+        if "enable_push" in sw_params:
+            sw_kwargs["enable_push"] = enable_push
+        if "push_default_title" in sw_params:
+            sw_kwargs["push_default_title"] = push_default_title or str(
+                getattr(settings, "app_name", "") or ""
+            )
+        if "push_default_url" in sw_params:
+            sw_kwargs["push_default_url"] = push_default_url
+        if "push_default_badge" in sw_params:
+            sw_kwargs["push_default_badge"] = push_default_badge
+        return sw_response(settings.app_key, **sw_kwargs)
 
     return static_url
 
@@ -353,6 +405,7 @@ def register_auth_routes(
     auth_error_status_code: int = 403,
     auth_rate_limit: tuple[int, float] | None = (20, 60.0),
     rate_limiter: SlidingWindowRateLimiter | None = None,
+    suite_prefs_db: SuitePrefsDB | Path | str | None = None,
 ) -> None:
     """Register ``/api/public-config``, ``/api/auth/{google,dev,logout}``, and ``/api/bootstrap`` + ``/api/me``."""
     verifier = google_verifier or verify_google_id_token
@@ -364,6 +417,14 @@ def register_auth_routes(
         else (existing_limiter if isinstance(existing_limiter, SlidingWindowRateLimiter) else SlidingWindowRateLimiter())
     )
     app.state.rate_limiter = limiter
+
+    def _effective_prefs_db() -> SuitePrefsDB | Path | str:
+        if suite_prefs_db is not None:
+            return suite_prefs_db
+        state_db = getattr(app.state, "suite_prefs_db", None)
+        if isinstance(state_db, SuitePrefsDB):
+            return state_db
+        return resolve_settings_suite_prefs_db(settings)
 
     register_bootstrap_routes(
         app,
@@ -380,6 +441,9 @@ def register_auth_routes(
         wake_origin=settings.wake_origin,
         base_domain=settings.base_domain,
         root_dir=root_dir,
+        suite_prefs_db=suite_prefs_db
+        if suite_prefs_db is not None
+        else resolve_settings_suite_prefs_db(settings),
     )
 
     def _build_login_payload(user: dict[str, Any], request: Request) -> dict[str, Any]:
@@ -410,6 +474,7 @@ def register_auth_routes(
             root_dir=root_dir,
             capabilities=resolved_caps,
             extra=resolved_extra,
+            suite_prefs_db=_effective_prefs_db(),
         )
 
     def public_config(request: Request) -> dict[str, Any]:
@@ -650,6 +715,7 @@ def register_advisor_routes(
     async_apply: bool = False,
     include_thread_chat_aliases: bool = True,
     auto_title_threads: bool = True,
+    suite_prefs_db: SuitePrefsDB | None = None,
 ) -> APIRouter:
     """Register standard AI Advisor streaming, cancel, thread, and proposal apply/batch/dismiss/undo routes."""
     core_router = APIRouter()
@@ -929,13 +995,38 @@ def register_advisor_routes(
                 prompt_text = prep
 
         role = str(user.get("role") or "member")
+        user_email = str(user.get("email") or "").strip().lower()
+
+        def _load_user_suite_prefs() -> dict[str, Any]:
+            if not user_email:
+                return default_suite_prefs()
+            db_inst = suite_prefs_db or getattr(app.state, "suite_prefs_db", None)
+            if isinstance(db_inst, SuitePrefsDB):
+                return db_inst.get_prefs(user_email)
+            prefs_path = resolve_settings_suite_prefs_db(settings)
+            if prefs_path.is_file():
+                return SuitePrefsDB(prefs_path).get_prefs(user_email)
+            return default_suite_prefs()
+
+        user_suite_prefs = await asyncio.to_thread(_load_user_suite_prefs)
+        suite_ai_tier = str(user_suite_prefs.get("ai_tier") or "auto").strip().lower()
+        user_suite_notes = str(user_suite_prefs.get("suite_ai_notes") or "").strip()
+
         req_model = body.model.strip()
         if prep_model:
             model = prep_model
         elif req_model and req_model != "auto":
             model = req_model
         elif hasattr(settings, "resolve_auto_model"):
-            model = str(await asyncio.to_thread(settings.resolve_auto_model, role, "chat"))
+            resolve_fn = settings.resolve_auto_model
+            resolve_params = inspect.signature(resolve_fn).parameters
+            has_tier = "tier" in resolve_params or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in resolve_params.values()
+            )
+            if has_tier:
+                model = str(await asyncio.to_thread(resolve_fn, role, "chat", tier=suite_ai_tier))
+            else:
+                model = str(await asyncio.to_thread(resolve_fn, role, "chat"))
         else:
             model = "gemini-helium-medium"
 
@@ -978,6 +1069,19 @@ def register_advisor_routes(
                     stream_kwargs["fallback_prompt"] = prep_fallback_prompt
                 elif has_threads and isinstance(runner, ToolboxAgentRunner):
                     stream_kwargs["fallback_prompt"] = _build_recovery_prompt
+                if user_suite_notes:
+                    if isinstance(runner, ToolboxAgentRunner):
+                        stream_kwargs["user_suite_notes"] = user_suite_notes
+                    else:
+                        try:
+                            st_params = inspect.signature(runner.stream_turn).parameters
+                            if "user_suite_notes" in st_params or any(
+                                p.kind == inspect.Parameter.VAR_KEYWORD
+                                for p in st_params.values()
+                            ):
+                                stream_kwargs["user_suite_notes"] = user_suite_notes
+                        except (TypeError, ValueError):
+                            pass
 
                 async for ev in runner.stream_turn(**stream_kwargs):
                     ev_type = ev.get("type")
@@ -1673,10 +1777,698 @@ def register_advisor_routes(
     return primary_router
 
 
+class _SuiteAppSettingsPatchPayload(BaseModel):
+    values: dict[str, Any] | None = None
+    ai_notes: str | None = None
+
+
+class _AdminCustomPromptPayload(BaseModel):
+    content: str = ""
+
+
+def _user_is_admin(user: Mapping[str, Any]) -> bool:
+    if bool(user.get("is_admin")):
+        return True
+    return str(user.get("role") or "").strip().lower() == "admin"
+
+
+def _validate_app_schema_values(
+    schema: Sequence[Mapping[str, Any]],
+    values: Mapping[str, Any],
+) -> dict[str, Any]:
+    if not schema:
+        return dict(values)
+    field_map = {
+        str(item.get("key") or "").strip(): item
+        for item in schema
+        if isinstance(item, Mapping) and str(item.get("key") or "").strip()
+    }
+    validated: dict[str, Any] = {}
+    for raw_key, raw_val in values.items():
+        key = str(raw_key).strip()
+        spec = field_map.get(key)
+        if spec is None:
+            raise ValueError(f"Unknown app setting {key!r}.")
+        ftype = str(spec.get("type") or "text").strip().lower()
+        if ftype == "switch":
+            validated[key] = bool(raw_val)
+        elif ftype == "number":
+            if raw_val is None or raw_val == "":
+                validated[key] = None
+            elif isinstance(raw_val, bool):
+                raise ValueError(f"{key} must be a number.")
+            else:
+                try:
+                    num = float(raw_val)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"{key} must be a number.") from exc
+                if not math.isfinite(num):
+                    raise ValueError(f"{key} must be a finite number.")
+                if spec.get("min") is not None and num < float(spec["min"]):
+                    raise ValueError(f"{key} must be >= {spec['min']}.")
+                if spec.get("max") is not None and num > float(spec["max"]):
+                    raise ValueError(f"{key} must be <= {spec['max']}.")
+                validated[key] = int(num) if isinstance(raw_val, int) or num.is_integer() else num
+        elif ftype == "select":
+            options = spec.get("options")
+            str_val = "" if raw_val is None else str(raw_val)
+            if isinstance(options, Sequence) and not isinstance(options, (str, bytes)):
+                allowed = {
+                    str(opt["value"] if isinstance(opt, Mapping) else opt) for opt in options
+                }
+                if allowed and str_val not in allowed:
+                    raise ValueError(f"Invalid option for {key!r}.")
+            validated[key] = str_val
+        elif ftype == "time":
+            val = "" if raw_val is None else str(raw_val).strip()
+            if val and not _TIME_HHMM_RE.match(val):
+                raise ValueError(f"{key} must be in HH:MM 24-hour format.")
+            validated[key] = val
+        else:  # text / textarea
+            val = "" if raw_val is None else str(raw_val).strip()
+            max_len = spec.get("max_length")
+            if max_len is not None and len(val) > int(max_len):
+                raise ValueError(f"{key} must be at most {int(max_len)} characters.")
+            validated[key] = val
+    return validated
+
+
+def _discover_custom_hooks(data_dir: Path | None) -> list[dict[str, Any]]:
+    if data_dir is None or not data_dir.is_dir():
+        return []
+    errors = get_override_errors(data_dir)
+    seen: set[str] = set()
+    hooks: list[dict[str, Any]] = []
+    try:
+        for path in sorted(data_dir.iterdir()):
+            name = path.name
+            if name == "custom_prompt.md" or not name.startswith("custom_"):
+                continue
+            seen.add(name)
+            err = errors.get(name, "")
+            hooks.append(
+                {
+                    "filename": name,
+                    "status": "error" if err else "ok",
+                    "error": err,
+                }
+            )
+    except OSError:
+        pass
+    for name, err in sorted(errors.items()):
+        if name == "custom_prompt.md" or name in seen:
+            continue
+        hooks.append({"filename": name, "status": "error", "error": err})
+    return hooks
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=".custom_prompt.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def register_settings_routes(
+    app: FastAPI,
+    *,
+    settings: Any,
+    get_current_user: Callable[..., Any],
+    suite_prefs_db: SuitePrefsDB | None = None,
+    app_schema: Sequence[Mapping[str, Any]] = (),
+    get_app_settings: Callable[..., Mapping[str, Any]] | None = None,
+    patch_app_settings: Callable[..., Mapping[str, Any]] | None = None,
+    ai_notes_config: Mapping[str, Any] | None = None,
+    deep_links: Sequence[Mapping[str, Any]] | Callable[..., Sequence[Mapping[str, Any]]] = (),
+    push_status_builder: Callable[..., Mapping[str, Any]] | None = None,
+    bridges_builder: Callable[..., Mapping[str, Any]] | None = None,
+    usage_builder: Callable[..., Mapping[str, Any]] | None = None,
+    usage_aliases: Sequence[str] = (),
+    data_actions: Mapping[str, Any] | Callable[..., Mapping[str, Any]] | None = None,
+    custom_hooks_builder: Callable[..., Sequence[Mapping[str, Any]]] | None = None,
+    on_suite_prefs_changed: Callable[..., Any] | None = None,
+    allow_admin_prompt_edit: bool = True,
+    root_dir: Path | str | None = None,
+    suite_builder: Callable[..., Mapping[str, Any]] | None = None,
+) -> None:
+    """Register unified Tier-1/Tier-2 settings, admin prompt, and standardized usage routes."""
+    if suite_prefs_db is not None:
+        prefs_db = suite_prefs_db
+    elif isinstance(getattr(app.state, "suite_prefs_db", None), SuitePrefsDB):
+        prefs_db = app.state.suite_prefs_db
+    else:
+        prefs_db = SuitePrefsDB(resolve_settings_suite_prefs_db(settings))
+    app.state.suite_prefs_db = prefs_db
+
+    user_dep = Depends(get_current_user)
+    schema_list: list[dict[str, Any]] = [dict(item) for item in app_schema if isinstance(item, Mapping)]
+    schema_defaults: dict[str, Any] = {
+        str(item["key"]): item["default"]
+        for item in schema_list
+        if "key" in item and "default" in item
+    }
+    app_key = str(getattr(settings, "app_key", "") or "").strip().lower()
+    app_name = str(getattr(settings, "app_name", "") or app_key.replace("-", " ").title())
+    data_dir = Path(settings.data_dir).expanduser() if getattr(settings, "data_dir", None) else None
+
+    def _effective_limits() -> dict[str, int | float]:
+        if hasattr(settings, "effective_limits") and callable(settings.effective_limits):
+            return dict(settings.effective_limits())
+        if hasattr(settings, "build_policy_cache") and callable(settings.build_policy_cache):
+            return dict(settings.build_policy_cache().effective_limits())
+        return {
+            "member_monthly_token_limit": 0,
+            "member_monthly_usd_limit": 0.0,
+            "app_monthly_token_limit": 0,
+            "app_monthly_usd_limit": 0.0,
+        }
+
+    async def _read_app_values_and_notes(
+        user: Mapping[str, Any],
+        request: Request,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        email = str(user["email"]).strip().lower()
+        override: dict[str, Any] | None = None
+
+        if get_app_settings is not None:
+            raw_vals = await _call_offloaded(get_app_settings, user, request, request=request)
+            values = dict(raw_vals) if isinstance(raw_vals, Mapping) else {}
+        else:
+            override = await asyncio.to_thread(prefs_db.get_app_override, email, app_key)
+            values = {**schema_defaults, **dict(override.get("values") or {})}
+
+        notes_cfg = dict(ai_notes_config) if isinstance(ai_notes_config, Mapping) else None
+        if notes_cfg is not None and notes_cfg.get("supported") is False:
+            ai_notes_block: dict[str, Any] = {
+                "supported": False,
+                "label": str(notes_cfg.get("label") or ""),
+                "placeholder": str(notes_cfg.get("placeholder") or ""),
+                "value": "",
+                "max_length": int(notes_cfg.get("max_length") or MAX_APP_AI_NOTES_LEN),
+            }
+        else:
+            label = str((notes_cfg or {}).get("label") or "App AI notes")
+            placeholder = str((notes_cfg or {}).get("placeholder") or "Context for this advisor")
+            max_len = int((notes_cfg or {}).get("max_length") or MAX_APP_AI_NOTES_LEN)
+            getter = (notes_cfg or {}).get("get")
+            if callable(getter):
+                val = str(await _call_offloaded(getter, user, request, request=request) or "")
+            else:
+                if override is None:
+                    override = await asyncio.to_thread(prefs_db.get_app_override, email, app_key)
+                val = str(override.get("ai_notes") or "")
+            ai_notes_block = {
+                "supported": True,
+                "label": label,
+                "placeholder": placeholder,
+                "value": val,
+                "max_length": max_len,
+            }
+        return values, ai_notes_block
+
+    async def _build_usage_section(
+        user: Mapping[str, Any],
+        request: Request,
+        *,
+        month: str,
+        is_admin: bool,
+    ) -> dict[str, Any]:
+        limits = _effective_limits()
+        if usage_builder is None:
+            return {
+                "supported": False,
+                "month": month,
+                "me": None,
+                "app": None,
+                "limits": limits,
+                "csv_url": "",
+            }
+        raw = await _call_offloaded(
+            usage_builder,
+            user,
+            month,
+            request,
+            month=month,
+            is_admin=is_admin,
+            request=request,
+        )
+        data = dict(raw) if isinstance(raw, Mapping) else {}
+        supported = bool(data.get("supported", True))
+        if isinstance(data.get("limits"), Mapping):
+            limits = {**limits, **dict(data["limits"])}
+
+        raw_me = data.get("me")
+        if isinstance(raw_me, Mapping):
+            me_block: dict[str, Any] | None = {
+                "total_tokens": int(raw_me.get("total_tokens") or 0),
+                "cost_usd": round(
+                    float(raw_me.get("cost_usd", raw_me.get("total_usd", 0.0)) or 0.0), 6
+                ),
+                "token_limit": int(
+                    raw_me.get("token_limit", limits.get("member_monthly_token_limit", 0)) or 0
+                ),
+                "usd_limit": float(
+                    raw_me.get("usd_limit", limits.get("member_monthly_usd_limit", 0.0)) or 0.0
+                ),
+                **{
+                    k: v
+                    for k, v in raw_me.items()
+                    if k not in {"total_tokens", "cost_usd", "token_limit", "usd_limit"}
+                },
+            }
+        else:
+            me_block = (
+                {
+                    "total_tokens": 0,
+                    "cost_usd": 0.0,
+                    "token_limit": int(limits.get("member_monthly_token_limit", 0) or 0),
+                    "usd_limit": float(limits.get("member_monthly_usd_limit", 0.0) or 0.0),
+                }
+                if supported
+                else None
+            )
+
+        app_block: dict[str, Any] | None = None
+        if is_admin and isinstance(data.get("app"), Mapping):
+            raw_app = data["app"]
+            by_user_out: list[dict[str, Any]] = []
+            for row in raw_app.get("by_user") or []:
+                if not isinstance(row, Mapping):
+                    continue
+                by_user_out.append(
+                    {
+                        "email": str(row.get("email") or ""),
+                        "total_tokens": int(row.get("total_tokens") or 0),
+                        "cost_usd": round(
+                            float(row.get("cost_usd", row.get("total_usd", 0.0)) or 0.0), 6
+                        ),
+                        "calls": int(row.get("calls", row.get("events", 0)) or 0),
+                    }
+                )
+            app_block = {
+                "total_tokens": int(raw_app.get("total_tokens") or 0),
+                "cost_usd": round(
+                    float(raw_app.get("cost_usd", raw_app.get("total_usd", 0.0)) or 0.0), 6
+                ),
+                "token_limit": int(
+                    raw_app.get("token_limit", limits.get("app_monthly_token_limit", 0)) or 0
+                ),
+                "usd_limit": float(
+                    raw_app.get("usd_limit", limits.get("app_monthly_usd_limit", 0.0)) or 0.0
+                ),
+                "by_user": by_user_out,
+            }
+
+        return {
+            "supported": supported,
+            "month": month,
+            "me": me_block,
+            "app": app_block,
+            "limits": limits,
+            "csv_url": "/api/usage?format=csv" if (supported and is_admin) else "",
+        }
+
+    def _default_bridges() -> dict[str, list[dict[str, Any]]]:
+        meta = get_catalog_app_meta(app_key, root_dir=root_dir)
+        provides: list[dict[str, Any]] = []
+        pb = meta.get("provides_bridge")
+        if isinstance(pb, Mapping) and pb.get("name"):
+            provides.append(
+                {
+                    "name": str(pb["name"]),
+                    "active": bool(str(getattr(settings, "internal_context_token", "") or "").strip()),
+                }
+            )
+        consumes: list[dict[str, Any]] = []
+        for cb in meta.get("consumes_bridges") or []:
+            if not isinstance(cb, Mapping):
+                continue
+            from_app = str(cb.get("from_app") or "").strip().lower()
+            if not from_app:
+                continue
+            consumes.append(
+                {
+                    "from_app": from_app,
+                    "name": str(cb.get("name") or f"{from_app}_context"),
+                    "configured": False,
+                    "status": "unconfigured",
+                    "last_synced_at": "",
+                    "refresh_url": "",
+                    "refresh_method": "GET",
+                }
+            )
+        return {"provides": provides, "consumes": consumes}
+
+    def _build_admin_section(user: Mapping[str, Any], request: Request) -> dict[str, Any]:
+        wake_origin = str(getattr(settings, "wake_origin", "") or "").strip().rstrip("/")
+        prompt_exists = False
+        prompt_content = ""
+        if data_dir is not None:
+            prompt_path = data_dir / "custom_prompt.md"
+            if prompt_path.is_file():
+                prompt_exists = True
+                try:
+                    prompt_content = prompt_path.read_text(encoding="utf-8")[:_MAX_CUSTOM_PROMPT_LEN]
+                except OSError:
+                    prompt_content = ""
+        if custom_hooks_builder is not None:
+            raw_hooks = _invoke_cb(custom_hooks_builder, user, request, request=request) or []
+            hooks = [dict(h) for h in raw_hooks if isinstance(h, Mapping)]
+        else:
+            hooks = _discover_custom_hooks(data_dir)
+        return {
+            "wake_origin": wake_origin,
+            "wake_admin_url": f"{wake_origin}/admin" if wake_origin else "",
+            "wake_feedback_url": f"{wake_origin}/feedback" if wake_origin else "",
+            "custom_prompt": {
+                "exists": prompt_exists,
+                "content": prompt_content,
+                "editable": bool(allow_admin_prompt_edit),
+                "max_length": _MAX_CUSTOM_PROMPT_LEN,
+            },
+            "custom_hooks": hooks,
+            "cli_hints": [
+                "./setup.sh doctor --json",
+                f"./setup.sh logs {app_key} --lines 100",
+                f"./setup.sh reload --app {app_key} --json",
+                "./setup.sh feedback list --json",
+            ],
+        }
+
+    @app.get("/api/suite/settings")
+    async def get_suite_settings(
+        request: Request,
+        user: dict[str, Any] = user_dep,
+    ) -> JSONResponse:
+        email = str(user["email"]).strip().lower()
+        is_admin = _user_is_admin(user)
+        suite_prefs = await asyncio.to_thread(prefs_db.get_prefs, email)
+        suite_payload = await asyncio.to_thread(
+            _suite_for_user, settings, user, request, suite_builder
+        )
+        raw_suite_apps = (
+            suite_payload.get("suite_apps") if isinstance(suite_payload, Mapping) else None
+        )
+        suite_apps: list[Mapping[str, Any]] = (
+            list(raw_suite_apps) if isinstance(raw_suite_apps, list) else []
+        )
+        show_finance = should_show_finance_defaults(app_key, suite_apps, root_dir=root_dir)
+
+        app_values, ai_notes_block = await _read_app_values_and_notes(user, request)
+
+        if callable(deep_links):
+            resolved_links_raw = await _call_offloaded(deep_links, user, request, request=request) or ()
+        else:
+            resolved_links_raw = deep_links
+        resolved_links = [dict(item) for item in resolved_links_raw if isinstance(item, Mapping)]
+
+        effective_push_builder = push_status_builder or getattr(
+            app.state, "_push_status_builder", None
+        )
+        if callable(effective_push_builder):
+            raw_push = await _call_offloaded(effective_push_builder, user, request, request=request)
+            push_block = (
+                dict(raw_push) if isinstance(raw_push, Mapping) else {"supported": False}
+            )
+            push_block.setdefault("supported", True)
+        else:
+            push_block = {"supported": False}
+
+        if bridges_builder is not None:
+            raw_bridges = await _call_offloaded(bridges_builder, user, request, request=request)
+            bridges_block = (
+                {
+                    "provides": list(raw_bridges.get("provides") or []),
+                    "consumes": list(raw_bridges.get("consumes") or []),
+                }
+                if isinstance(raw_bridges, Mapping)
+                else {"provides": [], "consumes": []}
+            )
+        else:
+            bridges_block = _default_bridges()
+
+        month = datetime.now(UTC).strftime("%Y-%m")
+        usage_block = await _build_usage_section(user, request, month=month, is_admin=is_admin)
+
+        if callable(data_actions):
+            raw_actions = await _call_offloaded(data_actions, user, request, request=request)
+            actions_block = (
+                dict(raw_actions)
+                if isinstance(raw_actions, Mapping)
+                else {"exports": [], "print": False, "sample": None, "reset": None}
+            )
+        elif isinstance(data_actions, Mapping):
+            actions_block = dict(data_actions)
+        else:
+            actions_block = {"exports": [], "print": False, "sample": None, "reset": None}
+
+        admin_block: dict[str, Any] | None = None
+        if is_admin:
+            admin_block = await asyncio.to_thread(_build_admin_section, user, request)
+
+        payload: dict[str, Any] = {
+            "suite_prefs": suite_prefs,
+            "show_finance_defaults": show_finance,
+            "app": {
+                "key": app_key,
+                "name": app_name,
+                "schema": schema_list,
+                "values": app_values,
+                "ai_notes": ai_notes_block,
+                "deep_links": resolved_links,
+            },
+            "push": push_block,
+            "bridges": bridges_block,
+            "usage": {
+                "supported": usage_block["supported"],
+                "month": usage_block["month"],
+                "me": usage_block["me"],
+                "app": usage_block["app"],
+                "csv_url": usage_block["csv_url"],
+            },
+            "data_actions": actions_block,
+            "admin": admin_block,
+        }
+        return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
+
+    @app.patch("/api/suite/settings")
+    async def patch_suite_settings(
+        request: Request,
+        body: dict[str, Any] = _REQUIRED_BODY,
+        user: dict[str, Any] = user_dep,
+    ) -> JSONResponse:
+        email = str(user["email"]).strip().lower()
+        try:
+            updated = await asyncio.to_thread(prefs_db.update_prefs, email, body)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if on_suite_prefs_changed is not None:
+            await _call_offloaded(
+                on_suite_prefs_changed,
+                user,
+                updated,
+                request,
+                user=user,
+                suite_prefs=updated,
+                request=request,
+            )
+        elif any(k in body for k in _PUSH_RESYNC_PREF_KEYS):
+            resync_fn = getattr(app.state, "_push_resync_user", None)
+            if callable(resync_fn):
+                try:
+                    await _call_offloaded(resync_fn, user, request)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Push resync after suite settings update skipped: %s", exc)
+
+        return JSONResponse(
+            content={"ok": True, "suite_prefs": updated},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.patch("/api/suite/app-settings")
+    async def patch_suite_app_settings(
+        request: Request,
+        body: _SuiteAppSettingsPatchPayload,
+        user: dict[str, Any] = user_dep,
+    ) -> JSONResponse:
+        email = str(user["email"]).strip().lower()
+        if body.values is not None:
+            try:
+                if patch_app_settings is not None:
+                    await _call_offloaded(
+                        patch_app_settings,
+                        user,
+                        body.values,
+                        request,
+                        user=user,
+                        values=body.values,
+                        request=request,
+                    )
+                else:
+                    validated_vals = _validate_app_schema_values(schema_list, body.values)
+                    await asyncio.to_thread(
+                        prefs_db.update_app_override,
+                        email,
+                        app_key,
+                        values=validated_vals,
+                    )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if body.ai_notes is not None:
+            notes_cfg = dict(ai_notes_config) if isinstance(ai_notes_config, Mapping) else None
+            if notes_cfg is not None and notes_cfg.get("supported") is False:
+                raise HTTPException(status_code=400, detail="App AI notes are not supported.")
+            max_len = int((notes_cfg or {}).get("max_length") or MAX_APP_AI_NOTES_LEN)
+            clean_notes = body.ai_notes.strip()
+            if len(clean_notes) > max_len:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"App AI notes must be at most {max_len} characters.",
+                )
+            setter = (notes_cfg or {}).get("set")
+            try:
+                if callable(setter):
+                    await _call_offloaded(
+                        setter,
+                        user,
+                        clean_notes,
+                        request,
+                        user=user,
+                        ai_notes=clean_notes,
+                        request=request,
+                    )
+                else:
+                    await asyncio.to_thread(
+                        prefs_db.update_app_override,
+                        email,
+                        app_key,
+                        ai_notes=clean_notes,
+                        max_ai_notes_length=max_len,
+                    )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        final_values, final_notes_block = await _read_app_values_and_notes(user, request)
+        return JSONResponse(
+            content={
+                "ok": True,
+                "values": final_values,
+                "ai_notes": str(final_notes_block.get("value") or ""),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.put("/api/suite/admin/custom-prompt")
+    async def put_suite_admin_custom_prompt(
+        body: _AdminCustomPromptPayload,
+        user: dict[str, Any] = user_dep,
+    ) -> JSONResponse:
+        if not _user_is_admin(user):
+            raise HTTPException(status_code=403, detail="Admin access required.")
+        if not allow_admin_prompt_edit:
+            raise HTTPException(status_code=403, detail="Custom prompt editing is disabled.")
+        if data_dir is None:
+            raise HTTPException(status_code=500, detail="App data directory is not configured.")
+        content = body.content
+        if len(content) > _MAX_CUSTOM_PROMPT_LEN:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Custom prompt must be at most {_MAX_CUSTOM_PROMPT_LEN} characters.",
+            )
+        prompt_path = data_dir / "custom_prompt.md"
+        if not content.strip():
+            await asyncio.to_thread(prompt_path.unlink, missing_ok=True)
+            exists = False
+        else:
+            await asyncio.to_thread(_atomic_write_text, prompt_path, content)
+            exists = True
+        clear_override_caches()
+        return JSONResponse(
+            content={"ok": True, "exists": exists},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def get_usage_summary(
+        request: Request,
+        month: str = Query(default=""),
+        fmt: str = Query(default="json", alias="format"),
+        user: dict[str, Any] = user_dep,
+    ) -> Response:
+        clean_month = month.strip() or datetime.now(UTC).strftime("%Y-%m")
+        if not _MONTH_KEY_RE.match(clean_month):
+            raise HTTPException(status_code=400, detail="month must be in YYYY-MM format.")
+        clean_fmt = (fmt or "json").strip().lower()
+        if clean_fmt not in {"json", "csv"}:
+            raise HTTPException(status_code=400, detail="format must be 'json' or 'csv'.")
+
+        is_admin = _user_is_admin(user)
+        if clean_fmt == "csv" and not is_admin:
+            raise HTTPException(status_code=403, detail="Admin access required for CSV export.")
+
+        usage_data = await _build_usage_section(
+            user, request, month=clean_month, is_admin=is_admin
+        )
+
+        if clean_fmt == "csv":
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["month", "email", "total_tokens", "cost_usd", "calls"])
+            app_info = usage_data.get("app") or {}
+            by_user = app_info.get("by_user") or []
+            for row in by_user:
+                writer.writerow(
+                    sanitize_csv_row(
+                        [
+                            clean_month,
+                            row.get("email") or "",
+                            int(row.get("total_tokens") or 0),
+                            round(float(row.get("cost_usd") or 0.0), 6),
+                            int(row.get("calls") or 0),
+                        ]
+                    )
+                )
+            return Response(
+                content=buf.getvalue(),
+                media_type="text/csv; charset=utf-8",
+                headers={
+                    "Content-Disposition": f'attachment; filename="{app_key}-usage-{clean_month}.csv"',
+                    "Cache-Control": "no-store",
+                },
+            )
+
+        return JSONResponse(
+            content={
+                "supported": usage_data["supported"],
+                "month": usage_data["month"],
+                "me": usage_data["me"],
+                "app": usage_data["app"],
+                "limits": usage_data["limits"],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    usage_paths = ["/api/usage"]
+    for alias in _normalize_path_aliases(usage_aliases):
+        if alias not in usage_paths:
+            usage_paths.append(alias)
+    for usage_path in usage_paths:
+        app.add_api_route(usage_path, get_usage_summary, methods=["GET"])
+
+
 __all__ = [
     "TurnPrepResult",
     "make_current_user_dependency",
     "register_advisor_routes",
     "register_auth_routes",
+    "register_settings_routes",
     "register_shell_routes",
 ]

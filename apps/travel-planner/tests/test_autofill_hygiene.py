@@ -19,4 +19,5 @@ def test_travel_app_contract_and_ui_chassis() -> None:
         strict_advisor_chassis=False,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )

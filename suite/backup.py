@@ -193,6 +193,17 @@ def resolve_allowlist_dir(root_dir: Path, catalog: Catalog | None = None) -> Pat
     return (Path.home() / ".config" / "toolbox" / "allowlists").resolve()
 
 
+def resolve_suite_prefs_db(root_dir: Path) -> Path:
+    """Resolve the shared suite_prefs.db path from TOOLBOX_SUITE_PREFS_DB or ~/.config/toolbox/suite_prefs.db."""
+    raw = os.environ.get("TOOLBOX_SUITE_PREFS_DB", "").strip()
+    if raw:
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            return (root_dir.resolve() / candidate).resolve()
+        return candidate.resolve()
+    return (Path.home() / ".config" / "toolbox" / "suite_prefs.db").resolve()
+
+
 @contextlib.contextmanager
 def _backup_lock(root_dir: Path, *, blocking: bool = False) -> Generator[Path, None, None]:
     """Acquire an atomic fcntl.flock on a persistent lock file.
@@ -567,10 +578,16 @@ def _capture_toolbox_overlay(
     return meta
 
 
-def _content_digest(apps: dict[str, Any], overlay: dict[str, Any]) -> str:
+def _content_digest(
+    apps: dict[str, Any],
+    overlay: dict[str, Any],
+    suite_prefs: dict[str, Any] | None = None,
+) -> str:
     # Include the key set even for empty apps. A new digest format also forces
     # one fresh publication for caches created before subset manifests merged.
     parts = ["apps:" + json.dumps(sorted(apps)), "overlay:" + json.dumps(overlay, sort_keys=True)]
+    if suite_prefs:
+        parts.append("suite_prefs:" + json.dumps(suite_prefs, sort_keys=True))
     for key, entry in apps.items():
         if entry.get("db"):
             parts.append(f"{key}:db:{entry['db']['sha256']}")
@@ -623,9 +640,16 @@ def stage_backup(
 
         apps_manifest[key] = app_entry
 
+    suite_prefs_meta: dict[str, Any] | None = None
+    src_suite_prefs = resolve_suite_prefs_db(root)
+    if src_suite_prefs.is_file():
+        dst_suite_prefs = staging_dir / "suite-prefs" / "suite_prefs.db"
+        sp_info = _wal_safe_sqlite_snapshot(src_suite_prefs, dst_suite_prefs)
+        suite_prefs_meta = {"filename": "suite_prefs.db", **sp_info}
+
     overlay_meta = _capture_toolbox_overlay(root, staging_dir / "toolbox-git-overlay", catalog=cat)
-    content_digest = _content_digest(apps_manifest, overlay_meta)
-    manifest = {
+    content_digest = _content_digest(apps_manifest, overlay_meta, suite_prefs_meta)
+    manifest: dict[str, Any] = {
         "schema_version": 1,
         "timestamp": _utc_now_iso(),
         "hostname": socket.gethostname(),
@@ -633,6 +657,8 @@ def stage_backup(
         "apps": apps_manifest,
         "toolbox_overlay": overlay_meta,
     }
+    if suite_prefs_meta is not None:
+        manifest["suite_prefs"] = suite_prefs_meta
     manifest_path = staging_dir / "manifest.json"
     manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
     return manifest
@@ -798,8 +824,14 @@ def _publish_subset(
     dest = _slot(Path("."), alternate) / "toolbox-git-overlay"
     if backend != "local":
         transfer(str(staging / "toolbox-git-overlay"), f"{latest}/{dest}", tree=True)
+        suite_prefs_src = staging / "suite-prefs"
+        if suite_prefs_src.is_dir():
+            sp_dest = _slot(Path("."), alternate) / "suite-prefs"
+            transfer(str(suite_prefs_src), f"{latest}/{sp_dest}", tree=True)
     manifest["apps"] = merged
-    manifest["content_digest"] = _content_digest(merged, manifest["toolbox_overlay"])
+    manifest["content_digest"] = _content_digest(
+        merged, manifest["toolbox_overlay"], manifest.get("suite_prefs")
+    )
     _atomic_write_json_0600(manifest_path, manifest)
     if backend == "local":
         _swap_dir_atomically(staging, Path(latest), preserve_apps=siblings)
@@ -1055,17 +1087,20 @@ def run_backup(
         if eff_encrypt == "none" and not dry_run:
             published = sync_info.get("manifest", manifest)
             entries = published["apps"]
+            pub_suite_prefs = published.get("suite_prefs")
             for scope in list(digests_by_scope):
                 keys = entries if scope == "all" else scope.split(",")
                 if all(key in entries for key in keys):
                     digests_by_scope[scope] = _content_digest(
-                        {key: entries[key] for key in keys}, published["toolbox_overlay"]
+                        {key: entries[key] for key in keys},
+                        published["toolbox_overlay"],
+                        pub_suite_prefs,
                     )
                 else:
                     del digests_by_scope[scope]
         digests_by_scope[scope_key] = manifest["content_digest"]
         digests_by_destination[dest_fp] = digests_by_scope
-        record = {
+        record: dict[str, Any] = {
             "ok": True,
             "status": "ok",
             "scope": scope_key,
@@ -1091,6 +1126,12 @@ def run_backup(
                 ((manifest.get("toolbox_overlay") or {}).get("local_apps") or {}).keys()
             ),
         }
+        if manifest.get("suite_prefs"):
+            sp = manifest["suite_prefs"]
+            record["suite_prefs"] = {
+                "db_bytes": sp.get("bytes", 0),
+                "integrity": sp.get("integrity", "none"),
+            }
         if not dry_run:
             _atomic_write_json_0600(last_record_path, record)
         return record
@@ -1214,7 +1255,38 @@ def _verify_staged_manifest(source_dir: Path, target_apps: Sequence[str] | None 
     overlay = overlay_parent / "toolbox-git-overlay"
     if "toolbox_overlay" in manifest or overlay.exists():
         _verify_overlay(overlay, manifest.get("toolbox_overlay", {}))
-    return {"manifest": manifest, "verified_apps": verified}
+
+    suite_prefs_verified = False
+    sp_meta = manifest.get("suite_prefs")
+    if sp_meta is not None:
+        if not isinstance(sp_meta, dict):
+            raise ValueError("Invalid suite_prefs metadata in backup manifest.")
+        sp_filename = str(sp_meta.get("filename") or "")
+        if not _is_safe_rel_subpath(sp_filename) or "/" in sp_filename:
+            raise ValueError(f"Unsafe suite_prefs filename in backup manifest: {sp_filename!r}")
+        sp_dir = overlay_parent / "suite-prefs"
+        if sp_dir.is_symlink() or not sp_dir.resolve().is_relative_to(source_dir.resolve()):
+            raise ValueError("Unsafe suite-prefs root in backup.")
+        sp_file = sp_dir / sp_filename
+        if sp_file.is_symlink() or not sp_file.resolve().is_relative_to(sp_dir.resolve()):
+            raise ValueError(
+                f"Refusing symlink or escaped suite_prefs path in backup: {sp_filename!r}"
+            )
+        if not sp_file.is_file():
+            raise FileNotFoundError(f"Missing suite_prefs DB in backup: {sp_file}")
+        if _sha256_file(sp_file) != sp_meta.get("sha256"):
+            raise ValueError(f"SHA-256 mismatch for suite_prefs/{sp_filename}")
+        with contextlib.closing(sqlite3.connect(sp_file)) as conn:
+            res = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            if str(res).lower() != "ok":
+                raise ValueError(f"SQLite integrity check failed for suite_prefs: {res}")
+        suite_prefs_verified = True
+
+    return {
+        "manifest": manifest,
+        "verified_apps": verified,
+        "verified_suite_prefs": suite_prefs_verified,
+    }
 
 
 def _detect_restore_backend(source: str, root: Path, explicit_backend: str | None) -> str:
@@ -1602,6 +1674,8 @@ def run_restore(
         with _backup_lock(root):
             checked = _verify_staged_manifest(backup_root, apps)
             overlay_parent = _slot(backup_root, checked["manifest"].get("alternate_overlay", False))
+            sp_meta = checked["manifest"].get("suite_prefs")
+            should_restore_suite_prefs = bool(sp_meta) and (apps is None or restore_overlay)
             if dry_run:
                 dry_result: dict[str, Any] = {
                     "ok": True,
@@ -1609,6 +1683,7 @@ def run_restore(
                     "backend": eff_backend,
                     "timestamp": checked["manifest"].get("timestamp"),
                     "verified_apps": checked["verified_apps"],
+                    "verified_suite_prefs": checked["verified_suite_prefs"],
                 }
                 if restore_overlay:
                     dry_result["overlay_available"] = _inspect_overlay_contents(overlay_parent)
@@ -1634,13 +1709,19 @@ def run_restore(
                         f"Unknown Toolbox app key during restore: {key!r}.{hint}"
                     )
 
+            service_check_keys: list[str] = list(checked["verified_apps"].keys())
+            if should_restore_suite_prefs:
+                for cfg_key in discover_configured_apps(root, cat):
+                    if cfg_key not in service_check_keys:
+                        service_check_keys.append(cfg_key)
+
             active_user_svcs: list[str] = []
             active_system_svcs: list[str] = []
             active_local_apps: list[str] = []
             service_keys: dict[str, str] = {}
             if manage_systemd:
                 has_systemctl = bool(shutil.which("systemctl"))
-                for key in checked["verified_apps"]:
+                for key in service_check_keys:
                     scope: str | None = None
                     if has_systemctl:
                         if key in cat.apps:
@@ -1738,6 +1819,7 @@ def run_restore(
             restored: list[str] = []
             ts_slug = _utc_now_slug()
             overlay_restored: dict[str, Any] | None = None
+            suite_prefs_restored: dict[str, Any] | None = None
             try:
                 if restore_overlay:
                     overlay_restored = _restore_toolbox_overlay(
@@ -1749,6 +1831,48 @@ def run_restore(
                     )
                     if overlay_restored.get("catalog_local_json"):
                         cat = load_catalog(root)
+
+                if should_restore_suite_prefs and isinstance(sp_meta, dict):
+                    sp_filename = str(sp_meta.get("filename") or "")
+                    if not _is_safe_rel_subpath(sp_filename) or "/" in sp_filename:
+                        raise ValueError(
+                            f"Unsafe suite_prefs filename in backup manifest: {sp_filename!r}"
+                        )
+                    sp_dir = overlay_parent / "suite-prefs"
+                    src_sp_file = sp_dir / sp_filename
+                    if src_sp_file.is_symlink() or not src_sp_file.resolve().is_relative_to(
+                        sp_dir.resolve()
+                    ):
+                        raise ValueError("Refusing symlink or escaped suite_prefs path in backup")
+                    live_sp = resolve_suite_prefs_db(root)
+                    existed_parent = live_sp.parent.exists()
+                    live_sp.parent.mkdir(parents=True, exist_ok=True)
+                    if not existed_parent or live_sp.parent.name == "toolbox":
+                        with contextlib.suppress(OSError):
+                            os.chmod(live_sp.parent, 0o700)
+                    pre_restore_sp: Path | None = None
+                    if live_sp.is_file():
+                        pre_restore_sp = live_sp.with_name(f"{live_sp.name}.pre-restore-{ts_slug}")
+                        try:
+                            _wal_safe_sqlite_snapshot(live_sp, pre_restore_sp)
+                        except (sqlite3.Error, RuntimeError):
+                            shutil.copy2(live_sp, pre_restore_sp)
+                            os.chmod(pre_restore_sp, 0o600)
+                    for suffix in ("-wal", "-shm", "-journal"):
+                        live_sp.with_name(live_sp.name + suffix).unlink(missing_ok=True)
+                    tmp_sp = live_sp.with_name(f".{live_sp.name}.restore-{ts_slug}.tmp")
+                    try:
+                        shutil.copy2(src_sp_file, tmp_sp)
+                        os.chmod(tmp_sp, 0o600)
+                        os.replace(tmp_sp, live_sp)
+                    except Exception:
+                        tmp_sp.unlink(missing_ok=True)
+                        raise
+                    suite_prefs_restored = {
+                        "path": str(live_sp),
+                        "bytes": live_sp.stat().st_size,
+                        "pre_restore_backup": str(pre_restore_sp) if pre_restore_sp is not None else "",
+                    }
 
                 for key in checked["verified_apps"]:
                     spec = cat.get(key)
@@ -1819,4 +1943,6 @@ def run_restore(
                 )
             if restore_overlay and overlay_restored is not None:
                 out["restored_overlay"] = overlay_restored
+            if suite_prefs_restored is not None:
+                out["restored_suite_prefs"] = suite_prefs_restored
             return out

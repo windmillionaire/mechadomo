@@ -1,7 +1,9 @@
 import {
   initAdvisorDrawer,
   initPaneResizer,
+  initSettingsModal,
   initShortcutsDialog,
+  initToolboxTimezone,
   scrollIntoViewSafe,
   swapPanel,
 } from "toolbox-ui";
@@ -206,9 +208,34 @@ function wireEvents() {
       { keys: ["Cmd/Ctrl", ".", "a"], description: "Toggle AI Advisor" },
       { keys: ["/"], description: "Focus search" },
       { keys: ["1–4"], description: "Switch sections" },
+      { keys: [","], description: "Open Settings" },
       { keys: ["Esc"], description: "Close drawer / modal" },
       { keys: ["?"], description: "Toggle this cheatsheet" },
     ],
+  });
+
+  controllers.settingsModalCtrl = initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: async (suitePrefs) => {
+      state.suitePrefs = suitePrefs || null;
+      initToolboxTimezone(state.suitePrefs);
+      if (state.user) await refreshAll();
+    },
+    onAppSaved: async () => {
+      if (state.user) await refreshAll();
+    },
+    onDeepLink: (detail) => {
+      if (detail?.tab) switchTab(detail.tab);
+    },
+    onDataChanged: async () => {
+      if (state.user) await refreshAll();
+    },
+    onBridgeRefreshed: (_bridge, res) => {
+      if (res?.portfolio) {
+        state.portfolio = res.portfolio;
+        renderPortfolioBridge();
+      }
+    },
   });
 
   initTxAutofillController();
@@ -272,7 +299,7 @@ function wireEvents() {
   });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") {
-      syncTimezoneCookie();
+      initToolboxTimezone(state.suitePrefs);
       if (state.user && (state.offlineMode || state.pendingOfflineActions.length)) {
         syncOfflineQueue({ silent: true });
       }

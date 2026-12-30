@@ -327,6 +327,54 @@ def build_offline_plan_payload(db: Database, trip_id: str) -> dict[str, Any] | N
     }
 
 
+def build_user_export_payload(db: Database, user: dict[str, Any]) -> dict[str, Any]:
+    """Build a full JSON export of all trips accessible to ``user`` (enforcing per-trip ACL)."""
+    accessible_trips = db.list_trips_for_user(email=user["email"], role=user["role"])
+    exported_trips: list[dict[str, Any]] = []
+    for trip in accessible_trips:
+        tid = trip["id"]
+        legs = db.list_legs(tid)
+        artifacts = db.list_artifacts(tid)
+        decisions = db.list_decisions(tid)
+        schedule_items = db.list_schedule_items(tid)
+
+        options: list[dict[str, Any]] = []
+        for art in artifacts:
+            art_data = art.get("data") or {}
+            for opt in art_data.get("options") or []:
+                if not isinstance(opt, dict):
+                    continue
+                options.append({
+                    "artifact_id": art["id"],
+                    "artifact_slug": art["slug"],
+                    "artifact_title": art["title"],
+                    "stage": art["stage"],
+                    "template_type": art["template_type"],
+                    **opt,
+                })
+
+        exported_trips.append({
+            "trip": trip,
+            "legs": legs,
+            "options": options,
+            "artifacts": artifacts,
+            "decisions": decisions,
+            "schedule_items": schedule_items,
+            "cost_rollup": compute_cost_rollup(decisions, schedule_items),
+        })
+
+    return {
+        "app": "travel",
+        "exported_at": utc_now(),
+        "user": {
+            "email": user["email"],
+            "name": user["name"],
+            "role": user["role"],
+        },
+        "trips": exported_trips,
+    }
+
+
 def _ics_escape(text: str) -> str:
     return (
         (text or "")

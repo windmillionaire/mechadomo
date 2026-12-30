@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -16,13 +17,15 @@ from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database
 from app.duplicate_reviewer import DuplicateReviewManager, GeminiDuplicateReviewer
 from app.extractor import GeminiReceiptExtractor
-from app.parsers import normalize_merchant
+from app.parsers import get_custom_hook_errors, normalize_merchant
+from app.portfolio_bridge import fetch_portfolio_context
 from app.proposals import build_proposal_registry
 from app.routes import AppDeps, register_spending_routers
 from app.routes.deps import MAX_UPLOAD_BYTES
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
+    register_settings_routes,
     register_shell_routes,
 )
 from toolbox_core.auth import (
@@ -31,6 +34,8 @@ from toolbox_core.auth import (
     is_dev_bypass_allowed,
 )
 from toolbox_core.bridges import BridgeHub
+from toolbox_core.overrides import get_override_errors
+from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import DEFAULT_UNDO_WINDOW_SECONDS
 
 logger = logging.getLogger("spending_tracker.main")
@@ -61,6 +66,7 @@ def create_spending_app(
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
     db.renormalize_all_users_merchant_keys(normalize_merchant)
+    suite_prefs_db = SuitePrefsDB(cfg.resolve_suite_prefs_db())
     signer = TokenSigner(
         cfg.app_secret_key,
         cookie_name=SESSION_COOKIE,
@@ -86,6 +92,7 @@ def create_spending_app(
     app = FastAPI(title="Spending Tracker", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
+    app.state.suite_prefs_db = suite_prefs_db
     app.state.runner = runner
     app.state.proposal_registry = proposal_registry
     app.state.bridge_hub = bridge_hub
@@ -176,6 +183,16 @@ def create_spending_app(
             role=str(profile["role"]),
         )
 
+    def _suite_builder(user: dict[str, Any]) -> dict[str, Any]:
+        return get_suite_apps_for_user(
+            email=user["email"],
+            allowlist_file=cfg.allowlist_file,
+            wake_origin=cfg.wake_origin,
+            current_app_key="spending",
+            base_domain=cfg.base_domain,
+            user_role=str(user.get("role") or ""),
+        )
+
     register_auth_routes(
         app,
         settings=cfg,
@@ -185,16 +202,9 @@ def create_spending_app(
         also_auth_me=True,
         include_dev_login=True,
         public_config_extra=lambda request: _public_boot_config(request=request),
-        public_config_aliases=("/api/config",),
         dev_login_aliases=("/api/auth/dev-login",),
-        suite_builder=lambda user: get_suite_apps_for_user(
-            email=user["email"],
-            allowlist_file=cfg.allowlist_file,
-            wake_origin=cfg.wake_origin,
-            current_app_key="spending",
-            base_domain=cfg.base_domain,
-            user_role=str(user.get("role") or ""),
-        ),
+        suite_builder=_suite_builder,
+        suite_prefs_db=suite_prefs_db,
         capabilities={
             "advisor": True,
             "proposals_undo": True,
@@ -203,6 +213,202 @@ def create_spending_app(
             "portfolio_bridge": bool(cfg.portfolio_bridge_url and cfg.portfolio_bridge_token),
             "offline_queue": True,
         },
+    )
+
+    def _get_app_settings(user: dict[str, Any]) -> dict[str, Any]:
+        st = db.get_settings(user["id"])
+        return {
+            "llc_label": str(st.get("llc_label") or "LLC"),
+            "opaque_threshold_usd": float(st.get("opaque_threshold_usd") or 250.0),
+        }
+
+    def _patch_app_settings(user: dict[str, Any], values: dict[str, Any]) -> dict[str, Any]:
+        patch: dict[str, Any] = {}
+        if "llc_label" in values:
+            lbl = str(values["llc_label"] or "").strip()
+            if len(lbl) > 40:
+                raise ValueError("llc_label must be at most 40 characters.")
+            patch["llc_label"] = lbl or "LLC"
+        if "opaque_threshold_usd" in values and values["opaque_threshold_usd"] is not None:
+            raw_thr = values["opaque_threshold_usd"]
+            if isinstance(raw_thr, bool):
+                raise ValueError("opaque_threshold_usd must be a number.")
+            thr = float(raw_thr)
+            if thr < 0 or thr > 100000:
+                raise ValueError("opaque_threshold_usd must be between 0 and 100000.")
+            patch["opaque_threshold_usd"] = thr
+        if patch:
+            db.update_settings(user["id"], patch)
+        return _get_app_settings(user)
+
+    def _bridges_builder(user: dict[str, Any]) -> dict[str, Any]:
+        p_configured = bool(cfg.portfolio_bridge_url and cfg.portfolio_bridge_token)
+        if p_configured:
+            ctx = fetch_portfolio_context(cfg, str(user["email"]))
+            if ctx.get("connected") and ctx.get("found"):
+                status = "ok"
+            elif ctx.get("connected"):
+                status = "empty"
+            else:
+                status = "error"
+            last_synced = str(ctx.get("as_of_date") or "")
+        else:
+            status = "unconfigured"
+            last_synced = ""
+        return {
+            "provides": [
+                {
+                    "name": "spending_context",
+                    "active": bool(cfg.internal_context_token),
+                }
+            ],
+            "consumes": [
+                {
+                    "from_app": "portfolio",
+                    "name": "portfolio_context",
+                    "configured": p_configured,
+                    "status": status,
+                    "last_synced_at": last_synced,
+                    "refresh_url": "/api/portfolio-context" if p_configured else "",
+                    "refresh_method": "GET",
+                }
+            ],
+        }
+
+    def _usage_builder(user: dict[str, Any], month: str, is_admin: bool = False) -> dict[str, Any]:
+        me_u = db.monthly_usage(user["id"], month_key=month)
+        app_u = None
+        if is_admin:
+            tot = db.monthly_usage(None, month_key=month)
+            app_u = {
+                "total_tokens": tot["total_tokens"],
+                "cost_usd": tot["cost_usd"],
+                "by_user": db.monthly_usage_by_user(month),
+            }
+        return {
+            "supported": True,
+            "me": {
+                "total_tokens": me_u["total_tokens"],
+                "cost_usd": me_u["cost_usd"],
+            },
+            "app": app_u,
+        }
+
+    def _data_actions(user: dict[str, Any]) -> dict[str, Any]:
+        accounts = db.list_accounts(user["id"], include_archived=True)
+        has_sample = any(bool(a.get("is_sample")) for a in accounts)
+        has_any = len(accounts) > 0
+        return {
+            "exports": [
+                {"label": "Export JSON", "url": "/api/export?format=json"},
+                {"label": "Export CSV", "url": "/api/export?format=csv"},
+                {"label": "Tax Summary CSV", "url": "/api/export?format=tax_csv"},
+            ],
+            "print": True,
+            "sample": {
+                "active": has_sample,
+                "seed_url": "" if has_any else "/api/demo/seed",
+                "clear_url": "/api/data/clear",
+                "clear_method": "POST",
+                "clear_body": {"scope": "sample"},
+            },
+            "reset": {
+                "label": "Reset All Data",
+                "description": "Deletes all accounts, transactions, imports, and custom rules.",
+                "url": "/api/data/clear",
+                "method": "POST",
+                "body": {"scope": "all"},
+                "confirm_title": "Reset all spending data?",
+                "confirm_message": "Permanently deletes all accounts, transactions, imports, and custom merchant rules.",
+            },
+        }
+
+    def _custom_hooks_builder(_user: dict[str, Any]) -> list[dict[str, Any]]:
+        hooks: list[dict[str, Any]] = []
+        env_override = os.environ.get("SPENDING_CUSTOM_PARSERS_FILE", "").strip()
+        default_hook_path = Path(__file__).resolve().parents[1] / "data" / "custom_parsers.py"
+        hook_path = (
+            Path(env_override).expanduser()
+            if env_override
+            else cfg.data_dir / "custom_parsers.py"
+        )
+        if hook_path.is_file():
+            errs = (
+                get_custom_hook_errors()
+                if (env_override or hook_path.resolve() == default_hook_path.resolve())
+                else []
+            )
+            hooks.append(
+                {
+                    "filename": "custom_parsers.py",
+                    "status": "error" if errs else "ok",
+                    "error": "; ".join(errs),
+                }
+            )
+        else:
+            hooks.append(
+                {
+                    "filename": "custom_parsers.py",
+                    "status": "inactive",
+                    "error": "",
+                }
+            )
+        override_errs = get_override_errors(cfg.data_dir)
+        if cfg.data_dir.is_dir():
+            for p in sorted(cfg.data_dir.iterdir()):
+                if p.name in {"custom_prompt.md", "custom_parsers.py"} or not p.name.startswith("custom_"):
+                    continue
+                err = override_errs.get(p.name, "")
+                hooks.append({"filename": p.name, "status": "error" if err else "ok", "error": err})
+        return hooks
+
+    register_settings_routes(
+        app,
+        settings=cfg,
+        get_current_user=get_current_user,
+        suite_prefs_db=suite_prefs_db,
+        suite_builder=_suite_builder,
+        app_schema=[
+            {
+                "key": "llc_label",
+                "type": "text",
+                "label": "Business / LLC display name",
+                "placeholder": "LLC",
+                "max_length": 40,
+                "default": "LLC",
+            },
+            {
+                "key": "opaque_threshold_usd",
+                "type": "number",
+                "label": "Opaque triage threshold ($)",
+                "min": 0,
+                "max": 100000,
+                "step": 25,
+                "default": 250,
+            },
+        ],
+        get_app_settings=_get_app_settings,
+        patch_app_settings=_patch_app_settings,
+        ai_notes_config={
+            "label": "Life & Planning Notes",
+            "placeholder": "Business run rate, major plans, tax bracket",
+            "max_length": 16000,
+            "get": lambda user: db.get_settings(user["id"]).get("life_notes") or "",
+            "set": lambda user, notes: db.update_settings(user["id"], {"life_notes": notes}),
+        },
+        deep_links=[
+            {
+                "label": "Rules & Categories",
+                "description": "Categories, merchant rules, and transfer matching",
+                "tab": "settings",
+                "hash": "#tab=settings",
+            },
+        ],
+        bridges_builder=_bridges_builder,
+        usage_builder=_usage_builder,
+        data_actions=_data_actions,
+        custom_hooks_builder=_custom_hooks_builder,
+        allow_admin_prompt_edit=True,
     )
 
     # ── Domain Routers ────────────────────────────────────────────────────────
@@ -216,6 +422,7 @@ def create_spending_app(
         duplicate_reviewer=dup_reviewer,
         duplicate_review_manager=dup_review_manager,
         get_current_user=get_current_user,
+        suite_prefs_db=suite_prefs_db,
     )
     register_spending_routers(app, deps)
 

@@ -143,12 +143,23 @@ def test_catalog_loads_all_twelve_apps_and_paths_exist() -> None:
     radar = cat.get("radar")
     assert radar.ports == {"main": 8210}
     assert "GOOGLE_PLACES_API_KEY" in radar.optional_secrets
+    assert "PUSH_API_TOKEN" in radar.optional_secrets
+    assert "VAPID_PUBLIC_KEY" in radar.optional_envs
+    assert "PUSH_WORKER_URL" in radar.optional_envs
     assert radar.provides_bridge is not None and radar.provides_bridge.name == "radar_context"
 
+    for push_key in ("health", "focus", "radar"):
+        spec = cat.get(push_key)
+        assert "PUSH_API_TOKEN" in spec.optional_secrets
+        assert "VAPID_PUBLIC_KEY" in spec.optional_envs
+        assert "PUSH_WORKER_URL" in spec.optional_envs
+
     health = cat.get("health")
-    assert "PUSH_API_TOKEN" in health.optional_secrets
-    assert "VAPID_PUBLIC_KEY" in health.optional_envs
-    assert "PUSH_WORKER_URL" in health.optional_envs
+    assert health.provides_bridge is not None and health.provides_bridge.name == "health_context"
+    focus = cat.get("focus")
+    assert [b.from_app for b in focus.consumes_bridges] == ["health"]
+    assert focus.consumes_bridges[0].url_env == "HEALTH_BRIDGE_URL"
+    assert focus.consumes_bridges[0].token_env == "HEALTH_BRIDGE_TOKEN"
 
 
 def test_catalog_accent_keys_match_portal_static_assets() -> None:
@@ -201,6 +212,8 @@ def test_catalog_report_lists_modules_and_bridges(tmp_path: Path) -> None:
     health = next(a for a in report["apps"] if a["key"] == "health")
     assert "PUSH_API_TOKEN" in health["optional_secrets"]
     assert "VAPID_PUBLIC_KEY" in health["optional_envs"]
+    focus = next(a for a in report["apps"] if a["key"] == "focus")
+    assert focus["optional_bridges_from"] == ["health"]
 
 
 def test_catalog_local_overlay_merges_overrides_and_supports_legacy_singular_bridge(
@@ -332,7 +345,11 @@ def test_catalog_optional_secrets_deduplicates_across_selected_apps(tmp_path: Pa
         encoding="utf-8",
     )
     cat = load_catalog(tmp_path)
-    assert catalog_optional_secrets(cat, ["study", "focus"]) == []
+    assert catalog_optional_secrets(cat, ["study", "travel"]) == []
+    assert catalog_optional_secrets(cat, ["health", "focus", "radar"]) == [
+        "PUSH_API_TOKEN",
+        "GOOGLE_PLACES_API_KEY",
+    ]
     assert catalog_optional_secrets(cat, ["portfolio", "language", "health"]) == [
         "TIINGO_API_KEY",
         "YOUTUBE_API_KEY",

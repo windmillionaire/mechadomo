@@ -1,11 +1,11 @@
-import { detectClientTimezone } from "./dom.js";
+import { getTimezoneHeaders } from "toolbox-ui";
 import { actions, state } from "./state.js";
 
 export async function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
-  const tz = detectClientTimezone();
-  if (tz && !headers.has("X-Timezone")) {
-    headers.set("X-Timezone", tz);
+  const tzHdrs = getTimezoneHeaders(state.suitePrefs ?? undefined);
+  for (const [k, v] of Object.entries(tzHdrs)) {
+    if (v && !headers.has(k)) headers.set(k, v);
   }
   if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");

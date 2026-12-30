@@ -12,9 +12,9 @@ from pydantic import BaseModel, Field
 from app.analytics import compute_overview
 from app.parsers import scrub_text
 from app.portfolio_bridge import fetch_portfolio_context
-from app.routes.deps import AppDeps
+from app.routes.deps import AppDeps, request_tz
 from toolbox_core.bridges import verify_internal_bridge_request
-from toolbox_core.tz import resolve_request_tz, today_in_tz
+from toolbox_core.tz import today_in_tz
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -273,7 +273,7 @@ def build_overview_router(deps: AppDeps) -> APIRouter:
         categories = db.list_categories(user["id"])
         user_settings = db.get_settings(user["id"])
         dup_reviews = db.list_duplicate_reviews(user["id"])
-        ref_today = today_in_tz(resolve_request_tz(request))
+        ref_today = today_in_tz(request_tz(request, user))
         overview = compute_overview(
             all_transactions=all_txs,
             accounts=accounts,

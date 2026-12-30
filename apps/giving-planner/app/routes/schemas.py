@@ -19,6 +19,7 @@ class SettingsUpdateRequest(BaseModel):
     marginal_fed_state_rate_pct: float | None = None
     ltcg_rate_pct: float | None = None
     thesis_notes: str | None = None
+    sync_suite_tax_rates: bool | None = None
 
 
 class ClearSampleRequest(BaseModel):

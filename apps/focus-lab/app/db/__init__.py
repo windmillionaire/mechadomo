@@ -31,6 +31,7 @@ from app.db.schema import (
 )
 from app.db.tags_meds import TagsMedsMixin
 from app.db.users import UsersProfileMixin
+from toolbox_core.push import PushStoreMixin
 
 
 class FocusDB(
@@ -39,9 +40,12 @@ class FocusDB(
     TagsMedsMixin,
     ExperimentsMixin,
     AdvisorUsageMixin,
+    PushStoreMixin,
     FocusDBBase,
 ):
     """Cohesive SQLite datastore for Focus Lab."""
+
+    push_owner_col = "user_email"
 
 
 __all__ = [

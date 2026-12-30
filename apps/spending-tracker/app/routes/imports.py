@@ -17,8 +17,9 @@ from app.routes.deps import (
     collect_uncategorized_merchant_groups,
     parse_form_or_json_request,
     reconcile_user_transfers,
+    request_tz,
 )
-from toolbox_core.tz import resolve_request_tz, today_in_tz
+from toolbox_core.tz import today_in_tz
 
 
 class ClearDataRequest(BaseModel):
@@ -155,7 +156,7 @@ def build_imports_router(deps: AppDeps) -> APIRouter:
         categories = db.list_categories(uid)
         rules = db.list_rules(uid)
 
-        today = today_in_tz(resolve_request_tz(request))
+        today = today_in_tz(request_tz(request, user))
         p_chk_lines = ["Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #"]
         p_cc_lines = ["Transaction Date,Post Date,Description,Category,Type,Amount,Memo"]
         llc_lines = ["Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #"]

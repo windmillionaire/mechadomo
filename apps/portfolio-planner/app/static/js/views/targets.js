@@ -103,6 +103,20 @@ export function wireTargetsAndPolicy() {
     }
   });
 
+  $("apply-suite-rates-btn")?.addEventListener("click", async () => {
+    try {
+      await api("/api/policy", {
+        method: "PATCH",
+        body: { sync_suite_tax_rates: true },
+      });
+      setSectionDirty("policy", false);
+      await actions.refreshOverview();
+      showToast("Applied Suite tax rate defaults.", { tone: "ok" });
+    } catch (err) {
+      showToast(err.message, true);
+    }
+  });
+
   $("save-policy-btn").addEventListener("click", async () => {
     try {
       await api("/api/policy", {
@@ -389,6 +403,27 @@ export function populatePolicyForm() {
   $("ctx-age").value = p.current_age != null ? String(p.current_age) : "";
   $("ctx-spending").value = p.annual_spending_usd != null ? String(p.annual_spending_usd) : "";
   $("ctx-income").value = p.other_annual_income_usd ? String(p.other_annual_income_usd) : "";
+
+  const suiteBar = $("pol-suite-rates-bar");
+  const suiteText = $("pol-suite-rates-text");
+  const suiteBtn = $("apply-suite-rates-btn");
+  if (suiteBar && suiteText && suiteBtn) {
+    const fin = state.overview?.suite_finance_defaults || {};
+    const hasSuiteRates = fin.ltcg_rate_pct != null || fin.stcg_rate_pct != null;
+    if (!hasSuiteRates) {
+      suiteBar.hidden = true;
+    } else {
+      const parts = [];
+      if (fin.ltcg_rate_pct != null) parts.push(`LTCG ${fin.ltcg_rate_pct}%`);
+      if (fin.stcg_rate_pct != null) parts.push(`STCG ${fin.stcg_rate_pct}%`);
+      const synced = p.tax_rates_source === "suite";
+      suiteText.textContent = synced
+        ? `Using Suite tax defaults (${parts.join(" · ")}).`
+        : `Suite tax defaults available (${parts.join(" · ")}).`;
+      suiteBtn.hidden = synced;
+      suiteBar.hidden = false;
+    }
+  }
 }
 
 function updateOutsideEquityPill() {

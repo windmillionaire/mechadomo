@@ -24,10 +24,7 @@ logger = logging.getLogger("giving_planner.config")
 
 APP_KEY = "giving"
 APP_NAME = "Giving Planner"
-APP_TAGLINE = (
-    "Private DAF & charitable giving portfolio planner with drop-in Schwab CSV history, "
-    "live IRS Form 990 financials, multi-axis charity audits & AI Giving Advisor"
-)
+APP_TAGLINE = "DAF and charitable giving planner with Form 990 data and audits"
 ENV_PREFIX = "GIVING"
 
 
@@ -85,6 +82,7 @@ class Settings(BaseToolboxSettings):
     sentry_frontend_dsn: str = ""
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,

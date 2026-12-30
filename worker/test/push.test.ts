@@ -4,6 +4,7 @@ import worker from "../src/index.ts";
 import {
 	getLocalClock,
 	isAllowedPushEndpoint,
+	isInQuietHours,
 	matchReminderDueDate,
 	runScheduledPushCheck,
 	sanitizeSafePathOrUrl,
@@ -1005,5 +1006,262 @@ describe("Worker /_toolbox/push/* API & Cron scheduler", () => {
 			error: "Simulated crypto error",
 		});
 		expect(testData.results[1]).toMatchObject({ ok: true, status: 201, expired: false });
+	});
+
+	it("evaluates daytime, overnight wrap, boundary, and invalid quiet hours accurately", () => {
+		// Daytime window [09:00, 17:00)
+		expect(isInQuietHours(8 * 60 + 59, "09:00", "17:00")).toBe(false);
+		expect(isInQuietHours(9 * 60, "09:00", "17:00")).toBe(true);
+		expect(isInQuietHours(12 * 60 + 30, "09:00", "17:00")).toBe(true);
+		expect(isInQuietHours(16 * 60 + 59, "09:00", "17:00")).toBe(true);
+		expect(isInQuietHours(17 * 60, "09:00", "17:00")).toBe(false);
+		expect(isInQuietHours(17 * 60 + 1, "09:00", "17:00")).toBe(false);
+
+		// Overnight wrap window [22:00, 07:00)
+		expect(isInQuietHours(21 * 60 + 59, "22:00", "07:00")).toBe(false);
+		expect(isInQuietHours(22 * 60, "22:00", "07:00")).toBe(true);
+		expect(isInQuietHours(23 * 60 + 59, "22:00", "07:00")).toBe(true);
+		expect(isInQuietHours(0, "22:00", "07:00")).toBe(true);
+		expect(isInQuietHours(6 * 60 + 59, "22:00", "07:00")).toBe(true);
+		expect(isInQuietHours(7 * 60, "22:00", "07:00")).toBe(false);
+		expect(isInQuietHours(7 * 60 + 1, "22:00", "07:00")).toBe(false);
+
+		// Midnight boundary windows
+		expect(isInQuietHours(0, "00:00", "06:00")).toBe(true);
+		expect(isInQuietHours(5 * 60 + 59, "00:00", "06:00")).toBe(true);
+		expect(isInQuietHours(6 * 60, "00:00", "06:00")).toBe(false);
+		expect(isInQuietHours(23 * 60 + 59, "00:00", "06:00")).toBe(false);
+
+		expect(isInQuietHours(21 * 60 + 59, "22:00", "00:00")).toBe(false);
+		expect(isInQuietHours(22 * 60, "22:00", "00:00")).toBe(true);
+		expect(isInQuietHours(23 * 60 + 59, "22:00", "00:00")).toBe(true);
+		expect(isInQuietHours(0, "22:00", "00:00")).toBe(false);
+
+		// Identical, empty, partial, or invalid values disable quiet hours
+		expect(isInQuietHours(22 * 60, "22:00", "22:00")).toBe(false);
+		expect(isInQuietHours(22 * 60, "", "")).toBe(false);
+		expect(isInQuietHours(22 * 60, undefined, undefined)).toBe(false);
+		expect(isInQuietHours(22 * 60, "22:00", "")).toBe(false);
+		expect(isInQuietHours(22 * 60, "", "07:00")).toBe(false);
+		expect(isInQuietHours(22 * 60, "25:00", "07:00")).toBe(false);
+		expect(isInQuietHours(22 * 60, "22:00", "7:00")).toBe(false);
+	});
+
+	it("suppresses scheduled pushes during daytime and overnight quiet hours while never blocking /test", async () => {
+		const env = await makePushTestEnv();
+		const keys = await generateBrowserSubscriptionKeys();
+		const headers = {
+			Authorization: "Bearer test-push-secret-token",
+			"Content-Type": "application/json",
+		};
+
+		// 1. Daytime quiet hours [09:00, 17:00)
+		const putDay = await worker.fetch(
+			new Request("https://focus.example.com/_toolbox/push/subscriptions/sub_quiet_day", {
+				method: "PUT",
+				headers,
+				body: JSON.stringify({
+					app_key: "focus",
+					user_key: "usr_quiet_1",
+					endpoint: "https://fcm.googleapis.com/fcm/send/quiet-day",
+					p256dh: keys.p256dh,
+					auth: keys.auth,
+					timezone: "UTC",
+					enabled: true,
+					quiet_hours_start: "09:00",
+					quiet_hours_end: "17:00",
+					reminders: [
+						{
+							id: "midday",
+							enabled: true,
+							time: "16:45",
+							title: "Midday Check",
+							body: "How is focus?",
+							url: "/#tab=log",
+						},
+					],
+				}),
+			}),
+			env,
+		);
+		expect(putDay.status).toBe(200);
+
+		const storedDay = await env.PUSH_KV?.get<{
+			quiet_hours_start?: string;
+			quiet_hours_end?: string;
+		}>("sub:focus:sub_quiet_day", "json");
+		expect(storedDay?.quiet_hours_start).toBe("09:00");
+		expect(storedDay?.quiet_hours_end).toBe("17:00");
+
+		const webpushMod = await import("../src/webpush.ts");
+		const sendSpy = vi
+			.spyOn(webpushMod, "sendWebPush")
+			.mockResolvedValue({ ok: true, status: 201, expired: false });
+
+		// At 16:59 (still inside [09:00, 17:00)), rule is due but suppressed
+		const suppressedDay = await runScheduledPushCheck(env, new Date("2026-06-15T16:59:00Z"));
+		expect(suppressedDay.sent).toBe(0);
+		expect(suppressedDay.skipped_quiet).toBe(1);
+		expect(sendSpy).not.toHaveBeenCalled();
+
+		// At 17:00 (exact quiet_hours_end, exclusive), rule fires cleanly (was NOT marked sent while quiet)
+		const firedAtEnd = await runScheduledPushCheck(env, new Date("2026-06-15T17:00:00Z"));
+		expect(firedAtEnd.sent).toBe(1);
+		expect(firedAtEnd.skipped_quiet).toBe(0);
+		expect(sendSpy).toHaveBeenCalledTimes(1);
+
+		// Clear KV for overnight wrap tests
+		if (env.PUSH_KV) {
+			await clearKv(env.PUSH_KV);
+		}
+		sendSpy.mockClear();
+
+		// 2. Overnight wrap quiet hours [22:00, 07:00)
+		const putNight = await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/subscriptions/sub_quiet_night", {
+				method: "PUT",
+				headers,
+				body: JSON.stringify({
+					app_key: "health",
+					user_key: "usr_quiet_2",
+					endpoint: "https://fcm.googleapis.com/fcm/send/quiet-night",
+					p256dh: keys.p256dh,
+					auth: keys.auth,
+					timezone: "UTC",
+					enabled: true,
+					quiet_hours_start: "22:00",
+					quiet_hours_end: "07:00",
+					reminders: [
+						{
+							id: "prequiet",
+							enabled: true,
+							time: "21:55",
+							title: "Pre Quiet",
+							body: "Just before quiet",
+							url: "/",
+						},
+						{
+							id: "late",
+							enabled: true,
+							time: "22:00",
+							title: "Late Check",
+							body: "Should be quiet",
+							url: "/",
+						},
+						{
+							id: "overnight",
+							enabled: true,
+							time: "01:00",
+							title: "Overnight",
+							body: "Should be quiet",
+							url: "/",
+						},
+						{
+							id: "wake",
+							enabled: true,
+							time: "06:50",
+							title: "Morning",
+							body: "Fires at 07:00",
+							url: "/",
+						},
+					],
+				}),
+			}),
+			env,
+		);
+		expect(putNight.status).toBe(200);
+
+		// 21:59 -> minute before quiet start: fires prequiet
+		const beforeStart = await runScheduledPushCheck(env, new Date("2026-06-15T21:59:00Z"));
+		expect(beforeStart.sent).toBe(1);
+		expect(beforeStart.skipped_quiet).toBe(0);
+
+		// 22:00 -> exact quiet start: suppresses late (and prequiet is already marked sent or also quiet)
+		sendSpy.mockClear();
+		const atStart = await runScheduledPushCheck(env, new Date("2026-06-15T22:00:00Z"));
+		expect(atStart.sent).toBe(0);
+		expect(atStart.skipped_quiet).toBeGreaterThanOrEqual(1);
+		expect(sendSpy).not.toHaveBeenCalled();
+
+		// 01:05 -> post-midnight inside overnight wrap: suppresses overnight
+		const postMidnight = await runScheduledPushCheck(env, new Date("2026-06-16T01:05:00Z"));
+		expect(postMidnight.sent).toBe(0);
+		expect(postMidnight.skipped_quiet).toBe(1);
+		expect(sendSpy).not.toHaveBeenCalled();
+
+		// 06:59 -> minute before quiet end: suppresses wake
+		const beforeEnd = await runScheduledPushCheck(env, new Date("2026-06-16T06:59:00Z"));
+		expect(beforeEnd.sent).toBe(0);
+		expect(beforeEnd.skipped_quiet).toBe(1);
+		expect(sendSpy).not.toHaveBeenCalled();
+
+		// 07:00 -> exact quiet end: fires wake cleanly
+		const atEnd = await runScheduledPushCheck(env, new Date("2026-06-16T07:00:00Z"));
+		expect(atEnd.sent).toBe(1);
+		expect(atEnd.skipped_quiet).toBe(0);
+
+		// 3. POST /_toolbox/push/test NEVER blocked even when quiet hours cover almost the whole day
+		sendSpy.mockClear();
+		vi.useFakeTimers();
+		try {
+			vi.setSystemTime(new Date("2026-06-16T01:05:00Z"));
+			const testResp = await worker.fetch(
+				new Request("https://health.example.com/_toolbox/push/test", {
+					method: "POST",
+					headers,
+					body: JSON.stringify({
+						app_key: "health",
+						user_key: "usr_quiet_2",
+						title: "Manual Test",
+						body: "Must bypass quiet hours",
+					}),
+				}),
+				env,
+			);
+			expect(testResp.status).toBe(200);
+			const testData = await testResp.json<{ ok: boolean; sent: number }>();
+			expect(testData.ok).toBe(true);
+			expect(testData.sent).toBe(1);
+			expect(sendSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+
+		// 4. Identical start==end or invalid quiet hours are ignored and do not block scheduled pushes
+		if (env.PUSH_KV) {
+			await clearKv(env.PUSH_KV);
+		}
+		sendSpy.mockClear();
+		await worker.fetch(
+			new Request("https://health.example.com/_toolbox/push/subscriptions/sub_quiet_noop", {
+				method: "PUT",
+				headers,
+				body: JSON.stringify({
+					app_key: "health",
+					user_key: "usr_quiet_3",
+					endpoint: "https://fcm.googleapis.com/fcm/send/quiet-noop",
+					p256dh: keys.p256dh,
+					auth: keys.auth,
+					timezone: "UTC",
+					enabled: true,
+					quiet_hours_start: "22:00",
+					quiet_hours_end: "22:00",
+					reminders: [
+						{
+							id: "evening",
+							enabled: true,
+							time: "22:00",
+							title: "Identical Quiet Ignored",
+							body: "Fires normally",
+							url: "/",
+						},
+					],
+				}),
+			}),
+			env,
+		);
+		const noopRes = await runScheduledPushCheck(env, new Date("2026-06-16T22:05:00Z"));
+		expect(noopRes.sent).toBe(1);
+		expect(noopRes.skipped_quiet).toBe(0);
 	});
 });

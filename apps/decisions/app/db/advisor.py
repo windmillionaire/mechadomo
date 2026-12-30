@@ -208,8 +208,37 @@ class AdvisorMixin(AdvisorStoreMixin, BaseDecisionsDB):
             )
             return self.get_proposal(user_id, proposal_id)
 
-    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
-        return self.get_monthly_usage(user_id)
+    def monthly_usage(self, user_id: str | None = None, *, month_key: str | None = None) -> dict[str, Any]:
+        return self.get_monthly_usage(user_id, month_key=month_key)
+
+    def monthly_usage_by_user(self, month_key: str | None = None) -> list[dict[str, Any]]:
+        from datetime import UTC, datetime
+
+        month = (month_key or datetime.now(UTC).strftime("%Y-%m")).strip()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.email AS email,
+                       COALESCE(SUM(e.total_tokens), 0) AS total_tokens,
+                       COALESCE(SUM(e.est_usd), 0.0) AS cost_usd,
+                       COUNT(*) AS calls
+                FROM usage_events e
+                JOIN users u ON u.id = e.user_id
+                WHERE e.created_at LIKE ?
+                GROUP BY u.email
+                ORDER BY cost_usd DESC, total_tokens DESC
+                """,
+                (f"{month}%",),
+            ).fetchall()
+        return [
+            {
+                "email": str(r["email"] or ""),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": round(float(r["cost_usd"] or 0.0), 6),
+                "calls": int(r["calls"] or 0),
+            }
+            for r in rows
+        ]
 
     def monthly_token_usage(self, user_id: str | None) -> int:
         return int(self.get_monthly_usage(user_id)["total_tokens"])

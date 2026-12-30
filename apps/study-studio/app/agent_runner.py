@@ -98,6 +98,7 @@ class StudyAgentRunner(ToolboxAgentRunner):
         effort: str = "high",
         active_tab: str = "",
         fallback_prompt: str | Callable[[], str] | None = None,
+        user_suite_notes: str = "",
         **_extra: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """Execute a sandboxed Study Studio turn via ``ToolboxAgentRunner.stream_turn``."""
@@ -115,6 +116,7 @@ class StudyAgentRunner(ToolboxAgentRunner):
             active_tab=active_tab,
             turn_id=turn_id,
             fallback_prompt=fallback_prompt,
+            user_suite_notes=user_suite_notes,
         ):
             etype = ev.get("type")
             was_reset = bool(ev.get("conversation_reset"))

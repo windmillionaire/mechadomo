@@ -98,7 +98,8 @@ test("Schedule queues rejected fetches and retains changes until acknowledged", 
   const { toggleTaskDone, flushOfflineQueue } = handlers("schedule", [
     "apiFetch", "toggleTaskDone", "queueHttpOp", "flushOfflineQueue", "refreshOfflineQueueCount", "setOfflineStatus",
   ], {
-    state, Headers, FormData, browserTimezone: () => "", renderAllViews: noop, loadBoard: noop,
+    state, Headers, FormData, getTimezoneHeaders: () => ({ "X-Timezone": "America/New_York" }),
+    renderAllViews: noop, loadBoard: noop,
     updateOfflineBanner: noop, showToast: noop, checkServerAwake: async () => true,
     offlineQueue: {
       enqueue: async (_, payload) => queue.push({ client_id: "change", user_scope: owner, payload }),
@@ -108,6 +109,7 @@ test("Schedule queues rejected fetches and retains changes until acknowledged", 
     fetch: async (url, options) => {
       if (!status) throw new TypeError("Failed to fetch");
       assert.equal(options.headers.get("X-Toolbox-Queue-Owner"), owner);
+      assert.equal(options.headers.get("X-Timezone"), "America/New_York");
       assert.equal(url, "/api/tasks/a");
       assert.equal(JSON.parse(options.body).status, "done");
       return Response.json({ task: { id: "a" } }, { status });

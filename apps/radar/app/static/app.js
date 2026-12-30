@@ -1,10 +1,17 @@
 /* Radar — Thin Entrypoint: Mode/Tab Routing, Hook Wiring & Boot */
 
-import { fetchBootstrap, initShortcutsDialog, swapPanel } from "toolbox-ui";
+import {
+  fetchBootstrap,
+  initSettingsModal,
+  initShortcutsDialog,
+  initToolboxTimezone,
+  swapPanel,
+} from "toolbox-ui";
 import {
   ensureAdvisorLoaded,
   initAdvisor,
   isAdvisorOpen,
+  renderAdvisorStarterPrompts,
   wireAdvisorEvents,
 } from "./js/advisor.js";
 import { loadEvents, loadNowData, loadPlaces, refreshAllData } from "./js/api.js";
@@ -289,8 +296,35 @@ async function init() {
       { keys: ["A"], label: "Toggle AI Scout drawer" },
       { keys: ["Ctrl/Cmd", "."], label: "Toggle AI Scout drawer" },
       { keys: ["N"], label: "Add Place or Event" },
+      { keys: [","], label: "Open Settings" },
       { keys: ["?"], label: "Show keyboard shortcuts" },
     ],
+  });
+
+  initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: (suitePrefs) => {
+      state.suitePrefs = suitePrefs;
+      initToolboxTimezone(suitePrefs);
+      state.preferences = {
+        ...state.preferences,
+        home_city: String(suitePrefs?.home_city || ""),
+        home_area: String(suitePrefs?.home_area || ""),
+      };
+      renderAdvisorStarterPrompts();
+      void refreshAllData();
+    },
+    onAppSaved: (resp) => {
+      const nextRadius = Number(resp?.values?.default_radius_miles);
+      if (Number.isFinite(nextRadius) && nextRadius >= 0.5 && nextRadius <= 50) {
+        state.nearMe.radiusMiles = nextRadius;
+        state.preferences = { ...state.preferences, default_radius_miles: nextRadius };
+      }
+      if (typeof resp?.ai_notes === "string") {
+        state.preferences = { ...state.preferences, taste_notes: resp.ai_notes };
+      }
+      void refreshAllData();
+    },
   });
 
   wireGlobalEvents();
@@ -310,6 +344,20 @@ async function init() {
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      const msg = event?.data || {};
+      if (msg.type === "OPEN_URL" && typeof msg.url === "string") {
+        try {
+          const parsed = new URL(msg.url, window.location.origin);
+          if (parsed.origin === window.location.origin && parsed.hash) {
+            window.location.hash = parsed.hash;
+            applyHashState({ resetDefaults: true });
+          }
+        } catch {
+          // ignore malformed SW url
+        }
+      }
+    });
   }
 
   try {

@@ -30,7 +30,7 @@ def _login(client: TestClient, email: str = "alice@example.com") -> None:
     login(client, email)
 
 
-def test_portfolio_full_19_point_toolbox_contract() -> None:
+def test_portfolio_full_20_point_toolbox_contract() -> None:
     assert_toolbox_app_contract(
         APP_DIR,
         app_key="portfolio",
@@ -44,6 +44,7 @@ def test_portfolio_full_19_point_toolbox_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 
@@ -112,7 +113,7 @@ def test_shared_ui_chassis_pwa_and_bootstrap_401(tmp_path: Path) -> None:
     assert client.get("/api/me").status_code == 401
     assert client.get("/api/auth/me").status_code == 401
 
-    # Public config parity across /api/public-config and /api/config (deduplicated single route)
+    # Public config served solely at /api/public-config (no /api/config alias)
     all_route_paths: list[str] = []
     for r in app.router.routes:
         if getattr(r, "path", None):
@@ -120,12 +121,11 @@ def test_shared_ui_chassis_pwa_and_bootstrap_401(tmp_path: Path) -> None:
         elif getattr(r, "original_router", None) is not None:
             all_route_paths.extend(str(sr.path) for sr in r.original_router.routes if getattr(sr, "path", None))
     assert all_route_paths.count("/api/public-config") == 1
+    assert "/api/config" not in all_route_paths
     pub_cfg = client.get("/api/public-config")
-    leg_cfg = client.get("/api/config")
     assert pub_cfg.status_code == 200
-    assert leg_cfg.status_code == 200
+    assert client.get("/api/config").status_code == 404
     pub_data = pub_cfg.json()
-    assert pub_data == leg_cfg.json()
     for field in (
         "app_key",
         "app_name",
@@ -158,6 +158,73 @@ def test_shared_ui_chassis_pwa_and_bootstrap_401(tmp_path: Path) -> None:
     assert boot_data["capabilities"]["pwa"] is True
     assert boot_data["capabilities"]["feedback"] is True
     assert boot_data["market_data_provider"]
+    assert "suite_prefs" in boot_data
+
+
+def test_portfolio_unified_settings_and_finance_defaults(tmp_path: Path) -> None:
+    cfg = _make_settings(tmp_path)
+    app = create_portfolio_app(cfg)
+    client = TestClient(app)
+    _login(client)
+
+    res = client.get("/api/suite/settings")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["show_finance_defaults"] is True
+    assert data["app"]["key"] == "portfolio"
+    assert data["app"]["ai_notes"]["supported"] is True
+    assert any(dl["tab"] == "targets" for dl in data["app"]["deep_links"])
+    assert any(p["name"] == "portfolio_context" for p in data["bridges"]["provides"])
+    assert data["usage"]["supported"] is True
+    export_urls = {e["url"] for e in data["data_actions"]["exports"]}
+    assert "/api/export?format=json" in export_urls
+    assert "/api/export?format=csv" in export_urls
+    assert "/api/reminders/calendar.ics" in export_urls
+    assert data["data_actions"]["print"] is True
+    assert data["data_actions"]["reset"]["url"] == "/api/portfolio/clear"
+    assert data["admin"] is not None
+    assert any(h["filename"] == "custom_broker_parsers.py" for h in data["admin"]["custom_hooks"])
+
+    # IPS notes edit via /api/suite/app-settings persists into policy_settings
+    patch_notes = client.patch(
+        "/api/suite/app-settings",
+        json={"ai_notes": "Stay 80/20 with 5yr bond tent."},
+    )
+    assert patch_notes.status_code == 200
+    assert patch_notes.json()["ai_notes"] == "Stay 80/20 with 5yr bond tent."
+    ov = client.get("/api/portfolio/overview").json()
+    assert ov["policy"]["ips_notes"] == "Stay 80/20 with 5yr bond tent."
+
+    # Suite finance_defaults propagate into policy overview when sync is enabled
+    patch_suite = client.patch(
+        "/api/suite/settings",
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "America/New_York",
+            "finance_defaults": {"ltcg_rate_pct": 18.8, "stcg_rate_pct": 35.0},
+        },
+    )
+    assert patch_suite.status_code == 200
+    ov2 = client.get("/api/portfolio/overview").json()
+    assert ov2["policy"]["default_ltcg_rate_pct"] == 18.8
+    assert ov2["policy"]["default_stcg_rate_pct"] == 35.0
+    assert ov2["policy"]["tax_rates_source"] == "suite"
+
+    # Manual policy override sticks and turns off sync until re-enabled
+    ov_override = client.patch("/api/policy", json={"default_ltcg_rate_pct": 23.8}).json()
+    assert ov_override["policy"]["default_ltcg_rate_pct"] == 23.8
+    assert ov_override["policy"]["tax_rates_source"] == "policy"
+
+    # Re-enabling sync applies Suite defaults cleanly
+    ov_resync = client.patch("/api/policy", json={"sync_suite_tax_rates": True}).json()
+    assert ov_resync["policy"]["default_ltcg_rate_pct"] == 18.8
+    assert ov_resync["policy"]["tax_rates_source"] == "suite"
+
+    # Admin usage JSON + CSV export
+    assert client.get("/api/usage").status_code == 200
+    csv_resp = client.get("/api/usage?format=csv")
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers.get("content-type", "")
 
 
 def test_proposal_apply_batch_and_10s_compensating_undo(tmp_path: Path) -> None:

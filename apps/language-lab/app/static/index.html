@@ -328,12 +328,12 @@
                 </div>
                 <div class="row-inline wrap">
                   <div id="speak-mode-toggle" class="tb-segmented" role="group" aria-label="Accent evaluation mode">
-                    <button type="button" data-accent-mode="neon" data-ai aria-pressed="true">
+                    <button type="button" data-accent-mode="deep" data-ai aria-pressed="true">
                       <tb-icon name="robot" size="sm"></tb-icon>
-                      <span>Neon 2-Pass</span>
+                      <span>Detailed 2-Pass</span>
                     </button>
                     <button type="button" data-accent-mode="fast" aria-pressed="false">
-                      <span>Fast Helium</span>
+                      <span>Fast</span>
                     </button>
                   </div>
                   <button type="button" id="speak-free-btn" class="btn btn-secondary btn-sm"><span>Free Speak</span></button>
@@ -438,9 +438,6 @@
                   <tb-icon name="download" size="sm"></tb-icon>
                   <span>Export CSV</span>
                 </a>
-                <button type="button" id="open-usage-btn" class="btn btn-ghost btn-sm" hidden>
-                  <span>Admin Usage</span>
-                </button>
               </div>
             </div>
 
@@ -459,7 +456,7 @@
                   id="cards-search-input"
                   class="tb-input"
                   type="search"
-                  placeholder="Search front, back, or notes..."
+                  placeholder="Search cards or notes..."
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -827,20 +824,8 @@
     </form>
   </dialog>
 
-  <dialog id="usage-dialog" class="tb-dialog" closedby="any" aria-labelledby="usage-dialog-title">
-    <div class="tb-dialog-shell">
-      <div class="tb-dialog-head">
-        <h2 id="usage-dialog-title" class="tb-dialog-title">Monthly API Usage</h2>
-        <button type="button" class="btn-icon" commandfor="usage-dialog" command="close" aria-label="Close dialog">
-          <tb-icon name="close"></tb-icon>
-        </button>
-      </div>
-      <div class="tb-dialog-body" id="usage-dialog-body"></div>
-      <div class="tb-dialog-foot">
-        <button type="button" class="btn btn-primary" commandfor="usage-dialog" command="close"><span>Done</span></button>
-      </div>
-    </div>
-  </dialog>
+  <!-- Unified Settings Modal -->
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
 
   <!-- D8-A Clean Contrast Toast Host -->
   <tb-toast-host id="toast-host"></tb-toast-host>

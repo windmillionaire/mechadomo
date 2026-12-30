@@ -168,5 +168,38 @@ class AdvisorMixin(AdvisorStoreMixin, BaseScheduleDB):
             )
             return self.get_proposal(user_id, proposal_id)
 
-    def monthly_usage(self, user_id: str | None = None) -> dict[str, Any]:
-        return self.get_monthly_usage(user_id)
+    def monthly_usage(
+        self,
+        user_id: str | None = None,
+        *,
+        month_key: str | None = None,
+    ) -> dict[str, Any]:
+        return self.get_monthly_usage(user_id, month_key=month_key)
+
+    def monthly_usage_by_user(self, month_key: str | None = None) -> list[dict[str, Any]]:
+        month = (month_key or utc_now_iso()[:7]).strip()
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    COALESCE(u.email, ue.user_id) AS email,
+                    COUNT(ue.id) AS calls,
+                    COALESCE(SUM(ue.total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(ue.estimated_usd), 0.0) AS cost_usd
+                FROM usage_events ue
+                LEFT JOIN users u ON u.id = ue.user_id
+                WHERE ue.created_at LIKE ?
+                GROUP BY COALESCE(u.email, ue.user_id)
+                ORDER BY total_tokens DESC, email ASC
+                """,
+                (f"{month}%",),
+            ).fetchall()
+        return [
+            {
+                "email": str(r["email"] or ""),
+                "calls": int(r["calls"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": round(float(r["cost_usd"] or 0.0), 6),
+            }
+            for r in rows
+        ]

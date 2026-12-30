@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from datetime import date
 from typing import Any
 
 from fastapi import Request, Response
@@ -16,7 +18,9 @@ from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner, is_dev_bypas
 from toolbox_core.bootstrap import build_bootstrap_payload
 from toolbox_core.bridges import BridgeHub
 from toolbox_core.config import touch_activity
+from toolbox_core.preferences import SuitePrefsDB, default_finance_defaults, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import parse_multipart_or_json
 
 SESSION_COOKIE = "giving_planner_session"
@@ -55,6 +59,57 @@ def get_bridge_hub(request: Request) -> BridgeHub:
 
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:
     return request.app.state.current_user(request, response)
+
+
+def request_tz(request: Request, user: Mapping[str, Any] | None = None) -> str:
+    """Resolve effective request timezone respecting pinned Suite Preferences."""
+    suite_tz: str | None = None
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    email = str((user or {}).get("email") or "").strip().lower()
+    if isinstance(prefs_db, SuitePrefsDB) and email:
+        suite_tz = effective_suite_tz(prefs_db.get_prefs(email))
+    return resolve_request_tz(request, suite_tz=suite_tz)
+
+
+def get_sync_suite_tax_rates(prefs_db: SuitePrefsDB | None, email: str) -> bool:
+    if not isinstance(prefs_db, SuitePrefsDB) or not email.strip():
+        return True
+    ov = prefs_db.get_app_override(email, "giving")
+    vals = ov.get("values") if isinstance(ov, Mapping) else None
+    if isinstance(vals, Mapping) and "sync_suite_tax_rates" in vals:
+        return bool(vals["sync_suite_tax_rates"])
+    return True
+
+
+def resolve_effective_user_settings(
+    user_settings: dict[str, Any],
+    *,
+    suite_prefs_db: SuitePrefsDB | None = None,
+    user_email: str = "",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply Tier-1 Suite finance tax defaults cleanly when sync is enabled."""
+    fin = default_finance_defaults()
+    effective = dict(user_settings)
+    sync_enabled = True
+    if isinstance(suite_prefs_db, SuitePrefsDB) and user_email.strip():
+        prefs = suite_prefs_db.get_prefs(user_email)
+        raw_fin = prefs.get("finance_defaults")
+        if isinstance(raw_fin, Mapping):
+            fin = {**fin, **dict(raw_fin)}
+        sync_enabled = get_sync_suite_tax_rates(suite_prefs_db, user_email)
+
+    applied_suite = False
+    if sync_enabled:
+        if fin.get("marginal_tax_rate_pct") is not None:
+            effective["marginal_fed_state_rate_pct"] = float(fin["marginal_tax_rate_pct"])
+            applied_suite = True
+        if fin.get("ltcg_rate_pct") is not None:
+            effective["ltcg_rate_pct"] = float(fin["ltcg_rate_pct"])
+            applied_suite = True
+
+    effective["sync_suite_tax_rates"] = sync_enabled
+    effective["tax_rates_source"] = "suite" if applied_suite else "settings"
+    return effective, fin
 
 
 def touch_app_activity(cfg: Settings) -> None:
@@ -103,9 +158,20 @@ def user_capabilities(cfg: Settings, _user: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def user_bootstrap_extra(cfg: Settings, db: Database, user: dict[str, Any]) -> dict[str, Any]:
+def user_bootstrap_extra(
+    cfg: Settings,
+    db: Database,
+    user: dict[str, Any],
+    *,
+    suite_prefs_db: SuitePrefsDB | None = None,
+) -> dict[str, Any]:
+    eff_settings, _fin = resolve_effective_user_settings(
+        db.get_user_settings(user["id"]),
+        suite_prefs_db=suite_prefs_db,
+        user_email=str(user.get("email") or ""),
+    )
     return {
-        "settings": db.get_user_settings(user["id"]),
+        "settings": eff_settings,
         "usage": db.get_monthly_usage(user["id"]),
         "limits": cfg.effective_limits(),
     }
@@ -136,6 +202,8 @@ def build_user_overview(
     custom_from: str = "",
     custom_to: str = "",
     include_portfolio: bool = True,
+    reference_date: date | None = None,
+    suite_prefs_db: SuitePrefsDB | None = None,
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     uid = user["id"]
     orgs = db.list_orgs(uid)
@@ -144,7 +212,12 @@ def build_user_overview(
     contribs = db.list_contributions(uid)
     ckpts = db.list_daf_checkpoints(uid)
     slates = db.list_slates(uid)
-    user_settings = db.get_user_settings(uid)
+    raw_settings = db.get_user_settings(uid)
+    user_settings, suite_fin = resolve_effective_user_settings(
+        raw_settings,
+        suite_prefs_db=suite_prefs_db,
+        user_email=str(user.get("email") or ""),
+    )
     p_ctx = fetch_portfolio_context(cfg, user["email"]) if include_portfolio else None
     overview = compute_overview(
         orgs=orgs,
@@ -160,7 +233,10 @@ def build_user_overview(
         channel=channel,
         custom_from=custom_from,
         custom_to=custom_to,
+        reference_date=reference_date,
     )
+    overview["settings"] = user_settings
+    overview["suite_finance_defaults"] = suite_fin
     return overview, p_ctx
 
 

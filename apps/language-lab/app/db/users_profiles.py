@@ -62,6 +62,7 @@ class UsersProfilesMixin(DatabaseBase):
             updated = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
             assert updated is not None
             user = dict(updated)
+            user["accent_mode"] = "fast" if user.get("accent_mode") == "fast" else "deep"
 
             # Seed neutral starter profile on first sign-in so the app is immediately usable
             profiles = self.list_profiles(user["id"])
@@ -76,7 +77,11 @@ class UsersProfilesMixin(DatabaseBase):
     def get_user(self, user_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
-            return dict(row) if row else None
+            if not row:
+                return None
+            user = dict(row)
+            user["accent_mode"] = "fast" if user.get("accent_mode") == "fast" else "deep"
+            return user
 
     def set_active_profile(self, user_id: str, profile_id: str) -> None:
         with self.connect() as conn:
@@ -86,7 +91,7 @@ class UsersProfilesMixin(DatabaseBase):
             )
 
     def set_user_accent_mode(self, user_id: str, mode: str) -> str:
-        clean = "fast" if mode == "fast" else "neon"
+        clean = "fast" if str(mode or "").strip().lower() == "fast" else "deep"
         with self.connect() as conn:
             conn.execute(
                 "UPDATE users SET accent_mode = ?, updated_at = ? WHERE id = ?",

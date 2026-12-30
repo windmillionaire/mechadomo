@@ -6,7 +6,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, Depends, FastAPI
+from fastapi import APIRouter, Body, Depends, FastAPI, Request
 
 from app.config import Settings
 from app.db import Database
@@ -16,12 +16,15 @@ from app.routes.deps import (
     build_user_overview,
     check_usage_limits,
     estimate_cost_usd,
+    request_tz,
 )
 from app.routes.schemas import AdvisorThreadCreateRequest
 from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.bridges import BridgeHub
+from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.tz import today_in_tz
 
 _OPTIONAL_THREAD_BODY = Body(default=None)
 
@@ -65,6 +68,7 @@ class _GivingAdvisorRunnerProxy(ToolboxAgentRunner):
         bridges_status: Mapping[str, Any] | None = None,
         capabilities: Mapping[str, Any] | Sequence[str] | None = None,
         system_prompt: str = "",
+        user_suite_notes: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
@@ -98,6 +102,8 @@ class _GivingAdvisorRunnerProxy(ToolboxAgentRunner):
             call_kwargs["capabilities"] = capabilities
         if system_prompt:
             call_kwargs["system_prompt"] = system_prompt
+        if user_suite_notes:
+            call_kwargs["user_suite_notes"] = user_suite_notes
         if backend is not None:
             call_kwargs["backend"] = backend
         if fallback_prompt is not None and isinstance(target, ToolboxAgentRunner):
@@ -124,6 +130,7 @@ def register_giving_advisor_routes(
         body: Any,
         workspace_dir: Path,
         _thread: dict[str, Any] | None,
+        request: Request,
     ) -> TurnPrepResult:
         uid = str(user["id"])
         extra = dict(getattr(body, "model_extra", None) or {})
@@ -137,6 +144,8 @@ def register_giving_advisor_routes(
         if not isinstance(client_context, dict):
             client_context = {}
 
+        prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+        ref_today = today_in_tz(request_tz(request, user))
         ov, p_ctx = build_user_overview(
             cfg,
             db,
@@ -146,9 +155,11 @@ def register_giving_advisor_routes(
             channel=channel,
             custom_from=custom_from,
             custom_to=custom_to,
+            reference_date=ref_today,
+            suite_prefs_db=prefs_db,
         )
         causes = db.list_causes(uid)
-        user_settings = db.get_user_settings(uid)
+        user_settings = ov["settings"]
         export_advisor_workspace(
             workspace_dir=workspace_dir,
             overview=ov,
@@ -169,7 +180,19 @@ def register_giving_advisor_routes(
             portfolio_context=p_ctx,
             client_context=client_context,
         )
-        model, effort = cfg.effective_models_for_role(user["role"])
+        suite_ai_tier = "auto"
+        email = str(user.get("email") or "").strip().lower()
+        if isinstance(prefs_db, SuitePrefsDB) and email:
+            suite_ai_tier = str(prefs_db.get_prefs(email).get("ai_tier") or "auto").strip().lower()
+        if suite_ai_tier in {"fast", "deep"}:
+            model = cfg.resolve_auto_model(user["role"], workflow="chat", tier=suite_ai_tier)
+            effort = "medium"
+            for tier_suffix in ("low", "medium", "high", "xhigh"):
+                if model.endswith(f"-{tier_suffix}"):
+                    effort = tier_suffix
+                    break
+        else:
+            model, effort = cfg.effective_models_for_role(user["role"])
         active_tab = str(client_context.get("active_tab") or getattr(body, "active_tab", "") or "")
         bridges_manifest = bridge_hub.manifest_summary({"portfolio": p_ctx} if p_ctx else None)
         return TurnPrepResult(
@@ -233,4 +256,5 @@ def register_giving_advisor_routes(
         check_budget=lambda user, auth_mode: check_usage_limits(cfg, db, user, auth_mode=auth_mode),
         record_usage=_record_usage,
         filter_unregistered_proposals=True,
+        suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

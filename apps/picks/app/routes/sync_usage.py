@@ -1,12 +1,12 @@
-"""External sync connector and admin AI usage summary routes for Picks."""
+"""External sync connector routes for Picks."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Request
 
-from app.routes.deps import get_current_user, get_db, get_settings, get_sync_mgr
+from app.routes.deps import get_current_user, get_sync_mgr
 from app.routes.schemas import PullSyncPayload
 
 router = APIRouter()
@@ -43,22 +43,3 @@ def sync_pull(
     else:
         result = sync_mgr.pull_now(user["email"], full=False)
     return {"result": result, "sync": sync_mgr.get_status(user["email"])}
-
-
-@router.get("/api/usage")
-def get_usage(
-    request: Request,
-    month: str = Query(default=""),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    if user.get("role") != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required.")
-    cfg = get_settings(request)
-    db = get_db(request)
-    app_summary = db.monthly_usage(None, month=month)
-    return {
-        "month": app_summary["month"],
-        "app": app_summary,
-        "users": db.monthly_usage_by_user(month=month),
-        "limits": cfg.effective_limits(),
-    }

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -18,6 +19,8 @@ from app.portfolio_engine import compute_portfolio_overview
 from app.reminders import compute_review_status
 from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget
+from toolbox_core.preferences import SuitePrefsDB, default_finance_defaults, effective_suite_tz
+from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import parse_multipart_or_json
 
 SESSION_COOKIE = "portfolio_planner_session"
@@ -42,6 +45,57 @@ class HoldingPayload(BaseModel):
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:
     """Resolve authenticated user via the dependency wired onto ``app.state``."""
     return request.app.state.current_user(request, response)
+
+
+def request_tz(request: Request, user: Mapping[str, Any] | None = None) -> str:
+    """Resolve effective request timezone respecting pinned Suite Preferences."""
+    suite_tz: str | None = None
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    email = str((user or {}).get("email") or "").strip().lower()
+    if isinstance(prefs_db, SuitePrefsDB) and email:
+        suite_tz = effective_suite_tz(prefs_db.get_prefs(email))
+    return resolve_request_tz(request, suite_tz=suite_tz)
+
+
+def get_sync_suite_tax_rates(prefs_db: SuitePrefsDB | None, email: str) -> bool:
+    if not isinstance(prefs_db, SuitePrefsDB) or not email.strip():
+        return True
+    ov = prefs_db.get_app_override(email, "portfolio")
+    vals = ov.get("values") if isinstance(ov, Mapping) else None
+    if isinstance(vals, Mapping) and "sync_suite_tax_rates" in vals:
+        return bool(vals["sync_suite_tax_rates"])
+    return True
+
+
+def resolve_effective_policy(
+    policy: dict[str, Any],
+    *,
+    suite_prefs_db: SuitePrefsDB | None = None,
+    user_email: str = "",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Apply Tier-1 Suite finance tax defaults cleanly when sync is enabled."""
+    fin = default_finance_defaults()
+    effective = dict(policy)
+    sync_enabled = True
+    if isinstance(suite_prefs_db, SuitePrefsDB) and user_email.strip():
+        prefs = suite_prefs_db.get_prefs(user_email)
+        raw_fin = prefs.get("finance_defaults")
+        if isinstance(raw_fin, Mapping):
+            fin = {**fin, **dict(raw_fin)}
+        sync_enabled = get_sync_suite_tax_rates(suite_prefs_db, user_email)
+
+    applied_suite = False
+    if sync_enabled:
+        if fin.get("ltcg_rate_pct") is not None:
+            effective["default_ltcg_rate_pct"] = float(fin["ltcg_rate_pct"])
+            applied_suite = True
+        if fin.get("stcg_rate_pct") is not None:
+            effective["default_stcg_rate_pct"] = float(fin["stcg_rate_pct"])
+            applied_suite = True
+
+    effective["sync_suite_tax_rates"] = sync_enabled
+    effective["tax_rates_source"] = "suite" if applied_suite else "policy"
+    return effective, fin
 
 
 def public_boot_config(cfg: Settings, *, request: Request | None = None) -> dict[str, Any]:
@@ -153,12 +207,20 @@ def build_full_overview(
     user_id: str,
     pricing_mode: str = "statement",
     today: date | None = None,
+    *,
+    suite_prefs_db: SuitePrefsDB | None = None,
+    user_email: str = "",
 ) -> dict[str, Any]:
     latest = db.get_latest_snapshots_per_account(user_id)
     all_snaps = db.list_snapshots(user_id)
     buckets = db.list_target_buckets(user_id)
     classifications = db.list_classifications(user_id)
-    policy = db.get_policy(user_id)
+    raw_policy = db.get_policy(user_id)
+    policy, suite_finance_defaults = resolve_effective_policy(
+        raw_policy,
+        suite_prefs_db=suite_prefs_db,
+        user_email=user_email,
+    )
 
     symbols = sorted(
         {
@@ -181,6 +243,7 @@ def build_full_overview(
         today=today,
     )
     overview["policy"] = policy
+    overview["suite_finance_defaults"] = suite_finance_defaults
     overview["target_buckets"] = buckets
     overview["classifications"] = classifications
     overview["review_status"] = compute_review_status(policy, overview["accounts"], today=today)

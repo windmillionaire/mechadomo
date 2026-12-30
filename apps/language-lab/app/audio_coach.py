@@ -390,7 +390,7 @@ class GeminiAudioCoach:
             else ""
         )
 
-        clean_mode = "fast" if mode == "fast" else "neon"
+        clean_mode = "fast" if str(mode or "").strip().lower() == "fast" else "deep"
         if clean_mode == "fast":
             model = self.settings.fast_accent_model
             fast_prompt = (
@@ -496,7 +496,7 @@ class GeminiAudioCoach:
             "first_listen_clarity": str(p1_data.get("first_listen_clarity") or ""),
             "ambiguous_spans": list(p1_data.get("ambiguous_spans") or [])[:3],
             "model_used": coach_model,
-            "eval_mode": "neon",
+            "eval_mode": "deep",
             "passes": 2,
             "usage": _sum_usage(usage_p1, usage_p2),
         }

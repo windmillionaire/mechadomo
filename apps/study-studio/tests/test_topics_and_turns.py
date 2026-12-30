@@ -54,10 +54,13 @@ def test_user_isolation_and_admin_usage(tmp_path: Path) -> None:
         == 404
     )
 
-    assert client.get("/api/admin/usage", cookies=auth_cookie(settings, son)).status_code == 403
+    son_usage = client.get("/api/admin/usage", cookies=auth_cookie(settings, son))
+    assert son_usage.status_code == 200
+    assert son_usage.json()["app"] is None
+    assert client.get("/api/admin/usage?format=csv", cookies=auth_cookie(settings, son)).status_code == 403
     usage_res = client.get("/api/admin/usage", cookies=auth_cookie(settings, admin))
     assert usage_res.status_code == 200
-    assert len(usage_res.json()["users"]) == 3
+    assert len(usage_res.json()["app"]["by_user"]) == 3
 
 
 def test_build_turn_prompt() -> None:
@@ -115,14 +118,12 @@ def test_cumulative_usage_delta_and_cost_estimation(tmp_path: Path) -> None:
     assert [t["output_tokens"] for t in turns] == [20_000, 1_000, 1_000]
     assert [t["cache_read_tokens"] for t in turns] == [40_000, 35_000, 35_000]
 
-    usage = client.get("/api/usage/summary", cookies=auth_cookie(settings, admin)).json()["users"]
+    usage = client.get("/api/usage/summary", cookies=auth_cookie(settings, admin)).json()["app"]["by_user"]
     son_row = next(u for u in usage if u["email"] == "son@example.com")
-    assert son_row["turns"] == 3
-    assert son_row["input_tokens"] == 48_000
-    assert son_row["output_tokens"] == 22_000
-    assert son_row["cache_read_tokens"] == 110_000
+    assert son_row["calls"] == 3
+    assert son_row["total_tokens"] == 70_000
     # 48k*3 + 22k*15 + 110k*0.15 = 0.144 + 0.330 + 0.0165 = 0.4905 -> 0.49
-    assert son_row["estimated_cost_usd"] == 0.49
+    assert son_row["cost_usd"] == 0.49
 
     assert round(estimate_turn_cost_usd("gemini-helium-high", 1_000_000, 1_000_000, 1_000_000), 3) == 9.075
     assert round(estimate_turn_cost_usd("gemini-4-hydrogen-high", 1_000_000, 1_000_000, 1_000_000), 3) == 9.075

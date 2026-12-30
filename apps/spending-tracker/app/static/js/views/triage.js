@@ -31,8 +31,8 @@ export function updateDupScanNote(triage) {
   }
   noteEl.textContent =
     pending > 0
-      ? `Screening ${pending} potential duplicate${pending === 1 ? "" : "s"} with Helium…`
-      : "Screening potential duplicates with Helium…";
+      ? `Running AI duplicate check on ${pending} pair${pending === 1 ? "" : "s"}…`
+      : "Running AI duplicate check…";
   noteEl.hidden = false;
 }
 
@@ -161,7 +161,7 @@ function _renderTriageCardBody() {
       if (dup.ai_reason) {
         const aiNote = document.createElement("div");
         aiNote.className = "triage-dup-reason";
-        aiNote.textContent = `Helium: ${dup.ai_reason}`;
+        aiNote.textContent = `AI: ${dup.ai_reason}`;
         info.append(aiNote);
       }
 

@@ -34,6 +34,7 @@ export const state = {
   boot: {},
   user: null,
   suite: null,
+  suitePrefs: null,
   overview: null,
   grants: [],
   contributions: [],

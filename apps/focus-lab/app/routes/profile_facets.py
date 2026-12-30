@@ -29,7 +29,7 @@ class FacetsPatchRequest(BaseModel):
 def get_profile(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     rt = get_runtime(request)
     prof = rt.db.get_profile(user["id"])
-    return {"profile": {**prof, "effective_timezone": user_tz(rt, request, user["id"], prof)}}
+    return {"profile": {**prof, "effective_timezone": user_tz(rt, request, user["id"], prof, user=user)}}
 
 
 @router.patch("/api/profile")
@@ -53,7 +53,7 @@ def patch_profile(
                 )
             updates["timezone"] = valid_tz
     prof = rt.db.update_profile(user["id"], updates)
-    return {"profile": {**prof, "effective_timezone": user_tz(rt, request, user["id"], prof)}}
+    return {"profile": {**prof, "effective_timezone": user_tz(rt, request, user["id"], prof, user=user)}}
 
 
 @router.get("/api/facets")

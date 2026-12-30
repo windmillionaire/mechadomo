@@ -18,6 +18,7 @@ from app.proposals import LearnProposalContext
 from app.routes.deps import check_usage_caps, make_proposal_ctx
 from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
+from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import ProposalError, ProposalRegistry
 
 
@@ -82,6 +83,7 @@ class _LearnAdvisorRunnerProxy(ToolboxAgentRunner):
         system_prompt: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         target = self._app.state.runner
         call_kwargs: dict[str, Any] = {
@@ -117,6 +119,8 @@ class _LearnAdvisorRunnerProxy(ToolboxAgentRunner):
             call_kwargs["backend"] = backend
         if fallback_prompt is not None and isinstance(target, ToolboxAgentRunner):
             call_kwargs["fallback_prompt"] = fallback_prompt
+        if user_suite_notes and isinstance(target, ToolboxAgentRunner):
+            call_kwargs["user_suite_notes"] = user_suite_notes
 
         async for ev in target.stream_turn(**call_kwargs):
             yield ev
@@ -130,6 +134,7 @@ def register_learn_advisor_routes(
     signer: LearnTokenSigner,
     proposal_registry: ProposalRegistry,
     get_current_user_dep: Callable[..., Any],
+    suite_prefs_db: SuitePrefsDB | None = None,
 ) -> APIRouter:
     """Register Learn's AI Guide routes via ``toolbox_core.app_routes.register_advisor_routes``."""
     runner_proxy = _LearnAdvisorRunnerProxy(app)
@@ -183,11 +188,17 @@ def register_learn_advisor_routes(
         )
 
         req_model = (getattr(body, "model", "") or "auto").strip()
-        resolved_model = "gemini-helium-medium" if req_model in {"", "auto"} else req_model
+        resolved_model = "" if req_model in {"", "auto"} else req_model
         artifact_context = str(extra.get("artifact_context") or "").strip()
         build_artifact = bool(extra.get("build_artifact"))
 
         prompt_parts = [body.message.strip()]
+        if suite_prefs_db is not None and user.get("email"):
+            app_notes = str(
+                suite_prefs_db.get_app_override(str(user["email"]), "learn").get("ai_notes") or ""
+            ).strip()
+            if app_notes:
+                prompt_parts.append(f"\n[Learning preferences: {app_notes}]")
         if artifact_context:
             prompt_parts.append(f"\n[Current interactive artifact state: {artifact_context}]")
         if build_artifact and lesson_bundle:
@@ -272,6 +283,7 @@ def register_learn_advisor_routes(
         on_turn_done=_on_turn_done,
         proposal_error_status=_proposal_error_status,
         async_apply=True,
+        suite_prefs_db=suite_prefs_db,
     )
 
     def _find_route_endpoint(router: APIRouter, suffix: str) -> Callable[..., Any]:

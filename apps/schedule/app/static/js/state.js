@@ -21,6 +21,7 @@ export const STORAGE_PREFIX = "schedule.";
 export const state = {
   user: null,
   suite: null,
+  suitePrefs: null,
   googleClientId: "",
   devBypass: false,
   today: "",
@@ -77,6 +78,7 @@ export const runtime = {
   chatAutoScroll: null,
   chatComposer: null,
   shortcutsCtrl: null,
+  settingsCtrl: null,
   taskAutofill: null,
 };
 

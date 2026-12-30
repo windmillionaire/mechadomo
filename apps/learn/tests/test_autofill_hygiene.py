@@ -46,6 +46,7 @@ def test_learn_full_19_point_toolbox_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 
@@ -347,3 +348,60 @@ def test_learn_persisted_proposals_batch_dismiss_and_10s_undo(
     assert "```learn-proposal" not in legacy_msg["content"]
     assert len(legacy_msg["proposals"]) == 1
     assert legacy_msg["proposals"][0]["title"]
+
+
+def test_learn_unified_settings_fast_mode_custom_domains_and_usage(tmp_path: Path) -> None:
+    cfg = _contract_settings(tmp_path)
+    (cfg.data_dir / "custom_domains.json").write_text(
+        json.dumps([{"key": "typography", "name": "Typography", "blurb": "Letterforms"}]),
+        encoding="utf-8",
+    )
+    app = create_learn_app(cfg)
+    client = TestClient(app, base_url="http://127.0.0.1:8190")
+    assert client.post("/api/auth/dev").status_code == 200
+
+    # Models exposed in bootstrap contain zero internal codenames in display labels
+    boot = client.get("/api/bootstrap").json()
+    assert "suite_prefs" in boot
+    for m in boot["models"]:
+        assert "neon" not in m["label"].lower()
+        assert "helium" not in m["label"].lower()
+
+    # GET /api/suite/settings exposes fast_mode, deep_link open-domains, export, usage, custom_domains.json
+    res = client.get("/api/suite/settings")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["app"]["key"] == "learn"
+    assert data["app"]["values"]["fast_mode"] is False
+    assert any(dl.get("action") == "open-domains" for dl in data["app"]["deep_links"])
+    assert any(e["url"] == "/api/export" for e in data["data_actions"]["exports"])
+    assert data["usage"]["supported"] is True
+    assert data["admin"] is not None
+    hooks = data["admin"]["custom_hooks"]
+    assert any(h["filename"] == "custom_domains.json" and h["status"] == "ok" for h in hooks)
+
+    # PATCH /api/suite/app-settings un-orphans fast_mode
+    patched = client.patch(
+        "/api/suite/app-settings",
+        json={"values": {"fast_mode": True}, "ai_notes": "Use concrete historical examples."},
+    )
+    assert patched.status_code == 200
+    assert patched.json()["values"]["fast_mode"] is True
+    assert patched.json()["ai_notes"] == "Use concrete historical examples."
+    assert client.get("/api/bootstrap").json()["preferences"]["fast_mode"] is True
+
+    # GET /api/usage returns standardized payload & CSV for admin
+    usage_res = client.get("/api/usage")
+    assert usage_res.status_code == 200
+    usage_json = usage_res.json()
+    assert usage_json["supported"] is True
+    assert "me" in usage_json and "app" in usage_json
+    csv_res = client.get("/api/usage?format=csv")
+    assert csv_res.status_code == 200
+    assert "text/csv" in csv_res.headers["content-type"]
+
+    # Malformed custom_domains.json surfaces as error in custom_hooks
+    (cfg.data_dir / "custom_domains.json").write_text("{not valid json", encoding="utf-8")
+    err_settings = client.get("/api/suite/settings").json()
+    err_hooks = err_settings["admin"]["custom_hooks"]
+    assert any(h["filename"] == "custom_domains.json" and h["status"] == "error" for h in err_hooks)

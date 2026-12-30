@@ -4,6 +4,7 @@ import {
   flushPendingUndoCommits,
   initGoogleSignIn,
   initShortcutsDialog,
+  initToolboxTimezone,
   purgeOnSignOut,
   scrollIntoViewSafe,
   swapPanel,
@@ -87,6 +88,8 @@ export function renderGoogleButton() {
         });
         state.user = data.user;
         state.suite = data.suite || null;
+        state.suitePrefs = data.suite_prefs || null;
+        initToolboxTimezone(state.suitePrefs);
         await actions.enterApp();
       } catch (err) {
         showAuthView(err.message);
@@ -183,6 +186,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       { keys: ["Ctrl/⌘", "."], description: "Toggle AI Advisor (or press A)" },
       { keys: ["/"], description: "Focus Holdings search" },
       { keys: ["1", "–", "5"], description: "Switch primary tabs" },
+      { keys: [","], description: "Open Settings" },
       { keys: ["?"], description: "Open keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer or dialog" },
     ],
@@ -215,6 +219,8 @@ export function wireTopbarAndTabs() {
       });
       state.user = data.user;
       state.suite = data.suite || null;
+      state.suitePrefs = data.suite_prefs || null;
+      initToolboxTimezone(state.suitePrefs);
       await actions.enterApp();
     } catch (err) {
       showAuthView(err.message);

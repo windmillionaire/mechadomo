@@ -1,14 +1,13 @@
 import { disableAutofill, focusIfFinePointer, makeUiIcon, openDialog } from "toolbox-ui";
-import { apiJson, downloadExport } from "../api.js";
+import { apiJson } from "../api.js";
 import { $, confirmAction, showToast } from "../dom.js";
 import {
   FACET_SLOTS,
   MED_TYPE_TEXT,
   defaultFacetConfig,
-  detectClientTimezone,
   medDisplayName,
 } from "../format.js";
-import { actions, facetSpec, state, syncProfileTzUi } from "../state.js";
+import { actions, facetSpec, state } from "../state.js";
 
 export function renderFacetsEditor() {
   const container = $("facets-editor-rows");
@@ -199,6 +198,13 @@ export function renderSetupTab() {
   }
   $("restore-tags-btn").hidden = !state.hasHiddenDefaults;
 
+  const importBtn = $("import-health-meds-btn");
+  if (importBtn) {
+    importBtn.hidden = !(
+      state.dashboard?.health_bridge_configured || state.capabilities?.health_bridge_configured
+    );
+  }
+
   const box = $("meds-list");
   box.replaceChildren();
   const visibleMeds = (state.medications || []).filter((m) => !state.pendingDeletes.meds.has(m.id));
@@ -369,57 +375,28 @@ export function wireSetupEvents() {
 
   $("open-add-med-btn")?.addEventListener("click", () => actions.openAddMedDialog());
 
-  $("profile-notes").addEventListener("input", () => {
-    state.profileNotesDirty = $("profile-notes").value !== state.profileNotesSaved;
-  });
-
-  $("profile-tz")?.addEventListener("input", () => {
-    state.profileTzDirty = $("profile-tz").value.trim() !== (state.profileTzSaved || "");
-  });
-
-  $("profile-tz-auto-btn")?.addEventListener("click", () => {
-    const el = $("profile-tz");
-    if (!el) return;
-    el.value = "";
-    state.profileTzDirty = "" !== (state.profileTzSaved || "");
-    const tz = detectClientTimezone();
-    showToast(tz ? `Timezone set to Auto (${tz}) — click Save profile` : "Timezone set to Auto — click Save profile", { tone: "info" });
-  });
-
-  $("profile-tz-pin-btn")?.addEventListener("click", () => {
-    const el = $("profile-tz");
-    const tz = detectClientTimezone();
-    if (!el || !tz) {
-      showToast("Could not detect browser timezone", { tone: "warm" });
-      return;
-    }
-    el.value = tz;
-    state.profileTzDirty = tz !== (state.profileTzSaved || "");
-    showToast(`Set timezone to ${tz} — click Save profile`, { tone: "info" });
-  });
-
-  $("settings-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
+  $("import-health-meds-btn")?.addEventListener("click", async () => {
+    const btn = $("import-health-meds-btn");
+    if (btn) btn.disabled = true;
     try {
-      const nextNotes = $("profile-notes").value.trim();
-      const nextTz = ($("profile-tz")?.value || "").trim();
-      await apiJson("/api/profile", {
-        method: "PATCH",
-        body: JSON.stringify({ notes: nextNotes, timezone: nextTz }),
-      });
-      state.profileNotesSaved = nextNotes;
-      state.profileNotesDirty = false;
-      state.profileTzSaved = nextTz;
-      state.profileTzDirty = false;
-      $("profile-notes").value = nextNotes;
-      syncProfileTzUi(nextTz);
-      showToast("Profile saved", { tone: "ok" });
+      const res = await apiJson("/api/medications/import-health", { method: "POST" });
+      const added = Number(res.imported_count || 0);
+      const skipped = Number(res.skipped_count || 0);
+      if (added > 0) {
+        showToast(
+          `Imported ${added} medication${added === 1 ? "" : "s"} from Health`,
+          { tone: "ok" },
+        );
+      } else if (skipped > 0) {
+        showToast("All Health medications are already in Focus Lab", { tone: "info" });
+      } else {
+        showToast("No active medications found in Health Tracker", { tone: "info" });
+      }
       await actions.loadDashboard();
     } catch (err) {
-      showToast(err.message, { tone: "danger" });
+      showToast(err.message || "Could not import from Health Tracker", { tone: "danger" });
+    } finally {
+      if (btn) btn.disabled = false;
     }
   });
-
-  $("export-json-btn").addEventListener("click", () => downloadExport("json"));
-  $("export-csv-btn").addEventListener("click", () => downloadExport("csv"));
 }

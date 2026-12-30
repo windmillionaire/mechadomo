@@ -423,6 +423,12 @@ const EXTRA_SW_APPS = [
     appKey: "health",
     extraSwPath: "apps/health-tracker/app/static/sw-extra.js",
     extraKeepCache: "health-tracker-share-v1",
+    swConfig: {
+      enablePush: true,
+      pushDefaultTitle: "Health Tracker",
+      pushDefaultUrl: "/#tab=today&checkin=1",
+      pushDefaultBadge: "/static/badge-96.png",
+    },
   },
   {
     appKey: "travel",
@@ -433,6 +439,12 @@ const EXTRA_SW_APPS = [
     appKey: "radar",
     extraSwPath: "apps/radar/app/static/sw-extra.js",
     extraKeepCache: "radar-pending-shares-v1",
+    swConfig: {
+      enablePush: true,
+      pushDefaultTitle: "Radar",
+      pushDefaultUrl: "/#tab=now",
+      pushDefaultBadge: "/icon.svg",
+    },
   },
   {
     appKey: "giving",
@@ -456,6 +468,7 @@ for (const spec of EXTRA_SW_APPS) {
     let force530 = false;
     const sw = createSwHarness({
       appKey: spec.appKey,
+      swConfig: spec.swConfig || {},
       extraSwPath: spec.extraSwPath,
       fetchImpl: async (req) => {
         const url = new URL(typeof req === "string" ? req : req.url);
@@ -523,6 +536,12 @@ for (const spec of EXTRA_SW_APPS) {
       assert.equal(crossRes.response.status, 303);
       assert.equal(crossRes.response.headers.get("location"), "https://app.example.test/#tab=today");
     } else if (spec.appKey === "radar") {
+      await sw.dispatchPush({ title: "Radar Deadlines", body: "Tickets close tonight", url: "/#tab=now" });
+      assert.equal(sw.notifications.length, 1);
+      assert.equal(sw.notifications[0].title, "Radar Deadlines");
+      await sw.dispatchNotificationClick({ data: { url: "/#tab=now" } });
+      assert.equal(sw.postedClientMessages.at(-1)?.type, "OPEN_URL");
+
       const form = new FormData();
       form.set("title", "Tartine Bakery");
       form.set("url", "https://tartinebakery.com");

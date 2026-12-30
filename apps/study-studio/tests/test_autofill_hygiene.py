@@ -54,6 +54,7 @@ def test_static_html_disables_autofill_on_non_auth_forms() -> None:
         strict_advisor_chassis=False,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 

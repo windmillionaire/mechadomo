@@ -68,6 +68,7 @@ class _FocusRunnerProxy(ToolboxAgentRunner):
         system_prompt: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         target = self._app.state.runtime.coach
         if isinstance(target, ToolboxAgentRunner) or (
@@ -86,6 +87,8 @@ class _FocusRunnerProxy(ToolboxAgentRunner):
             }
             if fallback_prompt is not None and isinstance(target, ToolboxAgentRunner):
                 stream_kwargs["fallback_prompt"] = fallback_prompt
+            if user_suite_notes and isinstance(target, ToolboxAgentRunner):
+                stream_kwargs["user_suite_notes"] = user_suite_notes
             async for ev in target.stream_turn(**stream_kwargs):
                 if ev.get("type") == "done":
                     yield {
@@ -99,13 +102,17 @@ class _FocusRunnerProxy(ToolboxAgentRunner):
         # Backwards-compatible adapter for unit-test FakeCoachRunner implementing run_turn()
         sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
         ws_path = Path(workspace_dir) if workspace_dir is not None else Path(".")
+        effective_prompt = prompt
+        clean_suite_notes = (user_suite_notes or "").strip()
+        if clean_suite_notes and clean_suite_notes not in effective_prompt:
+            effective_prompt = f"{effective_prompt}\n\n## Personal Suite Instructions\n{clean_suite_notes}"
         async for ev in target.run_turn(
             scope_key=scope_id,
             turn_id=turn_id or new_id("trn"),
             user_id=user_id,
             user_role=user_role,
             workspace_dir=ws_path,
-            prompt=prompt,
+            prompt=effective_prompt,
             conversation_id=conversation_id,
             model=model,
             effort=effort,
@@ -232,4 +239,5 @@ def register_focus_advisor_routes(app: FastAPI) -> APIRouter:
         ),
         default_thread_title="Advisor",
         record_usage=_record_usage,
+        suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

@@ -141,9 +141,6 @@
               <span>Calibration</span>
               <span id="tab-badge-due" class="tb-count tb-count-warm" hidden><span>0</span></span>
             </button>
-            <button type="button" class="tab-btn" role="tab" data-tab="settings" aria-selected="false">
-              <span>Settings</span>
-            </button>
           </nav>
         </div>
 
@@ -333,70 +330,6 @@
                 </div>
               </div>
               <div id="recent-outcomes-list" class="stack-sm"></div>
-            </div>
-          </div>
-        </section>
-
-        <!-- Tab 4: Settings & Export -->
-        <section id="tab-settings" class="tab-panel tb-panel-swap" aria-label="Settings" hidden>
-          <div class="work-container">
-            <div class="card">
-              <h2>Preferences</h2>
-              <form id="settings-form" class="stack-md" autocomplete="off">
-                <div class="field">
-                  <label for="settings-default-mode">Default decision pace</label>
-                  <select id="settings-default-mode">
-                    <option value="guided">Guided (6 short steps — the guide leads, you make the calls)</option>
-                    <option value="quick">Quick (3 steps — manual board for fast, reversible choices)</option>
-                    <option value="deep">Deep (5 steps — manual board with pairwise weights &amp; stress-tests)</option>
-                  </select>
-                </div>
-                <div class="field">
-                  <label for="settings-timezone">Timezone <span class="muted tiny">(IANA name, e.g. America/Los_Angeles)</span></label>
-                  <div class="inline-row">
-                    <input
-                      id="settings-timezone"
-                      type="text"
-                      placeholder="Auto-detected from browser"
-                      autocomplete="off"
-                      data-1p-ignore="true"
-                      data-lpignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                    >
-                    <button type="button" id="detect-tz-btn" class="btn btn-secondary btn-sm"><span>Use Browser TZ</span></button>
-                  </div>
-                </div>
-                <div class="field">
-                  <label for="settings-notes">Personal decision principles <span class="muted tiny">(shared with AI Adviser)</span></label>
-                  <textarea
-                    id="settings-notes"
-                    class="auto-textarea"
-                    rows="3"
-                    placeholder="e.g. Prefer fast calls on reversible choices"
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  ></textarea>
-                </div>
-                <div class="action-row">
-                  <button type="submit" class="btn btn-primary"><span>Save Preferences</span></button>
-                  <span id="settings-saved-msg" class="muted tiny" aria-live="polite"></span>
-                </div>
-              </form>
-            </div>
-
-            <div class="card">
-              <h3>Backup &amp; Export</h3>
-              <p class="muted">Export all decisions, scores, and check-ins as JSON.</p>
-              <div class="action-row">
-                <a id="export-all-json-link" href="/api/export?format=json" class="btn btn-secondary" download>
-                  <tb-icon name="download" size="sm"></tb-icon>
-                  <span>Download Full JSON</span>
-                </a>
-              </div>
             </div>
           </div>
         </section>
@@ -701,6 +634,9 @@
       </div>
     </form>
   </dialog>
+
+  <!-- Unified Settings Modal -->
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
 
   <!-- Fingernail-Free Clean Contrast Toast Host -->
   <tb-toast-host id="toast-host"></tb-toast-host>

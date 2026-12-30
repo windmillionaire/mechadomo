@@ -10,10 +10,35 @@ export function renderThesisSettings() {
   if (!s) return;
   $("set-daf-provider").value = s.daf_provider || "";
   $("set-annual-target").value = s.annual_giving_target_usd || "";
+  $("set-target-pct-portfolio").value = s.target_pct_of_portfolio || "";
   $("set-review-cadence").value = s.review_cadence_months || 12;
   $("set-marginal-rate").value = s.marginal_fed_state_rate_pct ?? 37;
   $("set-ltcg-rate").value = s.ltcg_rate_pct ?? 23.8;
   $("set-thesis-notes").value = s.thesis_notes || "";
+
+  const fin = state.overview?.suite_finance_defaults || null;
+  const bar = $("thesis-suite-rates-bar");
+  const noteEl = $("thesis-suite-rates-note");
+  const syncBtn = $("apply-suite-rates-btn");
+  const hasSuiteRates =
+    fin && (fin.marginal_tax_rate_pct != null || fin.ltcg_rate_pct != null);
+  if (bar && noteEl && syncBtn) {
+    if (hasSuiteRates) {
+      bar.hidden = false;
+      if (s.tax_rates_source === "suite") {
+        noteEl.textContent = "Using Suite Finance Defaults for marginal and LTCG tax rates.";
+        syncBtn.hidden = true;
+      } else {
+        const parts = [];
+        if (fin.marginal_tax_rate_pct != null) parts.push(`Marginal ${fin.marginal_tax_rate_pct}%`);
+        if (fin.ltcg_rate_pct != null) parts.push(`LTCG ${fin.ltcg_rate_pct}%`);
+        noteEl.textContent = `Custom app tax rates active (Suite defaults: ${parts.join(" · ")}).`;
+        syncBtn.hidden = false;
+      }
+    } else {
+      bar.hidden = true;
+    }
+  }
 
   const causes = state.overview?.causes || [];
   const sum = causes.reduce((acc, c) => acc + Number(c.target_pct || 0), 0);
@@ -94,6 +119,7 @@ export function wireThesisEvents() {
       body: {
         daf_provider: $("set-daf-provider").value.trim(),
         annual_giving_target_usd: Number($("set-annual-target").value || 0),
+        target_pct_of_portfolio: Number($("set-target-pct-portfolio").value || 0),
         review_cadence_months: Number($("set-review-cadence").value || 12),
         marginal_fed_state_rate_pct: Number($("set-marginal-rate").value || 37),
         ltcg_rate_pct: Number($("set-ltcg-rate").value || 23.8),
@@ -103,34 +129,19 @@ export function wireThesisEvents() {
     showToast({ message: "Saved Giving Policy & targets." });
     await appHooks.refreshAll();
   });
+  $("apply-suite-rates-btn")?.addEventListener("click", async () => {
+    await apiFetch("/api/settings", {
+      method: "PATCH",
+      body: { sync_suite_tax_rates: true },
+    });
+    showToast({ message: "Synced tax rates from Suite Finance Defaults." });
+    await appHooks.refreshAll();
+  });
   $("add-cause-btn").addEventListener("click", async () => {
     await apiFetch("/api/causes", {
       method: "POST",
       body: { name: "New Cause Bucket", target_pct: 0 },
     });
-    await appHooks.refreshAll();
-  });
-  $("settings-seed-sample-btn").addEventListener("click", async () => {
-    const ok = await confirmAction({
-      title: "Load Sample Data",
-      message: "Load synthetic demo DAF and grant data into this empty workspace?",
-      confirmLabel: "Load Sample Data",
-    });
-    if (!ok) return;
-    await apiFetch("/api/sample/seed", { method: "POST" });
-    showToast({ message: "Loaded synthetic sample data." });
-    await appHooks.refreshAll();
-  });
-  $("settings-clear-all-btn").addEventListener("click", async () => {
-    const ok = await confirmAction({
-      title: "Clear All Giving Data",
-      message:
-        "Permanently remove all organizations, grants, contributions, checkpoints, and slates from your workspace?",
-      confirmLabel: "Clear All Data",
-    });
-    if (!ok) return;
-    await apiFetch("/api/sample/clear?force=true", { method: "POST" });
-    showToast({ message: "All workspace data cleared." });
     await appHooks.refreshAll();
   });
 }

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from suite.catalog import Catalog, discover_configured_apps, load_catalog
+from suite.catalog import AppSpec, Catalog, discover_configured_apps, load_catalog
 from suite.deploy_config import (
     discover_deploy_config,
     format_portal_deploy_command,
@@ -1047,13 +1047,31 @@ def run_push_setup(
     root_dir: Path,
     *,
     write_env: Path | None = None,
-    app_key: str = "health",
+    app_key: str | None = None,
+    all_apps: bool = False,
     dry_run: bool = False,
 ) -> dict[str, Any]:
     """Generate RFC 8292 VAPID keys + PUSH_API_TOKEN into a 0600 file (never printing private secrets)."""
     root = root_dir.resolve()
     cat = load_catalog(root)
-    spec = cat.get(app_key)
+    push_capable_specs = [
+        s for s in cat.apps.values() if "PUSH_API_TOKEN" in s.optional_secrets
+    ]
+    norm_app_key = (app_key or "").strip().lower()
+    if all_apps or not norm_app_key or norm_app_key == "all":
+        if push_capable_specs:
+            target_specs: list[AppSpec] = push_capable_specs
+        elif "health" in cat.apps:
+            target_specs = [cat.get("health")]
+        else:
+            target_specs = list(cat.apps.values())[:1]
+    else:
+        target_specs = [cat.get(norm_app_key)]
+
+    if not target_specs:
+        raise ValueError("No apps available in catalog for push setup.")
+
+    primary_spec = target_specs[0]
     discovered = discover_deploy_config(root, probe_gce_metadata=False)
     deploy_cfg: dict[str, str] = discovered["config"]
     base_domain, wake_url, apps, app_routes = _infer_suite_routes(root, cat, deploy_cfg=deploy_cfg)
@@ -1098,8 +1116,31 @@ def run_push_setup(
     push_kv_id = deploy_cfg.get("push_kv_id", "")
     vapid_subject = (
         deploy_cfg.get("vapid_subject")
-        or (f"https://{spec.main_subdomain}.{base_domain}" if base_domain != "example.com" else "mailto:admin@example.com")
+        or (
+            f"https://{primary_spec.main_subdomain}.{base_domain}"
+            if base_domain != "example.com"
+            else "mailto:admin@example.com"
+        )
     )
+
+    def _format_app_env_hint(spec: AppSpec) -> str:
+        origin_url = f"https://{spec.main_subdomain}.{base_domain}"
+        return (
+            f"Copy VAPID_PUBLIC_KEY and PUSH_API_TOKEN from {env_path} into {spec.env_path(root)}. "
+            f"PUSH_WORKER_URL is optional and defaults to {spec.origin_env} ({origin_url}) "
+            "to match the Worker's host-scoped app_key guard."
+        )
+
+    app_env_hints = {spec.key: _format_app_env_hint(spec) for spec in target_specs}
+    if len(target_specs) == 1:
+        app_env_hint = app_env_hints[primary_spec.key]
+    else:
+        targets_summary = ", ".join(f"{spec.key} ({spec.env_path(root)})" for spec in target_specs)
+        app_env_hint = (
+            f"Copy VAPID_PUBLIC_KEY and PUSH_API_TOKEN from {env_path} into each push-enabled app's .env: "
+            f"{targets_summary}. PUSH_WORKER_URL is optional and defaults to each app's own ORIGIN "
+            f"(https://<subdomain>.{base_domain}) to match the Worker's host-scoped app_key guard."
+        )
 
     commands = {
         "worker_secrets_update": [
@@ -1120,17 +1161,16 @@ def run_push_setup(
             worker_name=explicit_worker_name,
             push_kv_id=push_kv_id,
         ),
-        "app_env_hint": (
-            f"Copy VAPID_PUBLIC_KEY and PUSH_API_TOKEN from {env_path} into {spec.env_path(root)} "
-            f"(plus PUSH_WORKER_URL=https://{spec.main_subdomain}.{base_domain})."
-        ),
+        "app_env_hint": app_env_hint,
+        "app_env_hints": app_env_hints,
     }
 
     return {
         "ok": True,
         "status": "dry_run" if dry_run else "ok",
         "dry_run": dry_run,
-        "app": spec.key,
+        "app": primary_spec.key if len(target_specs) == 1 else "all",
+        "push_apps": [spec.key for spec in target_specs],
         "base_domain": base_domain,
         "wake_url": wake_url,
         "apps": apps,

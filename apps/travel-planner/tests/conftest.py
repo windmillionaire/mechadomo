@@ -61,6 +61,7 @@ class FakeRunner:
         model: str = "",
         effort: str = "high",
         active_tab: str = "",
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         self.calls.append({
             "turn_id": turn_id,
@@ -73,6 +74,7 @@ class FakeRunner:
             "model": model,
             "effort": effort,
             "active_tab": active_tab,
+            "user_suite_notes": user_suite_notes,
             "has_trip_state": (trip_dir / "trip_state.json").is_file(),
             "has_transcript": (trip_dir / "chat_transcript.md").is_file(),
         })

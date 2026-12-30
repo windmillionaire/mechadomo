@@ -197,7 +197,7 @@
               <span>Medical</span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-settings" data-tab="settings" aria-selected="false">
-              <span>Settings</span>
+              <span>Profile</span>
             </button>
           </nav>
         </div>
@@ -609,88 +609,11 @@
           </details>
         </section>
 
-        <!-- TAB 5: SETTINGS (Push Reminders & Health Profile) -->
+        <!-- TAB 5: PROFILE (Biometrics, Clinical Targets & Doctor Questions) -->
         <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="panel-body" hidden>
-          <!-- Push Reminders (Web Push via Cloudflare Worker) -->
-          <div id="push-card" class="card push-card">
-            <div class="row-between push-card-head">
-              <div>
-                <h3>Push Reminders</h3>
-                <p class="muted sub-caption">
-                  Scheduled reminders via Cloudflare Worker, even when the server is asleep.
-                </p>
-              </div>
-              <span id="push-status-pill" class="pill">Checking…</span>
-            </div>
-
-            <div id="push-ios-hint" class="push-callout" hidden>
-              <strong>iOS:</strong> In Safari, tap <strong>Share → Add to Home Screen</strong>, then open Health from there to enable push.
-            </div>
-            <div id="push-unconfigured-hint" class="push-callout" hidden>
-              <strong>Server setup needed:</strong> configure <code>PUSH_API_TOKEN</code> and <code>VAPID_PUBLIC_KEY</code> (see <code>docs/WAKE_PORTAL.md</code>).
-            </div>
-
-            <div class="row-between push-device-bar">
-              <div class="row-inline push-device-actions">
-                <button type="button" id="push-enable-btn" class="btn btn-primary btn-sm"><span>Enable on This Device</span></button>
-                <button type="button" id="push-test-btn" class="btn btn-secondary btn-sm" hidden><span>Send Test Notification</span></button>
-                <button type="button" id="push-disable-btn" class="btn btn-danger-ghost btn-sm" hidden><span>Disable on This Device</span></button>
-              </div>
-              <span id="push-devices-summary" class="muted tiny"></span>
-            </div>
-
-            <form id="push-prefs-form" class="push-prefs-form" autocomplete="off" aria-label="Push reminder schedule">
-              <div class="push-toggle-row">
-                <label class="push-switch-label tb-switch-row" for="push-evening-enabled">
-                  <input id="push-evening-enabled" name="evening_enabled" type="checkbox" role="switch" checked>
-                  <span class="tb-switch-copy">
-                    <strong>Evening Check-In Reminder</strong>
-                    <span class="muted push-sub">Includes today's rundown &amp; asks for your energy (1–5)</span>
-                  </span>
-                </label>
-                <label class="push-time-wrap" for="push-evening-time">
-                  <span class="visually-hidden">Evening check-in time</span>
-                  <input id="push-evening-time" name="evening_time" type="time" value="20:30" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                </label>
-              </div>
-
-              <div class="push-toggle-row">
-                <label class="push-switch-label tb-switch-row" for="push-morning-enabled">
-                  <input id="push-morning-enabled" name="morning_enabled" type="checkbox" role="switch">
-                  <span class="tb-switch-copy">
-                    <strong>Morning Reminder</strong>
-                    <span class="muted push-sub">Morning BP, weight, or medications</span>
-                  </span>
-                </label>
-                <label class="push-time-wrap" for="push-morning-time">
-                  <span class="visually-hidden">Morning reminder time</span>
-                  <input id="push-morning-time" name="morning_time" type="time" value="08:30" required autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                </label>
-              </div>
-
-              <div class="push-toggle-row">
-                <label class="push-switch-label tb-switch-row" for="push-skip-done">
-                  <input id="push-skip-done" name="skip_if_done" type="checkbox" role="switch" checked>
-                  <span class="tb-switch-copy">
-                    <strong>Skip if already done today</strong>
-                  </span>
-                </label>
-              </div>
-
-              <div class="row-between push-form-footer">
-                <span id="push-save-status" class="muted sub-caption" role="status" aria-live="polite"></span>
-                <button type="submit" id="push-save-btn" class="btn btn-primary btn-sm"><span>Save Reminder Schedule</span></button>
-              </div>
-            </form>
-          </div>
-
           <div class="card">
             <div class="row-between">
-              <h3>Health Profile, Goals &amp; Notes</h3>
-              <div class="row-inline">
-                <button type="button" id="export-json-btn" class="btn btn-secondary btn-sm"><span>Export JSON</span></button>
-                <button type="button" id="export-csv-btn" class="btn btn-secondary btn-sm"><span>Export CSV</span></button>
-              </div>
+              <h3>Health Profile &amp; Targets</h3>
             </div>
             <form id="profile-form" class="form-grid" autocomplete="off" aria-label="Health Profile">
               <div class="field">
@@ -704,22 +627,6 @@
               <div class="field">
                 <label id="prof-height-label" for="prof-height">Height (in)</label>
                 <input id="prof-height" name="height_in" type="number" step="0.1" min="36" max="96" inputmode="decimal" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-              </div>
-              <div class="field">
-                <label for="prof-units">Units</label>
-                <select id="prof-units" name="units" autocomplete="off" data-1p-ignore="true">
-                  <option value="us">US (lb, in, mi)</option>
-                  <option value="metric">Metric (kg, cm, km)</option>
-                </select>
-              </div>
-              <div class="field">
-                <label for="prof-tz">Timezone</label>
-                <div class="tz-input-row">
-                  <input id="prof-tz" name="timezone" type="text" placeholder="Auto (device timezone)" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  <button type="button" id="auto-tz-btn" class="btn btn-sm btn-ghost" title="Follow your device timezone automatically"><span>Auto</span></button>
-                  <button type="button" id="detect-tz-btn" class="btn btn-secondary btn-sm" title="Pin to current browser timezone"><span>Pin</span></button>
-                </div>
-                <small id="prof-tz-hint" class="muted tiny tz-hint"></small>
               </div>
               <div class="field">
                 <label id="prof-target-weight-label" for="prof-target-weight">Target Weight (lb)</label>
@@ -740,10 +647,6 @@
               <div class="field field-full">
                 <label for="prof-goals">Goals</label>
                 <textarea id="prof-goals" name="goals_text" rows="2" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="3–6 month health goals..."></textarea>
-              </div>
-              <div class="field field-full">
-                <label for="prof-notes">Health Notes (shared with AI Advisor)</label>
-                <textarea id="prof-notes" name="health_notes" rows="3" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Sensitivities, injuries, or medical context..."></textarea>
               </div>
               <div class="field field-full">
                 <label for="prof-doc-q">Questions for Next Doctor Visit (one per line)</label>
@@ -1381,6 +1284,9 @@
       </div>
     </form>
   </dialog>
+
+  <!-- MODAL: Unified Settings -->
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
 
   <!-- MODAL: Keyboard Shortcuts (populated by initShortcutsDialog) -->
   <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-dialog-title"></dialog>

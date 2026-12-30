@@ -1,10 +1,23 @@
 /* Giving Planner — Grant, DAF Contribution, Checkpoint & Grant Slate Modals + Receipt Autofill */
 
-import { attachAutofillPane, closeDialog, flashAutofilled, tbIcon } from "toolbox-ui";
+import { attachAutofillPane, closeDialog, flashAutofilled, getEffectiveTimezone, tbIcon } from "toolbox-ui";
 import { fmtExactUsd } from "../../charts.js";
 import { apiFetch } from "../api.js";
 import { $, applyNoAutofill, openModal, resetAutofillCtrl, showToast } from "../dom.js";
 import { appHooks, state } from "../state.js";
+
+function localTodayIso() {
+  try {
+    return new Intl.DateTimeFormat("en-CA", {
+      timeZone: getEffectiveTimezone(state.suitePrefs),
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
 
 let grantAutofillCtrl = null;
 let contribAutofillCtrl = null;
@@ -83,7 +96,7 @@ export function openGrantModal(grant = null, { defaultOrgName = "", initialMode 
   $("grant-modal-title").textContent = isEdit ? "Edit Grant" : "Record Grant";
   $("gr-org-name").value = grant?.org_name || defaultOrgName || "";
   $("gr-org-name").disabled = isEdit;
-  $("gr-date").value = grant?.grant_date || new Date().toISOString().slice(0, 10);
+  $("gr-date").value = grant?.grant_date || localTodayIso();
   $("gr-amount").value = grant?.amount_usd ?? "";
   $("gr-channel").value = grant?.channel || "daf";
   $("gr-status").value = grant?.status || "approved";
@@ -100,7 +113,7 @@ export function openContribModal(contrib = null, { initialMode = "", autofillBan
   const isEdit = Boolean(contrib?.id);
   state.editingContribId = contrib?.id || "";
   $("contrib-modal-title").textContent = isEdit ? "Edit DAF Contribution" : "Log DAF Contribution";
-  $("cn-date").value = contrib?.contrib_date || new Date().toISOString().slice(0, 10);
+  $("cn-date").value = contrib?.contrib_date || localTodayIso();
   $("cn-asset-kind").value = contrib?.asset_kind || "stock";
   $("cn-symbol").value = contrib?.symbol || "";
   $("cn-shares").value = contrib?.shares ?? "";
@@ -287,7 +300,7 @@ export function wireEntryModalEvents() {
   $("add-grant-btn").addEventListener("click", () => openGrantModal(null));
   $("add-contrib-btn").addEventListener("click", () => openContribModal(null));
   $("add-checkpoint-btn").addEventListener("click", () => {
-    $("ck-date").value = new Date().toISOString().slice(0, 10);
+    $("ck-date").value = localTodayIso();
     $("ck-balance").value = "";
     $("ck-notes").value = "";
     openModal($("checkpoint-modal"));

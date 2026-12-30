@@ -11,8 +11,10 @@ from app.routes.deps import (
     build_full_overview,
     delete_disk_file_safely,
     get_current_user,
+    request_tz,
 )
 from toolbox_core.bridges import verify_internal_bridge_request
+from toolbox_core.tz import today_in_tz
 
 router = APIRouter()
 
@@ -49,7 +51,14 @@ def internal_portfolio_context(
     if not user:
         return {"found": False, "email": norm_email}
 
-    overview = build_full_overview(db, market, user["id"], pricing_mode="statement")
+    overview = build_full_overview(
+        db,
+        market,
+        user["id"],
+        pricing_mode="statement",
+        suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+        user_email=norm_email,
+    )
     policy = overview.get("policy") or {}
     all_holdings = overview.get("holdings") or []
     fi_cash_usd = round(
@@ -238,7 +247,17 @@ def seed_sample_portfolio(
             {"ticker": "BND", "name": "Vanguard Total Bond Market ETF", "shares": 320, "price_usd": 73.5, "market_value_usd": 23520.0},
         ],
     )
-    return {"overview": build_full_overview(db, market, user["id"], pricing_mode="statement")}
+    return {
+        "overview": build_full_overview(
+            db,
+            market,
+            user["id"],
+            pricing_mode="statement",
+            today=today_in_tz(request_tz(request, user)),
+            suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+            user_email=str(user.get("email") or ""),
+        )
+    }
 
 
 @router.post("/api/portfolio/clear")
@@ -262,5 +281,13 @@ def clear_portfolio_data(
     counts = db.clear_user_portfolio_data(user["id"], only_sample=body.scope == "sample")
     return {
         "deleted": counts,
-        "overview": build_full_overview(db, market, user["id"], pricing_mode="statement"),
+        "overview": build_full_overview(
+            db,
+            market,
+            user["id"],
+            pricing_mode="statement",
+            today=today_in_tz(request_tz(request, user)),
+            suite_prefs_db=getattr(request.app.state, "suite_prefs_db", None),
+            user_email=str(user.get("email") or ""),
+        ),
     }

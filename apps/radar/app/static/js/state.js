@@ -98,9 +98,10 @@ export function writeLastLocation(val) {
 export const state = {
   user: null,
   suite: null,
+  suitePrefs: null,
   publicConfig: null,
   capabilities: { google_places_configured: false, gemini_configured: false },
-  preferences: { home_city: "", home_area: "", favorite_areas: [], taste_notes: "" },
+  preferences: { home_city: "", home_area: "", favorite_areas: [], taste_notes: "", default_radius_miles: 5 },
   facets: null,
   mode: readSavedMode(), // "place" | "event"
   tab: "now", // "now" | "saved" | "discover"

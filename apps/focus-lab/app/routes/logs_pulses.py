@@ -17,7 +17,13 @@ from app.analytics import (
 )
 from app.catalog import EFFORTS, GOALS
 from app.db import VALID_MED_EVENTS
-from app.routes.deps import get_current_user, get_runtime, user_tz, validate_date
+from app.routes.deps import (
+    fire_focus_push_mark_done,
+    get_current_user,
+    get_runtime,
+    user_tz,
+    validate_date,
+)
 from toolbox_core.tz import today_iso_in_tz, validate_tz
 
 router = APIRouter()
@@ -133,9 +139,13 @@ def get_dashboard(
     )
 
     f_cfg = facet_config["facets"]
+    health_bridge_cfg = bool(
+        rt.bridge_hub is not None and "health" in rt.bridge_hub.configured_apps()
+    )
     return {
         "today": today_str,
         "effective_timezone": tz,
+        "health_bridge_configured": health_bridge_cfg,
         "today_log": today_log,
         "today_pulses": today_pulses,
         "recent_daily_logs": daily_logs[:14],
@@ -167,9 +177,12 @@ def put_daily_log(
     user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     rt = get_runtime(request)
-    tz = user_tz(rt, request, user["id"])
+    tz = user_tz(rt, request, user["id"], user=user)
     day = validate_date(local_date, fallback=today_iso_in_tz(tz))
     saved = rt.db.upsert_daily_log(user["id"], day, req.model_dump())
+    fire_focus_push_mark_done(rt, user["email"], day, slot="evening")
+    if str(req.med_status or "").strip().lower() in {"taken", "half"}:
+        fire_focus_push_mark_done(rt, user["email"], day, slot="morning")
     return {"daily_log": saved}
 
 
@@ -225,6 +238,14 @@ def create_pulse(
     ):
         raise HTTPException(status_code=400, detail="Select at least one facet, tag, activity, or note.")
     saved = rt.db.create_pulse(user["id"], data)
+    fire_focus_push_mark_done(rt, user["email"], data["local_date"], slot="evening")
+    took_med = str(data.get("med_event") or "").strip().lower() == "took_med" or any(
+        str(ev.get("event") or "").strip().lower() == "took_med"
+        for ev in (data.get("med_events") or [])
+        if isinstance(ev, dict)
+    )
+    if took_med:
+        fire_focus_push_mark_done(rt, user["email"], data["local_date"], slot="morning")
     return {"pulse": saved}
 
 
@@ -278,6 +299,7 @@ def sync_offline(
             if item.kind == "daily_log":
                 day = validate_date(str(p.get("local_date") or ""), fallback=today_fb)
                 rt.db.upsert_daily_log(uid, day, p)
+                fire_focus_push_mark_done(rt, user["email"], day, slot="evening")
             elif item.kind == "pulse":
                 pulse_payload = dict(p)
                 pulse_payload["local_date"] = validate_date(
@@ -287,6 +309,7 @@ def sync_offline(
                 if item.client_id and not pulse_payload.get("client_id"):
                     pulse_payload["client_id"] = item.client_id
                 rt.db.create_pulse(uid, pulse_payload)
+                fire_focus_push_mark_done(rt, user["email"], pulse_payload["local_date"], slot="evening")
             elif item.kind == "experiment_checkin":
                 eid = str(p.get("experiment_id") or "")
                 day = validate_date(str(p.get("local_date") or ""), fallback=today_fb)

@@ -296,7 +296,7 @@
     color: var(--accent);
   }
 
-  /* ===== Recorder & Two-Pass Neon Feedback Card ===== */
+  /* ===== Recorder & Two-Pass Feedback Card ===== */
   .recorder-controls {
     display: flex;
     align-items: center;

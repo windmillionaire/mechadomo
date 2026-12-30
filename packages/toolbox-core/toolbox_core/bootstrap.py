@@ -11,6 +11,35 @@ from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from toolbox_core.config import build_suite_switcher_payload, get_catalog_app_meta
+from toolbox_core.preferences import (
+    SuitePrefsDB,
+    default_bootstrap_prefs,
+    resolve_suite_prefs_db_path,
+)
+
+
+def _resolve_bootstrap_suite_prefs(
+    email: str,
+    *,
+    suite_prefs: Mapping[str, Any] | None = None,
+    suite_prefs_db: SuitePrefsDB | Path | str | None = None,
+) -> dict[str, Any]:
+    if suite_prefs is not None:
+        return dict(suite_prefs)
+    clean_email = (email or "").strip().lower()
+    if not clean_email:
+        return default_bootstrap_prefs()
+    if isinstance(suite_prefs_db, SuitePrefsDB):
+        return suite_prefs_db.get_bootstrap_prefs(clean_email)
+    if suite_prefs_db is not None:
+        target = Path(suite_prefs_db).expanduser()
+        if target.is_file():
+            return SuitePrefsDB(target).get_bootstrap_prefs(clean_email)
+        return default_bootstrap_prefs()
+    target = resolve_suite_prefs_db_path()
+    if target.is_file():
+        return SuitePrefsDB(target).get_bootstrap_prefs(clean_email)
+    return default_bootstrap_prefs()
 
 
 def _get_ui_version_hash_lazy() -> str:
@@ -94,6 +123,8 @@ def build_bootstrap_payload(
     root_dir: Path | str | None = None,
     capabilities: Mapping[str, Any] | None = None,
     extra: Mapping[str, Any] | None = None,
+    suite_prefs: Mapping[str, Any] | None = None,
+    suite_prefs_db: SuitePrefsDB | Path | str | None = None,
 ) -> dict[str, Any]:
     """Build the canonical authenticated bootstrap payload for a Personal Toolbox app."""
     clean_key = (app_key or "").strip().lower()
@@ -143,6 +174,11 @@ def build_bootstrap_payload(
         "authenticated": True,
         "user": user_obj,
         "suite": suite_payload,
+        "suite_prefs": _resolve_bootstrap_suite_prefs(
+            clean_email,
+            suite_prefs=suite_prefs,
+            suite_prefs_db=suite_prefs_db,
+        ),
         "app": app_info,
         "capabilities": dict(capabilities) if capabilities is not None else {},
         "ui_version": _get_ui_version_hash_lazy(),
@@ -170,6 +206,7 @@ def register_bootstrap_routes(
     wake_origin: str = "",
     base_domain: str = "",
     root_dir: Path | str | None = None,
+    suite_prefs_db: SuitePrefsDB | Path | str | None = None,
 ) -> None:
     """Mount strict ``401`` ``GET /api/bootstrap`` and ``GET /api/me`` (plus optional ``/api/auth/me``).
 
@@ -194,6 +231,13 @@ def register_bootstrap_routes(
             if callable(extra_builder)
             else None
         )
+        state_prefs_db = getattr(app.state, "suite_prefs_db", None)
+        if isinstance(suite_prefs_db, SuitePrefsDB):
+            effective_prefs_db: SuitePrefsDB | Path | str | None = suite_prefs_db
+        elif isinstance(state_prefs_db, SuitePrefsDB):
+            effective_prefs_db = state_prefs_db
+        else:
+            effective_prefs_db = suite_prefs_db
 
         payload = build_bootstrap_payload(
             app_key,
@@ -210,6 +254,7 @@ def register_bootstrap_routes(
             root_dir=root_dir,
             capabilities=resolved_caps,
             extra=resolved_extra,
+            suite_prefs_db=effective_prefs_db,
         )
         return JSONResponse(content=payload, headers={"Cache-Control": "no-store"})
 

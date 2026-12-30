@@ -1,3 +1,9 @@
+import {
+  getEffectiveTimezone,
+  syncTimezoneCookie as syncCoreTimezoneCookie,
+} from "toolbox-ui";
+import { state } from "./state.js";
+
 /** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
 
@@ -30,29 +36,29 @@ export function setSelectValueWithFallback(selectEl, value) {
 }
 
 export function detectClientTimezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch {
-    return "";
-  }
+  return getEffectiveTimezone(state.suitePrefs ?? undefined);
 }
 
 export function syncTimezoneCookie() {
   const tz = detectClientTimezone();
-  if (!tz) return "";
-  try {
-    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
-  } catch {
-    // ignore cookie restrictions
-  }
+  syncCoreTimezoneCookie(tz);
   return tz;
 }
 
 export function localPlainDateIso() {
-  if (typeof globalThis.Temporal !== "undefined" && globalThis.Temporal.Now?.plainDateISO) {
+  const tz = detectClientTimezone();
+  if (typeof Intl !== "undefined" && typeof Intl.DateTimeFormat === "function") {
     try {
-      return globalThis.Temporal.Now.plainDateISO().toString();
+      const parts = new Intl.DateTimeFormat("en-CA", {
+        timeZone: tz,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).formatToParts(new Date());
+      const y = parts.find((p) => p.type === "year")?.value;
+      const m = parts.find((p) => p.type === "month")?.value;
+      const d = parts.find((p) => p.type === "day")?.value;
+      if (y && m && d) return `${y}-${m}-${d}`;
     } catch {
       // fall through
     }

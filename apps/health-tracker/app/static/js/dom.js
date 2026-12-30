@@ -1,6 +1,15 @@
 /* Health Tracker — DOM Utilities, Timezone/Date Helpers & Busy Feedback */
 
-import { ariaNotify, confirmDialog, copyText, htmlTableToMarkdown, showToast } from "toolbox-ui";
+import {
+  ariaNotify,
+  confirmDialog,
+  copyText,
+  detectBrowserTimezone,
+  getTimezoneHeaders,
+  htmlTableToMarkdown,
+  initToolboxTimezone,
+  showToast,
+} from "toolbox-ui";
 import { state } from "./state.js";
 
 /** @param {string} id @returns {any} */
@@ -23,28 +32,15 @@ export function isTypingTarget(el) {
 }
 
 export function detectClientTimezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch {
-    return "";
-  }
+  return detectBrowserTimezone();
 }
 
 export function syncTimezoneCookie() {
-  const tz = detectClientTimezone();
-  if (!tz) return "";
-  try {
-    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
-  } catch {
-    /* ignore cookie restrictions */
-  }
-  return tz;
+  return initToolboxTimezone(state.suitePrefs);
 }
 
 export function tzHeaders(extra = {}) {
-  const tz = detectClientTimezone();
-  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+  return { ...getTimezoneHeaders(state.suitePrefs), ...extra };
 }
 
 export function localIsoDate() {

@@ -13,30 +13,31 @@ from app.db import Database
 from app.events import TripEventHub
 from app.exports import compute_cost_rollup, resolve_trip_days
 from toolbox_core.config import check_usage_budget, touch_activity
+from toolbox_core.preferences import SuitePrefsDB
 
 SESSION_COOKIE = "travel_planner_session"
 SESSION_SALT = "travel-planner-session-v1"
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
-    ("gemini-4-neon-low", "Gemini Neon (Low)"),
-    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
-    ("gemini-4-neon-high", "Gemini Neon (High)"),
-    ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
-    ("gemini-helium-low", "Gemini Helium (Low)"),
-    ("gemini-helium-medium", "Gemini Helium (Medium)"),
-    ("gemini-helium-high", "Gemini Helium (High)"),
-    ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
+    ("gemini-4-neon-low", "Deep (Low)"),
+    ("gemini-4-neon-medium", "Deep (Medium)"),
+    ("gemini-4-neon-high", "Deep (High)"),
+    ("gemini-4-neon-xhigh", "Deep (Extra High)"),
+    ("gemini-helium-low", "Fast (Low)"),
+    ("gemini-helium-medium", "Fast (Medium)"),
+    ("gemini-helium-high", "Fast (High)"),
+    ("gemini-helium-xhigh", "Fast (Extra High)"),
 )
 
 MEMBER_MODELS: tuple[tuple[str, str], ...] = (
-    ("gemini-helium-low", "Gemini Helium (Low)"),
-    ("gemini-helium-medium", "Gemini Helium (Medium)"),
-    ("gemini-helium-high", "Gemini Helium (High)"),
-    ("gemini-helium-xhigh", "Gemini Helium (Extra High)"),
-    ("gemini-4-neon-low", "Gemini Neon (Low)"),
-    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
-    ("gemini-4-neon-high", "Gemini Neon (High)"),
-    ("gemini-4-neon-xhigh", "Gemini Neon (Extra High)"),
+    ("gemini-helium-low", "Fast (Low)"),
+    ("gemini-helium-medium", "Fast (Medium)"),
+    ("gemini-helium-high", "Fast (High)"),
+    ("gemini-helium-xhigh", "Fast (Extra High)"),
+    ("gemini-4-neon-low", "Deep (Low)"),
+    ("gemini-4-neon-medium", "Deep (Medium)"),
+    ("gemini-4-neon-high", "Deep (High)"),
+    ("gemini-4-neon-xhigh", "Deep (Extra High)"),
 )
 
 
@@ -58,6 +59,11 @@ def get_extractor(request: Request) -> Any:
 
 def get_event_hub(request: Request) -> TripEventHub:
     return request.app.state.event_hub
+
+
+def get_suite_prefs_db(request: Request) -> SuitePrefsDB | None:
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    return prefs_db if isinstance(prefs_db, SuitePrefsDB) else None
 
 
 def get_current_user(request: Request, response: Response) -> dict[str, Any]:
@@ -94,12 +100,14 @@ def resolve_model(
     requested: str | None,
     trip_model: str,
     workflow: str,
+    *,
+    tier: str = "auto",
 ) -> str:
     chosen = (requested if requested is not None else trip_model) or ""
     chosen = chosen.strip()
     if chosen:
         return chosen
-    return cfg.resolve_auto_model(user["role"], workflow)
+    return cfg.resolve_auto_model(user["role"], workflow, tier=tier)
 
 
 def check_member_budget(

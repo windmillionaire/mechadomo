@@ -1,6 +1,13 @@
 /* Picks — Thin Entrypoint: Medium/Tab Routing, URL Hash Sync, Hook Wiring & Boot */
 
-import { fetchBootstrap, initShortcutsDialog, swapPanel } from "toolbox-ui";
+import {
+  fetchBootstrap,
+  initSettingsModal,
+  initShortcutsDialog,
+  initToolboxTimezone,
+  scrollIntoViewSafe,
+  swapPanel,
+} from "toolbox-ui";
 import {
   ensureAdvisorLoaded,
   initAdvisor,
@@ -17,6 +24,7 @@ import {
   initEditItemDialog,
   initItemDetailDialog,
   openAddItemDialog,
+  openCsvDialog,
   openItemDetailDialog,
   openItemDialog,
 } from "./js/modals/items.js";
@@ -117,10 +125,10 @@ function applyMediumUi() {
     btn.setAttribute("aria-pressed", String(active));
   });
   $("explore-hero-title").textContent = "Suggestions";
-  $("seed-input").placeholder = "Genre, mood, or favorite title...";
+  $("seed-input").placeholder = "Genre, mood, or title...";
   $("shelf-heading").textContent = "Library";
   $("pill-consumed-label").textContent = isBook ? "Read" : "Watched";
-  $("taste-heading").textContent = "Settings";
+  $("taste-heading").textContent = "Taste";
   $("include-shelf-label").textContent = isBook
     ? "Include my unread books"
     : "Include my unwatched movies";
@@ -213,26 +221,45 @@ function wireEvents() {
     appShell: $("app-shell"),
     shortcuts: [
       { description: "Toggle AI Curator", keys: ["Ctrl/Cmd", ".", "or", "a"] },
-      { description: "Suggestions / Library / Settings", keys: ["1", "2", "3"] },
+      { description: "Suggestions / Library / Taste", keys: ["1", "2", "3"] },
       { description: "Switch Books / Movies", keys: ["b", "m"] },
       { description: "Add Book or Movie", keys: ["n"] },
+      { description: "Open Settings", keys: [","] },
       { description: "Shortcuts help", keys: ["?"] },
       { description: "Close drawer / dialog", keys: ["Esc"] },
     ],
   });
 
+  initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: (suitePrefs) => {
+      state.suitePrefs = suitePrefs;
+      initToolboxTimezone(suitePrefs);
+      renderSyncBadges();
+      renderExploreView();
+    },
+    onAppSaved: () => {
+      void refreshAllData();
+    },
+    onDeepLink: (detail) => {
+      if (detail.action === "import_csv") {
+        openCsvDialog();
+        return;
+      }
+      if (detail.action === "external_sync") {
+        setActiveTab("taste");
+        const syncCard = $("sync-card");
+        if (syncCard) scrollIntoViewSafe(syncCard, { block: "nearest" });
+        return;
+      }
+      if (detail.tab && ["explore", "shelf", "taste"].includes(detail.tab)) {
+        setActiveTab(detail.tab);
+      }
+    },
+  });
+
   const suiteMenu = $("suite-menu");
   if (suiteMenu) {
-    suiteMenu.setUtilities([
-      {
-        id: "suite-export-btn",
-        label: "Export JSON",
-        icon: "download",
-        onClick: () => {
-          window.location.href = "/api/export?format=json";
-        },
-      },
-    ]);
     suiteMenu.addEventListener("tb-shortcuts", () => _shortcutsCtrl.open());
     suiteMenu.addEventListener("tb-logout", () => signOut());
   }

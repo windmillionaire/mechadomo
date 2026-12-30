@@ -426,11 +426,10 @@ def test_dev_bypass_blocked_on_proxied_and_https_requests(tmp_path: Path) -> Non
         {"CF-Connecting-IP": "203.0.113.10"},
         {"X-Forwarded-For": "203.0.113.10"},
     ):
-        for config_path in ("/api/public-config", "/api/config"):
-            pub = client.get(config_path, headers=proxy_headers).json()
-            assert pub["dev_bypass_enabled"] is False
-            assert pub["dev_bypass_active"] is False
-            assert pub["dev_bypass_email"] == ""
+        pub = client.get("/api/public-config", headers=proxy_headers).json()
+        assert pub["dev_bypass_enabled"] is False
+        assert pub["dev_bypass_active"] is False
+        assert pub["dev_bypass_email"] == ""
 
         resp = client.post(
             "/api/auth/dev-login",

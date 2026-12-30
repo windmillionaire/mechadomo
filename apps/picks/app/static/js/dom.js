@@ -1,10 +1,11 @@
 /* Picks — Shared DOM Lookup, Formatting & Micro-Control Helpers */
 
-import { tbIcon } from "toolbox-ui";
+import { getEffectiveTimezone, tbIcon } from "toolbox-ui";
 import {
   ACCEPTED_ATTACHMENT_EXT_RE,
   ACCEPTED_ATTACHMENT_MIME_PREFIXES,
   RATING_TIERS,
+  state,
 } from "./state.js";
 
 /** @param {string} id @returns {any} */
@@ -51,6 +52,7 @@ export function formatShortTime(iso) {
   if (!iso) return "";
   try {
     return new Date(iso).toLocaleString(undefined, {
+      timeZone: getEffectiveTimezone(state.suitePrefs),
       month: "short",
       day: "numeric",
       hour: "numeric",

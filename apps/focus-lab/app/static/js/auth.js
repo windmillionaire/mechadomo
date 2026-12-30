@@ -1,8 +1,11 @@
 import {
+  disablePushOnThisDevice,
   fetchBootstrap,
   flushPendingUndoCommits,
   initGoogleSignIn,
+  initToolboxTimezone,
   purgeOnSignOut,
+  syncPushSubscriptionOnLoad,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
 import { $, syncSuiteMenu } from "./dom.js";
@@ -48,6 +51,9 @@ export function mountGoogleSignIn() {
           state.user = authRes.user || null;
           actions.syncUserScope();
           state.suite = authRes.suite || null;
+          state.suitePrefs = authRes.suite_prefs || null;
+          state.capabilities = authRes.capabilities || {};
+          initToolboxTimezone(state.suitePrefs);
           await bootstrapAuthenticated();
         } catch (err) {
           showAuthGate(err.message);
@@ -100,6 +106,7 @@ export async function bootstrapAuthenticated() {
   await actions.loadDashboard();
   await actions.dealLabCards(false);
   actions.switchTab(state.activeTab, "", { syncHash: false });
+  syncPushSubscriptionOnLoad().catch(() => {});
 }
 
 export async function checkAuthAndBoot() {
@@ -110,9 +117,12 @@ export async function checkAuthAndBoot() {
   });
   if (boot.authenticated && boot.user) {
     state.config = boot.raw?.config || state.config || {};
+    state.capabilities = boot.raw?.capabilities || {};
     state.user = boot.user;
     actions.syncUserScope();
     state.suite = boot.suite || null;
+    state.suitePrefs = boot.raw?.suite_prefs || null;
+    initToolboxTimezone(state.suitePrefs);
     await bootstrapAuthenticated();
     return;
   }
@@ -136,16 +146,17 @@ export async function checkAuthAndBoot() {
 
 export async function handleLogout() {
   flushPendingUndoCommits({ keepalive: true });
+  await disablePushOnThisDevice({ silent: true }).catch(() => {});
   await apiJson("/api/auth/logout", { method: "POST" }).catch(() => {});
   await purgeOnSignOut({ queue: offlineQueue, dataCachePrefix: "focus-data-" });
   state.user = null;
   actions.syncUserScope();
   state.suite = null;
+  state.suitePrefs = null;
+  state.capabilities = {};
   state.dashboard = null;
   state.facetConfig = defaultFacetConfig();
   state.activeThreadId = "";
-  state.profileNotesDirty = false;
-  state.profileNotesSaved = "";
   state.showEnergySeries = false;
   state.overlayExperimentId = "";
   state.showAllActivities = false;
@@ -172,6 +183,9 @@ export function wireAuthEvents() {
       state.user = res.user;
       actions.syncUserScope();
       state.suite = res.suite || null;
+      state.suitePrefs = res.suite_prefs || null;
+      state.capabilities = res.capabilities || {};
+      initToolboxTimezone(state.suitePrefs);
       await bootstrapAuthenticated();
     } catch (err) {
       showAuthGate(err.message);

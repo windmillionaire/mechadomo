@@ -1,3 +1,10 @@
+import {
+  detectBrowserTimezone,
+  getEffectiveTimezone,
+  getTimezoneHeaders,
+  syncTimezoneCookie as syncCoreTimezoneCookie,
+} from "toolbox-ui";
+
 export const FALLBACK_TAGS = [
   { slug: "bad_sleep", label: "Rough sleep", category: "context" },
   { slug: "good_sleep", label: "Good sleep", category: "context" },
@@ -232,28 +239,17 @@ export function buildMedPayloadFromDraft(draft, medsList) {
 }
 
 export function detectClientTimezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch {
-    return "";
-  }
+  return detectBrowserTimezone();
 }
 
 export function syncTimezoneCookie() {
-  const tz = detectClientTimezone();
-  if (!tz) return "";
-  try {
-    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
-  } catch {
-    /* ignore cookie restrictions */
-  }
+  const tz = getEffectiveTimezone();
+  syncCoreTimezoneCookie(tz);
   return tz;
 }
 
 export function tzHeaders(extra = {}) {
-  const tz = detectClientTimezone();
-  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+  return { ...getTimezoneHeaders(), ...extra };
 }
 
 export function shortTzAbbr(tzName, occurredAt = "") {

@@ -2,7 +2,7 @@ import { flashAutofilled, focusIfFinePointer, openDialog } from "toolbox-ui";
 import { apiJson } from "./api.js";
 import { $, fillAttachmentSelect, showToast } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
-import { escapeRegExp, setCurrencySelectValue, state } from "./state.js";
+import { escapeRegExp, getDefaultCurrency, setCurrencySelectValue, state } from "./state.js";
 import { applyScheduleBundle, renderUploads } from "./workspace.js";
 
 const decisionDialog = $("decision-dialog");
@@ -84,7 +84,7 @@ function computeFallbackOptionCost(option, matchedLeg) {
   return "";
 }
 
-export function cancelDecisionHeliumPrefill() {
+export function cancelDecisionPrefill() {
   if (decPrefillAbort) {
     decPrefillAbort.abort();
     decPrefillAbort = null;
@@ -93,9 +93,9 @@ export function cancelDecisionHeliumPrefill() {
   if (decPrefillBtn) decPrefillBtn.disabled = false;
 }
 
-export async function runDecisionHeliumPrefill({ force = false, flipToManual = false } = {}) {
+export async function runDecisionPrefill({ force = false, flipToManual = false } = {}) {
   if (!state.activeTripId || !decisionDialog.open) return;
-  cancelDecisionHeliumPrefill();
+  cancelDecisionPrefill();
   const ctrl = new AbortController();
   decPrefillAbort = ctrl;
 
@@ -270,7 +270,7 @@ export async function runDecisionHeliumPrefill({ force = false, flipToManual = f
 }
 
 export function openDecisionDialog({ stage = state.activeStage, artifact = null, option = null, decision = null } = {}) {
-  cancelDecisionHeliumPrefill();
+  cancelDecisionPrefill();
   decDirtyFields.clear();
   const resolvedStage = decision?.stage || stage;
   const isDestinationStage = resolvedStage === "destinations";
@@ -304,7 +304,7 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     decStatusSelect.value = "decided";
     $("dec-conf-input").value = "";
     $("dec-cost-input").value = "";
-    setCurrencySelectValue($("dec-currency-select"), "USD");
+    setCurrencySelectValue($("dec-currency-select"), getDefaultCurrency());
     $("dec-url-input").value = "";
     fillAttachmentSelect($("dec-attach-select"), "");
     if (decBookingDetails) decBookingDetails.open = false;
@@ -316,7 +316,7 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     $("dec-conf-input").value = decision?.confirmation_code || "";
     $("dec-cost-input").value =
       decision?.estimated_cost ?? computeFallbackOptionCost(option, matchedLeg);
-    setCurrencySelectValue($("dec-currency-select"), decision?.currency || option?.currency || "USD");
+    setCurrencySelectValue($("dec-currency-select"), decision?.currency || option?.currency || getDefaultCurrency());
     $("dec-url-input").value = decision?.booking_url || option?.booking_url || "";
     fillAttachmentSelect($("dec-attach-select"), decision?.attachment_filename || "");
     // Exploratory option from a board starts collapsed; editing a saved decision or adding manually starts expanded.
@@ -347,7 +347,7 @@ export function openDecisionDialog({ stage = state.activeStage, artifact = null,
     decPrefillBar.classList.remove("is-ready");
   }
   if (!decision && option) {
-    runDecisionHeliumPrefill({ force: false, flipToManual: false });
+    runDecisionPrefill({ force: false, flipToManual: false });
   } else {
     if (decPrefillDot) decPrefillDot.hidden = true;
     if (decPrefillStatus) {
@@ -376,7 +376,7 @@ export function initDecisionDialog() {
     getExistingTitle: () => $("dec-title-input").value.trim(),
     onUploadsUpdated: renderUploads,
     onExtracted(ext, upload) {
-      cancelDecisionHeliumPrefill();
+      cancelDecisionPrefill();
       const filled = [];
       const titleEl = $("dec-title-input");
       const summaryEl = $("dec-summary-input");
@@ -460,7 +460,7 @@ export function initDecisionDialog() {
     if (id) decDirtyFields.add(id);
   });
   decPrefillBtn?.addEventListener("click", () => {
-    runDecisionHeliumPrefill({ force: true, flipToManual: true });
+    runDecisionPrefill({ force: true, flipToManual: true });
   });
 
   decApplyLegsCheck?.addEventListener("change", () => {
@@ -492,7 +492,7 @@ export function initDecisionDialog() {
   decisionDialog.addEventListener("close", async () => {
     const rv = decisionDialog.returnValue;
     decisionDialog.returnValue = "";
-    cancelDecisionHeliumPrefill();
+    cancelDecisionPrefill();
     decExtractor?.reset();
     if (rv !== "save" || !state.activeTripId) return;
     const isDestinationStage = decisionCtx.stage === "destinations";
@@ -512,7 +512,7 @@ export function initDecisionDialog() {
             booking_status: prev.booking_status || "decided",
             confirmation_code: prev.confirmation_code || "",
             estimated_cost: prev.estimated_cost ?? null,
-            currency: prev.currency || "USD",
+            currency: prev.currency || getDefaultCurrency(),
             booking_url: prev.booking_url || "",
             attachment_filename: prev.attachment_filename || "",
           }
@@ -523,7 +523,7 @@ export function initDecisionDialog() {
             booking_status: "decided",
             confirmation_code: "",
             estimated_cost: null,
-            currency: "USD",
+            currency: getDefaultCurrency(),
             booking_url: "",
             attachment_filename: "",
           };
@@ -535,7 +535,7 @@ export function initDecisionDialog() {
         booking_status: $("dec-status-select").value,
         confirmation_code: $("dec-conf-input").value.trim(),
         estimated_cost: costVal !== "" ? Number(costVal) : null,
-        currency: $("dec-currency-select").value || "USD",
+        currency: $("dec-currency-select").value || getDefaultCurrency(),
         booking_url: $("dec-url-input").value.trim(),
         attachment_filename: $("dec-attach-select").value,
         ...(mergedDetails ? { details: mergedDetails } : {}),

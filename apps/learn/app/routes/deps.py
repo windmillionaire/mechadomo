@@ -24,6 +24,7 @@ from app.wikimedia import fetch_and_cache_wikimedia_media
 from toolbox_core.app_routes import check_usage_budget
 from toolbox_core.auth import is_dev_bypass_allowed
 from toolbox_core.gemini_extract import DEFAULT_MAX_MEDIA_BYTES
+from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.uploads import parse_multipart_or_json
 
@@ -31,17 +32,17 @@ SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 ADMIN_MODELS: tuple[tuple[str, str], ...] = (
     ("auto", "Auto (Role Default)"),
-    ("gemini-4-neon-low", "Gemini Neon (Low)"),
-    ("gemini-4-neon-medium", "Gemini Neon (Medium)"),
-    ("gemini-4-neon-high", "Gemini Neon (High)"),
-    ("gemini-helium-medium", "Gemini Helium (Medium)"),
-    ("gemini-helium-high", "Gemini Helium (High)"),
+    ("gemini-4-neon-low", "Deep (Low)"),
+    ("gemini-4-neon-medium", "Deep (Medium)"),
+    ("gemini-4-neon-high", "Deep (High)"),
+    ("gemini-helium-medium", "Fast (Medium)"),
+    ("gemini-helium-high", "Fast (High)"),
 )
 MEMBER_MODELS: tuple[tuple[str, str], ...] = (
     ("auto", "Auto (Role Default)"),
-    ("gemini-helium-medium", "Gemini Helium (Medium)"),
-    ("gemini-helium-high", "Gemini Helium (High)"),
-    ("gemini-4-neon-low", "Gemini Neon (Low)"),
+    ("gemini-helium-medium", "Fast (Medium)"),
+    ("gemini-helium-high", "Fast (High)"),
+    ("gemini-4-neon-low", "Deep (Low)"),
 )
 
 
@@ -63,6 +64,10 @@ def get_runner(request: Request) -> LearnAgentRunner:
 
 def get_proposal_registry(request: Request) -> ProposalRegistry:
     return request.app.state.proposal_registry
+
+
+def get_suite_prefs_db(request: Request) -> SuitePrefsDB:
+    return request.app.state.suite_prefs_db
 
 
 def require_user(request: Request, response: Response) -> dict[str, Any]:

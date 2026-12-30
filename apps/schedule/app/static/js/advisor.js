@@ -3,10 +3,11 @@
 import {
   confirmDialog,
   createAdvisorController,
+  getTimezoneHeaders,
   initAdvisorDrawer,
   initPaneResizer,
 } from "toolbox-ui";
-import { $, browserTimezone, formatMins, formatShortDay } from "./dom.js";
+import { $, formatMins, formatShortDay } from "./dom.js";
 import { PROPOSAL_FENCE, STORAGE_PREFIX, appHooks, loadBoard, runtime, state } from "./state.js";
 
 /** @type {import("toolbox-ui").AdvisorController | null} */
@@ -122,10 +123,7 @@ export function initAdvisor() {
     threadsUrl: "/api/advisor/threads",
     getThreadMessagesUrl: (id) => `/api/advisor/threads/${encodeURIComponent(id)}`,
     getCreateThreadBody: () => ({ title: "New planning chat" }),
-    getHeaders: () => {
-      const tz = browserTimezone();
-      return tz ? { "X-Timezone": tz } : {};
-    },
+    getHeaders: () => getTimezoneHeaders(state.suitePrefs),
     getRequestBody: ({ message, threadId }) => ({
       message,
       thread_id: threadId,

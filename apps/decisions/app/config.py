@@ -101,6 +101,7 @@ class Settings(BaseToolboxSettings):
     sentry_frontend_dsn: str = ""
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,

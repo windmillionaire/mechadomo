@@ -71,7 +71,7 @@
         <div class="advisor-head">
           <div class="advisor-header-title">
             <strong style="font-size:0.95rem;">AI Portfolio Advisor</strong>
-            <div id="advisor-model-subtitle" class="muted" style="font-size:0.76rem;">Sandboxed agy · Live context</div>
+            <div id="advisor-model-subtitle" class="muted" style="font-size:0.76rem;">Live portfolio context</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-sm">+ New Thread</button>
@@ -331,7 +331,7 @@
                 <input
                   id="holdings-search"
                   type="search"
-                  placeholder="Filter ticker, account, bucket…"
+                  placeholder="Filter ticker or account…"
                   autocomplete="off"
                   data-1p-ignore="true"
                   data-lpignore="true"
@@ -473,6 +473,10 @@
                 </select>
               </div>
             </form>
+            <div id="pol-suite-rates-bar" class="review-cadence-bar" hidden>
+              <span id="pol-suite-rates-text" class="muted" style="font-size:0.85rem;"></span>
+              <button type="button" id="apply-suite-rates-btn" class="btn btn-sm">Apply Suite Defaults</button>
+            </div>
             <div class="field">
               <label for="pol-ips">Investment Policy Statement (IPS) Notes</label>
               <textarea id="pol-ips" placeholder="Rebalancing rules, sleeve caps, tax placement…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
@@ -655,7 +659,7 @@
         <div class="form-grid">
           <div class="field">
             <label for="acc-institution">Institution / Broker</label>
-            <input id="acc-institution" type="text" placeholder="e.g. Fidelity, Vanguard, Schwab" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+            <input id="acc-institution" type="text" placeholder="Fidelity, Vanguard, Schwab" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
           </div>
           <div class="field">
             <label for="acc-mask">Last 4 Digits (Optional)</label>
@@ -988,6 +992,7 @@
     </form>
   </dialog>
 
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host></tb-toast-host>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>

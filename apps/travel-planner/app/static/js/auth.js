@@ -2,10 +2,9 @@ import {
   fetchBootstrap,
   initGoogleSignIn,
   initShortcutsDialog,
-  openDialog,
+  initToolboxTimezone,
   purgeOnSignOut,
 } from "toolbox-ui";
-import { makeUiIcon } from "../travel_utils.js";
 import { apiJson, setUnauthorizedHandler } from "./api.js";
 import {
   appShell,
@@ -47,6 +46,7 @@ export function initShortcuts() {
       { keys: ["Ctrl/⌘", "B"], description: "Toggle sidebar" },
       { keys: ["/"], description: "Focus chat composer" },
       { keys: ["1–4"], description: "Switch trip stage" },
+      { keys: [","], description: "Open settings" },
       { keys: ["Esc"], description: "Close drawer / popover / split" },
       { keys: ["?"], description: "Toggle this shortcuts guide" },
     ],
@@ -61,18 +61,14 @@ export function getShortcutsCtrl() {
 export function renderSuiteMenu() {
   if (!suiteMenu) return;
   const user = state.me?.user || null;
-  const isAdmin = user?.role === "admin";
-  suiteMenu.setUtilities(
-    isAdmin
-      ? [{ id: "admin-usage-btn", label: "Usage", icon: "info", onClick: openUsageDialog }]
-      : [],
-  );
+  suiteMenu.setUtilities([]);
   suiteMenu.setSuite(state.suite || state.me?.suite || null, user);
 }
 
 export function showAuthView(message = "") {
   state.me = null;
   state.suite = null;
+  state.suitePrefs = null;
   suiteMenu?.close();
   suiteMenu?.setUtilities([]);
   suiteMenu?.setSuite(null, null);
@@ -150,6 +146,7 @@ export async function logout() {
   }
   state.me = null;
   state.suite = null;
+  state.suitePrefs = null;
   state.trips = [];
   state.tripDetail = null;
   state.activeTripId = "";
@@ -234,6 +231,8 @@ export async function bootstrapApp() {
   }
   state.me = boot.raw;
   state.suite = boot.suite || boot.raw.suite || null;
+  state.suitePrefs = boot.raw.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   authView.hidden = true;
   appShell.hidden = false;
 
@@ -254,85 +253,5 @@ export async function bootstrapApp() {
 
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
-  }
-}
-
-// ── Admin Usage Dialog ──────────────────────────────────────────────────
-
-export async function openUsageDialog() {
-  const usageDialog = /** @type {HTMLDialogElement | null} */ (document.getElementById("usage-dialog"));
-  const wrap = document.getElementById("usage-table-wrap");
-  wrap.textContent = "Loading…";
-  openDialog(usageDialog, { initialFocus: '#usage-dialog button[value="close"]' });
-  try {
-    const data = await apiJson("/api/usage/summary");
-    const users = data.users || [];
-    const lim = data.limits || {};
-    const appUse = data.app_api_usage || {};
-    const summaryParts = [];
-    if (appUse.estimated_cost_usd !== undefined) {
-      summaryParts.push(`App API spend this month: $${Number(appUse.estimated_cost_usd).toFixed(2)}`);
-    }
-    if (lim.app_monthly_usd_limit > 0) summaryParts.push(`App cap: $${Number(lim.app_monthly_usd_limit).toFixed(2)}/mo`);
-    if (lim.member_monthly_usd_limit > 0) summaryParts.push(`Per-member cap: $${Number(lim.member_monthly_usd_limit).toFixed(2)}/mo`);
-    if (lim.member_monthly_token_limit > 0) summaryParts.push(`Per-member tokens: ${Number(lim.member_monthly_token_limit).toLocaleString()}/mo`);
-    if (lim.app_monthly_token_limit > 0) summaryParts.push(`App tokens: ${Number(lim.app_monthly_token_limit).toLocaleString()}/mo`);
-
-    const note = document.createElement("p");
-    note.className = "muted-small";
-    const rawWake = String(state.me?.suite?.wake_origin ?? BOOT.wakeOrigin ?? "").trim().replace(/\/+$/, "");
-    const wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
-    const prefixText = summaryParts.length ? `${summaryParts.join(" · ")} · ` : "No monthly API caps set · ";
-    if (wakeOrigin) {
-      note.append(document.createTextNode(prefixText));
-      const link = document.createElement("a");
-      link.className = "inline-icon-link";
-      link.href = `${wakeOrigin}/admin`;
-      link.target = "_blank";
-      link.rel = "noopener noreferrer";
-      const linkLbl = document.createElement("span");
-      linkLbl.textContent = "Manage limits at Wake Hub Admin";
-      link.append(linkLbl, makeUiIcon("arrow-up-right"));
-      note.append(link);
-    } else {
-      note.textContent = `${prefixText}Configure limits in .env or allowlist JSON.`;
-    }
-
-    const tableWrap = document.createElement("div");
-    tableWrap.className = "table-wrapper";
-    const table = document.createElement("table");
-    const thead = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    for (const heading of ["User", "Role", "Turns", "In", "Out", "Est. API USD"]) {
-      const th = document.createElement("th");
-      th.scope = "col";
-      th.textContent = heading;
-      headRow.append(th);
-    }
-    thead.append(headRow);
-    const tbody = document.createElement("tbody");
-    for (const u of users) {
-      const tr = document.createElement("tr");
-      const cells = [
-        { val: u.name || u.email, num: false },
-        { val: u.role, num: false },
-        { val: u.turns, num: true },
-        { val: u.input_tokens.toLocaleString(), num: true },
-        { val: u.output_tokens.toLocaleString(), num: true },
-        { val: `$${u.estimated_cost_usd.toFixed(2)}`, num: true },
-      ];
-      for (const cell of cells) {
-        const td = document.createElement("td");
-        if (cell.num) td.className = "num";
-        td.textContent = String(cell.val);
-        tr.append(td);
-      }
-      tbody.append(tr);
-    }
-    table.append(thead, tbody);
-    tableWrap.append(table);
-    wrap.replaceChildren(note, tableWrap);
-  } catch (err) {
-    wrap.textContent = err.message;
   }
 }

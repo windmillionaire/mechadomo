@@ -6,6 +6,7 @@ import {
   initAdvisorDrawer,
   initPaneResizer,
 } from "toolbox-ui";
+import { tzHeaders } from "./api.js";
 import { $, confirmAction, lsGet } from "./dom.js";
 import { appHooks, LS_PREFIX, mobileMedia, PROPS_FENCE, QUICK_PROMPTS, state } from "./state.js";
 
@@ -108,6 +109,7 @@ export function initAdvisorShell() {
       custom_to: state.customTo,
       client_context: { active_tab: state.activeTab, ...extraCtx },
     }),
+    getHeaders: () => tzHeaders(),
     formatProposal: (raw) => ({
       ...raw,
       action: raw.action || raw.proposal_type || "action",

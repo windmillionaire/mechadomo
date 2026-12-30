@@ -78,6 +78,7 @@ export function wireFocusShortcuts({ onTabIndex, focusSearch }) {
       { keys: ["Ctrl/Cmd", "."], description: "Toggle AI Advisor (or A)" },
       { keys: ["1", "–", "5"], description: "Switch sections" },
       { keys: ["/"], description: "Add note / focus chat" },
+      { keys: [","], description: "Open Settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer or dialog" },
     ],

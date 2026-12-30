@@ -379,15 +379,21 @@ def test_usage_recording_admin_endpoint_and_quota_enforcement(tmp_path: Path) ->
         )
         assert res.status_code == 200
 
-    # Admin can view /api/usage and sees recorded tokens
+    # Admin can view /api/usage (JSON + CSV) and sees recorded tokens in me & app.by_user
     usage_res = admin_client.get("/api/usage")
     assert usage_res.status_code == 200
     body = usage_res.json()
+    assert body["supported"] is True
+    assert body["me"]["total_tokens"] == 420
     assert body["app"]["total_tokens"] == 420
-    assert body["app"]["calls"] == 1
-    assert body["users"][0]["user_email"] == "admin@example.com"
+    assert body["app"]["by_user"][0]["email"] == "admin@example.com"
+    assert body["app"]["by_user"][0]["calls"] == 1
 
-    # Member is denied /api/usage (403) and capped by member_monthly_token_limit across AI endpoints (429)
+    csv_res = admin_client.get("/api/usage?format=csv")
+    assert csv_res.status_code == 200
+    assert "admin@example.com" in csv_res.text
+
+    # Member sees their own meter via /api/usage (app is None), is denied CSV (403), and capped by member_monthly_token_limit (429)
     member_settings = make_settings(
         tmp_path,
         dev_bypass_email="member@example.com",
@@ -398,7 +404,11 @@ def test_usage_recording_admin_endpoint_and_quota_enforcement(tmp_path: Path) ->
     )
     member_app = create_app(settings=member_settings)
     member_client = TestClient(member_app)
-    assert member_client.get("/api/usage").status_code == 403
+    mem_usage = member_client.get("/api/usage")
+    assert mem_usage.status_code == 200
+    assert mem_usage.json()["me"]["total_tokens"] == 0
+    assert mem_usage.json()["app"] is None
+    assert member_client.get("/api/usage?format=csv").status_code == 403
 
     db = PicksDB(member_settings.db_path)
     db.record_usage(
@@ -484,3 +494,108 @@ def test_usage_recording_admin_endpoint_and_quota_enforcement(tmp_path: Path) ->
         ).status_code
         == 429
     )
+
+
+def test_unified_settings_taste_notes_custom_hooks_and_advisor_prefs(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    data_dir.mkdir(parents=True, exist_ok=True)
+    # Write a broken custom_sync_hook.py first to verify error surfacing
+    hook_file = data_dir / "custom_sync_hook.py"
+    hook_file.write_text("raise RuntimeError('broken sync hook')\n", encoding="utf-8")
+
+    seen_stream: dict[str, Any] = {}
+    settings = make_settings(
+        tmp_path,
+        dev_bypass_email="admin@example.com",
+        member_emails=frozenset({"member@example.com"}),
+    )
+
+    class _PrefRunner(PicksAgentRunner):
+        async def stream_turn(self, **kwargs: Any):
+            seen_stream.update(kwargs)
+            yield {
+                "type": "done",
+                "clean_text": "Ok.",
+                "proposals": [],
+                "model": kwargs.get("model", ""),
+                "steps": [],
+            }
+
+    app = create_app(settings=settings, agent_runner=_PrefRunner(settings))
+    client = TestClient(app)
+
+    # 1. GET /api/suite/settings exposes broken custom_sync_hook.py, data actions, deep links & taste notes
+    st = client.get("/api/suite/settings")
+    assert st.status_code == 200
+    payload = st.json()
+    assert payload["app"]["key"] == "picks"
+    assert payload["app"]["ai_notes"]["supported"] is True
+    assert payload["app"]["ai_notes"]["label"] == "Movies taste notes"
+    assert [f["key"] for f in payload["app"]["schema"]] == ["book_taste_notes"]
+    assert len(payload["app"]["deep_links"]) >= 2
+    assert payload["data_actions"]["print"] is True
+    export_urls = {e["url"] for e in payload["data_actions"]["exports"]}
+    assert "/api/export?format=json" in export_urls
+    assert "/api/export?format=csv&medium=book" in export_urls
+    assert "/api/export?format=csv&medium=movie" in export_urls
+    hook_entries = payload["admin"]["custom_hooks"]
+    assert hook_entries[0]["filename"] == "custom_sync_hook.py"
+    assert hook_entries[0]["status"] == "error"
+    assert "broken sync hook" in hook_entries[0]["error"]
+
+    # 2. PATCH /api/suite/app-settings syncs both book & movie taste notes to taste_profiles
+    upd_app = client.patch(
+        "/api/suite/app-settings",
+        json={
+            "values": {"book_taste_notes": "Tight procedural noir and history."},
+            "ai_notes": "1970s thrillers and Korean cinema.",
+        },
+    )
+    assert upd_app.status_code == 200
+    assert upd_app.json()["values"]["book_taste_notes"] == "Tight procedural noir and history."
+    assert upd_app.json()["ai_notes"] == "1970s thrillers and Korean cinema."
+    assert client.get("/api/taste?medium=book").json()["taste"]["notes"] == "Tight procedural noir and history."
+    assert client.get("/api/taste?medium=movie").json()["taste"]["notes"] == "1970s thrillers and Korean cinema."
+
+    # 3. PATCH /api/suite/settings persists timezone, ai_tier, and suite_ai_notes -> advisor receives them
+    upd_suite = client.patch(
+        "/api/suite/settings",
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "America/Chicago",
+            "ai_tier": "fast",
+            "suite_ai_notes": "Prefer concise bullet answers.",
+        },
+    )
+    assert upd_suite.status_code == 200
+    assert upd_suite.json()["suite_prefs"]["timezone"] == "America/Chicago"
+
+    boot = client.get("/api/bootstrap").json()
+    assert boot["suite_prefs"]["timezone_mode"] == "pinned"
+    assert boot["suite_prefs"]["timezone"] == "America/Chicago"
+    assert boot["suite_prefs"]["ai_tier"] == "fast"
+
+    # Advisor turn picks up fast tier, suite_ai_notes, and pinned timezone
+    stream = client.post("/api/advisor/stream", json={"message": "Quick rec?", "medium": "book"})
+    assert stream.status_code == 200
+    assert seen_stream.get("user_suite_notes") == "Prefer concise bullet answers."
+    assert "helium" in str(seen_stream.get("model") or "")
+    ctx = (Path(seen_stream["workspace_dir"]) / "taste_context.json").read_text(encoding="utf-8")
+    assert "America/Chicago" in ctx
+
+    # 4. Admin custom_prompt.md editing works for admin and is 403 for member
+    p_put = client.put("/api/suite/admin/custom-prompt", json={"content": "Always mention runtime."})
+    assert p_put.status_code == 200 and p_put.json()["exists"] is True
+    assert (data_dir / "custom_prompt.md").read_text(encoding="utf-8") == "Always mention runtime."
+
+    mem_client = TestClient(
+        create_app(
+            settings=make_settings(
+                tmp_path,
+                dev_bypass_email="member@example.com",
+                member_emails=frozenset({"member@example.com"}),
+            )
+        )
+    )
+    assert mem_client.get("/api/suite/settings").json()["admin"] is None
+    assert mem_client.put("/api/suite/admin/custom-prompt", json={"content": "nope"}).status_code == 403

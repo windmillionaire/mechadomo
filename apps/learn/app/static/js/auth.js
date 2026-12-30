@@ -4,6 +4,7 @@ import {
   fetchBootstrap,
   flushPendingUndoCommits,
   initGoogleSignIn,
+  initToolboxTimezone,
   purgeOnSignOut,
 } from "toolbox-ui";
 import { apiJson } from "./api.js";
@@ -18,6 +19,7 @@ let _gisInitTimer = null;
 export function showAuthGate(errorMsg = "") {
   flushPendingUndoCommits();
   state.user = null;
+  state.suitePrefs = null;
   offlineReviewQueue.setUserScope(state.user?.id);
   state.suite = null;
   els.appShell.hidden = true;
@@ -70,18 +72,8 @@ export function renderSuiteSwitcher() {
 }
 
 /** @param {Record<string, any>} [opts] */
-export function wireAuthEvents({ onOpenDomains, onOpenShortcuts } = {}) {
-  els.suiteMenu?.setUtilities([
-    { id: "suite-domains-btn", label: "Manage Domains", icon: "settings", onClick: onOpenDomains },
-    {
-      id: "suite-export-btn",
-      label: "Export JSON",
-      icon: "download",
-      onClick: () => {
-        window.location.href = "/api/export";
-      },
-    },
-  ]);
+export function wireAuthEvents({ onOpenShortcuts } = {}) {
+  els.suiteMenu?.setUtilities([]);
   els.suiteMenu?.addEventListener("tb-shortcuts", () => onOpenShortcuts?.());
   els.suiteMenu?.addEventListener("tb-logout", async () => {
     flushPendingUndoCommits();
@@ -134,6 +126,8 @@ export async function bootstrapApp() {
   offlineReviewQueue.setUserScope(state.user?.id);
   await offlineReviewQueue.claimUnowned(state.user.email);
   state.suite = boot.suite || null;
+  state.suitePrefs = raw.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   state.preferences = raw.preferences || state.preferences;
   state.continueLesson = raw.continue_lesson || null;
   state.dueCount = raw.due_count || 0;

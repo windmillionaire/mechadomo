@@ -1,24 +1,21 @@
+import {
+  getEffectiveTimezone,
+  getTimezoneHeaders,
+  syncTimezoneCookie as syncCoreTimezoneCookie,
+} from "toolbox-ui";
+import { state } from "./state.js";
+
 export function detectClientTimezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch {
-    return "";
-  }
+  return getEffectiveTimezone(state.suitePrefs ?? undefined);
 }
 
 export function syncTimezoneCookie() {
-  const tz = detectClientTimezone();
-  if (!tz) return "";
-  try {
-    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
-  } catch { /* ignore */ }
-  return tz;
+  syncCoreTimezoneCookie(getEffectiveTimezone(state.suitePrefs ?? undefined));
+  return detectClientTimezone();
 }
 
 export function tzHeaders(extra = {}) {
-  const tz = detectClientTimezone();
-  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+  return { ...getTimezoneHeaders(state.suitePrefs ?? undefined), ...extra };
 }
 
 export async function api(path, options = {}) {

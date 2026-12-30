@@ -2,6 +2,7 @@
 
 import {
   commitTransition,
+  openSettingsModal,
   prefersReducedMotion,
   preserveViewportState,
   scrollIntoViewSafe,
@@ -31,7 +32,7 @@ import {
   renderGuidedPrioritiesStep,
   renderGuidedRankStep,
 } from "./guided_steps.js";
-import { renderCalibrationTab, renderDecisionsList, renderSettingsTab } from "./list_calibration.js";
+import { renderCalibrationTab, renderDecisionsList } from "./list_calibration.js";
 import { renderDeepCriteriaStep, renderDeepOptionsStep } from "./options_criteria.js";
 import { renderQuickCompareStep } from "./quick_compare.js";
 import { renderDeepScoreStep } from "./scoring.js";
@@ -67,7 +68,14 @@ export async function applyUrlHash({ resetDefaults = false } = {}) {
   const decId = params.get("id") || "";
   const stepParam = parseInt(params.get("step") || "", 10);
 
-  if (["work", "list", "journal", "settings"].includes(tab)) {
+  if (tab === "settings") {
+    if (!["work", "list", "journal"].includes(state.activeTab)) {
+      setActiveTab("work", { skipHash: true });
+    }
+    openSettingsModal();
+    return;
+  }
+  if (["work", "list", "journal"].includes(tab)) {
     setActiveTab(tab, { skipHash: true });
   }
   if (decId) {
@@ -86,9 +94,14 @@ export async function applyUrlHash({ resetDefaults = false } = {}) {
 // ── Tab Switching ────────────────────────────────────────────────────────────
 
 export function setActiveTab(tabKey, { skipHash = false } = {}) {
-  state.activeTab = tabKey;
+  if (tabKey === "settings") {
+    openSettingsModal();
+    return;
+  }
+  const safeKey = ["work", "list", "journal"].includes(tabKey) ? tabKey : "work";
+  state.activeTab = safeKey;
   for (const btn of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(".tab-btn"))) {
-    const isActive = btn.dataset.tab === tabKey;
+    const isActive = btn.dataset.tab === safeKey;
     btn.classList.toggle("active", isActive);
     btn.setAttribute("aria-selected", String(isActive));
     if (isActive) {
@@ -97,13 +110,12 @@ export function setActiveTab(tabKey, { skipHash = false } = {}) {
   }
   const mainPane = /** @type {HTMLElement | null} */ (document.querySelector(".workspace-main"));
   swapPanel(mainPane, () => {
-    ["work", "list", "journal", "settings"].forEach((k) => {
-      $(`tab-${k}`).hidden = k !== tabKey;
+    ["work", "list", "journal"].forEach((k) => {
+      $(`tab-${k}`).hidden = k !== safeKey;
     });
   });
-  if (tabKey === "list") renderDecisionsList();
-  if (tabKey === "journal") renderCalibrationTab();
-  if (tabKey === "settings") renderSettingsTab();
+  if (safeKey === "list") renderDecisionsList();
+  if (safeKey === "journal") renderCalibrationTab();
   if (!skipHash) syncUrlHash();
 }
 

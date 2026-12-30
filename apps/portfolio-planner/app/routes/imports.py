@@ -28,9 +28,10 @@ from app.routes.deps import (
     get_current_user,
     parse_bool_flag,
     parse_upload_request,
+    request_tz,
     safe_filename,
 )
-from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
+from toolbox_core.tz import today_iso_in_tz
 
 router = APIRouter()
 
@@ -96,7 +97,7 @@ def stage_quick_paste_rows(
     as_of = (
         body.as_of_date[:10]
         if re.match(r"^\d{4}-\d{2}-\d{2}", body.as_of_date or "")
-        else today_iso_in_tz(resolve_request_tz(request))
+        else today_iso_in_tz(request_tz(request, user))
     )
     total_val = round(sum(float(h.get("market_value_usd") or 0.0) for h in staged_holdings), 2)
 
@@ -476,7 +477,7 @@ def _commit_ready_import(
         snap = db.create_snapshot(
             user["id"],
             account_id=target_acc["id"],
-            as_of_date=str(acct_in.get("as_of_date") or today_iso_in_tz(resolve_request_tz(request)))[:10],
+            as_of_date=str(acct_in.get("as_of_date") or today_iso_in_tz(request_tz(request, user)))[:10],
             holdings=holdings_in,
             source_type=imp["source_type"],
             source_filename=imp["filename"],

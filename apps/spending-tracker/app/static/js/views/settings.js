@@ -1,8 +1,8 @@
 import { preserveViewportState, tbIcon } from "toolbox-ui";
-import { fmtUsd } from "../../charts.js";
-import { api, downloadExport } from "../api.js";
+import { api } from "../api.js";
 import { $, confirmAction, formatBadgeLabel, scopeLabel, showToast } from "../dom.js";
 import { actions, state } from "../state.js";
+import { runMatchTransfers } from "./triage.js";
 
 // ── Tab 3/4: Accounts, Imports, Categories, Rules, Portfolio Bridge & Settings
 
@@ -192,12 +192,6 @@ export function renderSettingsTab() {
 
   // Rules table (searchable, sortable, paginated)
   renderRulesManager();
-
-  // Settings form
-  const st = state.overview?.settings || {};
-  $("llc-label-input").value = st.llc_label || "LLC";
-  $("opaque-threshold-input").value = String(st.opaque_threshold_usd ?? 250);
-  $("life-notes-input").value = st.life_notes || "";
 }
 
 export function syncRuleSortHeaders() {
@@ -457,50 +451,11 @@ function _renderRulesManagerBody() {
 }
 
 export function renderPortfolioBridge() {
-  const card = $("portfolio-bridge-card");
-  card.replaceChildren();
-
-  const p = state.portfolio;
-  if (!p || !p.configured) {
-    const div = document.createElement("p");
-    div.className = "muted";
-    div.textContent = "Portfolio Planner bridge is not configured on this server.";
-    card.append(div);
-    actions.renderPortfolioRunwayStrip();
-    return;
-  }
-
-  if (!p.found) {
-    const div = document.createElement("p");
-    div.className = "muted";
-    div.textContent = p.reason || "No Portfolio Planner summary found for your email.";
-    card.append(div);
-    actions.renderPortfolioRunwayStrip();
-    return;
-  }
-
-  const life = p.life_context || {};
-  const box = document.createElement("div");
-  box.className = "callout";
-  const rows = [
-    `Connected (as of ${p.as_of_date || "latest"})${p.is_sample_portfolio ? " · Sample Portfolio" : ""}`,
-    `Investable Portfolio: ${fmtUsd(p.total_investable_usd)} (Core: ${fmtUsd(p.core_investable_usd)} · Legacy: ${fmtUsd(p.legacy_value_usd)})`,
-    `Fixed-Income + Cash Sleeve: ${fmtUsd(p.fixed_income_and_cash_usd)}`,
-    `Combined Net Worth (incl. outside equity): ${fmtUsd(life.combined_net_worth_usd)}`,
-  ];
-  for (const r of rows) {
-    const line = document.createElement("div");
-    line.className = "num";
-    line.textContent = r;
-    box.append(line);
-  }
-  card.append(box);
   actions.renderPortfolioRunwayStrip();
 }
 
 export function wireSettingsEvents() {
-  $("settings-export-json-btn").addEventListener("click", () => downloadExport("json"));
-  $("settings-export-csv-btn").addEventListener("click", () => downloadExport("csv"));
+  $("rules-match-transfers-btn")?.addEventListener("click", runMatchTransfers);
 
   $("reapply-rules-btn").addEventListener("click", async () => {
     const res = await api("/api/rules/reapply", { method: "POST" });
@@ -573,34 +528,7 @@ export function wireSettingsEvents() {
     $("rules-table-wrapper").scrollTop = 0;
   });
 
-  // Settings & Portfolio refresh
-  $("refresh-portfolio-btn").addEventListener("click", async () => {
-    await actions.refreshPortfolioContext();
-    showToast("Portfolio context refreshed.");
-  });
-  $("settings-form").addEventListener("input", () => {
-    $("settings-save-status").textContent = "";
-  });
-  $("settings-form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    try {
-      await api("/api/settings", {
-        method: "PATCH",
-        body: {
-          llc_label: $("llc-label-input").value,
-          opaque_threshold_usd: Number($("opaque-threshold-input").value || 250),
-          life_notes: $("life-notes-input").value,
-        },
-      });
-      $("settings-save-status").textContent = "Saved";
-      showToast("Settings saved.");
-      await actions.refreshAll();
-    } catch (err) {
-      showToast(err.message);
-    }
-  });
-
-  // Demo seed & Clear
+  // Demo seed & Clear sample banner
   const seedDemo = async () => {
     try {
       await api("/api/demo/seed", { method: "POST" });
@@ -611,22 +539,9 @@ export function wireSettingsEvents() {
     }
   };
   $("seed-demo-btn").addEventListener("click", seedDemo);
-  $("settings-seed-demo-btn").addEventListener("click", seedDemo);
   $("clear-sample-btn").addEventListener("click", async () => {
     await api("/api/data/clear", { method: "POST", body: { scope: "sample" } });
     showToast("Sample data cleared.");
-    await actions.refreshAll();
-  });
-  $("clear-all-data-btn").addEventListener("click", async () => {
-    const ok = await confirmAction({
-      title: "Clear ALL workspace data?",
-      body: "This permanently deletes ALL accounts, transactions, imports, and custom merchant rules in your workspace.",
-      confirmLabel: "Clear Everything",
-      danger: true,
-    });
-    if (!ok) return;
-    await api("/api/data/clear", { method: "POST", body: { scope: "all" } });
-    showToast("All workspace data cleared.", { tone: "warm" });
     await actions.refreshAll();
   });
 }

@@ -61,9 +61,9 @@ import {
 import { displayWeightToLb } from "./format.js";
 import { wireModalForms } from "./modals/forms.js";
 import { addAttachedFiles, clearAttachedFiles, drainPendingShares, handleOmniSubmit } from "./omni.js";
-import { disablePushOnThisDevice, enablePushOnThisDevice, loadPushConfig, savePushPreferences } from "./push.js";
+import { disablePushOnThisDevice } from "./push.js";
 import { CM_PER_IN, VALID_DAYS, VALID_TABS, appHooks, state } from "./state.js";
-import { renderLabsTable, setProfileDirty, updateProfileUnitLabels } from "./views/meds_labs.js";
+import { renderLabsTable, setProfileDirty } from "./views/meds_labs.js";
 import { renderTimeline } from "./views/timeline.js";
 import { renderBpChart, renderSleepChart } from "./views/trends.js";
 
@@ -77,6 +77,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
       { keys: ["Ctrl/⌘", ".", "or", "A"], description: "Toggle AI Health Advisor" },
       { keys: ["/"], description: "Focus Quick Omni-Log" },
       { keys: ["1", "–", "5"], description: "Switch section tabs" },
+      { keys: [","], description: "Open Settings" },
       { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
       { keys: ["?"], description: "Toggle shortcuts help" },
     ],
@@ -103,7 +104,7 @@ export function wireSharedShortcuts({ onTabIndex, focusSearch }) {
 
 export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}) {
   const openDoctorDisclosure = tabName === "doctor";
-  const mappedTab = openDoctorDisclosure ? "meds" : tabName;
+  const mappedTab = openDoctorDisclosure ? "meds" : tabName === "profile" ? "settings" : tabName;
   const safeTab = VALID_TABS.includes(mappedTab) ? mappedTab : "today";
   state.activeTab = safeTab;
   let activeBtn = null;
@@ -130,8 +131,6 @@ export function switchTab(tabName, { syncHash = true, replaceHash = false } = {}
     if (state.user) loadDoctorSummary();
   } else if (safeTab === "meds" && state.user && $("doctor-summary-disclosure")?.open) {
     loadDoctorSummary();
-  } else if (safeTab === "settings" && state.user) {
-    loadPushConfig();
   }
 }
 
@@ -151,7 +150,14 @@ export function applyHashStateOnLoadOrChange({ loadData = false } = {}) {
   const daysSel = $("days-select");
   if (daysSel) daysSel.value = String(state.days);
 
-  const nextTab = h.tab === "doctor" ? "doctor" : VALID_TABS.includes(h.tab) ? h.tab : "today";
+  const nextTab =
+    h.tab === "doctor"
+      ? "doctor"
+      : h.tab === "profile"
+        ? "profile"
+        : VALID_TABS.includes(h.tab)
+          ? h.tab
+          : "today";
   switchTab(nextTab, { syncHash: false });
   if (h.checkin === "1") {
     writeHashState({ tab: "today", days: state.days }, { replace: true });
@@ -447,41 +453,16 @@ export function wireEvents() {
     if (state.dashboard) renderSleepChart(state.dashboard);
   });
 
-  // Profile form (unit conversion, dirty guard, timezone detect, exports)
+  // Profile form (biometrics, clinical targets & doctor questions)
   $("profile-form").addEventListener("input", () => setProfileDirty(true));
-  $("profile-form").addEventListener("change", (e) => {
-    if (e.target.id === "prof-units") {
-      const prev = state.profileFormUnits;
-      updateProfileUnitLabels(e.target.value, { convertInputs: true, prevUnits: prev });
-    }
-    setProfileDirty(true);
-  });
-  $("detect-tz-btn")?.addEventListener("click", () => {
-    const tz = detectClientTimezone();
-    if (tz) {
-      $("prof-tz").value = tz;
-      setProfileDirty(true);
-      showToast(`Pinned timezone to ${tz}`, { tone: "info" });
-    } else {
-      showToast("Could not detect browser timezone", { tone: "warm" });
-    }
-  });
-  $("auto-tz-btn")?.addEventListener("click", () => {
-    $("prof-tz").value = "";
-    const tz = detectClientTimezone();
-    $("prof-tz").placeholder = tz ? `Auto (${tz})` : "Auto (device timezone)";
-    setProfileDirty(true);
-    showToast(tz ? `Timezone set to Auto (${tz})` : "Timezone set to Auto (device)", { tone: "info" });
-  });
-  $("export-json-btn")?.addEventListener("click", () => downloadExport("json"));
-  $("export-csv-btn")?.addEventListener("click", () => downloadExport("csv"));
+  $("profile-form").addEventListener("change", () => setProfileDirty(true));
   $("doctor-export-json-btn")?.addEventListener("click", () => downloadExport("json"));
   $("doctor-export-csv-btn")?.addEventListener("click", () => downloadExport("csv"));
 
   $("profile-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const numOrNull = (id) => ($(id).value.trim() ? Number($(id).value) : null);
-    const units = $("prof-units").value || "us";
+    const units = state.suitePrefs?.units || state.profileFormUnits || "us";
     const rawHeight = numOrNull("prof-height");
     const heightIn =
       rawHeight != null ? (units === "metric" ? Number((rawHeight / CM_PER_IN).toFixed(1)) : rawHeight) : null;
@@ -498,19 +479,16 @@ export function wireEvents() {
           age: numOrNull("prof-age"),
           sex: $("prof-sex").value.trim(),
           height_in: heightIn,
-          units,
-          timezone: $("prof-tz").value.trim(),
           target_weight_lb: targetWeightLb,
           target_sleep_hours: numOrNull("prof-target-sleep"),
           target_bp_sys: numOrNull("prof-target-bp"),
           target_bp_dia: numOrNull("prof-target-bp-dia"),
           goals_text: $("prof-goals").value.trim(),
-          health_notes: $("prof-notes").value.trim(),
           doctor_questions: qs,
         }),
       });
       setProfileDirty(false);
-      setText("profile-save-status", "Saved!");
+      setText("profile-save-status", "Saved.");
       showToast("Health profile saved", { tone: "ok" });
       await loadAllData();
     } catch (err) {
@@ -690,18 +668,6 @@ export function wireEvents() {
     const btn = e.target.closest("button[data-energy-val]");
     if (!btn) return;
     logCheckinEnergy(btn.dataset.energyVal);
-  });
-  $("push-enable-btn")?.addEventListener("click", enablePushOnThisDevice);
-  $("push-disable-btn")?.addEventListener("click", () => disablePushOnThisDevice());
-  $("push-test-btn")?.addEventListener("click", () => appHooks.sendTestPushNotification());
-  $("push-prefs-form")?.addEventListener("submit", savePushPreferences);
-  $("push-evening-enabled")?.addEventListener("change", (e) => {
-    const t = $("push-evening-time");
-    if (t) t.disabled = !e.target.checked;
-  });
-  $("push-morning-enabled")?.addEventListener("change", (e) => {
-    const t = $("push-morning-time");
-    if (t) t.disabled = !e.target.checked;
   });
   $("ask-corrs-btn").addEventListener("click", () =>
     openAdvisorWithPrompt(

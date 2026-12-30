@@ -3,7 +3,7 @@ import { diffPlainDays, formatPlainDate, parsePlainDate } from "../dates.js";
 import { apiJson } from "./api.js";
 import { $, confirmAction, fillAttachmentSelect, showToast } from "./dom.js";
 import { createScreenshotExtractor } from "./extractor.js";
-import { setCurrencySelectValue, state } from "./state.js";
+import { getDefaultCurrency, setCurrencySelectValue, state } from "./state.js";
 import { applyScheduleBundle, renderUploads } from "./workspace.js";
 
 const legDialog = $("leg-dialog");
@@ -107,7 +107,7 @@ export function openScheduleDialog(itemOrDefaults = null) {
   $("sched-addr-input").value = scheduleSeedMeta.address || "";
   $("sched-conf-input").value = scheduleSeedMeta.confirmation_code || "";
   $("sched-cost-input").value = scheduleSeedMeta.estimated_cost ?? "";
-  setCurrencySelectValue($("sched-currency-select"), scheduleSeedMeta.currency || "USD");
+  setCurrencySelectValue($("sched-currency-select"), scheduleSeedMeta.currency || getDefaultCurrency());
   $("sched-url-input").value = scheduleSeedMeta.booking_url || "";
   $("sched-notes-input").value = scheduleSeedMeta.notes || "";
   fillAttachmentSelect($("sched-attach-select"), scheduleSeedMeta.attachment_filename || "");
@@ -361,7 +361,7 @@ export function initScheduleDialogs() {
       address: $("sched-addr-input").value.trim(),
       confirmation_code: $("sched-conf-input").value.trim(),
       estimated_cost: costRaw !== "" ? Number(costRaw) : null,
-      currency: $("sched-currency-select").value || "USD",
+      currency: $("sched-currency-select").value || getDefaultCurrency(),
       booking_url: $("sched-url-input").value.trim(),
       attachment_filename: $("sched-attach-select").value,
       notes: $("sched-notes-input").value.trim(),

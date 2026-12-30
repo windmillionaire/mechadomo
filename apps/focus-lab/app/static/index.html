@@ -147,7 +147,7 @@
               <span>Patterns</span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-setup" data-tab="setup" aria-selected="false" tabindex="-1">
-              <span>Settings</span>
+              <span>Customize</span>
               <span id="badge-suggestions" class="tb-count" hidden><span>0</span></span>
             </button>
           </nav>
@@ -560,7 +560,7 @@
           </div>
         </section>
 
-        <!-- TAB 5: SETTINGS -->
+        <!-- TAB 5: CUSTOMIZE -->
         <section id="panel-setup" role="tabpanel" aria-labelledby="tab-setup" class="panel-body" hidden>
           <div class="panel-inner">
             <!-- Customizable Button Bars Card -->
@@ -649,66 +649,20 @@
                   <h2 id="setup-meds-heading">Medications &amp; Supplements</h2>
                   <p class="muted tiny">Shows the Medication bar on Log once added.</p>
                 </div>
-                <button type="button" id="open-add-med-btn" class="btn btn-primary btn-sm">
-                  <tb-icon name="plus" size="sm"></tb-icon>
-                  <span>Add medication</span>
-                </button>
+                <div class="summary-btns">
+                  <button type="button" id="import-health-meds-btn" class="btn btn-secondary btn-sm" hidden>
+                    <span>Import from Health</span>
+                  </button>
+                  <button type="button" id="open-add-med-btn" class="btn btn-primary btn-sm">
+                    <tb-icon name="plus" size="sm"></tb-icon>
+                    <span>Add medication</span>
+                  </button>
+                </div>
               </div>
 
               <div class="stack-sm">
                 <div id="meds-list" class="stack-xs"></div>
               </div>
-            </section>
-
-            <!-- Profile Notes Card -->
-            <section class="card" aria-labelledby="profile-notes-heading">
-              <div class="card-head">
-                <div>
-                  <h2 id="profile-notes-heading">Profile &amp; Advisor Context</h2>
-                  <p class="muted tiny">Shared with AI Advisor and Doctor Summary.</p>
-                </div>
-              </div>
-              <form id="settings-form" class="stack-sm" autocomplete="off">
-                <div class="field-row">
-                  <label for="profile-tz" class="field-label">Timezone</label>
-                  <div class="tz-input-row">
-                    <input
-                      id="profile-tz"
-                      name="timezone"
-                      type="text"
-                      maxlength="64"
-                      placeholder="Auto (device timezone)"
-                      class="tz-input"
-                      autocomplete="off"
-                      data-1p-ignore="true"
-                      data-lpignore="true"
-                      data-bwignore="true"
-                      data-form-type="other"
-                    >
-                    <button type="button" id="profile-tz-auto-btn" class="btn btn-ghost btn-sm" title="Follow your device timezone automatically"><span>Auto</span></button>
-                    <button type="button" id="profile-tz-pin-btn" class="btn btn-secondary btn-sm" title="Pin to current browser timezone"><span>Pin</span></button>
-                  </div>
-                  <small id="profile-tz-hint" class="muted tiny tz-hint-text"></small>
-                </div>
-                <div class="field-row">
-                  <label for="profile-notes" class="visually-hidden">Notes for Advisor and summary</label>
-                  <textarea
-                    id="profile-notes"
-                    name="notes"
-                    rows="3"
-                    maxlength="1000"
-                    placeholder="Schedule, goals, or side effects to note..."
-                    autocomplete="off"
-                    data-1p-ignore="true"
-                    data-lpignore="true"
-                    data-bwignore="true"
-                    data-form-type="other"
-                  ></textarea>
-                </div>
-                <div class="capture-actions">
-                  <button type="submit" class="btn btn-primary btn-sm"><span>Save profile</span></button>
-                </div>
-              </form>
             </section>
 
             <!-- Doctor Summary Link Card -->
@@ -724,19 +678,6 @@
                 </button>
               </div>
             </section>
-
-            <!-- Data Export & Account Card -->
-            <section class="card" aria-labelledby="export-data-heading">
-              <div class="card-head card-head-flush">
-                <div>
-                  <h2 id="export-data-heading">Your Data &amp; Account</h2>
-                </div>
-                <div class="summary-btns">
-                  <button type="button" id="export-csv-btn" class="btn btn-secondary btn-sm"><span>Export CSV</span></button>
-                  <button type="button" id="export-json-btn" class="btn btn-secondary btn-sm"><span>Export JSON</span></button>
-                </div>
-              </div>
-            </section>
           </div>
         </section>
 
@@ -746,7 +687,7 @@
             <div class="subview-back-bar no-print">
               <button type="button" id="doctor-back-btn" class="btn btn-ghost btn-sm">
                 <tb-icon name="arrow-left" size="sm"></tb-icon>
-                <span>Back to Settings</span>
+                <span>Back to Customize</span>
               </button>
               <select id="doctor-days-select" class="select-sm window-days-mirror" aria-label="Doctor summary timeframe">
                 <option value="14">14 Days</option>
@@ -1340,6 +1281,7 @@
     </form>
   </dialog>
 
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 
   <script type="module" src="/static/app.js"></script>

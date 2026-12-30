@@ -95,6 +95,14 @@ class UsersMixin(BaseDatabase):
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return dict(row) if row else None
 
+    def get_user_by_email(self, email: str) -> dict[str, Any] | None:
+        norm_email = str(email or "").strip().lower()
+        if not norm_email:
+            return None
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
+            return dict(row) if row else None
+
     def get_profile(self, user_id: str) -> dict[str, Any]:
         now = utc_now()
         with self.connect() as conn:

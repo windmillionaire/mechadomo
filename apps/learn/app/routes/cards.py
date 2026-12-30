@@ -9,9 +9,18 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import ValidationError
 
 from app import learn_ai
-from app.routes.deps import check_usage_caps, get_db, get_settings, parse_card_draft_form, require_user
+from app.routes.deps import (
+    check_usage_caps,
+    get_db,
+    get_settings,
+    get_suite_prefs_db,
+    parse_card_draft_form,
+    require_user,
+)
 from app.routes.schemas import CardCreateRequest, CardDraftRequest, CardPatchRequest, ReviewGradeRequest
 from toolbox_core.gemini_extract import ExtractionError
+from toolbox_core.preferences import effective_suite_tz
+from toolbox_core.tz import resolve_request_tz
 
 router = APIRouter()
 
@@ -201,11 +210,14 @@ def api_review_queue(
     user: dict[str, Any] = Depends(require_user),
 ) -> dict[str, Any]:
     db = get_db(request)
+    suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
+    tz_name = resolve_request_tz(request, suite_tz=suite_tz)
     return db.get_due_queue(
         user["id"],
         domain_key=domain_key,
         limit=limit,
         include_upcoming=include_upcoming,
+        tz_name=tz_name,
     )
 
 

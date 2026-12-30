@@ -118,9 +118,26 @@ function buildWrapupRow(ev) {
   return row;
 }
 
+function formatRadiusMiles(miles) {
+  const num = Number(miles);
+  const clean = Number.isFinite(num) && num >= 0.5 && num <= 50 ? num : 5;
+  const label = Number.isInteger(clean) ? String(clean) : String(Number(clean.toFixed(1)));
+  return { num: clean, label, unit: clean === 1 ? "mile" : "miles", titleUnit: clean === 1 ? "Mile" : "Miles" };
+}
+
 export function renderNowTab() {
   const data = state.nowData;
   if (!data) return;
+
+  const radius = formatRadiusMiles(state.nearMe.radiusMiles);
+  const promptText = $("now-location-prompt-text");
+  if (promptText) {
+    promptText.textContent = `Share your location to show saved places within ${radius.label} ${radius.unit} (checked locally, no external calls).`;
+  }
+  const nearHeading = $("now-nearby-heading");
+  if (nearHeading) {
+    nearHeading.textContent = `Within ${radius.label} ${radius.titleUnit}`;
+  }
 
   const counts = data.counts || {};
   const pWant = counts.places_want || 0;
@@ -162,7 +179,7 @@ export function renderNowTab() {
     if (!nearPlaces.length) {
       const empty = document.createElement("div");
       empty.className = "empty-state";
-      empty.textContent = "No saved places within 5 miles.";
+      empty.textContent = `No saved places within ${radius.label} ${radius.unit}.`;
       nearList.append(empty);
     } else {
       for (const p of nearPlaces) {

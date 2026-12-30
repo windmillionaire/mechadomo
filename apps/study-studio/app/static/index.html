@@ -519,7 +519,7 @@
         </label>
         <label class="field" for="test-focus-input">
           <span>Focus / notes (optional)</span>
-          <input id="test-focus-input" name="focus" type="text" maxlength="300" placeholder="e.g. Chapter 4, missed concepts" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+          <input id="test-focus-input" name="focus" type="text" maxlength="300" placeholder="e.g. Chapter 4, missed items" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
         </label>
       </div>
       <div class="tb-dialog-foot">
@@ -532,35 +532,11 @@
     </form>
   </dialog>
 
-  <!-- Native Admin Usage Dialog -->
-  <dialog id="usage-dialog" class="tb-dialog tb-dialog-lg" closedby="any" aria-labelledby="usage-dialog-title">
-    <div class="tb-dialog-shell">
-      <div class="tb-dialog-head">
-        <h2 id="usage-dialog-title" class="tb-dialog-title">Monthly Usage</h2>
-        <div class="usage-toolbar">
-          <label class="inline-control" for="usage-month-select">
-            <span class="control-label">Month</span>
-            <select id="usage-month-select"></select>
-          </label>
-          <a id="usage-export-csv-btn" class="btn btn-ghost btn-sm" href="/api/usage/export" download><span>Export CSV</span></a>
-          <button id="usage-dialog-close" type="button" class="btn-icon" aria-label="Close monthly usage">
-            <tb-icon name="close"></tb-icon>
-          </button>
-        </div>
-      </div>
-      <div class="tb-dialog-body">
-        <div id="usage-table-wrap" class="usage-table-wrap"></div>
-      </div>
-      <div class="tb-dialog-foot">
-        <form method="dialog" autocomplete="off">
-          <button type="submit" value="close" class="btn btn-primary"><span>Close</span></button>
-        </form>
-      </div>
-    </div>
-  </dialog>
-
   <!-- Native Keyboard Shortcuts Dialog (populated by toolbox-ui initShortcutsDialog) -->
   <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-dialog-title"></dialog>
+
+  <!-- Unified Settings Modal -->
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
 
   <!-- Shared D8-A Toast Host -->
   <tb-toast-host id="toast-host"></tb-toast-host>

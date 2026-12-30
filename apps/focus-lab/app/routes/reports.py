@@ -27,7 +27,7 @@ def get_prescriber_summary(
     rt = get_runtime(request)
     uid = user["id"]
     profile = rt.db.get_profile(uid)
-    tz = user_tz(rt, request, uid, profile)
+    tz = user_tz(rt, request, uid, profile, user=user)
     today_str = validate_date(today, fallback=today_iso_in_tz(tz))
     since = (date.fromisoformat(today_str) - timedelta(days=max(60, window_days))).isoformat()
     daily_logs = rt.db.list_daily_logs(uid, since_date=since, limit=120)
@@ -77,7 +77,7 @@ def export_user_data(
     if fmt not in {"json", "csv"}:
         raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json' or 'csv'.")
 
-    tz = user_tz(rt, request, uid)
+    tz = user_tz(rt, request, uid, user=user)
     today_local = today_iso_in_tz(tz)
     pulses = rt.db.list_pulses(uid, limit=10000)
 

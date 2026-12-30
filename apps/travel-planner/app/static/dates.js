@@ -2,6 +2,13 @@
  * when available and pure integer (year, month, day) fallback so trip dates never drift across timezones.
  */
 
+import {
+  getEffectiveTimezone,
+  getTimezoneHeaders,
+  initToolboxTimezone,
+  syncTimezoneCookie as coreSyncTimezoneCookie,
+} from "toolbox-ui";
+
 const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -16,31 +23,21 @@ export function parsePlainDate(iso) {
   return { year, month, day, iso: s };
 }
 
-export function detectClientTimezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch {
-    return "";
-  }
+export function detectClientTimezone(suitePrefs) {
+  return getEffectiveTimezone(suitePrefs);
 }
 
-export function syncTimezoneCookie() {
-  const tz = detectClientTimezone();
-  if (!tz) return "";
-  try {
-    const sec = typeof window !== "undefined" && window.location?.protocol === "https:" ? "; Secure" : "";
-    if (typeof document !== "undefined") {
-      document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
-    }
-  } catch {
-    // ignore cookie restrictions
+export function syncTimezoneCookie(suitePrefs) {
+  if (suitePrefs !== undefined) {
+    return initToolboxTimezone(suitePrefs);
   }
+  const tz = getEffectiveTimezone();
+  coreSyncTimezoneCookie(tz);
   return tz;
 }
 
-export function tzHeaders(extra = {}) {
-  const tz = detectClientTimezone();
-  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+export function tzHeaders(extra = {}, suitePrefs = undefined) {
+  return { ...getTimezoneHeaders(suitePrefs), ...extra };
 }
 
 export function todayPlainDateInTz(tzName) {

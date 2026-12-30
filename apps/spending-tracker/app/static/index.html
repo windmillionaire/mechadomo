@@ -79,7 +79,7 @@
         <div class="advisor-header">
           <div class="advisor-header-title">
             <strong class="advisor-title-text">AI Finance Advisor</strong>
-            <div id="advisor-subhead" class="muted advisor-subhead-text">Sandboxed agy · Spending + Portfolio context</div>
+            <div id="advisor-subhead" class="muted advisor-subhead-text">Spending + Portfolio context</div>
           </div>
           <div class="advisor-header-actions">
             <button type="button" id="chat-reset-btn" class="btn btn-sm">
@@ -157,7 +157,7 @@
               <span id="badge-triage" class="tb-count tb-count-accent" hidden><span>0</span></span>
             </button>
             <button type="button" class="tab-btn" role="tab" id="tab-settings" data-tab="settings" aria-selected="false">
-              <span>Settings</span>
+              <span>Rules &amp; Categories</span>
             </button>
           </nav>
         </div>
@@ -572,51 +572,8 @@
           </div>
         </section>
 
-        <!-- TAB 4: SETTINGS -->
+        <!-- TAB 4: RULES & CATEGORIES -->
         <section id="panel-settings" role="tabpanel" aria-labelledby="tab-settings" class="panel-body" hidden>
-
-          <!-- Portfolio Bridge & Life Notes -->
-          <div class="two-col-grid">
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2>Portfolio Planner Context Bridge</h2>
-                  <p class="muted">Read-only summary shared with the AI Advisor</p>
-                </div>
-                <button type="button" id="refresh-portfolio-btn" class="btn btn-sm"><span>Refresh</span></button>
-              </div>
-              <div id="portfolio-bridge-card"></div>
-            </div>
-
-            <div class="card">
-              <div class="card-header">
-                <div>
-                  <h2>Life &amp; Planning Notes + Triage</h2>
-                  <p class="muted">Context included in AI Advisor conversations</p>
-                </div>
-              </div>
-              <form id="settings-form" class="stack-form" autocomplete="off">
-                <div class="two-col-grid">
-                  <label class="field">
-                    <span>Business / LLC Display Name</span>
-                    <input id="llc-label-input" type="text" maxlength="40" value="LLC" placeholder="e.g. LLC or project name" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  </label>
-                  <label class="field">
-                    <span>Opaque Triage Threshold (≥ USD)</span>
-                    <input id="opaque-threshold-input" type="number" min="0" step="25" value="250" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
-                  </label>
-                </div>
-                <label class="field">
-                  <span>Life &amp; Planning Notes</span>
-                  <textarea id="life-notes-input" rows="5" placeholder="Business run rate, major plans, tax bracket…" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other"></textarea>
-                </label>
-                <div class="row-between">
-                  <span id="settings-save-status" class="muted" style="font-size:0.82rem;"></span>
-                  <button type="submit" class="btn btn-primary btn-sm"><span>Save Settings</span></button>
-                </div>
-              </form>
-            </div>
-          </div>
 
           <!-- Categories -->
           <div class="card">
@@ -632,7 +589,7 @@
             <div id="categories-manager-list" class="cat-chip-grid"></div>
           </div>
 
-          <!-- Merchant Rules (searchable, sortable, paginated) -->
+          <!-- Merchant Rules & Transfer Matching -->
           <div class="card">
             <div class="card-header">
               <div>
@@ -643,6 +600,7 @@
                 <p class="muted">Applied automatically on every future CSV upload</p>
               </div>
               <div class="row-inline">
+                <button type="button" id="rules-match-transfers-btn" class="btn btn-sm"><span>Match Transfers</span></button>
                 <button type="button" id="reapply-rules-btn" class="btn btn-sm"><span>Re-apply</span></button>
                 <button type="button" id="open-add-rule-btn" class="btn btn-primary btn-sm">
                   <tb-icon name="plus" size="sm"></tb-icon>
@@ -652,7 +610,7 @@
             </div>
 
             <div class="filter-bar">
-              <input id="rules-search" type="search" placeholder="Search pattern, name, category…" aria-label="Search merchant rules" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+              <input id="rules-search" type="search" placeholder="Search rules…" aria-label="Search merchant rules" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
               <select id="rules-scope-filter" class="select-sm" aria-label="Filter rules by scope">
                 <option value="">All Scopes</option>
                 <option value="personal">Personal</option>
@@ -709,34 +667,6 @@
                 <button type="button" id="rules-prev-btn" class="btn btn-sm"><span>Prev</span></button>
                 <span id="rules-page-num" class="muted num"></span>
                 <button type="button" id="rules-next-btn" class="btn btn-sm"><span>Next</span></button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Exports & Reports -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>Exports &amp; Reports</h2>
-              </div>
-              <div class="row-inline">
-                <button type="button" id="overview-export-tax-btn" class="btn btn-sm"><span>Tax Summary CSV</span></button>
-                <button type="button" id="overview-print-btn" class="btn btn-sm"><span>Print Summary</span></button>
-                <button type="button" id="settings-export-csv-btn" class="btn btn-sm"><span>Export Transactions (CSV)</span></button>
-                <button type="button" id="settings-export-json-btn" class="btn btn-sm"><span>Export All (JSON)</span></button>
-              </div>
-            </div>
-          </div>
-
-          <!-- Workspace Data Utilities -->
-          <div class="card">
-            <div class="card-header">
-              <div>
-                <h2>Workspace Utilities</h2>
-              </div>
-              <div class="row-inline">
-                <button type="button" id="settings-seed-demo-btn" class="btn btn-sm"><span>Load Sample Data</span></button>
-                <button type="button" id="clear-all-data-btn" class="btn btn-danger-ghost btn-sm"><span>Clear All Data</span></button>
               </div>
             </div>
           </div>
@@ -1079,6 +1009,7 @@
     </form>
   </dialog>
 
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
   <tb-toast-host id="toast-host"></tb-toast-host>
 
   <script id="boot-config" type="application/json">__BOOT_CONFIG_JSON__</script>

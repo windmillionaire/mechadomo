@@ -153,6 +153,18 @@ for (const entry of ENTRYPOINTS) {
         );
         const currentTile = suiteMenu.querySelector('.suite-tile[aria-current="page"]');
         assert.ok(currentTile || tiles.length >= 2, `${entry.key}: suite menu tiles rendered`);
+        if (entry.kind === "app") {
+          const settingsBtn = suiteMenu.querySelector("#suite-settings-btn");
+          assert.ok(settingsBtn, `${entry.key}: <tb-suite-menu> must render canonical #suite-settings-btn`);
+          const settingsModal = env.document.querySelector("tb-settings-modal");
+          assert.ok(settingsModal, `${entry.key}: missing <tb-settings-modal> in DOM`);
+          settingsBtn.click();
+          await env.settle(4, { flushShortTimers: false });
+          const dlg = settingsModal.querySelector("dialog#tb-settings-dialog");
+          assert.ok(dlg && dlg.open, `${entry.key}: clicking Settings must open #tb-settings-dialog`);
+          dlg.close();
+          await env.settle(2, { flushShortTimers: false });
+        }
       }
 
       if (entry.key === "portal-index") {

@@ -32,6 +32,7 @@ from app.routes.deps import (
     get_db,
     get_runner,
     get_settings,
+    load_user_ai_prefs,
     resolve_model,
 )
 from app.routes.schemas import (
@@ -82,7 +83,7 @@ async def generate_practice_test(
     artifact_signer = get_artifact_signer(request)
     agent_runner = get_runner(request)
 
-    def _prepare_generate() -> tuple[dict[str, Any], Path, str, int, Path, str, str, str, str]:
+    def _prepare_generate() -> tuple[dict[str, Any], Path, str, int, Path, str, str, str, str, str]:
         topic = db.get_topic(topic_id, user["id"])
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
@@ -92,7 +93,8 @@ async def generate_practice_test(
         check_member_budget(cfg, db, user)
 
         question_count = max(3, min(15, int(body.question_count or 5)))
-        model = resolve_model(cfg, user, body.model, topic["model"], "test_generate")
+        ai_tier, user_suite_notes = load_user_ai_prefs(request, user)
+        model = resolve_model(cfg, user, body.model, topic["model"], "test_generate", tier=ai_tier)
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
         topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
@@ -126,7 +128,18 @@ async def generate_practice_test(
             prior_slugs=prior_slugs,
             upload_filenames=upload_filenames,
         )
-        return topic, topic_dir, slug, test_number, test_dir, display_prompt, effective_prompt, model, effort
+        return (
+            topic,
+            topic_dir,
+            slug,
+            test_number,
+            test_dir,
+            display_prompt,
+            effective_prompt,
+            model,
+            effort,
+            user_suite_notes,
+        )
 
     (
         topic,
@@ -138,6 +151,7 @@ async def generate_practice_test(
         effective_prompt,
         model,
         effort,
+        user_suite_notes,
     ) = await asyncio.to_thread(_prepare_generate)
 
     def _finalize() -> str | None:
@@ -162,6 +176,7 @@ async def generate_practice_test(
         model=model,
         effort=effort,
         on_complete=_finalize,
+        user_suite_notes=user_suite_notes,
     )
 
 
@@ -228,7 +243,7 @@ async def submit_practice_test(
     if not is_valid_practice_test_slug(slug):
         raise HTTPException(status_code=400, detail="Invalid practice test identifier.")
 
-    def _prepare_submit() -> tuple[dict[str, Any], Path, list[str], str, str, str, str]:
+    def _prepare_submit() -> tuple[dict[str, Any], Path, list[str], str, str, str, str, str]:
         topic = db.get_topic(topic_id, user["id"])
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
@@ -237,7 +252,8 @@ async def submit_practice_test(
 
         check_member_budget(cfg, db, user)
 
-        model = resolve_model(cfg, user, body.model, topic["model"], "test_grade")
+        ai_tier, user_suite_notes = load_user_ai_prefs(request, user)
+        model = resolve_model(cfg, user, body.model, topic["model"], "test_grade", tier=ai_tier)
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
         topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
@@ -289,11 +305,27 @@ async def submit_practice_test(
             attached_photos=attached_photos,
             is_retry=body.retry,
         )
-        return topic, topic_dir, attached_photos, display_prompt, effective_prompt, model, effort
+        return (
+            topic,
+            topic_dir,
+            attached_photos,
+            display_prompt,
+            effective_prompt,
+            model,
+            effort,
+            user_suite_notes,
+        )
 
-    topic, topic_dir, attached_photos, display_prompt, effective_prompt, model, effort = await asyncio.to_thread(
-        _prepare_submit
-    )
+    (
+        topic,
+        topic_dir,
+        attached_photos,
+        display_prompt,
+        effective_prompt,
+        model,
+        effort,
+        user_suite_notes,
+    ) = await asyncio.to_thread(_prepare_submit)
 
     def _finalize() -> str | None:
         meta = finalize_graded_test(topic_dir, slug)
@@ -313,4 +345,5 @@ async def submit_practice_test(
         model=model,
         effort=effort,
         on_complete=_finalize,
+        user_suite_notes=user_suite_notes,
     )

@@ -24,6 +24,7 @@ from app.parsers import now_in_tz
 from toolbox_core.auth import DEFAULT_SESSION_MAX_AGE, TokenSigner, is_dev_bypass_allowed
 from toolbox_core.config import check_usage_budget, touch_activity
 from toolbox_core.gemini_extract import resolve_media_mime
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import parse_multipart_or_json
@@ -46,6 +47,11 @@ def get_settings(request: Request) -> Settings:
 
 def get_db(request: Request) -> Database:
     return request.app.state.db
+
+
+def get_suite_prefs_db(request: Request) -> SuitePrefsDB | None:
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    return prefs_db if isinstance(prefs_db, SuitePrefsDB) else None
 
 
 def get_runner(request: Request) -> Any:
@@ -100,9 +106,54 @@ def touch_app_activity(settings: Settings) -> None:
     touch_activity(settings.activity_touch_path, data_dir=settings.data_dir)
 
 
-def user_tz(request: Request, db: Database, uid: str, profile: dict[str, Any] | None = None) -> str:
+def _user_email_for_uid(db: Database, uid: str, user: dict[str, Any] | None = None) -> str:
+    if isinstance(user, dict) and user.get("email"):
+        return str(user["email"]).strip().lower()
+    row = db.get_user(uid)
+    return str(row.get("email") or "").strip().lower() if row else ""
+
+
+def get_effective_profile(
+    request: Request,
+    db: Database,
+    uid: str,
+    *,
+    user: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Return user profile synced with cross-app ``suite_prefs.units`` when suite prefs are newer."""
+    prof = db.get_profile(uid)
+    prefs_db = get_suite_prefs_db(request)
+    if prefs_db is None:
+        return prof
+    email = _user_email_for_uid(db, uid, user=user)
+    if not email:
+        return prof
+    sp = prefs_db.get_prefs(email)
+    sp_updated = str(sp.get("updated_at") or "")
+    prof_updated = str(prof.get("updated_at") or "")
+    sp_units = str(sp.get("units") or "").strip().lower()
+    if sp_updated and sp_units in {"us", "metric"} and (not prof_updated or sp_updated > prof_updated):
+        if prof.get("units") != sp_units:
+            prof = {**prof, "units": sp_units}
+    return prof
+
+
+def user_tz(
+    request: Request,
+    db: Database,
+    uid: str,
+    profile: dict[str, Any] | None = None,
+    *,
+    user: dict[str, Any] | None = None,
+) -> str:
     prof = profile if profile is not None else db.get_profile(uid)
-    return resolve_request_tz(request, pinned_tz=prof.get("timezone"))
+    suite_tz: str | None = None
+    prefs_db = get_suite_prefs_db(request)
+    if prefs_db is not None:
+        email = _user_email_for_uid(db, uid, user=user)
+        if email:
+            suite_tz = effective_suite_tz(prefs_db.get_prefs(email))
+    return resolve_request_tz(request, pinned_tz=prof.get("timezone"), suite_tz=suite_tz)
 
 
 def parse_bool_flag(raw: Any, default: bool = False) -> bool:

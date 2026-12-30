@@ -42,17 +42,19 @@ def resolve_request_tz(
     *,
     explicit_tz: str | None = None,
     pinned_tz: str | None = None,
+    suite_tz: str | None = None,
     fallback_tz: str | None = None,
     default_tz: str = DEFAULT_TZ,
 ) -> str:
     """Resolve effective IANA timezone for an incoming request.
 
-    Priority: ``explicit_tz`` -> ``pinned_tz`` -> ``X-Timezone`` header ->
-    ``toolbox_tz`` cookie -> ``fallback_tz`` -> ``default_tz`` -> ``UTC``.
+    Priority: ``explicit_tz`` -> ``pinned_tz`` -> ``suite_tz`` -> ``X-Timezone``
+    header -> ``toolbox_tz`` cookie -> ``fallback_tz`` -> ``default_tz`` -> ``UTC``.
     """
     candidates = (
         explicit_tz,
         pinned_tz,
+        suite_tz,
         request.headers.get(TZ_HEADER) if request is not None else None,
         request.cookies.get(TZ_COOKIE) if request is not None else None,
         fallback_tz,

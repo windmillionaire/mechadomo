@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from toolbox_core.tz import today_iso_in_tz
 from toolbox_core.url_safe import sanitize_http_url
 
 from app.config import Settings
@@ -16,7 +17,7 @@ from app.places_verify import (
     search_nearby_visitable_places,
     verify_place_candidate,
 )
-from app.routes.deps import get_current_user, get_db, get_settings, resolve_main_hook
+from app.routes.deps import get_current_user, get_db, get_settings, resolve_main_hook, resolve_radar_tz
 from app.routes.schemas import PlaceCreateRequest, PlaceUpdateRequest, PlaceVisitCreateRequest
 
 router = APIRouter()
@@ -361,15 +362,17 @@ def api_verify_place(
 
 @router.post("/api/places/{place_id}/visits")
 def api_add_place_visit(
+    request: Request,
     place_id: str,
     body: PlaceVisitCreateRequest,
     user: dict[str, Any] = Depends(get_current_user),
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
+    visited_on = body.visited_on.strip() or today_iso_in_tz(resolve_radar_tz(request, user))
     res = db.add_place_visit(
         user["email"],
         place_id,
-        visited_on=body.visited_on,
+        visited_on=visited_on,
         notes=body.notes,
         rating=body.rating,
     )

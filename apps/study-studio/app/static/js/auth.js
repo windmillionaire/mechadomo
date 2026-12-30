@@ -4,9 +4,8 @@ import {
   flushPendingUndoCommits,
   initGoogleSignIn,
   initShortcutsDialog,
-  openDialog,
+  initToolboxTimezone,
   purgeOnSignOut,
-  tbIcon,
 } from "toolbox-ui";
 import { api } from "./api.js";
 import {
@@ -42,6 +41,7 @@ export function initShortcuts() {
       { keys: ["Enter"], description: "Send message" },
       { keys: ["Shift", "Enter"], description: "New line in message" },
       { keys: ["Esc"], description: "Close drawer or exit full screen" },
+      { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
     ],
   });
@@ -185,150 +185,9 @@ export async function handleLogout() {
   } catch { /* ignore */ }
   await purgeOnSignOut({ dataCachePrefix: "study-data-" });
   state.user = null;
+  state.suitePrefs = null;
   window.Sentry?.setUser(null);
   showAuthView();
-}
-
-export async function openUsageDialog(selectedMonth = "") {
-  setDrawerOpen(false);
-  els.usageTableWrap.textContent = "Loading monthly usage…";
-  openDialog(els.usageDialog, { initialFocus: '#usage-dialog button[value="close"]' });
-  try {
-    const query = selectedMonth ? `?month=${encodeURIComponent(selectedMonth)}` : "";
-    const data = await api(`/api/usage/summary${query}`);
-    const activeMonth = data.month || selectedMonth || "";
-    const months = Array.isArray(data.available_months) && data.available_months.length
-      ? data.available_months
-      : (activeMonth ? [activeMonth] : []);
-    if (els.usageMonthSelect) {
-      els.usageMonthSelect.replaceChildren();
-      for (const m of months) {
-        const opt = document.createElement("option");
-        opt.value = m;
-        opt.textContent = m;
-        els.usageMonthSelect.append(opt);
-      }
-      if (activeMonth) els.usageMonthSelect.value = activeMonth;
-    }
-    if (els.usageExportCsvBtn) {
-      els.usageExportCsvBtn.href = activeMonth
-        ? `/api/usage/export?month=${encodeURIComponent(activeMonth)}`
-        : "/api/usage/export";
-    }
-    const scroller = document.createElement("div");
-    scroller.className = "tb-table-wrapper stackable";
-    scroller.tabIndex = 0;
-    scroller.setAttribute("role", "region");
-    scroller.setAttribute("aria-labelledby", "usage-dialog-title");
-
-    const table = document.createElement("table");
-    const columns = [
-      { label: "User", num: false },
-      { label: "Role", num: false },
-      { label: "Turns", num: true },
-      { label: "Input", num: true },
-      { label: "Output", num: true },
-      { label: "Cached", num: true },
-      { label: "Est. Cost", num: true },
-    ];
-    const thead = document.createElement("thead");
-    const headRow = document.createElement("tr");
-    for (const col of columns) {
-      const th = document.createElement("th");
-      th.scope = "col";
-      if (col.num) th.className = "num";
-      th.textContent = col.label;
-      headRow.append(th);
-    }
-    thead.append(headRow);
-    table.append(thead);
-
-    const tbody = document.createElement("tbody");
-    const adminUsesAntigravity = (boot.adminAuthMode || "antigravity") !== "api_key";
-    for (const u of data.users) {
-      const tr = document.createElement("tr");
-      const markAdmin = adminUsesAntigravity && u.role === "admin";
-      const costStr = `$${Number(u.estimated_cost_usd || 0).toFixed(2)}${markAdmin ? "*" : ""}`;
-      const roleText = u.role ? u.role[0].toUpperCase() + u.role.slice(1) : "";
-      const vals = [
-        u.email,
-        roleText,
-        String(u.turns || 0),
-        (u.input_tokens || 0).toLocaleString(),
-        (u.output_tokens || 0).toLocaleString(),
-        (u.cache_read_tokens || 0).toLocaleString(),
-        costStr,
-      ];
-      vals.forEach((val, idx) => {
-        const td = document.createElement("td");
-        td.dataset.label = columns[idx].label;
-        if (columns[idx].num) td.className = "num";
-        if (idx === 1) {
-          const pill = document.createElement("span");
-          pill.className = u.role === "admin" ? "badge badge-accent" : "badge";
-          pill.textContent = val;
-          td.append(pill);
-        } else {
-          td.textContent = val;
-        }
-        tr.append(td);
-      });
-      tbody.append(tr);
-    }
-    table.append(tbody);
-    scroller.append(table);
-    const note = document.createElement("p");
-    note.className = "usage-footnote";
-    note.textContent = adminUsesAntigravity
-      ? "* Estimated at paid Gemini API rates (admin turns use your Antigravity subscription)."
-      : "Estimated at paid Gemini API rates (all roles use GEMINI_API_KEY).";
-    const lim = data.limits || {};
-    const appUse = data.app_api_usage || {};
-    const limBits = [];
-    if (appUse.estimated_cost_usd !== undefined) {
-      limBits.push(`Member API spend: $${Number(appUse.estimated_cost_usd).toFixed(2)}`);
-    }
-    if (lim.app_monthly_usd_limit > 0) limBits.push(`App cap: $${Number(lim.app_monthly_usd_limit).toFixed(2)}/mo`);
-    if (lim.member_monthly_usd_limit > 0) limBits.push(`Per-member cap: $${Number(lim.member_monthly_usd_limit).toFixed(2)}/mo`);
-    if (lim.member_monthly_token_limit > 0) limBits.push(`Per-member tokens: ${Number(lim.member_monthly_token_limit).toLocaleString()}/mo`);
-    if (lim.app_monthly_token_limit > 0) limBits.push(`App tokens: ${Number(lim.app_monthly_token_limit).toLocaleString()}/mo`);
-    const limLine = document.createElement("p");
-    limLine.className = "usage-footnote";
-    limLine.style.margin = "0";
-    const prefixText = limBits.length ? `${limBits.join(" · ")} (` : "No monthly API caps set (";
-    limLine.append(document.createTextNode(prefixText));
-    if (state.wakeOrigin) {
-      const adminLink = document.createElement("a");
-      adminLink.className = "inline-icon-link";
-      adminLink.href = `${state.wakeOrigin}/admin`;
-      adminLink.target = "_blank";
-      adminLink.rel = "noopener noreferrer";
-      const admLbl = document.createElement("span");
-      admLbl.textContent = "Manage limits in Wake Hub Admin";
-      adminLink.append(admLbl, tbIcon("external", "sm"));
-      limLine.append(adminLink);
-    } else {
-      limLine.append(document.createTextNode("configure limits in .env or allowlist JSON"));
-    }
-    limLine.append(document.createTextNode(")."));
-    els.usageTableWrap.replaceChildren(limLine, scroller, note);
-  } catch (err) {
-    const errP = document.createElement("p");
-    errP.className = "error-banner";
-    errP.textContent = err.message || "Failed to load usage.";
-    els.usageTableWrap.replaceChildren(errP);
-    if (window.Sentry?.captureException) window.Sentry.captureException(err);
-  }
-}
-
-export function initUsageDialog() {
-  els.usageDialogClose?.addEventListener("click", () => closeDialog(els.usageDialog, "close"));
-  els.usageMonthSelect?.addEventListener("change", () => {
-    openUsageDialog(els.usageMonthSelect.value);
-  });
-  els.usageDialog?.addEventListener("close", () => {
-    els.usageDialog.returnValue = "";
-  });
 }
 
 export async function bootAuthenticated() {
@@ -338,6 +197,8 @@ export async function bootAuthenticated() {
   }
   const me = bootRes.raw;
   state.user = me.user;
+  state.suitePrefs = me.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   state.usage = me.usage || null;
   state.limits = me.limits || null;
   state.monthlyLimit = me.monthly_limit || 0;
@@ -352,13 +213,7 @@ export async function bootAuthenticated() {
   };
   const rawWake = String(suite.wake_origin ?? "").trim().replace(/\/+$/, "");
   state.wakeOrigin = /^https?:\/\//i.test(rawWake) ? rawWake : "";
-  const isAdmin = me.user.role === "admin";
-  // Must call setUtilities() BEFORE setSuite() because setUtilities recreates the internal menu controller
-  els.suiteMenu?.setUtilities?.(
-    isAdmin
-      ? [{ id: "admin-usage-btn", label: "Usage", icon: "info", onClick: () => openUsageDialog("") }]
-      : [],
-  );
+  els.suiteMenu?.setUtilities?.([]);
   els.suiteMenu?.setSuite?.(suite, me.user);
   renderModelOptions(me.available_models, state.defaultModel);
   renderLevelOptions(me.available_levels, state.defaultLevel);

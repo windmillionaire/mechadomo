@@ -4,10 +4,11 @@ import {
   confirmDialog,
   createAdvisorController,
   fetchBootstrap,
+  getTimezoneHeaders,
   initAdvisorDrawer,
   initPaneResizer,
 } from "toolbox-ui";
-import { $, detectClientTimezone } from "./dom.js";
+import { $ } from "./dom.js";
 import { PROPOSAL_FENCE, actions, refs, state } from "./state.js";
 
 /** @type {ReturnType<typeof createAdvisorController> | null} */
@@ -112,10 +113,7 @@ export function initAdvisorControllers() {
       active_tab: state.activeTab,
       ...(state.profile?.id ? { profile_id: state.profile.id } : {}),
     }),
-    getHeaders: () => {
-      const tz = detectClientTimezone();
-      return tz ? { "X-Timezone": tz } : {};
-    },
+    getHeaders: () => getTimezoneHeaders(state.suitePrefs ?? undefined),
     quickPromptSelector: "[data-quick-prompt]",
     confirmDeleteThread: () =>
       confirmDialog({

@@ -93,8 +93,88 @@ export function makeBootData(appKey, appName) {
   };
 }
 
+export function makeSuitePrefs() {
+  return {
+    timezone_mode: "auto",
+    timezone: "",
+    units: "us",
+    default_currency: "USD",
+    home_city: "San Francisco",
+    home_area: "Mission",
+    ai_tier: "auto",
+    suite_ai_notes: "",
+    reminder_morning_time: "08:30",
+    reminder_evening_time: "20:30",
+    quiet_hours_start: "",
+    quiet_hours_end: "",
+    finance_defaults: {
+      filing_status: "",
+      marginal_tax_rate_pct: null,
+      ltcg_rate_pct: null,
+      stcg_rate_pct: null,
+      synced_from: "",
+      synced_at: "",
+    },
+    version: 1,
+    updated_at: "2026-01-15T00:00:00Z",
+  };
+}
+
+export function makePushSettings(appKey) {
+  const slots =
+    appKey === "radar"
+      ? [
+          {
+            id: "daily",
+            label: "Radar Events & Deadlines",
+            description: "",
+            enabled: true,
+            time: "09:00",
+            default_time: "09:00",
+            supports_skip_if_done: false,
+            title: "Radar Events & Deadlines",
+            url: "/#tab=now",
+          },
+        ]
+      : [
+          {
+            id: "evening",
+            label: "Evening reminder",
+            description: "",
+            enabled: true,
+            time: "20:30",
+            default_time: "20:30",
+            supports_skip_if_done: true,
+            title: "Evening Check-In",
+            url: "/",
+          },
+        ];
+  return {
+    supported: true,
+    configured: false,
+    vapid_public_key: "",
+    effective_timezone: "UTC",
+    quiet_hours_start: "",
+    quiet_hours_end: "",
+    preferences: {
+      enabled: true,
+      skip_if_done: true,
+      evening_enabled: true,
+      evening_time: "20:30",
+      morning_enabled: false,
+      morning_time: "08:30",
+      slots,
+    },
+    slots,
+    subscriptions_count: 0,
+    pruned_expired: 0,
+    devices: [],
+  };
+}
+
 export function makeBootstrapPayload(appKey, appName, extra = {}) {
   const suite = makeSuitePayload(appKey);
+  const suitePrefs = makeSuitePrefs();
   return {
     authenticated: true,
     user: TEST_USER,
@@ -102,6 +182,16 @@ export function makeBootstrapPayload(appKey, appName, extra = {}) {
     role: TEST_USER.role,
     is_admin: true,
     suite,
+    suite_prefs: {
+      timezone_mode: suitePrefs.timezone_mode,
+      timezone: suitePrefs.timezone,
+      units: suitePrefs.units,
+      default_currency: suitePrefs.default_currency,
+      home_city: suitePrefs.home_city,
+      home_area: suitePrefs.home_area,
+      ai_tier: suitePrefs.ai_tier,
+      finance_defaults: suitePrefs.finance_defaults,
+    },
     suite_apps: suite.suite_apps,
     wake_origin: suite.wake_origin,
     app: { key: appKey, name: appName },
@@ -207,6 +297,63 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
       return jsonResponse(makeBootstrapPayload(entryKey, appName, extra));
     }
 
+    // Shared unified settings & usage routes
+    if (pathname === "/api/suite/settings") {
+      if (method === "PATCH") {
+        return jsonResponse({ ok: true, suite_prefs: makeSuitePrefs() });
+      }
+      return jsonResponse({
+        suite_prefs: makeSuitePrefs(),
+        show_finance_defaults: ["portfolio", "spending", "giving", "tax"].includes(entryKey),
+        app: {
+          key: entryKey,
+          name: appName,
+          schema: [],
+          values: {},
+          ai_notes: { supported: true, label: "App AI notes", placeholder: "Context", value: "", max_length: 4000 },
+          deep_links: [],
+        },
+        push: ["health", "focus", "radar"].includes(entryKey)
+          ? makePushSettings(entryKey)
+          : { supported: false },
+        bridges: { provides: [], consumes: [] },
+        usage: {
+          supported: true,
+          month: "2026-01",
+          me: { total_tokens: 150, cost_usd: 0.01, token_limit: 500000, usd_limit: 10 },
+          app: {
+            total_tokens: 150,
+            cost_usd: 0.01,
+            token_limit: 0,
+            usd_limit: 0,
+            by_user: [{ email: TEST_USER.email, total_tokens: 150, cost_usd: 0.01, calls: 1 }],
+          },
+          csv_url: "/api/usage?format=csv",
+        },
+        data_actions: { exports: [], print: false, sample: null, reset: null },
+        admin: {
+          wake_origin: "https://hub.example.test",
+          wake_admin_url: "https://hub.example.test/admin",
+          wake_feedback_url: "https://hub.example.test/feedback",
+          custom_prompt: { exists: false, content: "", editable: true, max_length: 8000 },
+          custom_hooks: [],
+          cli_hints: [],
+        },
+      });
+    }
+    if (pathname === "/api/suite/app-settings") {
+      return jsonResponse({ ok: true, values: {}, ai_notes: "" });
+    }
+    if (pathname === "/api/usage") {
+      return jsonResponse({
+        supported: true,
+        month: "2026-01",
+        me: { total_tokens: 150, cost_usd: 0.01, token_limit: 500000, usd_limit: 10 },
+        app: { total_tokens: 150, cost_usd: 0.01, token_limit: 0, usd_limit: 0, by_user: [] },
+        limits: {},
+      });
+    }
+
     // Shared advisor / tutor threads
     if (pathname === "/api/advisor/threads" || pathname === "/api/tutor/threads") {
       if (method === "POST") {
@@ -249,6 +396,9 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         if (pathname === "/api/experiments") return jsonResponse({ experiments: [] });
         if (pathname === "/api/catalog/all") return jsonResponse({ ideas: [] });
         if (pathname === "/api/catalog/deal") return jsonResponse({ items: [], wrapped: false });
+        if (pathname === "/api/push/settings" || pathname === "/api/push/preferences") {
+          return jsonResponse(makePushSettings("focus"));
+        }
         return null;
       }
 
@@ -301,7 +451,7 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         if (pathname === "/api/protocols") return jsonResponse({ protocols: [] });
         if (pathname === "/api/weekly-reviews") return jsonResponse({ reviews: [] });
         if (pathname === "/api/push/settings" || pathname === "/api/push/preferences") {
-          return jsonResponse({ enabled: false, rules: [], subscriptions: [] });
+          return jsonResponse(makePushSettings("health"));
         }
         if (pathname === "/api/profile") return jsonResponse({ profile: { timezone: "UTC" } });
         return null;
@@ -419,6 +569,9 @@ export function buildEntryFetchHandler(entryKey, { authenticated = true, overrid
         if (pathname === "/api/now") return jsonResponse({ places: [], events: [], highlights: [] });
         if (pathname === "/api/discover/history") return jsonResponse({ history: [], sessions: [] });
         if (pathname === "/api/taste") return jsonResponse({ taste: {}, notes: [] });
+        if (pathname === "/api/push/settings" || pathname === "/api/push/preferences") {
+          return jsonResponse(makePushSettings("radar"));
+        }
         return null;
       }
 

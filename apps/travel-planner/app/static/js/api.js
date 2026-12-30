@@ -1,4 +1,5 @@
-import { detectClientTimezone } from "../dates.js";
+import { getTimezoneHeaders } from "toolbox-ui";
+import { state } from "./state.js";
 
 let unauthorizedHandler = null;
 
@@ -9,9 +10,9 @@ export function setUnauthorizedHandler(fn) {
 export async function apiFetch(url, options = {}) {
   const headers = new Headers(options.headers || {});
   headers.set("X-Requested-With", "TravelPlanner");
-  const tz = detectClientTimezone();
-  if (tz && !headers.has("X-Timezone")) {
-    headers.set("X-Timezone", tz);
+  const tzHeaders = getTimezoneHeaders(state.suitePrefs);
+  if (tzHeaders["X-Timezone"] && !headers.has("X-Timezone")) {
+    headers.set("X-Timezone", tzHeaders["X-Timezone"]);
   }
   if (options.body && !(options.body instanceof FormData) && !headers.has("Content-Type")) {
     headers.set("Content-Type", "application/json");

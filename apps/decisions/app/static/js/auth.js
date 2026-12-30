@@ -1,6 +1,6 @@
 /* Decisions — Auth, Dark-Mode Google Sign-In & Session Lifecycle */
 
-import { flushPendingUndoCommits, initGoogleSignIn, purgeOnSignOut } from "toolbox-ui";
+import { flushPendingUndoCommits, initGoogleSignIn, initToolboxTimezone, purgeOnSignOut } from "toolbox-ui";
 import { api, refreshDecisions } from "./api.js";
 import { $ } from "./dom.js";
 import { appHooks, runtime, state } from "./state.js";
@@ -43,6 +43,7 @@ export function ensureGoogleSignIn() {
 export function showAuthGate() {
   state.user = null;
   state.suite = null;
+  state.suitePrefs = null;
   state.currentDecision = null;
   state.currentAnalysis = null;
   state.guideCache.clear();
@@ -90,6 +91,8 @@ export async function onAuthenticated(payload) {
   state.user = payload?.user || raw.user || null;
   state.profile = payload?.profile || raw.profile || {};
   state.suite = payload?.suite || raw.suite || null;
+  state.suitePrefs = raw.suite_prefs || payload?.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   state.today = payload?.today || raw.today || new Date().toISOString().slice(0, 10);
   state.startMode = state.profile.default_mode || "guided";
 

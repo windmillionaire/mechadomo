@@ -1,4 +1,4 @@
-import { syncTimezoneCookie } from "./dates.js";
+import { initSettingsModal, initToolboxTimezone } from "toolbox-ui";
 import { apiJson } from "./js/api.js";
 import {
   bootstrapApp,
@@ -74,6 +74,22 @@ import {
 initSentry();
 initStudioSplit("travel", 42);
 const shortcutsCtrl = initShortcuts();
+initSettingsModal({
+  appShell,
+  onSuiteSaved: (prefs) => {
+    state.suitePrefs = prefs;
+    initToolboxTimezone(prefs);
+  },
+  onDeepLink: (detail) => {
+    if (detail.action === "open-trip-settings") {
+      if (state.tripDetail?.trip) {
+        openTripDialog(state.tripDetail.trip);
+      } else {
+        showToast("Select a trip first.");
+      }
+    }
+  },
+});
 initComposer();
 initTripAndBoardDialogs();
 initDecisionDialog();
@@ -267,9 +283,9 @@ window.addEventListener("keydown", (event) => {
   }
 });
 
-syncTimezoneCookie();
+initToolboxTimezone();
 document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") syncTimezoneCookie();
+  if (document.visibilityState === "visible") initToolboxTimezone(state.suitePrefs);
 });
 let _lastNavUrl = "";
 let _navDedupeTimer = 0;

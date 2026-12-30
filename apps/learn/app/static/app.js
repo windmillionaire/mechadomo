@@ -1,6 +1,12 @@
 /* Learn — Entrypoint: Hook Registry, Global Controls, Keyboard Shortcuts & Boot */
 
-import { attachBackdropDismiss, initShortcutsDialog } from "toolbox-ui";
+import {
+  attachBackdropDismiss,
+  initSettingsModal,
+  initShortcutsDialog,
+  initToolboxTimezone,
+  syncTimezoneCookie,
+} from "toolbox-ui";
 import {
   initAdvisorControllers,
   sendAdvisorMessage,
@@ -88,14 +94,34 @@ function wireEvents() {
       { keys: ["n"], description: "New Topic" },
       { keys: ["Space"], description: "Flip flashcard (Review)" },
       { keys: ["1", "4"], description: "Rate flashcard Again to Easy (Review)" },
+      { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer or dialog" },
     ],
   });
 
   initAdvisorControllers();
+  initSettingsModal({
+    appShell: els.appShell,
+    onSuiteSaved: (suitePrefs) => {
+      state.suitePrefs = suitePrefs || null;
+      initToolboxTimezone(state.suitePrefs);
+    },
+    onAppSaved: (resp) => {
+      if (resp?.values && "fast_mode" in resp.values) {
+        state.preferences = {
+          ...state.preferences,
+          fast_mode: Boolean(resp.values.fast_mode),
+        };
+      }
+    },
+    onDeepLink: ({ action }) => {
+      if (action === "open-domains") {
+        openDomainsDialog();
+      }
+    },
+  });
   wireAuthEvents({
-    onOpenDomains: openDomainsDialog,
     onOpenShortcuts: () => shortcutsCtrl?.open(),
   });
 
@@ -169,11 +195,15 @@ function wireEvents() {
     if (!els.appShell.hidden) applyHashState({ resetDefaults: true });
   });
   window.addEventListener("online", () => syncPendingOfflineReviews({ quiet: false }));
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") syncTimezoneCookie();
+  });
 }
 
 if ("serviceWorker" in navigator) {
   navigator.serviceWorker.register("/sw.js").catch(() => {});
 }
 
+initToolboxTimezone();
 wireEvents();
 bootstrapApp();

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-import json
 import random
 from pathlib import Path
 from typing import Any
+
+from toolbox_core.overrides import get_override_errors, load_custom_json
 
 DEFAULT_DOMAINS: tuple[dict[str, Any], ...] = (
     {
@@ -222,34 +223,67 @@ def load_domains_catalog(data_dir: Path | None = None) -> list[dict[str, Any]]:
         for d in DEFAULT_DOMAINS
     }
     if data_dir is not None:
-        custom_path = data_dir / "custom_domains.json"
-        if custom_path.is_file():
-            try:
-                raw = json.loads(custom_path.read_text(encoding="utf-8"))
-                items = raw.get("domains") if isinstance(raw, dict) else raw
-                if isinstance(items, list):
-                    for item in items:
-                        if not isinstance(item, dict):
-                            continue
-                        key = str(item.get("key") or "").strip().lower().replace(" ", "_")
-                        name = str(item.get("name") or "").strip()
-                        if not key or not name:
-                            continue
-                        seeds_raw = item.get("seeds") or []
-                        seeds: list[tuple[str, str]] = []
-                        for s in seeds_raw:
-                            if isinstance(s, (list, tuple)) and len(s) >= 2:
-                                seeds.append((str(s[0]).strip(), str(s[1]).strip()))
-                        by_key[key] = {
-                            "key": key,
-                            "name": name,
-                            "blurb": str(item.get("blurb") or "").strip(),
-                            "seeds": seeds,
-                            "custom": True,
-                        }
-            except (OSError, ValueError, TypeError):
-                pass
+        raw = load_custom_json(
+            data_dir,
+            "custom_domains.json",
+            expected_type=(dict, list),
+        )
+        if raw is not None:
+            items = raw.get("domains") if isinstance(raw, dict) else raw
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    key = str(item.get("key") or "").strip().lower().replace(" ", "_")
+                    name = str(item.get("name") or "").strip()
+                    if not key or not name:
+                        continue
+                    seeds_raw = item.get("seeds") or []
+                    seeds: list[tuple[str, str]] = []
+                    for s in seeds_raw:
+                        if isinstance(s, (list, tuple)) and len(s) >= 2:
+                            seeds.append((str(s[0]).strip(), str(s[1]).strip()))
+                    by_key[key] = {
+                        "key": key,
+                        "name": name,
+                        "blurb": str(item.get("blurb") or "").strip(),
+                        "seeds": seeds,
+                        "custom": True,
+                    }
     return list(by_key.values())
+
+
+def build_custom_hooks(data_dir: Path | None) -> list[dict[str, Any]]:
+    """Surface status of ``data/custom_domains.json`` and any other ``data/custom_*`` files."""
+    if data_dir is None or not data_dir.is_dir():
+        return []
+    custom_domains_path = data_dir / "custom_domains.json"
+    if custom_domains_path.is_file():
+        load_domains_catalog(data_dir)
+    errors = get_override_errors(data_dir)
+    seen: set[str] = set()
+    hooks: list[dict[str, Any]] = []
+    try:
+        for path in sorted(data_dir.iterdir()):
+            name = path.name
+            if name == "custom_prompt.md" or not name.startswith("custom_"):
+                continue
+            seen.add(name)
+            err = errors.get(name, "")
+            hooks.append(
+                {
+                    "filename": name,
+                    "status": "error" if err else "ok",
+                    "error": err,
+                }
+            )
+    except OSError:
+        pass
+    for name, err in sorted(errors.items()):
+        if name == "custom_prompt.md" or name in seen:
+            continue
+        hooks.append({"filename": name, "status": "error", "error": err})
+    return hooks
 
 
 def merge_user_domains(

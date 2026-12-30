@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from toolbox_core.preferences import SuitePrefsDB
+from toolbox_core.push import build_push_schema_sql
 from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 PLACE_CATEGORIES: tuple[str, ...] = (
@@ -475,15 +477,33 @@ def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
         ensure_columns(conn, table, (("description", "TEXT NOT NULL DEFAULT ''"),))
 
 
+def _migrate_v2_push_tables(conn: sqlite3.Connection) -> None:
+    conn.executescript(build_push_schema_sql("user_email"))
+
+
 MIGRATIONS: tuple[Migration, ...] = (
     Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+    Migration(2, "push_reminder_tables", _migrate_v2_push_tables),
 )
+
+
+def _normalize_radius_miles(raw: Any, default: float = 5.0) -> float:
+    if raw is None or raw == "" or isinstance(raw, bool):
+        return default
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(val):
+        return default
+    return max(0.5, min(50.0, round(val, 2)))
 
 
 class BaseRadarDB(SQLiteDatabase):
     """Connection management, schema setup, row serialization, and user preferences."""
 
-    def __init__(self, db_path: Path) -> None:
+    def __init__(self, db_path: Path, *, suite_prefs_db: SuitePrefsDB | None = None) -> None:
+        self._suite_prefs_db = suite_prefs_db
         super().__init__(db_path, busy_timeout_ms=30_000)
         self.init_db()
 
@@ -663,20 +683,34 @@ class BaseRadarDB(SQLiteDatabase):
                 "SELECT * FROM user_preferences WHERE user_email = ?",
                 (email,),
             ).fetchone()
-        if row is None:
-            return {
-                "home_city": "",
-                "home_area": "",
-                "favorite_areas": [],
-                "taste_notes": "",
-                "updated_at": "",
-            }
+        local_city = str(row["home_city"]) if row is not None else ""
+        local_area = str(row["home_area"]) if row is not None else ""
+        favs = _json_loads(row["favorite_areas_json"], []) if row is not None else []
+        taste_notes = str(row["taste_notes"]) if row is not None else ""
+        updated_at = str(row["updated_at"]) if row is not None else ""
+
+        eff_city = local_city
+        eff_area = local_area
+        default_radius = 5.0
+        if self._suite_prefs_db is not None:
+            sp = self._suite_prefs_db.get_prefs(email)
+            if not eff_city:
+                eff_city = str(sp.get("home_city") or "")
+            if not eff_area:
+                eff_area = str(sp.get("home_area") or "")
+            ov = self._suite_prefs_db.get_app_override(email, "radar")
+            default_radius = _normalize_radius_miles(
+                (ov.get("values") or {}).get("default_radius_miles"),
+                default=5.0,
+            )
+
         return {
-            "home_city": row["home_city"],
-            "home_area": row["home_area"],
-            "favorite_areas": _json_loads(row["favorite_areas_json"], []),
-            "taste_notes": row["taste_notes"],
-            "updated_at": row["updated_at"],
+            "home_city": eff_city,
+            "home_area": eff_area,
+            "favorite_areas": favs,
+            "taste_notes": taste_notes,
+            "default_radius_miles": default_radius,
+            "updated_at": updated_at,
         }
 
     def update_preferences(
@@ -690,15 +724,23 @@ class BaseRadarDB(SQLiteDatabase):
     ) -> dict[str, Any]:
         email = user_email.strip().lower()
         with self.transaction() as conn:
-            current = self.get_preferences(email)
-            new_city = current["home_city"] if home_city is None else str(home_city).strip()[:80]
-            new_area = current["home_area"] if home_area is None else str(home_area).strip()[:80]
+            row = conn.execute(
+                "SELECT * FROM user_preferences WHERE user_email = ?",
+                (email,),
+            ).fetchone()
+            cur_city = str(row["home_city"]) if row is not None else ""
+            cur_area = str(row["home_area"]) if row is not None else ""
+            cur_favs = _json_loads(row["favorite_areas_json"], []) if row is not None else []
+            cur_notes = str(row["taste_notes"]) if row is not None else ""
+
+            new_city = cur_city if home_city is None else str(home_city).strip()[:80]
+            new_area = cur_area if home_area is None else str(home_area).strip()[:80]
             new_favs = (
-                current["favorite_areas"]
+                cur_favs
                 if favorite_areas is None
                 else clean_tags(favorite_areas, max_items=20)
             )
-            new_notes = current["taste_notes"] if taste_notes is None else str(taste_notes).strip()[:2000]
+            new_notes = cur_notes if taste_notes is None else str(taste_notes).strip()[:2000]
             now = utc_now()
             conn.execute(
                 """

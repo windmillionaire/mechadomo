@@ -217,3 +217,31 @@ class TutorUsageMixin(AdvisorStoreMixin, DatabaseBase):
         out["calls"] = int(out["events"])
         out["breakdown"] = [dict(r) for r in by_wf]
         return out
+
+    def get_monthly_usage_by_user(self, month_key: str) -> list[dict[str, Any]]:
+        mk = month_key.strip()
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    COALESCE(u.email, l.user_id) AS email,
+                    COUNT(l.id) AS calls,
+                    COALESCE(SUM(l.input_tokens + l.output_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(l.estimated_usd), 0.0) AS cost_usd
+                FROM usage_logs l
+                LEFT JOIN users u ON u.id = l.user_id
+                WHERE l.month_key = ?
+                GROUP BY COALESCE(u.email, l.user_id)
+                ORDER BY total_tokens DESC, email ASC
+                """,
+                (mk,),
+            ).fetchall()
+        return [
+            {
+                "email": str(r["email"] or ""),
+                "calls": int(r["calls"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": round(float(r["cost_usd"] or 0.0), 6),
+            }
+            for r in rows
+        ]

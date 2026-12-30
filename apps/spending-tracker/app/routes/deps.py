@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, TypedDict
 
@@ -17,7 +17,9 @@ from app.duplicate_reviewer import DuplicateReviewManager
 from app.parsers import classify_transaction, scrub_text
 from toolbox_core.app_routes import check_usage_budget
 from toolbox_core.bridges import BridgeHub
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.tz import resolve_request_tz
 from toolbox_core.uploads import parse_multipart_or_json
 
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024
@@ -34,6 +36,17 @@ class AppDeps:
     duplicate_reviewer: Any
     duplicate_review_manager: DuplicateReviewManager
     get_current_user: Callable[..., dict[str, Any]]
+    suite_prefs_db: SuitePrefsDB | None = None
+
+
+def request_tz(request: Request, user: Mapping[str, Any] | None = None) -> str:
+    """Resolve effective request timezone respecting pinned Suite Preferences."""
+    suite_tz: str | None = None
+    prefs_db = getattr(request.app.state, "suite_prefs_db", None)
+    email = str((user or {}).get("email") or "").strip().lower()
+    if isinstance(prefs_db, SuitePrefsDB) and email:
+        suite_tz = effective_suite_tz(prefs_db.get_prefs(email))
+    return resolve_request_tz(request, suite_tz=suite_tz)
 
 
 def sse_event(event_type: str, payload: dict[str, Any]) -> str:

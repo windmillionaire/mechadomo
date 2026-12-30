@@ -47,6 +47,7 @@
  * @property {number} status
  * @property {Record<string, any> | null} user
  * @property {Record<string, any> | null} suite
+ * @property {Record<string, any> | null} suite_prefs
  * @property {Record<string, any> | null} app
  * @property {Record<string, any>} capabilities
  * @property {string | null} ui_version
@@ -159,6 +160,7 @@ export async function fetchBootstrap({
           status: resp.status,
           user: null,
           suite: null,
+          suite_prefs: null,
           app: null,
           capabilities: {},
           ui_version: null,
@@ -183,6 +185,7 @@ export async function fetchBootstrap({
           status: resp.status,
           user: null,
           suite: null,
+          suite_prefs: null,
           app: data.app || null,
           capabilities: data.capabilities || {},
           ui_version: data.ui_version || null,
@@ -196,12 +199,15 @@ export async function fetchBootstrap({
           : data.email
             ? { email: data.email, role: data.role || "", is_admin: Boolean(data.is_admin) }
             : null;
+      const suitePrefs =
+        data.suite_prefs && typeof data.suite_prefs === "object" ? data.suite_prefs : null;
 
       return {
         authenticated: Boolean(user || data.authenticated),
         status: resp.status,
         user,
         suite: data.suite || null,
+        suite_prefs: suitePrefs,
         app: data.app || null,
         capabilities: data.capabilities || {},
         ui_version: data.ui_version || null,
@@ -218,6 +224,7 @@ export async function fetchBootstrap({
     error: lastError,
     user: null,
     suite: null,
+    suite_prefs: null,
     app: null,
     capabilities: {},
     ui_version: null,

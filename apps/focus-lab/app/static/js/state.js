@@ -3,7 +3,6 @@ import {
   FACET_SLOTS,
   FALLBACK_TAGS,
   defaultFacetConfig,
-  detectClientTimezone,
   loadQuickPresetsFromStorage,
   localDateIso,
   titleCaseLabel,
@@ -11,8 +10,10 @@ import {
 
 export const state = {
   config: {},
+  capabilities: {},
   user: null,
   suite: null,
+  suitePrefs: null,
   activeTab: "log",
   windowDays: 30,
   selectedDate: localDateIso(),
@@ -23,10 +24,6 @@ export const state = {
   recentActivities: [],
   hasHiddenDefaults: false,
   medications: [],
-  profileNotesSaved: "",
-  profileNotesDirty: false,
-  profileTzSaved: "",
-  profileTzDirty: false,
   pulseDraft: {
     focus: null,
     mood: null,
@@ -253,25 +250,4 @@ export function applyFacetConfigToDom() {
 export function tagLabelFor(slug) {
   const found = (state.userTags || []).find((t) => t.slug === slug);
   return found ? found.label : titleCaseLabel(slug);
-}
-
-export function syncProfileTzUi(pinnedTz = "") {
-  const tzEl = $("profile-tz");
-  if (!tzEl) return;
-  const deviceTz = detectClientTimezone();
-  if (!state.profileTzDirty && document.activeElement !== tzEl) {
-    tzEl.value = pinnedTz;
-  }
-  tzEl.placeholder = deviceTz ? `Auto (${deviceTz})` : "Auto (device timezone)";
-  const hint = $("profile-tz-hint");
-  if (!hint) return;
-  if (!pinnedTz) {
-    hint.textContent = deviceTz
-      ? `Following device timezone automatically (${deviceTz}).`
-      : "Following device timezone automatically.";
-  } else if (deviceTz && pinnedTz !== deviceTz) {
-    hint.textContent = `Pinned to ${pinnedTz} (device: ${deviceTz}). Select Auto to follow device.`;
-  } else {
-    hint.textContent = `Pinned to ${pinnedTz}. Click Auto to follow your device when traveling.`;
-  }
 }

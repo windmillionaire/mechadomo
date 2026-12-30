@@ -356,8 +356,8 @@ export function syncDiscoverMeta() {
   $("discover-surprise-btn").hidden = false;
   $("discover-include-saved-wrap").hidden = isEvent;
   $("discover-query-input").placeholder = isEvent
-    ? "Exhibits, concerts, or pop-ups..."
-    : "Cuisine, vibe, or neighborhood...";
+    ? "Exhibits, concerts, pop-ups"
+    : "Cuisine, vibe, neighborhood";
   renderDiscoverAreaChips();
   renderDiscoverQuickChips();
   renderDiscoverHome();

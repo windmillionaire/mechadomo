@@ -21,9 +21,10 @@ from app.routes.deps import (
     check_spending_usage_budget,
     parse_form_or_json_request,
     reapply_rules_to_user_transactions,
+    request_tz,
 )
 from toolbox_core.csv_safe import sanitize_csv_row
-from toolbox_core.tz import resolve_request_tz, today_in_tz, today_iso_in_tz
+from toolbox_core.tz import today_in_tz, today_iso_in_tz
 
 
 class TransactionCreateRequest(BaseModel):
@@ -218,7 +219,7 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
         llc_lbl = (user_settings.get("llc_label") or "LLC").strip() or "LLC"
         default_scope = scope if scope in {"personal", "llc"} else "personal"
 
-        today_local = today_iso_in_tz(resolve_request_tz(request))
+        today_local = today_iso_in_tz(request_tz(request, user))
         try:
             result = await asyncio.to_thread(
                 receipt_extractor.extract,
@@ -326,7 +327,7 @@ def build_transactions_router(deps: AppDeps) -> APIRouter:
         user: dict[str, Any] = user_dep,
     ) -> Response:
         now_utc = datetime.now(UTC)
-        ref_today = today_in_tz(resolve_request_tz(request))
+        ref_today = today_in_tz(request_tz(request, user))
         today_str = ref_today.isoformat()
         base_headers = {
             "Cache-Control": "no-store",

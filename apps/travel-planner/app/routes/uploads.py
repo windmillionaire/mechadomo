@@ -255,7 +255,7 @@ async def extract_booking_from_screenshot(
             if resolved_mime not in SUPPORTED_EXTRACT_MIMES:
                 raise HTTPException(
                     status_code=400,
-                    detail="Selected attachment is not an image or PDF that Helium can read.",
+                    detail="Selected attachment is not an image or PDF that can be read.",
                 )
             raw_file_bytes = candidate.read_bytes()
         elif clean_snippet:

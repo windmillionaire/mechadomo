@@ -1,6 +1,6 @@
 /* Decisions — DOM, Hygiene, Date & UI Building Helpers */
 
-import { disableAutofill, tbIcon } from "toolbox-ui";
+import { disableAutofill, getEffectiveTimezone, tbIcon } from "toolbox-ui";
 
 /** @param {string} id @returns {any} */
 export const $ = (id) => document.getElementById(id);
@@ -88,11 +88,7 @@ export function makeForm(className = "") {
 }
 
 export function getClientTz() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  } catch {
-    return "UTC";
-  }
+  return getEffectiveTimezone();
 }
 
 export function addDaysIso(baseIso, days) {

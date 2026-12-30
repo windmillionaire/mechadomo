@@ -1,12 +1,12 @@
 /* Decisions — API Client, Bundle Management & AI Generator Helpers */
 
-import { showToast } from "toolbox-ui";
-import { $, getClientTz } from "./dom.js";
+import { getTimezoneHeaders, showToast } from "toolbox-ui";
+import { $ } from "./dom.js";
 import { appHooks, currentGuidedStepKey, runtime, state, stepsForMode } from "./state.js";
 
 export async function api(path, opts = {}) {
   const headers = {
-    "X-Timezone": getClientTz(),
+    ...getTimezoneHeaders(),
     ...opts.headers,
   };
   let body = opts.body;

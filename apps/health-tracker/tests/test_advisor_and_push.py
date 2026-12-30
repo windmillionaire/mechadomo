@@ -688,11 +688,13 @@ def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None
     static_dir = Path(__file__).resolve().parents[1] / "app" / "static"
     sw_js = TestClient(create_health_app(make_settings(tmp_path), runner=FakeRunner())).get("/sw.js").text
     sw_runtime = (UI_STATIC_DIR / "sw-runtime.js").read_text(encoding="utf-8")
+    core_push_js = (UI_STATIC_DIR / "push.js").read_text(encoding="utf-8")
     app_js = read_all_static_js(static_dir)
     assert 'addEventListener("pushsubscriptionchange"' in sw_runtime
-    assert "onPushSubscriptionChange" in sw_js
-    assert "subscribeFreshPushEndpoint" in app_js
-    assert "subIdForEndpoint" in app_js
+    assert '"enablePush": true' in sw_js or "enablePush: true" in sw_js
+    assert "syncPushSubscriptionOnLoad" in app_js
+    assert "subscribeFreshPushEndpoint" in core_push_js
+    assert "subIdForEndpoint" in core_push_js
 
 
 def test_push_background_dispatcher_bounds_workers_coalesces_and_shuts_down(
@@ -802,3 +804,140 @@ def test_health_app_lifespan_shuts_down_push_dispatcher_cleanly(tmp_path: Path) 
     # Lifespan shutdown waits for pending mark_done task and closes the bounded executor.
     assert dispatcher.is_shutdown is True
     assert any(item["slot"] == "evening" and item["local_date"] == "2026-12-24" for item in fake_push.marked_done)
+
+
+def test_health_suite_settings_push_resync_and_internal_context_bridge(tmp_path: Path) -> None:
+    from dataclasses import replace
+
+    from app.push_client import WorkerPushClient, opaque_user_key
+
+    cfg = replace(
+        make_settings(tmp_path),
+        internal_context_token="bridge-secret-token-health-12345",
+        push_worker_url="https://health.example.com",
+        push_api_token="push-tok-123",
+        vapid_public_key="BTestVapidPublicKeyValue0123456789abcdefghijklmnopqrstuvwxyz",
+    )
+    fake_push = FakePushClient(configured=True)
+    runner = FakeRunner(advisor_text="Looks good.")
+    app = create_health_app(cfg, runner=runner, push_client=fake_push)
+    client = TestClient(app)
+    _login(client, "admin@example.com")
+
+    # 1. WorkerPushClient preserves legacy health:<user_id> HMAC key format
+    real_push = WorkerPushClient(cfg)
+    assert real_push.derive_user_key("usr_abc123") == opaque_user_key("usr_abc123", cfg.app_secret_key)
+
+    # 2. GET /api/suite/settings returns push, health_context bridge, health notes, exports, sample, usage
+    st = client.get("/api/suite/settings", headers={"X-Timezone": "America/Los_Angeles"})
+    assert st.status_code == 200, st.text
+    st_body = st.json()
+    assert st_body["push"]["supported"] is True
+    assert st_body["push"]["configured"] is True
+    assert st_body["app"]["ai_notes"]["supported"] is True
+    assert st_body["app"]["ai_notes"]["label"] == "Health Notes"
+    assert any(p["name"] == "health_context" and p["active"] for p in st_body["bridges"]["provides"])
+    assert st_body["usage"]["supported"] is True
+    assert len(st_body["data_actions"]["exports"]) == 2
+
+    # 3. PATCH /api/suite/app-settings persists Health Notes onto user_profile
+    notes_res = client.patch(
+        "/api/suite/app-settings",
+        json={"ai_notes": "Sensitive to late caffeine; prefer low-sodium dinners."},
+    )
+    assert notes_res.status_code == 200, notes_res.text
+    assert notes_res.json()["ai_notes"] == "Sensitive to late caffeine; prefer low-sodium dinners."
+    assert client.get("/api/profile").json()["health_notes"] == "Sensitive to late caffeine; prefer low-sodium dinners."
+
+    # 4. Subscribe push device, then PATCH /api/suite/settings -> syncs units, TZ, quiet hours, and resyncs push
+    sub = client.post(
+        "/api/push/subscribe",
+        headers={"X-Timezone": "America/Los_Angeles"},
+        json={
+            "endpoint": "https://fcm.googleapis.com/fcm/send/suite-sync-device",
+            "p256dh": "BTestP256dhKeyValue1234567890",
+            "auth": "TestAuthSecret123",
+            "device_label": "Android PWA",
+        },
+    )
+    assert sub.status_code == 200
+    assert len(fake_push.synced) == 1
+
+    patch_suite = client.patch(
+        "/api/suite/settings",
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "America/New_York",
+            "units": "metric",
+            "quiet_hours_start": "22:30",
+            "quiet_hours_end": "07:00",
+            "suite_ai_notes": "Always give concise bullet points.",
+        },
+    )
+    assert patch_suite.status_code == 200, patch_suite.text
+    assert len(fake_push.synced) == 2
+    assert fake_push.synced[-1]["timezone"] == "America/New_York"
+    assert fake_push.synced[-1]["quiet_hours_start"] == "22:30"
+    assert fake_push.synced[-1]["quiet_hours_end"] == "07:00"
+
+    prof_after = client.get("/api/profile", headers={"X-Timezone": "Asia/Tokyo"}).json()
+    assert prof_after["units"] == "metric"
+    assert prof_after["effective_timezone"] == "America/New_York"
+
+    # Bootstrap includes suite_prefs
+    boot = client.get("/api/bootstrap").json()
+    assert boot["suite_prefs"]["units"] == "metric"
+    assert boot["suite_prefs"]["timezone_mode"] == "pinned"
+    assert boot["suite_prefs"]["timezone"] == "America/New_York"
+
+    # Advisor prompt inherits suite_ai_notes
+    th = client.post("/api/advisor/threads", json={"title": "Suite notes check"}).json()
+    chat_res = client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Check my week"})
+    assert chat_res.status_code == 200
+    assert "Always give concise bullet points." in runner.turn_calls[-1]["prompt"]
+
+    # 5. GET /internal/context bridge: enforces token & proxy headers, returns active meds only
+    client.post(
+        "/api/meds",
+        json={"name": "Magnesium Glycinate", "kind": "supplement", "dose": "400 mg", "schedule_slot": "bedtime", "notes": "Sleep support"},
+    )
+    client.post(
+        "/api/meds",
+        json={"name": "Old Med", "kind": "medication", "dose": "10 mg", "schedule_slot": "morning", "active": False},
+    )
+    assert client.get("/internal/context", params={"email": "admin@example.com"}).status_code == 403
+    assert (
+        client.get(
+            "/internal/context",
+            params={"email": "admin@example.com"},
+            headers={"X-Internal-Context-Token": cfg.internal_context_token, "CF-Connecting-IP": "1.2.3.4"},
+        ).status_code
+        == 403
+    )
+    ctx_ok = client.get(
+        "/internal/context",
+        params={"email": "admin@example.com"},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    )
+    assert ctx_ok.status_code == 200
+    ctx_body = ctx_ok.json()
+    assert ctx_body["found"] is True
+    assert ctx_body["app_key"] == "health"
+    meds_out = ctx_body["data"]["med_regimen"]
+    assert len(meds_out) == 1
+    assert meds_out[0] == {
+        "name": "Magnesium Glycinate",
+        "kind": "supplement",
+        "dose": "400 mg",
+        "schedule_slot": "bedtime",
+        "notes": "Sleep support",
+    }
+
+    ctx_missing = client.get(
+        "/internal/context",
+        params={"email": "nobody@example.com"},
+        headers={"X-Internal-Context-Token": cfg.internal_context_token},
+    )
+    assert ctx_missing.status_code == 200
+    assert ctx_missing.json()["found"] is False
+    assert ctx_missing.json()["data"]["med_regimen"] == []

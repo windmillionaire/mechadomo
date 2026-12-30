@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
@@ -26,6 +27,7 @@ from app.routes.deps import (
     get_event_hub,
     get_runner,
     get_settings,
+    get_suite_prefs_db,
     require_trip,
     resolve_model,
     schedule_bundle,
@@ -43,8 +45,24 @@ from app.templates import (
 from app.tz import resolve_request_tz, today_iso_in_tz
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.overrides import load_custom_prompt
+from toolbox_core.preferences import default_suite_prefs, effective_suite_tz
 
 router = APIRouter()
+
+
+def _load_travel_user_prefs(request: Request, user: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    prefs_db = get_suite_prefs_db(request)
+    email = str(user.get("email") or "").strip().lower()
+    if prefs_db is None or not email:
+        return default_suite_prefs(), ""
+    suite_prefs = prefs_db.get_prefs(email)
+    app_override = prefs_db.get_app_override(email, "travel")
+    parts = [
+        str(suite_prefs.get("suite_ai_notes") or "").strip(),
+        str(app_override.get("ai_notes") or "").strip(),
+    ]
+    combined_notes = "\n\n".join(p for p in parts if p)
+    return suite_prefs, combined_notes
 
 
 async def _stream_trip_turn(
@@ -61,6 +79,7 @@ async def _stream_trip_turn(
     attachments: list[str],
     model: str,
     effort: str,
+    user_suite_notes: str = "",
     preferred_slug: str = "",
     preferred_leg_id: str = "",
 ) -> StreamingResponse:
@@ -135,6 +154,17 @@ async def _stream_trip_turn(
         }
         if isinstance(agent_runner, ToolboxAgentRunner):
             run_kwargs["fallback_prompt"] = _build_recovery_prompt
+            if user_suite_notes:
+                run_kwargs["user_suite_notes"] = user_suite_notes
+        elif user_suite_notes:
+            try:
+                rt_params = inspect.signature(agent_runner.run_turn).parameters
+                if "user_suite_notes" in rt_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in rt_params.values()
+                ):
+                    run_kwargs["user_suite_notes"] = user_suite_notes
+            except (TypeError, ValueError):
+                pass
 
         try:
             async for ev in agent_runner.run_turn(**run_kwargs):
@@ -347,23 +377,26 @@ async def create_turn_stream(
     if not prompt_text:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
-    def _prepare_turn() -> tuple[dict[str, Any], str, str, list[str], str, str]:
+    def _prepare_turn() -> tuple[dict[str, Any], str, str, list[str], str, str, str]:
         trip = require_trip(request, trip_id, user)
         if agent_runner.is_running(trip_id):
             raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
 
         check_member_budget(cfg, db, user)
 
+        user_suite_prefs, user_suite_notes = _load_travel_user_prefs(request, user)
+        ai_tier = str(user_suite_prefs.get("ai_tier") or "auto").strip().lower()
+
         known_files = {u["filename"] for u in db.list_uploads(trip_id)}
         attachments = [name for name in body.attachments if name in known_files]
         stage = body.stage_context if body.stage_context in STAGES else trip["current_stage"]
-        model = resolve_model(cfg, user, body.model, trip["model"], "chat")
+        model = resolve_model(cfg, user, body.model, trip["model"], "chat", tier=ai_tier)
         effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
 
         session = db.get_agent_session(trip_id, user["id"])
         last_seq = session["last_synced_seq"] if session else 0
         intervening = db.turns_after_seq(trip_id, last_seq)
-        viewer_tz = resolve_request_tz(request)
+        viewer_tz = resolve_request_tz(request, suite_tz=effective_suite_tz(user_suite_prefs))
 
         custom_prompt = load_custom_prompt(cfg.data_dir)
         effective_prompt = build_turn_prompt(
@@ -379,9 +412,9 @@ async def create_turn_stream(
             viewer_tz=viewer_tz,
             custom_prompt=custom_prompt if session is None else "",
         )
-        return trip, stage, effective_prompt, attachments, model, effort
+        return trip, stage, effective_prompt, attachments, model, effort, user_suite_notes
 
-    trip, stage, effective_prompt, attachments, model, effort = await asyncio.to_thread(_prepare_turn)
+    trip, stage, effective_prompt, attachments, model, effort, user_suite_notes = await asyncio.to_thread(_prepare_turn)
 
     return await _stream_trip_turn(
         cfg=cfg,
@@ -396,6 +429,7 @@ async def create_turn_stream(
         attachments=attachments,
         model=model,
         effort=effort,
+        user_suite_notes=user_suite_notes,
     )
 
 
@@ -411,12 +445,15 @@ async def generate_artifact_stream(
     agent_runner = get_runner(request)
     event_hub = get_event_hub(request)
 
-    def _prepare_artifact() -> tuple[dict[str, Any], str, str, str, str, str, str, str]:
+    def _prepare_artifact() -> tuple[dict[str, Any], str, str, str, str, str, str, str, str]:
         trip = require_trip(request, trip_id, user)
         if agent_runner.is_running(trip_id):
             raise HTTPException(status_code=409, detail="Another participant's AI turn is currently running.")
 
         check_member_budget(cfg, db, user)
+
+        user_suite_prefs, user_suite_notes = _load_travel_user_prefs(request, user)
+        ai_tier = str(user_suite_prefs.get("ai_tier") or "auto").strip().lower()
 
         existing = db.get_artifact(trip_id, body.artifact_id) if body.artifact_id else None
         if body.artifact_id and not existing:
@@ -456,7 +493,7 @@ async def generate_artifact_stream(
         session = db.get_agent_session(trip_id, user["id"])
         last_seq = session["last_synced_seq"] if session else 0
         intervening = db.turns_after_seq(trip_id, last_seq)
-        viewer_tz = resolve_request_tz(request)
+        viewer_tz = resolve_request_tz(request, suite_tz=effective_suite_tz(user_suite_prefs))
 
         custom_prompt = load_custom_prompt(cfg.data_dir)
         effective_prompt = build_turn_prompt(
@@ -473,13 +510,21 @@ async def generate_artifact_stream(
         )
 
         workflow = "board_refine" if existing else ("day_plan" if tpl == "day_plan_proposal" else "board_generate")
-        model = resolve_model(cfg, user, body.model, trip["model"], workflow)
+        model = resolve_model(cfg, user, body.model, trip["model"], workflow, tier=ai_tier)
         effort = (body.effort if body.effort is not None else trip["effort"]) or "high"
-        return trip, stage, display_prompt, effective_prompt, model, effort, slug, leg_id
+        return trip, stage, display_prompt, effective_prompt, model, effort, slug, leg_id, user_suite_notes
 
-    trip, stage, display_prompt, effective_prompt, model, effort, slug, leg_id = await asyncio.to_thread(
-        _prepare_artifact
-    )
+    (
+        trip,
+        stage,
+        display_prompt,
+        effective_prompt,
+        model,
+        effort,
+        slug,
+        leg_id,
+        user_suite_notes,
+    ) = await asyncio.to_thread(_prepare_artifact)
 
     return await _stream_trip_turn(
         cfg=cfg,
@@ -494,6 +539,7 @@ async def generate_artifact_stream(
         attachments=[],
         model=model,
         effort=effort,
+        user_suite_notes=user_suite_notes,
         preferred_slug=slug,
         preferred_leg_id=leg_id,
     )

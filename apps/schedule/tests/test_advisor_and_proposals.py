@@ -373,7 +373,8 @@ def test_phase6_custom_prompt_guided_quotas_and_admin_usage(tmp_path: Path) -> N
     assert len(runner.calls) == 1
     assert "Always schedule violin practice before 5pm." in runner.calls[0]["prompt"]
 
-    # 2. Admin GET /api/usage returns monthly usage + limits; anon -> 401; member -> 403
+    # 2. Unified GET /api/usage returns monthly usage + limits; anon -> 401;
+    #    member -> 200 with me only (app=None) and 403 on CSV export
     anon = TestClient(app)
     assert anon.get("/api/usage").status_code == 401
 
@@ -382,13 +383,21 @@ def test_phase6_custom_prompt_guided_quotas_and_admin_usage(tmp_path: Path) -> N
     u_body = usage_res.json()
     assert u_body["app"]["total_tokens"] == 200
     assert u_body["me"]["total_tokens"] == 200
+    assert any(row["email"] == "parent@example.com" and row["calls"] == 1 for row in u_body["app"]["by_user"])
     assert "limits" in u_body
+    admin_csv = client.get("/api/usage?format=csv")
+    assert admin_csv.status_code == 200
+    assert "parent@example.com" in admin_csv.text
 
     member_cfg = make_settings(tmp_path / "mem", dev_email="teen@example.com")
     member_app = create_schedule_app(member_cfg, coach_runner=FakeCoachRunner([]))
     member_client = TestClient(member_app)
     assert member_client.post("/api/auth/dev").status_code == 200
-    assert member_client.get("/api/usage").status_code == 403
+    mem_usage = member_client.get("/api/usage")
+    assert mem_usage.status_code == 200
+    assert mem_usage.json()["app"] is None
+    assert mem_usage.json()["me"]["total_tokens"] == 0
+    assert member_client.get("/api/usage?format=csv").status_code == 403
 
     # 3. Guided endpoints (/parse, /reality-check, /draft) enforce token & USD usage budgets (429)
     q_cfg = replace(
@@ -415,3 +424,104 @@ def test_phase6_custom_prompt_guided_quotas_and_admin_usage(tmp_path: Path) -> N
     assert q_client.post(f"/api/plan/sessions/{sid}/parse", json={"brain_dump": "Math homework"}).status_code == 429
     assert q_client.post(f"/api/plan/sessions/{sid}/reality-check", json={}).status_code == 429
     assert q_client.post(f"/api/plan/sessions/{sid}/draft", json={}).status_code == 429
+
+
+def test_unified_settings_unorphaned_daily_mins_tz_and_ai_prefs(tmp_path: Path, monkeypatch) -> None:
+    """Verify unified settings routes, un-orphaned default_daily_mins, pinned TZ, and AI tier/notes."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    import app.routes.deps as deps_mod
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        deps_mod,
+        "today_iso_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_name or "UTC")).date().isoformat(),
+    )
+
+    runner = FakeCoachRunner(["Planned with your preferences."])
+    client = authed_client(tmp_path / "settings", runner=runner)
+
+    # 1. GET /api/suite/settings exposes buffer_pct, un-orphaned default_daily_mins, ai_notes, deep_links, export
+    res = client.get("/api/suite/settings")
+    assert res.status_code == 200
+    data = res.json()
+    schema_keys = [f["key"] for f in data["app"]["schema"]]
+    assert schema_keys == ["buffer_pct", "default_daily_mins"]
+    assert data["app"]["values"] == {"buffer_pct": 20, "default_daily_mins": 240}
+    assert data["app"]["ai_notes"]["supported"] is True
+    assert data["app"]["deep_links"][0]["tab"] == "routine"
+    assert data["data_actions"]["exports"] == [{"label": "Export JSON", "url": "/api/export?format=json"}]
+    assert data["admin"] is not None
+    assert data["admin"]["custom_prompt"]["editable"] is True
+
+    # 2. PATCH /api/suite/app-settings updates buffer_pct, default_daily_mins, and user_profiles.notes
+    bad_buf = client.patch("/api/suite/app-settings", json={"values": {"buffer_pct": 75}})
+    assert bad_buf.status_code == 400
+    bad_mins = client.patch("/api/suite/app-settings", json={"values": {"default_daily_mins": 15}})
+    assert bad_mins.status_code == 400
+
+    upd = client.patch(
+        "/api/suite/app-settings",
+        json={
+            "values": {"buffer_pct": 25, "default_daily_mins": 300},
+            "ai_notes": "Focus best between 9am and noon.",
+        },
+    )
+    assert upd.status_code == 200
+    assert upd.json()["values"] == {"buffer_pct": 25, "default_daily_mins": 300}
+    assert upd.json()["ai_notes"] == "Focus best between 9am and noon."
+
+    # Verify reflected in backward-compatible /api/profile
+    prof = client.get("/api/profile").json()["profile"]
+    assert prof["buffer_pct"] == 25
+    assert prof["default_daily_mins"] == 300
+    assert prof["notes"] == "Focus best between 9am and noon."
+
+    # Legacy PATCH /api/profile remains backward-compatible
+    leg_upd = client.patch("/api/profile", json={"tags": ["Work", "Deep", "Fun"]})
+    assert leg_upd.status_code == 200
+    assert leg_upd.json()["profile"]["tags"] == ["Work", "Deep", "Fun"]
+
+    # 3. PATCH /api/suite/settings pins TZ + sets ai_tier="fast" + suite_ai_notes
+    suite_upd = client.patch(
+        "/api/suite/settings",
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "Asia/Tokyo",
+            "ai_tier": "fast",
+            "suite_ai_notes": "Keep summaries concise.",
+        },
+    )
+    assert suite_upd.status_code == 200
+    boot = client.get("/api/bootstrap").json()
+    assert boot["suite_prefs"]["timezone_mode"] == "pinned"
+    assert boot["suite_prefs"]["timezone"] == "Asia/Tokyo"
+
+    # Pinned suite TZ overrides X-Timezone header on /api/board (Dec 25 in Tokyo vs Dec 24 in LA)
+    board_tokyo = client.get("/api/board", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    assert board_tokyo["today"] == "2026-12-25"
+
+    # Auto mode falls back to X-Timezone header
+    assert client.patch("/api/suite/settings", json={"timezone_mode": "auto"}).status_code == 200
+    board_la = client.get("/api/board", headers={"X-Timezone": "America/Los_Angeles"}).json()
+    assert board_la["today"] == "2026-12-24"
+
+    # 4. Advisor stream uses ai_tier="fast" -> gemini-helium-low and forwards suite_ai_notes
+    th = client.post("/api/advisor/threads", json={"title": "Tier test"}).json()["thread"]
+    stream = client.post(f"/api/advisor/threads/{th['id']}/messages", json={"message": "Plan my morning"})
+    assert stream.status_code == 200
+    assert len(runner.calls) == 1
+    assert runner.calls[0]["model"] == "gemini-helium-low"
+    assert runner.calls[0]["user_suite_notes"] == "Keep summaries concise."
+    assert "Focus best between 9am and noon." in runner.calls[0]["prompt"]
+
+    # 5. Admin custom prompt edit succeeds; member gets 403
+    cp = client.put("/api/suite/admin/custom-prompt", json={"content": "Prefer 30-min blocks."})
+    assert cp.status_code == 200
+    assert cp.json()["exists"] is True
+
+    member_client = authed_client(tmp_path / "settings_mem", dev_email="teen@example.com")
+    assert member_client.get("/api/suite/settings").json()["admin"] is None
+    assert member_client.put("/api/suite/admin/custom-prompt", json={"content": "nope"}).status_code == 403

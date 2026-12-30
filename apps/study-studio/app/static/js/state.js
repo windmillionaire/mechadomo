@@ -1,3 +1,5 @@
+import { formatModelLabel as formatCoreModelLabel } from "toolbox-ui";
+
 export const boot = JSON.parse(document.getElementById("studio-boot")?.textContent || "{}");
 
 export function initSentry() {
@@ -23,6 +25,7 @@ export const VISIBLE_TOPICS_LIMIT = 5;
 
 export const state = {
   user: null,
+  suitePrefs: null,
   topics: [],
   activeTopicId: null,
   activeTopic: null,
@@ -200,7 +203,7 @@ export function formatModelLabel(modelId) {
   if (!clean) return "";
   const match = (state.availableModels || []).find((m) => m.id === clean);
   if (match && match.label) return match.label;
-  return clean;
+  return formatCoreModelLabel(clean);
 }
 
 export function compactPracticeTestLabel(art, { forTab = false } = {}) {

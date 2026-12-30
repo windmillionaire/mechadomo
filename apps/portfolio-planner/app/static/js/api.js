@@ -1,30 +1,24 @@
 /* Timezone header/cookie sync, plain-date arithmetic, and authenticated JSON/FormData fetch helper. */
 
-import { actions } from "./state.js";
+import {
+  getEffectiveTimezone,
+  getTimezoneHeaders,
+  syncTimezoneCookie as coreSyncTimezoneCookie,
+} from "toolbox-ui";
+import { actions, state } from "./state.js";
 
 export function detectClientTimezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch {
-    return "";
-  }
+  return getEffectiveTimezone(state.suitePrefs);
 }
 
 export function syncTimezoneCookie() {
-  const tz = detectClientTimezone();
-  if (!tz) return "";
-  try {
-    const sec = window.location?.protocol === "https:" ? "; Secure" : "";
-    document.cookie = `toolbox_tz=${encodeURIComponent(tz)}; Path=/; Max-Age=31536000; SameSite=Lax${sec}`;
-  } catch {
-    // ignore cookie restrictions
-  }
+  const tz = getEffectiveTimezone(state.suitePrefs);
+  coreSyncTimezoneCookie(tz);
   return tz;
 }
 
 export function tzHeaders(extra = {}) {
-  const tz = detectClientTimezone();
-  return tz ? { "X-Timezone": tz, ...extra } : { ...extra };
+  return { ...getTimezoneHeaders(state.suitePrefs), ...extra };
 }
 
 export function localPlainDateIso() {

@@ -21,6 +21,7 @@ export const ACCEPTED_ATTACHMENT_MIME_PREFIXES = ["image/", "application/pdf"];
 export const state = {
   user: null,
   suite: null,
+  suitePrefs: null,
   publicConfig: null,
   capabilities: { tmdb_configured: false, gemini_configured: false },
   sync: null,

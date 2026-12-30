@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -29,11 +30,14 @@ from app.routes import (
     usage_router,
 )
 from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS, default_model_for
+from app.routes.usage import build_study_usage
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
+    register_settings_routes,
 )
 from toolbox_core.auth import install_origin_csrf_middleware
+from toolbox_core.preferences import SuitePrefsDB, resolve_settings_suite_prefs_db
 
 __all__ = [
     "ADMIN_MODELS",
@@ -52,6 +56,7 @@ def create_studio_app(
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
+    suite_prefs_db = SuitePrefsDB(resolve_settings_suite_prefs_db(cfg))
     signer = make_session_signer(cfg.app_secret_key)
     artifact_signer = ArtifactTokenSigner(cfg.app_secret_key)
     agent_runner = runner or DockerAgyRunner(cfg)
@@ -62,6 +67,7 @@ def create_studio_app(
 
     app.state.settings = cfg
     app.state.db = db
+    app.state.suite_prefs_db = suite_prefs_db
     app.state.signer = signer
     app.state.artifact_signer = artifact_signer
     app.state.runner = agent_runner
@@ -171,6 +177,67 @@ def create_studio_app(
         on_login=_on_login,
         also_auth_me=True,
         include_dev_login=False,
+        suite_prefs_db=suite_prefs_db,
+    )
+
+    valid_study_levels = {lid for lid, _, _ in STUDY_LEVELS}
+
+    def _get_study_app_settings(user: dict[str, Any]) -> dict[str, Any]:
+        return {"default_level": normalize_study_level(user.get("default_level"))}
+
+    def _patch_study_app_settings(
+        user: dict[str, Any],
+        values: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if "default_level" in values:
+            raw_lvl = str(values["default_level"] or "").strip().lower().replace("-", "_").replace(" ", "_")
+            if raw_lvl not in valid_study_levels:
+                raise ValueError("Invalid study level.")
+            db.set_user_default_level(user["id"], raw_lvl)
+            user["default_level"] = raw_lvl
+        return {"default_level": normalize_study_level(user.get("default_level"))}
+
+    register_settings_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        suite_prefs_db=suite_prefs_db,
+        suite_builder=_study_suite_builder,
+        app_schema=(
+            {
+                "key": "default_level",
+                "label": "Default study level",
+                "type": "select",
+                "options": [
+                    {"value": lid, "label": label}
+                    for lid, label, _ in STUDY_LEVELS
+                ],
+                "default": "college",
+            },
+        ),
+        get_app_settings=_get_study_app_settings,
+        patch_app_settings=_patch_study_app_settings,
+        ai_notes_config={
+            "label": "Study notes",
+            "placeholder": "Learning goals, math style, or pacing",
+        },
+        usage_builder=lambda user, month, is_admin=False: build_study_usage(
+            db, cfg, user, month, is_admin=is_admin
+        ),
+        usage_aliases=("/api/usage/summary", "/api/admin/usage"),
+        data_actions={
+            "exports": [
+                {
+                    "label": "Export All Topics (JSON)",
+                    "url": "/api/export?format=json",
+                    "format": "json",
+                },
+            ],
+            "print": True,
+            "sample": None,
+            "reset": None,
+        },
+        allow_admin_prompt_edit=True,
     )
     register_topic_extract_route(app, settings=cfg, db=db, current_user_fn=current_user)
 

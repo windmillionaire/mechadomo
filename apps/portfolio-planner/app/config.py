@@ -85,6 +85,7 @@ class Settings(BaseToolboxSettings):
     tiingo_api_key: str = ""
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,
@@ -136,7 +137,7 @@ def load_settings(root_dir: Path | None = None) -> Settings:
     base_kwargs = load_base_settings_kwargs(
         "portfolio",
         "Portfolio Planner",
-        "Privacy-first asset allocation, tax-aware rebalancing, What-If flyer sizing, and AI Portfolio Advisor",
+        "Asset allocation, tax-aware rebalancing, and What-If sizing",
         "PORTFOLIO",
         8100,
         app_dir=root,

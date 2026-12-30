@@ -214,6 +214,34 @@ def test_wake_setup_and_push_setup_0600_files_merged_routes_and_zero_secret_leak
     direct = generate_vapid_keypair()
     assert set(direct.keys()) == {"VAPID_PUBLIC_KEY", "VAPID_PRIVATE_KEY", "PUSH_API_TOKEN"}
 
+    # Push setup with omitted app_key or app_key="all" emits hints for ALL catalog apps declaring PUSH_API_TOKEN
+    ps_all = run_push_setup(root, write_env=push_env)
+    assert ps_all["ok"] is True
+    assert ps_all["app"] == "all"
+    assert ps_all["push_apps"] == ["health", "focus", "radar"]
+    hints = ps_all["commands"]["app_env_hints"]
+    assert set(hints.keys()) == {"health", "focus", "radar"}
+    assert "PUSH_WORKER_URL is optional" in ps_all["commands"]["app_env_hint"]
+    assert "ORIGIN" in ps_all["commands"]["app_env_hint"]
+    for k, origin_var, sub in (
+        ("health", "HEALTH_ORIGIN", "health"),
+        ("focus", "FOCUS_ORIGIN", "focus"),
+        ("radar", "RADAR_ORIGIN", "radar"),
+    ):
+        assert "PUSH_WORKER_URL is optional" in hints[k]
+        assert origin_var in hints[k]
+        assert f"https://{sub}.mybox.example.com" in hints[k]
+
+    ps_explicit_all = run_push_setup(root, write_env=push_env, app_key="all", dry_run=True)
+    assert ps_explicit_all["push_apps"] == ["health", "focus", "radar"]
+
+    ps_focus = run_push_setup(root, write_env=push_env, app_key="focus", dry_run=True)
+    assert ps_focus["app"] == "focus"
+    assert ps_focus["push_apps"] == ["focus"]
+    assert list(ps_focus["commands"]["app_env_hints"].keys()) == ["focus"]
+    assert "FOCUS_ORIGIN" in ps_focus["commands"]["app_env_hint"]
+    assert "PUSH_WORKER_URL is optional" in ps_focus["commands"]["app_env_hint"]
+
 
 def test_extensible_docker_sandbox_and_toolbox_core_venv_install(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -405,7 +433,13 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
     assert "SQLiteDatabase" in (app_dir / "app" / "db.py").read_text(encoding="utf-8")
     assert "run_migrations" in (app_dir / "app" / "db.py").read_text(encoding="utf-8")
     assert "openapi_url=None" in (app_dir / "app" / "main.py").read_text(encoding="utf-8")
-    assert "/static/icon.svg" in (app_dir / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "register_settings_routes(" in (app_dir / "app" / "main.py").read_text(encoding="utf-8")
+    index_html = (app_dir / "app" / "static" / "index.html").read_text(encoding="utf-8")
+    assert "/static/icon.svg" in index_html
+    assert '<tb-settings-modal id="settings-modal"></tb-settings-modal>' in index_html
+    app_js = (app_dir / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert "initToolboxTimezone(" in app_js
+    assert "initSettingsModal(" in app_js
     assert "/static/icon.svg" in (app_dir / "app" / "static" / "manifest.json").read_text(encoding="utf-8")
 
     test_app_src = (app_dir / "tests" / "test_app.py").read_text(encoding="utf-8")
@@ -414,6 +448,7 @@ def test_scaffold_templates_generate_thin_contract_passing_apps(
         "strict_sqlite_chassis=True",
         "strict_multipart_uploads=True",
         "strict_runtime_security=True",
+        "strict_settings_contract=True",
         f"strict_advisor_chassis={template == 'advisor'!r}",
     ):
         assert flag in test_app_src
@@ -519,6 +554,25 @@ def test_ui_lab_runner_and_cli_dispatch(
     sc_out = json.loads(capsys.readouterr().out)
     assert sc_out["ok"] is True
     assert sc_out["template"] == "minimal"
+
+    # CLI dispatch `./setup.sh push-setup` (omitted --app, --all, and --app focus)
+    rc_ps_default = suite_cli.main(["push-setup", "--dry-run", "--json"], root_dir=root)
+    assert rc_ps_default == 0
+    ps_default_out = json.loads(capsys.readouterr().out)
+    assert ps_default_out["push_apps"] == ["health", "focus", "radar"]
+
+    rc_ps_all = suite_cli.main(["push-setup", "--all", "--dry-run", "--json"], root_dir=root)
+    assert rc_ps_all == 0
+    ps_all_out = json.loads(capsys.readouterr().out)
+    assert ps_all_out["push_apps"] == ["health", "focus", "radar"]
+
+    rc_ps_focus = suite_cli.main(
+        ["push-setup", "--app", "focus", "--dry-run", "--json"], root_dir=root
+    )
+    assert rc_ps_focus == 0
+    ps_focus_out = json.loads(capsys.readouterr().out)
+    assert ps_focus_out["app"] == "focus"
+    assert ps_focus_out["push_apps"] == ["focus"]
 
 
 @pytest.mark.parametrize("template", ["advisor", "studio"])

@@ -46,11 +46,13 @@ def _write_full_contract_app(root: Path, *, with_chassis: bool = True) -> Path:
     (app_py / "main.py").write_text(
         """from fastapi import FastAPI
 from toolbox_core.agent_runner import ToolboxAgentRunner
+from toolbox_core.app_routes import register_settings_routes
 from toolbox_core.proposals import ProposalRegistry
 from toolbox_core.ui import mount_toolbox_ui, sw_response, toolbox_ui_head_tags
 
 app = FastAPI()
 mount_toolbox_ui(app)
+register_settings_routes(app, settings=None, get_current_user=None)
 registry = ProposalRegistry(app_key="demo", fence_tag="demo-proposal")
 """,
         encoding="utf-8",
@@ -101,6 +103,7 @@ Emit ```demo-proposal
   <button type="button" id="close-btn" class="btn-icon" aria-label="Close"><tb-icon name="close"></tb-icon></button>
   <button type="button" id="math-btn">2 × 3</button>
   <p>Route: CA → NYC</p>
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
 </body>
 </html>
 """,
@@ -629,6 +632,7 @@ from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.app_routes import (
     register_advisor_routes,
     register_auth_routes,
+    register_settings_routes,
     register_shell_routes,
 )
 from toolbox_core.auth import install_origin_csrf_middleware, is_dev_bypass_allowed
@@ -638,6 +642,7 @@ app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 install_origin_csrf_middleware(app, get_allowed_origins=("http://127.0.0.1:8210",))
 register_shell_routes(app, settings=None, static_dir=".")
 register_auth_routes(app, settings=None, signer=None, get_current_user=None)
+register_settings_routes(app, settings=None, get_current_user=None)
 register_advisor_routes(app, settings=None, get_current_user=None, runner=None, proposal_registry=None)
 registry = ProposalRegistry(app_key="demo", fence_tag="demo-proposal")
 
@@ -851,6 +856,7 @@ def test_contract_point_19_runtime_security_static_and_live_asgi(tmp_path: Path)
   <form id="note-form" autocomplete="off">
     <input id="note-input" type="text" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
   </form>
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
 </body>
 </html>
 """,

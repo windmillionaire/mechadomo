@@ -33,8 +33,10 @@ from app.templates import list_templates_metadata
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
+    register_settings_routes,
 )
 from toolbox_core.auth import TokenSigner, install_origin_csrf_middleware
+from toolbox_core.preferences import SuitePrefsDB
 
 __all__ = [
     "ADMIN_MODELS",
@@ -53,6 +55,7 @@ def create_travel_app(
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
+    suite_prefs_db = SuitePrefsDB(cfg.resolve_suite_prefs_db())
     signer = TokenSigner(
         cfg.app_secret_key,
         cookie_name=SESSION_COOKIE,
@@ -68,6 +71,7 @@ def create_travel_app(
 
     app.state.settings = cfg
     app.state.db = db
+    app.state.suite_prefs_db = suite_prefs_db
     app.state.signer = signer
     app.state.runner = agent_runner
     app.state.extractor = booking_extractor
@@ -160,6 +164,58 @@ def create_travel_app(
             "stages": list(STAGES),
         }
 
+    def _travel_usage_builder(
+        user: dict[str, Any],
+        month: str,
+        *,
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        me_raw = db.get_monthly_usage(user["id"], month)
+        limits = cfg.effective_limits()
+        is_user_admin = user.get("role") == "admin"
+        result: dict[str, Any] = {
+            "supported": True,
+            "me": {
+                "total_tokens": int(me_raw.get("total_tokens") or 0),
+                "cost_usd": float(me_raw.get("cost_usd") or 0.0),
+                "token_limit": 0 if is_user_admin else int(limits.get("member_monthly_token_limit") or 0),
+                "usd_limit": 0.0 if is_user_admin else float(limits.get("member_monthly_usd_limit") or 0.0),
+            },
+            "limits": limits,
+        }
+        if is_admin:
+            app_raw = db.get_monthly_usage(None, month)
+            users_rows = db.all_users_monthly_usage(month)
+            result["app"] = {
+                "total_tokens": int(app_raw.get("total_tokens") or 0),
+                "cost_usd": float(app_raw.get("cost_usd") or 0.0),
+                "token_limit": int(limits.get("app_monthly_token_limit") or 0),
+                "usd_limit": float(limits.get("app_monthly_usd_limit") or 0.0),
+                "by_user": [
+                    {
+                        "email": str(row.get("email") or ""),
+                        "total_tokens": int(row.get("input_tokens") or 0) + int(row.get("output_tokens") or 0),
+                        "cost_usd": float(row.get("estimated_cost_usd") or 0.0),
+                        "calls": int(row.get("turns") or 0),
+                    }
+                    for row in users_rows
+                ],
+            }
+        return result
+
+    def _travel_deep_links(user: dict[str, Any]) -> list[dict[str, Any]]:
+        if user.get("role") != "admin":
+            return []
+        if not db.list_trips_for_user(email=user["email"], role=user["role"]):
+            return []
+        return [
+            {
+                "label": "Trip Settings & Access",
+                "description": "Edit active trip details and participant access.",
+                "action": "open-trip-settings",
+            }
+        ]
+
     register_travel_shell_routes(app, settings=cfg, static_dir=static_dir)
     register_auth_routes(
         app,
@@ -172,6 +228,28 @@ def create_travel_app(
         on_login=_on_login,
         also_auth_me=True,
         include_dev_login=False,
+        suite_prefs_db=suite_prefs_db,
+    )
+    register_settings_routes(
+        app,
+        settings=cfg,
+        get_current_user=current_user,
+        suite_prefs_db=suite_prefs_db,
+        suite_builder=_travel_suite_builder,
+        ai_notes_config={
+            "label": "Travel advisor notes",
+            "placeholder": "Flight, hotel, or pace preferences",
+            "max_length": 2000,
+        },
+        deep_links=_travel_deep_links,
+        usage_builder=_travel_usage_builder,
+        usage_aliases=("/api/usage/summary", "/api/admin/usage"),
+        data_actions={
+            "exports": [{"label": "Export JSON", "url": "/api/export?format=json"}],
+            "print": True,
+        },
+        allow_admin_prompt_edit=True,
+        root_dir=cfg.root_dir,
     )
 
     for router in (

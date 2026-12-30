@@ -67,6 +67,7 @@ def test_spending_toolbox_app_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 
@@ -130,6 +131,58 @@ def test_spending_shared_ui_routes_sw_and_bootstrap_401(tmp_path: Path) -> None:
     assert isinstance(boot["suite"]["suite_apps"], list)
     assert boot["capabilities"]["proposals_undo"] is True
     assert boot["ui_version"] == ui_hash
+    assert "suite_prefs" in boot
+    assert client.get("/api/config").status_code == 404
+
+
+def test_spending_unified_settings_routes(tmp_path: Path) -> None:
+    app = create_spending_app(_make_settings(tmp_path))
+    client = TestClient(app)
+    _login(client, "alice@example.com")
+
+    res = client.get("/api/suite/settings")
+    assert res.status_code == 200
+    data = res.json()
+    assert data["show_finance_defaults"] is True
+    assert data["app"]["key"] == "spending"
+    schema_keys = {f["key"] for f in data["app"]["schema"]}
+    assert schema_keys == {"llc_label", "opaque_threshold_usd"}
+    assert data["app"]["ai_notes"]["supported"] is True
+    assert any(dl["label"] == "Rules & Categories" for dl in data["app"]["deep_links"])
+    assert any(b["from_app"] == "portfolio" for b in data["bridges"]["consumes"])
+    assert any(p["name"] == "spending_context" for p in data["bridges"]["provides"])
+    export_urls = {e["url"] for e in data["data_actions"]["exports"]}
+    assert "/api/export?format=json" in export_urls
+    assert "/api/export?format=csv" in export_urls
+    assert "/api/export?format=tax_csv" in export_urls
+    assert data["data_actions"]["print"] is True
+    assert data["data_actions"]["reset"]["url"] == "/api/data/clear"
+    assert data["usage"]["supported"] is True
+    assert any(h["filename"] == "custom_parsers.py" for h in data["admin"]["custom_hooks"])
+
+    # Patch app settings + life notes via unified endpoint and verify /api/settings compatibility
+    patch_res = client.patch(
+        "/api/suite/app-settings",
+        json={
+            "values": {"llc_label": "Studio LLC", "opaque_threshold_usd": 500},
+            "ai_notes": "Target $110k baseline living spend.",
+        },
+    )
+    assert patch_res.status_code == 200
+    assert patch_res.json()["values"]["llc_label"] == "Studio LLC"
+    assert patch_res.json()["values"]["opaque_threshold_usd"] == 500.0
+    assert patch_res.json()["ai_notes"] == "Target $110k baseline living spend."
+
+    legacy_st = client.get("/api/settings").json()["settings"]
+    assert legacy_st["llc_label"] == "Studio LLC"
+    assert legacy_st["opaque_threshold_usd"] == 500.0
+    assert legacy_st["life_notes"] == "Target $110k baseline living spend."
+
+    # Usage endpoint JSON + CSV
+    assert client.get("/api/usage").status_code == 200
+    csv_resp = client.get("/api/usage?format=csv")
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers.get("content-type", "")
 
 
 def test_spending_workspace_manifest_generation(tmp_path: Path) -> None:

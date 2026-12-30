@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -11,16 +12,21 @@ from app.agent_runner import LearnAgentRunner
 from app.artifact_auth import LearnTokenSigner
 from app.config import Settings, get_suite_apps_for_user, load_settings
 from app.db import Database
+from app.domains import build_custom_hooks
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS, register_learn_advisor_routes
+from app.routes.auth import build_learn_usage
 from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS, public_config_payload
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
+    register_settings_routes,
     register_shell_routes,
 )
 from toolbox_core.auth import install_origin_csrf_middleware
 from toolbox_core.csp import CSPPolicy, expand_loopback_origin_twin
+from toolbox_core.preferences import SuitePrefsDB, effective_suite_tz, resolve_settings_suite_prefs_db
+from toolbox_core.tz import resolve_request_tz
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -33,6 +39,7 @@ def create_learn_app(
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
+    suite_prefs_db = SuitePrefsDB(resolve_settings_suite_prefs_db(cfg))
     signer = LearnTokenSigner(cfg.app_secret_key)
     proposal_registry = build_proposal_registry(undo_window_seconds=proposal_undo_window_seconds)
     runner = agent_runner or LearnAgentRunner(cfg, proposal_registry=proposal_registry)
@@ -40,6 +47,7 @@ def create_learn_app(
     app = FastAPI(title="Learn", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.settings = cfg
     app.state.db = db
+    app.state.suite_prefs_db = suite_prefs_db
     app.state.signer = signer
     app.state.proposal_registry = proposal_registry
     app.state.runner = runner
@@ -114,7 +122,9 @@ def create_learn_app(
 
     def _bootstrap_extra_for_user(user: dict[str, Any], request: Request | None = None) -> dict[str, Any]:
         prefs = db.get_preferences(user["id"])
-        due = db.get_due_queue(user["id"], limit=1)
+        suite_tz = effective_suite_tz(suite_prefs_db.get_prefs(user["email"]))
+        tz_name = resolve_request_tz(request, suite_tz=suite_tz)
+        due = db.get_due_queue(user["id"], limit=1, tz_name=tz_name)
         models = ADMIN_MODELS if user["role"] == "admin" else MEMBER_MODELS
         return {
             "ok": True,
@@ -148,6 +158,64 @@ def create_learn_app(
         include_dev_login=True,
         public_config_extra=lambda request: public_config_payload(cfg, request=request),
         dev_login_aliases=("/api/auth/dev-login",),
+        suite_prefs_db=suite_prefs_db,
+    )
+
+    def _get_learn_app_settings(user: dict[str, Any]) -> dict[str, Any]:
+        prefs = db.get_preferences(user["id"])
+        return {"fast_mode": bool(prefs.get("fast_mode", False))}
+
+    def _patch_learn_app_settings(
+        user: dict[str, Any],
+        values: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if "fast_mode" in values:
+            prefs = db.update_preferences(user["id"], fast_mode=bool(values["fast_mode"]))
+        else:
+            prefs = db.get_preferences(user["id"])
+        return {"fast_mode": bool(prefs.get("fast_mode", False))}
+
+    register_settings_routes(
+        app,
+        settings=cfg,
+        get_current_user=_require_user,
+        suite_prefs_db=suite_prefs_db,
+        suite_builder=_suite_for_user,
+        app_schema=(
+            {
+                "key": "fast_mode",
+                "label": "Fast lesson generation",
+                "type": "switch",
+                "help": "Use the faster model tier when generating lessons.",
+                "default": False,
+            },
+        ),
+        get_app_settings=_get_learn_app_settings,
+        patch_app_settings=_patch_learn_app_settings,
+        ai_notes_config={
+            "label": "Learning preferences",
+            "placeholder": "Preferred depth, analogies, or pacing",
+        },
+        deep_links=(
+            {
+                "label": "Customize Domains",
+                "description": "Pin, hide, or add Explore domains",
+                "action": "open-domains",
+            },
+        ),
+        usage_builder=lambda user, month, is_admin=False: build_learn_usage(
+            db, user, month, is_admin=is_admin
+        ),
+        data_actions={
+            "exports": [
+                {"label": "Export JSON", "url": "/api/export", "format": "json"},
+            ],
+            "print": False,
+            "sample": None,
+            "reset": None,
+        },
+        custom_hooks_builder=lambda: build_custom_hooks(cfg.data_dir),
+        allow_admin_prompt_edit=True,
     )
 
     register_learn_advisor_routes(
@@ -157,6 +225,7 @@ def create_learn_app(
         signer=signer,
         proposal_registry=proposal_registry,
         get_current_user_dep=_require_user,
+        suite_prefs_db=suite_prefs_db,
     )
 
     for router in ALL_ROUTERS:

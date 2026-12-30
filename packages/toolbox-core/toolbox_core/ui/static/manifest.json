@@ -35,6 +35,7 @@
     "navigation_and_badges": [".tabs-bar-wrap", ".tabs-bar", ".tab-btn", ".tb-chip-bar", ".tb-chip", ".badge", ".tb-badge", ".pill", ".pill-ok", ".pill-warn", ".pill-danger", ".pill-accent", ".badge-quiet", ".badge-dot", ".tb-dot-diamond", ".tb-dot-square", ".tb-count", ".tab-badge", ".count-pill", ".tb-count-accent"],
     "topbar_and_suite": [".topbar", ".topbar-left", ".topbar-right", ".brand-name", ".advisor-toggle-btn", ".suite-popover", ".suite-grid", ".suite-tile", ".suite-dot", ".suite-row", ".suite-email", ".suite-logout"],
     "dialogs_and_autofill": ["dialog.tb-dialog", "dialog.tb-dialog-sm", "dialog.tb-dialog-lg", "dialog.tb-dialog-xl", "dialog.tb-dialog-full", ".modal-shell", ".modal-head", ".modal-body", ".modal-foot", ".autofill-dropzone", ".autofill-preview-chip", ".autofill-status", ".tb-autofilled"],
+    "settings": [".tb-settings-dialog", ".tb-settings-section", ".tb-settings-row", ".tb-settings-deeplink", ".tb-quota-bar"],
     "transitions_and_mobile": [".tb-disclosure", ".tb-panel-swap", ".tb-mobile-bottom-nav", ".tb-progress", ".tb-progress-fill", ".tb-contain-layout", ".tb-contain-paint", ".tb-cv-auto"],
     "toasts": [".tb-toast-host", ".tb-toast", ".tb-toast-msg", ".tb-toast-ico", ".tb-toast-actions", ".tb-toast-undo", ".tb-toast-timer"],
     "advisor": [".app-shell", ".workspace-layout", ".workspace-layout.advisor-collapsed", ".workspace", ".pane-resizer", ".drawer-scrim", ".advisor-pane", ".chat-messages", ".chat-msg", ".chat-live-activity", ".chat-msg-actions", ".chat-model-pill", "details.tb-tool-trace", ".tb-proposal", ".tb-proposal-batch", "details.proposal-malformed", ".chat-composer", ".chat-input"],
@@ -48,10 +49,17 @@
     },
     "tb-suite-menu": {
       "dom": "light",
-      "attributes": ["button-id", "popover-id"],
+      "attributes": ["button-id", "popover-id", "no-settings"],
       "methods": ["setSuite(payload, user)", "setUtilities(utilities)", "open()", "close()"],
-      "events": ["tb-shortcuts", "tb-logout"],
+      "events": ["tb-settings", "tb-shortcuts", "tb-logout"],
       "module": "suite.js"
+    },
+    "tb-settings-modal": {
+      "dom": "light",
+      "attributes": [],
+      "methods": ["configure(opts)", "open(opts)", "close()", "setTab(tab)", "refresh()"],
+      "events": ["tb-settings-saved", "tb-settings-deeplink"],
+      "module": "settings.js"
     },
     "tb-toast-host": {
       "dom": "light",
@@ -97,7 +105,8 @@
       "search",
       "filter",
       "undo",
-      "settings"
+      "settings",
+      "bell"
     ],
     "forbidden": ["sparkles", "star"]
   },
@@ -109,7 +118,10 @@
     "dialog.js": ["openDialog", "closeDialog", "confirmDialog", "attachBackdropDismiss", "initShortcutsDialog", "installCommandPolyfill"],
     "toast.js": ["showToast", "showUndoToast", "flushPendingUndoCommits", "ariaNotify", "TbToastHostElement", "registerToastHostElement"],
     "autofill.js": ["AUTOFILL_ACCEPT", "disableAutofill", "applyAutofillGuards", "flashAutofilled", "attachAutofillPane", "TbAutofillModalElement", "registerAutofillModalElement"],
-    "advisor.js": ["initPaneResizer", "initAdvisorDrawer", "sanitizeStreamingProposals", "syncPendingProposalPlaceholder", "renderProposalCard", "renderProposalBatchBar", "htmlTableToMarkdown", "initChatComposer", "initChatAutoScroll", "renderLiveActivity", "renderTurnFooter", "readSSEStream", "createAdvisorController"],
+    "advisor.js": ["formatModelLabel", "initPaneResizer", "initAdvisorDrawer", "sanitizeStreamingProposals", "syncPendingProposalPlaceholder", "renderProposalCard", "renderProposalBatchBar", "htmlTableToMarkdown", "initChatComposer", "initChatAutoScroll", "renderLiveActivity", "renderTurnFooter", "readSSEStream", "createAdvisorController"],
+    "tz.js": ["detectBrowserTimezone", "getEffectiveTimezone", "syncTimezoneCookie", "getTimezoneHeaders", "initToolboxTimezone", "isValidIanaTimezone"],
+    "push.js": ["renderPushSettingsSection", "syncPushSubscriptionOnLoad", "disablePushOnThisDevice", "detectDeviceLabel", "isIosBrowser", "isStandalonePwa", "getCurrentBrowserPushSubscription", "subIdForEndpoint", "urlBase64ToUint8Array"],
+    "settings.js": ["TbSettingsModalElement", "registerSettingsModalElement", "initSettingsModal", "openSettingsModal"],
     "markdown.js": ["renderMarkdown", "renderInlineMarkdown", "copyText"],
     "url.js": ["safeHttpUrl"],
     "auth.js": ["initGoogleSignIn", "fetchBootstrap"],

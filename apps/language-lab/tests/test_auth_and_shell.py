@@ -358,3 +358,100 @@ def test_shared_ui_chassis_versioned_assets_sw_and_bootstrap(tmp_path: Path) -> 
         assert body["user"]["email"] == "learner@example.com"
         assert body["profile"]["preset_key"] == "spanish_travel"
         assert "suite" in body
+
+
+def test_unified_settings_agents_md_preservation_and_accent_mode_mapping(tmp_path: Path) -> None:
+    from app.prompts import export_tutor_workspace
+    from toolbox_core.overrides import DEFAULT_USER_NOTES_MARKER
+
+    # 1. export_tutor_workspace preserves user notes below <!-- toolbox:user-notes -->
+    ws = tmp_path / "ws_preserve"
+    export_tutor_workspace(
+        ws,
+        profile={"name": "Spanish"},
+        trouble_spots=[],
+        review_stats={},
+        recent_speaking=[],
+        recent_videos=[],
+        custom_prompt="Initial prompt.",
+    )
+    agents_file = ws / "AGENTS.md"
+    initial_md = agents_file.read_text(encoding="utf-8")
+    assert DEFAULT_USER_NOTES_MARKER in initial_md
+    agents_file.write_text(
+        f"{initial_md.rstrip()}\n\nKeep my personal idioms list intact!\n",
+        encoding="utf-8",
+    )
+    export_tutor_workspace(
+        ws,
+        profile={"name": "Spanish"},
+        trouble_spots=[],
+        review_stats={},
+        recent_speaking=[],
+        recent_videos=[],
+        custom_prompt="Updated prompt.",
+    )
+    merged_md = agents_file.read_text(encoding="utf-8")
+    assert "Updated prompt." in merged_md
+    assert "Keep my personal idioms list intact!" in merged_md
+
+    # 2. Unified Settings API, SuitePrefs, accent_mode deep/fast + legacy neon mapping, deep links & usage
+    client, _, _ = signed_in_client(tmp_path)
+    boot = client.get("/api/bootstrap").json()
+    assert "suite_prefs" in boot
+    assert boot["user"]["accent_mode"] == "deep"
+
+    settings_resp = client.get("/api/suite/settings")
+    assert settings_resp.status_code == 200
+    sdata = settings_resp.json()
+    assert sdata["app"]["key"] == "language"
+    assert sdata["app"]["values"]["accent_mode"] == "deep"
+    assert any(dl["tab"] == "decks" for dl in sdata["app"]["deep_links"])
+    assert any("/api/export?format=json" in a["url"] for a in sdata["data_actions"]["exports"])
+    assert any("/api/export?format=csv" in a["url"] for a in sdata["data_actions"]["exports"])
+
+    # Switch accent_mode via unified app-settings endpoint (and verify legacy 'neon' maps to 'deep')
+    p_fast = client.patch("/api/suite/app-settings", json={"values": {"accent_mode": "fast"}})
+    assert p_fast.status_code == 200
+    assert p_fast.json()["values"]["accent_mode"] == "fast"
+    assert client.get("/api/bootstrap").json()["user"]["accent_mode"] == "fast"
+
+    p_legacy = client.patch("/api/suite/app-settings", json={"values": {"accent_mode": "neon"}})
+    assert p_legacy.status_code == 200
+    assert p_legacy.json()["values"]["accent_mode"] == "deep"
+
+    # Update suite_prefs (timezone_mode, ai_tier, suite_ai_notes) and verify bootstrap reflects them
+    p_suite = client.patch(
+        "/api/suite/settings",
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "Europe/Madrid",
+            "ai_tier": "deep",
+            "suite_ai_notes": "Focus on conversational rhythm.",
+        },
+    )
+    assert p_suite.status_code == 200
+    assert p_suite.json()["suite_prefs"]["suite_ai_notes"] == "Focus on conversational rhythm."
+    prefs = client.get("/api/bootstrap").json()["suite_prefs"]
+    assert prefs["timezone_mode"] == "pinned"
+    assert prefs["timezone"] == "Europe/Madrid"
+    assert prefs["ai_tier"] == "deep"
+
+    # Admin custom prompt editing works
+    p_prompt = client.put(
+        "/api/suite/admin/custom-prompt",
+        json={"content": "Use rioplatense examples occasionally."},
+    )
+    assert p_prompt.status_code == 200
+    assert p_prompt.json()["exists"] is True
+
+    # Usage endpoint & /api/admin/usage alias both return standardized envelope & CSV for admin
+    for path in ("/api/usage", "/api/admin/usage"):
+        u = client.get(path)
+        assert u.status_code == 200
+        ub = u.json()
+        assert ub["supported"] is True
+        assert "me" in ub and "app" in ub
+    csv_resp = client.get("/api/usage?format=csv")
+    assert csv_resp.status_code == 200
+    assert "text/csv" in csv_resp.headers.get("content-type", "")

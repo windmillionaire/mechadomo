@@ -5,15 +5,23 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import PlainTextResponse
+from toolbox_core.tz import today_iso_in_tz
 from toolbox_core.url_safe import sanitize_http_url
 
 from app.config import Settings
 from app.db import RadarDB
 from app.ics_export import generate_event_ics
 from app.places_verify import verify_place_candidate
-from app.routes.deps import get_current_user, get_db, get_settings, resolve_main_hook
+from app.routes.deps import (
+    get_current_user,
+    get_db,
+    get_settings,
+    resolve_main_hook,
+    resolve_radar_tz,
+    trigger_radar_daily_summary,
+)
 from app.routes.schemas import EventCreateRequest, EventUpdateRequest
 
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
@@ -44,6 +52,7 @@ def _sanitize_event_payload(item: dict[str, Any]) -> dict[str, Any]:
 
 @router.get("/api/events")
 def api_list_events(
+    request: Request,
     user: dict[str, Any] = Depends(get_current_user),
     status: str = Query(default="all"),
     window: str = Query(default="active"),
@@ -62,6 +71,7 @@ def api_list_events(
     today: str = Query(default=""),
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
+    eff_today = today.strip() or today_iso_in_tz(resolve_radar_tz(request, user))
     items = db.list_events(
         user["email"],
         status=status,
@@ -78,13 +88,14 @@ def api_list_events(
         lat=lat,
         lng=lng,
         radius_miles=radius_miles,
-        today_iso=today,
+        today_iso=eff_today,
     )
     return {"ok": True, "events": [_sanitize_event_payload(item) for item in items]}
 
 
 @router.post("/api/events")
 def api_create_event(
+    request: Request,
     body: EventCreateRequest,
     user: dict[str, Any] = Depends(get_current_user),
     db: RadarDB = Depends(get_db),
@@ -141,6 +152,7 @@ def api_create_event(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    trigger_radar_daily_summary(request, user)
     return {
         "ok": True,
         "event": _sanitize_event_payload(event),
@@ -164,6 +176,7 @@ def api_get_event(
 
 @router.patch("/api/events/{event_id}")
 def api_update_event(
+    request: Request,
     event_id: str,
     body: EventUpdateRequest,
     user: dict[str, Any] = Depends(get_current_user),
@@ -179,11 +192,13 @@ def api_update_event(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="Event not found.")
+    trigger_radar_daily_summary(request, user)
     return {"ok": True, "event": _sanitize_event_payload(updated), "facets": db.get_facets(user["email"])}
 
 
 @router.delete("/api/events/{event_id}")
 def api_delete_event(
+    request: Request,
     event_id: str,
     user: dict[str, Any] = Depends(get_current_user),
     db: RadarDB = Depends(get_db),
@@ -191,6 +206,7 @@ def api_delete_event(
     deleted = db.delete_event(user["email"], event_id)
     if not deleted:
         raise HTTPException(status_code=404, detail="Event not found.")
+    trigger_radar_daily_summary(request, user)
     return {"ok": True, "deleted": True, "facets": db.get_facets(user["email"])}
 
 

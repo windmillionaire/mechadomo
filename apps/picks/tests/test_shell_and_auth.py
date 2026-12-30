@@ -28,6 +28,7 @@ def test_ux_and_autofill_hygiene() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
     static_dir = APP_DIR / "app" / "static"
     html = (static_dir / "index.html").read_text(encoding="utf-8")
@@ -179,3 +180,5 @@ def test_bootstrap_strict_401_and_authenticated_payload(tmp_path: Path) -> None:
         assert "suite_apps" in body["suite"]
         assert body["ui_version"] == get_ui_version_hash()
         assert "sync" in body
+        assert "suite_prefs" in body
+        assert body["suite_prefs"]["timezone_mode"] == "auto"

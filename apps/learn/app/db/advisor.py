@@ -174,6 +174,34 @@ class AdvisorMixin(AdvisorStoreMixin, BaseDatabase):
         out["calls"] = int(out["events"])
         return out
 
+    def get_monthly_usage_by_user(self, month_key: str) -> list[dict[str, Any]]:
+        prefix = f"{month_key.strip()}%"
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    COALESCE(u.email, e.user_id) AS email,
+                    COUNT(e.id) AS calls,
+                    COALESCE(SUM(e.total_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(e.est_usd), 0.0) AS cost_usd
+                FROM usage_events e
+                LEFT JOIN users u ON u.id = e.user_id
+                WHERE e.created_at LIKE ?
+                GROUP BY COALESCE(u.email, e.user_id)
+                ORDER BY total_tokens DESC, email ASC
+                """,
+                (prefix,),
+            ).fetchall()
+        return [
+            {
+                "email": str(r["email"] or ""),
+                "calls": int(r["calls"] or 0),
+                "total_tokens": int(r["total_tokens"] or 0),
+                "cost_usd": round(float(r["cost_usd"] or 0.0), 6),
+            }
+            for r in rows
+        ]
+
     # ── Legacy route/test aliases ────────────────────────────────────────────
 
     def list_advisor_threads(self, user_id: str, *, lesson_id: str | None = None) -> list[dict[str, Any]]:

@@ -4,6 +4,7 @@ import {
   fetchBootstrap,
   flushPendingUndoCommits,
   initGoogleSignIn,
+  initToolboxTimezone,
   purgeOnSignOut,
   showToast,
 } from "toolbox-ui";
@@ -50,6 +51,7 @@ export function showAuthGate(errorMsg = "") {
   state.user = null;
   offlineQueue.setUserScope(state.user?.id);
   state.suite = null;
+  state.suitePrefs = null;
   $("app-shell").hidden = true;
   $("auth-view").hidden = false;
   $("dev-login-wrap").hidden = !state.devBypass;
@@ -77,16 +79,8 @@ export async function handleSignOut() {
 export function renderSuiteSwitcher() {
   const menu = $("suite-menu");
   if (!menu) return;
+  menu.setUtilities([]);
   menu.setSuite(state.suite || {}, state.user || null);
-  menu.setUtilities([
-    {
-      label: "Export JSON",
-      icon: "download",
-      onClick: () => {
-        window.location.href = "/api/export?format=json";
-      },
-    },
-  ]);
 }
 
 export async function bootstrapSession() {
@@ -112,6 +106,8 @@ export async function bootstrapSession() {
     offlineQueue.setUserScope(state.user?.id);
     await offlineQueue.claimUnowned(state.user.email);
     state.suite = boot.suite || {};
+    state.suitePrefs = boot.raw?.suite_prefs || null;
+    initToolboxTimezone(state.suitePrefs);
     $("auth-view").hidden = true;
     $("app-shell").hidden = false;
     renderSuiteSwitcher();

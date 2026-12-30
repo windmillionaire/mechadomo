@@ -14,19 +14,69 @@ from fastapi.responses import JSONResponse
 from app.analytics import build_doctor_summary, compute_dashboard
 from app.parsers import now_in_tz
 from app.push_client import PushClientError
-from app.routes.deps import get_current_user, get_db, get_push, user_tz
+from app.routes.deps import (
+    get_current_user,
+    get_db,
+    get_effective_profile,
+    get_push,
+    get_settings,
+    get_suite_prefs_db,
+    user_tz,
+)
 from app.routes.schemas import ProfileUpdateRequest
+from toolbox_core.bridges import build_context_envelope, verify_internal_bridge_request
 from toolbox_core.csv_safe import sanitize_csv_dict
 from toolbox_core.tz import today_in_tz, today_iso_in_tz, validate_tz
 
 router = APIRouter()
 
 
+@router.get("/internal/context")
+def internal_health_context(
+    request: Request,
+    email: str = Query(..., min_length=3, max_length=254),
+) -> JSONResponse:
+    """Read-only localhost bridge exposing active medication regimen for Focus Lab 1-way import."""
+    cfg = get_settings(request)
+    db = get_db(request)
+    verify_internal_bridge_request(request, cfg.internal_context_token)
+
+    norm_email = email.strip().lower()
+    user = db.get_user_by_email(norm_email)
+    if not user:
+        return JSONResponse(
+            content=build_context_envelope("health", found=False, data={"med_regimen": []}),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    active_meds = [
+        {
+            "name": str(m.get("name") or "").strip(),
+            "kind": str(m.get("kind") or "medication").strip(),
+            "dose": str(m.get("dose") or "").strip(),
+            "schedule_slot": str(m.get("schedule_slot") or "morning").strip(),
+            "notes": str(m.get("notes") or "").strip(),
+        }
+        for m in db.list_meds(user["id"])
+        if m.get("active") and str(m.get("name") or "").strip()
+    ]
+    highlights = [f"{len(active_meds)} active medication/supplement regimen item(s)"] if active_meds else []
+    return JSONResponse(
+        content=build_context_envelope(
+            "health",
+            found=True,
+            data={"med_regimen": active_meds},
+            highlights=highlights,
+        ),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/api/profile")
 def get_profile(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     db = get_db(request)
-    prof = db.get_profile(user["id"])
-    return {**prof, "effective_timezone": user_tz(request, db, user["id"], prof)}
+    prof = get_effective_profile(request, db, user["id"], user=user)
+    return {**prof, "effective_timezone": user_tz(request, db, user["id"], prof, user=user)}
 
 
 @router.put("/api/profile")
@@ -37,6 +87,7 @@ def update_profile(
 ) -> dict[str, Any]:
     db = get_db(request)
     push = get_push(request)
+    prefs_db = get_suite_prefs_db(request)
     updates = req.model_dump(exclude_none=True)
     if "timezone" in updates:
         raw_tz = str(updates["timezone"]).strip()
@@ -51,20 +102,33 @@ def update_profile(
                 )
             updates["timezone"] = valid_tz
     prof = db.update_profile(user["id"], updates)
-    eff_tz = user_tz(request, db, user["id"], prof)
+    if prefs_db is not None and "units" in updates:
+        norm_units = str(updates["units"] or "").strip().lower()
+        if norm_units in {"us", "metric"}:
+            prefs_db.update_prefs(user["email"], {"units": norm_units})
+    eff_tz = user_tz(request, db, user["id"], prof, user=user)
     if "timezone" in updates and push.configured:
         subs = db.list_push_subscriptions(user["id"])
         if subs:
             prefs = db.get_push_preferences(user["id"])
+            sp = prefs_db.get_prefs(user["email"]) if prefs_db is not None else {}
 
             def _resync_tz() -> None:
                 for sub in subs:
                     try:
                         push.sync_subscription(
-                            user_id=user["id"], sub=sub, prefs=prefs, timezone=eff_tz
+                            user_id=user["id"],
+                            sub=sub,
+                            prefs=prefs,
+                            timezone=eff_tz,
+                            quiet_hours_start=str(sp.get("quiet_hours_start") or ""),
+                            quiet_hours_end=str(sp.get("quiet_hours_end") or ""),
                         )
-                    except PushClientError:
-                        pass
+                    except (PushClientError, TypeError):
+                        try:
+                            push.sync_subscription(user_id=user["id"], sub=sub, prefs=prefs, timezone=eff_tz)
+                        except PushClientError:
+                            pass
 
             threading.Thread(target=_resync_tz, daemon=True).start()
     return {**prof, "effective_timezone": eff_tz}
@@ -73,7 +137,7 @@ def update_profile(
 @router.post("/api/sample/seed")
 def seed_sample(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
     db = get_db(request)
-    tz = user_tz(request, db, user["id"])
+    tz = user_tz(request, db, user["id"], user=user)
     counts = db.seed_sample_data(user["id"], today=today_in_tz(tz))
     return {"ok": True, **counts}
 
@@ -93,8 +157,8 @@ def get_dashboard(
 ) -> dict[str, Any]:
     db = get_db(request)
     uid = user["id"]
-    profile = db.get_profile(uid)
-    tz = user_tz(request, db, uid, profile)
+    profile = get_effective_profile(request, db, uid, user=user)
+    tz = user_tz(request, db, uid, profile, user=user)
     entries = db.list_entries(uid, limit=1500)
     vitals = db.list_vitals(uid, limit=2000)
     meds = db.list_meds(uid)
@@ -136,8 +200,8 @@ def get_doctor_summary(
 ) -> dict[str, Any]:
     db = get_db(request)
     uid = user["id"]
-    profile = db.get_profile(uid)
-    tz = user_tz(request, db, uid, profile)
+    profile = get_effective_profile(request, db, uid, user=user)
+    tz = user_tz(request, db, uid, profile, user=user)
     eff_labs_mode = labs_mode if labs_mode in {"none", "abnormal", "all"} else "none"
     return build_doctor_summary(
         profile=profile,
@@ -165,7 +229,7 @@ def export_user_data(
         raise HTTPException(status_code=400, detail="Unsupported export format. Use 'json' or 'csv'.")
     db = get_db(request)
     uid = user["id"]
-    tz = user_tz(request, db, uid)
+    tz = user_tz(request, db, uid, user=user)
     now_utc = datetime.now(UTC).replace(microsecond=0)
     today_str = today_iso_in_tz(tz)
     exported_at = now_utc.isoformat().replace("+00:00", "Z")

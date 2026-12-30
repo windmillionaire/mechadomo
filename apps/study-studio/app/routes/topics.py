@@ -24,10 +24,12 @@ from app.routes.deps import (
     get_db,
     get_runner,
     get_settings,
+    get_suite_prefs_db,
 )
 from app.routes.schemas import TopicCreateRequest, TopicUpdateRequest
 from app.uploads import discover_artifacts
 from toolbox_core.gemini_extract import register_extract_endpoint
+from toolbox_core.preferences import effective_suite_tz
 from toolbox_core.tz import resolve_request_tz, today_iso_in_tz
 
 router = APIRouter()
@@ -393,7 +395,8 @@ def export_topic(
         raise HTTPException(status_code=404, detail="Topic not found.")
     turns = db.list_turns(topic_id, pinned_only=pinned_only)
     uploads = db.list_uploads(topic_id)
-    today = today_iso_in_tz(resolve_request_tz(request))
+    suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
+    today = today_iso_in_tz(resolve_request_tz(request, suite_tz=suite_tz))
     slug = _slugify_filename(topic["title"], fallback=topic_id)
     suffix = "-pinned" if pinned_only else ""
     fmt = (export_format or "md").strip().lower()
@@ -451,7 +454,8 @@ def export_user_data(
         }
         for t in topics
     ]
-    today = today_iso_in_tz(resolve_request_tz(request))
+    suite_tz = effective_suite_tz(get_suite_prefs_db(request).get_prefs(user["email"]))
+    today = today_iso_in_tz(resolve_request_tz(request, suite_tz=suite_tz))
     payload = {
         "schema_version": 1,
         "app": "study",

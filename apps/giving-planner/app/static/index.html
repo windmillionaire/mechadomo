@@ -75,7 +75,7 @@
               <tb-icon name="robot" size="md"></tb-icon>
               <span>AI Giving Advisor</span>
             </div>
-            <div class="meta-inline">Sandboxed agy · 990s + Web Research + Python</div>
+            <div id="advisor-model-subtitle" class="meta-inline">990s · Web Research · Python</div>
           </div>
           <div class="advisor-header-actions">
             <button id="chat-new-btn" type="button" class="btn btn-sm">
@@ -148,7 +148,7 @@
               <span id="slates-count-badge" class="tb-count tab-badge" hidden><span>0</span></span>
             </button>
             <button id="tab-btn-thesis" type="button" class="tab-btn" role="tab" data-tab="thesis" aria-selected="false" aria-controls="panel-thesis">
-              Thesis &amp; Settings
+              Thesis &amp; Causes
             </button>
           </div>
         </div>
@@ -553,7 +553,7 @@
           </div>
         </section>
 
-        <!-- TAB 4: THESIS & SETTINGS -->
+        <!-- TAB 4: THESIS & CAUSES -->
         <section id="panel-thesis" class="tab-panel" role="tabpanel" aria-labelledby="tab-btn-thesis" hidden>
           <div class="two-col-grid">
             <form id="settings-form" class="card" autocomplete="off">
@@ -574,6 +574,10 @@
                   <input id="set-annual-target" type="number" min="0" step="100" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
                 <div class="field">
+                  <label for="set-target-pct-portfolio">Target % of Portfolio (%)</label>
+                  <input id="set-target-pct-portfolio" type="number" min="0" max="100" step="0.1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
+                </div>
+                <div class="field">
                   <label for="set-review-cadence">Org Re-Audit Cadence (Months)</label>
                   <input id="set-review-cadence" type="number" min="1" max="60" step="1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
@@ -585,6 +589,10 @@
                   <label for="set-ltcg-rate">Est. LTCG + NIIT Rate (%)</label>
                   <input id="set-ltcg-rate" type="number" min="0" max="45" step="0.1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other">
                 </div>
+              </div>
+              <div id="thesis-suite-rates-bar" class="row-inline" style="justify-content:space-between;margin-top:0.2rem;" hidden>
+                <span id="thesis-suite-rates-note" class="meta-inline"></span>
+                <button id="apply-suite-rates-btn" type="button" class="btn btn-sm" hidden>Use Suite Rates</button>
               </div>
               <div class="field">
                 <label for="set-thesis-notes">Giving Thesis &amp; Principles</label>
@@ -604,26 +612,6 @@
                 </button>
               </div>
               <div id="causes-editor-list" style="display:flex;flex-direction:column;gap:0.55rem;"></div>
-            </div>
-          </div>
-
-          <div class="card">
-            <div class="card-head">
-              <div>
-                <h2 class="card-title">Data Portability &amp; Demo Controls</h2>
-              </div>
-              <div class="row-inline">
-                <a href="/api/export?format=json" class="btn btn-sm">
-                  <tb-icon name="download" size="sm"></tb-icon>
-                  <span>Export JSON</span>
-                </a>
-                <a href="/api/export?format=csv" class="btn btn-sm">
-                  <tb-icon name="download" size="sm"></tb-icon>
-                  <span>Export Grants CSV</span>
-                </a>
-                <button id="settings-seed-sample-btn" type="button" class="btn btn-sm">Load Sample Data</button>
-                <button id="settings-clear-all-btn" type="button" class="btn btn-danger-ghost btn-sm">Clear All Data</button>
-              </div>
             </div>
           </div>
         </section>
@@ -1115,6 +1103,9 @@
 
   <!-- MODAL: Keyboard Shortcuts (populated by initShortcutsDialog from toolbox-ui) -->
   <dialog id="shortcuts-dialog" class="tb-dialog tb-dialog-sm" closedby="any" aria-labelledby="shortcuts-dialog-title"></dialog>
+
+  <!-- Unified Suite & App Settings Modal -->
+  <tb-settings-modal id="settings-modal"></tb-settings-modal>
 
   <!-- Shared D8-A Toast Host -->
   <tb-toast-host id="toast-host"></tb-toast-host>

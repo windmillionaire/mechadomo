@@ -336,7 +336,7 @@ export function openProfileDialog(mode = "edit") {
   openDialog($("profile-dialog"));
 }
 
-// ── 3-Minute Placement Check & Admin Usage Dialogs ───────────────────────────
+// ── 3-Minute Placement Check Dialog ──────────────────────────────────────────
 
 export async function openPlacementDialog() {
   $("placement-result-host").hidden = true;
@@ -365,28 +365,6 @@ export async function openPlacementDialog() {
     openDialog($("placement-dialog"));
   } catch (err) {
     showToast(err.message || "Could not load placement check.", { tone: "danger" });
-  }
-}
-
-export async function openUsageDialog() {
-  const body = $("usage-dialog-body");
-  body.textContent = "Loading...";
-  openDialog($("usage-dialog"));
-  try {
-    const data = await apiJson("/api/admin/usage");
-    body.replaceChildren();
-    const summary = document.createElement("div");
-    summary.className = "list-item-card";
-    summary.textContent = `Month ${data.month}: ${data.total_tokens.toLocaleString()} tokens · Est. $${Number(data.estimated_usd || 0).toFixed(4)} (${data.calls} calls)`;
-    body.append(summary);
-    for (const row of data.breakdown || []) {
-      const r = document.createElement("div");
-      r.className = "list-item-card";
-      r.textContent = `${row.workflow} (${row.model}) — ${row.calls} calls · ${Number(row.total_tokens || 0).toLocaleString()} tok · $${Number(row.estimated_usd || 0).toFixed(4)}`;
-      body.append(r);
-    }
-  } catch (err) {
-    body.textContent = err.message;
   }
 }
 

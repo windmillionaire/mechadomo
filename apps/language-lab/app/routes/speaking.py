@@ -67,7 +67,8 @@ async def speak_evaluate(
     mode = fields.get("mode", "")
 
     prof = await asyncio.to_thread(rt.db.get_active_profile, user["id"])
-    eval_mode = mode.strip().lower() or user.get("accent_mode") or "neon"
+    raw_mode = mode.strip().lower() or str(user.get("accent_mode") or "deep").strip().lower()
+    eval_mode = "fast" if raw_mode == "fast" else "deep"
 
     try:
         result = await asyncio.to_thread(

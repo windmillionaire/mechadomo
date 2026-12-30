@@ -1,4 +1,4 @@
-/* Schedule — Tab 4: Routine Presets & Profile Preferences */
+/* Schedule — Tab 4: Routine Presets & Tag Palette */
 
 import { closeDialog, openDialog, showToast } from "toolbox-ui";
 import { apiFetch } from "../api.js";
@@ -61,10 +61,8 @@ export function renderRoutineView() {
   }
 
   if (state.profile) {
-    $("prof-buffer").value = String(state.profile.buffer_pct ?? 20);
-    $("prof-timezone").value = state.profile.timezone || "";
-    $("prof-tags").value = (state.profile.tags || []).join(", ");
-    $("prof-notes").value = state.profile.notes || "";
+    const tagsInput = $("prof-tags");
+    if (tagsInput) tagsInput.value = (state.profile.tags || []).join(", ");
   }
 }
 
@@ -127,16 +125,11 @@ export async function saveProfileForm(e) {
   try {
     await apiFetch("/api/profile", {
       method: "PATCH",
-      body: {
-        buffer_pct: Math.max(0, Math.min(50, Number($("prof-buffer").value) || 20)),
-        timezone: $("prof-timezone").value.trim(),
-        tags,
-        notes: $("prof-notes").value.trim(),
-      },
+      body: { tags },
     });
     await loadBoard({ silent: true });
-    showToast("Preferences saved.", { tone: "ok" });
+    showToast("Tags saved.", { tone: "ok" });
   } catch (err) {
-    showToast(err.message || "Could not save preferences.", { tone: "danger" });
+    showToast(err.message || "Could not save tags.", { tone: "danger" });
   }
 }

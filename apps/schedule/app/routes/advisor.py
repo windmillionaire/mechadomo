@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 
 from app.agent_runner import ScheduleAgentRunner
 from app.prompts import build_advisor_prompt
@@ -15,8 +16,6 @@ from app.proposals import ScheduleProposalContext
 from app.routes.deps import (
     build_board_payload,
     check_usage_limits,
-    get_current_user,
-    get_runtime,
     user_today,
 )
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
@@ -24,21 +23,6 @@ from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
 
 router = APIRouter()
-
-
-@router.get("/api/usage")
-def get_usage(
-    request: Request,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    if user["role"] != "admin":
-        raise HTTPException(status_code=403, detail="Admin access required.")
-    rt = get_runtime(request)
-    return {
-        "app": rt.db.monthly_usage(None),
-        "me": rt.db.monthly_usage(user["id"]),
-        "limits": rt.cfg.effective_limits(),
-    }
 
 
 class _ScheduleRunnerProxy(ToolboxAgentRunner):
@@ -82,6 +66,7 @@ class _ScheduleRunnerProxy(ToolboxAgentRunner):
         system_prompt: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         target = self._app.state.runtime.runner
         stream_kwargs: dict[str, Any] = {
@@ -97,6 +82,18 @@ class _ScheduleRunnerProxy(ToolboxAgentRunner):
         }
         if fallback_prompt is not None and isinstance(target, ToolboxAgentRunner):
             stream_kwargs["fallback_prompt"] = fallback_prompt
+        if user_suite_notes:
+            if isinstance(target, ToolboxAgentRunner):
+                stream_kwargs["user_suite_notes"] = user_suite_notes
+            else:
+                try:
+                    st_params = inspect.signature(target.stream_turn).parameters
+                    if "user_suite_notes" in st_params or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD for p in st_params.values()
+                    ):
+                        stream_kwargs["user_suite_notes"] = user_suite_notes
+                except (TypeError, ValueError):
+                    pass
 
         async for ev in target.stream_turn(**stream_kwargs):
             ev_type = ev.get("type")
@@ -165,7 +162,7 @@ def register_schedule_advisor_routes(app: FastAPI) -> APIRouter:
         role = str(user["role"])
         default_model = cfg.admin_default_model if role == "admin" else cfg.member_default_model
         effort = cfg.admin_default_effort if role == "admin" else cfg.member_default_effort
-        model = cfg.resolve_auto_model(role, "chat") if default_model == "auto" else default_model
+        model = "" if default_model == "auto" else default_model
 
         def _build_recovery_prompt() -> str:
             full_prompt = build_advisor_prompt(
@@ -224,4 +221,5 @@ def register_schedule_advisor_routes(app: FastAPI) -> APIRouter:
         ),
         default_thread_title="New planning chat",
         record_usage=_record_usage,
+        suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

@@ -645,3 +645,167 @@ def test_destination_timezones_ics_tzid_and_viewer_prompt(
     )
     assert turn_resp.status_code == 200
     assert "Current Date: 2026-12-24 (America/Los_Angeles)" in fake_runner.calls[-1]["prompt"]
+
+
+def test_unified_settings_suite_prefs_export_acl_and_model_labels(
+    make_settings, sign_in_client, fake_runner, csrf_headers, monkeypatch
+) -> None:
+    """Unified Settings modal backend, per-trip ACL JSON export, suite_prefs wiring, and clean model labels."""
+    import app.tz as tz_mod
+    from app.routes.deps import ADMIN_MODELS, MEMBER_MODELS
+
+    # 1. Model display labels contain zero leaked internal codenames while keeping model IDs intact
+    for table in (ADMIN_MODELS, MEMBER_MODELS):
+        assert len(table) == 8
+        for model_id, label in table:
+            assert model_id.startswith(("gemini-4-neon-", "gemini-helium-"))
+            assert "neon" not in label.lower()
+            assert "helium" not in label.lower()
+
+    fixed_utc = datetime(2026, 12, 25, 1, 30, 0, tzinfo=UTC)
+    monkeypatch.setattr(
+        tz_mod,
+        "now_in_tz",
+        lambda tz_name: fixed_utc.astimezone(ZoneInfo(tz_mod.validate_tz(tz_name) or "UTC")),
+    )
+
+    cfg = make_settings()
+    app = create_travel_app(cfg, runner=fake_runner)
+    admin = sign_in_client(app, cfg, "admin@example.com", "Chris", "admin")
+    alice = sign_in_client(app, cfg, "alice@example.com", "Alice", "member")
+    bob = sign_in_client(app, cfg, "bob@example.com", "Bob", "member")
+
+    # Before any trips exist, admin has no trip deep_link
+    initial_settings = admin.get("/api/suite/settings")
+    assert initial_settings.status_code == 200
+    s_data = initial_settings.json()
+    assert s_data["app"]["deep_links"] == []
+    assert s_data["data_actions"]["print"] is True
+    assert s_data["data_actions"]["exports"] == [{"label": "Export JSON", "url": "/api/export?format=json"}]
+    assert s_data["admin"] is not None
+    assert s_data["admin"]["custom_prompt"]["editable"] is True
+
+    # Member has no admin section
+    alice_settings = alice.get("/api/suite/settings").json()
+    assert alice_settings["admin"] is None
+    assert alice_settings["app"]["deep_links"] == []
+
+    # Create Trip A (shared with Alice) and Trip B (admin-only)
+    trip_a = admin.post(
+        "/api/trips",
+        headers=csrf_headers,
+        json={
+            "title": "Lisbon Escape",
+            "home_origin": "Seattle",
+            "member_emails": ["alice@example.com"],
+            "legs": [{"name": "Lisbon", "country": "Portugal", "nights": 4}],
+        },
+    ).json()["trip"]
+    tid_a = trip_a["id"]
+    admin.post(
+        f"/api/trips/{tid_a}/artifacts",
+        headers=csrf_headers,
+        json={
+            "template_type": "stay_comparison",
+            "title": "Lisbon Stays",
+            "data": {"options": [{"id": "s1", "name": "AlmaLusa", "nightly_rate": 250, "currency": "EUR"}]},
+        },
+    )
+    admin.post(
+        f"/api/trips/{tid_a}/decisions",
+        headers=csrf_headers,
+        json={"stage": "destinations", "title": "Lisbon"},
+    )
+    admin.post(
+        f"/api/trips/{tid_a}/schedule/items",
+        headers=csrf_headers,
+        json={"title": "Pastel de Nata", "day_index": 1, "currency": "EUR", "estimated_cost": 12},
+    )
+
+    trip_b = admin.post(
+        "/api/trips",
+        headers=csrf_headers,
+        json={"title": "Admin Solo Kyoto", "member_emails": []},
+    ).json()["trip"]
+
+    # Now admin gets deep link to Trip Settings & Access; member still does not
+    assert admin.get("/api/suite/settings").json()["app"]["deep_links"][0]["action"] == "open-trip-settings"
+    assert alice.get("/api/suite/settings").json()["app"]["deep_links"] == []
+
+    # Full JSON export enforces per-trip ACL
+    assert admin.get("/api/export?format=csv").status_code == 400
+
+    admin_exp = admin.get("/api/export?format=json")
+    assert admin_exp.status_code == 200
+    assert admin_exp.json()["app"] == "travel"
+    assert {t["trip"]["id"] for t in admin_exp.json()["trips"]} == {tid_a, trip_b["id"]}
+
+    alice_exp = alice.get("/api/export?format=json")
+    assert alice_exp.status_code == 200
+    alice_trips = alice_exp.json()["trips"]
+    assert [t["trip"]["id"] for t in alice_trips] == [tid_a]
+    assert len(alice_trips[0]["legs"]) == 1
+    assert len(alice_trips[0]["options"]) == 1
+    assert alice_trips[0]["options"][0]["name"] == "AlmaLusa"
+    assert len(alice_trips[0]["decisions"]) == 1
+    assert len(alice_trips[0]["schedule_items"]) == 1
+
+    bob_exp = bob.get("/api/export?format=json")
+    assert bob_exp.status_code == 200
+    assert bob_exp.json()["trips"] == []
+
+    # Patch Tier-1 suite prefs (pinned TZ, home_city, default_currency, ai_tier, suite_ai_notes)
+    # and per-app travel AI notes
+    patch_suite = admin.patch(
+        "/api/suite/settings",
+        headers=csrf_headers,
+        json={
+            "timezone_mode": "pinned",
+            "timezone": "Asia/Tokyo",
+            "home_city": "Seattle",
+            "default_currency": "EUR",
+            "ai_tier": "fast",
+            "suite_ai_notes": "Prefer direct flights and metric units.",
+        },
+    )
+    assert patch_suite.status_code == 200
+    boot = admin.get("/api/bootstrap").json()
+    assert boot["suite_prefs"]["home_city"] == "Seattle"
+    assert boot["suite_prefs"]["default_currency"] == "EUR"
+    assert boot["suite_prefs"]["timezone_mode"] == "pinned"
+    assert boot["suite_prefs"]["timezone"] == "Asia/Tokyo"
+
+    patch_app = admin.patch(
+        "/api/suite/app-settings",
+        headers=csrf_headers,
+        json={"ai_notes": "Always highlight walkable neighborhoods."},
+    )
+    assert patch_app.status_code == 200
+    assert patch_app.json()["ai_notes"] == "Always highlight walkable neighborhoods."
+
+    # Admin custom prompt edit succeeds; member gets 403
+    assert (
+        alice.put("/api/suite/admin/custom-prompt", headers=csrf_headers, json={"content": "nope"}).status_code
+        == 403
+    )
+    cp_res = admin.put(
+        "/api/suite/admin/custom-prompt",
+        headers=csrf_headers,
+        json={"content": "Focus on boutique hotels."},
+    )
+    assert cp_res.status_code == 200
+    assert cp_res.json()["exists"] is True
+
+    # Turn honors pinned suite TZ (overrides X-Timezone), ai_tier="fast" -> gemini-helium-low,
+    # and forwards suite_ai_notes + per-app travel notes to runner
+    turn_res = admin.post(
+        f"/api/trips/{tid_a}/turns",
+        headers={**csrf_headers, "X-Timezone": "America/Los_Angeles"},
+        json={"prompt": "Suggest evening food spots"},
+    )
+    assert turn_res.status_code == 200
+    last_call = fake_runner.calls[-1]
+    assert last_call["model"] == "gemini-helium-low"
+    assert "Current Date: 2026-12-25 (Asia/Tokyo)" in last_call["prompt"]
+    assert "Prefer direct flights and metric units." in last_call["user_suite_notes"]
+    assert "Always highlight walkable neighborhoods." in last_call["user_suite_notes"]

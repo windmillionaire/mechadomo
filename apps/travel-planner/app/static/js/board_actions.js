@@ -26,7 +26,7 @@ import {
   showToast,
 } from "./dom.js";
 import { setBoardExpanded, setMobilePanel } from "./layout.js";
-import { VALID_STAGES, state, syncUrlHash } from "./state.js";
+import { VALID_STAGES, getDefaultCurrency, state, syncUrlHash } from "./state.js";
 import {
   applyScheduleBundle,
   renderSidebarArtifacts,
@@ -161,7 +161,7 @@ export const boardCallbacks = {
       booking_status: opt.reservation_needed ? "to_book" : "idea",
       booking_url: opt.booking_url || "",
       estimated_cost: opt.estimated_cost,
-      currency: opt.currency || "USD",
+      currency: opt.currency || getDefaultCurrency(),
       source_artifact_id: artifact.id,
       source_option_id: opt.id,
     });
@@ -491,7 +491,7 @@ export const boardCallbacks = {
           location_name: parsed.location_name || "",
           confirmation_code: parsed.confirmation_code || "",
           estimated_cost: parsed.estimated_cost ?? null,
-          currency: parsed.currency || "USD",
+          currency: parsed.currency || getDefaultCurrency(),
         }),
       });
       applyScheduleBundle(bundle);

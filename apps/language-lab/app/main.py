@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -19,11 +20,13 @@ from app.db import Database
 from app.proposals import build_proposal_registry
 from app.routes import ALL_ROUTERS, register_tutor_routes
 from app.routes.deps import AppRuntime, public_boot_config
+from app.routes.export_admin import build_language_usage
 from app.starter_decks import PRESET_CATALOG
 from app.youtube import YouTubeCurator
 from toolbox_core.app_routes import (
     make_current_user_dependency,
     register_auth_routes,
+    register_settings_routes,
     register_shell_routes,
 )
 from toolbox_core.auth import (
@@ -31,6 +34,7 @@ from toolbox_core.auth import (
     is_dev_bypass_allowed,
 )
 from toolbox_core.csp import CSPPolicy
+from toolbox_core.preferences import SuitePrefsDB, resolve_settings_suite_prefs_db
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -54,6 +58,7 @@ def create_language_app(
 ) -> FastAPI:
     cfg = settings or load_settings()
     db = Database(cfg.db_path)
+    suite_prefs_db = SuitePrefsDB(resolve_settings_suite_prefs_db(cfg))
     signer = make_session_signer(cfg.app_secret_key)
     coach = audio_coach or GeminiAudioCoach(cfg)
     tts = tts_client or GeminiTTSClient(cfg)
@@ -154,11 +159,76 @@ def create_language_app(
         include_dev_login=True,
         public_config_extra=lambda req: public_boot_config(cfg, request=req),
         dev_login_aliases=("/api/auth/dev-login",),
+        suite_prefs_db=suite_prefs_db,
+    )
+
+    def _get_language_app_settings(user: dict[str, Any]) -> dict[str, Any]:
+        raw_mode = str(user.get("accent_mode") or "deep").strip().lower()
+        return {"accent_mode": "fast" if raw_mode == "fast" else "deep"}
+
+    def _patch_language_app_settings(
+        user: dict[str, Any],
+        values: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        if "accent_mode" in values:
+            raw_mode = str(values["accent_mode"] or "").strip().lower()
+            if raw_mode not in {"deep", "fast", "neon"}:
+                raise ValueError("accent_mode must be 'deep' or 'fast'.")
+            saved = db.set_user_accent_mode(user["id"], raw_mode)
+            user["accent_mode"] = saved
+        return _get_language_app_settings(user)
+
+    register_settings_routes(
+        app,
+        settings=cfg,
+        get_current_user=_current_user,
+        suite_prefs_db=suite_prefs_db,
+        suite_builder=_suite_for_user,
+        app_schema=(
+            {
+                "key": "accent_mode",
+                "label": "Accent evaluation mode",
+                "type": "select",
+                "options": [
+                    {"value": "deep", "label": "Detailed 2-Pass"},
+                    {"value": "fast", "label": "Fast"},
+                ],
+                "default": "deep",
+            },
+        ),
+        get_app_settings=_get_language_app_settings,
+        patch_app_settings=_patch_language_app_settings,
+        ai_notes_config={
+            "label": "Tutor notes",
+            "placeholder": "Grammar style, topics, or goals",
+        },
+        deep_links=(
+            {
+                "label": "Decks & Profile",
+                "description": "Manage profiles, decks, and placement",
+                "tab": "decks",
+            },
+        ),
+        usage_builder=lambda user, month, is_admin=False: build_language_usage(
+            db, user, month, is_admin=is_admin
+        ),
+        usage_aliases=("/api/admin/usage",),
+        data_actions={
+            "exports": [
+                {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"},
+                {"label": "Export CSV", "url": "/api/export?format=csv", "format": "csv"},
+            ],
+            "print": False,
+            "sample": None,
+            "reset": None,
+        },
+        allow_admin_prompt_edit=True,
     )
 
     runtime = AppRuntime(
         cfg=cfg,
         db=db,
+        suite_prefs_db=suite_prefs_db,
         signer=signer,
         coach=coach,
         tts=tts,
@@ -166,6 +236,7 @@ def create_language_app(
         proposal_registry=proposal_registry,
         agy_runner=agy_runner,
     )
+    app.state.suite_prefs_db = suite_prefs_db
     app.state.current_user = _current_user
     app.state.runtime = runtime
 

@@ -1,6 +1,6 @@
 /* Schedule — DOM Helpers, Formatters, Capacity Bars & Attachment Previews */
 
-import { tbIcon } from "toolbox-ui";
+import { getEffectiveTimezone, tbIcon } from "toolbox-ui";
 import { state } from "./state.js";
 
 /** @param {string} id @returns {any} */
@@ -20,11 +20,7 @@ const ALLOWED_UPLOAD_MIMES = new Set([
 const ALLOWED_UPLOAD_EXTS = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".heic", ".heif", ".pdf"];
 
 export function browserTimezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-  } catch {
-    return "";
-  }
+  return getEffectiveTimezone(state.suitePrefs);
 }
 
 export function formatMins(mins) {

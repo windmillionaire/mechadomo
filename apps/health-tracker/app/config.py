@@ -88,11 +88,9 @@ class Settings(BaseToolboxSettings):
     member_chat_model: str = ""
     member_heavy_model: str = ""
     sentry_frontend_dsn: str = ""
-    push_worker_url: str = ""
-    push_api_token: str = ""
-    vapid_public_key: str = ""
 
     def __post_init__(self) -> None:
+        super().__post_init__()
         cache = AllowlistPolicyCache(
             self.allowlist_file,
             fallback_admins=self.admin_emails,
@@ -120,21 +118,6 @@ class Settings(BaseToolboxSettings):
     @property
     def activity_touch_path(self) -> Path:
         return self.activity_file
-
-    @property
-    def effective_push_worker_url(self) -> str:
-        raw = self.push_worker_url.strip().rstrip("/")
-        if raw:
-            return raw
-        if self.origin.startswith("https://"):
-            return self.origin.rstrip("/")
-        return ""
-
-    @property
-    def push_configured(self) -> bool:
-        return bool(
-            self.effective_push_worker_url and self.push_api_token.strip() and self.vapid_public_key.strip()
-        )
 
     def user_parse_dir(self, user_id: str) -> Path:
         safe = "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in str(user_id))[:80] or "user"
@@ -200,7 +183,4 @@ def load_settings(root_dir: Path | None = None) -> Settings:
         member_chat_model=os.environ.get("MEMBER_CHAT_MODEL", "").strip(),
         member_heavy_model=os.environ.get("MEMBER_HEAVY_MODEL", "").strip(),
         sentry_frontend_dsn=os.environ.get("SENTRY_FRONTEND_DSN", "").strip(),
-        push_worker_url=os.environ.get("PUSH_WORKER_URL", "").strip().rstrip("/"),
-        push_api_token=os.environ.get("PUSH_API_TOKEN", "").strip(),
-        vapid_public_key=os.environ.get("VAPID_PUBLIC_KEY", "").strip(),
     )

@@ -4,6 +4,7 @@ import {
   ariaNotify,
   attachAutofillPane,
   closeDialog,
+  getTimezoneHeaders,
   openDialog,
   showToast,
 } from "toolbox-ui";
@@ -11,7 +12,6 @@ import { apiFetch } from "../api.js";
 import {
   $,
   addDaysIso,
-  browserTimezone,
   formatDayLabel,
   formatMins,
   formatShortDay,
@@ -45,9 +45,7 @@ export function initTaskAutofillController() {
     endpoint: "/api/tasks/extract",
     mode: "autofill",
     buildRequest: ({ text, file, signal }) => {
-      const headers = {};
-      const tz = browserTimezone();
-      if (tz) headers["X-Timezone"] = tz;
+      const headers = { ...getTimezoneHeaders(state.suitePrefs) };
       if (file) {
         const fd = new FormData();
         if (text) fd.append("text", text);

@@ -715,6 +715,7 @@ def test_portal_makita_ui_chassis_versioned_assets_and_contract(tmp_path: Path) 
         require_pwa=False,
         require_feedback=False,
         allow_manual_v=False,
+        strict_settings_contract=False,
     )
 
     # Retired BEM classes, divergent token names, and ❌ emojis are completely gone

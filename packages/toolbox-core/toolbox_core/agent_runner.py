@@ -599,8 +599,9 @@ class ToolboxAgentRunner:
         *,
         is_followup: bool = False,
         fb_mod: Any | None = None,
+        user_suite_notes: str = "",
     ) -> str:
-        """Assemble the effective turn prompt with proposal schema, ``custom_prompt.md``, and feedback hook."""
+        """Assemble the effective turn prompt with proposal schema, ``custom_prompt.md``, suite notes, and feedback hook."""
         effective = prompt or ""
 
         if self.inject_proposal_instructions and self.proposal_registry is not None:
@@ -611,7 +612,13 @@ class ToolboxAgentRunner:
         if self.inject_custom_prompt and self.data_dir is not None:
             custom_text = load_custom_prompt(self.data_dir)
             if custom_text and custom_text not in effective:
-                effective = f"{effective.rstrip()}\n\n## User Custom Instructions\n\n{custom_text}"
+                effective = f"{effective.rstrip()}\n\n## App Custom Instructions\n\n{custom_text}"
+
+        clean_suite_notes = (user_suite_notes or "").strip()
+        if clean_suite_notes and clean_suite_notes not in effective:
+            effective = (
+                f"{effective.rstrip()}\n\n## Personal Suite Instructions\n\n{clean_suite_notes}"
+            )
 
         if fb_mod is not None and callable(getattr(fb_mod, "append_feedback_instructions", None)):
             effective = fb_mod.append_feedback_instructions(
@@ -1213,6 +1220,7 @@ class ToolboxAgentRunner:
         system_prompt: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         """Execute one agent turn and yield canonical SSE event dicts."""
         if scope_id in self._active_runs:
@@ -1369,6 +1377,7 @@ class ToolboxAgentRunner:
                     attempt_base_prompt,
                     is_followup=bool(active_conv_id),
                     fb_mod=fb_mod,
+                    user_suite_notes=user_suite_notes,
                 )
 
                 if effective_backend == "docker":

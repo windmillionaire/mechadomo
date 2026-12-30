@@ -22,6 +22,7 @@ from app.routes.deps import (
     get_db,
     get_runner,
     get_settings,
+    load_user_ai_prefs,
     resolve_model,
     sse_event,
     touch_app_activity,
@@ -49,6 +50,7 @@ async def stream_topic_turn(
     model: str,
     effort: str,
     on_complete: Callable[[], str | None] | None = None,
+    user_suite_notes: str = "",
 ) -> StreamingResponse:
     """Create a turn record and stream sandboxed agent events over SSE."""
     topic_id = topic["id"]
@@ -107,6 +109,8 @@ async def stream_topic_turn(
         }
         if isinstance(agent_runner, ToolboxAgentRunner):
             run_kwargs["fallback_prompt"] = _build_recovery_prompt
+            if user_suite_notes:
+                run_kwargs["user_suite_notes"] = user_suite_notes
 
         try:
             async for ev in agent_runner.run_turn(**run_kwargs):
@@ -271,7 +275,7 @@ async def create_turn_stream(
     if not prompt_text:
         raise HTTPException(status_code=400, detail="Prompt cannot be empty.")
 
-    def _prepare_turn() -> tuple[dict[str, Any], Path, list[str], str, str, str]:
+    def _prepare_turn() -> tuple[dict[str, Any], Path, list[str], str, str, str, str]:
         topic = db.get_topic(topic_id, user["id"])
         if not topic:
             raise HTTPException(status_code=404, detail="Topic not found.")
@@ -283,7 +287,8 @@ async def create_turn_stream(
         known_files = {u["filename"] for u in db.list_uploads(topic_id)}
         attachments = [name for name in body.attachments if name in known_files]
 
-        model = resolve_model(cfg, user, body.model, topic["model"], "chat")
+        ai_tier, user_suite_notes = load_user_ai_prefs(request, user)
+        model = resolve_model(cfg, user, body.model, topic["model"], "chat", tier=ai_tier)
         effort = (body.effort if body.effort is not None else topic["effort"]) or "high"
         topic_level = normalize_study_level(topic.get("level"))
         topic_dir = ensure_topic_workspace(
@@ -309,9 +314,17 @@ async def create_turn_stream(
             level_changed=level_changed,
             custom_prompt=custom_prompt if is_first_turn else "",
         )
-        return topic, topic_dir, attachments, model, effort, effective_prompt
+        return topic, topic_dir, attachments, model, effort, effective_prompt, user_suite_notes
 
-    topic, topic_dir, attachments, model, effort, effective_prompt = await asyncio.to_thread(_prepare_turn)
+    (
+        topic,
+        topic_dir,
+        attachments,
+        model,
+        effort,
+        effective_prompt,
+        user_suite_notes,
+    ) = await asyncio.to_thread(_prepare_turn)
     return await stream_topic_turn(
         cfg=cfg,
         db=db,
@@ -325,4 +338,5 @@ async def create_turn_stream(
         attachments=attachments,
         model=model,
         effort=effort,
+        user_suite_notes=user_suite_notes,
     )

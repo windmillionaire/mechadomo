@@ -25,11 +25,12 @@ from app.routes.deps import (
     AppDeps,
     check_spending_usage_budget,
     reapply_rules_to_user_transactions,
+    request_tz,
 )
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.proposals import ProposalError
-from toolbox_core.tz import resolve_request_tz, today_in_tz
+from toolbox_core.tz import today_in_tz
 
 
 def write_sanitized_advisor_workspace(
@@ -275,7 +276,7 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
         rules = db.list_rules(uid)
         user_settings = db.get_settings(uid)
         dup_reviews = db.list_duplicate_reviews(uid)
-        ref_today = today_in_tz(resolve_request_tz(request))
+        ref_today = today_in_tz(request_tz(request, user))
 
         overview = compute_overview(
             all_transactions=all_txs,
@@ -328,7 +329,6 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
             client_context=client_context,
             custom_prompt="",
         )
-        model = cfg.resolve_auto_model(user["role"], workflow="chat")
         effort = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
         live_runner = getattr(app.state, "runner", deps.runner)
         if hasattr(live_runner, "prepare_workspace"):
@@ -341,7 +341,6 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
         return TurnPrepResult(
             prompt=prompt,
             workspace_dir=ws_dir,
-            model=model,
             effort=effort,
             active_tab=active_tab,
             fallback_prompt=_build_recovery_prompt,
@@ -394,4 +393,5 @@ def register_spending_advisor_routes(app: FastAPI, deps: AppDeps) -> None:
         proposal_error_status=_proposal_error_status,
         default_thread_title="Finance Advisor",
         include_thread_chat_aliases=True,
+        suite_prefs_db=deps.suite_prefs_db,
     )

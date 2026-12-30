@@ -1622,7 +1622,7 @@ export function renderScheduleStage(container, state, callbacks) {
     const quickInput = el("input", {
       type: "text",
       className: "quick-add-input",
-      placeholder: "Day 2 7:30pm dinner booked #ABC",
+      placeholder: "Day 2 7:30pm dinner #ABC",
       "aria-label": "Quick add schedule item in natural language",
       maxlength: 240,
     });

@@ -1662,6 +1662,62 @@ export function renderLiveActivity(container, { text = "", startedAt = 0, active
 }
 
 /**
+ * Map raw backend model IDs to calm, semantic tier labels so internal codenames
+ * never appear in user-facing UI badges or pills.
+ *
+ * @param {string | null | undefined} rawModel
+ * @returns {string}
+ */
+export function formatModelLabel(rawModel) {
+  const clean = String(rawModel || "").trim();
+  if (!clean) return "";
+  const lower = clean.toLowerCase();
+
+  if (lower === "auto") return "Auto";
+  if (lower === "fast") return "Fast";
+  if (lower === "balanced") return "Balanced";
+  if (lower === "deep") return "Deep";
+  if (lower === "extra deep" || lower === "extra-deep" || lower === "extra_deep") {
+    return "Extra Deep";
+  }
+
+  if (
+    lower.includes("carbon") ||
+    lower.includes("ultra") ||
+    lower.includes("xhigh") ||
+    lower.includes("extra") ||
+    (lower.includes("neon") && (lower.includes("high") || lower.includes("max")))
+  ) {
+    return "Extra Deep";
+  }
+
+  if (lower.includes("neon") || /\bpro\b/.test(lower) || lower.includes("-pro")) {
+    return "Deep";
+  }
+
+  if (lower.includes("helium")) {
+    if (lower.includes("medium") || lower.includes("high")) {
+      return "Balanced";
+    }
+    return "Fast";
+  }
+
+  if (lower.includes("hydrogen")) {
+    return "Balanced";
+  }
+
+  if (lower.includes("flash-lite") || lower.includes("lite")) {
+    return "Fast";
+  }
+
+  if (lower.includes("flash")) {
+    return lower.includes("high") ? "Balanced" : "Fast";
+  }
+
+  return clean;
+}
+
+/**
  * Render Copy / Retry / Model pill action bar on finalized assistant turns.
  *
  * @param {RenderTurnFooterOptions} [options]
@@ -1701,10 +1757,11 @@ export function renderTurnFooter({ text = "", model = "", onCopy = null, onRetry
     bar.append(retryBtn);
   }
 
-  if (model) {
+  const modelLabel = formatModelLabel(model);
+  if (modelLabel) {
     const pill = document.createElement("span");
     pill.className = "chat-model-pill";
-    pill.textContent = String(model);
+    pill.textContent = modelLabel;
     bar.append(pill);
   }
 

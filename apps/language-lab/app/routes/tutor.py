@@ -19,11 +19,10 @@ from app.prompts import (
     extract_proposals_with_malformed,
 )
 from app.proposals import VALID_PROPOSAL_ACTIONS, LanguageProposalContext
-from app.routes.deps import AppRuntime, enforce_usage_caps
+from app.routes.deps import AppRuntime, enforce_usage_caps, resolve_user_tz
 from toolbox_core.agent_runner import ToolboxAgentRunner, format_recovery_transcript
 from toolbox_core.app_routes import TurnPrepResult, register_advisor_routes
 from toolbox_core.overrides import load_custom_prompt
-from toolbox_core.tz import resolve_request_tz
 
 
 class _TutorStreamAliasPayload(BaseModel):
@@ -153,6 +152,7 @@ class _LanguageTutorRunnerProxy(ToolboxAgentRunner):
         system_prompt: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         target = self._rt.agy_runner
         eff_turn_id = turn_id or uuid.uuid4().hex[:10]
@@ -171,10 +171,17 @@ class _LanguageTutorRunnerProxy(ToolboxAgentRunner):
             }
             if fallback_prompt is not None:
                 call_kwargs["fallback_prompt"] = fallback_prompt
+            if user_suite_notes:
+                call_kwargs["user_suite_notes"] = user_suite_notes
             async for ev in target.stream_turn(**call_kwargs):
                 yield ev
             return
 
+        effective_prompt = (
+            f"{prompt}\n\n## Personal Suite Instructions\n\n{user_suite_notes.strip()}"
+            if (user_suite_notes or "").strip()
+            else prompt
+        )
         sanitizer = StreamingProposalSanitizer()
         async for ev in target.run_turn(
             scope_key=scope_id,
@@ -182,7 +189,7 @@ class _LanguageTutorRunnerProxy(ToolboxAgentRunner):
             user_id=user_id,
             user_role=user_role,
             workspace_dir=workspace_dir,
-            prompt=prompt,
+            prompt=effective_prompt,
             conversation_id=conversation_id,
             model=model,
             active_tab=active_tab,
@@ -253,7 +260,7 @@ def register_tutor_routes(
             if len(short_title) >= 4:
                 rt.db.update_thread(uid, tid, title=short_title)
 
-        tz = resolve_request_tz(request)
+        tz = resolve_user_tz(request, rt, user)
         custom_prompt = load_custom_prompt(rt.cfg.data_dir)
         ws = export_tutor_workspace(
             workspace_dir,
@@ -264,12 +271,16 @@ def register_tutor_routes(
             recent_videos=rt.db.list_videos(uid, prof["id"], status="all"),
             custom_prompt=custom_prompt,
         )
-        turn_prompt = (
-            f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
-            if custom_prompt and not (thread or {}).get("conversation_id")
-            else msg_text
-        )
-        chosen_model = body.model.strip() or rt.cfg.resolve_auto_model(user["role"], workflow="chat")
+        app_notes = str(
+            rt.suite_prefs_db.get_app_override(str(user["email"]), "language").get("ai_notes") or ""
+        ).strip()
+        turn_parts = [msg_text]
+        if app_notes:
+            turn_parts.append(f"## App Tutor Notes\n{app_notes}")
+        if custom_prompt and not (thread or {}).get("conversation_id"):
+            turn_parts.append(f"## Custom User Instructions\n{custom_prompt}")
+        turn_prompt = "\n\n".join(turn_parts)
+        chosen_model = body.model.strip()
         effort = (
             rt.cfg.admin_default_effort if user["role"] == "admin" else rt.cfg.member_default_effort
         )
@@ -277,11 +288,12 @@ def register_tutor_routes(
 
         def _build_recovery_prompt() -> str:
             transcript = format_recovery_transcript(prior)
-            base = (
-                f"{msg_text}\n\n## Custom User Instructions\n{custom_prompt}"
-                if custom_prompt
-                else msg_text
-            )
+            base_parts = [msg_text]
+            if app_notes:
+                base_parts.append(f"## App Tutor Notes\n{app_notes}")
+            if custom_prompt:
+                base_parts.append(f"## Custom User Instructions\n{custom_prompt}")
+            base = "\n\n".join(base_parts)
             return f"{transcript}\n\n{base}" if transcript else base
 
         return TurnPrepResult(
@@ -346,6 +358,7 @@ def register_tutor_routes(
         record_usage=_record_usage,
         proposal_filter=lambda p: str(p.get("action") or p.get("kind") or "").strip().lower()
         in VALID_PROPOSAL_ACTIONS,
+        suite_prefs_db=rt.suite_prefs_db,
     )
 
     def _find_route_endpoint(router: APIRouter, suffix: str) -> Callable[..., Any]:

@@ -303,7 +303,7 @@ function renderImportSummaryBanner(summary, accountCount = 1) {
     const row = document.createElement("div");
     row.className = "row-inline";
     const txt = document.createElement("span");
-    txt.textContent = `${summary.uncategorized_merchant_groups} unrecognized merchant group(s) ready for parallel Helium categorization.`;
+    txt.textContent = `${summary.uncategorized_merchant_groups} unrecognized merchant group(s) ready for AI categorization.`;
     const btn = document.createElement("button");
     btn.type = "button";
     btn.className = "btn btn-primary btn-sm";
@@ -525,7 +525,7 @@ export async function startCategorizeSwarm() {
 
   const progress = $("categorize-progress-box");
   progress.hidden = false;
-  progress.textContent = "Checking unrecognized merchants and launching parallel Helium workers...";
+  progress.textContent = "Checking unrecognized merchants and starting AI categorization...";
 
   let completedChunks = 0;
   let totalChunks = 1;
@@ -539,7 +539,7 @@ export async function startCategorizeSwarm() {
     }
     progress.textContent =
       `Found ${info.total_groups} unrecognized merchant group(s) across ${info.total_transactions} transactions. ` +
-      `Dispatching ${info.planned_chunks} chunk(s) across up to ${info.max_workers} parallel ${info.model} workers...`;
+      `Dispatching ${info.planned_chunks} chunk(s) across up to ${info.max_workers} parallel AI workers...`;
 
     const resp = await fetch("/api/categorize/swarm", {
       method: "POST",
@@ -552,7 +552,7 @@ export async function startCategorizeSwarm() {
       if (!payload || typeof payload !== "object") return;
       if (evType === "swarm_start") {
         totalChunks = payload.total_chunks;
-        progress.textContent = `Swarm active: ${payload.max_workers} parallel ${payload.model} worker(s) processing ${payload.total_merchants} merchants in ${totalChunks} chunk(s)...`;
+        progress.textContent = `Categorizing: ${payload.max_workers} parallel AI worker(s) processing ${payload.total_merchants} merchants in ${totalChunks} chunk(s)...`;
       } else if (evType === "chunk_step") {
         webLookups += 1;
         progress.textContent = `Workers running (${completedChunks}/${totalChunks} chunks done · ${webLookups} web lookups · checking: ${payload.detail || "merchant"})...`;
@@ -567,7 +567,7 @@ export async function startCategorizeSwarm() {
       } else if (evType === "done") {
         state.swarmSuggestions = payload.suggestions || [];
         const errSuffix = (payload.errors || []).length ? ` (${payload.errors.length} worker warning(s))` : "";
-        progress.textContent = `Saved in ${payload.duration_seconds}s using ${payload.model}: ${state.swarmSuggestions.length} suggestion(s) ready to review${errSuffix}.`;
+        progress.textContent = `Saved in ${payload.duration_seconds}s: ${state.swarmSuggestions.length} suggestion(s) ready to review${errSuffix}.`;
       }
     });
   } catch (err) {

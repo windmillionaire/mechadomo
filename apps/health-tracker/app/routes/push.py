@@ -1,181 +1,61 @@
-"""Web Push notification settings, subscriptions, and test dispatch routes."""
+"""Web Push notification settings, subscriptions, and test dispatch routes backed by ``toolbox_core.push``."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import FastAPI, Request
 
-from app.push_client import PushClientError, subscription_id_for_endpoint
+from app.push_client import HEALTH_PUSH_SLOTS, build_health_reminder_rules
 from app.routes.deps import (
     compute_live_evening_rundown,
     fire_push_daily_summary,
     get_current_user,
     get_db,
     get_push,
-    get_settings,
     user_tz,
 )
-from app.routes.schemas import PushPreferencesRequest, PushSubscribeRequest, PushTestRequest
-
-router = APIRouter(prefix="/api/push")
+from toolbox_core.push import register_push_routes
 
 
-@router.get("/settings")
-def get_push_settings(request: Request, user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
-    cfg = get_settings(request)
-    db = get_db(request)
-    push = get_push(request)
-    uid = user["id"]
-    prefs = db.get_push_preferences(uid)
-    subs = db.list_push_subscriptions(uid)
-    pruned_expired = 0
-    lister = getattr(push, "list_active_sub_ids", None)
-    if push.configured and subs and callable(lister):
-        active_ids = lister(user_id=uid)
-        if active_ids is not None:
-            for s in subs:
-                sid = str(s.get("sub_id") or "")
-                if sid and sid not in active_ids:
-                    db.delete_push_subscription(uid, sub_id=sid)
-                    pruned_expired += 1
-            if pruned_expired:
-                subs = db.list_push_subscriptions(uid)
-    tz = user_tz(request, db, uid)
-    return {
-        "configured": push.configured,
-        "vapid_public_key": cfg.vapid_public_key if push.configured else "",
-        "effective_timezone": tz,
-        "preferences": prefs,
-        "subscriptions_count": len(subs),
-        "pruned_expired": pruned_expired,
-        "devices": [
-            {
-                "sub_id": s["sub_id"],
-                "device_label": s.get("device_label") or "Browser device",
-                "updated_at": s["updated_at"],
-            }
-            for s in subs
-        ],
-    }
+def register_health_push_routes(app: FastAPI) -> Callable[..., dict[str, Any]]:
+    """Mount Health Tracker's ``/api/push/*`` routes preserving ``user_id`` KV keys & flat JSON shape."""
+    cfg = app.state.settings
+    db = app.state.db
+    push = app.state.push_client
+    suite_prefs_db = getattr(app.state, "suite_prefs_db", None)
 
+    def _resolve_tz(request: Request, user: dict[str, Any]) -> str:
+        return user_tz(request, get_db(request), user["id"], user=user)
 
-@router.post("/subscribe")
-def subscribe_push(
-    request: Request,
-    req: PushSubscribeRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    if not req.endpoint.strip().startswith("https://"):
-        raise HTTPException(status_code=400, detail="Push endpoint must use HTTPS.")
-    db = get_db(request)
-    push = get_push(request)
-    uid = user["id"]
-    tz = user_tz(request, db, uid)
-    sub_id = subscription_id_for_endpoint(req.endpoint)
-    sub = db.upsert_push_subscription(
-        uid,
-        sub_id=sub_id,
-        endpoint=req.endpoint.strip(),
-        p256dh=req.p256dh.strip(),
-        auth=req.auth.strip(),
-        device_label=req.device_label.strip(),
+    def _on_after_sync(user: dict[str, Any], tz: str, request: Request) -> None:
+        fire_push_daily_summary(get_db(request), get_push(request), user["id"], tz)
+
+    def _build_test_payload(user: dict[str, Any], tz: str, request: Request) -> dict[str, str]:
+        _, rundown = compute_live_evening_rundown(get_db(request), user["id"], tz)
+        return {
+            "title": "Evening Health Check-In",
+            "body": rundown,
+            "url": "/#tab=today&checkin=1",
+        }
+
+    return register_push_routes(
+        app,
+        settings=cfg,
+        get_current_user=get_current_user,
+        push_client=push,
+        store=db,
+        slots=HEALTH_PUSH_SLOTS,
+        resolve_tz=_resolve_tz,
+        build_rules=lambda prefs, _user, suite_prefs: build_health_reminder_rules(
+            prefs, suite_prefs=suite_prefs
+        ),
+        on_after_sync=_on_after_sync,
+        build_test_payload=_build_test_payload,
+        user_key_fn=lambda u: str(u["id"]),
+        suite_prefs_db=suite_prefs_db,
     )
-    prefs = db.get_push_preferences(uid)
-    synced = False
-    if push.configured:
-        try:
-            push.sync_subscription(user_id=uid, sub=sub, prefs=prefs, timezone=tz)
-            synced = True
-        except PushClientError as exc:
-            raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        fire_push_daily_summary(db, push, uid, tz)
-    return {
-        "ok": True,
-        "sub_id": sub_id,
-        "synced": synced,
-        "subscriptions_count": len(db.list_push_subscriptions(uid)),
-    }
 
 
-@router.put("/preferences")
-def update_push_preferences(
-    request: Request,
-    req: PushPreferencesRequest,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    push = get_push(request)
-    uid = user["id"]
-    tz = user_tz(request, db, uid)
-    prefs = db.update_push_preferences(uid, req.model_dump(exclude_none=True))
-    subs = db.list_push_subscriptions(uid)
-    synced_count = 0
-    if push.configured and subs:
-        for sub in subs:
-            try:
-                push.sync_subscription(user_id=uid, sub=sub, prefs=prefs, timezone=tz)
-                synced_count += 1
-            except PushClientError as exc:
-                raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-        fire_push_daily_summary(db, push, uid, tz)
-    return {
-        "ok": True,
-        "preferences": prefs,
-        "synced_count": synced_count,
-        "subscriptions_count": len(subs),
-    }
-
-
-@router.delete("/subscribe")
-def unsubscribe_push(
-    request: Request,
-    endpoint: str = Query(default=""),
-    sub_id: str = Query(default=""),
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    push = get_push(request)
-    uid = user["id"]
-    removed_ids = db.delete_push_subscription(uid, endpoint=endpoint.strip(), sub_id=sub_id.strip())
-    for sid in removed_ids:
-        push.delete_subscription(sub_id=sid)
-    return {
-        "ok": True,
-        "removed": len(removed_ids),
-        "subscriptions_count": len(db.list_push_subscriptions(uid)),
-    }
-
-
-@router.post("/test")
-def send_test_push(
-    request: Request,
-    req: PushTestRequest | None = None,
-    user: dict[str, Any] = Depends(get_current_user),
-) -> dict[str, Any]:
-    db = get_db(request)
-    push = get_push(request)
-    uid = user["id"]
-    subs = db.list_push_subscriptions(uid)
-    if not subs:
-        raise HTTPException(
-            status_code=400,
-            detail="No subscribed device yet. Enable notifications on this device first.",
-        )
-    target_sub_id = (req.sub_id if req else "").strip()
-    tz = user_tz(request, db, uid)
-    _, rundown = compute_live_evening_rundown(db, uid, tz)
-    try:
-        res = push.send_test(
-            user_id=uid,
-            sub_id=target_sub_id,
-            title="Evening Health Check-In",
-            body=rundown,
-        )
-    except PushClientError as exc:
-        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
-    # Clean up any locally stored subscriptions reported expired by push service
-    for item in res.get("results") or []:
-        if isinstance(item, dict) and item.get("expired") and item.get("sub_id"):
-            db.delete_push_subscription(uid, sub_id=str(item["sub_id"]))
-    return {"ok": bool(res.get("ok")), **res}
+__all__ = ["register_health_push_routes"]

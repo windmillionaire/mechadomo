@@ -3,19 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, FastAPI
+from fastapi import APIRouter, FastAPI, Request
 from toolbox_core.agent_runner import ToolboxAgentRunner
 from toolbox_core.app_routes import register_advisor_routes
+from toolbox_core.preferences import SuitePrefsDB
 from toolbox_core.proposals import ProposalRegistry
+from toolbox_core.tz import today_iso_in_tz
 
 from app.config import Settings
-from app.db import RadarDB, today_iso_utc
+from app.db import RadarDB
 from app.prompts import write_workspace_context
 from app.proposals import RadarProposalContext, enrich_chat_proposals
+from app.routes.deps import resolve_radar_tz
 
 
 class _RadarAdvisorRunnerProxy(ToolboxAgentRunner):
@@ -51,6 +55,7 @@ class _RadarAdvisorRunnerProxy(ToolboxAgentRunner):
         bridges_status: Mapping[str, Any] | None = None,
         capabilities: Mapping[str, Any] | Sequence[str] | None = None,
         system_prompt: str = "",
+        user_suite_notes: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
     ) -> AsyncIterator[dict[str, Any]]:
@@ -88,6 +93,15 @@ class _RadarAdvisorRunnerProxy(ToolboxAgentRunner):
             call_kwargs["backend"] = backend
         if fallback_prompt is not None and isinstance(target, ToolboxAgentRunner):
             call_kwargs["fallback_prompt"] = fallback_prompt
+        if user_suite_notes:
+            try:
+                sig_params = inspect.signature(target.stream_turn).parameters
+                if "user_suite_notes" in sig_params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_params.values()
+                ):
+                    call_kwargs["user_suite_notes"] = user_suite_notes
+            except (TypeError, ValueError):
+                pass
 
         async for ev in target.stream_turn(**call_kwargs):
             if ev.get("type") == "done" and ev.get("proposals"):
@@ -105,6 +119,7 @@ def register_radar_advisor_routes(
     db: RadarDB,
     get_current_user_dep: Callable[..., Any],
     proposal_registry: ProposalRegistry,
+    suite_prefs_db: SuitePrefsDB | None = None,
 ) -> APIRouter:
     """Register Radar's AI Scout routes via ``toolbox_core.app_routes.register_advisor_routes``."""
 
@@ -113,8 +128,11 @@ def register_radar_advisor_routes(
         body: Any,
         workspace_dir: Path,
         _thread: dict[str, Any] | None,
+        request: Request | None = None,
     ) -> None:
-        eff_today = (getattr(body, "today", "") or "").strip() or today_iso_utc()
+        eff_today = (getattr(body, "today", "") or "").strip() or today_iso_in_tz(
+            resolve_radar_tz(request, user, suite_prefs_db)
+        )
         active_tab = (getattr(body, "active_tab", "") or "").strip() or "now"
         taste_summary = db.build_taste_summary(user["email"])
         places = db.list_places(user["email"])
@@ -168,4 +186,5 @@ def register_radar_advisor_routes(
         default_thread_title="AI Scout",
         get_monthly_usage=db.get_monthly_usage,
         record_usage=_record_usage,
+        suite_prefs_db=suite_prefs_db,
     )

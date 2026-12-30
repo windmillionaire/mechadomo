@@ -12,7 +12,7 @@ APP_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = APP_DIR.parents[1]
 
 
-def test_radar_full_19_point_toolbox_contract() -> None:
+def test_radar_full_20_point_toolbox_contract() -> None:
     assert_toolbox_app_contract(
         APP_DIR,
         app_key="radar",
@@ -26,6 +26,7 @@ def test_radar_full_19_point_toolbox_contract() -> None:
         strict_advisor_chassis=True,
         strict_multipart_uploads=True,
         strict_runtime_security=True,
+        strict_settings_contract=True,
     )
 
 

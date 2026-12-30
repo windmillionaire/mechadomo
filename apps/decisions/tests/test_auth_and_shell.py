@@ -208,3 +208,88 @@ def test_openapi_lockdown_proxy_dev_bypass_and_extract_usage_recording(
     res = client.post("/api/decisions/extract", json={"text": "Model X vs Model Y"})
     assert res.status_code == 200
     assert app.state.db.monthly_usage(uid)["total_tokens"] == 165
+
+
+def test_decisions_suite_settings_retired_tab_and_tz_sync(tmp_path: Path) -> None:
+    from conftest import FakeCoachRunner
+
+    cfg = make_settings(tmp_path)
+    runner = FakeCoachRunner(["Consider reversible steps first."])
+    app = create_decisions_app(cfg, coach_runner=runner)
+    client = TestClient(app, base_url="http://127.0.0.1:8170")
+
+    # 1. Tab 4 Settings retired from static HTML; unified <tb-settings-modal> wired; Export removed from setUtilities
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    assert 'data-tab="settings"' not in html
+    assert 'id="tab-settings"' not in html
+    assert '<tb-settings-modal id="settings-modal"></tb-settings-modal>' in html
+    events_js = (STATIC_DIR / "js" / "events.js").read_text(encoding="utf-8")
+    assert "setUtilities(" not in events_js
+    workbench_js = (STATIC_DIR / "js" / "views" / "workbench.js").read_text(encoding="utf-8")
+    assert 'tab === "settings"' in workbench_js
+    assert "openSettingsModal()" in workbench_js
+
+    # 2. Authenticate and inspect GET /api/suite/settings
+    assert client.post("/api/auth/dev").status_code == 200
+    st = client.get("/api/suite/settings", headers={"X-Timezone": "America/Los_Angeles"})
+    assert st.status_code == 200, st.text
+    st_body = st.json()
+    assert st_body["app"]["schema"][0]["key"] == "default_mode"
+    assert st_body["app"]["values"]["default_mode"] == "guided"
+    assert st_body["app"]["ai_notes"]["supported"] is True
+    assert st_body["app"]["ai_notes"]["label"] == "Personal decision principles"
+    assert st_body["usage"]["supported"] is True
+    assert st_body["data_actions"]["exports"] == [
+        {"label": "Export JSON", "url": "/api/export?format=json", "format": "json"}
+    ]
+
+    # 3. PATCH /api/suite/app-settings updates default_mode and notes
+    app_patch = client.patch(
+        "/api/suite/app-settings",
+        json={
+            "values": {"default_mode": "deep"},
+            "ai_notes": "Prefer reversible experiments before irreversible commitments.",
+        },
+    )
+    assert app_patch.status_code == 200, app_patch.text
+    assert app_patch.json()["values"]["default_mode"] == "deep"
+    assert app_patch.json()["ai_notes"] == "Prefer reversible experiments before irreversible commitments."
+    # Invalid default_mode rejected cleanly
+    assert client.patch("/api/suite/app-settings", json={"values": {"default_mode": "invalid"}}).status_code == 400
+
+    # 4. Legacy profile timezone pin cleared cleanly on PATCH /api/suite/settings (Auto reset works!)
+    assert client.patch("/api/profile", json={"timezone": "Europe/London"}).status_code == 200
+    assert (
+        client.get("/api/bootstrap", headers={"X-Timezone": "America/New_York"}).json()["profile"]["effective_timezone"]
+        == "Europe/London"
+    )
+    suite_auto = client.patch(
+        "/api/suite/settings",
+        json={"timezone_mode": "auto", "suite_ai_notes": "Keep tradeoffs concrete."},
+    )
+    assert suite_auto.status_code == 200
+    boot_after = client.get("/api/bootstrap", headers={"X-Timezone": "America/New_York"}).json()
+    assert boot_after["profile"]["effective_timezone"] == "America/New_York"
+    assert boot_after["suite_prefs"]["timezone_mode"] == "auto"
+
+    # Pinned suite timezone overrides X-Timezone header
+    assert (
+        client.patch(
+            "/api/suite/settings",
+            json={"timezone_mode": "pinned", "timezone": "America/Chicago"},
+        ).status_code
+        == 200
+    )
+    boot_pinned = client.get("/api/bootstrap", headers={"X-Timezone": "Asia/Tokyo"}).json()
+    assert boot_pinned["profile"]["effective_timezone"] == "America/Chicago"
+
+    # Advisor prompt inherits suite_ai_notes
+    th = client.post("/api/advisor/threads", json={"title": "Suite notes"}).json()["thread"]
+    assert client.post(f"/api/advisor/threads/{th['id']}/chat", json={"message": "Help decide"}).status_code == 200
+    assert "Keep tradeoffs concrete." in runner.last_prompt
+
+    # Usage endpoint returns JSON and admin CSV
+    u_json = client.get("/api/usage")
+    assert u_json.status_code == 200 and u_json.json()["supported"] is True
+    u_csv = client.get("/api/usage?format=csv")
+    assert u_csv.status_code == 200 and "month,email,total_tokens,cost_usd,calls" in u_csv.text

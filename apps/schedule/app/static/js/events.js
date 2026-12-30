@@ -4,7 +4,9 @@ import {
   closeDialog,
   confirmDialog,
   focusIfFinePointer,
+  initSettingsModal,
   initShortcutsDialog,
+  initToolboxTimezone,
   scrollIntoViewSafe,
   showToast,
   swapPanel,
@@ -176,8 +178,26 @@ export async function loadBoardImpl({ silent = false } = {}) {
 // ── Wiring Events & Keyboard Shortcuts ───────────────────────────────────────
 
 export function wireEvents() {
+  initToolboxTimezone();
   initTaskAutofillController();
   initAdvisor();
+
+  runtime.settingsCtrl = initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: (prefs) => {
+      state.suitePrefs = prefs;
+      initToolboxTimezone(prefs);
+      loadBoardImpl({ silent: true });
+    },
+    onAppSaved: () => {
+      loadBoardImpl({ silent: true });
+    },
+    onDeepLink: (detail) => {
+      if (detail.tab) {
+        switchTab(detail.tab);
+      }
+    },
+  });
 
   runtime.shortcutsCtrl = initShortcutsDialog({
     appShell: $("app-shell"),
@@ -186,6 +206,7 @@ export function wireEvents() {
       { keys: ["1", "2", "3", "4"], label: "Switch tabs (Today, Days, Plan, Routine)" },
       { keys: ["n"], label: "Quick-add task" },
       { keys: ["p"], label: "Open Guided Plan" },
+      { keys: [","], label: "Open settings" },
       { keys: ["?"], label: "Keyboard shortcuts" },
       { keys: ["Esc"], label: "Close drawer or dialog" },
     ],
@@ -231,8 +252,11 @@ export function wireEvents() {
   $("offline-sync-btn").addEventListener("click", () => flushOfflineQueue());
   window.addEventListener("online", () => flushOfflineQueue());
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible" && state.user) {
-      flushOfflineQueue();
+    if (document.visibilityState === "visible") {
+      initToolboxTimezone(state.suitePrefs);
+      if (state.user) {
+        flushOfflineQueue();
+      }
     }
   });
 

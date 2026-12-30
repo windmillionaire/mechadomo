@@ -49,10 +49,12 @@ def write_workspace_context(
     medium: str,
     taste_summary: dict[str, Any],
     active_trail: dict[str, Any] | None = None,
+    today_iso: str = "",
+    timezone: str = "",
 ) -> Path:
     workspace_dir.mkdir(parents=True, exist_ok=True)
     custom = load_custom_prompt(data_dir)
-    ctx_payload = {
+    ctx_payload: dict[str, Any] = {
         "active_medium": medium,
         "taste_summary": taste_summary,
         "active_trail": (
@@ -74,6 +76,10 @@ def write_workspace_context(
             else None
         ),
     }
+    if today_iso:
+        ctx_payload["today"] = today_iso
+    if timezone:
+        ctx_payload["timezone"] = timezone
     (workspace_dir / "taste_context.json").write_text(
         json.dumps(ctx_payload, indent=2, ensure_ascii=False),
         encoding="utf-8",

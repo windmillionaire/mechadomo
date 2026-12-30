@@ -1,4 +1,4 @@
-import { fetchBootstrap, initGoogleSignIn, purgeOnSignOut } from "toolbox-ui";
+import { fetchBootstrap, initGoogleSignIn, initToolboxTimezone, purgeOnSignOut } from "toolbox-ui";
 import { api, tzHeaders } from "./api.js";
 import { $ } from "./dom.js";
 import { offlineQueue, refreshPendingOfflineActions, syncOfflineQueue, updateOfflineUi } from "./offline.js";
@@ -76,6 +76,8 @@ export async function bootAuthenticated() {
     return;
   }
   state.user = boot.user;
+  state.suitePrefs = boot.raw?.suite_prefs || null;
+  initToolboxTimezone(state.suitePrefs);
   actions.syncQueueUserScope();
   await offlineQueue.claimUnowned(state.user.email);
   state.suite = boot.suite || null;

@@ -7,6 +7,7 @@ from typing import Any
 
 from app.db.schema import BaseDatabase, new_id, utc_now_iso
 from app.fsrs import schedule_review
+from toolbox_core.tz import local_day_bounds_utc, today_in_tz
 
 
 class CardsMixin(BaseDatabase):
@@ -142,8 +143,14 @@ class CardsMixin(BaseDatabase):
         domain_key: str = "",
         limit: int = 30,
         include_upcoming: bool = False,
+        tz_name: str | None = None,
     ) -> dict[str, Any]:
         now_iso = utc_now_iso()
+        if tz_name:
+            day_start_utc, _ = local_day_bounds_utc(today_in_tz(tz_name), tz_name)
+            today_start_iso = day_start_utc.isoformat().replace("+00:00", "Z")
+        else:
+            today_start_iso = now_iso[:10] + "T00:00:00Z"
         clauses = ["user_id = ?", "suspended = 0"]
         params: list[Any] = [user_id]
         if domain_key:
@@ -177,7 +184,7 @@ class CardsMixin(BaseDatabase):
             reviewed_today = int(
                 conn.execute(
                     "SELECT COUNT(*) FROM review_logs WHERE user_id = ? AND reviewed_at >= ?",
-                    (user_id, now_iso[:10] + "T00:00:00Z"),
+                    (user_id, today_start_iso),
                 ).fetchone()[0]
             )
         return {

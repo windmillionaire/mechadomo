@@ -1,4 +1,4 @@
-import { initShortcutsDialog, scrollIntoViewSafe, swapPanel } from "toolbox-ui";
+import { initSettingsModal, initShortcutsDialog, initToolboxTimezone, scrollIntoViewSafe, swapPanel } from "toolbox-ui";
 import {
   initAdvisorControllers,
   loadTutorThreads,
@@ -21,7 +21,6 @@ import {
   openDrillDialog,
   openPlacementDialog,
   openProfileDialog,
-  openUsageDialog,
   wireModalEvents,
 } from "./js/modals/dialogs.js";
 import { syncPendingReviews } from "./js/offline.js";
@@ -99,7 +98,6 @@ function registerActions() {
     openDrillDialog,
     openProfileDialog,
     openPlacementDialog,
-    openUsageDialog,
   });
 }
 
@@ -169,6 +167,7 @@ function wireEvents() {
 
 async function init() {
   registerActions();
+  initToolboxTimezone();
   syncTimezoneCookie();
   let lastSeenLocalDate = localPlainDateIso();
   let lastSeenTz = detectClientTimezone();
@@ -198,9 +197,36 @@ async function init() {
       { keys: ["A"], description: "Toggle AI Tutor" },
       { keys: ["1", "4"], description: "Switch tabs (or rate flipped card)" },
       { keys: ["Space"], description: "Reveal flashcard answer" },
+      { keys: [","], description: "Open settings" },
       { keys: ["?"], description: "Show keyboard shortcuts" },
       { keys: ["Esc"], description: "Close drawer, popover, or dialog" },
     ],
+  });
+
+  initSettingsModal({
+    appShell: $("app-shell"),
+    onSuiteSaved: (suitePrefs) => {
+      state.suitePrefs = suitePrefs || null;
+      initToolboxTimezone(state.suitePrefs ?? undefined);
+      syncTimezoneCookie();
+      if (state.user) {
+        syncProfileChrome();
+        loadReviewQueue().catch(() => undefined);
+      }
+    },
+    onAppSaved: (resp) => {
+      const rawMode = resp?.values?.accent_mode ?? resp?.app_settings?.values?.accent_mode;
+      if (rawMode && state.user) {
+        state.user.accent_mode = rawMode === "fast" ? "fast" : "deep";
+        syncProfileChrome();
+        if (state.activeTab === "review" && !state.recorder) {
+          renderReviewTab();
+        }
+      }
+    },
+    onDeepLink: (detail) => {
+      if (detail?.tab) switchTab(detail.tab);
+    },
   });
 
   initAutofillDialogs();

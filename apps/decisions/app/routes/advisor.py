@@ -70,6 +70,7 @@ class _DecisionsRunnerProxy(ToolboxAgentRunner):
         system_prompt: str = "",
         backend: Literal["docker", "gemini_api"] | None = None,
         fallback_prompt: str | Callable[[], str] | None = None,
+        user_suite_notes: str = "",
     ) -> AsyncIterator[dict[str, Any]]:
         target = self._app.state.coach
         if hasattr(target, "stream_turn") and callable(target.stream_turn):
@@ -86,6 +87,8 @@ class _DecisionsRunnerProxy(ToolboxAgentRunner):
             }
             if fallback_prompt is not None and isinstance(target, ToolboxAgentRunner):
                 stream_kwargs["fallback_prompt"] = fallback_prompt
+            if user_suite_notes and isinstance(target, ToolboxAgentRunner):
+                stream_kwargs["user_suite_notes"] = user_suite_notes
             async for ev in target.stream_turn(**stream_kwargs):
                 yield ev
             return
@@ -93,13 +96,17 @@ class _DecisionsRunnerProxy(ToolboxAgentRunner):
         # Backwards-compatible adapter for unit-test FakeCoachRunner implementing run_turn()
         sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
         ws_path = Path(workspace_dir) if workspace_dir is not None else Path(".")
+        effective_prompt = prompt
+        clean_suite_notes = (user_suite_notes or "").strip()
+        if clean_suite_notes and clean_suite_notes not in effective_prompt:
+            effective_prompt = f"{effective_prompt}\n\n## Personal Suite Instructions\n{clean_suite_notes}"
         async for ev in target.run_turn(
             scope_key=scope_id,
             turn_id=turn_id or new_id("trn"),
             user_id=user_id,
             user_role=user_role,
             workspace_dir=ws_path,
-            prompt=prompt,
+            prompt=effective_prompt,
             conversation_id=conversation_id,
             model=model,
             effort=effort,
@@ -200,7 +207,7 @@ def register_decisions_advisor_routes(app: FastAPI) -> APIRouter:
     ) -> TurnPrepResult:
         uid = user["id"]
         profile = db.get_profile(uid)
-        tz = user_tz(request, db, uid, profile)
+        tz = user_tz(request, db, uid, profile, user=user)
         today_str = validate_date(getattr(body, "today", ""), fallback=today_iso_in_tz(tz))
         req_dec_id = str(getattr(body, "decision_id", "") or "").strip()
         target_dec_id = (req_dec_id or str((thread or {}).get("decision_id") or "")).strip()
@@ -304,4 +311,5 @@ def register_decisions_advisor_routes(app: FastAPI) -> APIRouter:
         ),
         default_thread_title="AI Adviser",
         record_usage=_record_usage,
+        suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )

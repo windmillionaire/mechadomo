@@ -40,6 +40,8 @@ export interface StoredPushSubscription {
 	timezone: string;
 	enabled: boolean;
 	reminders: Array<PushReminderRule>;
+	quiet_hours_start?: string;
+	quiet_hours_end?: string;
 	updated_at: string;
 }
 
@@ -69,6 +71,8 @@ interface UpsertSubscriptionBody {
 	timezone?: string;
 	enabled?: boolean;
 	reminders?: Array<RawReminderInput>;
+	quiet_hours_start?: string;
+	quiet_hours_end?: string;
 }
 
 interface MarkDoneBody {
@@ -402,6 +406,46 @@ export function matchReminderDueDate(rule: PushReminderRule, clock: LocalClockIn
 	return null;
 }
 
+function parseMinutesOfDay(raw: unknown): number | null {
+	if (typeof raw !== "string") {
+		return null;
+	}
+	const m = TIME_RE.exec(raw.trim());
+	if (!m) {
+		return null;
+	}
+	return Number(m[1]) * 60 + Number(m[2]);
+}
+
+function sanitizeQuietTime(raw: unknown): string | undefined {
+	if (typeof raw !== "string") {
+		return undefined;
+	}
+	const val = raw.trim();
+	return val && TIME_RE.test(val) ? val : undefined;
+}
+
+/**
+ * Returns true if `minutesOfDay` (0..1439) falls within `[quiet_start, quiet_end)`.
+ * Handles daytime ranges (e.g. 09:00 -> 17:00) and overnight wrap ranges (e.g. 22:00 -> 07:00).
+ * Missing, malformed, or identical start/end values disable quiet hours.
+ */
+export function isInQuietHours(
+	minutesOfDay: number,
+	quietHoursStart?: string,
+	quietHoursEnd?: string,
+): boolean {
+	const start = parseMinutesOfDay(quietHoursStart);
+	const end = parseMinutesOfDay(quietHoursEnd);
+	if (start === null || end === null || start === end) {
+		return false;
+	}
+	if (start < end) {
+		return minutesOfDay >= start && minutesOfDay < end;
+	}
+	return minutesOfDay >= start || minutesOfDay < end;
+}
+
 export function sanitizeSafePathOrUrl(raw: unknown): string | undefined {
 	if (typeof raw !== "string") {
 		return undefined;
@@ -500,6 +544,8 @@ function validateStoredSubscription(
 	) {
 		return null;
 	}
+	const quietHoursStart = sanitizeQuietTime(parsed.quiet_hours_start);
+	const quietHoursEnd = sanitizeQuietTime(parsed.quiet_hours_end);
 	return {
 		sub_id: parsed.sub_id,
 		app_key: parsed.app_key,
@@ -512,6 +558,8 @@ function validateStoredSubscription(
 		timezone: validateTimeZone(typeof parsed.timezone === "string" ? parsed.timezone : "UTC"),
 		enabled: parsed.enabled !== false,
 		reminders: sanitizeReminders(parsed.reminders),
+		...(quietHoursStart ? { quiet_hours_start: quietHoursStart } : null),
+		...(quietHoursEnd ? { quiet_hours_end: quietHoursEnd } : null),
 		updated_at: typeof parsed.updated_at === "string" ? parsed.updated_at : "",
 	};
 }
@@ -666,6 +714,9 @@ export async function handlePushRequest(
 				return jsonResponse({ error: keyErr }, 400);
 			}
 
+			const quietHoursStart = sanitizeQuietTime(body.quiet_hours_start);
+			const quietHoursEnd = sanitizeQuietTime(body.quiet_hours_end);
+
 			const record: StoredPushSubscription = {
 				sub_id: subId,
 				app_key: appKey,
@@ -682,6 +733,8 @@ export async function handlePushRequest(
 				timezone: validateTimeZone(String(body.timezone || "UTC")),
 				enabled: body.enabled !== false,
 				reminders: sanitizeReminders(body.reminders),
+				...(quietHoursStart ? { quiet_hours_start: quietHoursStart } : null),
+				...(quietHoursEnd ? { quiet_hours_end: quietHoursEnd } : null),
 				updated_at: new Date().toISOString(),
 			};
 
@@ -889,6 +942,7 @@ export interface ScheduledPushSummary {
 	sent: number;
 	skipped_done: number;
 	skipped_sent: number;
+	skipped_quiet: number;
 	expired_removed: number;
 	failed: number;
 }
@@ -902,6 +956,7 @@ export async function runScheduledPushCheck(
 		sent: 0,
 		skipped_done: 0,
 		skipped_sent: 0,
+		skipped_quiet: 0,
 		expired_removed: 0,
 		failed: 0,
 	};
@@ -925,6 +980,10 @@ export async function runScheduledPushCheck(
 			}
 			const dueDate = matchReminderDueDate(rule, clock);
 			if (!dueDate) {
+				continue;
+			}
+			if (isInQuietHours(clock.minutesOfDay, sub.quiet_hours_start, sub.quiet_hours_end)) {
+				summary.skipped_quiet += 1;
 				continue;
 			}
 

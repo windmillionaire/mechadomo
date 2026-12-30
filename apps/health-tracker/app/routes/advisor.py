@@ -32,8 +32,10 @@ from app.routes.deps import (
     fire_push_mark_done,
     get_current_user,
     get_db,
+    get_effective_profile,
     get_push,
     get_settings,
+    get_suite_prefs_db,
     user_tz,
 )
 from app.routes.schemas import DailyCheckinRequest, ThreadCreateRequest
@@ -101,13 +103,17 @@ class _HealthRunnerProxy(ToolboxAgentRunner):
 
         # Backwards-compatible adapter for unit-test FakeRunner classes implementing run_turn()
         sanitizer = StreamingProposalSanitizer(PROPOSAL_FENCE_TAG)
+        raw_prompt = str(kwargs.get("prompt", ""))
+        suite_notes = str(kwargs.get("user_suite_notes") or "").strip()
+        if suite_notes and suite_notes not in raw_prompt:
+            raw_prompt = f"{raw_prompt}\n\n## Personal Suite Instructions\n{suite_notes}"
         run_kwargs = {
             "scope_key": kwargs.get("scope_id", ""),
             "turn_id": kwargs.get("turn_id") or new_id("trn"),
             "user_id": kwargs.get("user_id", ""),
             "user_role": kwargs.get("user_role", "member"),
             "workspace_dir": kwargs.get("workspace_dir"),
-            "prompt": kwargs.get("prompt", ""),
+            "prompt": raw_prompt,
             "conversation_id": kwargs.get("conversation_id", ""),
             "model": kwargs.get("model", ""),
             "effort": kwargs.get("effort", "high"),
@@ -183,8 +189,8 @@ def register_health_advisor_routes(app: FastAPI) -> None:
         prior_msgs = all_msgs[:-1] if all_msgs else []
         is_followup = bool((thread or {}).get("conversation_id") and prior_msgs)
 
-        profile = cur_db.get_profile(uid)
-        tz = user_tz(request, cur_db, uid, profile)
+        profile = get_effective_profile(request, cur_db, uid, user=user)
+        tz = user_tz(request, cur_db, uid, profile, user=user)
         ws, dashboard = export_user_workspace(cur_db, cur_cfg, uid, tz_name=tz)
         custom_prompt = load_custom_prompt(cur_cfg.data_dir)
         msg_text = body.message.strip()
@@ -291,6 +297,7 @@ def register_health_advisor_routes(app: FastAPI) -> None:
         default_thread_title="Health Advisor",
         include_thread_chat_aliases=True,
         filter_unregistered_proposals=True,
+        suite_prefs_db=getattr(app.state, "suite_prefs_db", None),
     )
 
 
@@ -309,21 +316,25 @@ async def generate_weekly_review(
     uid = user["id"]
     auth_mode = proxy.auth_mode_for_role(user["role"])
 
-    def _prepare() -> tuple[Any, dict[str, Any], str, str, str]:
+    def _prepare() -> tuple[Any, dict[str, Any], str, str, str, str]:
         check_usage_limits(db, cfg, user, auth_mode)
-        profile = db.get_profile(uid)
-        tz = user_tz(request, db, uid, profile)
+        profile = get_effective_profile(request, db, uid, user=user)
+        tz = user_tz(request, db, uid, profile, user=user)
         ws_dir, dash = export_user_workspace(db, cfg, uid, tz_name=tz)
         prompt_txt = build_weekly_review_prompt(
             profile=profile,
             dashboard=dash,
             custom_prompt=load_custom_prompt(cfg.data_dir),
         )
-        mdl = cfg.resolve_auto_model(user["role"], "heavy")
+        prefs_db = get_suite_prefs_db(request)
+        suite_prefs = prefs_db.get_prefs(user["email"]) if prefs_db is not None else {}
+        ai_tier = str(suite_prefs.get("ai_tier") or "auto").strip().lower()
+        suite_notes = str(suite_prefs.get("suite_ai_notes") or "").strip()
+        mdl = cfg.resolve_auto_model(user["role"], "heavy", tier=ai_tier)
         eff = cfg.admin_default_effort if user["role"] == "admin" else cfg.member_default_effort
-        return ws_dir, dash, prompt_txt, mdl, eff
+        return ws_dir, dash, prompt_txt, mdl, eff, suite_notes
 
-    ws, dashboard, prompt, model, effort = await asyncio.to_thread(_prepare)
+    ws, dashboard, prompt, model, effort, suite_notes = await asyncio.to_thread(_prepare)
     turn_id = new_id("wrev")
 
     def _persist_done(ev: dict[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]], str, str]:
@@ -371,6 +382,7 @@ async def generate_weekly_review(
             model=model,
             effort=effort,
             active_tab="trends",
+            user_suite_notes=suite_notes,
         ):
             if ev["type"] == "done":
                 review, saved_props, proposal_thread_id, used_model = await asyncio.to_thread(_persist_done, ev)
