@@ -186,13 +186,14 @@ class TutorUsageMixin(DatabaseBase):
         *,
         message_id: str = "",
     ) -> bool:
-        found = self.find_proposal(user_id, proposal_id, message_id=message_id)
-        if found is None:
-            return False
-        mid, proposals, idx = found
-        proposals[idx] = updated
-        self.update_message_proposals(user_id, mid, proposals)
-        return True
+        with self.transaction():
+            found = self.find_proposal(user_id, proposal_id, message_id=message_id)
+            if found is None:
+                return False
+            mid, proposals, idx = found
+            proposals[idx] = updated
+            self.update_message_proposals(user_id, mid, proposals)
+            return True
 
     # ── Usage & Caps ──
 

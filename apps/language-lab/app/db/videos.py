@@ -35,7 +35,7 @@ class VideosMixin(DatabaseBase):
     ) -> dict[str, Any]:
         now = utc_now()
         yt_id = youtube_id.strip()[:32]
-        with self.connect() as conn:
+        with self.transaction() as conn:
             existing = conn.execute(
                 "SELECT id FROM videos WHERE user_id = ? AND profile_id = ? AND youtube_id = ?",
                 (user_id, profile_id, yt_id),
@@ -91,9 +91,9 @@ class VideosMixin(DatabaseBase):
                         now,
                     ),
                 )
-        video = self.get_video(user_id, vid)
-        assert video is not None
-        return video
+            video = self.get_video(user_id, vid)
+            assert video is not None
+            return video
 
     def get_video(self, user_id: str, video_id: str) -> dict[str, Any] | None:
         with self.connect() as conn:
@@ -122,7 +122,7 @@ class VideosMixin(DatabaseBase):
         video_id: str,
         snapshot: dict[str, Any],
     ) -> dict[str, Any] | None:
-        with self.connect() as conn:
+        with self.transaction() as conn:
             cur = conn.execute(
                 """UPDATE videos
                    SET title = ?, channel = ?, duration_sec = ?, thumbnail_url = ?,
@@ -144,7 +144,7 @@ class VideosMixin(DatabaseBase):
             )
             if cur.rowcount == 0:
                 return None
-        return self.get_video(user_id, video_id)
+            return self.get_video(user_id, video_id)
 
     def list_videos(
         self,

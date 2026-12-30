@@ -215,7 +215,7 @@ class ScheduleMixin(DatabaseBase):
         now = utc_now()
         updates["updated_at"] = now
         cols = ", ".join(f"{k} = ?" for k in updates)
-        with self.connect() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 f"UPDATE schedule_items SET {cols} WHERE id = ? AND trip_id = ?",
                 [*updates.values(), item_id, trip_id],

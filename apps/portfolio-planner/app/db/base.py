@@ -6,7 +6,85 @@ import sqlite3
 from pathlib import Path
 
 from app.db.schema import SCHEMA_SQL
-from toolbox_core.sqlite import SQLiteDatabase
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
+
+
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(
+        conn,
+        "policy_settings",
+        (
+            ("legacy_handling_mode", "TEXT NOT NULL DEFAULT 'carve_out'"),
+            ("whatif_basis", "TEXT NOT NULL DEFAULT 'core'"),
+            ("current_age", "INTEGER"),
+            ("annual_spending_usd", "REAL"),
+            ("other_annual_income_usd", "REAL NOT NULL DEFAULT 0.0"),
+            ("outside_assets_json", "TEXT NOT NULL DEFAULT '[]'"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "accounts",
+        (
+            ("is_sample", "INTEGER NOT NULL DEFAULT 0"),
+            ("is_auto_rebalancing", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    )
+    added_snaps = ensure_columns(
+        conn,
+        "account_snapshots",
+        (("is_sample", "INTEGER NOT NULL DEFAULT 0"),),
+    )
+    if "is_sample" in added_snaps:
+        BasePortfolioDB._mark_legacy_demo_snapshots(conn)
+
+    added_actions = ensure_columns(
+        conn,
+        "rebalance_actions",
+        (("interim_snapshot_id", "TEXT NOT NULL DEFAULT ''"),),
+    )
+    if "interim_snapshot_id" in added_actions:
+        # Older builds only recorded the time of the last application on the plan.
+        conn.execute(
+            """
+            UPDATE rebalance_actions AS a SET interim_snapshot_id = 'legacy'
+            WHERE a.is_completed = 1 AND a.account_id IS NOT NULL AND EXISTS (
+                SELECT 1 FROM rebalance_plans p WHERE p.id = a.plan_id
+                AND p.interim_applied_at != '' AND a.completed_at <= p.interim_applied_at
+            )
+            """
+        )
+
+    ensure_columns(
+        conn,
+        "holdings",
+        (
+            ("rebalance_policy", "TEXT NOT NULL DEFAULT 'normal'"),
+            ("daf_priority", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "rebalance_plans",
+        (
+            ("daf_gift_usd", "REAL NOT NULL DEFAULT 0.0"),
+            ("cash_withdraw_usd", "REAL NOT NULL DEFAULT 0.0"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "chat_proposals",
+        (
+            ("undo_payload_json", "TEXT NOT NULL DEFAULT ''"),
+            ("meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ),
+    )
+    ensure_columns(conn, "usage_logs", (("cost_usd", "REAL NOT NULL DEFAULT 0.0"),))
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
 
 
 class BasePortfolioDB(SQLiteDatabase):
@@ -17,46 +95,7 @@ class BasePortfolioDB(SQLiteDatabase):
     _conn = SQLiteDatabase._connect
 
     def _init_db(self) -> None:
-        with self._conn() as conn:
-            conn.executescript(SCHEMA_SQL)
-            self._migrate_schema(conn)
-
-    @staticmethod
-    def _migrate_schema(conn: sqlite3.Connection) -> None:
-        migrations = [
-            ("policy_settings", "legacy_handling_mode", "TEXT NOT NULL DEFAULT 'carve_out'"),
-            ("policy_settings", "whatif_basis", "TEXT NOT NULL DEFAULT 'core'"),
-            ("policy_settings", "current_age", "INTEGER"),
-            ("policy_settings", "annual_spending_usd", "REAL"),
-            ("policy_settings", "other_annual_income_usd", "REAL NOT NULL DEFAULT 0.0"),
-            ("policy_settings", "outside_assets_json", "TEXT NOT NULL DEFAULT '[]'"),
-            ("accounts", "is_sample", "INTEGER NOT NULL DEFAULT 0"),
-            ("account_snapshots", "is_sample", "INTEGER NOT NULL DEFAULT 0"),
-            ("rebalance_actions", "interim_snapshot_id", "TEXT NOT NULL DEFAULT ''"),
-            ("accounts", "is_auto_rebalancing", "INTEGER NOT NULL DEFAULT 0"),
-            ("holdings", "rebalance_policy", "TEXT NOT NULL DEFAULT 'normal'"),
-            ("holdings", "daf_priority", "INTEGER NOT NULL DEFAULT 0"),
-            ("rebalance_plans", "daf_gift_usd", "REAL NOT NULL DEFAULT 0.0"),
-            ("rebalance_plans", "cash_withdraw_usd", "REAL NOT NULL DEFAULT 0.0"),
-            ("chat_proposals", "undo_payload_json", "TEXT NOT NULL DEFAULT ''"),
-            ("chat_proposals", "meta_json", "TEXT NOT NULL DEFAULT '{}'"),
-            ("usage_logs", "cost_usd", "REAL NOT NULL DEFAULT 0.0"),
-        ]
-        for table, col, col_def in migrations:
-            cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-            if col not in cols:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {col_def}")
-                if table == "account_snapshots" and col == "is_sample":
-                    BasePortfolioDB._mark_legacy_demo_snapshots(conn)
-                if col == "interim_snapshot_id":
-                    # Older builds only recorded the time of the last application on the plan.
-                    conn.execute("""
-                        UPDATE rebalance_actions AS a SET interim_snapshot_id = 'legacy'
-                        WHERE a.is_completed = 1 AND a.account_id IS NOT NULL AND EXISTS (
-                            SELECT 1 FROM rebalance_plans p WHERE p.id = a.plan_id
-                            AND p.interim_applied_at != '' AND a.completed_at <= p.interim_applied_at
-                        )
-                    """)
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
 
     @staticmethod
     def _mark_legacy_demo_snapshots(conn: sqlite3.Connection) -> None:

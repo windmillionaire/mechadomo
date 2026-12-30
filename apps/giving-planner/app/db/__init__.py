@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from app.db.sample_data import SampleDataMixin
@@ -23,6 +24,18 @@ from app.db.schema import (
     slugify_cause,
     utc_now_iso,
 )
+from toolbox_core.sqlite import Migration, ensure_columns, run_migrations
+
+
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "contributions", (("paired_fingerprint", "TEXT NOT NULL DEFAULT ''"),))
+    for table in _SAMPLE_TABLES:
+        ensure_columns(conn, table, (("is_sample", "INTEGER NOT NULL DEFAULT 0"),))
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
 
 
 class Database(SampleDataMixin):
@@ -31,21 +44,7 @@ class Database(SampleDataMixin):
         self._init_db()
 
     def _init_db(self) -> None:
-        with self._conn() as conn:
-            conn.executescript(SCHEMA_SQL)
-            if not any(
-                r["name"] == "paired_fingerprint"
-                for r in conn.execute("PRAGMA table_info(contributions)")
-            ):
-                conn.execute(
-                    "ALTER TABLE contributions ADD COLUMN paired_fingerprint TEXT NOT NULL DEFAULT ''"
-                )
-            for table in _SAMPLE_TABLES:
-                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})")}
-                if "is_sample" not in cols:
-                    conn.execute(
-                        f"ALTER TABLE {table} ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0"
-                    )
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
 
 
 __all__ = [

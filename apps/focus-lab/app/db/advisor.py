@@ -15,7 +15,7 @@ class AdvisorUsageMixin(FocusDBBase):
     def create_thread(self, user_id: str, title: str = "Advisor") -> dict[str, Any]:
         now = utc_now_iso()
         tid = new_id("thr")
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(
                 "INSERT INTO coach_threads (id, user_id, title, conversation_id, created_at, updated_at) VALUES (?, ?, ?, '', ?, ?)",
                 (tid, user_id, title.strip()[:80] or "Advisor", now, now),
@@ -25,7 +25,7 @@ class AdvisorUsageMixin(FocusDBBase):
             return dict(row)
 
     def list_threads(self, user_id: str, limit: int = 30) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM coach_threads WHERE user_id = ? ORDER BY updated_at DESC LIMIT ?",
                 (user_id, limit),
@@ -33,7 +33,7 @@ class AdvisorUsageMixin(FocusDBBase):
             return [dict(r) for r in rows]
 
     def get_thread(self, user_id: str, thread_id: str) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM coach_threads WHERE id = ? AND user_id = ?",
                 (thread_id, user_id),
@@ -57,11 +57,11 @@ class AdvisorUsageMixin(FocusDBBase):
             cols.append("conversation_id = ?")
             vals.append(conversation_id)
         vals.extend([thread_id, user_id])
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(f"UPDATE coach_threads SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals)
 
     def delete_thread(self, user_id: str, thread_id: str) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM coach_threads WHERE id = ? AND user_id = ?",
                 (thread_id, user_id),
@@ -80,7 +80,7 @@ class AdvisorUsageMixin(FocusDBBase):
     ) -> dict[str, Any]:
         now = utc_now_iso()
         mid = new_id("msg")
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO coach_messages (id, thread_id, user_id, role, content, steps_json, model, created_at)
@@ -96,7 +96,7 @@ class AdvisorUsageMixin(FocusDBBase):
             return d
 
     def list_messages(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM coach_messages WHERE user_id = ? AND thread_id = ? ORDER BY created_at ASC",
                 (user_id, thread_id),
@@ -133,7 +133,7 @@ class AdvisorUsageMixin(FocusDBBase):
     ) -> list[dict[str, Any]]:
         now = utc_now_iso()
         saved: list[dict[str, Any]] = []
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             for item in proposals:
                 raw_pid = str(item.get("id") or "").strip()
                 pid = (
@@ -183,7 +183,7 @@ class AdvisorUsageMixin(FocusDBBase):
         return saved
 
     def list_proposals(self, user_id: str, thread_id: str) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM coach_proposals WHERE user_id = ? AND thread_id = ? ORDER BY created_at ASC",
                 (user_id, thread_id),
@@ -191,7 +191,7 @@ class AdvisorUsageMixin(FocusDBBase):
             return [self._row_to_proposal(r) for r in rows]
 
     def get_proposal(self, user_id: str, proposal_id: str) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM coach_proposals WHERE id = ? AND user_id = ?",
                 (proposal_id, user_id),
@@ -208,12 +208,12 @@ class AdvisorUsageMixin(FocusDBBase):
         applied_result: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 "UPDATE coach_proposals SET status = ?, applied_result_json = ?, updated_at = ? WHERE id = ? AND user_id = ?",
                 (status, json.dumps(applied_result or {}), now, proposal_id, user_id),
             )
-        return self.get_proposal(user_id, proposal_id)
+            return self.get_proposal(user_id, proposal_id)
 
     def update_proposal_envelope(
         self,
@@ -229,7 +229,7 @@ class AdvisorUsageMixin(FocusDBBase):
         meta = envelope.get("meta") if isinstance(envelope.get("meta"), dict) else {}
         status = str(envelope.get("status") or "pending").strip() or "pending"
         applied_at = str(envelope.get("applied_at") or "").strip()
-        with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
             if applied_result is not None:
                 conn.execute(
                     """
@@ -267,7 +267,7 @@ class AdvisorUsageMixin(FocusDBBase):
                         user_id,
                     ),
                 )
-        return self.get_proposal(user_id, proposal_id)
+            return self.get_proposal(user_id, proposal_id)
 
     def record_usage(
         self,
@@ -288,7 +288,7 @@ class AdvisorUsageMixin(FocusDBBase):
             if raw_usd is not None
             else round(((max(0, in_tok - cached) * 1.25 + cached * 0.30 + out_tok * 5.0) / 1_000_000), 5)
         )
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO usage_events (
@@ -319,7 +319,7 @@ class AdvisorUsageMixin(FocusDBBase):
             "ELSE ((MAX(0, input_tokens - cached_tokens) * 1.25 + cached_tokens * 0.30 + output_tokens * 5.0) / 1000000.0) END"
             "), 0.0)"
         )
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             if user_id:
                 row = conn.execute(
                     f"""

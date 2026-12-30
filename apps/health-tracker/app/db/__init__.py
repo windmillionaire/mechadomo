@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from app.db.advisor_push import AdvisorPushMixin
@@ -25,6 +26,39 @@ from app.db.schema import (
     new_id,
     utc_now,
 )
+from toolbox_core.sqlite import Migration, ensure_columns, run_migrations
+
+
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "med_regimen", (("schedule_day", "TEXT NOT NULL DEFAULT ''"),))
+    ensure_columns(conn, "interventions", (("outcome_lag_days", "INTEGER NOT NULL DEFAULT 0"),))
+    ensure_columns(conn, "user_profile", (("nudge_notes_json", "TEXT NOT NULL DEFAULT '[]'"),))
+    ensure_columns(
+        conn,
+        "advisor_threads",
+        (
+            ("kind", "TEXT NOT NULL DEFAULT 'general'"),
+            ("checkin_date", "TEXT NOT NULL DEFAULT ''"),
+            ("checkin_completed_at", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "advisor_proposals",
+        (
+            ("undo_payload_json", "TEXT NOT NULL DEFAULT ''"),
+            ("meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ),
+    )
+    for tbl in _SAMPLE_TABLES:
+        added = ensure_columns(conn, tbl, (("is_sample", "INTEGER NOT NULL DEFAULT 0"),))
+        if "is_sample" in added and tbl in {"health_entries", "vitals"}:
+            conn.execute(f"UPDATE {tbl} SET is_sample = 1 WHERE source = 'sample'")
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
 
 
 class Database(SampleDataMixin, AdvisorPushMixin):
@@ -33,36 +67,7 @@ class Database(SampleDataMixin, AdvisorPushMixin):
         self._init_schema()
 
     def _init_schema(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(SCHEMA_SQL)
-            # Safe additive migrations for existing DBs
-            med_cols = {r["name"] for r in conn.execute("PRAGMA table_info(med_regimen)").fetchall()}
-            if "schedule_day" not in med_cols:
-                conn.execute("ALTER TABLE med_regimen ADD COLUMN schedule_day TEXT NOT NULL DEFAULT ''")
-            int_cols = {r["name"] for r in conn.execute("PRAGMA table_info(interventions)").fetchall()}
-            if "outcome_lag_days" not in int_cols:
-                conn.execute("ALTER TABLE interventions ADD COLUMN outcome_lag_days INTEGER NOT NULL DEFAULT 0")
-            prof_cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_profile)").fetchall()}
-            if "nudge_notes_json" not in prof_cols:
-                conn.execute("ALTER TABLE user_profile ADD COLUMN nudge_notes_json TEXT NOT NULL DEFAULT '[]'")
-            thr_cols = {r["name"] for r in conn.execute("PRAGMA table_info(advisor_threads)").fetchall()}
-            if "kind" not in thr_cols:
-                conn.execute("ALTER TABLE advisor_threads ADD COLUMN kind TEXT NOT NULL DEFAULT 'general'")
-            if "checkin_date" not in thr_cols:
-                conn.execute("ALTER TABLE advisor_threads ADD COLUMN checkin_date TEXT NOT NULL DEFAULT ''")
-            if "checkin_completed_at" not in thr_cols:
-                conn.execute("ALTER TABLE advisor_threads ADD COLUMN checkin_completed_at TEXT NOT NULL DEFAULT ''")
-            prop_cols = {r["name"] for r in conn.execute("PRAGMA table_info(advisor_proposals)").fetchall()}
-            if "undo_payload_json" not in prop_cols:
-                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
-            if "meta_json" not in prop_cols:
-                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
-            for tbl in _SAMPLE_TABLES:
-                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
-                if "is_sample" not in cols:
-                    conn.execute(f"ALTER TABLE {tbl} ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0")
-                    if tbl in {"health_entries", "vitals"}:
-                        conn.execute(f"UPDATE {tbl} SET is_sample = 1 WHERE source = 'sample'")
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
 
 
 __all__ = [

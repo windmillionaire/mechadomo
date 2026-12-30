@@ -1,12 +1,11 @@
 from __future__ import annotations
 
 import sqlite3
-import threading
 import uuid
-from collections.abc import Generator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
+
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 SAMPLE_LIFE_NOTES = (
     "- Hobby LLC project runs ~$50k/yr via Chase Business Checking (mostly cloud/API + contractors).\n"
@@ -38,7 +37,6 @@ DEFAULT_CATEGORIES: list[dict[str, str]] = [
 ]
 
 SCHEMA_SQL = """
-PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -266,61 +264,51 @@ def slugify(text: str) -> str:
     return clean.strip("_")[:48] or "category"
 
 
-class BaseDatabase:
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "user_settings", (("llc_label", "TEXT NOT NULL DEFAULT 'LLC'"),))
+    ensure_columns(conn, "accounts", (("is_sample", "INTEGER NOT NULL DEFAULT 0"),))
+    added_imports = ensure_columns(conn, "imports", (("is_sample", "INTEGER NOT NULL DEFAULT 0"),))
+    if "is_sample" in added_imports:
+        conn.executemany(
+            """UPDATE imports SET is_sample = 1 WHERE filename = ? AND account_id IN (
+                SELECT id FROM accounts WHERE notes = '[sample]' AND name = ? AND account_mask = ?
+            )""",
+            [
+                ("sample_chase_personal_checking.csv", "Chase Personal Checking", "****4120"),
+                ("sample_chase_credit_card.csv", "Chase Sapphire Reserve", "****8891"),
+                ("sample_chase_llc_checking.csv", "Hobby LLC Business Checking", "****7734"),
+                ("sample_schwab_checking.csv", "Schwab Investor Checking", "****3055"),
+            ],
+        )
+        conn.execute(
+            "UPDATE accounts SET is_sample = 1 WHERE id IN "
+            "(SELECT account_id FROM imports WHERE is_sample = 1)"
+        )
+    ensure_columns(
+        conn,
+        "chat_proposals",
+        (
+            ("undo_payload_json", "TEXT NOT NULL DEFAULT ''"),
+            ("meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ),
+    )
+    ensure_columns(conn, "usage_logs", (("cost_usd", "REAL NOT NULL DEFAULT 0.0"),))
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
+
+
+class BaseDatabase(SQLiteDatabase):
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._lock = threading.RLock()
+        super().__init__(db_path, serialize=True)
         self._init_db()
 
-    @contextmanager
-    def _conn(self) -> Generator[sqlite3.Connection]:
-        with self._lock:
-            conn = sqlite3.connect(self.db_path, timeout=30.0)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA foreign_keys=ON")
-            try:
-                yield conn
-                conn.commit()
-            except Exception:
-                conn.rollback()
-                raise
-            finally:
-                conn.close()
+    _conn = SQLiteDatabase._connect
 
     def _init_db(self) -> None:
-        with self._conn() as conn:
-            conn.executescript(SCHEMA_SQL)
-            cols = {r["name"] for r in conn.execute("PRAGMA table_info(user_settings)").fetchall()}
-            if "llc_label" not in cols:
-                conn.execute("ALTER TABLE user_settings ADD COLUMN llc_label TEXT NOT NULL DEFAULT 'LLC'")
-            for table in ("accounts", "imports"):
-                if not any(r["name"] == "is_sample" for r in conn.execute(f"PRAGMA table_info({table})")):
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN is_sample INTEGER NOT NULL DEFAULT 0")
-                    if table == "imports":
-                        conn.executemany(
-                            """UPDATE imports SET is_sample = 1 WHERE filename = ? AND account_id IN (
-                                SELECT id FROM accounts WHERE notes = '[sample]' AND name = ? AND account_mask = ?
-                            )""",
-                            [
-                                ("sample_chase_personal_checking.csv", "Chase Personal Checking", "****4120"),
-                                ("sample_chase_credit_card.csv", "Chase Sapphire Reserve", "****8891"),
-                                ("sample_chase_llc_checking.csv", "Hobby LLC Business Checking", "****7734"),
-                                ("sample_schwab_checking.csv", "Schwab Investor Checking", "****3055"),
-                            ],
-                        )
-                        conn.execute(
-                            "UPDATE accounts SET is_sample = 1 WHERE id IN "
-                            "(SELECT account_id FROM imports WHERE is_sample = 1)"
-                        )
-            pcols = {r["name"] for r in conn.execute("PRAGMA table_info(chat_proposals)").fetchall()}
-            if "undo_payload_json" not in pcols:
-                conn.execute("ALTER TABLE chat_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT ''")
-            if "meta_json" not in pcols:
-                conn.execute("ALTER TABLE chat_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
-            ucols = {r["name"] for r in conn.execute("PRAGMA table_info(usage_logs)").fetchall()}
-            if "cost_usd" not in ucols:
-                conn.execute("ALTER TABLE usage_logs ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0.0")
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
 
     @staticmethod
     def _prune_duplicate_reviews_in_tx(

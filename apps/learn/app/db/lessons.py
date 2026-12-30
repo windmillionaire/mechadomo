@@ -111,7 +111,7 @@ class LessonsMixin(BaseDatabase):
         model_used: str = "",
     ) -> dict[str, Any] | None:
         now = utc_now_iso()
-        with self.connect() as conn:
+        with self.transaction() as conn:
             row = conn.execute(
                 "SELECT * FROM lessons WHERE id = ? AND user_id = ?",
                 (lesson_id, user_id),
@@ -178,7 +178,7 @@ class LessonsMixin(BaseDatabase):
                     user_id,
                 ),
             )
-        return self.get_lesson_bundle(user_id, lesson_id)
+            return self.get_lesson_bundle(user_id, lesson_id)
 
     def add_section_expansion(
         self,

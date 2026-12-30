@@ -3,11 +3,11 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from collections.abc import Generator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 
 def utc_now() -> str:
@@ -50,7 +50,6 @@ def estimate_turn_cost_usd(
 
 
 SCHEMA = """
-PRAGMA journal_mode=WAL;
 PRAGMA foreign_keys=ON;
 
 CREATE TABLE IF NOT EXISTS users (
@@ -113,40 +112,32 @@ CREATE INDEX IF NOT EXISTS idx_uploads_topic ON uploads(topic_id, created_at DES
 """
 
 
-class Database:
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "users", (("default_level", "TEXT NOT NULL DEFAULT 'college'"),))
+    ensure_columns(conn, "topics", (("level", "TEXT NOT NULL DEFAULT 'college'"),))
+    ensure_columns(
+        conn,
+        "turns",
+        (
+            ("level", "TEXT NOT NULL DEFAULT ''"),
+            ("is_pinned", "INTEGER NOT NULL DEFAULT 0"),
+        ),
+    )
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
+
+
+class Database(SQLiteDatabase):
     def __init__(self, path: Path) -> None:
-        self.path = path
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as conn:
-            conn.executescript(SCHEMA)
-            self._migrate(conn)
+        super().__init__(path)
+        self.path = self.db_path
+        self._init_schema()
 
-    @staticmethod
-    def _migrate(conn: sqlite3.Connection) -> None:
-        migrations = (
-            ("users", "default_level", "TEXT NOT NULL DEFAULT 'college'"),
-            ("topics", "level", "TEXT NOT NULL DEFAULT 'college'"),
-            ("turns", "level", "TEXT NOT NULL DEFAULT ''"),
-            ("turns", "is_pinned", "INTEGER NOT NULL DEFAULT 0"),
-        )
-        for table, column, col_def in migrations:
-            existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-            if column not in existing:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
-
-    @contextmanager
-    def connect(self) -> Generator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    def _init_schema(self) -> None:
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA)
 
     def upsert_user(self, *, email: str, name: str, role: str, picture: str = "") -> dict[str, Any]:
         email = email.strip().lower()

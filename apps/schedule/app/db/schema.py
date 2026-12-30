@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
-from toolbox_core.sqlite import SQLiteDatabase
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
@@ -319,10 +320,19 @@ def _clean_day_anchors(raw: Any) -> list[str]:
     return out
 
 
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(
+        conn,
+        "advisor_proposals",
+        (("envelope_json", "TEXT NOT NULL DEFAULT '{}'"),),
+    )
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
+
+
 class BaseScheduleDB(SQLiteDatabase):
     def _init_schema(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(SCHEMA_SQL)
-            prop_cols = {row["name"] for row in conn.execute("PRAGMA table_info(advisor_proposals)").fetchall()}
-            if "envelope_json" not in prop_cols:
-                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN envelope_json TEXT NOT NULL DEFAULT '{}'")
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)

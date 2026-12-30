@@ -155,65 +155,65 @@ class EventsMixin(PlacesMixin):
         c_desc = str(description or "").strip()[:1000]
         c_notes = str(notes or "").strip()[:2000]
 
-        resolved_place_id: str | None = None
-        if place_id:
-            p = self.get_place(email, place_id, include_visits=False)
-            if p is not None:
-                resolved_place_id = p["id"]
-                c_venue = c_venue or p["name"]
-                c_city = c_city or p["city"]
-                c_area = c_area or p["area"]
-                c_nb = c_nb or p["neighborhood"]
-                c_addr = c_addr or p["address"]
-                if c_lat is None:
-                    c_lat = p["lat"]
-                if c_lng is None:
-                    c_lng = p["lng"]
-        elif auto_link_place and c_venue:
-            matched = self.find_matching_place(email, name=c_venue, city=c_city, area=c_area, neighborhood=c_nb)
-            if matched is not None:
-                resolved_place_id = matched["id"]
-                c_city = c_city or matched["city"]
-                c_area = c_area or matched["area"]
-                c_nb = c_nb or matched["neighborhood"]
-                c_addr = c_addr or matched["address"]
-                if c_lat is None:
-                    c_lat = matched["lat"]
-                if c_lng is None:
-                    c_lng = matched["lng"]
-
-        existing = None
-        if event_id:
-            existing = self.get_event(email, event_id)
-        if existing is None:
-            existing = self.find_matching_event(email, title=clean_title, start_date=c_start, venue_name=c_venue)
-
         now = utc_now()
-        if existing is not None:
-            eid = existing["id"]
-            merged_tags = clean_tags([*existing["tags"], *c_tags]) if c_tags else existing["tags"]
-            final_pid = resolved_place_id or (existing["place_id"] or None)
-            final_venue = c_venue or existing["venue_name"]
-            final_city = c_city or existing["city"]
-            final_area = c_area or existing["area"]
-            final_nb = c_nb or existing["neighborhood"]
-            final_addr = c_addr or existing["address"]
-            final_lat = c_lat if c_lat is not None else existing["lat"]
-            final_lng = c_lng if c_lng is not None else existing["lng"]
-            final_start = c_start or existing["start_date"]
-            final_end = c_end or existing["end_date"]
-            final_stime = c_stime or existing["start_time"]
-            final_etime = c_etime or existing["end_time"]
-            final_recur = c_recur or existing["recurrence_note"]
-            final_deadline = c_deadline or existing["ticket_deadline"]
-            final_turl = c_turl or existing["ticket_url"]
-            final_iurl = c_iurl or existing["info_url"]
-            final_cost = c_cost or existing["cost_note"]
-            final_rating = c_rating or existing["rating"]
-            final_rec_by = c_rec_by or existing["recommended_by"]
-            final_desc = c_desc or existing["description"]
-            final_notes = c_notes or existing["notes"]
-            with self.connect() as conn:
+        with self.transaction() as conn:
+            resolved_place_id: str | None = None
+            if place_id:
+                p = self.get_place(email, place_id, include_visits=False)
+                if p is not None:
+                    resolved_place_id = p["id"]
+                    c_venue = c_venue or p["name"]
+                    c_city = c_city or p["city"]
+                    c_area = c_area or p["area"]
+                    c_nb = c_nb or p["neighborhood"]
+                    c_addr = c_addr or p["address"]
+                    if c_lat is None:
+                        c_lat = p["lat"]
+                    if c_lng is None:
+                        c_lng = p["lng"]
+            elif auto_link_place and c_venue:
+                matched = self.find_matching_place(email, name=c_venue, city=c_city, area=c_area, neighborhood=c_nb)
+                if matched is not None:
+                    resolved_place_id = matched["id"]
+                    c_city = c_city or matched["city"]
+                    c_area = c_area or matched["area"]
+                    c_nb = c_nb or matched["neighborhood"]
+                    c_addr = c_addr or matched["address"]
+                    if c_lat is None:
+                        c_lat = matched["lat"]
+                    if c_lng is None:
+                        c_lng = matched["lng"]
+
+            existing = None
+            if event_id:
+                existing = self.get_event(email, event_id)
+            if existing is None:
+                existing = self.find_matching_event(email, title=clean_title, start_date=c_start, venue_name=c_venue)
+
+            if existing is not None:
+                eid = existing["id"]
+                merged_tags = clean_tags([*existing["tags"], *c_tags]) if c_tags else existing["tags"]
+                final_pid = resolved_place_id or (existing["place_id"] or None)
+                final_venue = c_venue or existing["venue_name"]
+                final_city = c_city or existing["city"]
+                final_area = c_area or existing["area"]
+                final_nb = c_nb or existing["neighborhood"]
+                final_addr = c_addr or existing["address"]
+                final_lat = c_lat if c_lat is not None else existing["lat"]
+                final_lng = c_lng if c_lng is not None else existing["lng"]
+                final_start = c_start or existing["start_date"]
+                final_end = c_end or existing["end_date"]
+                final_stime = c_stime or existing["start_time"]
+                final_etime = c_etime or existing["end_time"]
+                final_recur = c_recur or existing["recurrence_note"]
+                final_deadline = c_deadline or existing["ticket_deadline"]
+                final_turl = c_turl or existing["ticket_url"]
+                final_iurl = c_iurl or existing["info_url"]
+                final_cost = c_cost or existing["cost_note"]
+                final_rating = c_rating or existing["rating"]
+                final_rec_by = c_rec_by or existing["recommended_by"]
+                final_desc = c_desc or existing["description"]
+                final_notes = c_notes or existing["notes"]
                 conn.execute(
                     """
                     UPDATE events SET
@@ -265,12 +265,11 @@ class EventsMixin(PlacesMixin):
                         email,
                     ),
                 )
-            updated = self.get_event(email, eid)
-            assert updated is not None
-            return updated, False
+                updated = self.get_event(email, eid)
+                assert updated is not None
+                return updated, False
 
-        eid = event_id or new_id("evt")
-        with self.connect() as conn:
+            eid = event_id or new_id("evt")
             conn.execute(
                 """
                 INSERT INTO events (
@@ -330,135 +329,135 @@ class EventsMixin(PlacesMixin):
                     now,
                 ),
             )
-        created = self.get_event(email, eid)
-        assert created is not None
-        return created, True
+            created = self.get_event(email, eid)
+            assert created is not None
+            return created, True
 
     def update_event(self, user_email: str, event_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
         email = user_email.strip().lower()
-        existing = self.get_event(email, event_id)
-        if existing is None:
-            return None
+        with self.transaction() as conn:
+            existing = self.get_event(email, event_id)
+            if existing is None:
+                return None
 
-        title = str(patch["title"]).strip()[:200] if "title" in patch and patch["title"] is not None else existing["title"]
-        if not title:
-            raise ValueError("Event title cannot be empty.")
-        category = (
-            clean_category(patch["category"], EVENT_CATEGORIES, existing["category"])
-            if "category" in patch and patch["category"] is not None
-            else existing["category"]
-        )
-        tags = clean_tags(patch["tags"]) if "tags" in patch and patch["tags"] is not None else existing["tags"]
+            title = str(patch["title"]).strip()[:200] if "title" in patch and patch["title"] is not None else existing["title"]
+            if not title:
+                raise ValueError("Event title cannot be empty.")
+            category = (
+                clean_category(patch["category"], EVENT_CATEGORIES, existing["category"])
+                if "category" in patch and patch["category"] is not None
+                else existing["category"]
+            )
+            tags = clean_tags(patch["tags"]) if "tags" in patch and patch["tags"] is not None else existing["tags"]
 
-        place_id: str | None = existing["place_id"] or None
-        if "place_id" in patch:
-            raw_pid = str(patch["place_id"] or "").strip()
-            if not raw_pid:
-                place_id = None
-            else:
-                p = self.get_place(email, raw_pid, include_visits=False)
-                place_id = p["id"] if p is not None else None
+            place_id: str | None = existing["place_id"] or None
+            if "place_id" in patch:
+                raw_pid = str(patch["place_id"] or "").strip()
+                if not raw_pid:
+                    place_id = None
+                else:
+                    p = self.get_place(email, raw_pid, include_visits=False)
+                    place_id = p["id"] if p is not None else None
 
-        venue_name = (
-            str(patch["venue_name"]).strip()[:180]
-            if "venue_name" in patch and patch["venue_name"] is not None
-            else existing["venue_name"]
-        )
-        city = str(patch["city"]).strip()[:80] if "city" in patch and patch["city"] is not None else existing["city"]
-        area = str(patch["area"]).strip()[:80] if "area" in patch and patch["area"] is not None else existing["area"]
-        neighborhood = (
-            str(patch["neighborhood"]).strip()[:80]
-            if "neighborhood" in patch and patch["neighborhood"] is not None
-            else existing["neighborhood"]
-        )
-        address = (
-            str(patch["address"]).strip()[:260]
-            if "address" in patch and patch["address"] is not None
-            else existing["address"]
-        )
-        lat = clean_coord(patch["lat"], min_val=-90.0, max_val=90.0) if "lat" in patch else existing["lat"]
-        lng = clean_coord(patch["lng"], min_val=-180.0, max_val=180.0) if "lng" in patch else existing["lng"]
-        start_date = (
-            clean_iso_date(patch["start_date"])
-            if "start_date" in patch and patch["start_date"] is not None
-            else existing["start_date"]
-        )
-        end_date = (
-            clean_iso_date(patch["end_date"])
-            if "end_date" in patch and patch["end_date"] is not None
-            else existing["end_date"]
-        )
-        if start_date and end_date and end_date < start_date:
-            end_date = start_date
-        start_time = (
-            clean_hhmm_time(patch["start_time"])
-            if "start_time" in patch and patch["start_time"] is not None
-            else existing["start_time"]
-        )
-        end_time = (
-            clean_hhmm_time(patch["end_time"])
-            if "end_time" in patch and patch["end_time"] is not None
-            else existing["end_time"]
-        )
-        recurrence_note = (
-            str(patch["recurrence_note"]).strip()[:140]
-            if "recurrence_note" in patch and patch["recurrence_note"] is not None
-            else existing["recurrence_note"]
-        )
-        ticket_deadline = (
-            clean_iso_date(patch["ticket_deadline"])
-            if "ticket_deadline" in patch and patch["ticket_deadline"] is not None
-            else existing["ticket_deadline"]
-        )
-        ticket_url = (
-            sanitize_http_url(patch["ticket_url"], strict=True, field_name="Ticket URL")
-            if "ticket_url" in patch and patch["ticket_url"] is not None
-            else existing["ticket_url"]
-        )
-        info_url = (
-            sanitize_http_url(patch["info_url"], strict=True, field_name="Info URL")
-            if "info_url" in patch and patch["info_url"] is not None
-            else existing["info_url"]
-        )
-        cost_note = (
-            str(patch["cost_note"]).strip()[:80]
-            if "cost_note" in patch and patch["cost_note"] is not None
-            else existing["cost_note"]
-        )
-        status = existing["status"]
-        if "status" in patch and patch["status"] is not None:
-            cand = str(patch["status"]).strip().lower()
-            if cand not in EVENT_STATUSES:
-                raise ValueError(f"Invalid event status: {cand!r}")
-            status = cand
-        rating = (
-            clean_rating(patch["rating"])
-            if "rating" in patch and patch["rating"] is not None
-            else existing["rating"]
-        )
-        wrapup_dismissed = (
-            bool(patch["wrapup_dismissed"])
-            if "wrapup_dismissed" in patch and patch["wrapup_dismissed"] is not None
-            else bool(existing["wrapup_dismissed"])
-        )
-        recommended_by = (
-            str(patch["recommended_by"]).strip()[:120]
-            if "recommended_by" in patch and patch["recommended_by"] is not None
-            else existing["recommended_by"]
-        )
-        description = (
-            str(patch["description"]).strip()[:1000]
-            if "description" in patch and patch["description"] is not None
-            else existing["description"]
-        )
-        notes = (
-            str(patch["notes"]).strip()[:2000]
-            if "notes" in patch and patch["notes"] is not None
-            else existing["notes"]
-        )
+            venue_name = (
+                str(patch["venue_name"]).strip()[:180]
+                if "venue_name" in patch and patch["venue_name"] is not None
+                else existing["venue_name"]
+            )
+            city = str(patch["city"]).strip()[:80] if "city" in patch and patch["city"] is not None else existing["city"]
+            area = str(patch["area"]).strip()[:80] if "area" in patch and patch["area"] is not None else existing["area"]
+            neighborhood = (
+                str(patch["neighborhood"]).strip()[:80]
+                if "neighborhood" in patch and patch["neighborhood"] is not None
+                else existing["neighborhood"]
+            )
+            address = (
+                str(patch["address"]).strip()[:260]
+                if "address" in patch and patch["address"] is not None
+                else existing["address"]
+            )
+            lat = clean_coord(patch["lat"], min_val=-90.0, max_val=90.0) if "lat" in patch else existing["lat"]
+            lng = clean_coord(patch["lng"], min_val=-180.0, max_val=180.0) if "lng" in patch else existing["lng"]
+            start_date = (
+                clean_iso_date(patch["start_date"])
+                if "start_date" in patch and patch["start_date"] is not None
+                else existing["start_date"]
+            )
+            end_date = (
+                clean_iso_date(patch["end_date"])
+                if "end_date" in patch and patch["end_date"] is not None
+                else existing["end_date"]
+            )
+            if start_date and end_date and end_date < start_date:
+                end_date = start_date
+            start_time = (
+                clean_hhmm_time(patch["start_time"])
+                if "start_time" in patch and patch["start_time"] is not None
+                else existing["start_time"]
+            )
+            end_time = (
+                clean_hhmm_time(patch["end_time"])
+                if "end_time" in patch and patch["end_time"] is not None
+                else existing["end_time"]
+            )
+            recurrence_note = (
+                str(patch["recurrence_note"]).strip()[:140]
+                if "recurrence_note" in patch and patch["recurrence_note"] is not None
+                else existing["recurrence_note"]
+            )
+            ticket_deadline = (
+                clean_iso_date(patch["ticket_deadline"])
+                if "ticket_deadline" in patch and patch["ticket_deadline"] is not None
+                else existing["ticket_deadline"]
+            )
+            ticket_url = (
+                sanitize_http_url(patch["ticket_url"], strict=True, field_name="Ticket URL")
+                if "ticket_url" in patch and patch["ticket_url"] is not None
+                else existing["ticket_url"]
+            )
+            info_url = (
+                sanitize_http_url(patch["info_url"], strict=True, field_name="Info URL")
+                if "info_url" in patch and patch["info_url"] is not None
+                else existing["info_url"]
+            )
+            cost_note = (
+                str(patch["cost_note"]).strip()[:80]
+                if "cost_note" in patch and patch["cost_note"] is not None
+                else existing["cost_note"]
+            )
+            status = existing["status"]
+            if "status" in patch and patch["status"] is not None:
+                cand = str(patch["status"]).strip().lower()
+                if cand not in EVENT_STATUSES:
+                    raise ValueError(f"Invalid event status: {cand!r}")
+                status = cand
+            rating = (
+                clean_rating(patch["rating"])
+                if "rating" in patch and patch["rating"] is not None
+                else existing["rating"]
+            )
+            wrapup_dismissed = (
+                bool(patch["wrapup_dismissed"])
+                if "wrapup_dismissed" in patch and patch["wrapup_dismissed"] is not None
+                else bool(existing["wrapup_dismissed"])
+            )
+            recommended_by = (
+                str(patch["recommended_by"]).strip()[:120]
+                if "recommended_by" in patch and patch["recommended_by"] is not None
+                else existing["recommended_by"]
+            )
+            description = (
+                str(patch["description"]).strip()[:1000]
+                if "description" in patch and patch["description"] is not None
+                else existing["description"]
+            )
+            notes = (
+                str(patch["notes"]).strip()[:2000]
+                if "notes" in patch and patch["notes"] is not None
+                else existing["notes"]
+            )
 
-        now = utc_now()
-        with self.connect() as conn:
+            now = utc_now()
             conn.execute(
                 """
                 UPDATE events SET
@@ -510,44 +509,45 @@ class EventsMixin(PlacesMixin):
                     email,
                 ),
             )
-        return self.get_event(email, event_id)
+            return self.get_event(email, event_id)
 
     def restore_event_snapshot(self, user_email: str, event_id: str, snapshot: dict[str, Any]) -> dict[str, Any] | None:
         email = user_email.strip().lower()
-        existing = self.get_event(email, event_id)
-        if existing is None:
-            return None
-        return self.update_event(
-            email,
-            event_id,
-            {
-                "title": snapshot.get("title", existing["title"]),
-                "category": snapshot.get("category", existing["category"]),
-                "tags": snapshot.get("tags", existing["tags"]),
-                "place_id": snapshot.get("place_id", ""),
-                "venue_name": snapshot.get("venue_name", ""),
-                "city": snapshot.get("city", ""),
-                "area": snapshot.get("area", ""),
-                "neighborhood": snapshot.get("neighborhood", ""),
-                "address": snapshot.get("address", ""),
-                "lat": snapshot.get("lat"),
-                "lng": snapshot.get("lng"),
-                "start_date": snapshot.get("start_date", ""),
-                "end_date": snapshot.get("end_date", ""),
-                "start_time": snapshot.get("start_time", ""),
-                "end_time": snapshot.get("end_time", ""),
-                "recurrence_note": snapshot.get("recurrence_note", ""),
-                "ticket_deadline": snapshot.get("ticket_deadline", ""),
-                "ticket_url": snapshot.get("ticket_url", ""),
-                "info_url": snapshot.get("info_url", ""),
-                "cost_note": snapshot.get("cost_note", ""),
-                "status": snapshot.get("status", "want"),
-                "rating": snapshot.get("rating", ""),
-                "wrapup_dismissed": snapshot.get("wrapup_dismissed", False),
-                "recommended_by": snapshot.get("recommended_by", ""),
-                "notes": snapshot.get("notes", ""),
-            },
-        )
+        with self.transaction():
+            existing = self.get_event(email, event_id)
+            if existing is None:
+                return None
+            return self.update_event(
+                email,
+                event_id,
+                {
+                    "title": snapshot.get("title", existing["title"]),
+                    "category": snapshot.get("category", existing["category"]),
+                    "tags": snapshot.get("tags", existing["tags"]),
+                    "place_id": snapshot.get("place_id", ""),
+                    "venue_name": snapshot.get("venue_name", ""),
+                    "city": snapshot.get("city", ""),
+                    "area": snapshot.get("area", ""),
+                    "neighborhood": snapshot.get("neighborhood", ""),
+                    "address": snapshot.get("address", ""),
+                    "lat": snapshot.get("lat"),
+                    "lng": snapshot.get("lng"),
+                    "start_date": snapshot.get("start_date", ""),
+                    "end_date": snapshot.get("end_date", ""),
+                    "start_time": snapshot.get("start_time", ""),
+                    "end_time": snapshot.get("end_time", ""),
+                    "recurrence_note": snapshot.get("recurrence_note", ""),
+                    "ticket_deadline": snapshot.get("ticket_deadline", ""),
+                    "ticket_url": snapshot.get("ticket_url", ""),
+                    "info_url": snapshot.get("info_url", ""),
+                    "cost_note": snapshot.get("cost_note", ""),
+                    "status": snapshot.get("status", "want"),
+                    "rating": snapshot.get("rating", ""),
+                    "wrapup_dismissed": snapshot.get("wrapup_dismissed", False),
+                    "recommended_by": snapshot.get("recommended_by", ""),
+                    "notes": snapshot.get("notes", ""),
+                },
+            )
 
     def delete_event(self, user_email: str, event_id: str) -> bool:
         email = user_email.strip().lower()

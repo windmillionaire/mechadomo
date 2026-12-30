@@ -5,13 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
-from collections.abc import Generator
-from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from app.fsrs import preview_intervals
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 MODEL_PRICING_PER_1M: tuple[tuple[str, tuple[float, float, float]], ...] = (
     ("gemini-4-carbon", (4.00, 20.00, 0.20)),
@@ -350,51 +349,36 @@ def _loads_json(raw: Any, fallback: Any) -> Any:
         return fallback
 
 
-class BaseDatabase:
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(
+        conn,
+        "lessons",
+        (
+            ("shared_by_name", "TEXT NOT NULL DEFAULT ''"),
+            ("shared_note", "TEXT NOT NULL DEFAULT ''"),
+            ("source_share_id", "TEXT NOT NULL DEFAULT ''"),
+            ("cloned_from_lesson_id", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    )
+    ensure_columns(
+        conn,
+        "advisor_messages",
+        (("proposals_json", "TEXT NOT NULL DEFAULT '[]'"),),
+    )
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
+
+
+class BaseDatabase(SQLiteDatabase):
     def __init__(self, db_path: Path) -> None:
-        self.db_path = db_path
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(db_path)
         self._init_schema()
 
-    @contextmanager
-    def connect(self) -> Generator[sqlite3.Connection, None, None]:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA busy_timeout = 10000;")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
     def _init_schema(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(SCHEMA_SQL)
-            existing_cols = {
-                str(r["name"])
-                for r in conn.execute("PRAGMA table_info(lessons)").fetchall()
-            }
-            for col_name, col_def in (
-                ("shared_by_name", "TEXT NOT NULL DEFAULT ''"),
-                ("shared_note", "TEXT NOT NULL DEFAULT ''"),
-                ("source_share_id", "TEXT NOT NULL DEFAULT ''"),
-                ("cloned_from_lesson_id", "TEXT NOT NULL DEFAULT ''"),
-            ):
-                if col_name not in existing_cols:
-                    conn.execute(f"ALTER TABLE lessons ADD COLUMN {col_name} {col_def}")
-            advisor_msg_cols = {
-                str(r["name"])
-                for r in conn.execute("PRAGMA table_info(advisor_messages)").fetchall()
-            }
-            if "proposals_json" not in advisor_msg_cols:
-                conn.execute(
-                    "ALTER TABLE advisor_messages ADD COLUMN proposals_json TEXT NOT NULL DEFAULT '[]'"
-                )
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
 
     @staticmethod
     def _serialize_expansion(row: sqlite3.Row) -> dict[str, Any]:

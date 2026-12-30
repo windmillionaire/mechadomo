@@ -160,30 +160,32 @@ class UsersMixin(BaseDatabase):
         clean_text = str(text or "").strip()[:140]
         if not clean_text:
             raise ValueError("Nudge text is required.")
-        prof = self.get_profile(user_id)
-        notes = list(prof.get("nudge_notes") or [])
-        item = {
-            "id": new_id("ndg"),
-            "text": clean_text,
-            "prefill": str(prefill or "").strip()[:60],
-            "expires_on": str(expires_on or "").strip()[:10],
-            "source": str(source or "advisor")[:32],
-            "created_at": utc_now(),
-        }
-        # Deduplicate by lowercased text and cap at 6 active custom nudges
-        notes = [n for n in notes if str(n.get("text") or "").strip().lower() != clean_text.lower()]
-        notes.insert(0, item)
-        self.update_profile(user_id, {"nudge_notes": notes[:6]})
-        return item
+        with self.transaction():
+            prof = self.get_profile(user_id)
+            notes = list(prof.get("nudge_notes") or [])
+            item = {
+                "id": new_id("ndg"),
+                "text": clean_text,
+                "prefill": str(prefill or "").strip()[:60],
+                "expires_on": str(expires_on or "").strip()[:10],
+                "source": str(source or "advisor")[:32],
+                "created_at": utc_now(),
+            }
+            # Deduplicate by lowercased text and cap at 6 active custom nudges
+            notes = [n for n in notes if str(n.get("text") or "").strip().lower() != clean_text.lower()]
+            notes.insert(0, item)
+            self.update_profile(user_id, {"nudge_notes": notes[:6]})
+            return item
 
     def delete_nudge_note(self, user_id: str, nudge_id: str) -> bool:
-        prof = self.get_profile(user_id)
-        notes = list(prof.get("nudge_notes") or [])
-        kept = [n for n in notes if str(n.get("id") or "") != nudge_id]
-        if len(kept) == len(notes):
-            return False
-        self.update_profile(user_id, {"nudge_notes": kept})
-        return True
+        with self.transaction():
+            prof = self.get_profile(user_id)
+            notes = list(prof.get("nudge_notes") or [])
+            kept = [n for n in notes if str(n.get("id") or "") != nudge_id]
+            if len(kept) == len(notes):
+                return False
+            self.update_profile(user_id, {"nudge_notes": kept})
+            return True
 
     def record_usage(
         self,

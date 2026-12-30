@@ -132,56 +132,56 @@ class LibraryMixin(BasePicksDB):
         c_norm = normalize_key(clean_creator)
         now = utc_now()
 
-        existing: dict[str, Any] | None = None
-        if item_id:
-            existing = self.get_item(user_email, item_id)
-        if existing is None:
-            existing = self.find_matching_item(
-                user_email,
-                medium,
-                title=clean_title,
-                creator=clean_creator,
-                external_id=external_id,
-            )
-
         clean_cover = sanitize_http_url(cover_url)
         clean_trailer = sanitize_http_url(trailer_url)
         clean_ext_url = sanitize_http_url(external_url)
 
-        if existing is not None:
-            merged_creator = clean_creator or existing["creator"]
-            merged_translator = translator.strip() or existing["translator"]
-            merged_year = clean_year if clean_year is not None else existing["release_year"]
-            merged_genres = clean_genres if clean_genres else existing["genres"]
-            merged_subgenre = subgenre.strip() or existing["subgenre"]
-            merged_desc = description.strip() or existing["description"]
-            merged_cover = clean_cover or sanitize_http_url(existing["cover_url"])
-            merged_trailer = clean_trailer or sanitize_http_url(existing["trailer_url"])
-            merged_runtime = runtime_or_pages.strip() or existing["runtime_or_pages"]
-            merged_rating = clean_rating if (rating != "" or clean_status != "consumed") else existing["rating"]
-            if clean_status != "consumed" and rating == "":
-                merged_rating = existing["rating"]
-            merged_pass_reason = pass_reason.strip() if clean_status == "passed" else ""
-            merged_notes = notes if notes != "" else existing["notes"]
-            merged_ext_id = external_id.strip() or existing["external_id"]
-            merged_ext_url = clean_ext_url or sanitize_http_url(existing["external_url"])
-            consumed_at = existing["consumed_at"]
-            if clean_status == "consumed" and not consumed_at:
-                consumed_at = now
+        with self.transaction() as conn:
+            existing: dict[str, Any] | None = None
+            if item_id:
+                existing = self.get_item(user_email, item_id)
+            if existing is None:
+                existing = self.find_matching_item(
+                    user_email,
+                    medium,
+                    title=clean_title,
+                    creator=clean_creator,
+                    external_id=external_id,
+                )
 
-            sync_status = existing["external_sync_status"]
-            sync_error = existing["external_sync_error"]
-            synced_at = existing["external_synced_at"]
-            if external_sync_status is not None:
-                sync_status = external_sync_status
-                if external_sync_status == "synced":
+            if existing is not None:
+                merged_creator = clean_creator or existing["creator"]
+                merged_translator = translator.strip() or existing["translator"]
+                merged_year = clean_year if clean_year is not None else existing["release_year"]
+                merged_genres = clean_genres if clean_genres else existing["genres"]
+                merged_subgenre = subgenre.strip() or existing["subgenre"]
+                merged_desc = description.strip() or existing["description"]
+                merged_cover = clean_cover or sanitize_http_url(existing["cover_url"])
+                merged_trailer = clean_trailer or sanitize_http_url(existing["trailer_url"])
+                merged_runtime = runtime_or_pages.strip() or existing["runtime_or_pages"]
+                merged_rating = clean_rating if (rating != "" or clean_status != "consumed") else existing["rating"]
+                if clean_status != "consumed" and rating == "":
+                    merged_rating = existing["rating"]
+                merged_pass_reason = pass_reason.strip() if clean_status == "passed" else ""
+                merged_notes = notes if notes != "" else existing["notes"]
+                merged_ext_id = external_id.strip() or existing["external_id"]
+                merged_ext_url = clean_ext_url or sanitize_http_url(existing["external_url"])
+                consumed_at = existing["consumed_at"]
+                if clean_status == "consumed" and not consumed_at:
+                    consumed_at = now
+
+                sync_status = existing["external_sync_status"]
+                sync_error = existing["external_sync_error"]
+                synced_at = existing["external_synced_at"]
+                if external_sync_status is not None:
+                    sync_status = external_sync_status
+                    if external_sync_status == "synced":
+                        sync_error = ""
+                        synced_at = now
+                elif mark_sync_pending or (mark_consumed_sync_pending and clean_status == "consumed"):
+                    sync_status = "pending"
                     sync_error = ""
-                    synced_at = now
-            elif mark_sync_pending or (mark_consumed_sync_pending and clean_status == "consumed"):
-                sync_status = "pending"
-                sync_error = ""
 
-            with self.connect() as conn:
                 conn.execute(
                     """
                     UPDATE library_items
@@ -222,19 +222,18 @@ class LibraryMixin(BasePicksDB):
                         user_email,
                     ),
                 )
-            updated = self.get_item(user_email, existing["id"])
-            assert updated is not None
-            return updated, False
+                updated = self.get_item(user_email, existing["id"])
+                assert updated is not None
+                return updated, False
 
-        new_item_id = new_id("itm")
-        consumed_at = now if clean_status == "consumed" else ""
-        sync_status = external_sync_status or (
-            "pending"
-            if (mark_sync_pending or (mark_consumed_sync_pending and clean_status == "consumed"))
-            else ""
-        )
-        synced_at = now if sync_status == "synced" else ""
-        with self.connect() as conn:
+            new_item_id = new_id("itm")
+            consumed_at = now if clean_status == "consumed" else ""
+            sync_status = external_sync_status or (
+                "pending"
+                if (mark_sync_pending or (mark_consumed_sync_pending and clean_status == "consumed"))
+                else ""
+            )
+            synced_at = now if sync_status == "synced" else ""
             conn.execute(
                 """
                 INSERT INTO library_items (
@@ -277,9 +276,9 @@ class LibraryMixin(BasePicksDB):
                     now,
                 ),
             )
-        created_item = self.get_item(user_email, new_item_id)
-        assert created_item is not None
-        return created_item, True
+            created_item = self.get_item(user_email, new_item_id)
+            assert created_item is not None
+            return created_item, True
 
     def patch_item(
         self,
@@ -289,57 +288,57 @@ class LibraryMixin(BasePicksDB):
         *,
         mark_consumed_sync_pending: bool = False,
     ) -> dict[str, Any] | None:
-        existing = self.get_item(user_email, item_id)
-        if not existing:
-            return None
-        now = utc_now()
-        title = " ".join(str(updates.get("title", existing["title"]) or "").split())[:240] or existing["title"]
-        creator = " ".join(str(updates.get("creator", existing["creator"]) or "").split())[:180]
-        translator = str(updates.get("translator", existing["translator"]) or "").strip()[:160]
-        release_year = (
-            _clean_year(updates["release_year"])
-            if "release_year" in updates
-            else existing["release_year"]
-        )
-        genres = _clean_genres(updates["genres"]) if "genres" in updates else existing["genres"]
-        subgenre = str(updates.get("subgenre", existing["subgenre"]) or "").strip()[:140]
-        description = str(updates.get("description", existing["description"]) or "").strip()[:2000]
-        cover_url = (
-            sanitize_http_url(updates["cover_url"])
-            if "cover_url" in updates
-            else sanitize_http_url(existing["cover_url"])
-        )
-        trailer_url = (
-            sanitize_http_url(updates["trailer_url"])
-            if "trailer_url" in updates
-            else sanitize_http_url(existing["trailer_url"])
-        )
-        runtime_or_pages = str(
-            updates.get("runtime_or_pages", existing["runtime_or_pages"]) or ""
-        ).strip()[:80]
-        status = updates.get("status", existing["status"])
-        if status not in VALID_STATUSES:
-            status = existing["status"]
-        rating = (
-            _clean_rating(updates["rating"]) if "rating" in updates else existing["rating"]
-        )
-        pass_reason = (
-            str(updates.get("pass_reason", existing["pass_reason"]) or "").strip()[:120]
-            if status == "passed"
-            else ""
-        )
-        notes = str(updates.get("notes", existing["notes"]) or "").strip()[:2000]
-        consumed_at = existing["consumed_at"]
-        if status == "consumed" and not consumed_at:
-            consumed_at = now
+        with self.transaction() as conn:
+            existing = self.get_item(user_email, item_id)
+            if not existing:
+                return None
+            now = utc_now()
+            title = " ".join(str(updates.get("title", existing["title"]) or "").split())[:240] or existing["title"]
+            creator = " ".join(str(updates.get("creator", existing["creator"]) or "").split())[:180]
+            translator = str(updates.get("translator", existing["translator"]) or "").strip()[:160]
+            release_year = (
+                _clean_year(updates["release_year"])
+                if "release_year" in updates
+                else existing["release_year"]
+            )
+            genres = _clean_genres(updates["genres"]) if "genres" in updates else existing["genres"]
+            subgenre = str(updates.get("subgenre", existing["subgenre"]) or "").strip()[:140]
+            description = str(updates.get("description", existing["description"]) or "").strip()[:2000]
+            cover_url = (
+                sanitize_http_url(updates["cover_url"])
+                if "cover_url" in updates
+                else sanitize_http_url(existing["cover_url"])
+            )
+            trailer_url = (
+                sanitize_http_url(updates["trailer_url"])
+                if "trailer_url" in updates
+                else sanitize_http_url(existing["trailer_url"])
+            )
+            runtime_or_pages = str(
+                updates.get("runtime_or_pages", existing["runtime_or_pages"]) or ""
+            ).strip()[:80]
+            status = updates.get("status", existing["status"])
+            if status not in VALID_STATUSES:
+                status = existing["status"]
+            rating = (
+                _clean_rating(updates["rating"]) if "rating" in updates else existing["rating"]
+            )
+            pass_reason = (
+                str(updates.get("pass_reason", existing["pass_reason"]) or "").strip()[:120]
+                if status == "passed"
+                else ""
+            )
+            notes = str(updates.get("notes", existing["notes"]) or "").strip()[:2000]
+            consumed_at = existing["consumed_at"]
+            if status == "consumed" and not consumed_at:
+                consumed_at = now
 
-        sync_status = existing["external_sync_status"]
-        sync_error = existing["external_sync_error"]
-        if mark_consumed_sync_pending and status == "consumed":
-            sync_status = "pending"
-            sync_error = ""
+            sync_status = existing["external_sync_status"]
+            sync_error = existing["external_sync_error"]
+            if mark_consumed_sync_pending and status == "consumed":
+                sync_status = "pending"
+                sync_error = ""
 
-        with self.connect() as conn:
             conn.execute(
                 """
                 UPDATE library_items
@@ -376,7 +375,7 @@ class LibraryMixin(BasePicksDB):
                     user_email,
                 ),
             )
-        return self.get_item(user_email, item_id)
+            return self.get_item(user_email, item_id)
 
     def delete_item(self, user_email: str, item_id: str) -> bool:
         with self.connect() as conn:
@@ -393,30 +392,30 @@ class LibraryMixin(BasePicksDB):
         snapshot: dict[str, Any],
     ) -> dict[str, Any] | None:
         """Restore a library item to an exact prior snapshot (used for 10s compensating proposal Undo)."""
-        existing = self.get_item(user_email, item_id)
-        if not existing:
-            return None
-        title = " ".join(str(snapshot.get("title") or existing["title"]).split())[:240] or existing["title"]
-        creator = " ".join(str(snapshot.get("creator") or "").split())[:180]
-        translator = str(snapshot.get("translator") or "").strip()[:160]
-        release_year = _clean_year(snapshot.get("release_year"))
-        genres = _clean_genres(snapshot.get("genres"))
-        subgenre = str(snapshot.get("subgenre") or "").strip()[:140]
-        description = str(snapshot.get("description") or "").strip()[:2000]
-        cover_url = sanitize_http_url(snapshot.get("cover_url"))
-        trailer_url = sanitize_http_url(snapshot.get("trailer_url"))
-        runtime_or_pages = str(snapshot.get("runtime_or_pages") or "").strip()[:80]
-        status = str(snapshot.get("status") or existing["status"])
-        if status not in VALID_STATUSES:
-            status = existing["status"]
-        rating = _clean_rating(snapshot.get("rating"))
-        pass_reason = str(snapshot.get("pass_reason") or "").strip()[:120] if status == "passed" else ""
-        notes = str(snapshot.get("notes") or "").strip()[:2000]
-        ext_status = str(snapshot.get("external_sync_status") or "")
-        ext_error = str(snapshot.get("external_sync_error") or "")[:500]
-        consumed_at = str(snapshot.get("consumed_at") or "")
-        now = utc_now()
-        with self.connect() as conn:
+        with self.transaction() as conn:
+            existing = self.get_item(user_email, item_id)
+            if not existing:
+                return None
+            title = " ".join(str(snapshot.get("title") or existing["title"]).split())[:240] or existing["title"]
+            creator = " ".join(str(snapshot.get("creator") or "").split())[:180]
+            translator = str(snapshot.get("translator") or "").strip()[:160]
+            release_year = _clean_year(snapshot.get("release_year"))
+            genres = _clean_genres(snapshot.get("genres"))
+            subgenre = str(snapshot.get("subgenre") or "").strip()[:140]
+            description = str(snapshot.get("description") or "").strip()[:2000]
+            cover_url = sanitize_http_url(snapshot.get("cover_url"))
+            trailer_url = sanitize_http_url(snapshot.get("trailer_url"))
+            runtime_or_pages = str(snapshot.get("runtime_or_pages") or "").strip()[:80]
+            status = str(snapshot.get("status") or existing["status"])
+            if status not in VALID_STATUSES:
+                status = existing["status"]
+            rating = _clean_rating(snapshot.get("rating"))
+            pass_reason = str(snapshot.get("pass_reason") or "").strip()[:120] if status == "passed" else ""
+            notes = str(snapshot.get("notes") or "").strip()[:2000]
+            ext_status = str(snapshot.get("external_sync_status") or "")
+            ext_error = str(snapshot.get("external_sync_error") or "")[:500]
+            consumed_at = str(snapshot.get("consumed_at") or "")
+            now = utc_now()
             conn.execute(
                 """
                 UPDATE library_items
@@ -453,7 +452,7 @@ class LibraryMixin(BasePicksDB):
                     user_email,
                 ),
             )
-        return self.get_item(user_email, item_id)
+            return self.get_item(user_email, item_id)
 
     def list_items(
         self,

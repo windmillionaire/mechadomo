@@ -1131,6 +1131,7 @@ def test_old_spending_demo_account_keeps_manual_entries(tmp_path: Path) -> None:
         conn.execute("UPDATE accounts SET notes = '[sample]'")
         conn.execute("ALTER TABLE accounts DROP COLUMN is_sample")
         conn.execute("ALTER TABLE imports DROP COLUMN is_sample")
+        conn.execute("PRAGMA user_version = 0")
     db._init_db()
     assert client.post("/api/data/clear", json={"scope": "sample"}).status_code == 200
     assert [r["id"] for r in db.list_transactions(uid)] == [manual["id"]]

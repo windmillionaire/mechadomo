@@ -22,7 +22,7 @@ class ExperimentsMixin(FocusDBBase):
     def list_custom_ideas(
         self, user_id: str, *, include_archived: bool = False
     ) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             if include_archived:
                 rows = conn.execute(
                     "SELECT * FROM catalog_ideas WHERE user_id = ? ORDER BY created_at DESC",
@@ -62,7 +62,7 @@ class ExperimentsMixin(FocusDBBase):
         key = f"custom_{base_key}" if not base_key.startswith("custom_") else base_key
         now = utc_now_iso()
 
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             existing = conn.execute(
                 "SELECT * FROM catalog_ideas WHERE user_id = ? AND key = ?",
                 (user_id, key),
@@ -95,7 +95,7 @@ class ExperimentsMixin(FocusDBBase):
             return dict(row)
 
     def delete_custom_idea(self, user_id: str, idea_id: str) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM catalog_ideas WHERE id = ? AND user_id = ?",
                 (idea_id, user_id),
@@ -107,7 +107,7 @@ class ExperimentsMixin(FocusDBBase):
         if not base_key:
             return None
         norm_key = base_key if base_key.startswith("custom_") else f"custom_{base_key}"
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM catalog_ideas WHERE user_id = ? AND key = ?",
                 (user_id, norm_key),
@@ -118,7 +118,7 @@ class ExperimentsMixin(FocusDBBase):
         iid = str(previous.get("id") or "").strip()
         if not iid:
             return None
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE catalog_ideas
@@ -171,7 +171,7 @@ class ExperimentsMixin(FocusDBBase):
         except (TypeError, ValueError):
             target_days = 7
 
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO experiments (
@@ -202,7 +202,7 @@ class ExperimentsMixin(FocusDBBase):
             return dict(row)
 
     def list_experiments(self, user_id: str) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT * FROM experiments WHERE user_id = ?
@@ -220,7 +220,7 @@ class ExperimentsMixin(FocusDBBase):
             return [dict(r) for r in rows]
 
     def get_experiment(self, user_id: str, experiment_id: str) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM experiments WHERE id = ? AND user_id = ?",
                 (experiment_id, user_id),
@@ -235,92 +235,92 @@ class ExperimentsMixin(FocusDBBase):
         *,
         today_date: date | None = None,
     ) -> dict[str, Any] | None:
-        cur = self.get_experiment(user_id, experiment_id)
-        if not cur:
-            return None
-        now = utc_now_iso()
-        cols: list[str] = []
-        vals: list[Any] = []
+        with self.transaction() as conn:
+            cur = self.get_experiment(user_id, experiment_id)
+            if not cur:
+                return None
+            now = utc_now_iso()
+            cols: list[str] = []
+            vals: list[Any] = []
 
-        if "title" in updates and str(updates["title"]).strip():
-            cols.append("title = ?")
-            vals.append(str(updates["title"]).strip()[:140])
-        if "rule_text" in updates and str(updates["rule_text"]).strip():
-            cols.append("rule_text = ?")
-            vals.append(str(updates["rule_text"]).strip()[:320])
-        if "why_it_helps" in updates:
-            cols.append("why_it_helps = ?")
-            vals.append(str(updates["why_it_helps"] or "").strip()[:360])
-        if "goal" in updates and str(updates["goal"]).strip().lower() in VALID_GOALS:
-            cols.append("goal = ?")
-            vals.append(str(updates["goal"]).strip().lower())
-        if "effort" in updates or "lift" in updates:
-            raw_eff = str(updates.get("effort") or updates.get("lift") or "").strip().lower()
-            if raw_eff == "micro":
-                raw_eff = "low"
-            elif raw_eff == "light":
-                raw_eff = "medium"
-            if raw_eff in {"low", "medium", "high"}:
-                cols.append("lift = ?")
-                vals.append(raw_eff)
-        if "target_days" in updates:
-            try:
-                td = max(3, min(30, int(updates["target_days"])))
-                cols.append("target_days = ?")
-                vals.append(td)
-            except (TypeError, ValueError):
-                pass
-        if "verdict_helped" in updates:
-            vh = str(updates["verdict_helped"] or "").strip().lower()
-            if vh in VALID_HELPED:
-                cols.append("verdict_helped = ?")
-                vals.append(vh)
-        if "verdict_effort" in updates:
-            ve = str(updates["verdict_effort"] or "").strip().lower()
-            if ve in VALID_EFFORT:
-                cols.append("verdict_effort = ?")
-                vals.append(ve)
-        if "verdict_note" in updates:
-            cols.append("verdict_note = ?")
-            vals.append(str(updates["verdict_note"] or "").strip()[:400])
+            if "title" in updates and str(updates["title"]).strip():
+                cols.append("title = ?")
+                vals.append(str(updates["title"]).strip()[:140])
+            if "rule_text" in updates and str(updates["rule_text"]).strip():
+                cols.append("rule_text = ?")
+                vals.append(str(updates["rule_text"]).strip()[:320])
+            if "why_it_helps" in updates:
+                cols.append("why_it_helps = ?")
+                vals.append(str(updates["why_it_helps"] or "").strip()[:360])
+            if "goal" in updates and str(updates["goal"]).strip().lower() in VALID_GOALS:
+                cols.append("goal = ?")
+                vals.append(str(updates["goal"]).strip().lower())
+            if "effort" in updates or "lift" in updates:
+                raw_eff = str(updates.get("effort") or updates.get("lift") or "").strip().lower()
+                if raw_eff == "micro":
+                    raw_eff = "low"
+                elif raw_eff == "light":
+                    raw_eff = "medium"
+                if raw_eff in {"low", "medium", "high"}:
+                    cols.append("lift = ?")
+                    vals.append(raw_eff)
+            if "target_days" in updates:
+                try:
+                    td = max(3, min(30, int(updates["target_days"])))
+                    cols.append("target_days = ?")
+                    vals.append(td)
+                except (TypeError, ValueError):
+                    pass
+            if "verdict_helped" in updates:
+                vh = str(updates["verdict_helped"] or "").strip().lower()
+                if vh in VALID_HELPED:
+                    cols.append("verdict_helped = ?")
+                    vals.append(vh)
+            if "verdict_effort" in updates:
+                ve = str(updates["verdict_effort"] or "").strip().lower()
+                if ve in VALID_EFFORT:
+                    cols.append("verdict_effort = ?")
+                    vals.append(ve)
+            if "verdict_note" in updates:
+                cols.append("verdict_note = ?")
+                vals.append(str(updates["verdict_note"] or "").strip()[:400])
 
-        if "status" in updates:
-            new_status = str(updates["status"]).strip().lower()
-            if new_status in VALID_EXP_STATUS:
-                cols.append("status = ?")
-                vals.append(new_status)
-                if new_status == "playbook":
-                    cols.append("graduated_at = ?")
-                    vals.append(now)
-                elif new_status == "shelved":
-                    cols.append("shelved_at = ?")
-                    vals.append(now)
-                    rotate_days = 30
-                    try:
-                        if updates.get("rotate_days"):
-                            rotate_days = max(7, min(180, int(updates["rotate_days"])))
-                    except (TypeError, ValueError):
-                        pass
-                    ref_today = today_date or date.today()
-                    rotate_date = (ref_today + timedelta(days=rotate_days)).isoformat()
-                    cols.append("rotate_after_date = ?")
-                    vals.append(str(updates.get("rotate_after_date") or rotate_date)[:10])
-                elif new_status == "archived":
-                    cols.append("archived_at = ?")
-                    vals.append(now)
-                elif new_status == "active" and cur["status"] != "active":
-                    ref_today = today_date or date.today()
-                    cols.append("start_date = ?")
-                    vals.append(str(updates.get("start_date") or ref_today.isoformat())[:10])
-                    cols.append("rotated_count = ?")
-                    vals.append(int(cur.get("rotated_count") or 0) + 1)
+            if "status" in updates:
+                new_status = str(updates["status"]).strip().lower()
+                if new_status in VALID_EXP_STATUS:
+                    cols.append("status = ?")
+                    vals.append(new_status)
+                    if new_status == "playbook":
+                        cols.append("graduated_at = ?")
+                        vals.append(now)
+                    elif new_status == "shelved":
+                        cols.append("shelved_at = ?")
+                        vals.append(now)
+                        rotate_days = 30
+                        try:
+                            if updates.get("rotate_days"):
+                                rotate_days = max(7, min(180, int(updates["rotate_days"])))
+                        except (TypeError, ValueError):
+                            pass
+                        ref_today = today_date or date.today()
+                        rotate_date = (ref_today + timedelta(days=rotate_days)).isoformat()
+                        cols.append("rotate_after_date = ?")
+                        vals.append(str(updates.get("rotate_after_date") or rotate_date)[:10])
+                    elif new_status == "archived":
+                        cols.append("archived_at = ?")
+                        vals.append(now)
+                    elif new_status == "active" and cur["status"] != "active":
+                        ref_today = today_date or date.today()
+                        cols.append("start_date = ?")
+                        vals.append(str(updates.get("start_date") or ref_today.isoformat())[:10])
+                        cols.append("rotated_count = ?")
+                        vals.append(int(cur.get("rotated_count") or 0) + 1)
 
-        if not cols:
-            return cur
-        cols.append("updated_at = ?")
-        vals.append(now)
-        vals.extend([experiment_id, user_id])
-        with self._lock, self._connect() as conn:
+            if not cols:
+                return cur
+            cols.append("updated_at = ?")
+            vals.append(now)
+            vals.extend([experiment_id, user_id])
             conn.execute(f"UPDATE experiments SET {', '.join(cols)} WHERE id = ? AND user_id = ?", vals)
             row = conn.execute(
                 "SELECT * FROM experiments WHERE id = ? AND user_id = ?",
@@ -329,7 +329,7 @@ class ExperimentsMixin(FocusDBBase):
             return dict(row) if row else None
 
     def delete_experiment(self, user_id: str, experiment_id: str) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM experiments WHERE id = ? AND user_id = ?",
                 (experiment_id, user_id),
@@ -342,7 +342,7 @@ class ExperimentsMixin(FocusDBBase):
         experiment_id: str,
         previous: dict[str, Any],
     ) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 """
                 UPDATE experiments
@@ -396,7 +396,7 @@ class ExperimentsMixin(FocusDBBase):
             st = "done"
         day = str(local_date)[:10]
         now = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             owner = conn.execute(
                 "SELECT 1 FROM experiments WHERE id = ? AND user_id = ?",
                 (experiment_id, user_id),
@@ -421,7 +421,7 @@ class ExperimentsMixin(FocusDBBase):
             return dict(row) if row else None
 
     def delete_experiment_checkin(self, user_id: str, experiment_id: str, local_date: str) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM experiment_checkins WHERE user_id = ? AND experiment_id = ? AND local_date = ?",
                 (user_id, experiment_id, str(local_date)[:10]),
@@ -431,7 +431,7 @@ class ExperimentsMixin(FocusDBBase):
     def list_experiment_checkins(
         self, user_id: str, *, experiment_id: str = "", since_date: str = ""
     ) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             clauses = ["user_id = ?"]
             params: list[Any] = [user_id]
             if experiment_id:

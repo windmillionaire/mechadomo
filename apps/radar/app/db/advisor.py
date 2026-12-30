@@ -201,7 +201,7 @@ class AdvisorMixin(BaseRadarDB):
         pid = str(proposal_id or "").strip()
         if not pid:
             return False
-        with self.connect() as conn:
+        with self.transaction() as conn:
             rows = conn.execute(
                 "SELECT id, proposals_json FROM chat_messages WHERE user_email = ? AND proposals_json != '[]' ORDER BY created_at DESC LIMIT 80",
                 (email,),

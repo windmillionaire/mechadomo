@@ -172,7 +172,7 @@ class AdvisorMixin(BasePicksDB):
         pid = (proposal_id or "").strip()
         if not pid:
             return False
-        with self.connect() as conn:
+        with self.transaction() as conn:
             rows = conn.execute(
                 """
                 SELECT m.id, m.proposals_json

@@ -103,9 +103,8 @@ class TriageAiMixin(BaseDatabase):
     # ── Clear Workspace Data ──────────────────────────────────────────────────
 
     def clear_user_spending_data(self, user_id: str, *, only_sample: bool = False) -> dict[str, int]:
-        with self._conn() as conn:
+        with self.transaction() as conn:
             if only_sample:
-                conn.execute("BEGIN IMMEDIATE")
                 if not conn.execute("SELECT 1 FROM accounts WHERE user_id = ? AND is_sample = 1", (user_id,)).fetchone():
                     return {"accounts": 0, "transactions": 0}
                 sample_tx_ids = [

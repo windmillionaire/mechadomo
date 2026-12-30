@@ -32,7 +32,7 @@ class LogsPulsesMixin(FocusDBBase):
     def upsert_daily_log(self, user_id: str, local_date: str, data: dict[str, Any]) -> dict[str, Any]:
         day = str(local_date)[:10]
         now = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             existing = conn.execute(
                 "SELECT * FROM daily_logs WHERE user_id = ? AND local_date = ?", (user_id, day)
             ).fetchone()
@@ -114,7 +114,7 @@ class LogsPulsesMixin(FocusDBBase):
             return self._row_to_daily(saved)
 
     def get_daily_log(self, user_id: str, local_date: str) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM daily_logs WHERE user_id = ? AND local_date = ?",
                 (user_id, str(local_date)[:10]),
@@ -122,7 +122,7 @@ class LogsPulsesMixin(FocusDBBase):
             return self._row_to_daily(row) if row else None
 
     def list_daily_logs(self, user_id: str, *, since_date: str = "", limit: int = 120) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             if since_date:
                 rows = conn.execute(
                     "SELECT * FROM daily_logs WHERE user_id = ? AND local_date >= ? ORDER BY local_date DESC LIMIT ?",
@@ -235,7 +235,7 @@ class LogsPulsesMixin(FocusDBBase):
     def create_pulse(self, user_id: str, data: dict[str, Any]) -> dict[str, Any]:
         now = utc_now_iso()
         client_id = str(data.get("client_id") or "").strip()[:80]
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             if client_id:
                 dup = conn.execute(
                     "SELECT * FROM moment_pulses WHERE user_id = ? AND client_id = ?",
@@ -341,7 +341,7 @@ class LogsPulsesMixin(FocusDBBase):
         since_date: str = "",
         limit: int = 300,
     ) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             if local_date:
                 rows = conn.execute(
                     "SELECT * FROM moment_pulses WHERE user_id = ? AND local_date = ? ORDER BY occurred_at ASC LIMIT ?",
@@ -360,7 +360,7 @@ class LogsPulsesMixin(FocusDBBase):
             return [self._row_to_pulse(r) for r in rows]
 
     def get_pulse(self, user_id: str, pulse_id: str) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute(
                 "SELECT * FROM moment_pulses WHERE id = ? AND user_id = ?",
                 (pulse_id, user_id),
@@ -370,44 +370,44 @@ class LogsPulsesMixin(FocusDBBase):
     def update_pulse(
         self, user_id: str, pulse_id: str, updates: dict[str, Any]
     ) -> dict[str, Any] | None:
-        cur = self.get_pulse(user_id, pulse_id)
-        if not cur:
-            return None
+        with self.transaction() as conn:
+            cur = self.get_pulse(user_id, pulse_id)
+            if not cur:
+                return None
 
-        local_date = (
-            str(updates["local_date"])[:10]
-            if "local_date" in updates and str(updates["local_date"] or "").strip()
-            else cur["local_date"]
-        )
-        time_label = (
-            str(updates["time_label"] or "").strip()[:16]
-            if "time_label" in updates
-            else cur["time_label"]
-        )
-        if "occurred_at" in updates and str(updates["occurred_at"] or "").strip():
-            occurred_at = str(updates["occurred_at"]).strip()[:40]
-        elif (
-            ("local_date" in updates and local_date != cur["local_date"])
-            or ("time_label" in updates and time_label != cur["time_label"])
-        ):
-            hhmm = time_label if (len(time_label) == 5 and time_label[2] == ":") else "12:00"
-            occurred_at = f"{local_date}T{hhmm}:00+00:00"
-        else:
-            occurred_at = cur["occurred_at"]
+            local_date = (
+                str(updates["local_date"])[:10]
+                if "local_date" in updates and str(updates["local_date"] or "").strip()
+                else cur["local_date"]
+            )
+            time_label = (
+                str(updates["time_label"] or "").strip()[:16]
+                if "time_label" in updates
+                else cur["time_label"]
+            )
+            if "occurred_at" in updates and str(updates["occurred_at"] or "").strip():
+                occurred_at = str(updates["occurred_at"]).strip()[:40]
+            elif (
+                ("local_date" in updates and local_date != cur["local_date"])
+                or ("time_label" in updates and time_label != cur["time_label"])
+            ):
+                hhmm = time_label if (len(time_label) == 5 and time_label[2] == ":") else "12:00"
+                occurred_at = f"{local_date}T{hhmm}:00+00:00"
+            else:
+                occurred_at = cur["occurred_at"]
 
-        focus = _clean_scale(updates["focus"]) if "focus" in updates else cur["focus"]
-        mood = _clean_scale(updates["mood"]) if "mood" in updates else cur["mood"]
-        energy = _clean_scale(updates["energy"]) if "energy" in updates else cur["energy"]
+            focus = _clean_scale(updates["focus"]) if "focus" in updates else cur["focus"]
+            mood = _clean_scale(updates["mood"]) if "mood" in updates else cur["mood"]
+            energy = _clean_scale(updates["energy"]) if "energy" in updates else cur["energy"]
 
-        tags = _clean_tags(updates["tags"]) if "tags" in updates else list(cur["tags"])
-        activity = (
-            str(updates["activity"] or "").strip()[:120]
-            if "activity" in updates
-            else cur["activity"]
-        )
-        note = str(updates["note"] or "").strip()[:300] if "note" in updates else cur["note"]
+            tags = _clean_tags(updates["tags"]) if "tags" in updates else list(cur["tags"])
+            activity = (
+                str(updates["activity"] or "").strip()[:120]
+                if "activity" in updates
+                else cur["activity"]
+            )
+            note = str(updates["note"] or "").strip()[:300] if "note" in updates else cur["note"]
 
-        with self._lock, self._connect() as conn:
             has_med_events_update = "med_events" in updates and updates["med_events"] is not None
             has_legacy_med_update = any(k in updates for k in ("med_event", "med_id", "med_name"))
 
@@ -553,7 +553,7 @@ class LogsPulsesMixin(FocusDBBase):
             return self._row_to_pulse(row) if row else None
 
     def delete_pulse(self, user_id: str, pulse_id: str) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM moment_pulses WHERE id = ? AND user_id = ?",
                 (pulse_id, user_id),
@@ -561,7 +561,7 @@ class LogsPulsesMixin(FocusDBBase):
             return cur.rowcount > 0
 
     def list_recent_activities(self, user_id: str, *, limit: int = 24) -> list[str]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 """
                 SELECT activity, COUNT(1) AS cnt, MAX(occurred_at) AS last_seen

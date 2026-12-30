@@ -36,7 +36,7 @@ class TagsMedsMixin(FocusDBBase):
             )
 
     def list_user_tags(self, user_id: str, *, include_inactive: bool = False) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             self._ensure_default_tags(conn, user_id)
             if include_inactive:
                 rows = conn.execute(
@@ -70,7 +70,7 @@ class TagsMedsMixin(FocusDBBase):
             cat = "context"
         src = source.strip().lower() if source.strip().lower() in {"default", "user", "advisor", "research"} else "user"
         now = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             self._ensure_default_tags(conn, user_id)
             conn.execute(
                 "DELETE FROM dismissed_tag_suggestions WHERE user_id = ? AND slug = ?",
@@ -107,7 +107,7 @@ class TagsMedsMixin(FocusDBBase):
 
     def remove_user_tag(self, user_id: str, slug: str) -> bool:
         clean_slug = slugify_tag(slug)
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             self._ensure_default_tags(conn, user_id)
             row = conn.execute(
                 "SELECT id, source FROM user_tags WHERE user_id = ? AND slug = ?",
@@ -135,7 +135,7 @@ class TagsMedsMixin(FocusDBBase):
         if not clean_old or not clean_new:
             raise ValueError("Tag label must include letters or numbers.")
         now = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             self._ensure_default_tags(conn, user_id)
             src_row = conn.execute(
                 "SELECT * FROM user_tags WHERE user_id = ? AND slug = ?",
@@ -229,16 +229,16 @@ class TagsMedsMixin(FocusDBBase):
             return dict(row)
 
     def restore_default_tags(self, user_id: str) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
             self._ensure_default_tags(conn, user_id)
             conn.execute(
                 "UPDATE user_tags SET active = 1 WHERE user_id = ? AND source = 'default'",
                 (user_id,),
             )
-        return self.list_user_tags(user_id)
+            return self.list_user_tags(user_id)
 
     def list_dismissed_tag_suggestions(self, user_id: str) -> set[str]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 "SELECT slug FROM dismissed_tag_suggestions WHERE user_id = ?",
                 (user_id,),
@@ -249,7 +249,7 @@ class TagsMedsMixin(FocusDBBase):
         clean_slug = slugify_tag(slug)
         if not clean_slug:
             raise ValueError("Invalid tag suggestion slug.")
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO dismissed_tag_suggestions (user_id, slug, created_at) VALUES (?, ?, ?)",
                 (user_id, clean_slug, utc_now_iso()),
@@ -258,7 +258,7 @@ class TagsMedsMixin(FocusDBBase):
 
     def undismiss_tag_suggestion(self, user_id: str, slug: str) -> bool:
         clean_slug = slugify_tag(slug)
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM dismissed_tag_suggestions WHERE user_id = ? AND slug = ?",
                 (user_id, clean_slug),
@@ -267,7 +267,7 @@ class TagsMedsMixin(FocusDBBase):
 
     def snapshot_tags_state(self, user_id: str, *, include_entries: bool = True) -> dict[str, Any]:
         self.list_user_tags(user_id, include_inactive=True)
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             tag_rows = [
                 dict(r)
                 for r in conn.execute(
@@ -309,7 +309,7 @@ class TagsMedsMixin(FocusDBBase):
             return snap
 
     def restore_tags_state(self, user_id: str, snapshot: dict[str, Any]) -> None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute("DELETE FROM user_tags WHERE user_id = ?", (user_id,))
             for row in snapshot.get("tags") or []:
                 conn.execute(
@@ -355,7 +355,7 @@ class TagsMedsMixin(FocusDBBase):
                     )
 
     def list_medications(self, user_id: str, *, active_only: bool = False) -> list[dict[str, Any]]:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             rows = conn.execute(
                 "SELECT * FROM medications WHERE user_id = ? ORDER BY active DESC, created_at ASC",
                 (user_id,),
@@ -401,7 +401,7 @@ class TagsMedsMixin(FocusDBBase):
         notes = str(data.get("notes") or "").strip()[:300]
         now = utc_now_iso()
         mid = new_id("med")
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO medications (id, user_id, name, dose, med_type, active, notes, created_at, updated_at)
@@ -445,16 +445,15 @@ class TagsMedsMixin(FocusDBBase):
         if "notes" in updates:
             cols.append("notes = ?")
             vals.append(str(updates["notes"] or "").strip()[:300])
-        if not cols:
-            with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
+            if not cols:
                 row = conn.execute(
                     "SELECT * FROM medications WHERE id = ? AND user_id = ?", (med_id, user_id)
                 ).fetchone()
                 return dict(row) if row else None
-        cols.append("updated_at = ?")
-        vals.append(utc_now_iso())
-        vals.extend([med_id, user_id])
-        with self._lock, self._connect() as conn:
+            cols.append("updated_at = ?")
+            vals.append(utc_now_iso())
+            vals.extend([med_id, user_id])
             conn.execute(
                 f"UPDATE medications SET {', '.join(cols)} WHERE id = ? AND user_id = ?",
                 vals,
@@ -466,7 +465,7 @@ class TagsMedsMixin(FocusDBBase):
             return dict(row) if row else None
 
     def delete_medication(self, user_id: str, med_id: str) -> bool:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             cur = conn.execute(
                 "DELETE FROM medications WHERE id = ? AND user_id = ?",
                 (med_id, user_id),

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from toolbox_core.sqlite import SQLiteDatabase
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 VALID_MODES = frozenset({"guided", "quick", "deep"})
 DEFAULT_MODE = "guided"
@@ -267,6 +267,36 @@ def _clamp_int(value: Any, lo: int, hi: int, default: int) -> int:
     return max(lo, min(hi, num))
 
 
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    added_decisions = ensure_columns(
+        conn,
+        "decisions",
+        (
+            ("pairwise_completed_at", "TEXT NOT NULL DEFAULT ''"),
+            ("guided_json", "TEXT NOT NULL DEFAULT '{}'"),
+        ),
+    )
+    if "guided_json" in added_decisions:
+        # One-time switch: Guided becomes the default pace. Profiles still on the old
+        # implicit 'quick' default move to 'guided'; explicit 'deep' choices are kept.
+        conn.execute("UPDATE user_profiles SET default_mode = 'guided' WHERE default_mode = 'quick'")
+    ensure_columns(
+        conn,
+        "advisor_proposals",
+        (
+            ("undo_payload_json", "TEXT NOT NULL DEFAULT 'null'"),
+            ("meta_json", "TEXT NOT NULL DEFAULT '{}'"),
+            ("applied_at", "TEXT NOT NULL DEFAULT ''"),
+        ),
+    )
+    ensure_columns(conn, "usage_events", (("est_usd", "REAL NOT NULL DEFAULT 0.0"),))
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
+
+
 class BaseDecisionsDB(SQLiteDatabase):
     """Shared connection management, schema initialization, and row converters."""
 
@@ -274,29 +304,7 @@ class BaseDecisionsDB(SQLiteDatabase):
         super().__init__(db_path, serialize=True)
 
     def _init_schema(self) -> None:
-        with self._connect() as conn:
-            conn.executescript(SCHEMA_SQL)
-            # Idempotent migration for existing databases
-            cols = {row["name"] for row in conn.execute("PRAGMA table_info(decisions)").fetchall()}
-            if "pairwise_completed_at" not in cols:
-                conn.execute(
-                    "ALTER TABLE decisions ADD COLUMN pairwise_completed_at TEXT NOT NULL DEFAULT ''"
-                )
-            if "guided_json" not in cols:
-                conn.execute("ALTER TABLE decisions ADD COLUMN guided_json TEXT NOT NULL DEFAULT '{}'")
-                # One-time switch: Guided becomes the default pace. Profiles still on the old
-                # implicit 'quick' default move to 'guided'; explicit 'deep' choices are kept.
-                conn.execute("UPDATE user_profiles SET default_mode = 'guided' WHERE default_mode = 'quick'")
-            prop_cols = {row["name"] for row in conn.execute("PRAGMA table_info(advisor_proposals)").fetchall()}
-            if "undo_payload_json" not in prop_cols:
-                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN undo_payload_json TEXT NOT NULL DEFAULT 'null'")
-            if "meta_json" not in prop_cols:
-                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
-            if "applied_at" not in prop_cols:
-                conn.execute("ALTER TABLE advisor_proposals ADD COLUMN applied_at TEXT NOT NULL DEFAULT ''")
-            usage_cols = {row["name"] for row in conn.execute("PRAGMA table_info(usage_events)").fetchall()}
-            if "est_usd" not in usage_cols:
-                conn.execute("ALTER TABLE usage_events ADD COLUMN est_usd REAL NOT NULL DEFAULT 0.0")
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
 
     def _row_to_decision(self, row: sqlite3.Row) -> dict[str, Any]:
         d = dict(row)

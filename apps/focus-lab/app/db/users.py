@@ -22,7 +22,7 @@ class UsersProfileMixin(FocusDBBase):
     def upsert_user(self, *, email: str, name: str, picture: str, role: str) -> dict[str, Any]:
         now = utc_now_iso()
         norm_email = email.strip().lower()
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE email = ?", (norm_email,)).fetchone()
             if row:
                 uid = str(row["id"])
@@ -48,13 +48,13 @@ class UsersProfileMixin(FocusDBBase):
             return dict(updated)
 
     def get_user(self, user_id: str) -> dict[str, Any] | None:
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
             return dict(row) if row else None
 
     def get_profile(self, user_id: str) -> dict[str, Any]:
         now = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self._connect() as conn:
             row = conn.execute("SELECT * FROM user_profile WHERE user_id = ?", (user_id,)).fetchone()
             if not row:
                 conn.execute(
@@ -66,7 +66,6 @@ class UsersProfileMixin(FocusDBBase):
             return dict(row)
 
     def update_profile(self, user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
-        self.get_profile(user_id)
         allowed = {"timezone", "med_name", "med_typical_dose", "notes"}
         cols: list[str] = []
         vals: list[Any] = []
@@ -76,13 +75,14 @@ class UsersProfileMixin(FocusDBBase):
             limit = 1000 if k == "notes" else 120
             cols.append(f"{k} = ?")
             vals.append(str(v or "").strip()[:limit])
-        if cols:
-            cols.append("updated_at = ?")
-            vals.append(utc_now_iso())
-            vals.append(user_id)
-            with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
+            self.get_profile(user_id)
+            if cols:
+                cols.append("updated_at = ?")
+                vals.append(utc_now_iso())
+                vals.append(user_id)
                 conn.execute(f"UPDATE user_profile SET {', '.join(cols)} WHERE user_id = ?", vals)
-        return self.get_profile(user_id)
+            return self.get_profile(user_id)
 
     def get_facet_config(self, user_id: str) -> dict[str, Any]:
         prof = self.get_profile(user_id)
@@ -98,82 +98,82 @@ class UsersProfileMixin(FocusDBBase):
         continuity: str = "mapped",
         value_maps: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        cur = self.get_facet_config(user_id)
-        now = utc_now_iso()
-        raw_facets = updates.get("facets")
-        facets_in: dict[str, Any] = dict(raw_facets) if isinstance(raw_facets, dict) else {}
-        # Also allow flat slot keys at top level for resilience with LLM payloads
-        for slot in FACET_SLOTS:
-            slot_val = updates.get(slot)
-            if slot not in facets_in and isinstance(slot_val, dict):
-                facets_in[slot] = slot_val
+        with self.transaction() as conn:
+            cur = self.get_facet_config(user_id)
+            now = utc_now_iso()
+            raw_facets = updates.get("facets")
+            facets_in: dict[str, Any] = dict(raw_facets) if isinstance(raw_facets, dict) else {}
+            # Also allow flat slot keys at top level for resilience with LLM payloads
+            for slot in FACET_SLOTS:
+                slot_val = updates.get(slot)
+                if slot not in facets_in and isinstance(slot_val, dict):
+                    facets_in[slot] = slot_val
 
-        def _norm_cont(raw_c: Any) -> str:
-            c = str(raw_c or continuity or "mapped").strip().lower()
-            if c in {"discontinuous", "fresh", "reset", "new", "new_metric", "break"}:
-                return "discontinuous"
-            return "mapped"
+            def _norm_cont(raw_c: Any) -> str:
+                c = str(raw_c or continuity or "mapped").strip().lower()
+                if c in {"discontinuous", "fresh", "reset", "new", "new_metric", "break"}:
+                    return "discontinuous"
+                return "mapped"
 
-        history = list(cur.get("history") or [])
-        remaps_to_apply: list[tuple[str, dict[int, int]]] = []
-        vmaps_dict = value_maps if isinstance(value_maps, dict) else {}
+            history = list(cur.get("history") or [])
+            remaps_to_apply: list[tuple[str, dict[int, int]]] = []
+            vmaps_dict = value_maps if isinstance(value_maps, dict) else {}
 
-        for slot in FACET_SLOTS:
-            patch = facets_in.get(slot)
-            if not isinstance(patch, dict):
-                continue
-            prev = cur["facets"][slot]
-            next_label = prev["label"]
-            if "label" in patch and str(patch.get("label") or "").strip():
-                next_label = str(patch["label"]).strip()[:24]
-            next_options = (
-                _normalize_options(patch.get("options"), prev["options"])
-                if "options" in patch
-                else dict(prev["options"])
-            )
-            next_enabled = bool(patch["enabled"]) if "enabled" in patch else bool(prev["enabled"])
-            slot_cont = _norm_cont(patch.get("continuity") or continuity)
-
-            raw_vm = patch.get("value_map") if "value_map" in patch else vmaps_dict.get(slot)
-            clean_vm = _clean_value_map(raw_vm) if slot_cont == "mapped" else None
-
-            meaning_changed = next_label != prev["label"] or next_options != prev["options"]
-            next_eff = prev.get("effective_from", "")
-            if meaning_changed or clean_vm:
-                if slot_cont == "discontinuous":
-                    next_eff = now
-                elif clean_vm:
-                    remaps_to_apply.append((slot, clean_vm))
-                history.append(
-                    {
-                        "changed_at": now,
-                        "slot": slot,
-                        "old_label": prev["label"],
-                        "old_options": dict(prev["options"]),
-                        "new_label": next_label,
-                        "new_options": dict(next_options),
-                        "continuity": slot_cont,
-                        "value_map": {str(k): v for k, v in clean_vm.items()} if clean_vm else None,
-                    }
+            for slot in FACET_SLOTS:
+                patch = facets_in.get(slot)
+                if not isinstance(patch, dict):
+                    continue
+                prev = cur["facets"][slot]
+                next_label = prev["label"]
+                if "label" in patch and str(patch.get("label") or "").strip():
+                    next_label = str(patch["label"]).strip()[:24]
+                next_options = (
+                    _normalize_options(patch.get("options"), prev["options"])
+                    if "options" in patch
+                    else dict(prev["options"])
                 )
-            elif slot_cont == "discontinuous" and patch.get("reset_effective_from"):
-                next_eff = now
+                next_enabled = bool(patch["enabled"]) if "enabled" in patch else bool(prev["enabled"])
+                slot_cont = _norm_cont(patch.get("continuity") or continuity)
 
-            cur["facets"][slot] = {
-                "label": next_label,
-                "options": next_options,
-                "enabled": next_enabled,
-                "effective_from": next_eff,
-            }
+                raw_vm = patch.get("value_map") if "value_map" in patch else vmaps_dict.get(slot)
+                clean_vm = _clean_value_map(raw_vm) if slot_cont == "mapped" else None
 
-        if "show_meds" in updates:
-            sm = updates.get("show_meds")
-            cur["show_meds"] = None if sm is None else bool(sm)
+                meaning_changed = next_label != prev["label"] or next_options != prev["options"]
+                next_eff = prev.get("effective_from", "")
+                if meaning_changed or clean_vm:
+                    if slot_cont == "discontinuous":
+                        next_eff = now
+                    elif clean_vm:
+                        remaps_to_apply.append((slot, clean_vm))
+                    history.append(
+                        {
+                            "changed_at": now,
+                            "slot": slot,
+                            "old_label": prev["label"],
+                            "old_options": dict(prev["options"]),
+                            "new_label": next_label,
+                            "new_options": dict(next_options),
+                            "continuity": slot_cont,
+                            "value_map": {str(k): v for k, v in clean_vm.items()} if clean_vm else None,
+                        }
+                    )
+                elif slot_cont == "discontinuous" and patch.get("reset_effective_from"):
+                    next_eff = now
 
-        history = history[-50:]
-        stored_cfg = {"facets": cur["facets"], "show_meds": cur["show_meds"]}
+                cur["facets"][slot] = {
+                    "label": next_label,
+                    "options": next_options,
+                    "enabled": next_enabled,
+                    "effective_from": next_eff,
+                }
 
-        with self._lock, self._connect() as conn:
+            if "show_meds" in updates:
+                sm = updates.get("show_meds")
+                cur["show_meds"] = None if sm is None else bool(sm)
+
+            history = history[-50:]
+            stored_cfg = {"facets": cur["facets"], "show_meds": cur["show_meds"]}
+
             for slot, vm in remaps_to_apply:
                 if slot not in FACET_SLOTS:
                     continue
@@ -211,32 +211,32 @@ class UsersProfileMixin(FocusDBBase):
                 """,
                 (json.dumps(stored_cfg), json.dumps(history), now, user_id),
             )
-        return self.get_facet_config(user_id)
+            return self.get_facet_config(user_id)
 
     def reset_facet_config(self, user_id: str) -> dict[str, Any]:
-        cur = self.get_facet_config(user_id)
-        defaults = default_facet_config()
-        now = utc_now_iso()
-        history = list(cur.get("history") or [])
-        for slot in FACET_SLOTS:
-            prev = cur["facets"][slot]
-            dflt = defaults["facets"][slot]
-            if prev["label"] != dflt["label"] or prev["options"] != dflt["options"] or prev.get("effective_from"):
-                history.append(
-                    {
-                        "changed_at": now,
-                        "slot": slot,
-                        "old_label": prev["label"],
-                        "old_options": dict(prev["options"]),
-                        "new_label": dflt["label"],
-                        "new_options": dict(dflt["options"]),
-                        "continuity": "mapped",
-                        "value_map": None,
-                    }
-                )
-        history = history[-50:]
-        stored_cfg = {"facets": defaults["facets"], "show_meds": None}
-        with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
+            cur = self.get_facet_config(user_id)
+            defaults = default_facet_config()
+            now = utc_now_iso()
+            history = list(cur.get("history") or [])
+            for slot in FACET_SLOTS:
+                prev = cur["facets"][slot]
+                dflt = defaults["facets"][slot]
+                if prev["label"] != dflt["label"] or prev["options"] != dflt["options"] or prev.get("effective_from"):
+                    history.append(
+                        {
+                            "changed_at": now,
+                            "slot": slot,
+                            "old_label": prev["label"],
+                            "old_options": dict(prev["options"]),
+                            "new_label": dflt["label"],
+                            "new_options": dict(dflt["options"]),
+                            "continuity": "mapped",
+                            "value_map": None,
+                        }
+                    )
+            history = history[-50:]
+            stored_cfg = {"facets": defaults["facets"], "show_meds": None}
             conn.execute(
                 """
                 UPDATE user_profile
@@ -245,7 +245,7 @@ class UsersProfileMixin(FocusDBBase):
                 """,
                 (json.dumps(stored_cfg), json.dumps(history), now, user_id),
             )
-        return self.get_facet_config(user_id)
+            return self.get_facet_config(user_id)
 
     def snapshot_facets_state(self, user_id: str, *, include_entries: bool = False) -> dict[str, Any]:
         prof = self.get_profile(user_id)
@@ -255,7 +255,7 @@ class UsersProfileMixin(FocusDBBase):
             "include_entries": bool(include_entries),
         }
         if include_entries:
-            with self._lock, self._connect() as conn:
+            with self._connect() as conn:
                 snap["pulses"] = [
                     {"id": r["id"], "focus": r["focus"], "mood": r["mood"], "energy": r["energy"]}
                     for r in conn.execute(
@@ -273,9 +273,9 @@ class UsersProfileMixin(FocusDBBase):
         return snap
 
     def restore_facets_state(self, user_id: str, snapshot: dict[str, Any]) -> dict[str, Any]:
-        self.get_profile(user_id)
         now = utc_now_iso()
-        with self._lock, self._connect() as conn:
+        with self.transaction() as conn:
+            self.get_profile(user_id)
             conn.execute(
                 """
                 UPDATE user_profile
@@ -300,4 +300,4 @@ class UsersProfileMixin(FocusDBBase):
                         "UPDATE daily_logs SET focus = ?, mood = ?, energy = ? WHERE id = ? AND user_id = ?",
                         (d.get("focus"), d.get("mood"), d.get("energy"), d["id"], user_id),
                     )
-        return self.get_facet_config(user_id)
+            return self.get_facet_config(user_id)

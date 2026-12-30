@@ -78,21 +78,21 @@ class UsersMixin(BaseDatabase):
         hidden_domains: list[str] | None = None,
         custom_domains: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
-        cur = self.get_preferences(user_id)
-        next_fast = cur["fast_mode"] if fast_mode is None else bool(fast_mode)
-        next_pinned = (
-            cur["pinned_domains"]
-            if pinned_domains is None
-            else [str(k).strip().lower() for k in pinned_domains if str(k).strip()][:24]
-        )
-        next_hidden = (
-            cur["hidden_domains"]
-            if hidden_domains is None
-            else [str(k).strip().lower() for k in hidden_domains if str(k).strip()][:30]
-        )
-        next_custom = cur["custom_domains"] if custom_domains is None else custom_domains[:16]
-        now = utc_now_iso()
-        with self.connect() as conn:
+        with self.transaction() as conn:
+            cur = self.get_preferences(user_id)
+            next_fast = cur["fast_mode"] if fast_mode is None else bool(fast_mode)
+            next_pinned = (
+                cur["pinned_domains"]
+                if pinned_domains is None
+                else [str(k).strip().lower() for k in pinned_domains if str(k).strip()][:24]
+            )
+            next_hidden = (
+                cur["hidden_domains"]
+                if hidden_domains is None
+                else [str(k).strip().lower() for k in hidden_domains if str(k).strip()][:30]
+            )
+            next_custom = cur["custom_domains"] if custom_domains is None else custom_domains[:16]
+            now = utc_now_iso()
             conn.execute(
                 """INSERT INTO user_preferences
                    (user_id, fast_mode, pinned_domains_json, hidden_domains_json, custom_domains_json, updated_at)
@@ -112,7 +112,7 @@ class UsersMixin(BaseDatabase):
                     now,
                 ),
             )
-        return self.get_preferences(user_id)
+            return self.get_preferences(user_id)
 
     def record_usage(
         self,

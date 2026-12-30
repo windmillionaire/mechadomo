@@ -176,68 +176,67 @@ class TasksMixin(BaseScheduleDB):
         today_iso: str = "",
         count_rollover: bool = True,
     ) -> dict[str, Any] | None:
-        # Edits queued before a quick-add synced still refer to its temporary ID.
-        if task_id.startswith("qa_"):
-            with self._connect() as conn:
+        with self.transaction() as conn:
+            # Edits queued before a quick-add synced still refer to its temporary ID.
+            if task_id.startswith("qa_"):
                 matched = conn.execute(
                     "SELECT id FROM tasks WHERE user_id = ? AND client_id = ?", (user_id, task_id)
                 ).fetchone()
-            if not matched:
+                if not matched:
+                    return None
+                task_id = matched["id"]
+            cur = self.get_task(user_id, task_id)
+            if not cur:
                 return None
-            task_id = matched["id"]
-        cur = self.get_task(user_id, task_id)
-        if not cur:
-            return None
-        now = utc_now_iso()
+            now = utc_now_iso()
 
-        title = str(updates["title"]).strip()[:240] if updates.get("title") is not None else cur["title"]
-        title = title or cur["title"]
-        notes = str(updates["notes"]).strip()[:2000] if updates.get("notes") is not None else cur["notes"]
-        tier = _clean_choice(updates["tier"], VALID_TIERS, cur["tier"]) if updates.get("tier") is not None else cur["tier"]
-        tag = str(updates["tag"]).strip()[:32] if updates.get("tag") is not None else cur["tag"]
-        effort = _clean_choice(updates["effort"], VALID_EFFORTS, cur["effort"]) if updates.get("effort") is not None else cur["effort"]
-        est_minutes = (
-            _clamp_int(updates["est_minutes"], 5, 480, cur["est_minutes"])
-            if updates.get("est_minutes") is not None
-            else cur["est_minutes"]
-        )
-        due_date = _clean_date(updates["due_date"]) if updates.get("due_date") is not None else cur["due_date"]
-        scheduled_date = (
-            _clean_date(updates["scheduled_date"])
-            if updates.get("scheduled_date") is not None
-            else cur["scheduled_date"]
-        )
-        time_slot = (
-            _clean_choice(updates["time_slot"], VALID_SLOTS, cur["time_slot"])
-            if updates.get("time_slot") is not None
-            else cur["time_slot"]
-        )
-        status = (
-            _clean_choice(updates["status"], VALID_TASK_STATUSES, cur["status"])
-            if updates.get("status") is not None
-            else cur["status"]
-        )
-        sort_order = int(updates["sort_order"]) if updates.get("sort_order") is not None else cur["sort_order"]
+            title = str(updates["title"]).strip()[:240] if updates.get("title") is not None else cur["title"]
+            title = title or cur["title"]
+            notes = str(updates["notes"]).strip()[:2000] if updates.get("notes") is not None else cur["notes"]
+            tier = _clean_choice(updates["tier"], VALID_TIERS, cur["tier"]) if updates.get("tier") is not None else cur["tier"]
+            tag = str(updates["tag"]).strip()[:32] if updates.get("tag") is not None else cur["tag"]
+            effort = _clean_choice(updates["effort"], VALID_EFFORTS, cur["effort"]) if updates.get("effort") is not None else cur["effort"]
+            est_minutes = (
+                _clamp_int(updates["est_minutes"], 5, 480, cur["est_minutes"])
+                if updates.get("est_minutes") is not None
+                else cur["est_minutes"]
+            )
+            due_date = _clean_date(updates["due_date"]) if updates.get("due_date") is not None else cur["due_date"]
+            scheduled_date = (
+                _clean_date(updates["scheduled_date"])
+                if updates.get("scheduled_date") is not None
+                else cur["scheduled_date"]
+            )
+            time_slot = (
+                _clean_choice(updates["time_slot"], VALID_SLOTS, cur["time_slot"])
+                if updates.get("time_slot") is not None
+                else cur["time_slot"]
+            )
+            status = (
+                _clean_choice(updates["status"], VALID_TASK_STATUSES, cur["status"])
+                if updates.get("status") is not None
+                else cur["status"]
+            )
+            sort_order = int(updates["sort_order"]) if updates.get("sort_order") is not None else cur["sort_order"]
 
-        completed_at = cur["completed_at"]
-        if status == "done" and cur["status"] != "done":
-            completed_at = now
-        elif status != "done":
-            completed_at = ""
+            completed_at = cur["completed_at"]
+            if status == "done" and cur["status"] != "done":
+                completed_at = now
+            elif status != "done":
+                completed_at = ""
 
-        rollover_count = int(cur["rollover_count"])
-        if (
-            count_rollover
-            and cur["status"] == "todo"
-            and status == "todo"
-            and cur["scheduled_date"]
-            and scheduled_date
-            and scheduled_date > cur["scheduled_date"]
-            and (not today_iso or cur["scheduled_date"] <= today_iso)
-        ):
-            rollover_count += 1
+            rollover_count = int(cur["rollover_count"])
+            if (
+                count_rollover
+                and cur["status"] == "todo"
+                and status == "todo"
+                and cur["scheduled_date"]
+                and scheduled_date
+                and scheduled_date > cur["scheduled_date"]
+                and (not today_iso or cur["scheduled_date"] <= today_iso)
+            ):
+                rollover_count += 1
 
-        with self._connect() as conn:
             if updates.get("scheduled_date") is not None and scheduled_date != cur["scheduled_date"] and updates.get("sort_order") is None:
                 mx = conn.execute(
                     "SELECT COALESCE(MAX(sort_order), 0) AS mx FROM tasks WHERE user_id = ? AND scheduled_date = ?",
@@ -273,7 +272,7 @@ class TasksMixin(BaseScheduleDB):
                 ),
             )
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        return self._task_dict(row) if row else None
+            return self._task_dict(row) if row else None
 
     def delete_task(self, user_id: str, task_id: str) -> bool:
         with self._connect() as conn:
@@ -286,20 +285,20 @@ class TasksMixin(BaseScheduleDB):
         task_id: str,
         snapshot: dict[str, Any],
     ) -> dict[str, Any] | None:
-        cur = self.get_task(user_id, task_id)
-        if not cur:
-            return None
-        now = utc_now_iso()
-        sdate = _clean_date(snapshot.get("scheduled_date")) if snapshot.get("scheduled_date") is not None else cur["scheduled_date"]
-        slot = _clean_choice(snapshot.get("time_slot"), VALID_SLOTS, cur["time_slot"]) if snapshot.get("time_slot") is not None else cur["time_slot"]
-        est_minutes = _clamp_int(snapshot.get("est_minutes"), 5, 480, cur["est_minutes"]) if snapshot.get("est_minutes") is not None else cur["est_minutes"]
-        tier = _clean_choice(snapshot.get("tier"), VALID_TIERS, cur["tier"]) if snapshot.get("tier") is not None else cur["tier"]
-        status = _clean_choice(snapshot.get("status"), VALID_TASK_STATUSES, cur["status"]) if snapshot.get("status") is not None else cur["status"]
-        sort_order = int(snapshot["sort_order"]) if snapshot.get("sort_order") is not None else cur["sort_order"]
-        rollover_count = max(0, int(snapshot["rollover_count"])) if snapshot.get("rollover_count") is not None else cur["rollover_count"]
-        completed_at = str(snapshot.get("completed_at") or "") if snapshot.get("completed_at") is not None else cur["completed_at"]
+        with self.transaction() as conn:
+            cur = self.get_task(user_id, task_id)
+            if not cur:
+                return None
+            now = utc_now_iso()
+            sdate = _clean_date(snapshot.get("scheduled_date")) if snapshot.get("scheduled_date") is not None else cur["scheduled_date"]
+            slot = _clean_choice(snapshot.get("time_slot"), VALID_SLOTS, cur["time_slot"]) if snapshot.get("time_slot") is not None else cur["time_slot"]
+            est_minutes = _clamp_int(snapshot.get("est_minutes"), 5, 480, cur["est_minutes"]) if snapshot.get("est_minutes") is not None else cur["est_minutes"]
+            tier = _clean_choice(snapshot.get("tier"), VALID_TIERS, cur["tier"]) if snapshot.get("tier") is not None else cur["tier"]
+            status = _clean_choice(snapshot.get("status"), VALID_TASK_STATUSES, cur["status"]) if snapshot.get("status") is not None else cur["status"]
+            sort_order = int(snapshot["sort_order"]) if snapshot.get("sort_order") is not None else cur["sort_order"]
+            rollover_count = max(0, int(snapshot["rollover_count"])) if snapshot.get("rollover_count") is not None else cur["rollover_count"]
+            completed_at = str(snapshot.get("completed_at") or "") if snapshot.get("completed_at") is not None else cur["completed_at"]
 
-        with self._connect() as conn:
             conn.execute(
                 """
                 UPDATE tasks
@@ -310,7 +309,7 @@ class TasksMixin(BaseScheduleDB):
                 (sdate, slot, est_minutes, tier, status, sort_order, rollover_count, completed_at, now, task_id, user_id),
             )
             row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
-        return self._task_dict(row) if row else None
+            return self._task_dict(row) if row else None
 
     def reorder_tasks(
         self,

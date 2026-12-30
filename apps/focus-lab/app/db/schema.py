@@ -8,7 +8,6 @@ from typing import Any
 
 SCHEMA_SQL = """
 PRAGMA foreign_keys = ON;
-PRAGMA journal_mode = WAL;
 
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,

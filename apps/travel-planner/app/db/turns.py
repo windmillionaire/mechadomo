@@ -44,7 +44,7 @@ class TurnsMixin(DatabaseBase):
     ) -> dict[str, Any]:
         turn_id = uuid.uuid4().hex[:12]
         now = utc_now()
-        with self.connect() as conn:
+        with self.transaction() as conn:
             max_seq = conn.execute(
                 "SELECT COALESCE(MAX(seq), 0) FROM turns WHERE trip_id = ?",
                 (trip_id,),

@@ -52,7 +52,6 @@ def _json_loads(raw: str | None, default: Any) -> Any:
 
 
 SCHEMA_SQL = """
-PRAGMA journal_mode = WAL;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS users (

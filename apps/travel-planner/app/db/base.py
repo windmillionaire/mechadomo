@@ -4,47 +4,32 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from collections.abc import Generator
-from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 from app.db.schema import SCHEMA, _norm_email, utc_now
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 
-class DatabaseBase:
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    ensure_columns(conn, "artifact_approvals", (("vote", "TEXT NOT NULL DEFAULT 'yes'"),))
+    ensure_columns(conn, "schedule_item_approvals", (("vote", "TEXT NOT NULL DEFAULT 'yes'"),))
+    ensure_columns(conn, "trip_legs", (("timezone", "TEXT NOT NULL DEFAULT ''"),))
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
+
+
+class DatabaseBase(SQLiteDatabase):
     def __init__(self, path: Path) -> None:
-        self.path = path
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with self.connect() as conn:
-            conn.executescript(SCHEMA)
-            self._migrate(conn)
+        super().__init__(path)
+        self.path = self.db_path
+        self._init_schema()
 
-    @staticmethod
-    def _migrate(conn: sqlite3.Connection) -> None:
-        migrations = (
-            ("artifact_approvals", "vote", "TEXT NOT NULL DEFAULT 'yes'"),
-            ("schedule_item_approvals", "vote", "TEXT NOT NULL DEFAULT 'yes'"),
-            ("trip_legs", "timezone", "TEXT NOT NULL DEFAULT ''"),
-        )
-        for table, column, col_def in migrations:
-            existing = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-            if column not in existing:
-                conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_def}")
-
-    @contextmanager
-    def connect(self) -> Generator[sqlite3.Connection, None, None]:
-        conn = sqlite3.connect(self.path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys=ON")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
+    def _init_schema(self) -> None:
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA)
 
     # ── Users ────────────────────────────────────────────────────────────
 

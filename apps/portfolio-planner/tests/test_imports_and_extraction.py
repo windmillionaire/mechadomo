@@ -416,6 +416,7 @@ def test_old_sample_account_with_new_real_snapshot_keeps_only_real_snapshot(tmp_
     with db._conn() as conn:
         conn.execute("UPDATE accounts SET notes = '[sample]', is_sample = 0")
         conn.execute("ALTER TABLE account_snapshots DROP COLUMN is_sample")
+        conn.execute("PRAGMA user_version = 0")
     db._init_db()
     assert client.post("/api/portfolio/clear", json={"scope": "sample"}).status_code == 200
     assert [s["id"] for s in db.list_snapshots(uid)] == [real["id"]]

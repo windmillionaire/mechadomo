@@ -315,7 +315,8 @@ class TasteTrailsMixin(LibraryMixin):
     def export_user_data(self, user_email: str) -> dict[str, Any]:
         with self.connect() as conn:
             # Keep all parts of the export on the same SQLite snapshot.
-            conn.execute("BEGIN")
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
             books = self._all_items(conn, user_email, "book")
             movies = self._all_items(conn, user_email, "movie")
             notes = dict(

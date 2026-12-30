@@ -1,0 +1,167 @@
+"""SQLiteDatabase chassis, atomic RMW transactions, and PRAGMA user_version migration tests for Focus Lab."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+import pytest
+
+from app.db import FocusDB
+from toolbox_core.sqlite import SQLiteDatabase
+
+
+def _table_cols(db: FocusDB, table: str) -> set[str]:
+    with db._connect() as conn:
+        return {str(r["name"]) for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def test_focus_db_pragmas_version_and_downgrade_refusal(tmp_path: Path) -> None:
+    db_path = tmp_path / "focus.db"
+    db = FocusDB(db_path)
+    assert isinstance(db, SQLiteDatabase)
+
+    with db._connect() as conn:
+        assert str(conn.execute("PRAGMA journal_mode;").fetchone()[0]).lower() == "wal"
+        assert int(conn.execute("PRAGMA synchronous;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA foreign_keys;").fetchone()[0]) == 1
+        assert int(conn.execute("PRAGMA busy_timeout;").fetchone()[0]) > 0
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+
+    with db._connect() as conn:
+        conn.execute("PRAGMA user_version = 99;")
+    with pytest.raises(RuntimeError, match="refusing downgrade"):
+        FocusDB(db_path)
+
+
+def test_focus_legacy_user_version_zero_upgrade_and_idempotency(tmp_path: Path) -> None:
+    db_path = tmp_path / "legacy_focus.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(
+            """
+            CREATE TABLE users (
+                id TEXT PRIMARY KEY,
+                email TEXT NOT NULL UNIQUE,
+                name TEXT NOT NULL,
+                picture TEXT NOT NULL DEFAULT '',
+                role TEXT NOT NULL DEFAULT 'member',
+                created_at TEXT NOT NULL,
+                last_seen_at TEXT NOT NULL
+            );
+            CREATE TABLE user_profile (
+                user_id TEXT PRIMARY KEY,
+                timezone TEXT NOT NULL DEFAULT '',
+                med_name TEXT NOT NULL DEFAULT '',
+                med_typical_dose TEXT NOT NULL DEFAULT '',
+                notes TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE moment_pulses (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                local_date TEXT NOT NULL,
+                occurred_at TEXT NOT NULL,
+                time_label TEXT NOT NULL DEFAULT '',
+                focus INTEGER,
+                mood INTEGER,
+                energy INTEGER,
+                med_event TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                note TEXT NOT NULL DEFAULT '',
+                client_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE coach_threads (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                conversation_id TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE coach_messages (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                steps_json TEXT NOT NULL DEFAULT '[]',
+                model TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE coach_proposals (
+                id TEXT PRIMARY KEY,
+                thread_id TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                action_type TEXT NOT NULL,
+                title TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                payload_json TEXT NOT NULL DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'pending',
+                applied_result_json TEXT NOT NULL DEFAULT '{}',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE usage_events (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                workflow TEXT NOT NULL,
+                model TEXT NOT NULL DEFAULT '',
+                auth_mode TEXT NOT NULL DEFAULT 'api_key',
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cached_tokens INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL
+            );
+            INSERT INTO users VALUES ('u1', 'u1@example.com', 'U1', '', 'admin', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO user_profile VALUES ('u1', 'UTC', 'Vyvanse', '30mg', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z');
+            INSERT INTO moment_pulses (id, user_id, local_date, occurred_at, focus, note, created_at)
+            VALUES ('pls_old', 'u1', '2026-01-01', '2026-01-01T09:00:00Z', 2, 'legacy', '2026-01-01T09:00:00Z');
+            """
+        )
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 0
+        conn.commit()
+    finally:
+        conn.close()
+
+    db = FocusDB(db_path)
+    assert {"activity", "med_id", "med_name", "med_events_json", "tz"} <= _table_cols(db, "moment_pulses")
+    assert {"facet_config_json", "facet_history_json"} <= _table_cols(db, "user_profile")
+    assert {"undo_payload_json", "meta_json", "applied_at"} <= _table_cols(db, "coach_proposals")
+    assert "est_usd" in _table_cols(db, "usage_events")
+
+    with db._connect() as conn:
+        assert int(conn.execute("PRAGMA user_version;").fetchone()[0]) == 1
+
+    # Re-instantiating hits fast-path and preserves legacy data intact.
+    db2 = FocusDB(db_path)
+    pulse = db2.get_pulse("u1", "pls_old")
+    assert pulse is not None and pulse["note"] == "legacy"
+
+
+def test_focus_rmw_methods_participate_in_atomic_transactions(tmp_path: Path) -> None:
+    db = FocusDB(tmp_path / "focus_tx.db")
+    uid = db.upsert_user(email="alice@example.com", name="Alice", picture="", role="admin")["id"]
+    pulse = db.create_pulse(uid, {"local_date": "2026-03-01", "focus": 1, "note": "start"})
+    exp = db.create_experiment(uid, {"title": "Walk", "rule_text": "Walk 15m"})
+
+    with pytest.raises(RuntimeError, match="abort"):
+        with db.transaction():
+            db.update_facet_config(
+                uid,
+                {"facets": {"focus": {"label": "Clarity", "value_map": {"1": 3, "2": 2, "3": 1}}}},
+            )
+            db.update_pulse(uid, pulse["id"], {"note": "mutated"})
+            db.update_experiment(uid, exp["id"], {"status": "playbook"})
+            raise RuntimeError("abort")
+
+    assert db.get_facet_config(uid)["facets"]["focus"]["label"] == "Focus"
+    refreshed_pulse = db.get_pulse(uid, pulse["id"])
+    assert refreshed_pulse is not None
+    assert refreshed_pulse["focus"] == 1
+    assert refreshed_pulse["note"] == "start"
+    refreshed_exp = db.get_experiment(uid, exp["id"])
+    assert refreshed_exp is not None and refreshed_exp["status"] == "active"

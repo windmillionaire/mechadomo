@@ -7,12 +7,13 @@ import math
 import re
 import secrets
 import sqlite3
-from collections.abc import Generator, Sequence
-from contextlib import contextmanager
+from collections.abc import Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+
+from toolbox_core.sqlite import Migration, SQLiteDatabase, ensure_columns, run_migrations
 
 PLACE_CATEGORIES: tuple[str, ...] = (
     "Restaurant",
@@ -469,37 +470,25 @@ CREATE INDEX IF NOT EXISTS idx_usage_user_created
 """
 
 
-class BaseRadarDB:
+def _migrate_v1_legacy_columns(conn: sqlite3.Connection) -> None:
+    for table in ("places", "events"):
+        ensure_columns(conn, table, (("description", "TEXT NOT NULL DEFAULT ''"),))
+
+
+MIGRATIONS: tuple[Migration, ...] = (
+    Migration(1, "legacy_column_catchup", _migrate_v1_legacy_columns),
+)
+
+
+class BaseRadarDB(SQLiteDatabase):
     """Connection management, schema setup, row serialization, and user preferences."""
 
     def __init__(self, db_path: Path) -> None:
-        self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        super().__init__(db_path, busy_timeout_ms=30_000)
         self.init_db()
 
-    @contextmanager
-    def connect(self) -> Generator[sqlite3.Connection]:
-        conn = sqlite3.connect(self.db_path, timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
-        conn.execute("PRAGMA foreign_keys = ON;")
-        conn.execute("PRAGMA busy_timeout = 30000;")
-        try:
-            yield conn
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
     def init_db(self) -> None:
-        with self.connect() as conn:
-            conn.executescript(SCHEMA_SQL)
-            for table in ("places", "events"):
-                cols = {r["name"] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
-                if "description" not in cols:
-                    conn.execute(f"ALTER TABLE {table} ADD COLUMN description TEXT NOT NULL DEFAULT ''")
+        run_migrations(self, MIGRATIONS, baseline_sql=SCHEMA_SQL)
 
     # ── Serialization Helpers ────────────────────────────────────────────────
 
@@ -700,17 +689,17 @@ class BaseRadarDB:
         taste_notes: str | None = None,
     ) -> dict[str, Any]:
         email = user_email.strip().lower()
-        current = self.get_preferences(email)
-        new_city = current["home_city"] if home_city is None else str(home_city).strip()[:80]
-        new_area = current["home_area"] if home_area is None else str(home_area).strip()[:80]
-        new_favs = (
-            current["favorite_areas"]
-            if favorite_areas is None
-            else clean_tags(favorite_areas, max_items=20)
-        )
-        new_notes = current["taste_notes"] if taste_notes is None else str(taste_notes).strip()[:2000]
-        now = utc_now()
-        with self.connect() as conn:
+        with self.transaction() as conn:
+            current = self.get_preferences(email)
+            new_city = current["home_city"] if home_city is None else str(home_city).strip()[:80]
+            new_area = current["home_area"] if home_area is None else str(home_area).strip()[:80]
+            new_favs = (
+                current["favorite_areas"]
+                if favorite_areas is None
+                else clean_tags(favorite_areas, max_items=20)
+            )
+            new_notes = current["taste_notes"] if taste_notes is None else str(taste_notes).strip()[:2000]
+            now = utc_now()
             conn.execute(
                 """
                 INSERT INTO user_preferences (user_email, home_city, home_area, favorite_areas_json, taste_notes, updated_at)
@@ -724,4 +713,4 @@ class BaseRadarDB:
                 """,
                 (email, new_city, new_area, json.dumps(new_favs, ensure_ascii=False), new_notes, now),
             )
-        return self.get_preferences(email)
+            return self.get_preferences(email)

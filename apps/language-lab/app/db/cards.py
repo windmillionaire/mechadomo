@@ -42,7 +42,7 @@ class CardsMixin(DatabaseBase):
         cid = _new_id("crd")
         now = utc_now()
         clean_type = card_type if card_type in {"recall", "cloze", "listen", "speak", "sign"} else "recall"
-        with self.connect() as conn:
+        with self.transaction() as conn:
             conn.execute(
                 """INSERT INTO cards (
                     id, user_id, profile_id, deck, card_type, front, back, example, notes,
@@ -75,9 +75,9 @@ class CardsMixin(DatabaseBase):
                 ) VALUES (?, ?, ?, 'new', 0.0, 0.0, 0, 0, 0.0, ?, '')""",
                 (cid, user_id, profile_id, now),
             )
-        card = self.get_card(user_id, cid)
-        assert card is not None
-        return card
+            card = self.get_card(user_id, cid)
+            assert card is not None
+            return card
 
     def add_cards_bulk(
         self,
@@ -89,38 +89,38 @@ class CardsMixin(DatabaseBase):
     ) -> list[dict[str, Any]]:
         """Insert cards, skipping exact (front, back) duplicates within the profile."""
         created: list[dict[str, Any]] = []
-        with self.connect() as conn:
+        with self.transaction() as conn:
             existing_rows = conn.execute(
                 "SELECT lower(front) AS f, lower(back) AS b FROM cards WHERE user_id = ? AND profile_id = ?",
                 (user_id, profile_id),
             ).fetchall()
             seen = {(str(r["f"]).strip(), str(r["b"]).strip()) for r in existing_rows}
 
-        for item in items:
-            front = str(item.get("front") or "").strip()
-            back = str(item.get("back") or "").strip()
-            if not front or not back:
-                continue
-            key = (front.lower(), back.lower())
-            if key in seen:
-                continue
-            seen.add(key)
-            card = self.add_card(
-                user_id,
-                profile_id,
-                deck=str(item.get("deck") or "General"),
-                card_type=str(item.get("card_type") or "recall"),
-                front=front,
-                back=back,
-                example=str(item.get("example") or ""),
-                notes=str(item.get("notes") or ""),
-                voice_dialect=str(item.get("voice_dialect") or "es-MX"),
-                source=str(item.get("source") or source),
-                video_id=str(item.get("video_id") or ""),
-                clip_start_sec=int(item.get("clip_start_sec") or 0),
-                clip_end_sec=int(item.get("clip_end_sec") or 0),
-            )
-            created.append(card)
+            for item in items:
+                front = str(item.get("front") or "").strip()
+                back = str(item.get("back") or "").strip()
+                if not front or not back:
+                    continue
+                key = (front.lower(), back.lower())
+                if key in seen:
+                    continue
+                seen.add(key)
+                card = self.add_card(
+                    user_id,
+                    profile_id,
+                    deck=str(item.get("deck") or "General"),
+                    card_type=str(item.get("card_type") or "recall"),
+                    front=front,
+                    back=back,
+                    example=str(item.get("example") or ""),
+                    notes=str(item.get("notes") or ""),
+                    voice_dialect=str(item.get("voice_dialect") or "es-MX"),
+                    source=str(item.get("source") or source),
+                    video_id=str(item.get("video_id") or ""),
+                    clip_start_sec=int(item.get("clip_start_sec") or 0),
+                    clip_end_sec=int(item.get("clip_end_sec") or 0),
+                )
+                created.append(card)
         return created
 
     def get_card(self, user_id: str, card_id: str) -> dict[str, Any] | None:
@@ -176,31 +176,31 @@ class CardsMixin(DatabaseBase):
             return [self._hydrate_card(r) for r in rows]
 
     def update_card(self, user_id: str, card_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
-        existing = self.get_card(user_id, card_id)
-        if not existing:
-            return None
-        allowed = {"deck", "card_type", "front", "back", "example", "notes", "voice_dialect", "suspended"}
-        updates: dict[str, Any] = {}
-        for k in allowed:
-            if k in patch and patch[k] is not None:
-                if k == "suspended":
-                    updates[k] = 1 if bool(patch[k]) else 0
-                elif k == "card_type":
-                    val = str(patch[k]).strip().lower()
-                    if val in {"recall", "cloze", "listen", "speak", "sign"}:
-                        updates[k] = val
-                else:
-                    updates[k] = str(patch[k]).strip()
-        if not updates:
-            return existing
-        updates["updated_at"] = utc_now()
-        cols = ", ".join(f"{k} = ?" for k in updates)
-        with self.connect() as conn:
+        with self.transaction() as conn:
+            existing = self.get_card(user_id, card_id)
+            if not existing:
+                return None
+            allowed = {"deck", "card_type", "front", "back", "example", "notes", "voice_dialect", "suspended"}
+            updates: dict[str, Any] = {}
+            for k in allowed:
+                if k in patch and patch[k] is not None:
+                    if k == "suspended":
+                        updates[k] = 1 if bool(patch[k]) else 0
+                    elif k == "card_type":
+                        val = str(patch[k]).strip().lower()
+                        if val in {"recall", "cloze", "listen", "speak", "sign"}:
+                            updates[k] = val
+                    else:
+                        updates[k] = str(patch[k]).strip()
+            if not updates:
+                return existing
+            updates["updated_at"] = utc_now()
+            cols = ", ".join(f"{k} = ?" for k in updates)
             conn.execute(
                 f"UPDATE cards SET {cols} WHERE user_id = ? AND id = ?",
                 (*updates.values(), user_id, card_id),
             )
-        return self.get_card(user_id, card_id)
+            return self.get_card(user_id, card_id)
 
     def delete_card(self, user_id: str, card_id: str) -> bool:
         with self.connect() as conn:
@@ -326,8 +326,7 @@ class CardsMixin(DatabaseBase):
         reviewed_at: datetime | None = None,
     ) -> dict[str, Any] | None:
         # Serialize retries across tabs before reading the current review state.
-        with self.connect() as conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self.transaction() as conn:
             card = self._get_card(conn, user_id, card_id)
             if not card:
                 return None
