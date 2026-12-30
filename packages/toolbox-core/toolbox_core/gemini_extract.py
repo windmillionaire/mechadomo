@@ -19,6 +19,8 @@ from typing import Any
 import requests
 from fastapi import Depends, FastAPI, HTTPException, Request
 
+from toolbox_core.uploads import _init_pil_pixel_limit
+
 logger = logging.getLogger("toolbox_core.gemini_extract")
 
 DEFAULT_GEMINI_MODEL = "gemini-helium"
@@ -118,6 +120,7 @@ def prepare_media_part(
     *,
     max_bytes: int = DEFAULT_MAX_MEDIA_BYTES,
     max_image_dim: int = DEFAULT_MAX_IMAGE_DIM,
+    max_pixels: int = DEFAULT_MAX_IMAGE_PIXELS,
 ) -> tuple[dict[str, Any], str]:
     """Validate, convert (HEIC -> JPEG), optionally resize, and base64-encode media for Gemini.
 
@@ -151,10 +154,16 @@ def prepare_media_part(
                 status_code=400,
             ) from exc
 
-        prev_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None)
-        Image.MAX_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
+        _init_pil_pixel_limit(Image, max_pixels=DEFAULT_MAX_IMAGE_PIXELS)
+        bomb_err = getattr(Image, "DecompressionBombError", None)
         try:
             with Image.open(BytesIO(file_bytes)) as img:
+                w, h = img.size
+                if max_pixels > 0 and (w * h) > max_pixels:
+                    raise ExtractionError(
+                        f"Image dimensions ({w}x{h}) exceed the {max_pixels:,} pixel limit.",
+                        status_code=400,
+                    )
                 transposed = ImageOps.exif_transpose(img)
                 if max_image_dim > 0 and max(transposed.size) > max_image_dim:
                     transposed.thumbnail((max_image_dim, max_image_dim), _pil_lanczos(Image))
@@ -162,10 +171,12 @@ def prepare_media_part(
                 transposed.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
                 prepared_bytes = buf.getvalue()
                 final_mime = "image/jpeg"
+        except ExtractionError:
+            raise
         except Exception as exc:
+            if bomb_err is not None and isinstance(exc, bomb_err):
+                raise ExtractionError("Image exceeds the maximum pixel safety limit.", status_code=400) from exc
             raise ExtractionError("Could not decode HEIC/HEIF image.", status_code=400) from exc
-        finally:
-            Image.MAX_IMAGE_PIXELS = prev_pixels
 
     elif resolved_mime not in SUPPORTED_MEDIA_MIMES:
         raise ExtractionError(
@@ -174,30 +185,42 @@ def prepare_media_part(
             status_code=400,
         )
 
-    elif resolved_mime in _RESIZABLE_IMAGE_MIMES and max_image_dim > 0:
+    elif resolved_mime in _RESIZABLE_IMAGE_MIMES:
         try:
             pil_mod: Any = __import__("PIL", fromlist=("Image", "ImageOps"))
             Image, ImageOps = pil_mod.Image, pil_mod.ImageOps
-
-            prev_pixels = getattr(Image, "MAX_IMAGE_PIXELS", None)
-            Image.MAX_IMAGE_PIXELS = DEFAULT_MAX_IMAGE_PIXELS
+            _init_pil_pixel_limit(Image, max_pixels=DEFAULT_MAX_IMAGE_PIXELS)
+            bomb_err = getattr(Image, "DecompressionBombError", None)
             try:
                 with Image.open(BytesIO(file_bytes)) as img:
-                    transposed = ImageOps.exif_transpose(img)
-                    if max(transposed.size) > max_image_dim:
-                        transposed.thumbnail((max_image_dim, max_image_dim), _pil_lanczos(Image))
-                        buf = BytesIO()
-                        if resolved_mime == "image/png":
-                            transposed.save(buf, format="PNG", optimize=True)
-                        elif resolved_mime == "image/webp":
-                            transposed.save(buf, format="WEBP", quality=88)
-                        else:
-                            transposed.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
-                        prepared_bytes = buf.getvalue()
-            finally:
-                Image.MAX_IMAGE_PIXELS = prev_pixels
+                    w, h = img.size
+                    if max_pixels > 0 and (w * h) > max_pixels:
+                        raise ExtractionError(
+                            f"Image dimensions ({w}x{h}) exceed the {max_pixels:,} pixel limit.",
+                            status_code=400,
+                        )
+                    if max_image_dim > 0:
+                        transposed = ImageOps.exif_transpose(img)
+                        if max(transposed.size) > max_image_dim:
+                            transposed.thumbnail((max_image_dim, max_image_dim), _pil_lanczos(Image))
+                            buf = BytesIO()
+                            if resolved_mime == "image/png":
+                                transposed.save(buf, format="PNG", optimize=True)
+                            elif resolved_mime == "image/webp":
+                                transposed.save(buf, format="WEBP", quality=88)
+                            else:
+                                transposed.convert("RGB").save(buf, format="JPEG", quality=88, optimize=True)
+                            prepared_bytes = buf.getvalue()
+            except ExtractionError:
+                raise
+            except Exception as exc:
+                if bomb_err is not None and isinstance(exc, bomb_err):
+                    raise ExtractionError("Image exceeds the maximum pixel safety limit.", status_code=400) from exc
+                raise
         except ImportError:
             pass
+        except ExtractionError:
+            raise
         except Exception:
             logger.debug("Optional Pillow resize skipped for media payload.", exc_info=True)
 

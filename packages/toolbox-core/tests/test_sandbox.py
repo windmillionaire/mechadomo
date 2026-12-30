@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import os
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -14,6 +16,7 @@ from toolbox_core.sandbox import (
     normalize_usage,
     prepare_isolated_oauth_dir,
     summarize_tool_step,
+    write_private_env_file,
 )
 
 
@@ -202,3 +205,49 @@ def test_summarize_tool_step_and_normalize_usage() -> None:
         "output_tokens": 5,
         "cached_tokens": 3,
     }
+
+
+def test_write_private_env_file_atomic_0600_and_refuses_overwrite_or_symlink(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    open_calls: list[tuple[int, int]] = []
+    fchmod_calls: list[int] = []
+    real_open = os.open
+    real_fchmod = os.fchmod
+
+    def _spy_open(path: Any, flags: int, mode: int = 0o777, *args: Any, **kwargs: Any) -> int:
+        open_calls.append((flags, mode))
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    def _spy_fchmod(fd: int, mode: int) -> None:
+        fchmod_calls.append(mode)
+        real_fchmod(fd, mode)
+
+    monkeypatch.setattr("toolbox_core.sandbox.os.open", _spy_open)
+    monkeypatch.setattr("toolbox_core.sandbox.os.fchmod", _spy_fchmod)
+
+    env_path = tmp_path / "nested" / "proxy.env"
+    out = write_private_env_file(env_path, {"HTTPS_PROXY": "http://u:p@127.0.0.1:38101", "FOO": "bar"})
+    assert out == env_path
+    assert stat.S_IMODE(env_path.stat().st_mode) == 0o600
+    assert env_path.read_text(encoding="utf-8") == "HTTPS_PROXY=http://u:p@127.0.0.1:38101\nFOO=bar\n"
+
+    assert len(open_calls) == 1
+    flags, mode = open_calls[0]
+    assert (flags & (os.O_WRONLY | os.O_CREAT | os.O_EXCL)) == (os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    assert mode == 0o600
+    assert fchmod_calls == [0o600]
+
+    # Refuses existing file (O_EXCL)
+    with pytest.raises(FileExistsError):
+        write_private_env_file(env_path, {"A": "1"})
+
+    # Refuses pre-existing symlink
+    target_real = tmp_path / "victim.txt"
+    target_real.write_text("keep", encoding="utf-8")
+    link_path = tmp_path / "link.env"
+    link_path.symlink_to(target_real)
+    with pytest.raises(FileExistsError):
+        write_private_env_file(link_path, {"A": "1"})
+    assert target_real.read_text(encoding="utf-8") == "keep"

@@ -316,6 +316,32 @@ def _mount_target(spec: str) -> str:
     return ""
 
 
+def write_private_env_file(path: Path | str, env_map: Mapping[str, str]) -> Path:
+    """Atomically create a ``0o600`` Docker ``--env-file`` without a ``chmod`` TOCTOU window."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = os.open(target, flags, 0o600)
+    handle = None
+    try:
+        os.fchmod(fd, 0o600)
+        handle = os.fdopen(fd, "w", encoding="utf-8")
+        fd = -1
+        for key, value in env_map.items():
+            handle.write(f"{key}={value}\n")
+    except BaseException:
+        if handle is not None:
+            handle.close()
+        elif fd >= 0:
+            os.close(fd)
+        target.unlink(missing_ok=True)
+        raise
+    handle.close()
+    return target
+
+
 def resolve_egress_mode(egress_mode: str | None) -> str:
     mode = egress_mode if egress_mode is not None else os.environ.get("TOOLBOX_SANDBOX_EGRESS", "")
     return mode.strip().lower() or DEFAULT_SANDBOX_EGRESS

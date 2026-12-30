@@ -5,12 +5,16 @@ from __future__ import annotations
 import mimetypes
 import os
 import re
+import threading
+import weakref
 from collections.abc import Collection
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
-_HEIF_REGISTERED = False
+_PIL_LOCK = threading.Lock()
+_PIL_LIMIT_INITIALIZED: weakref.WeakSet[Any] = weakref.WeakSet()
+_HEIF_REGISTERED_MODS: weakref.WeakSet[Any] = weakref.WeakSet()
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 MAX_IMAGE_EDGE = 2400
@@ -51,14 +55,24 @@ class UploadError(ValueError):
     """Raised when an uploaded file fails validation or image decoding."""
 
 
-def _ensure_heif_registered() -> None:
-    global _HEIF_REGISTERED
-    if _HEIF_REGISTERED:
-        return
-    pillow_heif: Any = __import__("pillow_heif")
+def _init_pil_pixel_limit(image_mod: Any, *, max_pixels: int = MAX_IMAGE_PIXELS) -> None:
+    """Idempotently configure ``PIL.Image.MAX_IMAGE_PIXELS`` once under a lock."""
+    with _PIL_LOCK:
+        if image_mod in _PIL_LIMIT_INITIALIZED:
+            return
+        current = getattr(image_mod, "MAX_IMAGE_PIXELS", None)
+        if current is None or (isinstance(current, int) and current > max_pixels):
+            image_mod.MAX_IMAGE_PIXELS = max_pixels
+        _PIL_LIMIT_INITIALIZED.add(image_mod)
 
-    pillow_heif.register_heif_opener()
-    _HEIF_REGISTERED = True
+
+def _ensure_heif_registered() -> None:
+    pillow_heif: Any = __import__("pillow_heif")
+    with _PIL_LOCK:
+        if pillow_heif in _HEIF_REGISTERED_MODS:
+            return
+        pillow_heif.register_heif_opener()
+        _HEIF_REGISTERED_MODS.add(pillow_heif)
 
 
 def sanitize_filename(
@@ -103,10 +117,15 @@ def process_image_bytes(
                 "Please upload PNG, JPEG, WebP, GIF, or PDF."
             ) from exc
 
-    prev_limit = getattr(Image, "MAX_IMAGE_PIXELS", None)
-    Image.MAX_IMAGE_PIXELS = max_pixels
+    _init_pil_pixel_limit(Image)
+    bomb_err = getattr(Image, "DecompressionBombError", None)
     try:
         with Image.open(BytesIO(raw)) as img:
+            w, h = img.size
+            if max_pixels > 0 and (w * h) > max_pixels:
+                raise UploadError(
+                    f"Image dimensions ({w}x{h}) exceed the {max_pixels:,} pixel limit."
+                )
             img = ImageOps.exif_transpose(img)
             w, h = img.size
             needs_resize = max_edge > 0 and max(w, h) > max_edge
@@ -130,8 +149,12 @@ def process_image_bytes(
                 buf = BytesIO()
                 img.save(buf, format="WEBP", quality=88)
                 return buf.getvalue(), ".webp", "image/webp"
-    finally:
-        Image.MAX_IMAGE_PIXELS = prev_limit
+    except UploadError:
+        raise
+    except Exception as exc:
+        if bomb_err is not None and isinstance(exc, bomb_err):
+            raise UploadError("Image exceeds the maximum pixel safety limit.") from exc
+        raise
 
     mime = mimetypes.guess_type(f"x{ext}")[0] or "application/octet-stream"
     return raw, ext, mime

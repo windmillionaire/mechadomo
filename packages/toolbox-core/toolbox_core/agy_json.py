@@ -20,6 +20,7 @@ from toolbox_core.sandbox import (
     normalize_usage,
     prepare_isolated_oauth_dir,
     resolve_egress_mode,
+    write_private_env_file,
 )
 
 logger = logging.getLogger("toolbox_core.agy_json")
@@ -109,10 +110,7 @@ def _run_sandbox(cmd: list[str], timeout: int, proxy_env: Path | None) -> subpro
     async def run_with_proxy() -> subprocess.CompletedProcess[str]:
         async with SandboxEgressProxy.for_sandbox() as proxy:
             # The private file is outside the mounts and keeps per-call credentials out of argv.
-            with proxy_env.open("x", encoding="utf-8") as handle:
-                proxy_env.chmod(0o600)
-                for key, value in proxy_environment(proxy.proxy_url).items():
-                    handle.write(f"{key}={value}\n")
+            write_private_env_file(proxy_env, proxy_environment(proxy.proxy_url))
             # Keep the loop free to serve CONNECT requests while Docker runs.
             return await asyncio.to_thread(run)
 

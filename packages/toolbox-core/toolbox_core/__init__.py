@@ -128,7 +128,9 @@ from toolbox_core.proposals import (
 from toolbox_core.runtime import (
     detect_git_release,
     init_sentry,
+    run_dual_uvicorn,
     run_uvicorn,
+    serve_uvicorn_servers,
 )
 from toolbox_core.sandbox import (
     KEEP_AWAKE_LABEL,
@@ -139,6 +141,7 @@ from toolbox_core.sandbox import (
     normalize_usage,
     prepare_isolated_oauth_dir,
     summarize_tool_step,
+    write_private_env_file,
 )
 from toolbox_core.sqlite import (
     DEFAULT_BUSY_TIMEOUT_MS,
@@ -328,7 +331,9 @@ __all__ = [
     # runtime
     "detect_git_release",
     "init_sentry",
+    "run_dual_uvicorn",
     "run_uvicorn",
+    "serve_uvicorn_servers",
     # sandbox
     "KEEP_AWAKE_LABEL",
     "SANDBOX_BIN_CONTAINER_PATH",
@@ -338,6 +343,7 @@ __all__ = [
     "normalize_usage",
     "prepare_isolated_oauth_dir",
     "summarize_tool_step",
+    "write_private_env_file",
     # sqlite
     "DEFAULT_BUSY_TIMEOUT_MS",
     "DEFAULT_SQLITE_TIMEOUT",

@@ -162,3 +162,68 @@ def test_one_shot_restricted_proxy_connect_and_cleanup(
     assert len(env_files) == 1 and not env_files[0].exists()
     with pytest.raises(OSError):
         socket.create_connection(addresses[0], timeout=1)
+
+
+def test_agy_json_proxy_env_created_atomically_with_os_open_0600(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import os
+
+    admin = tmp_path / "admin"
+    admin.mkdir()
+    (admin / "oauth_creds.json").write_text("{}")
+    monkeypatch.setenv("TOOLBOX_SANDBOX_EGRESS", "restricted")
+    monkeypatch.setenv("TOOLBOX_EGRESS_PROXY_BIND", "127.0.0.1")
+
+    observed_opens: list[tuple[str, int, int]] = []
+    observed_fchmods: list[int] = []
+    real_open = os.open
+    real_fchmod = os.fchmod
+
+    def _spy_open(path: Any, flags: int, mode: int = 0o777, *args: Any, **kwargs: Any) -> int:
+        observed_opens.append((str(path), flags, mode))
+        return real_open(path, flags, mode, *args, **kwargs)
+
+    def _spy_fchmod(fd: int, mode: int) -> None:
+        observed_fchmods.append(mode)
+        real_fchmod(fd, mode)
+
+    def _forbid_path_chmod(self: Path, mode: int, *, follow_symlinks: bool = True) -> None:
+        if self.name == "proxy.env":
+            raise AssertionError("proxy.env must use atomic os.open+os.fchmod, not Path.chmod")
+
+    def _fake_docker(cmd: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        if cmd[:3] == ["docker", "rm", "-f"]:
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        env_path = Path(cmd[cmd.index("--env-file") + 1])
+        assert env_path.stat().st_mode & 0o777 == 0o600
+        stdout = json.dumps({"event": "result", "result": {"response": '{"ok": true}', "status": "OK"}})
+        return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+    monkeypatch.setattr("toolbox_core.sandbox.os.open", _spy_open)
+    monkeypatch.setattr("toolbox_core.sandbox.os.fchmod", _spy_fchmod)
+    monkeypatch.setattr(Path, "chmod", _forbid_path_chmod)
+    monkeypatch.setattr("toolbox_core.agy_json.subprocess.run", _fake_docker)
+
+    parsed, _, _ = call_agy_json(
+        app_key="sample",
+        users_dir=tmp_path / "users",
+        admin_gemini_dir=admin,
+        admin_auth_mode="antigravity",
+        agent_image="sample",
+        sandbox_network="open-test",
+        user_id="member",
+        model="gemini-helium",
+        system_instruction="sys",
+        user_prompt="user",
+        response_schema={"type": "OBJECT"},
+        timeout=5,
+    )
+    assert parsed == {"ok": True}
+    proxy_opens = [(p, f, m) for (p, f, m) in observed_opens if p.endswith("proxy.env")]
+    assert len(proxy_opens) == 1
+    _, flags, mode = proxy_opens[0]
+    assert (flags & (os.O_WRONLY | os.O_CREAT | os.O_EXCL)) == (os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+    assert mode == 0o600
+    assert 0o600 in observed_fchmods

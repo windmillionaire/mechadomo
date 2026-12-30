@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import atexit
 import csv
 import json
 import logging
 import threading
+import time
+import weakref
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_futures
 from email.parser import BytesParser
 from email.policy import default as email_default_policy
 from pathlib import Path
@@ -55,7 +60,18 @@ def get_extractor(request: Request) -> Any:
 
 
 def get_push(request: Request) -> Any:
-    return request.app.state.push_client
+    push = request.app.state.push_client
+    dispatcher = getattr(request.app.state, "push_dispatcher", None)
+    if dispatcher is not None and push is not None:
+        bind_push_dispatcher(push, dispatcher)
+    return push
+
+
+def get_push_dispatcher(request: Request) -> PushBackgroundDispatcher:
+    dispatcher = getattr(request.app.state, "push_dispatcher", None)
+    if isinstance(dispatcher, PushBackgroundDispatcher):
+        return dispatcher
+    return _DEFAULT_PUSH_DISPATCHER
 
 
 def get_signer(request: Request) -> TokenSigner:
@@ -277,14 +293,207 @@ def sse_event(payload: dict[str, Any]) -> str:
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
 
-def fire_push_mark_done(push: Any, uid: str, slot: str, local_date: str) -> None:
-    if not push.configured:
-        return
-    threading.Thread(
-        target=push.mark_done_safe,
-        kwargs={"user_id": uid, "slot": slot, "local_date": local_date[:10]},
-        daemon=True,
-    ).start()
+class PushBackgroundDispatcher:
+    """Bounded, coalescing background executor for fire-and-forget Web Push syncs."""
+
+    def __init__(self, *, max_workers: int = 2) -> None:
+        self._max_workers = max(1, int(max_workers))
+        self._lock = threading.Lock()
+        self._executor: ThreadPoolExecutor | None = None
+        self._closed = False
+        self._summary_jobs: dict[tuple[str, str], dict[str, Any]] = {}
+        self._pending_futures: set[Future[Any]] = set()
+
+    @property
+    def max_workers(self) -> int:
+        return self._max_workers
+
+    @property
+    def is_shutdown(self) -> bool:
+        with self._lock:
+            return self._closed
+
+    def _ensure_executor_locked(self) -> ThreadPoolExecutor | None:
+        if self._closed:
+            return None
+        if self._executor is None:
+            self._executor = ThreadPoolExecutor(
+                max_workers=self._max_workers,
+                thread_name_prefix="health-push",
+            )
+        return self._executor
+
+    def _on_future_done(self, fut: Future[Any]) -> None:
+        with self._lock:
+            self._pending_futures.discard(fut)
+
+    def reopen(self) -> None:
+        """Allow reuse if an app lifespan starts again after shutdown."""
+        with self._lock:
+            if self._closed:
+                self._closed = False
+                self._executor = None
+
+    def submit_mark_done(self, push: Any, uid: str, slot: str, local_date: str) -> bool:
+        if not getattr(push, "configured", False):
+            return False
+        day = str(local_date)[:10]
+
+        def _task() -> None:
+            try:
+                push.mark_done_safe(user_id=uid, slot=slot, local_date=day)
+            except Exception as exc:
+                logger.debug("Push mark-done ping skipped (%s): %s", slot, exc)
+
+        with self._lock:
+            executor = self._ensure_executor_locked()
+            if executor is None:
+                return False
+            try:
+                fut = executor.submit(_task)
+            except RuntimeError:
+                return False
+            self._pending_futures.add(fut)
+        fut.add_done_callback(self._on_future_done)
+        return True
+
+    def submit_daily_summary(self, db: Database, push: Any, uid: str, tz_name: str) -> bool:
+        updater = getattr(push, "update_daily_summary_safe", None)
+        if not getattr(push, "configured", False) or not callable(updater):
+            return False
+        if not db.list_push_subscriptions(uid):
+            return False
+
+        local_date = now_in_tz(tz_name).date().isoformat()
+        key = (uid, local_date)
+
+        with self._lock:
+            if self._closed:
+                return False
+            existing = self._summary_jobs.get(key)
+            if existing is not None:
+                existing["args"] = (db, push, tz_name)
+                if existing["state"] == "running":
+                    existing["rerun"] = True
+                return True
+            executor = self._ensure_executor_locked()
+            if executor is None:
+                return False
+            self._summary_jobs[key] = {
+                "state": "queued",
+                "rerun": False,
+                "args": (db, push, tz_name),
+            }
+            try:
+                fut = executor.submit(self._run_daily_summary, key)
+            except RuntimeError:
+                self._summary_jobs.pop(key, None)
+                return False
+            self._pending_futures.add(fut)
+        fut.add_done_callback(self._on_future_done)
+        return True
+
+    def _run_daily_summary(self, key: tuple[str, str]) -> None:
+        uid = key[0]
+        while True:
+            with self._lock:
+                job = self._summary_jobs.get(key)
+                if job is None:
+                    return
+                job["state"] = "running"
+                job["rerun"] = False
+                cur_db, cur_push, cur_tz = job["args"]
+
+            try:
+                updater = getattr(cur_push, "update_daily_summary_safe", None)
+                if getattr(cur_push, "configured", False) and callable(updater):
+                    today_s, rundown = compute_live_evening_rundown(cur_db, uid, cur_tz)
+                    updater(
+                        user_id=uid,
+                        slot="evening",
+                        local_date=today_s,
+                        title="Evening Health Check-In",
+                        body=rundown,
+                    )
+            except Exception as exc:
+                logger.debug("Push daily-summary computation skipped: %s", exc)
+
+            with self._lock:
+                job = self._summary_jobs.get(key)
+                if job is None or not job["rerun"] or self._closed:
+                    self._summary_jobs.pop(key, None)
+                    return
+
+    def flush(self, *, timeout: float | None = 5.0) -> None:
+        """Wait for currently pending background push jobs to finish."""
+        deadline = None if timeout is None else (time.monotonic() + timeout)
+        while True:
+            with self._lock:
+                pending = list(self._pending_futures)
+            if not pending:
+                return
+            remaining = None if deadline is None else max(0.0, deadline - time.monotonic())
+            wait_futures(pending, timeout=remaining)
+            if deadline is not None and time.monotonic() >= deadline:
+                return
+
+    def shutdown(self, *, wait: bool = True, timeout: float = 5.0) -> None:
+        """Stop accepting new jobs and shut down the bounded thread pool cleanly."""
+        with self._lock:
+            self._closed = True
+            for job in self._summary_jobs.values():
+                job["rerun"] = False
+            executor = self._executor
+            self._executor = None
+            pending = list(self._pending_futures)
+        if executor is None:
+            return
+        if wait and pending:
+            wait_futures(pending, timeout=max(0.0, timeout))
+        still_running = any(not f.done() for f in pending)
+        executor.shutdown(wait=wait and not still_running, cancel_futures=still_running or not wait)
+
+
+_PUSH_DISPATCHER_REGISTRY_LOCK = threading.Lock()
+_PUSH_CLIENT_DISPATCHERS: weakref.WeakKeyDictionary[Any, PushBackgroundDispatcher] = weakref.WeakKeyDictionary()
+_DEFAULT_PUSH_DISPATCHER = PushBackgroundDispatcher(max_workers=2)
+atexit.register(_DEFAULT_PUSH_DISPATCHER.shutdown, wait=False)
+
+
+def bind_push_dispatcher(push: Any, dispatcher: PushBackgroundDispatcher) -> None:
+    """Associate a push client instance with an app-scoped ``PushBackgroundDispatcher``."""
+    try:
+        with _PUSH_DISPATCHER_REGISTRY_LOCK:
+            _PUSH_CLIENT_DISPATCHERS[push] = dispatcher
+    except TypeError:
+        pass
+
+
+def resolve_push_dispatcher(
+    push: Any,
+    dispatcher: PushBackgroundDispatcher | None = None,
+) -> PushBackgroundDispatcher:
+    if dispatcher is not None:
+        return dispatcher
+    try:
+        with _PUSH_DISPATCHER_REGISTRY_LOCK:
+            bound = _PUSH_CLIENT_DISPATCHERS.get(push)
+            if bound is not None:
+                return bound
+    except TypeError:
+        pass
+    return _DEFAULT_PUSH_DISPATCHER
+
+
+def fire_push_mark_done(
+    push: Any,
+    uid: str,
+    slot: str,
+    local_date: str,
+    *,
+    dispatcher: PushBackgroundDispatcher | None = None,
+) -> None:
+    resolve_push_dispatcher(push, dispatcher).submit_mark_done(push, uid, slot, local_date)
 
 
 def compute_live_evening_rundown(db: Database, uid: str, tz_name: str) -> tuple[str, str]:
@@ -312,27 +521,15 @@ def compute_live_evening_rundown(db: Database, uid: str, tz_name: str) -> tuple[
     return today_s, build_evening_push_rundown(dash)
 
 
-def fire_push_daily_summary(db: Database, push: Any, uid: str, tz_name: str) -> None:
-    updater = getattr(push, "update_daily_summary_safe", None)
-    if not push.configured or not callable(updater):
-        return
-    if not db.list_push_subscriptions(uid):
-        return
-
-    def _worker() -> None:
-        try:
-            today_s, rundown = compute_live_evening_rundown(db, uid, tz_name)
-            updater(
-                user_id=uid,
-                slot="evening",
-                local_date=today_s,
-                title="Evening Health Check-In",
-                body=rundown,
-            )
-        except Exception as exc:
-            logger.debug("Push daily-summary computation skipped: %s", exc)
-
-    threading.Thread(target=_worker, daemon=True).start()
+def fire_push_daily_summary(
+    db: Database,
+    push: Any,
+    uid: str,
+    tz_name: str,
+    *,
+    dispatcher: PushBackgroundDispatcher | None = None,
+) -> None:
+    resolve_push_dispatcher(push, dispatcher).submit_daily_summary(db, push, uid, tz_name)
 
 
 def export_user_workspace(

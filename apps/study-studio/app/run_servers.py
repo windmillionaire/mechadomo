@@ -1,17 +1,14 @@
 from __future__ import annotations
 
-import asyncio
 import os
-
-import uvicorn
 
 from app.artifact_server import create_artifact_app
 from app.config import load_settings
 from app.main import create_studio_app
-from toolbox_core.runtime import init_sentry
+from toolbox_core.runtime import init_sentry, run_dual_uvicorn
 
 
-async def main() -> None:
+def main() -> None:
     settings = load_settings()
     settings.validate_runtime()
 
@@ -27,30 +24,18 @@ async def main() -> None:
         release=settings.sentry_release,
     )
 
-    studio_server = uvicorn.Server(
-        uvicorn.Config(
-            create_studio_app(settings),
-            host="127.0.0.1",
-            port=settings.port,
-            log_level="info",
-            proxy_headers=True,
-            forwarded_allow_ips="127.0.0.1",
-            timeout_graceful_shutdown=3,
-        )
+    run_dual_uvicorn(
+        create_studio_app(settings),
+        create_artifact_app(settings),
+        primary_port=settings.port,
+        secondary_port=settings.artifact_port,
+        host="127.0.0.1",
+        graceful_shutdown=3,
+        log_level="info",
+        proxy_headers=True,
+        forwarded_allow_ips="127.0.0.1",
     )
-    artifact_server = uvicorn.Server(
-        uvicorn.Config(
-            create_artifact_app(settings),
-            host="127.0.0.1",
-            port=settings.artifact_port,
-            log_level="info",
-            proxy_headers=True,
-            forwarded_allow_ips="127.0.0.1",
-            timeout_graceful_shutdown=3,
-        )
-    )
-    await asyncio.gather(studio_server.serve(), artifact_server.serve())
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    main()

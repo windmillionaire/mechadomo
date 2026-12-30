@@ -198,7 +198,9 @@ async def trip_events_stream(
                     break
                 # Periodically re-verify allowlist & trip access without touching idle timer
                 role = cfg.role_for_email(user["email"])
-                if not role or not db.user_can_access_trip(trip_id, email=user["email"], role=role):
+                if not role or not await asyncio.to_thread(
+                    db.user_can_access_trip, trip_id, email=user["email"], role=role
+                ):
                     yield sse_event("access_revoked", {"reason": "Access removed"})
                     break
                 try:

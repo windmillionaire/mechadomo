@@ -641,3 +641,112 @@ def test_evening_push_rundown_formatter_and_sw_self_heal(tmp_path: Path) -> None
     assert "onPushSubscriptionChange" in sw_js
     assert "subscribeFreshPushEndpoint" in app_js
     assert "subIdForEndpoint" in app_js
+
+
+def test_push_background_dispatcher_bounds_workers_coalesces_and_shuts_down(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    import threading
+    import time
+
+    from app.db import Database
+    from app.routes import deps
+
+    db = Database(make_settings(tmp_path).db_path)
+    user = db.upsert_user(email="admin@example.com", name="Admin", picture="", role="admin")
+    uid = user["id"]
+    db.upsert_push_subscription(
+        uid,
+        sub_id="sub_coalesce_1",
+        endpoint="https://fcm.googleapis.com/fcm/send/coalesce-1",
+        p256dh="BTestKey",
+        auth="TestAuth",
+        device_label="Phone",
+    )
+
+    fake_push = FakePushClient(configured=True)
+    dispatcher = deps.PushBackgroundDispatcher(max_workers=2)
+
+    first_started = threading.Event()
+    release_first = threading.Event()
+    compute_calls = 0
+    compute_lock = threading.Lock()
+
+    def _fake_compute(_db: Any, _uid: str, _tz: str) -> tuple[str, str]:
+        nonlocal compute_calls
+        with compute_lock:
+            compute_calls += 1
+            call_num = compute_calls
+        if call_num == 1:
+            first_started.set()
+            release_first.wait(timeout=3.0)
+        return "2026-12-24", f"Rundown pass #{call_num}"
+
+    monkeypatch.setattr(deps, "compute_live_evening_rundown", _fake_compute)
+
+    # First call starts running and pauses on the barrier; 7 more rapid calls for the same (uid, date)
+    # must coalesce into at most ONE follow-up run instead of 7 extra dashboard queries.
+    deps.fire_push_daily_summary(db, fake_push, uid, "UTC", dispatcher=dispatcher)
+    assert first_started.wait(timeout=2.0)
+    for _ in range(7):
+        deps.fire_push_daily_summary(db, fake_push, uid, "UTC", dispatcher=dispatcher)
+    release_first.set()
+    dispatcher.flush(timeout=3.0)
+
+    assert compute_calls == 2
+    assert len(fake_push.daily_summaries) == 2
+    assert fake_push.daily_summaries[-1]["body"] == "Rundown pass #2"
+
+    # Verify bounded concurrency: max concurrent mark_done workers never exceeds max_workers=2.
+    active = 0
+    peak_active = 0
+    active_lock = threading.Lock()
+    orig_mark_done = fake_push.mark_done_safe
+
+    def _tracked_mark_done(**kwargs: Any) -> bool:
+        nonlocal active, peak_active
+        with active_lock:
+            active += 1
+            peak_active = max(peak_active, active)
+        try:
+            time.sleep(0.03)
+            return orig_mark_done(**kwargs)
+        finally:
+            with active_lock:
+                active -= 1
+
+    monkeypatch.setattr(fake_push, "mark_done_safe", _tracked_mark_done)
+    for i in range(8):
+        deps.fire_push_mark_done(fake_push, uid, "evening", f"2026-12-{10 + i:02d}", dispatcher=dispatcher)
+
+    dispatcher.shutdown(wait=True)
+    assert dispatcher.is_shutdown is True
+    assert peak_active <= 2
+    assert len(fake_push.marked_done) == 8
+
+    # After shutdown, further submissions are safely ignored.
+    deps.fire_push_mark_done(fake_push, uid, "morning", "2026-12-25", dispatcher=dispatcher)
+    assert len(fake_push.marked_done) == 8
+
+
+def test_health_app_lifespan_shuts_down_push_dispatcher_cleanly(tmp_path: Path) -> None:
+    fake_push = FakePushClient(configured=True)
+    app = create_health_app(make_settings(tmp_path), runner=FakeRunner(), push_client=fake_push)
+    dispatcher = app.state.push_dispatcher
+    assert dispatcher.max_workers == 2
+    assert dispatcher.is_shutdown is False
+
+    with TestClient(app) as client:
+        _login(client)
+        r = client.post(
+            "/api/vitals",
+            headers={"X-Timezone": "America/Los_Angeles"},
+            json={"vital_type": "checkin", "energy": 4, "local_date": "2026-12-24"},
+        )
+        assert r.status_code == 200
+        assert dispatcher.is_shutdown is False
+
+    # Lifespan shutdown waits for pending mark_done task and closes the bounded executor.
+    assert dispatcher.is_shutdown is True
+    assert any(item["slot"] == "evening" and item["local_date"] == "2026-12-24" for item in fake_push.marked_done)

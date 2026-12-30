@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +20,8 @@ from app.routes import ALL_ROUTERS
 from app.routes.deps import (
     SESSION_COOKIE,
     SESSION_MAX_AGE,
+    PushBackgroundDispatcher,
+    bind_push_dispatcher,
     public_config_payload,
     touch_app_activity,
 )
@@ -48,13 +53,25 @@ def create_health_app(
         max_age_seconds=SESSION_MAX_AGE,
     )
 
-    app = FastAPI(title="Health Tracker", docs_url=None, redoc_url=None)
+    push_dispatcher = PushBackgroundDispatcher(max_workers=2)
+    bind_push_dispatcher(push, push_dispatcher)
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI) -> AsyncGenerator[None, None]:
+        push_dispatcher.reopen()
+        try:
+            yield
+        finally:
+            await asyncio.to_thread(push_dispatcher.shutdown, wait=True)
+
+    app = FastAPI(title="Health Tracker", docs_url=None, redoc_url=None, lifespan=_lifespan)
     app.state.settings = cfg
     app.state.db = db
     app.state.runner = agy
     app.state.proposal_registry = proposal_registry
     app.state.med_extractor = extractor
     app.state.push_client = push
+    app.state.push_dispatcher = push_dispatcher
     app.state.signer = signer
 
     install_origin_csrf_middleware(

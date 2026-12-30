@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
+import signal
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -108,3 +111,81 @@ def run_uvicorn(
         forwarded_allow_ips=forwarded_allow_ips,
         timeout_graceful_shutdown=int(graceful_shutdown),
     )
+
+
+class _CoordinatedUvicornServer(uvicorn.Server):
+    """Uvicorn server whose signal handling is delegated to ``serve_uvicorn_servers``."""
+
+    def install_signal_handlers(self) -> None:
+        return None
+
+
+async def serve_uvicorn_servers(configs: Sequence[uvicorn.Config]) -> None:
+    """Run multiple Uvicorn servers on one event loop with one shared SIGINT/SIGTERM handler."""
+    servers = [_CoordinatedUvicornServer(cfg) for cfg in configs]
+    if not servers:
+        return
+
+    loop = asyncio.get_running_loop()
+    signaled = False
+
+    def _handle_exit_signal() -> None:
+        nonlocal signaled
+        for srv in servers:
+            if signaled:
+                srv.force_exit = True
+            else:
+                srv.should_exit = True
+        signaled = True
+
+    installed_signals: list[signal.Signals] = []
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _handle_exit_signal)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError):
+            pass
+
+    try:
+        await asyncio.gather(*(srv.serve() for srv in servers))
+    finally:
+        for srv in servers:
+            srv.should_exit = True
+        for sig in installed_signals:
+            loop.remove_signal_handler(sig)
+
+
+def run_dual_uvicorn(
+    primary_app: Any,
+    secondary_app: Any,
+    *,
+    primary_port: int,
+    secondary_port: int,
+    host: str = "127.0.0.1",
+    graceful_shutdown: int = 3,
+    log_level: str = "info",
+    proxy_headers: bool = True,
+    forwarded_allow_ips: str = "127.0.0.1",
+) -> None:
+    """Run two ASGI apps on one event loop with coordinated SIGINT/SIGTERM shutdown."""
+    configs = [
+        uvicorn.Config(
+            primary_app,
+            host=host,
+            port=int(primary_port),
+            log_level=log_level,
+            proxy_headers=proxy_headers,
+            forwarded_allow_ips=forwarded_allow_ips,
+            timeout_graceful_shutdown=int(graceful_shutdown),
+        ),
+        uvicorn.Config(
+            secondary_app,
+            host=host,
+            port=int(secondary_port),
+            log_level=log_level,
+            proxy_headers=proxy_headers,
+            forwarded_allow_ips=forwarded_allow_ips,
+            timeout_graceful_shutdown=int(graceful_shutdown),
+        ),
+    ]
+    asyncio.run(serve_uvicorn_servers(configs))
