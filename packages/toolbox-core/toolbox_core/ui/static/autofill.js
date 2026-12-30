@@ -4,13 +4,59 @@ import { closeDialog, openDialog } from "./dialog.js";
 import { tbIcon } from "./icons.js";
 import { focusIfFinePointer, swapPanel } from "./motion.js";
 
+/**
+ * @typedef {object} AutofillBuildRequestContext
+ * @property {string} text
+ * @property {File | null} file
+ * @property {AbortSignal} signal
+ */
+
+/**
+ * @typedef {object} AutofillExtractResultContext
+ * @property {typeof flashAutofilled} flashAutofilled
+ * @property {(message: string, opts?: { tone?: string }) => void} setStatus
+ * @property {HTMLDialogElement} dialog
+ */
+
+/**
+ * @typedef {object} AttachAutofillPaneOptions
+ * @property {string} [endpoint]
+ * @property {"autofill" | "manual" | string} [mode]
+ * @property {((data: Record<string, any>, ctx: AutofillExtractResultContext) => Promise<HTMLElement[] | void> | HTMLElement[] | void) | null} [onExtracted]
+ * @property {((err: unknown) => void) | null} [onError]
+ * @property {((ctx: AutofillBuildRequestContext) => RequestInit) | null} [buildRequest]
+ * @property {string} [extractFieldSelector]
+ */
+
+/**
+ * @typedef {object} AutofillOpenOptions
+ * @property {"autofill" | "manual" | string} [mode]
+ */
+
+/**
+ * @typedef {object} AutofillPaneController
+ * @property {(nextMode: "autofill" | "manual" | string, opts?: { animate?: boolean }) => void} setMode
+ * @property {() => Promise<void>} [runExtract]
+ * @property {(message: string, opts?: { tone?: string }) => void} [setStatus]
+ * @property {() => void} clearAttachment
+ * @property {(opts?: AutofillOpenOptions) => void} open
+ * @property {() => void} close
+ * @property {() => void} reset
+ * @property {() => void} destroy
+ */
+
 export const AUTOFILL_ACCEPT =
   "image/png,image/jpeg,image/webp,image/gif,image/heic,image/heif,application/pdf,.png,.jpg,.jpeg,.webp,.gif,.heic,.heif,.pdf";
 
 const ACCEPTED_EXT_RE = /\.(png|jpe?g|webp|gif|heic|heif|pdf)$/i;
 const ACCEPTED_MIME_PREFIXES = ["image/", "application/pdf"];
 
-/** Apply mandatory Toolbox autofill-suppression attributes to inputs, textareas, or forms. */
+/**
+ * Apply mandatory Toolbox autofill-suppression attributes to inputs, textareas, or forms.
+ * @template {Element | null | undefined} T
+ * @param {T} el
+ * @returns {T}
+ */
 export function disableAutofill(el) {
   if (!el) return el;
   const tag = String(el.tagName || "").toUpperCase();
@@ -30,9 +76,18 @@ export function disableAutofill(el) {
 
 export const applyAutofillGuards = disableAutofill;
 
-/** Briefly flash newly autofilled form controls so the user sees what AI populated. */
+/**
+ * Briefly flash newly autofilled form controls so the user sees what AI populated.
+ * @param {Element | readonly (Element | null | undefined)[] | null | undefined} elements
+ * @returns {void}
+ */
 export function flashAutofilled(elements) {
-  const list = (Array.isArray(elements) ? elements : [elements]).filter((el) => el && el.classList);
+  const rawList = Array.isArray(elements) ? elements : [elements];
+  /** @type {Element[]} */
+  const list = [];
+  for (const el of rawList) {
+    if (el && el.classList) list.push(el);
+  }
   if (list.length === 0) return;
   for (const el of list) {
     el.classList.remove("tb-autofilled");
@@ -54,6 +109,10 @@ export function flashAutofilled(elements) {
   }
 }
 
+/**
+ * @param {File | null | undefined} file
+ * @returns {boolean}
+ */
 function isAcceptedFile(file) {
   if (!file) return false;
   const mime = String(file.type || "").toLowerCase();
@@ -67,6 +126,10 @@ function isAcceptedFile(file) {
  * - Accepts pasted text/URL + clipboard screenshot/photo/PDF + drag-and-drop + file picker.
  * - Uses AbortController (cancels on re-submit or dialog close).
  * - Populates Manual fields, flashes them, announces status, and hands off to Manual for review.
+ *
+ * @param {HTMLDialogElement | null | undefined} dialog
+ * @param {AttachAutofillPaneOptions} [options]
+ * @returns {AutofillPaneController}
  */
 export function attachAutofillPane(
   dialog,
@@ -90,20 +153,40 @@ export function attachAutofillPane(
     };
   }
 
+  const dlg = dialog;
+
   let currentMode = mode === "manual" ? "manual" : "autofill";
+  /** @type {File | null} */
   let attachedFile = null;
+  /** @type {AbortController | null} */
   let activeAbort = null;
 
-  const segButtons = () => Array.from(dialog.querySelectorAll("[data-autofill-mode]"));
-  const panes = () => Array.from(dialog.querySelectorAll("[data-pane]"));
-  const paneActions = () => Array.from(dialog.querySelectorAll("[data-pane-action]"));
-  const textInput = () => dialog.querySelector("[data-autofill-text]");
-  const fileInput = () => dialog.querySelector("[data-autofill-file]");
-  const dropzone = () => dialog.querySelector(".autofill-dropzone, .tb-dropzone");
-  const chipSlot = () => dialog.querySelector("[data-autofill-chip-slot]");
-  const statusEl = () => dialog.querySelector("[data-autofill-status]");
-  const extractBtn = () => dialog.querySelector("[data-autofill-submit]");
+  const segButtons = () =>
+    /** @type {HTMLElement[]} */ (Array.from(dlg.querySelectorAll("[data-autofill-mode]")));
+  const panes = () =>
+    /** @type {HTMLElement[]} */ (Array.from(dlg.querySelectorAll("[data-pane]")));
+  const paneActions = () =>
+    /** @type {HTMLElement[]} */ (Array.from(dlg.querySelectorAll("[data-pane-action]")));
+  const textInput = () =>
+    /** @type {HTMLTextAreaElement | HTMLInputElement | null} */ (
+      dlg.querySelector("[data-autofill-text]")
+    );
+  const fileInput = () =>
+    /** @type {HTMLInputElement | null} */ (dlg.querySelector("[data-autofill-file]"));
+  const dropzone = () =>
+    /** @type {HTMLElement | null} */ (dlg.querySelector(".autofill-dropzone, .tb-dropzone"));
+  const chipSlot = () =>
+    /** @type {HTMLElement | null} */ (dlg.querySelector("[data-autofill-chip-slot]"));
+  const statusEl = () =>
+    /** @type {HTMLElement | null} */ (dlg.querySelector("[data-autofill-status]"));
+  const extractBtn = () =>
+    /** @type {HTMLElement | null} */ (dlg.querySelector("[data-autofill-submit]"));
 
+  /**
+   * @param {string} message
+   * @param {{ tone?: string }} [opts]
+   * @returns {void}
+   */
   function setStatus(message, { tone = "ok" } = {}) {
     const el = statusEl();
     if (!el) return;
@@ -117,6 +200,7 @@ export function attachAutofillPane(
     el.hidden = false;
   }
 
+  /** @returns {void} */
   function renderChip() {
     const slot = chipSlot();
     if (!slot) return;
@@ -144,6 +228,10 @@ export function attachAutofillPane(
     slot.hidden = false;
   }
 
+  /**
+   * @param {File | null | undefined} file
+   * @returns {void}
+   */
   function setAttachment(file) {
     if (!file) return;
     if (!isAcceptedFile(file)) {
@@ -155,6 +243,7 @@ export function attachAutofillPane(
     setStatus("");
   }
 
+  /** @returns {void} */
   function clearAttachment() {
     attachedFile = null;
     const fi = fileInput();
@@ -162,6 +251,11 @@ export function attachAutofillPane(
     renderChip();
   }
 
+  /**
+   * @param {string} nextMode
+   * @param {{ animate?: boolean }} [opts]
+   * @returns {void}
+   */
   function setMode(nextMode, { animate = true } = {}) {
     currentMode = nextMode === "manual" ? "manual" : "autofill";
     const apply = () => {
@@ -179,10 +273,13 @@ export function attachAutofillPane(
       apply();
       return;
     }
-    const body = dialog.querySelector(".tb-dialog-body, .modal-body") || dialog;
+    const body = /** @type {HTMLElement} */ (
+      dlg.querySelector(".tb-dialog-body, .modal-body") || dlg
+    );
     swapPanel(body, apply, { lockHeight: true });
   }
 
+  /** @returns {Promise<void>} */
   async function runExtract() {
     const rawText = String(textInput()?.value || "").trim();
     if (!rawText && !attachedFile) {
@@ -207,6 +304,7 @@ export function attachAutofillPane(
     setStatus("");
 
     try {
+      /** @type {RequestInit} */
       let fetchOpts;
       if (typeof buildRequest === "function") {
         fetchOpts = buildRequest({ text: rawText, file: attachedFile, signal: activeAbort.signal });
@@ -231,24 +329,27 @@ export function attachAutofillPane(
       }
 
       const resp = await fetch(endpoint, fetchOpts);
+      /** @type {Record<string, any>} */
       const data = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         throw new Error(data.detail || data.error || `Extraction failed (${resp.status})`);
       }
 
+      /** @type {HTMLElement[]} */
       let filledControls = [];
       if (typeof onExtracted === "function") {
-        const returned = await onExtracted(data, { flashAutofilled, setStatus, dialog });
+        const returned = await onExtracted(data, { flashAutofilled, setStatus, dialog: dlg });
         if (Array.isArray(returned)) filledControls = returned;
       }
 
       setMode("manual");
       if (filledControls.length === 0) {
-        const manualPane = dialog.querySelector('[data-pane="manual"]');
+        const manualPane = dlg.querySelector('[data-pane="manual"]');
         if (manualPane) {
-          filledControls = Array.from(manualPane.querySelectorAll(extractFieldSelector)).filter(
-            (el) => String(el.value || "").trim().length > 0,
+          const controls = /** @type {(HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement)[]} */ (
+            Array.from(manualPane.querySelectorAll(extractFieldSelector))
           );
+          filledControls = controls.filter((el) => String(el.value || "").trim().length > 0);
         }
       }
       if (filledControls.length > 0) {
@@ -270,8 +371,9 @@ export function attachAutofillPane(
         );
       }
     } catch (err) {
-      if (err?.name === "AbortError") return;
-      const msg = err?.message || "Could not extract details.";
+      const errObj = /** @type {{ name?: string, message?: string } | null} */ (err);
+      if (errObj?.name === "AbortError") return;
+      const msg = errObj?.message || "Could not extract details.";
       setStatus(msg, { tone: "danger" });
       if (typeof onError === "function") onError(err);
     } finally {
@@ -283,23 +385,28 @@ export function attachAutofillPane(
     }
   }
 
+  /** @param {MouseEvent} e */
   const onClick = (e) => {
-    const modeBtn = e.target?.closest?.("[data-autofill-mode]");
+    const rawTarget = /** @type {Element | null} */ (e.target);
+    const modeBtn = /** @type {HTMLElement | null} */ (
+      rawTarget?.closest?.("[data-autofill-mode]") ?? null
+    );
     if (modeBtn && dialog.contains(modeBtn)) {
-      setMode(modeBtn.dataset.autofillMode);
+      setMode(modeBtn.dataset.autofillMode || "autofill");
       return;
     }
-    const subBtn = e.target?.closest?.("[data-autofill-submit]");
+    const subBtn = rawTarget?.closest?.("[data-autofill-submit]");
     if (subBtn && dialog.contains(subBtn)) {
       runExtract();
       return;
     }
-    const pickBtn = e.target?.closest?.("[data-autofill-pick]");
+    const pickBtn = rawTarget?.closest?.("[data-autofill-pick]");
     if (pickBtn && dialog.contains(pickBtn)) {
       fileInput()?.click();
     }
   };
 
+  /** @param {ClipboardEvent} e */
   const onPaste = (e) => {
     if (currentMode !== "autofill") return;
     const items = e.clipboardData?.items;
@@ -316,29 +423,36 @@ export function attachAutofillPane(
     }
   };
 
+  /** @param {Event} e */
   const onFileChange = (e) => {
-    const target = e.target;
+    const target = /** @type {HTMLInputElement | null} */ (e.target);
     if (!target?.matches?.("[data-autofill-file]")) return;
     const file = target.files?.[0];
     if (file) setAttachment(file);
   };
 
+  /** @param {DragEvent} e */
   const onDragOver = (e) => {
     const dz = dropzone();
-    if (!dz || !dz.contains(e.target)) return;
+    const target = /** @type {Node | null} */ (e.target);
+    if (!dz || !dz.contains(target)) return;
     e.preventDefault();
     dz.classList.add("is-dragover");
   };
 
+  /** @param {DragEvent} e */
   const onDragLeave = (e) => {
     const dz = dropzone();
-    if (!dz || !dz.contains(e.target)) return;
+    const target = /** @type {Node | null} */ (e.target);
+    if (!dz || !dz.contains(target)) return;
     dz.classList.remove("is-dragover");
   };
 
+  /** @param {DragEvent} e */
   const onDrop = (e) => {
     const dz = dropzone();
-    if (!dz || !dz.contains(e.target)) return;
+    const target = /** @type {Node | null} */ (e.target);
+    if (!dz || !dz.contains(target)) return;
     e.preventDefault();
     dz.classList.remove("is-dragover");
     const file = e.dataTransfer?.files?.[0];
@@ -376,7 +490,8 @@ export function attachAutofillPane(
       closeDialog(dialog);
     },
     reset() {
-      if (textInput()) textInput().value = "";
+      const ti = textInput();
+      if (ti) ti.value = "";
       clearAttachment();
       setStatus("");
     },
@@ -393,7 +508,9 @@ export function attachAutofillPane(
   };
 }
 
-const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+const BaseElement = /** @type {typeof HTMLElement} */ (
+  typeof HTMLElement !== "undefined" ? HTMLElement : class {}
+);
 
 /**
  * Light-DOM Custom Element: <tb-autofill-modal>
@@ -402,7 +519,11 @@ const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
 export class TbAutofillModalElement extends BaseElement {
   constructor() {
     super();
+    /** @type {boolean} */
+    this._initialized = false;
+    /** @type {AutofillPaneController | null} */
     this._ctrl = null;
+    /** @type {HTMLDialogElement | null} */
     this._dialog = null;
   }
 
@@ -410,7 +531,7 @@ export class TbAutofillModalElement extends BaseElement {
     if (this._initialized) return;
     this._initialized = true;
 
-    const existingDialog = this.querySelector("dialog");
+    const existingDialog = /** @type {HTMLDialogElement | null} */ (this.querySelector("dialog"));
     if (existingDialog) {
       this._dialog = existingDialog;
       return;
@@ -422,7 +543,9 @@ export class TbAutofillModalElement extends BaseElement {
       this.getAttribute("placeholder") || "Paste receipt text, URL, or screenshot (Ctrl/Cmd+V)...";
     const saveLabel = this.getAttribute("save-label") || "Save";
 
-    const manualTemplate = this.querySelector('template[data-slot="manual"]');
+    const manualTemplate = /** @type {HTMLTemplateElement | null} */ (
+      this.querySelector('template[data-slot="manual"]')
+    );
     const manualNodes = manualTemplate ? manualTemplate.content.cloneNode(true) : null;
 
     const dlg = document.createElement("dialog");
@@ -525,9 +648,15 @@ export class TbAutofillModalElement extends BaseElement {
     manualPane.hidden = true;
     if (manualNodes) {
       manualPane.append(manualNodes);
-      manualPane.querySelectorAll("input, textarea").forEach((el) => {
-        if (el.tagName === "TEXTAREA" || !["hidden", "checkbox", "radio", "file", "range", "color", "submit", "button"].includes((el.type || "").toLowerCase())) {
-          disableAutofill(el);
+      manualPane.querySelectorAll("input, textarea").forEach((node) => {
+        const inputEl = /** @type {HTMLInputElement | HTMLTextAreaElement} */ (node);
+        if (
+          inputEl.tagName === "TEXTAREA" ||
+          !["hidden", "checkbox", "radio", "file", "range", "color", "submit", "button"].includes(
+            (inputEl.type || "").toLowerCase(),
+          )
+        ) {
+          disableAutofill(inputEl);
         }
       });
     }
@@ -579,6 +708,10 @@ export class TbAutofillModalElement extends BaseElement {
     }
   }
 
+  /**
+   * @param {AttachAutofillPaneOptions} [opts]
+   * @returns {AutofillPaneController}
+   */
   configure(opts = {}) {
     if (!this._initialized) this.connectedCallback();
     this._ctrl?.destroy();
@@ -586,26 +719,37 @@ export class TbAutofillModalElement extends BaseElement {
     return this._ctrl;
   }
 
+  /** @returns {HTMLDialogElement | null} */
   get dialog() {
     if (!this._initialized) this.connectedCallback();
     return this._dialog;
   }
 
+  /**
+   * @param {AutofillOpenOptions} [opts]
+   * @returns {void}
+   */
   open(opts = {}) {
     if (!this._initialized) this.connectedCallback();
     if (this._ctrl) this._ctrl.open(opts);
     else openDialog(this._dialog);
   }
 
+  /** @returns {void} */
   close() {
     if (this._dialog) closeDialog(this._dialog);
   }
 
+  /**
+   * @param {"autofill" | "manual" | string} mode
+   * @returns {void}
+   */
   setMode(mode) {
     this._ctrl?.setMode(mode);
   }
 }
 
+/** @returns {void} */
 export function registerAutofillModalElement() {
   if (typeof customElements !== "undefined" && !customElements.get("tb-autofill-modal")) {
     customElements.define("tb-autofill-modal", TbAutofillModalElement);

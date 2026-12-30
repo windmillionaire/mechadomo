@@ -2,20 +2,25 @@
 
 import { disableAutofill } from "./autofill.js";
 import { tbIcon } from "./icons.js";
+import { safeHttpUrl } from "./url.js";
 
+/**
+ * @typedef {object} RenderMarkdownOptions
+ * @property {((container: HTMLElement) => void) | null} [renderMath]
+ */
+
+/**
+ * @param {string} raw
+ * @returns {string}
+ */
 function safeUrl(raw) {
-  try {
-    const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
-    const parsed = new URL(String(raw || ""), origin);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.href;
-    }
-  } catch {
-    return null;
-  }
-  return null;
+  return safeHttpUrl(raw, { allowRelative: true });
 }
 
+/**
+ * @param {string} text
+ * @returns {void}
+ */
 function fallbackCopy(text) {
   const ta = document.createElement("textarea");
   disableAutofill(ta);
@@ -33,6 +38,11 @@ function fallbackCopy(text) {
   ta.remove();
 }
 
+/**
+ * Copy plain text to the system clipboard with a textarea fallback.
+ * @param {string} text
+ * @returns {Promise<void>}
+ */
 export function copyText(text) {
   const value = String(text || "");
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
@@ -41,6 +51,12 @@ export function copyText(text) {
   return Promise.resolve(fallbackCopy(value));
 }
 
+/**
+ * @param {HTMLElement} parent
+ * @param {string} text
+ * @param {number} [depth=0]
+ * @returns {void}
+ */
 function appendInline(parent, text, depth = 0) {
   if (!text) return;
   if (depth > 4) {
@@ -51,6 +67,7 @@ function appendInline(parent, text, depth = 0) {
   const pattern =
     /(`([^`\n]+)`|\[([^\]\n]+)\]\(([^)\n]+)\)|\*\*([^*\n]+?(?:\*[^*\n]+?)*)\*\*|\*([^*\n]+?)\*|~~([^~\n]+?)~~)/g;
   let last = 0;
+  /** @type {RegExpExecArray | null} */
   let match;
   while ((match = pattern.exec(text)) !== null) {
     if (match[0].length === 0) {
@@ -97,10 +114,18 @@ function appendInline(parent, text, depth = 0) {
   }
 }
 
+/**
+ * @param {string} line
+ * @returns {boolean}
+ */
 function isTableSeparator(line) {
   return /^\s*\|?[\s:-]+\|[\s|:-]+$/.test(line);
 }
 
+/**
+ * @param {string} line
+ * @returns {boolean}
+ */
 function isBlockStarter(line) {
   const trimmed = line.trim();
   if (!trimmed) return true;
@@ -112,7 +137,12 @@ function isBlockStarter(line) {
   return false;
 }
 
-/** Render inline markdown safely into a target container (zero innerHTML / zero XSS). */
+/**
+ * Render inline markdown safely into a target container (zero innerHTML / zero XSS).
+ * @param {HTMLElement | null | undefined} container
+ * @param {string} text
+ * @returns {void}
+ */
 export function renderInlineMarkdown(container, text) {
   if (!container) return;
   container.replaceChildren();
@@ -123,6 +153,11 @@ export function renderInlineMarkdown(container, text) {
  * Render block + inline markdown safely into `container` using pure DOM nodes.
  * Supports headings, paragraphs, lists, blockquotes, horizontal rules, GFM tables,
  * fenced code blocks with SVG Copy buttons, and optional KaTeX / math post-hook.
+ *
+ * @param {HTMLElement | null | undefined} container
+ * @param {string} source
+ * @param {RenderMarkdownOptions} [options]
+ * @returns {void}
  */
 export function renderMarkdown(container, source, { renderMath = null } = {}) {
   if (!container) return;
@@ -137,6 +172,7 @@ export function renderMarkdown(container, source, { renderMath = null } = {}) {
 
     if (line.trimStart().startsWith("```")) {
       const lang = line.trimStart().slice(3).trim();
+      /** @type {string[]} */
       const codeLines = [];
       i += 1;
       while (i < lines.length && !lines[i].trimStart().startsWith("```")) {
@@ -153,6 +189,7 @@ export function renderMarkdown(container, source, { renderMath = null } = {}) {
       copyBtn.type = "button";
       copyBtn.className = "copy-code-btn";
       copyBtn.setAttribute("aria-label", "Copy code block");
+      /** @param {boolean} copied */
       const setVisual = (copied) => {
         const span = document.createElement("span");
         span.textContent = copied ? "Copied" : "Copy";
@@ -198,6 +235,7 @@ export function renderMarkdown(container, source, { renderMath = null } = {}) {
 
     if (line.startsWith(">")) {
       const bq = document.createElement("blockquote");
+      /** @type {string[]} */
       const quoteLines = [];
       while (i < lines.length && lines[i].startsWith(">")) {
         quoteLines.push(lines[i].replace(/^>\s?/, ""));
@@ -214,9 +252,11 @@ export function renderMarkdown(container, source, { renderMath = null } = {}) {
       const itemRe = ordered ? /^\s*\d+\.\s+(.*)$/ : /^\s*[-*]\s+(.*)$/;
       while (i < lines.length && itemRe.test(lines[i])) {
         const m = lines[i].match(itemRe);
-        const li = document.createElement("li");
-        appendInline(li, m[1]);
-        list.append(li);
+        if (m) {
+          const li = document.createElement("li");
+          appendInline(li, m[1]);
+          list.append(li);
+        }
         i += 1;
       }
       container.append(list);
@@ -225,6 +265,7 @@ export function renderMarkdown(container, source, { renderMath = null } = {}) {
     }
 
     if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
+      /** @param {string} row */
       const parseRow = (row) =>
         row
           .trim()

@@ -109,8 +109,9 @@
     "dialog.js": ["openDialog", "closeDialog", "confirmDialog", "attachBackdropDismiss", "initShortcutsDialog", "installCommandPolyfill"],
     "toast.js": ["showToast", "showUndoToast", "flushPendingUndoCommits", "ariaNotify", "TbToastHostElement", "registerToastHostElement"],
     "autofill.js": ["AUTOFILL_ACCEPT", "disableAutofill", "applyAutofillGuards", "flashAutofilled", "attachAutofillPane", "TbAutofillModalElement", "registerAutofillModalElement"],
-    "advisor.js": ["initPaneResizer", "initAdvisorDrawer", "sanitizeStreamingProposals", "syncPendingProposalPlaceholder", "renderProposalCard", "renderProposalBatchBar", "htmlTableToMarkdown", "initChatComposer", "initChatAutoScroll", "renderLiveActivity", "renderTurnFooter"],
+    "advisor.js": ["initPaneResizer", "initAdvisorDrawer", "sanitizeStreamingProposals", "syncPendingProposalPlaceholder", "renderProposalCard", "renderProposalBatchBar", "htmlTableToMarkdown", "initChatComposer", "initChatAutoScroll", "renderLiveActivity", "renderTurnFooter", "readSSEStream", "createAdvisorController"],
     "markdown.js": ["renderMarkdown", "renderInlineMarkdown", "copyText"],
+    "url.js": ["safeHttpUrl"],
     "auth.js": ["initGoogleSignIn", "fetchBootstrap"],
     "offline_queue.js": ["createOfflineQueue", "checkServerAwake", "purgeOnSignOut"],
     "sw-runtime.js": ["self.toolboxSw.init", "self.toolboxSw.fetchWithTimeout", "self.toolboxSw.isOriginUnavailable", "self.toolboxSw.clearUserCaches"]

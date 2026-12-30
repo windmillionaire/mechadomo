@@ -1,28 +1,389 @@
 /* Personal Toolbox Shared UI Chassis — D9 Advisor Shell, Resizer, Zero-Leak Proposals & Composer */
 
+import { flashAutofilled } from "./autofill.js";
 import { tbIcon } from "./icons.js";
 import { copyText, renderMarkdown } from "./markdown.js";
-import { animateExit, rafThrottle } from "./motion.js";
+import { animateExit, focusIfFinePointer, rafThrottle } from "./motion.js";
 import { showToast } from "./toast.js";
 
+/**
+ * @typedef {object} PaneResizerOptions
+ * @property {HTMLElement | null} [resizer]
+ * @property {HTMLElement | null} [container]
+ * @property {string} [cssVar]
+ * @property {string} [storageKey]
+ * @property {number} [minPx]
+ * @property {number} [maxRatio]
+ * @property {number} [minMainPx]
+ * @property {number | null} [defaultWidth]
+ * @property {"pixels" | "percent" | string} [mode]
+ * @property {number} [minPct]
+ * @property {number} [maxPct]
+ * @property {number} [defaultPct]
+ * @property {((value: number | null) => void) | null} [onResize]
+ */
+
+/**
+ * @typedef {object} PaneResizerController
+ * @property {() => void} reset
+ * @property {(v: number) => number | void} setValue
+ * @property {() => void} destroy
+ */
+
+/**
+ * @typedef {object} AdvisorDrawerOptions
+ * @property {HTMLElement | null} [layout]
+ * @property {HTMLElement | null} [pane]
+ * @property {HTMLElement | null} [scrim]
+ * @property {HTMLElement | null} [toggleBtn]
+ * @property {HTMLElement | null} [closeBtn]
+ * @property {HTMLElement | null} [appShell]
+ * @property {string} [storageKeyOpen]
+ * @property {number} [breakpointPx]
+ * @property {(() => void) | null} [onOpen]
+ * @property {(() => void) | null} [onClose]
+ */
+
+/**
+ * @typedef {object} AdvisorDrawerController
+ * @property {() => boolean} isOpen
+ * @property {(nextOpen: boolean, opts?: { persist?: boolean, restoreFocus?: boolean }) => void} setOpen
+ * @property {() => void} toggle
+ * @property {() => void} destroy
+ */
+
+/**
+ * @typedef {object} SanitizedProposalResult
+ * @property {string} text
+ * @property {boolean} buildingProposal
+ * @property {number} pendingCount
+ * @property {string[]} titles
+ * @property {string[]} malformedBlocks
+ */
+
+/**
+ * @typedef {object} PendingPlaceholderInput
+ * @property {boolean} [buildingProposal]
+ * @property {number} [pendingCount]
+ * @property {readonly string[]} [titles]
+ */
+
+/**
+ * @typedef {object} ProposalEnvelope
+ * @property {string} [id]
+ * @property {string} [action]
+ * @property {string} [action_type]
+ * @property {string} [proposal_type]
+ * @property {string} [actionLabel]
+ * @property {string} [title]
+ * @property {string} [summary]
+ * @property {string} [state]
+ * @property {string} [status]
+ * @property {string} [message_id]
+ * @property {boolean} [canUndo]
+ * @property {number} [undoWindowMs]
+ * @property {Record<string, any>} [payload]
+ * @property {Record<string, any>} [meta]
+ * @property {string | number | Date} [undo_expires_at]
+ * @property {string} [malformedRaw]
+ * @property {string} [raw]
+ */
+
+/**
+ * @typedef {HTMLElement & { setProposalState?: (nextState: string) => void }} ProposalCardElement
+ */
+
+/**
+ * @typedef {object} RenderProposalCardOptions
+ * @property {((proposal: ProposalEnvelope, card: ProposalCardElement) => Promise<any> | any) | null} [onApply]
+ * @property {((proposal: ProposalEnvelope, card: ProposalCardElement) => Promise<any> | any) | null} [onDismiss]
+ * @property {((proposal: ProposalEnvelope, card: ProposalCardElement) => Promise<any> | any) | null} [onUndo]
+ * @property {number} [undoWindowMs]
+ * @property {((proposal: ProposalEnvelope, state: string) => Node | null | undefined) | null} [renderPreview]
+ * @property {((card: ProposalCardElement, proposal: ProposalEnvelope, state: string) => void) | null} [decorateCard]
+ * @property {boolean | ((proposal: ProposalEnvelope) => boolean) | null} [canUndo]
+ */
+
+/**
+ * @typedef {object} ProposalBatchBarOptions
+ * @property {(() => Promise<any> | any) | null} [onApplyAll]
+ * @property {(() => Promise<any> | any) | null} [onDismissAll]
+ */
+
+/**
+ * @typedef {object} ChatComposerOptions
+ * @property {HTMLTextAreaElement | null} [textarea]
+ * @property {HTMLFormElement | null} [form]
+ * @property {((value: string) => any) | null} [onSubmit]
+ * @property {((files: File[]) => any) | null} [onPasteFiles]
+ * @property {((markdownTable: string) => any) | null} [onTablePaste]
+ */
+
+/**
+ * @typedef {object} ChatComposerController
+ * @property {() => void} resize
+ * @property {() => void} destroy
+ */
+
+/**
+ * @typedef {object} ChatAutoScrollController
+ * @property {(force?: boolean) => void} scrollToBottom
+ * @property {() => boolean} isFollowing
+ * @property {() => void} reset
+ * @property {() => void} destroy
+ */
+
+/**
+ * @typedef {object} LiveActivityOptions
+ * @property {string} [text]
+ * @property {number} [startedAt]
+ * @property {boolean} [active]
+ */
+
+/**
+ * @typedef {object} LiveActivityHandle
+ * @property {() => void} stop
+ */
+
+/**
+ * @typedef {object} RenderTurnFooterOptions
+ * @property {string} [text]
+ * @property {string} [model]
+ * @property {((text: string) => Promise<any> | any) | null} [onCopy]
+ * @property {(() => any) | null} [onRetry]
+ */
+
+/**
+ * @typedef {object} ToolTraceStep
+ * @property {number | string} [index]
+ * @property {string} [tool]
+ * @property {string} [label]
+ * @property {string} [summary]
+ * @property {string} [detail]
+ * @property {number | string} [duration]
+ * @property {string} [state]
+ */
+
+/**
+ * @typedef {object} AdvisorThread
+ * @property {string} id
+ * @property {string} [title]
+ * @property {string} [display_title]
+ * @property {string} [created_at]
+ * @property {string} [updated_at]
+ * @property {number} [message_count]
+ * @property {AdvisorMessage[]} [messages]
+ * @property {ProposalEnvelope[]} [proposals]
+ */
+
+/**
+ * @typedef {object} AdvisorMessage
+ * @property {string} [id]
+ * @property {string} role
+ * @property {string} [content]
+ * @property {string} [model]
+ * @property {ProposalEnvelope[]} [proposals]
+ * @property {ToolTraceStep[]} [steps]
+ * @property {ToolTraceStep[]} [tool_trace]
+ * @property {ToolTraceStep[]} [tool_steps]
+ */
+
+/**
+ * @typedef {string | { label: string, prompt?: string, extraCtx?: Record<string, any> } | readonly [string, string]} StarterPromptItem
+ */
+
+/**
+ * @typedef {object} AdvisorRequestContext
+ * @property {string} message
+ * @property {string} threadId
+ * @property {Record<string, any>} extraCtx
+ */
+
+/**
+ * @typedef {object} AdvisorHeadersContext
+ * @property {string} threadId
+ * @property {string} kind
+ * @property {string} [message]
+ * @property {Record<string, any>} [extraCtx]
+ */
+
+/**
+ * @typedef {(type: string, payload: Record<string, any>) => void} SSEEventHandler
+ */
+
+/**
+ * @typedef {object} OpenWithPromptOptions
+ * @property {boolean} [autoSend]
+ * @property {boolean} [focus]
+ * @property {boolean} [flash]
+ * @property {Record<string, any>} [extraCtx]
+ */
+
+/**
+ * @typedef {object} AdvisorControllerState
+ * @property {boolean} streaming
+ * @property {string} activeThreadId
+ * @property {AdvisorThread[]} threads
+ * @property {AdvisorMessage[]} messages
+ * @property {boolean} loaded
+ */
+
+/**
+ * @typedef {object} AdvisorControllerOptions
+ * @property {HTMLElement | null} [messagesEl]
+ * @property {HTMLFormElement | null} [formEl]
+ * @property {HTMLTextAreaElement | null} [inputEl]
+ * @property {HTMLButtonElement | null} [sendBtn]
+ * @property {HTMLButtonElement | null} [stopBtn]
+ * @property {HTMLElement | null} [activityEl]
+ * @property {HTMLElement | null} [statusEl]
+ * @property {HTMLSelectElement | null} [threadSelectEl]
+ * @property {HTMLElement | null} [threadBarEl]
+ * @property {HTMLElement | null} [newThreadBtn]
+ * @property {HTMLElement | null} [deleteThreadBtn]
+ * @property {HTMLElement | null} [starterPromptsEl]
+ * @property {HTMLElement | null} [contextSubtitleEl]
+ * @property {AdvisorDrawerController | null} [drawerCtrl]
+ * @property {string} [fenceTag]
+ * @property {boolean} [useThreads]
+ * @property {string} [defaultThreadTitle]
+ * @property {boolean} [hideThreadBarWhenSingle]
+ * @property {boolean} [reloadThreadOnDone]
+ * @property {number} [cancelGraceMs]
+ * @property {number} [undoWindowMs]
+ * @property {string | ((ctx: AdvisorRequestContext) => string)} [streamUrl]
+ * @property {string | ((ctx: { threadId: string }) => string)} [cancelUrl]
+ * @property {string | ((proposal: ProposalEnvelope) => string)} [applyProposalUrl]
+ * @property {string | ((proposals: ProposalEnvelope[]) => string)} [batchApplyUrl]
+ * @property {string | ((proposal: ProposalEnvelope | null) => string)} [dismissUrl]
+ * @property {string | ((proposal: ProposalEnvelope) => string)} [undoProposalUrl]
+ * @property {string} [threadsUrl]
+ * @property {(() => string) | null} [getThreadsUrl]
+ * @property {((threadId: string) => string) | null} [getThreadMessagesUrl]
+ * @property {(() => Record<string, any>) | null} [getCreateThreadBody]
+ * @property {((thread: AdvisorThread) => string) | null} [formatThreadOption]
+ * @property {((thread: AdvisorThread) => Promise<boolean> | boolean) | null} [confirmDeleteThread]
+ * @property {((threads: AdvisorThread[], activeThreadId: string) => void) | null} [onThreadsChanged]
+ * @property {((ctx: AdvisorRequestContext) => Record<string, any>) | null} [getRequestBody]
+ * @property {((ctx: { threadId: string }) => Record<string, any>) | null} [getCancelBody]
+ * @property {((ctx: AdvisorHeadersContext) => Record<string, string>) | null} [getHeaders]
+ * @property {readonly StarterPromptItem[] | (() => readonly StarterPromptItem[]) | null} [starterPrompts]
+ * @property {(() => Node | string | null | undefined) | null} [renderEmptyState]
+ * @property {string} [quickPromptSelector]
+ * @property {Document | HTMLElement | null} [quickPromptRoot]
+ * @property {(() => void) | null} [onContextRefresh]
+ * @property {((container: HTMLElement, text: string) => void)} [renderMarkdownFn]
+ * @property {((msg: AdvisorMessage) => HTMLElement | null | undefined) | null} [renderUserBubble]
+ * @property {((footerEl: HTMLElement, msg: AdvisorMessage, bodyEl: HTMLElement) => void) | null} [decorateTurnFooter]
+ * @property {((step: ToolTraceStep) => string) | null} [formatToolStep]
+ * @property {((steps: ToolTraceStep[], live: boolean) => string) | null} [formatToolSummary]
+ * @property {((proposal: ProposalEnvelope) => ProposalEnvelope) | null} [formatProposal]
+ * @property {((proposal: ProposalEnvelope, state: string) => Node | null | undefined) | null} [renderProposalPreview]
+ * @property {((card: ProposalCardElement, proposal: ProposalEnvelope, state: string) => void) | null} [decorateProposalCard]
+ * @property {boolean | ((proposal: ProposalEnvelope) => boolean) | null} [canUndoProposal]
+ * @property {((proposal: ProposalEnvelope, messageId: string) => Record<string, any>) | null} [getApplyBody]
+ * @property {((proposalOrIds: ProposalEnvelope | string[], messageId: string) => Record<string, any>) | null} [getDismissBody]
+ * @property {((proposals: ProposalEnvelope[], messageId: string) => Record<string, any>) | null} [getBatchApplyBody]
+ * @property {((proposal: ProposalEnvelope, data: Record<string, any>) => Promise<boolean | void> | boolean | void) | null} [onProposalApplied]
+ * @property {((proposal: ProposalEnvelope, data: Record<string, any>) => Promise<boolean | void> | boolean | void) | null} [onProposalUndone]
+ * @property {((message: string, opts?: Record<string, any>) => any) | null} [notify]
+ * @property {((refreshHints: string[], data?: Record<string, any>) => Promise<any> | any) | null} [onDataChanged]
+ * @property {SSEEventHandler | null} [onEvent]
+ * @property {((files: File[]) => any) | null} [onPasteFiles]
+ * @property {((markdownTable: string) => any) | null} [onTablePaste]
+ * @property {((resp: Response) => any) | null} [onUnauthorized]
+ * @property {((url: string, opts?: RequestInit) => Promise<Response>) | null} [fetchImpl]
+ */
+
+/**
+ * @typedef {object} AdvisorController
+ * @property {(rawMessage?: string, extraCtx?: Record<string, any>) => Promise<void>} send
+ * @property {() => Promise<void>} stop
+ * @property {() => boolean} isStreaming
+ * @property {() => string} getThreadId
+ * @property {() => Promise<AdvisorThread[] | void>} loadThreads
+ * @property {(opts?: { force?: boolean }) => Promise<AdvisorThread[] | void>} ensureLoaded
+ * @property {(threadId: string) => Promise<void>} selectThread
+ * @property {() => Promise<AdvisorThread | null>} createThread
+ * @property {(threadId?: string) => Promise<void>} deleteThread
+ * @property {() => void} renderStarterPrompts
+ * @property {() => void} refreshPrompts
+ * @property {(prompt: string, optsOrExtraCtx?: OpenWithPromptOptions & Record<string, any>) => Promise<void>} openWithPrompt
+ * @property {(text: string, opts?: { focus?: boolean, flash?: boolean }) => void} prefill
+ * @property {(text: string) => void} setContextSubtitle
+ * @property {() => AdvisorControllerState} getState
+ * @property {() => AdvisorMessage[]} getMessages
+ * @property {() => AdvisorThread[]} getThreads
+ * @property {() => void} clear
+ * @property {() => void} destroy
+ */
+
+/**
+ * @param {unknown} value
+ * @returns {string}
+ */
 function escapeRegExp(value) {
   return String(value || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/**
+ * @param {EventTarget | null} target
+ * @returns {boolean}
+ */
 function isEditableElement(target) {
   if (!target) return false;
-  const tag = target.tagName;
-  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(target.isContentEditable);
+  const el = /** @type {HTMLElement} */ (target);
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+}
+
+/**
+ * @returns {number}
+ */
+function nowMs() {
+  return typeof performance !== "undefined" && typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
+
+/**
+ * Insert `node` before `refNode` inside `parent`, falling back cleanly in minimal
+ * test DOM shims that omit `insertBefore`.
+ * @param {HTMLElement} parent
+ * @param {Node} node
+ * @param {Node | null} [refNode=null]
+ * @returns {void}
+ */
+function insertBeforeSafe(parent, node, refNode = null) {
+  if (refNode && typeof parent.insertBefore === "function") {
+    parent.insertBefore(node, refNode);
+    return;
+  }
+  const fakeParent = /** @type {HTMLElement & { children?: any[] }} */ (parent);
+  if (refNode && Array.isArray(fakeParent.children)) {
+    const idx = fakeParent.children.indexOf(refNode);
+    if (idx >= 0) {
+      if (node && typeof node === "object") {
+        /** @type {any} */ (node).parentNode = parent;
+      }
+      fakeParent.children.splice(idx, 0, node);
+      return;
+    }
+  }
+  parent.append(node);
 }
 
 /**
  * Initialize a 1px hairline split-pane resizer (Group A pixel width or Group B Studio %).
  * Enforces touch-action: none, pointer capture + pointercancel, keyboard arrows/Home/End,
  * dblclick reset, and localStorage persistence.
+ *
+ * @param {PaneResizerOptions} [options]
+ * @returns {PaneResizerController}
  */
 export function initPaneResizer({
-  resizer,
-  container,
+  resizer = null,
+  container = null,
   cssVar = "--advisor-width",
   storageKey = "",
   minPx = 340,
@@ -39,25 +400,40 @@ export function initPaneResizer({
     return { reset() {}, setValue() {}, destroy() {} };
   }
 
-  resizer.style.touchAction = "none";
+  const resizerEl = resizer;
+  const containerEl = container;
+  resizerEl.style.touchAction = "none";
 
+  /**
+   * @param {number} px
+   * @returns {number}
+   */
   function clampPixels(px) {
-    const total = container.getBoundingClientRect().width || window.innerWidth || 1200;
+    const total = containerEl.getBoundingClientRect().width || window.innerWidth || 1200;
     const maxPx = Math.max(460, Math.min(Math.floor(maxRatio * total), total - minMainPx));
     return Math.round(Math.max(minPx, Math.min(maxPx, px)));
   }
 
+  /**
+   * @param {number} pct
+   * @returns {number}
+   */
   function clampPct(pct) {
     return Math.round(Math.max(minPct, Math.min(maxPct, pct)));
   }
 
+  /**
+   * @param {number} val
+   * @param {boolean} [persist=true]
+   * @returns {number}
+   */
   function applyValue(val, persist = true) {
     if (mode === "percent") {
       const clamped = clampPct(val);
-      container.style.setProperty(cssVar, String(clamped));
-      resizer.setAttribute("aria-valuenow", String(clamped));
-      resizer.setAttribute("aria-valuemin", String(minPct));
-      resizer.setAttribute("aria-valuemax", String(maxPct));
+      containerEl.style.setProperty(cssVar, String(clamped));
+      resizerEl.setAttribute("aria-valuenow", String(clamped));
+      resizerEl.setAttribute("aria-valuemin", String(minPct));
+      resizerEl.setAttribute("aria-valuemax", String(maxPct));
       if (persist && storageKey) {
         try {
           localStorage.setItem(storageKey, String(clamped));
@@ -70,9 +446,9 @@ export function initPaneResizer({
     }
 
     const clamped = clampPixels(val);
-    container.style.setProperty(cssVar, `${clamped}px`);
-    resizer.setAttribute("aria-valuenow", String(clamped));
-    resizer.setAttribute("aria-valuemin", String(minPx));
+    containerEl.style.setProperty(cssVar, `${clamped}px`);
+    resizerEl.setAttribute("aria-valuenow", String(clamped));
+    resizerEl.setAttribute("aria-valuemin", String(minPx));
     if (persist && storageKey) {
       try {
         localStorage.setItem(storageKey, String(clamped));
@@ -97,8 +473,8 @@ export function initPaneResizer({
     } else if (defaultWidth) {
       applyValue(defaultWidth, false);
     } else {
-      container.style.removeProperty(cssVar);
-      resizer.removeAttribute("aria-valuenow");
+      containerEl.style.removeProperty(cssVar);
+      resizerEl.removeAttribute("aria-valuenow");
       if (typeof onResize === "function") onResize(null);
     }
   }
@@ -115,10 +491,17 @@ export function initPaneResizer({
     }
   }
 
+  /** @type {number | null} */
   let activePointerId = null;
+  /** @type {DOMRect | null} */
   let dragRect = null;
+  /** @type {number | null} */
   let lastDraggedValue = null;
 
+  /**
+   * @param {number | null} val
+   * @returns {void}
+   */
   function persistValue(val) {
     if (!storageKey || val === null || !Number.isFinite(val)) return;
     try {
@@ -128,38 +511,43 @@ export function initPaneResizer({
     }
   }
 
-  const applyDragClientX = rafThrottle((clientX) => {
-    const rect = dragRect && dragRect.width > 0 ? dragRect : container.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    if (mode === "percent") {
-      const relX = clientX - rect.left;
-      const pct = (relX / rect.width) * 100;
-      lastDraggedValue = applyValue(pct, false);
-    } else {
-      const px = clientX - rect.left;
-      lastDraggedValue = applyValue(px, false);
-    }
-  });
+  const applyDragClientX = rafThrottle(
+    /** @param {number} clientX */ (clientX) => {
+      const rect = dragRect && dragRect.width > 0 ? dragRect : containerEl.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      if (mode === "percent") {
+        const relX = clientX - rect.left;
+        const pct = (relX / rect.width) * 100;
+        lastDraggedValue = applyValue(pct, false);
+      } else {
+        const px = clientX - rect.left;
+        lastDraggedValue = applyValue(px, false);
+      }
+    },
+  );
 
+  /** @param {PointerEvent} e */
   const onPointerDown = (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
     activePointerId = e.pointerId;
-    dragRect = container.getBoundingClientRect();
+    dragRect = containerEl.getBoundingClientRect();
     lastDraggedValue = null;
-    resizer.classList.add("dragging");
+    resizerEl.classList.add("dragging");
     try {
-      resizer.setPointerCapture(e.pointerId);
+      resizerEl.setPointerCapture(e.pointerId);
     } catch {
       // ignore synthetic events
     }
     e.preventDefault();
   };
 
+  /** @param {PointerEvent} e */
   const onPointerMove = (e) => {
     if (activePointerId === null || e.pointerId !== activePointerId) return;
     applyDragClientX(e.clientX);
   };
 
+  /** @param {PointerEvent} e */
   const endDrag = (e) => {
     if (activePointerId === null) return;
     if (e && e.pointerId !== undefined && e.pointerId !== activePointerId) return;
@@ -168,19 +556,20 @@ export function initPaneResizer({
     lastDraggedValue = null;
     dragRect = null;
     try {
-      if (resizer.hasPointerCapture?.(activePointerId)) {
-        resizer.releasePointerCapture(activePointerId);
+      if (resizerEl.hasPointerCapture?.(activePointerId)) {
+        resizerEl.releasePointerCapture(activePointerId);
       }
     } catch {
       // ignore
     }
     activePointerId = null;
-    resizer.classList.remove("dragging");
+    resizerEl.classList.remove("dragging");
   };
 
+  /** @param {KeyboardEvent} e */
   const onKeyDown = (e) => {
     const step = e.shiftKey ? (mode === "percent" ? 6 : 64) : mode === "percent" ? 2 : 24;
-    const current = Number(resizer.getAttribute("aria-valuenow")) || (mode === "percent" ? defaultPct : 480);
+    const current = Number(resizerEl.getAttribute("aria-valuenow")) || (mode === "percent" ? defaultPct : 480);
     if (e.key === "ArrowLeft") {
       e.preventDefault();
       applyValue(current - step, true);
@@ -201,26 +590,26 @@ export function initPaneResizer({
 
   const onDblClick = () => reset();
 
-  resizer.addEventListener("pointerdown", onPointerDown);
-  resizer.addEventListener("pointermove", onPointerMove);
-  resizer.addEventListener("pointerup", endDrag);
-  resizer.addEventListener("pointercancel", endDrag);
-  resizer.addEventListener("lostpointercapture", endDrag);
-  resizer.addEventListener("keydown", onKeyDown);
-  resizer.addEventListener("dblclick", onDblClick);
+  resizerEl.addEventListener("pointerdown", onPointerDown);
+  resizerEl.addEventListener("pointermove", onPointerMove);
+  resizerEl.addEventListener("pointerup", endDrag);
+  resizerEl.addEventListener("pointercancel", endDrag);
+  resizerEl.addEventListener("lostpointercapture", endDrag);
+  resizerEl.addEventListener("keydown", onKeyDown);
+  resizerEl.addEventListener("dblclick", onDblClick);
 
   return {
     reset,
     setValue: (v) => applyValue(v, true),
     destroy() {
       applyDragClientX.cancel();
-      resizer.removeEventListener("pointerdown", onPointerDown);
-      resizer.removeEventListener("pointermove", onPointerMove);
-      resizer.removeEventListener("pointerup", endDrag);
-      resizer.removeEventListener("pointercancel", endDrag);
-      resizer.removeEventListener("lostpointercapture", endDrag);
-      resizer.removeEventListener("keydown", onKeyDown);
-      resizer.removeEventListener("dblclick", onDblClick);
+      resizerEl.removeEventListener("pointerdown", onPointerDown);
+      resizerEl.removeEventListener("pointermove", onPointerMove);
+      resizerEl.removeEventListener("pointerup", endDrag);
+      resizerEl.removeEventListener("pointercancel", endDrag);
+      resizerEl.removeEventListener("lostpointercapture", endDrag);
+      resizerEl.removeEventListener("keydown", onKeyDown);
+      resizerEl.removeEventListener("dblclick", onDblClick);
     },
   };
 }
@@ -228,10 +617,13 @@ export function initPaneResizer({
 /**
  * Initialize Group A left AI Advisor drawer & desktop split-pane open/close state,
  * syncing aria-expanded, mobile overlay scrim, Esc, Cmd/Ctrl+., and outside-input `a`.
+ *
+ * @param {AdvisorDrawerOptions} [options]
+ * @returns {AdvisorDrawerController}
  */
 export function initAdvisorDrawer({
-  layout,
-  pane,
+  layout = null,
+  pane = null,
   scrim = null,
   toggleBtn = null,
   closeBtn = null,
@@ -245,8 +637,12 @@ export function initAdvisorDrawer({
     return { isOpen: () => false, setOpen() {}, toggle() {}, destroy() {} };
   }
 
+  const layoutEl = layout;
+  const paneEl = pane;
   const isMobile = () => window.innerWidth <= breakpointPx;
-  const mainPane = layout.querySelector?.(".workspace-main, .main-pane") || null;
+  const mainPane = /** @type {HTMLElement | null} */ (
+    layoutEl.querySelector?.(".workspace-main, .main-pane") || null
+  );
   let open = !isMobile();
 
   if (storageKeyOpen && !isMobile()) {
@@ -259,16 +655,17 @@ export function initAdvisorDrawer({
     }
   }
 
+  /** @param {{ animate?: boolean }} [opts] */
   function syncDom({ animate = false } = {}) {
     const mobile = isMobile();
-    layout.classList.toggle("advisor-collapsed", !open);
+    layoutEl.classList.toggle("advisor-collapsed", !open);
     if (toggleBtn) toggleBtn.setAttribute("aria-expanded", String(open));
 
     if (mobile) {
-      pane.inert = !open;
+      paneEl.inert = !open;
       if (mainPane) mainPane.inert = open;
     } else {
-      pane.inert = false;
+      paneEl.inert = false;
       if (mainPane) mainPane.inert = false;
     }
 
@@ -300,6 +697,11 @@ export function initAdvisorDrawer({
     }
   }
 
+  /**
+   * @param {boolean} nextOpen
+   * @param {{ persist?: boolean, restoreFocus?: boolean }} [opts]
+   * @returns {void}
+   */
   function setOpen(nextOpen, { persist = true, restoreFocus = false } = {}) {
     const target = Boolean(nextOpen);
     const changed = target !== open;
@@ -307,7 +709,7 @@ export function initAdvisorDrawer({
       !target &&
       typeof document !== "undefined" &&
       document.activeElement &&
-      pane.contains(document.activeElement);
+      paneEl.contains(document.activeElement);
 
     open = target;
     syncDom({ animate: changed });
@@ -333,6 +735,7 @@ export function initAdvisorDrawer({
   const onScrimClick = () => setOpen(false, { restoreFocus: true });
   const onResize = rafThrottle(() => syncDom({ animate: false }));
 
+  /** @param {KeyboardEvent} e */
   const onKeyDown = (e) => {
     if (appShell?.hidden) return;
     if (document.querySelector("dialog:modal")) return;
@@ -361,14 +764,15 @@ export function initAdvisorDrawer({
 
   syncDom({ animate: false });
 
+  /** @type {number | null} */
   let readyRafId = null;
   if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") {
     readyRafId = window.requestAnimationFrame(() => {
       readyRafId = null;
-      layout.dataset.drawerReady = "true";
+      layoutEl.dataset.drawerReady = "true";
     });
   } else {
-    layout.dataset.drawerReady = "true";
+    layoutEl.dataset.drawerReady = "true";
   }
 
   return {
@@ -380,9 +784,9 @@ export function initAdvisorDrawer({
         window.cancelAnimationFrame(readyRafId);
         readyRafId = null;
       }
-      delete layout.dataset.drawerReady;
+      delete layoutEl.dataset.drawerReady;
       onResize.cancel();
-      pane.inert = false;
+      paneEl.inert = false;
       if (mainPane) mainPane.inert = false;
       if (toggleBtn) toggleBtn.removeEventListener("click", onToggleClick);
       if (closeBtn) closeBtn.removeEventListener("click", onCloseClick);
@@ -395,6 +799,10 @@ export function initAdvisorDrawer({
 
 const TITLE_PEEK_RE = /"title"\s*:\s*"((?:[^"\\]|\\.){1,120})"/;
 
+/**
+ * @param {string} block
+ * @returns {string}
+ */
 function peekProposalTitle(block) {
   const m = TITLE_PEEK_RE.exec(block);
   if (!m) return "";
@@ -407,8 +815,13 @@ function peekProposalTitle(block) {
 
 /**
  * Frontend mirror of toolbox_core.sandbox.StreamingProposalSanitizer.
- * Strips complete/unclosed ```<fenceTag> blocks and holds back partial trailing fence prefixes
+ * Strips complete/unclosed fenced `<fenceTag>` blocks and holds back partial trailing fence prefixes
  * down to a single backtick so raw proposal JSON never flickers in chat prose.
+ *
+ * @param {string} rawText
+ * @param {string} fenceTag
+ * @param {{ isFinal?: boolean }} [options]
+ * @returns {SanitizedProposalResult}
  */
 export function sanitizeStreamingProposals(rawText, fenceTag, { isFinal = false } = {}) {
   const source = String(rawText || "");
@@ -418,7 +831,9 @@ export function sanitizeStreamingProposals(rawText, fenceTag, { isFinal = false 
   const completeRe = new RegExp(`\`\`\`${escaped}(?:[ \\t]*(?:\\r?\\n|\\{|\\[))[\\s\\S]*?\`\`\``, "gi");
   const openRe = new RegExp(`\`\`\`${escaped}(?:[ \\t]*(?:\\r?\\n|\\{|\\[|$))`, "i");
 
+  /** @type {string[]} */
   const titles = [];
+  /** @type {string[]} */
   const malformedBlocks = [];
   let pendingCount = 0;
   let buildingProposal = false;
@@ -479,10 +894,16 @@ export function sanitizeStreamingProposals(rawText, fenceTag, { isFinal = false 
 /**
  * Sync the pulsing pending-proposal placeholder with mandatory `else` re-hide guard
  * so a false-positive prefix never strands a zombie spinner card.
+ *
+ * @param {HTMLElement | null | undefined} container
+ * @param {PendingPlaceholderInput | null | undefined} sanitized
+ * @returns {void}
  */
 export function syncPendingProposalPlaceholder(container, sanitized) {
   if (!container) return;
-  let placeholder = container.querySelector(".tb-proposal-pending-slot");
+  let placeholder = /** @type {HTMLElement | null} */ (
+    container.querySelector(".tb-proposal-pending-slot")
+  );
   if (sanitized?.buildingProposal) {
     const key = `${sanitized.pendingCount || 1}:${(sanitized.titles || []).join("|")}`;
     if (!placeholder) {
@@ -514,6 +935,10 @@ export function syncPendingProposalPlaceholder(container, sanitized) {
   }
 }
 
+/**
+ * @param {unknown} raw
+ * @returns {number | null}
+ */
 function parseTimestampMs(raw) {
   if (raw === null || raw === undefined || raw === "") return null;
   if (raw instanceof Date) {
@@ -540,10 +965,15 @@ function parseTimestampMs(raw) {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+/**
+ * @param {ProposalEnvelope | null | undefined} proposal
+ * @param {number} baseUndoWindowMs
+ * @returns {number}
+ */
 function resolveRemainingUndoMs(proposal, baseUndoWindowMs) {
   const baseMs = Number.isFinite(Number(baseUndoWindowMs)) ? Math.max(0, Number(baseUndoWindowMs)) : 0;
   if (baseMs <= 0) return 0;
-  if (proposal?.meta?.undoable === false) return 0;
+  if (proposal?.meta?.undoable === false || proposal?.canUndo === false) return 0;
   const rawExpiry = proposal?.meta?.undo_expires_at ?? proposal?.undo_expires_at;
   if (rawExpiry !== null && rawExpiry !== undefined && rawExpiry !== "") {
     const expiresMs = parseTimestampMs(rawExpiry);
@@ -557,13 +987,25 @@ function resolveRemainingUndoMs(proposal, baseUndoWindowMs) {
 /**
  * Render a 5-state Canonical Proposal Card:
  * building -> ready -> applying -> applied (with 10s compensating Undo!) / dismissed / undone / malformed.
+ *
+ * @param {ProposalEnvelope} proposal
+ * @param {RenderProposalCardOptions} [options]
+ * @returns {ProposalCardElement}
  */
 export function renderProposalCard(
   proposal,
-  { onApply = null, onDismiss = null, onUndo = null, undoWindowMs = 10000 } = {},
+  {
+    onApply = null,
+    onDismiss = null,
+    onUndo = null,
+    undoWindowMs = 10000,
+    renderPreview = null,
+    decorateCard = null,
+    canUndo = null,
+  } = {},
 ) {
   if (proposal?.state === "malformed" || proposal?.malformedRaw) {
-    const details = document.createElement("details");
+    const details = /** @type {ProposalCardElement} */ (document.createElement("details"));
     details.className = "proposal-malformed tb-proposal-malformed";
     const summary = document.createElement("summary");
     summary.textContent = proposal.title || "Malformed AI proposal (click to inspect)";
@@ -573,20 +1015,25 @@ export function renderProposalCard(
     return details;
   }
 
-  const card = document.createElement("article");
+  const card = /** @type {ProposalCardElement} */ (document.createElement("article"));
   card.className = "tb-proposal proposal-card";
   if (proposal?.id) card.dataset.proposalId = String(proposal.id);
 
+  const effectiveUndoWindowMs =
+    typeof proposal?.undoWindowMs === "number" ? proposal.undoWindowMs : undoWindowMs;
+
   let state = String(proposal?.state || proposal?.status || "ready").toLowerCase();
   if (state === "pending") state = "ready";
+  /** @type {number | null} */
   let undoTimerId = null;
   let undoRemaining =
     state === "applied"
-      ? resolveRemainingUndoMs(proposal, undoWindowMs)
-      : Math.max(0, Number(undoWindowMs) || 0);
+      ? resolveRemainingUndoMs(proposal, effectiveUndoWindowMs)
+      : Math.max(0, Number(effectiveUndoWindowMs) || 0);
   let undoStarted = 0;
   let hovered = false;
   let focused = false;
+  /** @type {AbortController | null} */
   let renderAbort = null;
 
   const clearUndoTimer = () => {
@@ -594,6 +1041,13 @@ export function renderProposalCard(
       window.clearTimeout(undoTimerId);
       undoTimerId = null;
     }
+  };
+
+  const isUndoAllowed = () => {
+    if (proposal?.canUndo === false || proposal?.meta?.undoable === false) return false;
+    if (typeof canUndo === "function") return Boolean(canUndo(proposal));
+    if (canUndo !== null && canUndo !== undefined) return Boolean(canUndo);
+    return true;
   };
 
   function render() {
@@ -611,6 +1065,7 @@ export function renderProposalCard(
     card.dataset.state = state;
     card.replaceChildren();
 
+    /** @param {HTMLElement | null} [preferredEl=null] */
     const restoreCardFocus = (preferredEl = null) => {
       if (!hadFocus) return;
       const target = preferredEl || card;
@@ -651,7 +1106,9 @@ export function renderProposalCard(
           : state === "dismissed" || state === "undone"
             ? "badge"
             : "badge badge-accent";
-    const actionText = String(proposal?.actionLabel || proposal?.action || "Action")
+    const actionText = String(
+      proposal?.actionLabel || proposal?.action || proposal?.action_type || proposal?.proposal_type || "Action",
+    )
       .replace(/[_-]+/g, " ")
       .replace(/\b\w/g, (c) => c.toUpperCase());
     actionBadge.textContent = actionText;
@@ -668,6 +1125,11 @@ export function renderProposalCard(
       summaryEl.className = "tb-proposal-summary";
       summaryEl.textContent = String(proposal.summary);
       card.append(summaryEl);
+    }
+
+    if (typeof renderPreview === "function") {
+      const previewNode = renderPreview(proposal, state);
+      if (previewNode) card.append(previewNode);
     }
 
     if (state === "ready" || state === "applying" || state === "failed") {
@@ -698,7 +1160,7 @@ export function renderProposalCard(
         try {
           if (typeof onApply === "function") await onApply(proposal, card);
           state = "applied";
-          undoRemaining = resolveRemainingUndoMs(proposal, undoWindowMs);
+          undoRemaining = resolveRemainingUndoMs(proposal, effectiveUndoWindowMs);
           render();
         } catch {
           state = "failed";
@@ -721,6 +1183,7 @@ export function renderProposalCard(
 
       actions.append(applyBtn, dismissBtn);
       card.append(actions);
+      if (typeof decorateCard === "function") decorateCard(card, proposal, state);
       restoreCardFocus(applyBtn);
       return;
     }
@@ -736,7 +1199,7 @@ export function renderProposalCard(
       okBadge.append(tbIcon("check", "sm"), okSpan);
       row.append(okBadge);
 
-      if (typeof onUndo === "function" && undoRemaining > 0) {
+      if (typeof onUndo === "function" && isUndoAllowed() && undoRemaining > 0) {
         const undoBtn = document.createElement("button");
         undoBtn.type = "button";
         undoBtn.className = "btn btn-ghost btn-sm";
@@ -748,11 +1211,6 @@ export function renderProposalCard(
         bar.className = "tb-proposal-undo-timer";
         bar.setAttribute("aria-hidden", "true");
         card.style.setProperty("--undo-ms", `${undoRemaining}ms`);
-
-        const nowMs = () =>
-          typeof performance !== "undefined" && typeof performance.now === "function"
-            ? performance.now()
-            : Date.now();
 
         const pauseUndo = () => {
           if (state !== "applied" || undoTimerId === null) return;
@@ -813,7 +1271,8 @@ export function renderProposalCard(
         card.addEventListener(
           "focusout",
           (e) => {
-            if (!card.contains?.(e?.relatedTarget)) {
+            const related = /** @type {Node | null} */ (/** @type {FocusEvent} */ (e)?.relatedTarget ?? null);
+            if (!card.contains?.(related)) {
               focused = false;
               scheduleExpire();
             }
@@ -837,11 +1296,13 @@ export function renderProposalCard(
         row.append(undoBtn);
         card.append(row, bar);
         scheduleExpire();
+        if (typeof decorateCard === "function") decorateCard(card, proposal, state);
         restoreCardFocus(undoBtn);
         return;
       }
 
       card.append(row);
+      if (typeof decorateCard === "function") decorateCard(card, proposal, state);
       restoreCardFocus();
       return;
     }
@@ -852,6 +1313,7 @@ export function renderProposalCard(
     statusBadge.textContent = state === "undone" ? "Undone" : "Dismissed";
     doneRow.append(statusBadge);
     card.append(doneRow);
+    if (typeof decorateCard === "function") decorateCard(card, proposal, state);
     restoreCardFocus();
   }
 
@@ -860,19 +1322,25 @@ export function renderProposalCard(
     state = String(nextState || "ready").toLowerCase();
     if (state === "pending") state = "ready";
     if (state === "applied") {
-      undoRemaining = resolveRemainingUndoMs(proposal, undoWindowMs);
+      undoRemaining = resolveRemainingUndoMs(proposal, effectiveUndoWindowMs);
     }
     render();
   };
   return card;
 }
 
-/** Render a multi-proposal Apply All / Dismiss All batch bar. */
+/**
+ * Render a multi-proposal Apply All / Dismiss All batch bar.
+ * @param {number} count
+ * @param {ProposalBatchBarOptions} [options]
+ * @returns {HTMLDivElement}
+ */
 export function renderProposalBatchBar(count, { onApplyAll = null, onDismissAll = null } = {}) {
   const bar = document.createElement("div");
   bar.className = "tb-proposal-batch";
 
   const label = document.createElement("span");
+  label.className = "tb-proposal-batch-count";
   label.textContent = `${count} proposed changes ready`;
 
   const btns = document.createElement("div");
@@ -899,13 +1367,18 @@ export function renderProposalBatchBar(count, { onApplyAll = null, onDismissAll 
   return bar;
 }
 
-/** Convert pasted HTML <table> markup into clean GFM pipe-table markdown. */
+/**
+ * Convert pasted HTML <table> markup into clean GFM pipe-table markdown.
+ * @param {string} html
+ * @returns {string}
+ */
 export function htmlTableToMarkdown(html) {
   if (!html || !/<table\b/i.test(html)) return "";
   const doc = new DOMParser().parseFromString(html, "text/html");
   const table = doc.querySelector("table");
   if (!table) return "";
 
+  /** @type {string[][]} */
   const rows = [];
   for (const tr of table.querySelectorAll("tr")) {
     const cells = Array.from(tr.querySelectorAll("th, td")).map((cell) =>
@@ -914,20 +1387,21 @@ export function htmlTableToMarkdown(html) {
         .replace(/\|/g, "\\|")
         .trim(),
     );
-    if (cells.length > 0 && cells.some((c) => c.length > 0)) {
+    if (cells.some((c) => c.length > 0)) {
       rows.push(cells);
     }
   }
   if (rows.length === 0) return "";
 
   const colCount = Math.max(...rows.map((r) => r.length));
+  /** @param {string[]} r */
   const pad = (r) => {
     const out = r.slice();
     while (out.length < colCount) out.push("");
     return out;
   };
   const header = pad(rows[0]);
-  const sep = new Array(colCount).fill("---");
+  const sep = Array.from({ length: colCount }, () => "---");
   const lines = [
     `| ${header.join(" | ")} |`,
     `| ${sep.join(" | ")} |`,
@@ -941,9 +1415,12 @@ export function htmlTableToMarkdown(html) {
  * - field-sizing: content auto-grow fallback
  * - IME guard (e.isComposing || e.keyCode === 229) BEFORE e.preventDefault()
  * - text/html <table> inspected BEFORE image/* items on paste!
+ *
+ * @param {ChatComposerOptions} [options]
+ * @returns {ChatComposerController}
  */
 export function initChatComposer({
-  textarea,
+  textarea = null,
   form = null,
   onSubmit = null,
   onPasteFiles = null,
@@ -951,31 +1428,34 @@ export function initChatComposer({
 } = {}) {
   if (!textarea) return { resize() {}, destroy() {} };
 
+  const textareaEl = textarea;
   const nativeFieldSizing =
     typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content");
 
   const resize = () => {
     if (nativeFieldSizing) return;
-    textarea.style.height = "auto";
+    textareaEl.style.height = "auto";
     const maxPx = 220;
-    textarea.style.height = `${Math.min(maxPx, Math.max(44, textarea.scrollHeight))}px`;
+    textareaEl.style.height = `${Math.min(maxPx, Math.max(44, textareaEl.scrollHeight))}px`;
   };
 
   const onInput = rafThrottle(resize);
 
+  /** @param {KeyboardEvent} e */
   const onKeyDown = (e) => {
     // Mandatory IME guard BEFORE preventDefault()
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
       e.preventDefault();
       if (typeof onSubmit === "function") {
-        onSubmit(textarea.value);
+        onSubmit(textareaEl.value);
       } else if (form) {
         form.requestSubmit();
       }
     }
   };
 
+  /** @param {ClipboardEvent} e */
   const onPaste = (e) => {
     const cd = e.clipboardData;
     if (!cd) return;
@@ -989,14 +1469,14 @@ export function initChatComposer({
         if (typeof onTablePaste === "function") {
           onTablePaste(md);
         } else {
-          const start = textarea.selectionStart ?? textarea.value.length;
-          const end = textarea.selectionEnd ?? start;
-          const before = textarea.value.slice(0, start);
-          const after = textarea.value.slice(end);
-          textarea.value = `${before}${md}${after}`;
+          const start = textareaEl.selectionStart ?? textareaEl.value.length;
+          const end = textareaEl.selectionEnd ?? start;
+          const before = textareaEl.value.slice(0, start);
+          const after = textareaEl.value.slice(end);
+          textareaEl.value = `${before}${md}${after}`;
           const caret = start + md.length;
-          textarea.setSelectionRange(caret, caret);
-          textarea.dispatchEvent(new Event("input", { bubbles: true }));
+          textareaEl.setSelectionRange(caret, caret);
+          textareaEl.dispatchEvent(new Event("input", { bubbles: true }));
         }
         return;
       }
@@ -1004,6 +1484,7 @@ export function initChatComposer({
 
     // 2. Otherwise forward pasted image/file items
     if (typeof onPasteFiles === "function" && cd.items) {
+      /** @type {File[]} */
       const files = [];
       for (const item of cd.items) {
         if (item.kind === "file") {
@@ -1018,16 +1499,17 @@ export function initChatComposer({
     }
   };
 
+  /** @param {Event} e */
   const onFormSubmit = (e) => {
     if (typeof onSubmit === "function") {
       e.preventDefault();
-      onSubmit(textarea.value);
+      onSubmit(textareaEl.value);
     }
   };
 
-  textarea.addEventListener("input", onInput);
-  textarea.addEventListener("keydown", onKeyDown);
-  textarea.addEventListener("paste", onPaste);
+  textareaEl.addEventListener("input", onInput);
+  textareaEl.addEventListener("keydown", onKeyDown);
+  textareaEl.addEventListener("paste", onPaste);
   if (form) form.addEventListener("submit", onFormSubmit);
 
   resize();
@@ -1036,9 +1518,9 @@ export function initChatComposer({
     resize,
     destroy() {
       onInput.cancel();
-      textarea.removeEventListener("input", onInput);
-      textarea.removeEventListener("keydown", onKeyDown);
-      textarea.removeEventListener("paste", onPaste);
+      textareaEl.removeEventListener("input", onInput);
+      textareaEl.removeEventListener("keydown", onKeyDown);
+      textareaEl.removeEventListener("paste", onPaste);
       if (form) form.removeEventListener("submit", onFormSubmit);
     },
   };
@@ -1047,29 +1529,38 @@ export function initChatComposer({
 /**
  * Passive wheel/touchmove auto-scroll controller for streaming chat feeds.
  * Yields auto-scroll immediately when the user scrolls up, resumes near bottom.
+ *
+ * @param {HTMLElement | null | undefined} scrollEl
+ * @param {{ bottomThresholdPx?: number }} [options]
+ * @returns {ChatAutoScrollController}
  */
 export function initChatAutoScroll(scrollEl, { bottomThresholdPx = 36 } = {}) {
   if (!scrollEl) {
     return { scrollToBottom() {}, isFollowing: () => false, reset() {}, destroy() {} };
   }
 
+  const scroller = scrollEl;
   let following = true;
+  /** @type {number | null} */
   let lastTouchY = null;
 
   const isNearBottom = () =>
-    scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight <= bottomThresholdPx;
+    scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= bottomThresholdPx;
 
   const flushScroll = rafThrottle(() => {
     if (!following) return;
-    scrollEl.scrollTop = scrollEl.scrollHeight;
+    scroller.scrollTop = scroller.scrollHeight;
   });
 
+  /** @param {WheelEvent} e */
   const onWheel = (e) => {
     if (e.deltaY < 0) following = false;
   };
+  /** @param {TouchEvent} e */
   const onTouchStart = (e) => {
     lastTouchY = e.touches?.[0]?.clientY ?? null;
   };
+  /** @param {TouchEvent} e */
   const onTouchMove = (e) => {
     const y = e.touches?.[0]?.clientY;
     if (typeof y === "number" && typeof lastTouchY === "number") {
@@ -1087,11 +1578,11 @@ export function initChatAutoScroll(scrollEl, { bottomThresholdPx = 36 } = {}) {
     if (isNearBottom()) following = true;
   };
 
-  scrollEl.addEventListener("wheel", onWheel, { passive: true });
-  scrollEl.addEventListener("touchstart", onTouchStart, { passive: true });
-  scrollEl.addEventListener("touchmove", onTouchMove, { passive: true });
-  scrollEl.addEventListener("touchend", onTouchEnd, { passive: true });
-  scrollEl.addEventListener("scroll", onScroll, { passive: true });
+  scroller.addEventListener("wheel", onWheel, { passive: true });
+  scroller.addEventListener("touchstart", onTouchStart, { passive: true });
+  scroller.addEventListener("touchmove", onTouchMove, { passive: true });
+  scroller.addEventListener("touchend", onTouchEnd, { passive: true });
+  scroller.addEventListener("scroll", onScroll, { passive: true });
 
   return {
     scrollToBottom(force = false) {
@@ -1103,37 +1594,42 @@ export function initChatAutoScroll(scrollEl, { bottomThresholdPx = 36 } = {}) {
     reset() {
       following = true;
       flushScroll.cancel();
-      scrollEl.scrollTop = scrollEl.scrollHeight;
+      scroller.scrollTop = scroller.scrollHeight;
     },
     destroy() {
       flushScroll.cancel();
-      scrollEl.removeEventListener("wheel", onWheel);
-      scrollEl.removeEventListener("touchstart", onTouchStart);
-      scrollEl.removeEventListener("touchmove", onTouchMove);
-      scrollEl.removeEventListener("touchend", onTouchEnd);
-      scrollEl.removeEventListener("scroll", onScroll);
+      scroller.removeEventListener("wheel", onWheel);
+      scroller.removeEventListener("touchstart", onTouchStart);
+      scroller.removeEventListener("touchmove", onTouchMove);
+      scroller.removeEventListener("touchend", onTouchEnd);
+      scroller.removeEventListener("scroll", onScroll);
     },
   };
 }
 
 /**
  * Render live activity row (.chat-live-activity) with native spinner and tabular-nums elapsed seconds.
+ *
+ * @param {HTMLElement | null | undefined} container
+ * @param {LiveActivityOptions} [options]
+ * @returns {LiveActivityHandle}
  */
 export function renderLiveActivity(container, { text = "", startedAt = 0, active = false } = {}) {
   if (!container) return { stop() {} };
-  if (container._tbActivityInterval) {
-    window.clearInterval(container._tbActivityInterval);
-    container._tbActivityInterval = null;
+  const host = /** @type {HTMLElement & { _tbActivityInterval?: number | null }} */ (container);
+  if (host._tbActivityInterval) {
+    window.clearInterval(host._tbActivityInterval);
+    host._tbActivityInterval = null;
   }
 
   if (!active) {
-    container.hidden = true;
-    container.replaceChildren();
+    host.hidden = true;
+    host.replaceChildren();
     return { stop() {} };
   }
 
-  container.hidden = false;
-  container.className = "chat-live-activity";
+  host.hidden = false;
+  host.className = "chat-live-activity";
 
   const spinner = document.createElement("progress");
   spinner.className = "tb-spinner tb-spinner-sm";
@@ -1145,27 +1641,32 @@ export function renderLiveActivity(container, { text = "", startedAt = 0, active
   const elapsed = document.createElement("span");
   elapsed.className = "chat-live-elapsed num";
 
-  const startMs = startedAt || performance.now();
+  const startMs = startedAt || nowMs();
   const updateElapsed = () => {
-    const secs = Math.max(0, (performance.now() - startMs) / 1000);
+    const secs = Math.max(0, (nowMs() - startMs) / 1000);
     elapsed.textContent = `${secs.toFixed(1)}s`;
   };
   updateElapsed();
 
-  container.replaceChildren(spinner, label, elapsed);
-  container._tbActivityInterval = window.setInterval(updateElapsed, 200);
+  host.replaceChildren(spinner, label, elapsed);
+  host._tbActivityInterval = window.setInterval(updateElapsed, 200);
 
   return {
     stop() {
-      if (container._tbActivityInterval) {
-        window.clearInterval(container._tbActivityInterval);
-        container._tbActivityInterval = null;
+      if (host._tbActivityInterval) {
+        window.clearInterval(host._tbActivityInterval);
+        host._tbActivityInterval = null;
       }
     },
   };
 }
 
-/** Render Copy / Retry / Model pill action bar on finalized assistant turns. */
+/**
+ * Render Copy / Retry / Model pill action bar on finalized assistant turns.
+ *
+ * @param {RenderTurnFooterOptions} [options]
+ * @returns {HTMLDivElement}
+ */
 export function renderTurnFooter({ text = "", model = "", onCopy = null, onRetry = null } = {}) {
   const bar = document.createElement("div");
   bar.className = "chat-msg-actions";
@@ -1173,6 +1674,7 @@ export function renderTurnFooter({ text = "", model = "", onCopy = null, onRetry
   const copyBtn = document.createElement("button");
   copyBtn.type = "button";
   copyBtn.className = "btn btn-ghost btn-sm";
+  /** @param {boolean} copied */
   const setCopyVisual = (copied) => {
     const span = document.createElement("span");
     span.textContent = copied ? "Copied" : "Copy";
@@ -1190,7 +1692,8 @@ export function renderTurnFooter({ text = "", model = "", onCopy = null, onRetry
   if (typeof onRetry === "function") {
     const retryBtn = document.createElement("button");
     retryBtn.type = "button";
-    retryBtn.className = "btn btn-ghost btn-sm";
+    retryBtn.className = "btn btn-ghost btn-sm tb-turn-retry-btn";
+    retryBtn.dataset.tbRetryBtn = "true";
     const rSpan = document.createElement("span");
     rSpan.textContent = "Retry";
     retryBtn.append(tbIcon("retry", "sm"), rSpan);
@@ -1212,6 +1715,11 @@ export function renderTurnFooter({ text = "", model = "", onCopy = null, onRetry
  * Parse a Server-Sent Events (SSE) ``Response`` stream and invoke ``onEvent(type, payload)``
  * for each complete frame. Supports CRLF, multi-line ``data:`` blocks, comment keep-alives,
  * EOF flush, and optional ``AbortSignal`` cancellation.
+ *
+ * @param {Response | null | undefined} response
+ * @param {SSEEventHandler} onEvent
+ * @param {{ signal?: AbortSignal | null }} [options]
+ * @returns {Promise<void>}
  */
 export async function readSSEStream(response, onEvent, { signal = null } = {}) {
   const reader = response?.body?.getReader?.();
@@ -1219,6 +1727,7 @@ export async function readSSEStream(response, onEvent, { signal = null } = {}) {
   const decoder = new TextDecoder();
   let buffer = "";
   let eventName = "";
+  /** @type {string[]} */
   let dataLines = [];
 
   const dispatch = () => {
@@ -1233,11 +1742,27 @@ export async function readSSEStream(response, onEvent, { signal = null } = {}) {
     try {
       const parsed = JSON.parse(raw);
       const evType = (parsed && typeof parsed === "object" && parsed.type) || typeHint || "message";
-      onEvent(evType, parsed);
+      onEvent(String(evType), parsed && typeof parsed === "object" ? parsed : { value: parsed });
     } catch {
       onEvent(typeHint || "message", { text: raw });
     }
   };
+
+  const onAbort = () => {
+    reader.cancel().catch(() => {});
+  };
+  if (signal) {
+    if (signal.aborted) {
+      await reader.cancel().catch(() => {});
+      try {
+        reader.releaseLock();
+      } catch {
+        // ignore if already released
+      }
+      return;
+    }
+    signal.addEventListener("abort", onAbort, { once: true });
+  }
 
   try {
     while (true) {
@@ -1246,7 +1771,7 @@ export async function readSSEStream(response, onEvent, { signal = null } = {}) {
         break;
       }
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done || signal?.aborted) break;
       buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split(/\r?\n/);
       buffer = lines.pop() ?? "";
@@ -1262,16 +1787,21 @@ export async function readSSEStream(response, onEvent, { signal = null } = {}) {
         }
       }
     }
-    const tail = buffer + decoder.decode();
-    if (tail) {
-      for (const line of tail.split(/\r?\n/)) {
-        if (line === "") dispatch();
-        else if (line.startsWith("event:")) eventName = line.slice(6).trim();
-        else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+    if (!signal?.aborted) {
+      const tail = buffer + decoder.decode();
+      if (tail) {
+        for (const line of tail.split(/\r?\n/)) {
+          if (line === "") dispatch();
+          else if (line.startsWith("event:")) eventName = line.slice(6).trim();
+          else if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+        }
       }
+      dispatch();
     }
-    dispatch();
   } finally {
+    if (signal) {
+      signal.removeEventListener("abort", onAbort);
+    }
     try {
       reader.releaseLock();
     } catch {
@@ -1281,25 +1811,73 @@ export async function readSSEStream(response, onEvent, { signal = null } = {}) {
 }
 
 /**
+ * @param {ProposalEnvelope | null | undefined} prop
+ * @returns {boolean}
+ */
+function isProposalPending(prop) {
+  const st = String(prop?.status || prop?.state || "pending").toLowerCase();
+  return st === "pending" || st === "ready";
+}
+
+/**
+ * @param {ToolTraceStep} step
+ * @returns {string}
+ */
+function defaultFormatToolStep(step) {
+  const lbl = String(step?.label || step?.summary || step?.tool || "Tool step");
+  const rawDetail = String(step?.detail || "").replace(/\s+/g, " ").trim();
+  const detail = rawDetail && !lbl.includes(rawDetail) ? `: ${rawDetail}` : "";
+  const dur =
+    step?.duration !== undefined && step?.duration !== null && step?.duration !== ""
+      ? ` (${step.duration}s)`
+      : String(step?.state || "").toUpperCase() === "DONE"
+        ? " (done)"
+        : "";
+  return `${lbl}${detail}${dur}`;
+}
+
+/**
+ * @param {ToolTraceStep[]} steps
+ * @param {boolean} live
+ * @returns {string}
+ */
+function defaultFormatToolSummary(steps, live) {
+  const n = steps.length;
+  if (live) return `Working (${n} step${n === 1 ? "" : "s"})`;
+  return `Analysis steps (${n})`;
+}
+
+/**
  * Reusable AI Advisor chat, SSE streaming, thread switcher, and proposal lifecycle controller.
- * Wires composer, auto-scroll, zero-leak streaming sanitizer, live activity row,
- * proposal cards + batch apply/dismiss bar + 10s undo, and stop/retry actions.
+ * Wires composer, auto-scroll, zero-leak streaming sanitizer, collapsible tool traces,
+ * inline or external live activity row, proposal cards + in-place batch apply/dismiss bar +
+ * 10s undo, graceful server-first stop, and retry/context hooks.
+ *
+ * @param {AdvisorControllerOptions} [options]
+ * @returns {AdvisorController}
  */
 export function createAdvisorController({
-  messagesEl,
+  messagesEl = null,
   formEl = null,
   inputEl = null,
   sendBtn = null,
   stopBtn = null,
   activityEl = null,
+  statusEl = null,
   threadSelectEl = null,
   threadBarEl = null,
   newThreadBtn = null,
   deleteThreadBtn = null,
   starterPromptsEl = null,
+  contextSubtitleEl = null,
+  drawerCtrl = null,
   fenceTag = "",
   useThreads = false,
   defaultThreadTitle = "AI Advisor",
+  hideThreadBarWhenSingle = true,
+  reloadThreadOnDone = false,
+  cancelGraceMs = 1500,
+  undoWindowMs = 10000,
   streamUrl = "/api/advisor/stream",
   cancelUrl = "/api/advisor/cancel",
   applyProposalUrl = "/api/advisor/proposals/apply",
@@ -1307,42 +1885,124 @@ export function createAdvisorController({
   dismissUrl = "/api/advisor/proposals/dismiss",
   undoProposalUrl = "/api/advisor/proposals/undo",
   threadsUrl = "/api/advisor/threads",
+  getThreadsUrl = null,
+  getThreadMessagesUrl = null,
+  getCreateThreadBody = null,
+  formatThreadOption = null,
+  confirmDeleteThread = null,
+  onThreadsChanged = null,
   getRequestBody = null,
   getCancelBody = null,
+  getHeaders = null,
   starterPrompts = null,
+  renderEmptyState = null,
+  quickPromptSelector = "",
+  quickPromptRoot = null,
+  onContextRefresh = null,
   renderMarkdownFn = renderMarkdown,
+  renderUserBubble = null,
+  decorateTurnFooter = null,
+  formatToolStep = null,
+  formatToolSummary = null,
+  formatProposal = null,
+  renderProposalPreview = null,
+  decorateProposalCard = null,
+  canUndoProposal = null,
+  getApplyBody = null,
+  getDismissBody = null,
+  getBatchApplyBody = null,
+  onProposalApplied = null,
+  onProposalUndone = null,
   notify = showToast,
   onDataChanged = null,
   onEvent = null,
   onPasteFiles = null,
+  onTablePaste = null,
+  onUnauthorized = null,
   fetchImpl = null,
 } = {}) {
+  /** @type {(url: string, opts?: RequestInit) => Promise<Response>} */
   const doFetch = fetchImpl || ((url, opts) => fetch(url, opts));
   let streaming = false;
+  /** @type {AbortController | null} */
   let activeAbort = null;
+  /** @type {number | null} */
+  let cancelAbortTimer = null;
+  /** @type {LiveActivityHandle | null} */
   let activeActivityCtrl = null;
+  /** @type {HTMLElement | null} */
+  let inlineActivityEl = null;
+  let activeStartedAt = 0;
   let activeThreadId = "";
+  /** @type {AdvisorThread[]} */
   let threads = [];
+  /** @type {AdvisorMessage[]} */
+  let messages = [];
+  let loaded = false;
+  /** @type {Promise<AdvisorThread[] | void> | null} */
+  let loadInFlight = null;
+  /** @type {Record<string, any> | null} */
+  let pendingExtraCtx = null;
 
   const autoScroll = initChatAutoScroll(messagesEl);
   const composerCtrl = inputEl
     ? initChatComposer({
         textarea: inputEl,
         form: formEl,
-        onSubmit: (val) => send(val),
+        onSubmit: (val) => {
+          const extra = pendingExtraCtx || {};
+          pendingExtraCtx = null;
+          return send(val, extra);
+        },
         onPasteFiles,
+        onTablePaste,
       })
     : { resize() {}, destroy() {} };
 
-  const jsonHeaders = { "Content-Type": "application/json" };
+  /**
+   * @param {string} kind
+   * @param {Record<string, string>} [base]
+   * @param {string} [message]
+   * @param {Record<string, any>} [extraCtx]
+   * @returns {Record<string, string>}
+   */
+  function buildHeaders(kind, base = {}, message = "", extraCtx = {}) {
+    const custom =
+      typeof getHeaders === "function"
+        ? getHeaders({ threadId: activeThreadId, kind, message, extraCtx }) || {}
+        : {};
+    return { ...base, ...custom };
+  }
 
-  async function postJson(url, payload) {
+  /**
+   * @param {Response} resp
+   * @returns {boolean}
+   */
+  function checkUnauthorized(resp) {
+    if (resp.status === 401) {
+      if (typeof onUnauthorized === "function") onUnauthorized(resp);
+      return true;
+    }
+    return false;
+  }
+
+  /**
+   * @param {string} url
+   * @param {unknown} payload
+   * @param {string} [kind="post"]
+   * @returns {Promise<Record<string, any>>}
+   */
+  async function postJson(url, payload, kind = "post") {
     const resp = await doFetch(url, {
       method: "POST",
       credentials: "same-origin",
-      headers: jsonHeaders,
+      headers: buildHeaders(kind, { "Content-Type": "application/json" }),
       body: JSON.stringify(payload ?? {}),
     });
+    if (checkUnauthorized(resp)) {
+      throw new Error("Sign in required (401).");
+    }
+    /** @type {Record<string, any>} */
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       const detail = data?.detail || data?.message || `Request failed (${resp.status})`;
@@ -1351,12 +2011,36 @@ export function createAdvisorController({
     return data;
   }
 
+  /**
+   * @param {string} text
+   * @returns {void}
+   */
+  function setStatus(text) {
+    if (statusEl) statusEl.textContent = String(text || "");
+  }
+
+  /**
+   * @param {boolean} busy
+   * @returns {void}
+   */
   function setBusy(busy) {
     streaming = busy;
     if (sendBtn) sendBtn.disabled = busy;
-    if (stopBtn) stopBtn.hidden = !busy;
+    if (stopBtn) {
+      stopBtn.hidden = !busy;
+      stopBtn.disabled = false;
+    }
   }
 
+  /** @returns {void} */
+  function clearCancelTimer() {
+    if (cancelAbortTimer !== null) {
+      window.clearTimeout(cancelAbortTimer);
+      cancelAbortTimer = null;
+    }
+  }
+
+  /** @returns {void} */
   function stopActivity() {
     activeActivityCtrl?.stop?.();
     activeActivityCtrl = null;
@@ -1364,90 +2048,349 @@ export function createAdvisorController({
       activityEl.hidden = true;
       activityEl.replaceChildren();
     }
+    if (inlineActivityEl) {
+      inlineActivityEl.remove();
+      inlineActivityEl = null;
+    }
   }
 
+  /**
+   * @param {string} text
+   * @param {number} startedAt
+   * @returns {void}
+   */
   function updateActivity(text, startedAt) {
-    if (!activityEl) return;
+    const label = String(text || "Thinking...");
+    setStatus(label);
+    const target = activityEl || inlineActivityEl;
+    if (!target) return;
     activeActivityCtrl?.stop?.();
-    activeActivityCtrl = renderLiveActivity(activityEl, {
-      text: text || "Thinking...",
+    activeActivityCtrl = renderLiveActivity(target, {
+      text: label,
       startedAt,
       active: true,
     });
   }
 
-  function renderProposalsBlock(proposalsEl, items = [], malformed = []) {
+  /**
+   * @param {ToolTraceStep[]} steps
+   * @param {{ open?: boolean, live?: boolean, existingEl?: HTMLDetailsElement | null }} [opts]
+   * @returns {HTMLDetailsElement}
+   */
+  function renderToolTrace(steps, { open = false, live = false, existingEl = null } = {}) {
+    const details = existingEl || /** @type {HTMLDetailsElement} */ (document.createElement("details"));
+    details.className = "tb-tool-trace";
+    if (!existingEl) {
+      details.open = Boolean(open);
+    }
+
+    let summary = /** @type {HTMLElement | null} */ (
+      existingEl ? details.children?.[0] || details.querySelector?.("summary") : null
+    );
+    if (!summary || summary.tagName !== "SUMMARY") {
+      summary = document.createElement("summary");
+      details.append(summary);
+    }
+    const summaryText =
+      typeof formatToolSummary === "function"
+        ? formatToolSummary(steps, live)
+        : defaultFormatToolSummary(steps, live);
+    summary.textContent = String(summaryText || "");
+
+    let body = /** @type {HTMLElement | null} */ (
+      existingEl ? details.children?.[1] || details.querySelector?.(".tb-tool-body") : null
+    );
+    if (!body || !String(body.className || "").includes("tb-tool-body")) {
+      body = document.createElement("div");
+      body.className = "tb-tool-body";
+      details.append(body);
+    }
+
+    const rowNodes = steps.map((st) => {
+      const row = document.createElement("div");
+      row.textContent =
+        typeof formatToolStep === "function"
+          ? String(formatToolStep(st) || "")
+          : defaultFormatToolStep(st);
+      return row;
+    });
+    body.replaceChildren(...rowNodes);
+    return details;
+  }
+
+  /**
+   * Remove stale Retry buttons from earlier assistant turns so only the latest turn offers Retry.
+   * @returns {void}
+   */
+  function prunePriorRetryButtons() {
+    if (!messagesEl) return;
+    const buttons = messagesEl.querySelectorAll?.(".tb-turn-retry-btn") || [];
+    for (const btn of buttons) {
+      btn.remove();
+    }
+  }
+
+  /**
+   * Clear empty-state placeholder before appending live messages.
+   * @returns {void}
+   */
+  function clearEmptyState() {
+    if (!messagesEl) return;
+    const emptyNode = messagesEl.querySelector?.(".tb-advisor-empty-state");
+    if (emptyNode) emptyNode.remove();
+  }
+
+  /**
+   * Show app-provided empty state when a thread has no messages.
+   * @returns {void}
+   */
+  function showEmptyStateIfNeeded() {
+    if (!messagesEl || typeof renderEmptyState !== "function") return;
+    const rendered = renderEmptyState();
+    if (!rendered) return;
+    const wrap = document.createElement("div");
+    wrap.className = "tb-advisor-empty-state";
+    if (typeof rendered === "string") {
+      const p = document.createElement("p");
+      p.className = "muted";
+      p.textContent = rendered;
+      wrap.append(p);
+    } else {
+      wrap.append(rendered);
+    }
+    messagesEl.replaceChildren(wrap);
+  }
+
+  /**
+   * @param {HTMLElement} proposalsEl
+   * @param {ProposalEnvelope[]} [items=[]]
+   * @param {string[]} [malformed=[]]
+   * @param {string} [messageId=""]
+   * @returns {void}
+   */
+  function renderProposalsBlock(proposalsEl, items = [], malformed = [], messageId = "") {
     proposalsEl.replaceChildren();
     const list = Array.isArray(items) ? items : [];
     const bad = Array.isArray(malformed) ? malformed : [];
     if (!list.length && !bad.length) return;
 
-    const rerender = () => renderProposalsBlock(proposalsEl, list, bad);
-    const pending = list.filter((p) => (p.status || "pending") === "pending");
+    /** @type {Array<{ raw: ProposalEnvelope, view: ProposalEnvelope, card: ProposalCardElement }>} */
+    const cardEntries = [];
+    /** @type {HTMLDivElement | null} */
+    let batchBar = null;
+    /** @type {HTMLElement | null} */
+    let batchLabelEl = null;
 
-    if (pending.length >= 2) {
-      const batchBar = renderProposalBatchBar(pending.length, {
+    const syncBatchBar = () => {
+      if (!batchBar) return;
+      const pendingCount = cardEntries.filter((e) => isProposalPending(e.raw)).length;
+      batchBar.hidden = pendingCount < 2;
+      if (batchLabelEl && pendingCount >= 2) {
+        batchLabelEl.textContent = `${pendingCount} proposed changes ready`;
+      }
+    };
+
+    const initialPending = list.filter((p) => isProposalPending(p));
+    if (initialPending.length >= 2) {
+      batchBar = renderProposalBatchBar(initialPending.length, {
         onApplyAll: async () => {
+          const currentEntries = cardEntries.filter((e) => isProposalPending(e.raw));
+          if (!currentEntries.length) {
+            syncBatchBar();
+            return;
+          }
           try {
-            const ids = pending.map((p) => p.id).filter(Boolean);
-            const data = await postJson(batchApplyUrl, {
-              proposal_ids: ids,
-              proposals: ids.length ? [] : pending,
-            });
-            for (const applied of data.applied || []) {
-              const target = list.find((p) => p.id && p.id === applied.id);
-              if (target) Object.assign(target, applied);
+            const pendingProps = currentEntries.map((e) => e.raw);
+            const ids = pendingProps.map((p) => p.id).filter(/** @returns {x is string} */ (x) => Boolean(x));
+            const url =
+              typeof batchApplyUrl === "function" ? batchApplyUrl(pendingProps) : batchApplyUrl;
+            const body =
+              typeof getBatchApplyBody === "function"
+                ? getBatchApplyBody(pendingProps, messageId)
+                : { proposal_ids: ids, proposals: ids.length ? [] : pendingProps };
+            const data = await postJson(url, body, "batch-apply");
+
+            /** @type {Map<string, ProposalEnvelope>} */
+            const appliedById = new Map();
+            /** @type {Set<string>} */
+            const failedIds = new Set();
+
+            if (Array.isArray(data.applied)) {
+              for (const item of data.applied) {
+                if (item && typeof item === "object" && item.id) {
+                  appliedById.set(String(item.id), item);
+                }
+              }
             }
-            notify?.(`Applied ${(data.applied || []).length} changes`, { tone: "ok" });
-            rerender();
-            if (typeof onDataChanged === "function") {
-              await onDataChanged(data.refresh_hints || [], data);
+            if (Array.isArray(data.results)) {
+              for (const r of data.results) {
+                if (r?.ok && r.proposal?.id) {
+                  appliedById.set(String(r.proposal.id), r.proposal);
+                } else if (r && !r.ok && r.proposal?.id) {
+                  failedIds.add(String(r.proposal.id));
+                }
+              }
+            }
+            if (Array.isArray(data.failed)) {
+              for (const f of data.failed) {
+                const fid = typeof f === "string" ? f : f?.id || f?.proposal_id;
+                if (fid) failedIds.add(String(fid));
+              }
+            }
+
+            let appliedCount = 0;
+            for (const entry of currentEntries) {
+              const pid = entry.raw.id ? String(entry.raw.id) : "";
+              const updated = pid ? appliedById.get(pid) : null;
+              if (updated) {
+                Object.assign(entry.raw, updated);
+                Object.assign(entry.view, updated);
+                if (!entry.raw.status) entry.raw.status = "applied";
+                entry.card.setProposalState?.("applied");
+                appliedCount += 1;
+              } else if (pid && failedIds.has(pid)) {
+                entry.raw.status = "failed";
+                entry.view.status = "failed";
+                entry.card.setProposalState?.("failed");
+              } else if (!Array.isArray(data.applied) && !Array.isArray(data.results)) {
+                entry.raw.status = "applied";
+                entry.view.status = "applied";
+                entry.card.setProposalState?.("applied");
+                appliedCount += 1;
+              }
+            }
+
+            syncBatchBar();
+
+            let suppressed = false;
+            if (typeof onProposalApplied === "function") {
+              const res = await onProposalApplied(
+                { action: "batch_apply", title: "Apply All", payload: { proposals: pendingProps } },
+                data,
+              );
+              if (res === true) suppressed = true;
+            }
+            if (!suppressed) {
+              const reportedCount =
+                typeof data.applied === "number"
+                  ? data.applied
+                  : Number(data.applied_count ?? data.count ?? appliedCount);
+              notify?.(
+                failedIds.size > 0
+                  ? `Applied ${reportedCount}, ${failedIds.size} failed`
+                  : `Applied ${reportedCount} changes`,
+                { tone: failedIds.size > 0 ? "warm" : "ok" },
+              );
+              if (typeof onDataChanged === "function") {
+                await onDataChanged(data.refresh_hints || [], data);
+              }
             }
           } catch (err) {
-            notify?.(err.message || "Batch apply failed", { tone: "danger" });
+            const msg = /** @type {{ message?: string }} */ (err)?.message || "Batch apply failed";
+            notify?.(msg, { tone: "danger" });
           }
         },
         onDismissAll: async () => {
+          const currentEntries = cardEntries.filter((e) => isProposalPending(e.raw));
+          if (!currentEntries.length) {
+            syncBatchBar();
+            return;
+          }
           try {
-            const ids = pending.map((p) => p.id).filter(Boolean);
+            const ids = currentEntries
+              .map((e) => e.raw.id)
+              .filter(/** @returns {x is string} */ (x) => Boolean(x));
             if (ids.length) {
-              await postJson(dismissUrl, { proposal_ids: ids });
+              const url = typeof dismissUrl === "function" ? dismissUrl(null) : dismissUrl;
+              const body =
+                typeof getDismissBody === "function"
+                  ? getDismissBody(ids, messageId)
+                  : { proposal_ids: ids };
+              await postJson(url, body, "dismiss");
             }
-            for (const p of pending) p.status = "dismissed";
-            rerender();
+            for (const entry of currentEntries) {
+              entry.raw.status = "dismissed";
+              entry.view.status = "dismissed";
+              entry.card.setProposalState?.("dismissed");
+            }
+            syncBatchBar();
           } catch (err) {
-            notify?.(err.message || "Dismiss failed", { tone: "danger" });
+            const msg = /** @type {{ message?: string }} */ (err)?.message || "Dismiss failed";
+            notify?.(msg, { tone: "danger" });
           }
         },
       });
+      batchLabelEl = /** @type {HTMLElement | null} */ (
+        batchBar.querySelector?.(".tb-proposal-batch-count") || batchBar.children?.[0] || null
+      );
       proposalsEl.append(batchBar);
     }
 
-    for (const prop of list) {
-      const card = renderProposalCard(prop, {
+    for (const rawProp of list) {
+      const formatted =
+        typeof formatProposal === "function" ? formatProposal(rawProp) || rawProp : rawProp;
+      const viewProp =
+        formatted === rawProp
+          ? rawProp
+          : Object.assign({}, rawProp, formatted);
+
+      const card = renderProposalCard(viewProp, {
+        undoWindowMs,
+        renderPreview: renderProposalPreview,
+        decorateCard: decorateProposalCard,
+        canUndo: canUndoProposal,
         onApply: async (p) => {
           try {
-            const body = p?.id ? { proposal_id: p.id, proposal: p } : { proposal: p };
-            const data = await postJson(applyProposalUrl, body);
-            if (data.proposal) Object.assign(p, data.proposal);
-            else p.status = "applied";
-            notify?.(data.summary || "Applied", { tone: "ok" });
-            if (typeof onDataChanged === "function") {
-              await onDataChanged(data.refresh_hints || [], data);
+            const url = typeof applyProposalUrl === "function" ? applyProposalUrl(p) : applyProposalUrl;
+            const body =
+              typeof getApplyBody === "function"
+                ? getApplyBody(p, messageId)
+                : p?.id
+                  ? { proposal_id: p.id, proposal: p }
+                  : { proposal: p };
+            const data = await postJson(url, body, "apply");
+            if (data.proposal && typeof data.proposal === "object") {
+              Object.assign(rawProp, data.proposal);
+              Object.assign(viewProp, data.proposal);
+            } else {
+              rawProp.status = "applied";
+              viewProp.status = "applied";
+            }
+            syncBatchBar();
+            let suppressed = false;
+            if (typeof onProposalApplied === "function") {
+              const res = await onProposalApplied(rawProp, data);
+              if (res === true) suppressed = true;
+            }
+            if (!suppressed) {
+              notify?.(data.summary || data.note || "Applied", { tone: "ok" });
+              if (typeof onDataChanged === "function") {
+                await onDataChanged(data.refresh_hints || [], data);
+              }
             }
             return data;
           } catch (err) {
-            notify?.(err.message || "Apply failed", { tone: "danger" });
+            const msg = /** @type {{ message?: string }} */ (err)?.message || "Apply failed";
+            notify?.(msg, { tone: "danger" });
             throw err;
           }
         },
         onDismiss: async (p) => {
           try {
-            if (p?.id) await postJson(dismissUrl, { proposal_id: p.id });
-            p.status = "dismissed";
-            rerender();
+            if (p?.id) {
+              const url = typeof dismissUrl === "function" ? dismissUrl(p) : dismissUrl;
+              const body =
+                typeof getDismissBody === "function"
+                  ? getDismissBody(p, messageId)
+                  : { proposal_id: p.id };
+              await postJson(url, body, "dismiss");
+            }
+            rawProp.status = "dismissed";
+            viewProp.status = "dismissed";
+            syncBatchBar();
           } catch (err) {
-            notify?.(err.message || "Dismiss failed", { tone: "danger" });
+            const msg = /** @type {{ message?: string }} */ (err)?.message || "Dismiss failed";
+            notify?.(msg, { tone: "danger" });
             throw err;
           }
         },
@@ -1455,20 +2398,38 @@ export function createAdvisorController({
           try {
             const url =
               typeof undoProposalUrl === "function" ? undoProposalUrl(p) : undoProposalUrl;
-            const data = await postJson(url, p?.id ? { proposal_id: p.id, proposal: p } : { proposal: p });
-            if (data.proposal) Object.assign(p, data.proposal);
-            else p.status = "undone";
-            notify?.(data.summary || "Reverted", { tone: "ok" });
-            if (typeof onDataChanged === "function") {
-              await onDataChanged(data.refresh_hints || [], data);
+            const data = await postJson(
+              url,
+              p?.id ? { proposal_id: p.id, proposal: p } : { proposal: p },
+              "undo",
+            );
+            if (data.proposal && typeof data.proposal === "object") {
+              Object.assign(rawProp, data.proposal);
+              Object.assign(viewProp, data.proposal);
+            } else {
+              rawProp.status = "undone";
+              viewProp.status = "undone";
+            }
+            let suppressed = false;
+            if (typeof onProposalUndone === "function") {
+              const res = await onProposalUndone(rawProp, data);
+              if (res === true) suppressed = true;
+            }
+            if (!suppressed) {
+              notify?.(data.summary || "Reverted", { tone: "ok" });
+              if (typeof onDataChanged === "function") {
+                await onDataChanged(data.refresh_hints || [], data);
+              }
             }
             return data;
           } catch (err) {
-            notify?.(err.message || "Undo failed", { tone: "danger" });
+            const msg = /** @type {{ message?: string }} */ (err)?.message || "Undo failed";
+            notify?.(msg, { tone: "danger" });
             throw err;
           }
         },
       });
+      cardEntries.push({ raw: rawProp, view: viewProp, card });
       proposalsEl.append(card);
     }
 
@@ -1477,181 +2438,550 @@ export function createAdvisorController({
     }
   }
 
-  function appendMessageBubble(role, content, { proposals = [], model = "", retryText = "" } = {}) {
+  /**
+   * @param {HTMLElement} bubble
+   * @param {HTMLElement} bodyEl
+   * @param {AdvisorMessage} msg
+   * @param {string} retryText
+   * @param {Record<string, any>} [retryExtraCtx]
+   * @returns {void}
+   */
+  function attachTurnFooter(bubble, bodyEl, msg, retryText, retryExtraCtx = {}) {
+    const cleanText = String(msg.content || "");
+    const footerEl = renderTurnFooter({
+      text: cleanText,
+      model: String(msg.model || ""),
+      onRetry: retryText
+        ? () => {
+            if (streaming) return;
+            send(retryText, retryExtraCtx);
+          }
+        : null,
+    });
+    if (typeof decorateTurnFooter === "function") {
+      decorateTurnFooter(footerEl, msg, bodyEl);
+    }
+    bubble.append(footerEl);
+  }
+
+  /**
+   * @param {"user" | "assistant"} role
+   * @param {string} content
+   * @param {{
+   *   proposals?: ProposalEnvelope[],
+   *   malformed?: string[],
+   *   steps?: ToolTraceStep[],
+   *   model?: string,
+   *   retryText?: string,
+   *   messageId?: string,
+   *   rawMessage?: AdvisorMessage | null,
+   * }} [opts]
+   * @returns {{ bubble: HTMLElement, bodyEl?: HTMLDivElement, proposalsEl?: HTMLDivElement } | null}
+   */
+  function appendMessageBubble(
+    role,
+    content,
+    {
+      proposals = [],
+      malformed = [],
+      steps = [],
+      model = "",
+      retryText = "",
+      messageId = "",
+      rawMessage = null,
+    } = {},
+  ) {
     if (!messagesEl) return null;
-    const bubble = document.createElement("div");
-    bubble.className = role === "user" ? "chat-msg chat-msg-user" : "chat-msg chat-msg-assistant";
     if (role === "user") {
+      const userMsg = rawMessage || { role: "user", content: String(content || "") };
+      if (typeof renderUserBubble === "function") {
+        const customBubble = renderUserBubble(userMsg);
+        if (customBubble) {
+          messagesEl.append(customBubble);
+          return { bubble: customBubble };
+        }
+      }
+      const bubble = document.createElement("div");
+      bubble.className = "chat-msg chat-msg-user";
       bubble.textContent = String(content || "");
       messagesEl.append(bubble);
       return { bubble };
     }
+
+    const bubble = document.createElement("div");
+    bubble.className = "chat-msg chat-msg-assistant";
+
+    if (Array.isArray(steps) && steps.length > 0) {
+      bubble.append(renderToolTrace(steps, { open: false, live: false }));
+    }
+
     const bodyEl = document.createElement("div");
     bodyEl.className = "chat-body";
-    if (content) renderMarkdownFn(bodyEl, String(content));
+    const rawStr = String(content || "");
+    let cleanText = rawStr;
+    /** @type {string[]} */
+    let malformedBlocks = Array.isArray(malformed) ? [...malformed] : [];
+    if (rawStr) {
+      if (fenceTag) {
+        const san = sanitizeStreamingProposals(rawStr, fenceTag, { isFinal: true });
+        cleanText = san.text;
+        if (san.malformedBlocks.length && !malformedBlocks.length) {
+          malformedBlocks = san.malformedBlocks;
+        }
+      }
+      if (cleanText) renderMarkdownFn(bodyEl, cleanText);
+    }
+
     const proposalsEl = document.createElement("div");
     proposalsEl.className = "chat-proposals";
-    if (proposals.length) renderProposalsBlock(proposalsEl, proposals);
+    if (proposals.length || malformedBlocks.length) {
+      renderProposalsBlock(proposalsEl, proposals, malformedBlocks, messageId);
+    }
     bubble.append(bodyEl, proposalsEl);
-    if (content) {
-      bubble.append(
-        renderTurnFooter({
-          text: String(content),
-          model,
-          onRetry: retryText ? () => send(retryText) : null,
-        })
-      );
+
+    if (cleanText || proposals.length || malformedBlocks.length) {
+      /** @type {AdvisorMessage} */
+      const msgObj = rawMessage
+        ? { ...rawMessage, content: cleanText, model: model || rawMessage.model || "" }
+        : { id: messageId, role: "assistant", content: cleanText, model, proposals, steps };
+      attachTurnFooter(bubble, bodyEl, msgObj, retryText);
     }
     messagesEl.append(bubble);
     return { bubble, bodyEl, proposalsEl };
   }
 
+  /**
+   * @param {StarterPromptItem} item
+   * @returns {{ label: string, prompt: string, extraCtx: Record<string, any> } | null}
+   */
+  function normalizeStarterItem(item) {
+    if (typeof item === "string") {
+      const s = item.trim();
+      return s ? { label: s, prompt: s, extraCtx: {} } : null;
+    }
+    if (Array.isArray(item) && item.length >= 2) {
+      const label = String(item[0] || "").trim();
+      const prompt = String(item[1] || label).trim();
+      return label ? { label, prompt, extraCtx: {} } : null;
+    }
+    if (item && typeof item === "object") {
+      const obj = /** @type {{ label?: string, prompt?: string, extraCtx?: Record<string, any> }} */ (item);
+      const label = String(obj.label ?? obj.prompt ?? "").trim();
+      const prompt = String(obj.prompt ?? obj.label ?? "").trim();
+      return label ? { label, prompt, extraCtx: obj.extraCtx || {} } : null;
+    }
+    return null;
+  }
+
   function renderStarterPrompts() {
+    if (typeof onContextRefresh === "function") onContextRefresh();
     if (!starterPromptsEl) return;
     const prompts = typeof starterPrompts === "function" ? starterPrompts() : starterPrompts || [];
     starterPromptsEl.replaceChildren();
-    for (const text of prompts) {
+    for (const rawItem of prompts) {
+      const item = normalizeStarterItem(rawItem);
+      if (!item) continue;
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "tb-chip";
       const sp = document.createElement("span");
-      sp.textContent = String(text);
+      sp.textContent = item.label;
       btn.append(sp);
-      btn.addEventListener("click", () => send(String(text)));
+      btn.addEventListener("click", () => send(item.prompt, item.extraCtx));
       starterPromptsEl.append(btn);
     }
   }
 
   function syncThreadSelect() {
-    if (!threadSelectEl) return;
-    threadSelectEl.replaceChildren();
-    for (const t of threads) {
-      const opt = document.createElement("option");
-      opt.value = t.id;
-      opt.textContent = t.title || defaultThreadTitle;
-      threadSelectEl.append(opt);
+    if (threadSelectEl) {
+      threadSelectEl.replaceChildren();
+      for (const t of threads) {
+        const opt = document.createElement("option");
+        opt.value = t.id;
+        opt.textContent =
+          typeof formatThreadOption === "function"
+            ? formatThreadOption(t)
+            : t.title || defaultThreadTitle;
+        threadSelectEl.append(opt);
+      }
+      if (activeThreadId) threadSelectEl.value = activeThreadId;
     }
-    if (activeThreadId) threadSelectEl.value = activeThreadId;
-    if (threadBarEl) threadBarEl.hidden = threads.length <= 1;
+    if (threadBarEl) {
+      threadBarEl.hidden = hideThreadBarWhenSingle ? threads.length <= 1 : threads.length === 0;
+    }
     if (deleteThreadBtn) deleteThreadBtn.hidden = threads.length <= 1;
+    if (typeof onThreadsChanged === "function") onThreadsChanged([...threads], activeThreadId);
   }
 
+  /**
+   * @param {AdvisorThread | null | undefined} nextThread
+   * @returns {void}
+   */
+  function upsertThreadMetadata(nextThread) {
+    if (!nextThread?.id) return;
+    const idx = threads.findIndex((t) => t.id === nextThread.id);
+    if (idx >= 0) {
+      threads[idx] = { ...threads[idx], ...nextThread };
+    } else if (useThreads) {
+      threads = [nextThread, ...threads];
+    }
+    syncThreadSelect();
+  }
+
+  /**
+   * @param {string} threadId
+   * @returns {Promise<void>}
+   */
   async function selectThread(threadId) {
     if (!useThreads || !threadId) return;
     activeThreadId = String(threadId);
     syncThreadSelect();
-    const resp = await doFetch(`${threadsUrl}/${encodeURIComponent(activeThreadId)}/messages`, {
+    const url =
+      typeof getThreadMessagesUrl === "function"
+        ? getThreadMessagesUrl(activeThreadId)
+        : `${threadsUrl}/${encodeURIComponent(activeThreadId)}/messages`;
+    const resp = await doFetch(url, {
       credentials: "same-origin",
       cache: "no-store",
+      headers: buildHeaders("messages"),
     });
-    if (!resp.ok) return;
+    if (checkUnauthorized(resp) || !resp.ok) return;
+    /** @type {Record<string, any>} */
     const data = await resp.json().catch(() => ({}));
     if (messagesEl) messagesEl.replaceChildren();
-    const msgs = data.messages || [];
+    /** @type {AdvisorMessage[]} */
+    const rawMsgs = Array.isArray(data.messages)
+      ? data.messages
+      : Array.isArray(data.thread?.messages)
+        ? data.thread.messages
+        : [];
+    /** @type {ProposalEnvelope[]} */
+    const flatProposals = Array.isArray(data.proposals)
+      ? data.proposals
+      : Array.isArray(data.thread?.proposals)
+        ? data.thread.proposals
+        : [];
+    /** @type {Map<string, ProposalEnvelope[]>} */
+    const propsByMsg = new Map();
+    for (const p of flatProposals) {
+      if (p?.message_id) {
+        const key = String(p.message_id);
+        const arr = propsByMsg.get(key) || [];
+        arr.push(p);
+        propsByMsg.set(key, arr);
+      }
+    }
+
+    messages = rawMsgs;
+
+    if (!rawMsgs.length) {
+      showEmptyStateIfNeeded();
+      autoScroll.reset();
+      return;
+    }
+
+    let lastAssistantIdx = -1;
+    for (let i = rawMsgs.length - 1; i >= 0; i -= 1) {
+      if (rawMsgs[i]?.role === "assistant") {
+        lastAssistantIdx = i;
+        break;
+      }
+    }
+
     let lastUserText = "";
-    for (const m of msgs) {
+    for (let idx = 0; idx < rawMsgs.length; idx += 1) {
+      const m = rawMsgs[idx];
       if (m.role === "user") {
         lastUserText = String(m.content || "");
-        appendMessageBubble("user", lastUserText);
+        appendMessageBubble("user", lastUserText, { rawMessage: m });
       } else {
+        const msgProps =
+          Array.isArray(m.proposals) && m.proposals.length
+            ? m.proposals
+            : m.id
+              ? propsByMsg.get(String(m.id)) || []
+              : [];
+        const msgSteps = m.steps || m.tool_trace || m.tool_steps || [];
         appendMessageBubble("assistant", m.content || "", {
-          proposals: m.proposals || [],
+          proposals: msgProps,
+          steps: msgSteps,
           model: m.model || "",
-          retryText: lastUserText,
+          retryText: idx === lastAssistantIdx ? lastUserText : "",
+          messageId: m.id || "",
+          rawMessage: m,
         });
       }
     }
     autoScroll.reset();
   }
 
-  async function loadThreads() {
+  /** @returns {Promise<AdvisorThread[] | void>} */
+  async function loadThreadsInternal() {
     if (!useThreads) return;
-    const resp = await doFetch(threadsUrl, { credentials: "same-origin", cache: "no-store" });
-    if (!resp.ok) return;
+    const url = typeof getThreadsUrl === "function" ? getThreadsUrl() : threadsUrl;
+    const resp = await doFetch(url, {
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: buildHeaders("threads"),
+    });
+    if (checkUnauthorized(resp) || !resp.ok) return;
     const data = await resp.json().catch(() => ({}));
-    threads = Array.isArray(data.threads) ? data.threads : [];
+    threads = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.threads)
+        ? data.threads
+        : [];
     if (!threads.length) {
-      const created = await postJson(threadsUrl, { title: defaultThreadTitle });
-      if (created.thread) threads = [created.thread];
+      const body =
+        typeof getCreateThreadBody === "function"
+          ? getCreateThreadBody()
+          : { title: defaultThreadTitle };
+      const created = await postJson(threadsUrl, body, "create-thread");
+      const threadObj = /** @type {AdvisorThread | null} */ (
+        created.thread || (created.id ? created : null)
+      );
+      if (threadObj) threads = [threadObj];
     }
-    activeThreadId = threads[0]?.id || "";
+    if (!activeThreadId || !threads.some((t) => t.id === activeThreadId)) {
+      activeThreadId = threads[0]?.id || "";
+    }
+    loaded = true;
     syncThreadSelect();
     if (activeThreadId) await selectThread(activeThreadId);
     renderStarterPrompts();
+    return threads;
   }
 
+  /** @returns {Promise<AdvisorThread[] | void>} */
+  function loadThreads() {
+    if (!useThreads) return Promise.resolve();
+    if (loadInFlight) return loadInFlight;
+    loadInFlight = loadThreadsInternal().finally(() => {
+      loadInFlight = null;
+    });
+    return loadInFlight;
+  }
+
+  /**
+   * Deduplicated thread loader — safe to invoke from open/focus/boot handlers concurrently.
+   * @param {{ force?: boolean }} [opts]
+   * @returns {Promise<AdvisorThread[] | void>}
+   */
+  function ensureLoaded({ force = false } = {}) {
+    if (!useThreads) return Promise.resolve();
+    if (!force && loaded && activeThreadId && threads.length > 0) {
+      return Promise.resolve(threads);
+    }
+    return loadThreads();
+  }
+
+  /** @returns {Promise<AdvisorThread | null>} */
   async function createThread() {
     if (!useThreads) return null;
-    const created = await postJson(threadsUrl, { title: defaultThreadTitle });
-    if (created.thread) {
-      threads = [created.thread, ...threads];
-      activeThreadId = created.thread.id;
+    const body =
+      typeof getCreateThreadBody === "function"
+        ? getCreateThreadBody()
+        : { title: defaultThreadTitle };
+    const created = await postJson(threadsUrl, body, "create-thread");
+    const threadObj = /** @type {AdvisorThread | null} */ (
+      created.thread || (created.id ? created : null)
+    );
+    if (threadObj) {
+      threads = [threadObj, ...threads];
+      activeThreadId = threadObj.id;
+      messages = [];
+      loaded = true;
       syncThreadSelect();
       if (messagesEl) messagesEl.replaceChildren();
+      showEmptyStateIfNeeded();
       renderStarterPrompts();
-      return created.thread;
+      return threadObj;
     }
     return null;
   }
 
+  /**
+   * @param {string} [threadId=activeThreadId]
+   * @returns {Promise<void>}
+   */
   async function deleteThread(threadId = activeThreadId) {
     if (!useThreads || !threadId) return;
+    const target = threads.find((t) => t.id === threadId) || { id: threadId };
+    if (typeof confirmDeleteThread === "function") {
+      const confirmed = await confirmDeleteThread(target);
+      if (!confirmed) return;
+    }
     const resp = await doFetch(`${threadsUrl}/${encodeURIComponent(threadId)}`, {
       method: "DELETE",
       credentials: "same-origin",
+      headers: buildHeaders("delete-thread"),
     });
-    if (!resp.ok) return;
+    if (checkUnauthorized(resp) || !resp.ok) return;
     threads = threads.filter((t) => t.id !== threadId);
     if (!threads.length) {
+      activeThreadId = "";
       await loadThreads();
     } else {
       await selectThread(threads[0].id);
     }
   }
 
+  /** @returns {Promise<void>} */
   async function stop() {
-    activeAbort?.abort?.();
+    if (stopBtn) stopBtn.disabled = true;
+    if (streaming) {
+      updateActivity("Stopping...", activeStartedAt || nowMs());
+    }
+
+    const abortRef = activeAbort;
+    const grace = Math.max(0, Number(cancelGraceMs) || 0);
+    if (abortRef) {
+      clearCancelTimer();
+      cancelAbortTimer = window.setTimeout(() => {
+        cancelAbortTimer = null;
+        if (activeAbort === abortRef) {
+          abortRef.abort();
+        }
+      }, grace);
+    }
+
     const payload =
       typeof getCancelBody === "function"
         ? getCancelBody({ threadId: activeThreadId })
         : activeThreadId
           ? { thread_id: activeThreadId }
           : {};
-    await doFetch(cancelUrl, {
+    const resolvedCancelUrl =
+      typeof cancelUrl === "function" ? cancelUrl({ threadId: activeThreadId }) : cancelUrl;
+    await doFetch(resolvedCancelUrl, {
       method: "POST",
       credentials: "same-origin",
-      headers: jsonHeaders,
+      headers: buildHeaders("cancel", { "Content-Type": "application/json" }),
       body: JSON.stringify(payload),
     }).catch(() => {});
   }
 
-  async function send(rawMessage) {
+  /**
+   * @param {string} [rawMessage]
+   * @param {Record<string, any>} [extraCtx={}]
+   * @returns {Promise<void>}
+   */
+  async function send(rawMessage, extraCtx = {}) {
     if (streaming) return;
     const msg = String(rawMessage ?? inputEl?.value ?? "").trim();
     if (!msg) return;
+    const resolvedExtraCtx = extraCtx && typeof extraCtx === "object" ? { ...extraCtx } : {};
+    pendingExtraCtx = null;
+
     if (inputEl) {
       inputEl.value = "";
       composerCtrl.resize();
     }
 
-    appendMessageBubble("user", msg);
+    clearEmptyState();
+    prunePriorRetryButtons();
+
+    /** @type {AdvisorMessage} */
+    const userMsgRecord = { role: "user", content: msg };
+    messages.push(userMsgRecord);
+    appendMessageBubble("user", msg, { rawMessage: userMsgRecord });
+
     const turn = appendMessageBubble("assistant", "");
     const { bubble, bodyEl, proposalsEl } = turn || {};
     autoScroll.scrollToBottom(true);
 
-    const startedAt = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const startedAt = nowMs();
+    activeStartedAt = startedAt;
     activeAbort = typeof AbortController !== "undefined" ? new AbortController() : null;
     setBusy(true);
+
+    if (!activityEl && bubble) {
+      inlineActivityEl = document.createElement("div");
+      inlineActivityEl.className = "chat-live-activity";
+      insertBeforeSafe(bubble, inlineActivityEl, bodyEl || null);
+    }
     updateActivity("Thinking...", startedAt);
 
     let fullText = "";
-    let buildingCard = null;
     let proposalsRendered = false;
+    let hasProse = false;
+    let finalized = false;
+    let userToggledTrace = false;
+    /** @type {ToolTraceStep[]} */
+    const liveSteps = [];
+    /** @type {HTMLDetailsElement | null} */
+    let traceEl = null;
+    /** @type {{ building: boolean, count: number, titles: string[] }} */
+    let wireProposalState = { building: false, count: 0, titles: [] };
 
-    const clearBuilding = () => {
-      if (buildingCard) {
-        buildingCard.remove();
-        buildingCard = null;
+    const clearPendingPlaceholder = () => {
+      wireProposalState = { building: false, count: 0, titles: [] };
+      if (proposalsEl) {
+        syncPendingProposalPlaceholder(proposalsEl, { buildingProposal: false });
+      }
+    };
+
+    const syncPlaceholderFromState = () => {
+      if (!proposalsEl) return;
+      const san = fenceTag
+        ? sanitizeStreamingProposals(fullText, fenceTag, { isFinal: false })
+        : { text: fullText, buildingProposal: false, pendingCount: 0, titles: [], malformedBlocks: [] };
+      const isBuildingProposal =
+        wireProposalState.building || san.buildingProposal || san.pendingCount > 0;
+      const pendingCount = Math.max(
+        wireProposalState.count || 0,
+        san.pendingCount || 0,
+        isBuildingProposal ? 1 : 0,
+      );
+      const mergedTitles =
+        wireProposalState.titles.length > 0 ? wireProposalState.titles : san.titles;
+      syncPendingProposalPlaceholder(proposalsEl, {
+        buildingProposal: isBuildingProposal,
+        pendingCount,
+        titles: mergedTitles,
+      });
+    };
+
+    /** @param {ToolTraceStep} stepObj */
+    const recordLiveStep = (stepObj) => {
+      if (!stepObj || typeof stepObj !== "object") return;
+      if (stepObj.index !== undefined && stepObj.index !== null) {
+        const idxPos = liveSteps.findIndex((s) => String(s.index) === String(stepObj.index));
+        if (idxPos >= 0) liveSteps[idxPos] = { ...liveSteps[idxPos], ...stepObj };
+        else liveSteps.push(stepObj);
+      } else {
+        liveSteps.push(stepObj);
+      }
+
+      if (bubble) {
+        if (!traceEl) {
+          traceEl = renderToolTrace(liveSteps, { open: !hasProse, live: true });
+          const summaryEl = traceEl.children?.[0] || traceEl.querySelector?.("summary");
+          summaryEl?.addEventListener?.("click", () => {
+            userToggledTrace = true;
+          });
+          insertBeforeSafe(bubble, traceEl, bodyEl || null);
+        } else {
+          renderToolTrace(liveSteps, { open: !hasProse, live: true, existingEl: traceEl });
+          if (!userToggledTrace) {
+            traceEl.open = !hasProse;
+          }
+        }
+      }
+
+      const stepLabel =
+        typeof formatToolStep === "function"
+          ? formatToolStep(stepObj)
+          : String(stepObj.label || stepObj.summary || stepObj.tool || "Working...");
+      if (stepLabel) updateActivity(stepLabel, startedAt);
+      autoScroll.scrollToBottom();
+    };
+
+    const finalizeToolTrace = () => {
+      if (!traceEl || !liveSteps.length) return;
+      renderToolTrace(liveSteps, { open: false, live: false, existingEl: traceEl });
+      if (!userToggledTrace) {
+        traceEl.open = false;
       }
     };
 
@@ -1659,138 +2989,418 @@ export function createAdvisorController({
       if (!bodyEl) return;
       if (fenceTag) {
         const san = sanitizeStreamingProposals(fullText, fenceTag, { isFinal: false });
+        if (san.text.trim().length > 0 && !hasProse) {
+          hasProse = true;
+          if (traceEl && !userToggledTrace) traceEl.open = false;
+        }
         renderMarkdownFn(bodyEl, san.text);
-        if (proposalsEl) syncPendingProposalPlaceholder(proposalsEl, san);
+        if (proposalsEl) {
+          const isBuildingProposal =
+            wireProposalState.building || san.buildingProposal || san.pendingCount > 0;
+          const pendingCount = Math.max(
+            wireProposalState.count || 0,
+            san.pendingCount || 0,
+            isBuildingProposal ? 1 : 0,
+          );
+          const mergedTitles =
+            wireProposalState.titles.length > 0 ? wireProposalState.titles : san.titles;
+          syncPendingProposalPlaceholder(proposalsEl, {
+            buildingProposal: isBuildingProposal,
+            pendingCount,
+            titles: mergedTitles,
+          });
+        }
       } else {
+        if (fullText.trim().length > 0 && !hasProse) {
+          hasProse = true;
+          if (traceEl && !userToggledTrace) traceEl.open = false;
+        }
         renderMarkdownFn(bodyEl, fullText);
+        if (proposalsEl && wireProposalState.building) {
+          syncPlaceholderFromState();
+        }
       }
       autoScroll.scrollToBottom();
     });
 
+    /**
+     * @param {Record<string, any>} [ev]
+     * @returns {void}
+     */
+    const renderCancelledTurn = (ev = {}) => {
+      if (finalized) return;
+      finalized = true;
+      flushStreamRender.cancel();
+      clearPendingPlaceholder();
+      finalizeToolTrace();
+      const rawPartial = ev.clean_text ?? ev.content ?? fullText;
+      const partialTxt = fenceTag
+        ? sanitizeStreamingProposals(String(rawPartial || ""), fenceTag, { isFinal: true }).text
+        : String(rawPartial || "");
+      if (bodyEl) {
+        if (partialTxt) renderMarkdownFn(bodyEl, partialTxt);
+        else bodyEl.textContent = String(ev.message || "Stopped.");
+      }
+      setStatus("Stopped");
+      if (bubble && bodyEl) {
+        attachTurnFooter(
+          bubble,
+          bodyEl,
+          { role: "assistant", content: partialTxt, steps: [...liveSteps] },
+          msg,
+          resolvedExtraCtx,
+        );
+      }
+      autoScroll.scrollToBottom();
+    };
+
     try {
+      const reqCtx = { message: msg, threadId: activeThreadId, extraCtx: resolvedExtraCtx };
       const payload =
         typeof getRequestBody === "function"
-          ? getRequestBody({ message: msg, threadId: activeThreadId })
+          ? getRequestBody(reqCtx)
           : activeThreadId
             ? { message: msg, thread_id: activeThreadId }
             : { message: msg };
 
-      const resp = await doFetch(streamUrl, {
+      const resolvedStreamUrl =
+        typeof streamUrl === "function" ? streamUrl(reqCtx) : streamUrl;
+
+      const resp = await doFetch(resolvedStreamUrl, {
         method: "POST",
         credentials: "same-origin",
-        headers: jsonHeaders,
+        headers: buildHeaders("stream", { "Content-Type": "application/json" }, msg, resolvedExtraCtx),
         body: JSON.stringify(payload),
         signal: activeAbort?.signal,
       });
+
+      if (checkUnauthorized(resp)) {
+        if (typeof onUnauthorized !== "function") {
+          const detail = "Sign in required.";
+          if (bodyEl) bodyEl.textContent = detail;
+          notify?.(detail, { tone: "danger" });
+        }
+        return;
+      }
 
       if (!resp.ok) {
         const errData = await resp.json().catch(() => ({}));
         const detail = errData?.detail || errData?.message || "Advisor request failed.";
         if (bodyEl) bodyEl.textContent = detail;
+        setStatus("Error");
         notify?.(detail, { tone: "danger" });
+        if (bubble && bodyEl) {
+          attachTurnFooter(
+            bubble,
+            bodyEl,
+            { role: "assistant", content: detail },
+            msg,
+            resolvedExtraCtx,
+          );
+        }
         return;
       }
+
+      let shouldReloadAfterDone = false;
 
       await readSSEStream(
         resp,
         (evType, ev) => {
-          onEvent?.(evType, ev);
-          if (evType === "meta" && ev.thread?.id) {
-            activeThreadId = ev.thread.id;
+          if (evType === "meta" || evType === "init" || evType === "thread") {
+            if (ev.thread?.id) {
+              activeThreadId = String(ev.thread.id);
+              upsertThreadMetadata(ev.thread);
+            }
           } else if (evType === "status") {
-            if (ev.status === "cancelled" && !fullText && bodyEl) {
-              bodyEl.textContent = "Stopped.";
+            if (ev.status === "cancelled") {
+              renderCancelledTurn(ev);
             } else if (ev.message) {
-              updateActivity(ev.message, startedAt);
+              updateActivity(String(ev.message), startedAt);
             }
-          } else if (evType === "tool_step" && (ev.label || ev.summary)) {
-            updateActivity(ev.label || ev.summary, startedAt);
-          } else if (evType === "text_delta") {
-            fullText += String(ev.text || "");
+          } else if (evType === "cancelled") {
+            renderCancelledTurn(ev);
+          } else if (
+            evType === "tool_start" ||
+            evType === "tool_end" ||
+            evType === "tool_step" ||
+            evType === "step"
+          ) {
+            const rawStep =
+              ev.step && typeof ev.step === "object"
+                ? { ...ev.step }
+                : { ...ev };
+            if (evType === "tool_start" && !rawStep.state) rawStep.state = "RUNNING";
+            if (evType === "tool_end" && !rawStep.state) rawStep.state = "DONE";
+            recordLiveStep(rawStep);
+          } else if (evType === "text_delta" || evType === "delta" || evType === "text") {
+            if (typeof ev.text === "string") {
+              fullText += ev.text;
+            } else if (typeof ev.delta === "string") {
+              fullText += ev.delta;
+            } else if (typeof ev.content === "string") {
+              fullText = ev.content;
+            }
             flushStreamRender();
-          } else if (evType === "proposal_building" && proposalsEl) {
-            clearBuilding();
-            if (ev.building) {
-              buildingCard = renderProposalCard({
-                state: "building",
-                title: (ev.titles || [])[0] || "",
-              });
-              proposalsEl.append(buildingCard);
-              autoScroll.scrollToBottom();
+          } else if (evType === "proposal_building") {
+            const countNum =
+              ev.count !== undefined && ev.count !== null ? Number(ev.count) : undefined;
+            if (ev.building === false || (countNum !== undefined && countNum <= 0)) {
+              wireProposalState = { building: false, count: 0, titles: [] };
+            } else {
+              const titles = Array.isArray(ev.titles) ? ev.titles.map(String).filter(Boolean) : [];
+              wireProposalState = {
+                building: true,
+                count: Math.max(1, countNum || titles.length || 1),
+                titles,
+              };
             }
-          } else if (evType === "proposals" && proposalsEl) {
-            clearBuilding();
-            proposalsRendered = true;
-            renderProposalsBlock(proposalsEl, ev.items || [], ev.malformed || []);
-            autoScroll.scrollToBottom();
-          } else if (evType === "done") {
-            flushStreamRender.cancel();
-            clearBuilding();
-            if (proposalsEl && fenceTag) {
-              syncPendingProposalPlaceholder(proposalsEl, { buildingProposal: false });
-            }
-            const rawFinal = ev.clean_text ?? ev.content ?? fullText;
-            const finalTxt = fenceTag
-              ? sanitizeStreamingProposals(String(rawFinal), fenceTag, { isFinal: true }).text
-              : String(rawFinal);
-            if (bodyEl && finalTxt) renderMarkdownFn(bodyEl, finalTxt);
-            if (proposalsEl && !proposalsRendered && Array.isArray(ev.proposals) && ev.proposals.length) {
-              renderProposalsBlock(proposalsEl, ev.proposals, ev.malformed || []);
-            }
-            if (bubble && finalTxt) {
-              bubble.append(
-                renderTurnFooter({
-                  text: finalTxt,
-                  model: ev.model || "",
-                  onRetry: () => send(msg),
-                })
+            syncPlaceholderFromState();
+            if (wireProposalState.building) {
+              updateActivity(
+                wireProposalState.count > 1
+                  ? "Preparing 1-click proposals..."
+                  : "Preparing 1-click proposal...",
+                startedAt,
               );
             }
             autoScroll.scrollToBottom();
-          } else if (evType === "error") {
+          } else if (evType === "proposals" && proposalsEl) {
+            clearPendingPlaceholder();
+            proposalsRendered = true;
+            const list = Array.isArray(ev.items)
+              ? ev.items
+              : Array.isArray(ev.proposals)
+                ? ev.proposals
+                : [];
+            renderProposalsBlock(proposalsEl, list, ev.malformed || [], ev.message_id || "");
+            autoScroll.scrollToBottom();
+          } else if (evType === "done") {
+            finalized = true;
             flushStreamRender.cancel();
-            clearBuilding();
-            if (proposalsEl && fenceTag) {
-              syncPendingProposalPlaceholder(proposalsEl, { buildingProposal: false });
+            clearPendingPlaceholder();
+            finalizeToolTrace();
+            if (ev.thread?.id) {
+              activeThreadId = String(ev.thread.id);
+              upsertThreadMetadata(ev.thread);
             }
-            const errMsg = ev.message || ev.error || "Advisor request failed.";
+            const rawFinal = ev.clean_text ?? ev.content ?? ev.message?.content ?? fullText;
+            const sanFinal = fenceTag
+              ? sanitizeStreamingProposals(String(rawFinal), fenceTag, { isFinal: true })
+              : { text: String(rawFinal), malformedBlocks: [] };
+            const finalTxt = sanFinal.text;
+            const malformedList =
+              Array.isArray(ev.malformed) && ev.malformed.length
+                ? ev.malformed
+                : sanFinal.malformedBlocks;
+            if (bodyEl && finalTxt) renderMarkdownFn(bodyEl, finalTxt);
+            const finalProps = Array.isArray(ev.proposals)
+              ? ev.proposals
+              : Array.isArray(ev.message?.proposals)
+                ? ev.message.proposals
+                : [];
+            if (proposalsEl && !proposalsRendered && (finalProps.length || malformedList.length)) {
+              renderProposalsBlock(
+                proposalsEl,
+                finalProps,
+                malformedList,
+                ev.message?.id || ev.message_id || "",
+              );
+            }
+            /** @type {AdvisorMessage} */
+            const assistantRecord = {
+              id: ev.message?.id || ev.message_id || "",
+              role: "assistant",
+              content: finalTxt,
+              model: ev.model || ev.message?.model || "",
+              proposals: finalProps,
+              steps: [...liveSteps],
+            };
+            messages.push(assistantRecord);
+            setStatus("Ready");
+            if (bubble && bodyEl && (finalTxt || finalProps.length || malformedList.length)) {
+              attachTurnFooter(bubble, bodyEl, assistantRecord, msg, resolvedExtraCtx);
+            }
+            if (reloadThreadOnDone && useThreads && activeThreadId) {
+              shouldReloadAfterDone = true;
+            }
+            autoScroll.scrollToBottom();
+          } else if (evType === "error") {
+            finalized = true;
+            flushStreamRender.cancel();
+            clearPendingPlaceholder();
+            finalizeToolTrace();
+            const errMsg = String(ev.message || ev.error || "Advisor request failed.");
             if (bodyEl) bodyEl.textContent = errMsg;
+            setStatus("Error");
             notify?.(errMsg, { tone: "danger" });
+            if (bubble && bodyEl) {
+              attachTurnFooter(
+                bubble,
+                bodyEl,
+                { role: "assistant", content: errMsg, steps: [...liveSteps] },
+                msg,
+                resolvedExtraCtx,
+              );
+            }
           }
+          onEvent?.(evType, ev);
         },
-        { signal: activeAbort?.signal }
+        { signal: activeAbort?.signal },
       );
+
+      if (activeAbort?.signal?.aborted && !finalized) {
+        renderCancelledTurn({ message: "Stopped." });
+      } else if (shouldReloadAfterDone) {
+        await selectThread(activeThreadId);
+      }
     } catch (err) {
       flushStreamRender.cancel();
-      clearBuilding();
-      if (proposalsEl && fenceTag) {
-        syncPendingProposalPlaceholder(proposalsEl, { buildingProposal: false });
-      }
-      if (err?.name === "AbortError") {
-        if (!fullText && bodyEl) bodyEl.textContent = "Stopped.";
+      clearPendingPlaceholder();
+      finalizeToolTrace();
+      const errObj = /** @type {{ name?: string, message?: string } | null} */ (err);
+      if (errObj?.name === "AbortError") {
+        renderCancelledTurn({ message: "Stopped." });
       } else {
-        if (bodyEl) bodyEl.textContent = "Connection error while streaming.";
-        notify?.("Connection error while streaming.", { tone: "danger" });
+        const detail = "Connection error while streaming.";
+        if (bodyEl) bodyEl.textContent = detail;
+        setStatus("Error");
+        notify?.(detail, { tone: "danger" });
+        if (bubble && bodyEl && !finalized) {
+          attachTurnFooter(
+            bubble,
+            bodyEl,
+            { role: "assistant", content: detail, steps: [...liveSteps] },
+            msg,
+            resolvedExtraCtx,
+          );
+        }
       }
     } finally {
+      clearCancelTimer();
       flushStreamRender.cancel();
       activeAbort = null;
+      activeStartedAt = 0;
       stopActivity();
       setBusy(false);
     }
   }
 
+  /**
+   * Populate the advisor composer textarea cleanly without auto-submitting.
+   * @param {string} text
+   * @param {{ focus?: boolean, flash?: boolean }} [opts]
+   * @returns {void}
+   */
+  function prefill(text, { focus = true, flash = false } = {}) {
+    if (!inputEl) return;
+    inputEl.value = String(text ?? "");
+    composerCtrl.resize();
+    if (typeof Event !== "undefined" && typeof inputEl.dispatchEvent === "function") {
+      try {
+        inputEl.dispatchEvent(new Event("input", { bubbles: true }));
+      } catch {
+        // ignore in minimal shims
+      }
+    }
+    if (flash) flashAutofilled(inputEl);
+    if (focus && focusIfFinePointer(inputEl)) {
+      try {
+        inputEl.setSelectionRange?.(inputEl.value.length, inputEl.value.length);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  /**
+   * Open the advisor drawer (if wired), optionally ensure threads are loaded, and either
+   * prefill or auto-send a prompt with optional extra context.
+   *
+   * @param {string} prompt
+   * @param {OpenWithPromptOptions & Record<string, any>} [optsOrExtraCtx={}]
+   * @returns {Promise<void>}
+   */
+  async function openWithPrompt(prompt, optsOrExtraCtx = {}) {
+    const rawOpts = optsOrExtraCtx && typeof optsOrExtraCtx === "object" ? optsOrExtraCtx : {};
+    const {
+      autoSend = false,
+      focus = true,
+      flash = false,
+      extraCtx,
+      ...rest
+    } = rawOpts;
+    const mergedExtra =
+      extraCtx && typeof extraCtx === "object" ? { ...rest, ...extraCtx } : { ...rest };
+
+    drawerCtrl?.setOpen?.(true);
+    if (useThreads && !activeThreadId) {
+      await ensureLoaded();
+    }
+    if (autoSend) {
+      await send(prompt, mergedExtra);
+      return;
+    }
+    pendingExtraCtx = Object.keys(mergedExtra).length > 0 ? mergedExtra : null;
+    prefill(prompt, { focus, flash });
+  }
+
+  /**
+   * @param {string} text
+   * @returns {void}
+   */
+  function setContextSubtitle(text) {
+    if (contextSubtitleEl) contextSubtitleEl.textContent = String(text ?? "");
+  }
+
+  /** @returns {AdvisorControllerState} */
+  function getState() {
+    return {
+      streaming,
+      activeThreadId,
+      threads: [...threads],
+      messages: [...messages],
+      loaded,
+    };
+  }
+
   const onStopClick = () => stop();
-  const onThreadChange = () => selectThread(threadSelectEl.value);
+  const onThreadChange = () => {
+    if (threadSelectEl) selectThread(threadSelectEl.value);
+  };
   const onNewThreadClick = () => createThread();
   const onDeleteThreadClick = () => deleteThread(activeThreadId);
+
+  /** @type {Document | HTMLElement | null} */
+  const qpHost =
+    quickPromptSelector
+      ? quickPromptRoot || (typeof document !== "undefined" ? document : null)
+      : null;
+
+  /** @param {Event} e */
+  const onQuickPromptClick = (e) => {
+    if (!quickPromptSelector) return;
+    const rawTarget = /** @type {Element | null} */ (e.target);
+    const hit = /** @type {HTMLElement | null} */ (
+      rawTarget?.closest?.(quickPromptSelector) ?? null
+    );
+    if (!hit) return;
+    const promptText = String(
+      hit.dataset?.quickPrompt ||
+        hit.getAttribute?.("data-quick-prompt") ||
+        hit.textContent ||
+        "",
+    ).trim();
+    if (promptText) send(promptText);
+  };
 
   stopBtn?.addEventListener("click", onStopClick);
   threadSelectEl?.addEventListener("change", onThreadChange);
   newThreadBtn?.addEventListener("click", onNewThreadClick);
   deleteThreadBtn?.addEventListener("click", onDeleteThreadClick);
+  qpHost?.addEventListener("click", onQuickPromptClick);
 
   renderStarterPrompts();
+  if (!useThreads) showEmptyStateIfNeeded();
 
   return {
     send,
@@ -1798,14 +3408,25 @@ export function createAdvisorController({
     isStreaming: () => streaming,
     getThreadId: () => activeThreadId,
     loadThreads,
+    ensureLoaded,
     selectThread,
     createThread,
     deleteThread,
     renderStarterPrompts,
+    refreshPrompts: renderStarterPrompts,
+    openWithPrompt,
+    prefill,
+    setContextSubtitle,
+    getState,
+    getMessages: () => [...messages],
+    getThreads: () => [...threads],
     clear() {
+      messages = [];
       if (messagesEl) messagesEl.replaceChildren();
+      showEmptyStateIfNeeded();
     },
     destroy() {
+      clearCancelTimer();
       stopActivity();
       composerCtrl.destroy();
       autoScroll.destroy();
@@ -1813,6 +3434,7 @@ export function createAdvisorController({
       threadSelectEl?.removeEventListener("change", onThreadChange);
       newThreadBtn?.removeEventListener("click", onNewThreadClick);
       deleteThreadBtn?.removeEventListener("click", onDeleteThreadClick);
+      qpHost?.removeEventListener("click", onQuickPromptClick);
     },
   };
 }

@@ -33,8 +33,26 @@ export const ICON_NAMES = Object.freeze([
   "settings",
 ]);
 
-const ICON_NAME_SET = new Set(ICON_NAMES);
+/**
+ * @typedef {typeof ICON_NAMES[number]} IconName
+ */
 
+/**
+ * @typedef {"sm" | "md" | "lg" | "xl" | number | string} IconSize
+ */
+
+/**
+ * @typedef {object} TbIconOptions
+ * @property {IconSize} [size]
+ * @property {string} [className]
+ * @property {string} [label]
+ * @property {boolean} [decorative]
+ */
+
+/** @type {Set<string>} */
+const ICON_NAME_SET = new Set(/** @type {readonly string[]} */ (ICON_NAMES));
+
+/** @type {Record<string, { px: number, cls: string }>} */
 const SIZE_MAP = {
   sm: { px: 12, cls: "ui-icon-sm" },
   md: { px: 16, cls: "ui-icon-md" },
@@ -45,6 +63,7 @@ const SIZE_MAP = {
 /**
  * Resolve the base URL hosting icons.svg (reads <meta name="toolbox-ui-base"> first,
  * falling back to the directory of import.meta.url).
+ * @returns {string}
  */
 export function getUiBase() {
   if (typeof document !== "undefined") {
@@ -59,6 +78,11 @@ export function getUiBase() {
   }
 }
 
+/**
+ * @param {IconSize | undefined} size
+ * @param {string} [extraClass=""]
+ * @returns {{ px: number, cls: string }}
+ */
 function resolveSize(size, extraClass = "") {
   if (typeof size === "number" && Number.isFinite(size) && size > 0) {
     const cls = size <= 12 ? "ui-icon-sm" : size >= 18 ? "ui-icon-lg" : size >= 16 ? "ui-icon-md" : "";
@@ -80,14 +104,20 @@ function resolveSize(size, extraClass = "") {
 /**
  * Create a crisp same-origin SVG <use> icon node referencing icons.svg#tb-icon-<name>.
  * Zero sparkles icon — Classic Robot is the sole suite AI signifier.
+ *
+ * @param {IconName | string} name
+ * @param {TbIconOptions | IconSize} [opts]
+ * @returns {SVGSVGElement}
  */
 export function tbIcon(name, opts = {}) {
-  const normalized = typeof opts === "string" || typeof opts === "number" ? { size: opts } : opts || {};
-  const safeName = ICON_NAME_SET.has(name) ? name : "info";
+  /** @type {TbIconOptions} */
+  const normalized =
+    typeof opts === "string" || typeof opts === "number" ? { size: opts } : opts || {};
+  const safeName = ICON_NAME_SET.has(String(name)) ? String(name) : "info";
   const extraClass = String(normalized.className || "").trim();
   const { px, cls } = resolveSize(normalized.size, extraClass);
 
-  const svg = document.createElementNS(SVG_NS, "svg");
+  const svg = /** @type {SVGSVGElement} */ (document.createElementNS(SVG_NS, "svg"));
   const classes = ["ui-icon"];
   if (cls && !extraClass.includes(cls)) classes.push(cls);
   if (safeName === "robot" && !extraClass.includes("robot-icon")) classes.push("robot-icon");
@@ -112,12 +142,19 @@ export function tbIcon(name, opts = {}) {
   return svg;
 }
 
-/** Backwards-compatible drop-in replacement for legacy per-app makeUiIcon(kind, extraClass). */
+/**
+ * Backwards-compatible drop-in replacement for legacy per-app makeUiIcon(kind, extraClass).
+ * @param {IconName | string} name
+ * @param {string} [extraClass=""]
+ * @returns {SVGSVGElement}
+ */
 export function makeUiIcon(name, extraClass = "") {
   return tbIcon(name, { className: extraClass });
 }
 
-const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+const BaseElement = /** @type {typeof HTMLElement} */ (
+  typeof HTMLElement !== "undefined" ? HTMLElement : class {}
+);
 
 /** Light-DOM Custom Element: <tb-icon name="close" size="sm"></tb-icon> */
 export class TbIconElement extends BaseElement {
@@ -133,6 +170,7 @@ export class TbIconElement extends BaseElement {
     if (this.isConnected) this._render();
   }
 
+  /** @returns {void} */
   _render() {
     const name = this.getAttribute("name") || "info";
     const size = this.getAttribute("size") || "";
@@ -148,6 +186,7 @@ export class TbIconElement extends BaseElement {
   }
 }
 
+/** @returns {void} */
 export function registerIconElement() {
   if (typeof customElements !== "undefined" && !customElements.get("tb-icon")) {
     customElements.define("tb-icon", TbIconElement);

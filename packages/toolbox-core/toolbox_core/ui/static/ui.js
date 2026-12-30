@@ -8,6 +8,7 @@ export * from "./toast.js";
 export * from "./autofill.js";
 export * from "./advisor.js";
 export * from "./markdown.js";
+export * from "./url.js";
 export * from "./auth.js";
 export * from "./offline_queue.js";
 
@@ -18,6 +19,11 @@ import { initViewportSync } from "./motion.js";
 import { registerSuiteMenuElement } from "./suite.js";
 import { registerToastHostElement } from "./toast.js";
 
+/**
+ * Register all shared Toolbox Light-DOM Custom Elements, command invoker polyfill,
+ * and visual-viewport keyboard sync.
+ * @returns {void}
+ */
 export function initToolboxUI() {
   registerIconElement();
   registerSuiteMenuElement();

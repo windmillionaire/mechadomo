@@ -3,9 +3,62 @@
 import { tbIcon } from "./icons.js";
 import { animateExit } from "./motion.js";
 
+/**
+ * @typedef {"accent" | "ok" | "warm" | "danger"} ToastTone
+ */
+
+/**
+ * @typedef {object} ToastOptions
+ * @property {ToastTone | string} [tone]
+ * @property {number} [durationMs]
+ * @property {string} [undoLabel]
+ * @property {(() => void) | null} [onUndo]
+ * @property {((info: { keepalive?: boolean, manual?: boolean }) => void) | null} [onCommit]
+ * @property {((info: { undone: boolean, manual: boolean }) => void) | null} [onDismiss]
+ * @property {string} [keepaliveUrl]
+ * @property {string} [keepaliveMethod]
+ * @property {HTMLElement | null} [host]
+ */
+
+/**
+ * @typedef {object} UndoToastOptions
+ * @property {(() => void) | null} [onUndo]
+ * @property {((info: { keepalive?: boolean, manual?: boolean }) => void) | null} [onCommit]
+ * @property {number} [durationMs]
+ * @property {string} [undoLabel]
+ * @property {ToastTone | string} [tone]
+ * @property {string} [keepaliveUrl]
+ * @property {string} [keepaliveMethod]
+ * @property {HTMLElement | null} [host]
+ */
+
+/**
+ * @typedef {object} ToastHandle
+ * @property {HTMLDivElement} el
+ * @property {() => void} dismiss
+ * @property {() => void} undo
+ */
+
+/**
+ * @typedef {object} PendingUndoCommit
+ * @property {string} keepaliveUrl
+ * @property {string} keepaliveMethod
+ * @property {((info: { keepalive?: boolean, manual?: boolean }) => void) | null} onCommit
+ * @property {() => void} cancelTimer
+ * @property {() => void} dismissEl
+ */
+
+/**
+ * @typedef {HTMLElement & {
+ *   showPopover?: () => void,
+ *   hidePopover?: () => void,
+ * }} PopoverHostElement
+ */
+
 const HAS_NATIVE_POPOVER =
   typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
 
+/** @type {Record<ToastTone, string>} */
 const TONE_ICONS = {
   accent: "info",
   ok: "check",
@@ -13,11 +66,14 @@ const TONE_ICONS = {
   danger: "alert",
 };
 
+/** @type {Map<symbol, PendingUndoCommit>} */
 const _pendingCommits = new Map();
+/** @type {HTMLDivElement | null} */
 let _liveRegion = null;
 let _lastAnnouncement = "";
 let _pagehideWired = false;
 
+/** @returns {HTMLDivElement} */
 function ensureLiveRegion() {
   if (_liveRegion && _liveRegion.isConnected) return _liveRegion;
   _liveRegion = document.createElement("div");
@@ -28,13 +84,21 @@ function ensureLiveRegion() {
   return _liveRegion;
 }
 
-/** Announce a status message via native ariaNotify() or a polite visually-hidden live region. */
+/**
+ * Announce a status message via native ariaNotify() or a polite visually-hidden live region.
+ * @param {string} message
+ * @param {string} [priority="normal"]
+ * @returns {void}
+ */
 export function ariaNotify(message, priority = "normal") {
   const clean = String(message || "").trim();
   if (!clean || typeof document === "undefined") return;
-  if (typeof document.ariaNotify === "function") {
+  const doc = /** @type {Document & { ariaNotify?: (msg: string, opts?: { priority?: string }) => void }} */ (
+    document
+  );
+  if (typeof doc.ariaNotify === "function") {
     try {
-      document.ariaNotify(clean, { priority });
+      doc.ariaNotify(clean, { priority });
       return;
     } catch {
       // fall through to live region
@@ -50,6 +114,10 @@ export function ariaNotify(message, priority = "normal") {
   });
 }
 
+/**
+ * @param {PopoverHostElement | null | undefined} host
+ * @returns {void}
+ */
 function showHost(host) {
   if (!host) return;
   if (HAS_NATIVE_POPOVER && typeof host.showPopover === "function") {
@@ -63,6 +131,10 @@ function showHost(host) {
   host.classList.add(":popover-open");
 }
 
+/**
+ * @param {PopoverHostElement | null | undefined} host
+ * @returns {void}
+ */
 function hideHost(host) {
   if (!host) return;
   if (HAS_NATIVE_POPOVER && typeof host.hidePopover === "function") {
@@ -76,9 +148,15 @@ function hideHost(host) {
   host.classList.remove(":popover-open");
 }
 
+/**
+ * @param {HTMLElement | null} [customHost=null]
+ * @returns {HTMLElement}
+ */
 function ensureToastHost(customHost = null) {
   if (customHost) return customHost;
-  const elem = document.querySelector("tb-toast-host");
+  const elem = /** @type {(Element & { getHostElement?: () => HTMLElement }) | null} */ (
+    document.querySelector("tb-toast-host")
+  );
   if (elem && typeof elem.getHostElement === "function") {
     return elem.getHostElement();
   }
@@ -95,6 +173,7 @@ function ensureToastHost(customHost = null) {
   return existing;
 }
 
+/** @returns {void} */
 function wirePagehideFlush() {
   if (_pagehideWired || typeof window === "undefined") return;
   _pagehideWired = true;
@@ -106,6 +185,9 @@ function wirePagehideFlush() {
 /**
  * Snapshot & clear all pending undo commits BEFORE dismissing toasts and flush them
  * (using fetch(..., { keepalive: true }) when keepaliveUrl is provided).
+ *
+ * @param {{ keepalive?: boolean }} [options]
+ * @returns {void}
  */
 export function flushPendingUndoCommits({ keepalive = true } = {}) {
   const entries = Array.from(_pendingCommits.entries());
@@ -137,6 +219,10 @@ export function flushPendingUndoCommits({ keepalive = true } = {}) {
 /**
  * Show a D8-A fingernail-free clean contrast toast with flush 2px bottom countdown bar,
  * hover/focus timer pause, modal-dialog deferral, and ariaNotify() announcements.
+ *
+ * @param {string} message
+ * @param {ToastOptions} [options]
+ * @returns {ToastHandle}
  */
 export function showToast(
   message,
@@ -154,7 +240,7 @@ export function showToast(
 ) {
   wirePagehideFlush();
   const hostEl = ensureToastHost(host);
-  const safeTone = tone in TONE_ICONS ? tone : "accent";
+  const safeTone = /** @type {ToastTone} */ (tone in TONE_ICONS ? tone : "accent");
   const effectiveDuration = Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 4500;
 
   const toast = document.createElement("div");
@@ -173,6 +259,7 @@ export function showToast(
   actions.className = "tb-toast-actions";
 
   let finished = false;
+  /** @type {number | null} */
   let timerId = null;
   let remainingMs = effectiveDuration;
   let startedAt = 0;
@@ -193,6 +280,7 @@ export function showToast(
     }
   };
 
+  /** @param {{ immediate?: boolean }} [opts] */
   const removeEl = ({ immediate = false } = {}) => {
     if (immediate) {
       toast.remove();
@@ -209,6 +297,7 @@ export function showToast(
     );
   };
 
+  /** @param {boolean} [fromManualClose=false] */
   const commitAndDismiss = (fromManualClose = false) => {
     if (finished) return;
     finished = true;
@@ -330,7 +419,8 @@ export function showToast(
     pause();
   });
   toast.addEventListener("focusout", (e) => {
-    if (!toast.contains(e.relatedTarget)) {
+    const related = /** @type {Node | null} */ (e.relatedTarget);
+    if (!toast.contains(related)) {
       focused = false;
       schedule();
     }
@@ -351,11 +441,15 @@ export function showToast(
 
 /**
  * Convenience helper for destructive 5-second Undo toasts with keepalive flush support.
+ *
+ * @param {string} message
+ * @param {UndoToastOptions} [options]
+ * @returns {ToastHandle}
  */
 export function showUndoToast(
   message,
   {
-    onUndo,
+    onUndo = null,
     onCommit = null,
     durationMs = 5000,
     undoLabel = "Undo",
@@ -377,10 +471,18 @@ export function showUndoToast(
   });
 }
 
-const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+const BaseElement = /** @type {typeof HTMLElement} */ (
+  typeof HTMLElement !== "undefined" ? HTMLElement : class {}
+);
 
 /** Light-DOM Custom Element: <tb-toast-host></tb-toast-host> */
 export class TbToastHostElement extends BaseElement {
+  constructor() {
+    super();
+    /** @type {HTMLDivElement | null} */
+    this._host = null;
+  }
+
   connectedCallback() {
     if (!this._host) {
       const host = document.createElement("div");
@@ -393,20 +495,32 @@ export class TbToastHostElement extends BaseElement {
     }
   }
 
+  /** @returns {HTMLDivElement} */
   getHostElement() {
     if (!this._host) this.connectedCallback();
-    return this._host;
+    return /** @type {HTMLDivElement} */ (this._host);
   }
 
+  /**
+   * @param {string} message
+   * @param {ToastOptions} [opts]
+   * @returns {ToastHandle}
+   */
   show(message, opts = {}) {
     return showToast(message, { ...opts, host: this.getHostElement() });
   }
 
+  /**
+   * @param {string} message
+   * @param {UndoToastOptions} [opts]
+   * @returns {ToastHandle}
+   */
   showUndo(message, opts = {}) {
     return showUndoToast(message, { ...opts, host: this.getHostElement() });
   }
 }
 
+/** @returns {void} */
 export function registerToastHostElement() {
   if (typeof customElements !== "undefined" && !customElements.get("tb-toast-host")) {
     customElements.define("tb-toast-host", TbToastHostElement);

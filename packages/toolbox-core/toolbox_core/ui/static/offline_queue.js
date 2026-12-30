@@ -3,8 +3,46 @@
 import { confirmDialog } from "./dialog.js";
 
 /**
+ * @typedef {object} OfflineQueueOptions
+ * @property {string} [userScope]
+ */
+
+/**
+ * @typedef {object} OfflineQueueRecord
+ * @property {string} client_id
+ * @property {string} kind
+ * @property {Record<string, any>} payload
+ * @property {string} user_scope
+ * @property {string} created_at
+ * @property {string} [action_id]
+ */
+
+/**
+ * @typedef {object} OfflineQueue
+ * @property {(kind: string, payload?: Record<string, any>, clientId?: string, owner?: string) => Promise<OfflineQueueRecord>} enqueue
+ * @property {() => Promise<OfflineQueueRecord[]>} list
+ * @property {(clientIds: readonly string[], owner?: string) => Promise<void>} remove
+ * @property {() => Promise<void>} clear
+ * @property {() => Promise<number>} count
+ * @property {(nextScope: string) => void} setUserScope
+ * @property {(account: string) => Promise<void>} claimUnowned
+ */
+
+/**
+ * @typedef {object} PurgeOnSignOutOptions
+ * @property {{ clear?: () => Promise<void> | void } | null} [queue]
+ * @property {string} [dataCachePrefix]
+ * @property {string} [clearCacheMessage]
+ */
+
+/**
  * Create a scoped IndexedDB offline mutation queue for resilient PWA capture
  * while offline or while the host devbox is asleep behind Wake Portal.
+ *
+ * @param {string} [dbName="toolbox-offline-v1"]
+ * @param {string} [storeName="pending_actions"]
+ * @param {OfflineQueueOptions} [options]
+ * @returns {OfflineQueue}
  */
 export function createOfflineQueue(
   dbName = "toolbox-offline-v1",
@@ -13,6 +51,7 @@ export function createOfflineQueue(
 ) {
   let activeScope = String(userScope || "").trim();
 
+  /** @returns {Promise<IDBDatabase>} */
   function openDb() {
     return new Promise((resolve, reject) => {
       if (typeof window === "undefined" || !("indexedDB" in window)) {
@@ -35,6 +74,11 @@ export function createOfflineQueue(
     });
   }
 
+  /**
+   * @template T
+   * @param {(db: IDBDatabase) => Promise<T>} fn
+   * @returns {Promise<T>}
+   */
   async function withDb(fn) {
     const db = await openDb();
     try {
@@ -48,12 +92,20 @@ export function createOfflineQueue(
     }
   }
 
+  /**
+   * @param {string} nextScope
+   * @returns {void}
+   */
   function setUserScope(nextScope) {
     activeScope = String(nextScope || "").trim();
   }
 
   // IndexedDB v1 keys are client_id. Namespace the on-disk key so two
   // accounts can use the same deterministic action id without overwriting.
+  /**
+   * @param {OfflineQueueRecord} record
+   * @returns {OfflineQueueRecord}
+   */
   function stored(record) {
     return {
       ...record,
@@ -62,7 +114,15 @@ export function createOfflineQueue(
     };
   }
 
+  /**
+   * @param {string} kind
+   * @param {Record<string, any>} [payload={}]
+   * @param {string} [clientId=""]
+   * @param {string} [owner=activeScope]
+   * @returns {Promise<OfflineQueueRecord>}
+   */
   async function enqueue(kind, payload = {}, clientId = "", owner = activeScope) {
+    /** @type {OfflineQueueRecord} */
     const record = {
       client_id: clientId || `tbq_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       kind: String(kind),
@@ -72,26 +132,34 @@ export function createOfflineQueue(
     };
     await withDb(
       (db) =>
-        new Promise((resolve, reject) => {
-          const tx = db.transaction(storeName, "readwrite");
-          tx.objectStore(storeName).put(stored(record));
-          tx.oncomplete = () => resolve();
-          tx.onabort = () => reject(tx.error);
-        }),
+        /** @type {Promise<void>} */ (
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, "readwrite");
+            tx.objectStore(storeName).put(stored(record));
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+          })
+        ),
     );
     return record;
   }
 
+  /**
+   * @param {string} scope
+   * @returns {Promise<OfflineQueueRecord[]>}
+   */
   async function readScope(scope) {
     try {
       const items = await withDb(
         (db) =>
-          new Promise((resolve, reject) => {
-            const tx = db.transaction(storeName, "readonly");
-            const req = tx.objectStore(storeName).getAll();
-            req.onsuccess = () => resolve(req.result || []);
-            req.onerror = () => reject(req.error);
-          }),
+          /** @type {Promise<OfflineQueueRecord[]>} */ (
+            new Promise((resolve, reject) => {
+              const tx = db.transaction(storeName, "readonly");
+              const req = tx.objectStore(storeName).getAll();
+              req.onsuccess = () => resolve(/** @type {OfflineQueueRecord[]} */ (req.result || []));
+              req.onerror = () => reject(req.error);
+            })
+          ),
       );
       return items
         .filter((item) => (item.user_scope || "") === scope)
@@ -102,6 +170,7 @@ export function createOfflineQueue(
     }
   }
 
+  /** @returns {Promise<OfflineQueueRecord[]>} */
   async function list() {
     const owner = activeScope;
     if (!owner) return [];
@@ -109,40 +178,58 @@ export function createOfflineQueue(
     return owner === activeScope ? items : [];
   }
 
+  /**
+   * @param {string} scope
+   * @param {Set<string> | null} ids
+   * @param {string} [newOwner=""]
+   * @returns {Promise<void>}
+   */
   async function changeRecords(scope, ids, newOwner = "") {
     await withDb(
       (db) =>
-        new Promise((resolve, reject) => {
-          const tx = db.transaction(storeName, "readwrite");
-          const store = tx.objectStore(storeName);
-          const req = store.openCursor();
-          req.onsuccess = () => {
-            const cursor = req.result;
-            if (!cursor) return;
-            const item = cursor.value;
-            const id = item.action_id || item.client_id;
-            if ((item.user_scope || "") === scope && (!ids || ids.has(id))) {
-              cursor.delete();
-              if (newOwner) store.add(stored({ ...item, client_id: id, user_scope: newOwner }));
-            }
-            cursor.continue();
-          };
-          tx.oncomplete = () => resolve();
-          tx.onabort = () => reject(tx.error);
-        }),
+        /** @type {Promise<void>} */ (
+          new Promise((resolve, reject) => {
+            const tx = db.transaction(storeName, "readwrite");
+            const store = tx.objectStore(storeName);
+            const req = store.openCursor();
+            req.onsuccess = () => {
+              const cursor = req.result;
+              if (!cursor) return;
+              const item = /** @type {OfflineQueueRecord} */ (cursor.value);
+              const id = item.action_id || item.client_id;
+              if ((item.user_scope || "") === scope && (!ids || ids.has(id))) {
+                cursor.delete();
+                if (newOwner) store.add(stored({ ...item, client_id: id, user_scope: newOwner }));
+              }
+              cursor.continue();
+            };
+            tx.oncomplete = () => resolve();
+            tx.onabort = () => reject(tx.error);
+          })
+        ),
     );
   }
 
+  /**
+   * @param {readonly string[]} clientIds
+   * @param {string} [owner=activeScope]
+   * @returns {Promise<void>}
+   */
   async function remove(clientIds, owner = activeScope) {
     if (!owner || owner !== activeScope || !clientIds?.length) return;
     await changeRecords(owner, new Set(clientIds));
   }
 
+  /** @returns {Promise<void>} */
   async function clear() {
     if (!activeScope) return;
     await changeRecords(activeScope, null).catch(() => {});
   }
 
+  /**
+   * @param {string} account
+   * @returns {Promise<void>}
+   */
   async function claimUnowned(account) {
     // Cold-start captures and legacy records have no reliable owner. Never
     // expose their contents or replay them based solely on a new login.
@@ -161,6 +248,7 @@ export function createOfflineQueue(
     }
   }
 
+  /** @returns {Promise<number>} */
   async function count() {
     return (await list()).length;
   }
@@ -168,7 +256,11 @@ export function createOfflineQueue(
   return { enqueue, list, remove, clear, count, setUserScope, claimUnowned };
 }
 
-/** Probe /healthz with redirect:"manual" so Wake Portal 302/530 responses read cleanly as asleep. */
+/**
+ * Probe /healthz with redirect:"manual" so Wake Portal 302/530 responses read cleanly as asleep.
+ * @param {number} [timeoutMs=2500]
+ * @returns {Promise<boolean>}
+ */
 export async function checkServerAwake(timeoutMs = 2500) {
   const ctrl = new AbortController();
   const timer = window.setTimeout(() => ctrl.abort(), timeoutMs);
@@ -180,6 +272,7 @@ export async function checkServerAwake(timeoutMs = 2500) {
       signal: ctrl.signal,
     });
     if (resp.type === "opaqueredirect" || resp.status !== 200) return false;
+    /** @type {{ ok?: boolean } | null} */
     const data = await resp.json().catch(() => null);
     return Boolean(data && data.ok === true);
   } catch {
@@ -191,6 +284,8 @@ export async function checkServerAwake(timeoutMs = 2500) {
 
 /**
  * Purge offline queue and cached user API responses on Sign Out.
+ * @param {PurgeOnSignOutOptions} [options]
+ * @returns {Promise<void>}
  */
 export async function purgeOnSignOut({
   queue = null,

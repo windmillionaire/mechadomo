@@ -47,6 +47,7 @@ EXPECTED_STATIC_FILES = {
     "autofill.js",
     "advisor.js",
     "markdown.js",
+    "url.js",
     "auth.js",
     "offline_queue.js",
     "sw-runtime.js",
@@ -1034,11 +1035,12 @@ def test_motion_and_mobile_viewport_css_contracts() -> None:
     assert "translate: -100% 0;" in advisor_css
     assert "overscroll-behavior: contain;" in advisor_css
 
-    # Lab includes interactive-widget=resizes-content and SW precaches motion.js
+    # Lab includes interactive-widget=resizes-content and SW precaches motion.js + url.js
     lab_client = TestClient(create_lab_app())
     assert "interactive-widget=resizes-content" in lab_client.get("/_toolbox/lab").text
     sw_body = sw_response("demo").body.decode("utf-8")
     assert "/motion.js" in sw_body
+    assert "/url.js" in sw_body
 
 
 def test_motion_js_primitives_runtime_behavior() -> None:
@@ -1318,6 +1320,137 @@ assert.deepEqual(calls, [3]);
 """
     res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
     assert res.returncode == 0, f"motion.js runtime test failed:\n{res.stderr}\n{res.stdout}"
+
+
+def test_url_js_safe_http_url_and_deduplicated_consumers() -> None:
+    url_uri = (UI_STATIC_DIR / "url.js").as_uri()
+    ui_uri = (UI_STATIC_DIR / "ui.js").as_uri()
+    markdown_uri = (UI_STATIC_DIR / "markdown.js").as_uri()
+    suite_uri = (UI_STATIC_DIR / "suite.js").as_uri()
+    script = f"""
+import assert from "node:assert/strict";
+
+class MiniEl {{
+  constructor(tag) {{
+    this.tagName = String(tag).toUpperCase();
+    this.className = "";
+    this.textContent = "";
+    this.href = "";
+    this.target = "";
+    this.rel = "";
+    this.children = [];
+    this.dataset = {{}};
+    this.attributes = new Map();
+    this.style = {{ setProperty() {{}}, removeProperty() {{}} }};
+    this.classList = {{ add() {{}}, remove() {{}}, contains: () => false }};
+  }}
+  setAttribute(k, v) {{ this.attributes.set(k, String(v)); }}
+  setAttributeNS(_ns, k, v) {{ this.attributes.set(k, String(v)); }}
+  getAttribute(k) {{ return this.attributes.get(k) ?? null; }}
+  removeAttribute(k) {{ this.attributes.delete(k); }}
+  append(...nodes) {{ this.children.push(...nodes); }}
+  replaceChildren(...nodes) {{ this.children = [...nodes]; }}
+  addEventListener() {{}}
+  removeEventListener() {{}}
+  findAll(pred, acc = []) {{
+    if (pred(this)) acc.push(this);
+    for (const c of this.children) c?.findAll?.(pred, acc);
+    return acc;
+  }}
+}}
+
+globalThis.window = {{
+  location: {{ origin: "https://toolbox.example.test", hostname: "toolbox.example.test" }},
+  innerWidth: 1280,
+  addEventListener() {{}},
+  removeEventListener() {{}},
+  matchMedia: () => ({{ matches: false }}),
+}};
+globalThis.document = {{
+  createElement: (tag) => new MiniEl(tag),
+  createElementNS: (_ns, tag) => new MiniEl(tag),
+  createTextNode: (text) => ({{ nodeType: 3, textContent: String(text) }}),
+  createDocumentFragment: () => new MiniEl("#fragment"),
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener() {{}},
+  removeEventListener() {{}},
+}};
+
+const {{ safeHttpUrl }} = await import({json.dumps(url_uri)});
+const uiMod = await import({json.dumps(ui_uri)});
+assert.equal(uiMod.safeHttpUrl, safeHttpUrl, "ui.js must re-export safeHttpUrl from url.js");
+
+// Valid HTTP(S) URLs
+assert.equal(safeHttpUrl("https://example.com/path?a=1#h"), "https://example.com/path?a=1#h");
+assert.equal(safeHttpUrl("http://127.0.0.1:8080/healthz"), "http://127.0.0.1:8080/healthz");
+
+// Disallowed schemes, control chars, protocol-relative, empty & malformed
+for (const bad of [
+  "",
+  "   ",
+  null,
+  undefined,
+  "javascript:alert(1)",
+  "JAVASCRIPT:alert(1)",
+  "java\\tscript:alert(1)",
+  "data:text/html,<script>alert(1)</script>",
+  "vbscript:msgbox(1)",
+  "file:///etc/passwd",
+  "blob:https://example.com/uuid",
+  "//evil.example.test/steal",
+  "https://example.com/bad\\nline",
+  "not a url",
+  "/relative/path",
+]) {{
+  assert.equal(safeHttpUrl(bad), "", `Expected empty string for ${{JSON.stringify(bad)}}`);
+}}
+
+// allowRelative: true resolves relative paths cleanly while rejecting unsafe schemes and protocol-relative URLs
+assert.equal(
+  safeHttpUrl("/orgs/42?tab=grants", {{ allowRelative: true }}),
+  "https://toolbox.example.test/orgs/42?tab=grants",
+);
+assert.equal(safeHttpUrl("javascript:alert(1)", {{ allowRelative: true }}), "");
+assert.equal(safeHttpUrl("data:text/plain,hi", {{ allowRelative: true }}), "");
+assert.equal(safeHttpUrl("//evil.example.test/path", {{ allowRelative: true }}), "");
+
+// blockedHosts rejects exact host and subdomains without substring false positives
+const opts = {{ blockedHosts: ["vertexaisearch.cloud.google.com", "blocked.test"] }};
+assert.equal(safeHttpUrl("https://vertexaisearch.cloud.google.com/grounding", opts), "");
+assert.equal(safeHttpUrl("https://sub.blocked.test/page", opts), "");
+assert.equal(safeHttpUrl("https://BLOCKED.TEST./page", opts), "");
+assert.equal(safeHttpUrl("https://notblocked.test/page", opts), "https://notblocked.test/page");
+
+// markdown.js delegates link sanitization to safeHttpUrl
+const {{ renderMarkdown }} = await import({json.dumps(markdown_uri)});
+const mdHost = new MiniEl("div");
+renderMarkdown(mdHost, "[Good](https://example.com/ok) [Rel](/docs) [Bad](javascript:alert(1)) [Data](data:text/html,x)");
+const links = mdHost.findAll((n) => n.tagName === "A");
+assert.equal(links.length, 2);
+assert.equal(links[0].href, "https://example.com/ok");
+assert.equal(links[1].href, "https://toolbox.example.test/docs");
+
+// suite.js delegates href sanitization to safeHttpUrl
+const {{ initSuiteSwitcher }} = await import({json.dumps(suite_uri)});
+const btn = new MiniEl("button");
+const pop = new MiniEl("nav");
+const suiteCtrl = initSuiteSwitcher({{ button: btn, popover: pop }});
+suiteCtrl.render({{
+  wake_origin: "javascript:alert(1)",
+  suite_apps: [
+    {{ key: "ok", name: "Good App", url: "https://good.example.test/" }},
+    {{ key: "bad", name: "Bad App", url: "javascript:alert(2)" }},
+  ],
+}});
+const suiteLinks = pop.findAll((n) => n.tagName === "A");
+assert.equal(suiteLinks.length, 2, "Malicious wake_origin must not render Wake Hub link");
+assert.equal(suiteLinks[0].href, "https://good.example.test/");
+assert.equal(suiteLinks[1].href, "#");
+suiteCtrl.destroy();
+"""
+    res = subprocess.run(["node", "--input-type=module", "-e", script], capture_output=True, text=True)
+    assert res.returncode == 0, f"url.js / consumer sanitization test failed:\n{res.stderr}\n{res.stdout}"
 
 
 def test_pyproject_packages_toolbox_core_ui() -> None:

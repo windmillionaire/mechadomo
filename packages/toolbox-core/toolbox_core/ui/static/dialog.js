@@ -8,9 +8,56 @@ import {
   initViewportSync,
 } from "./motion.js";
 
+/**
+ * @typedef {object} OpenDialogOptions
+ * @property {string | HTMLElement | null} [initialFocus]
+ */
+
+/**
+ * @typedef {object} ConfirmDialogOptions
+ * @property {string} [title]
+ * @property {string} [message]
+ * @property {string} [confirmLabel]
+ * @property {string} [cancelLabel]
+ * @property {boolean} [danger]
+ * @property {HTMLDialogElement | null} [dialog]
+ */
+
+/**
+ * @typedef {object} ShortcutItem
+ * @property {string} [description]
+ * @property {string} [label]
+ * @property {readonly string[]} [keys]
+ * @property {string} [key]
+ */
+
+/**
+ * @typedef {object} InitShortcutsDialogOptions
+ * @property {readonly ShortcutItem[]} [shortcuts]
+ * @property {HTMLDialogElement | null} [dialog]
+ * @property {HTMLElement | null} [appShell]
+ * @property {HTMLElement | null} [trigger]
+ * @property {string} [title]
+ */
+
+/**
+ * @typedef {object} ShortcutsDialogController
+ * @property {HTMLDialogElement} dialog
+ * @property {() => void} open
+ * @property {() => void} close
+ * @property {(items: readonly ShortcutItem[]) => void} setShortcuts
+ * @property {() => void} destroy
+ */
+
+/** @type {WeakSet<HTMLDialogElement>} */
 const _backdropWired = new WeakSet();
 let _commandPolyfillInstalled = false;
 
+/**
+ * @param {PointerEvent} event
+ * @param {HTMLDialogElement} dialog
+ * @returns {boolean}
+ */
 function isOutsideDialog(event, dialog) {
   const rect = dialog.getBoundingClientRect();
   return (
@@ -27,6 +74,9 @@ function isOutsideDialog(event, dialog) {
  *   when native top-layer exit transitions are unsupported so exit animations play smoothly.
  * - Provides Safari pointerdown + pointerup outside-bounds fallback for `<dialog closedby="any">`
  *   so dragging a text selection onto the backdrop never accidentally closes the dialog.
+ *
+ * @param {HTMLDialogElement | null | undefined} dialog
+ * @returns {void}
  */
 export function attachBackdropDismiss(dialog) {
   if (!dialog || _backdropWired.has(dialog)) return;
@@ -47,7 +97,7 @@ export function attachBackdropDismiss(dialog) {
   });
 
   dialog.addEventListener("submit", (e) => {
-    const form = e.target;
+    const form = /** @type {HTMLFormElement | null} */ (e.target);
     if (
       !form ||
       String(form.getAttribute?.("method") || "").toLowerCase() !== "dialog" ||
@@ -56,7 +106,9 @@ export function attachBackdropDismiss(dialog) {
       return;
     }
     e.preventDefault();
-    const val = e.submitter?.value ?? "";
+    const submitEv = /** @type {SubmitEvent} */ (e);
+    const submitter = /** @type {HTMLButtonElement | null} */ (submitEv.submitter);
+    const val = submitter?.value ?? "";
     closeDialog(dialog, val);
   });
 
@@ -77,6 +129,10 @@ export function attachBackdropDismiss(dialog) {
 /**
  * Open a <dialog> as a modal with closedby="any", Safari/Firefox exit & backdrop wiring,
  * visual-viewport keyboard sync, and optional pointer-aware initial focus.
+ *
+ * @param {HTMLDialogElement | null | undefined} dialog
+ * @param {OpenDialogOptions} [options]
+ * @returns {void}
  */
 export function openDialog(dialog, { initialFocus = null } = {}) {
   if (!dialog) return;
@@ -94,12 +150,19 @@ export function openDialog(dialog, { initialFocus = null } = {}) {
 
   if (initialFocus) {
     const target =
-      typeof initialFocus === "string" ? dialog.querySelector(initialFocus) : initialFocus;
+      typeof initialFocus === "string"
+        ? /** @type {HTMLElement | null} */ (dialog.querySelector(initialFocus))
+        : initialFocus;
     if (target) focusIfFinePointer(target);
   }
 }
 
-/** Close a <dialog> with smooth fallback exit animation and clean returnValue reset. */
+/**
+ * Close a <dialog> with smooth fallback exit animation and clean returnValue reset.
+ * @param {HTMLDialogElement | null | undefined} dialog
+ * @param {string} [returnValue=""]
+ * @returns {void}
+ */
 export function closeDialog(dialog, returnValue = "") {
   if (!dialog || !dialog.open) return;
 
@@ -120,6 +183,7 @@ export function closeDialog(dialog, returnValue = "") {
 /**
  * Progressive polyfill for declarative `commandfor` + `command` buttons
  * (Baseline Newly Available Dec 2025; fallback for older browsers).
+ * @returns {void}
  */
 export function installCommandPolyfill() {
   if (_commandPolyfillInstalled || typeof document === "undefined") return;
@@ -131,18 +195,23 @@ export function installCommandPolyfill() {
 
   document.addEventListener("click", (e) => {
     if (e.defaultPrevented) return;
-    const btn = e.target?.closest?.("button[commandfor][command]");
+    const rawTarget = /** @type {Element | null} */ (e.target);
+    const btn = /** @type {HTMLButtonElement | null} */ (
+      rawTarget?.closest?.("button[commandfor][command]") ?? null
+    );
     if (!btn) return;
     const targetId = btn.getAttribute("commandfor");
     const cmd = btn.getAttribute("command");
     if (!targetId || !cmd) return;
-    const target = document.getElementById(targetId);
+    const target = /** @type {(HTMLElement & { showModal?: () => void, close?: (v?: string) => void, togglePopover?: () => void, showPopover?: () => void, hidePopover?: () => void }) | null} */ (
+      document.getElementById(targetId)
+    );
     if (!target) return;
 
     if (cmd === "show-modal" && typeof target.showModal === "function") {
-      openDialog(target);
+      openDialog(/** @type {HTMLDialogElement} */ (target));
     } else if ((cmd === "close" || cmd === "request-close") && typeof target.close === "function") {
-      closeDialog(target, btn.value || "cancel");
+      closeDialog(/** @type {HTMLDialogElement} */ (target), btn.value || "cancel");
     } else if (cmd === "toggle-popover" && typeof target.togglePopover === "function") {
       target.togglePopover();
     } else if (cmd === "show-popover" && typeof target.showPopover === "function") {
@@ -156,6 +225,9 @@ export function installCommandPolyfill() {
 /**
  * Canonical confirmation dialog replacing forbidden window.confirm().
  * Enforces Cancel autofocus, closedby="any", Tier 1 SVG close button, and clean returnValue reset.
+ *
+ * @param {ConfirmDialogOptions} [options]
+ * @returns {Promise<boolean>}
  */
 export function confirmDialog({
   title = "Confirm action",
@@ -165,7 +237,9 @@ export function confirmDialog({
   danger = false,
   dialog = null,
 } = {}) {
-  let dlg = dialog || document.getElementById("tb-confirm-dialog");
+  let dlg = /** @type {HTMLDialogElement | null} */ (
+    dialog || document.getElementById("tb-confirm-dialog")
+  );
   if (!dlg) {
     dlg = document.createElement("dialog");
     dlg.id = "tb-confirm-dialog";
@@ -227,13 +301,17 @@ export function confirmDialog({
     document.body.append(dlg);
   }
 
-  const titleEl = dlg.querySelector("#tb-confirm-dialog-title, .tb-dialog-title, .modal-title");
+  const activeDlg = dlg;
+
+  const titleEl = activeDlg.querySelector("#tb-confirm-dialog-title, .tb-dialog-title, .modal-title");
   if (titleEl) titleEl.textContent = title;
 
-  const msgEl = dlg.querySelector("[data-tb-confirm-message], .tb-dialog-body p, .modal-body p");
+  const msgEl = activeDlg.querySelector("[data-tb-confirm-message], .tb-dialog-body p, .modal-body p");
   if (msgEl) msgEl.textContent = message;
 
-  const cancelBtn = dlg.querySelector("[data-tb-confirm-cancel], button[value='cancel']:not(.btn-icon)");
+  const cancelBtn = /** @type {HTMLButtonElement | null} */ (
+    activeDlg.querySelector("[data-tb-confirm-cancel], button[value='cancel']:not(.btn-icon)")
+  );
   if (cancelBtn) {
     const span = cancelBtn.querySelector("span");
     if (span) span.textContent = cancelLabel;
@@ -241,7 +319,7 @@ export function confirmDialog({
     cancelBtn.setAttribute("autofocus", "");
   }
 
-  const okBtn = dlg.querySelector("[data-tb-confirm-ok], button[value='confirm']");
+  const okBtn = activeDlg.querySelector("[data-tb-confirm-ok], button[value='confirm']");
   if (okBtn) {
     okBtn.classList.toggle("btn-danger", Boolean(danger));
     okBtn.classList.toggle("btn-primary", !danger);
@@ -252,13 +330,13 @@ export function confirmDialog({
 
   return new Promise((resolve) => {
     const onClose = () => {
-      dlg.removeEventListener("close", onClose);
-      const accepted = dlg.returnValue === "confirm";
-      dlg.returnValue = "";
+      activeDlg.removeEventListener("close", onClose);
+      const accepted = activeDlg.returnValue === "confirm";
+      activeDlg.returnValue = "";
       resolve(accepted);
     };
-    dlg.addEventListener("close", onClose);
-    openDialog(dlg);
+    activeDlg.addEventListener("close", onClose);
+    openDialog(activeDlg);
     if (cancelBtn) {
       try {
         cancelBtn.focus({ preventScroll: true });
@@ -269,17 +347,25 @@ export function confirmDialog({
   });
 }
 
+/**
+ * @param {EventTarget | null} target
+ * @returns {boolean}
+ */
 function isEditableTarget(target) {
   if (!target) return false;
-  const tag = target.tagName;
+  const el = /** @type {HTMLElement} */ (target);
+  const tag = el.tagName;
   if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if (target.isContentEditable) return true;
+  if (el.isContentEditable) return true;
   return false;
 }
 
 /**
  * Mount/bind the canonical Keyboard Shortcuts dialog (<dialog closedby="any">) and
  * global `?` shortcut (strictly guarded by appShell?.hidden and dialog:modal).
+ *
+ * @param {InitShortcutsDialogOptions} [options]
+ * @returns {ShortcutsDialogController}
  */
 export function initShortcutsDialog({
   shortcuts = [],
@@ -288,7 +374,9 @@ export function initShortcutsDialog({
   trigger = null,
   title = "Keyboard Shortcuts",
 } = {}) {
-  let dlg = dialog || document.getElementById("shortcuts-dialog");
+  let dlg = /** @type {HTMLDialogElement | null} */ (
+    dialog || document.getElementById("shortcuts-dialog")
+  );
   if (!dlg) {
     dlg = document.createElement("dialog");
     dlg.id = "shortcuts-dialog";
@@ -297,11 +385,13 @@ export function initShortcutsDialog({
     dlg.setAttribute("aria-labelledby", "shortcuts-dialog-title");
     document.body.append(dlg);
   }
-  if (!dlg.querySelector(".shortcuts-list")) {
-    dlg.classList.add("tb-dialog", "tb-dialog-sm");
-    if (!dlg.hasAttribute("closedby")) dlg.setAttribute("closedby", "any");
-    if (!dlg.hasAttribute("aria-labelledby")) {
-      dlg.setAttribute("aria-labelledby", "shortcuts-dialog-title");
+  const activeDlg = dlg;
+
+  if (!activeDlg.querySelector(".shortcuts-list")) {
+    activeDlg.classList.add("tb-dialog", "tb-dialog-sm");
+    if (!activeDlg.hasAttribute("closedby")) activeDlg.setAttribute("closedby", "any");
+    if (!activeDlg.hasAttribute("aria-labelledby")) {
+      activeDlg.setAttribute("aria-labelledby", "shortcuts-dialog-title");
     }
 
     const shell = document.createElement("form");
@@ -345,11 +435,15 @@ export function initShortcutsDialog({
     foot.append(doneBtn);
 
     shell.append(head, body, foot);
-    dlg.replaceChildren(shell);
+    activeDlg.replaceChildren(shell);
   }
 
+  /**
+   * @param {readonly ShortcutItem[]} items
+   * @returns {void}
+   */
   function renderShortcuts(items) {
-    const list = dlg.querySelector(".shortcuts-list");
+    const list = activeDlg.querySelector(".shortcuts-list");
     if (!list) return;
     list.replaceChildren();
     for (const item of items) {
@@ -372,25 +466,26 @@ export function initShortcutsDialog({
   }
 
   if (shortcuts.length > 0) renderShortcuts(shortcuts);
-  attachBackdropDismiss(dlg);
+  attachBackdropDismiss(activeDlg);
 
-  const onTriggerClick = () => openDialog(dlg);
+  const onTriggerClick = () => openDialog(activeDlg);
   if (trigger) trigger.addEventListener("click", onTriggerClick);
 
+  /** @param {KeyboardEvent} e */
   const onKeydown = (e) => {
     if (e.key !== "?" || e.ctrlKey || e.metaKey || e.altKey) return;
     if (appShell?.hidden) return;
     if (document.querySelector("dialog:modal")) return;
     if (isEditableTarget(e.target)) return;
     e.preventDefault();
-    openDialog(dlg);
+    openDialog(activeDlg);
   };
   document.addEventListener("keydown", onKeydown);
 
   return {
-    dialog: dlg,
-    open: () => openDialog(dlg),
-    close: () => closeDialog(dlg),
+    dialog: activeDlg,
+    open: () => openDialog(activeDlg),
+    close: () => closeDialog(activeDlg),
     setShortcuts: renderShortcuts,
     destroy() {
       document.removeEventListener("keydown", onKeydown);

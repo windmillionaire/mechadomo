@@ -2,10 +2,80 @@
 
 import { tbIcon } from "./icons.js";
 import { animateExit, canTransitionTopLayerExit, rafThrottle } from "./motion.js";
+import { safeHttpUrl } from "./url.js";
+
+/**
+ * @typedef {object} SuiteApp
+ * @property {string} [key]
+ * @property {string} [name]
+ * @property {string} [url]
+ * @property {boolean} [current]
+ * @property {string} [color_light]
+ * @property {string} [color_dark]
+ * @property {string} [accent]
+ * @property {string} [accent_dark]
+ */
+
+/**
+ * @typedef {object} SuiteUser
+ * @property {string} [email]
+ * @property {string} [role]
+ * @property {boolean} [is_admin]
+ */
+
+/**
+ * @typedef {object} SuitePayload
+ * @property {SuitePayload} [suite]
+ * @property {SuiteApp[]} [suite_apps]
+ * @property {string} [wake_origin]
+ * @property {boolean} [is_admin]
+ * @property {SuiteUser | null} [user]
+ * @property {string} [email]
+ */
+
+/**
+ * @typedef {object} SuiteUtility
+ * @property {string} [id]
+ * @property {string} label
+ * @property {string} [icon]
+ * @property {string} [shortcut]
+ * @property {(() => void) | null} [onClick]
+ */
+
+/**
+ * @typedef {object} SuiteSwitcherOptions
+ * @property {HTMLElement | null} [button]
+ * @property {HTMLElement | null} [popover]
+ * @property {(() => void) | null} [onShortcuts]
+ * @property {(() => void) | null} [onLogout]
+ * @property {SuiteUtility[]} [extraUtilities]
+ */
+
+/**
+ * @typedef {object} SuiteSwitcherController
+ * @property {(payload?: SuitePayload | null, user?: SuiteUser | null) => void} render
+ * @property {() => void} open
+ * @property {() => void} close
+ * @property {() => void} destroy
+ */
+
+/**
+ * @typedef {CSSStyleDeclaration & { anchorName?: string, positionAnchor?: string }} AnchoredStyle
+ */
+
+/**
+ * @typedef {HTMLElement & {
+ *   showPopover?: (options?: { source?: HTMLElement }) => void,
+ *   hidePopover?: () => void,
+ * }} PopoverCapableElement
+ */
 
 const HAS_NATIVE_POPOVER =
   typeof HTMLElement !== "undefined" && Object.hasOwn(HTMLElement.prototype, "popover");
 
+/**
+ * @returns {boolean}
+ */
 function supportsPositionArea() {
   return (
     typeof CSS !== "undefined" &&
@@ -14,6 +84,11 @@ function supportsPositionArea() {
   );
 }
 
+/**
+ * @param {PopoverCapableElement | null | undefined} el
+ * @param {HTMLElement | null} [source=null]
+ * @returns {void}
+ */
 function showPopoverSafe(el, source = null) {
   if (!el) return;
   el.removeAttribute("data-closing");
@@ -38,6 +113,10 @@ function showPopoverSafe(el, source = null) {
   el.classList.add(":popover-open");
 }
 
+/**
+ * @param {PopoverCapableElement | null | undefined} el
+ * @returns {void}
+ */
 function hidePopoverSafe(el) {
   if (!el) return;
   const finishHide = () => {
@@ -64,6 +143,10 @@ function hidePopoverSafe(el) {
   }
 }
 
+/**
+ * @param {HTMLElement | null | undefined} el
+ * @returns {boolean}
+ */
 function isPopoverOpen(el) {
   if (!el) return false;
   try {
@@ -74,23 +157,25 @@ function isPopoverOpen(el) {
   return el.classList.contains(":popover-open");
 }
 
-function safeHref(raw) {
-  try {
-    const u = new URL(String(raw || ""), window.location.origin);
-    if (u.protocol === "http:" || u.protocol === "https:") return u.href;
-  } catch {
-    return "";
-  }
-  return "";
+/**
+ * @param {unknown} raw
+ * @param {boolean} [allowRelative=false]
+ * @returns {string}
+ */
+function safeHref(raw, allowRelative = false) {
+  return safeHttpUrl(raw, { allowRelative });
 }
 
 /**
  * Initialize a 2-column Editorial Jewel Suite & Account popover (D6 locked).
  * Works with payloads from /api/bootstrap or legacy /api/me / /api/auth/me.
+ *
+ * @param {SuiteSwitcherOptions} [options]
+ * @returns {SuiteSwitcherController}
  */
 export function initSuiteSwitcher({
-  button,
-  popover,
+  button = null,
+  popover = null,
   onShortcuts = null,
   onLogout = null,
   extraUtilities = [],
@@ -99,11 +184,13 @@ export function initSuiteSwitcher({
     return { render() {}, open() {}, close() {}, destroy() {} };
   }
 
-  if (!button.style.anchorName) {
-    button.style.anchorName = "--tb-suite";
+  const btnStyle = /** @type {AnchoredStyle} */ (button.style);
+  const popStyle = /** @type {AnchoredStyle} */ (popover.style);
+  if (!btnStyle.anchorName) {
+    btnStyle.anchorName = "--tb-suite";
   }
-  if (!popover.style.positionAnchor) {
-    popover.style.positionAnchor = "--tb-suite";
+  if (!popStyle.positionAnchor) {
+    popStyle.positionAnchor = "--tb-suite";
   }
 
   const positionFallback = () => {
@@ -116,8 +203,10 @@ export function initSuiteSwitcher({
     );
   };
 
+  /** @param {Event} e */
   const onToggle = (e) => {
-    if (e.newState === "open") {
+    const toggleEv = /** @type {ToggleEvent} */ (e);
+    if (toggleEv.newState === "open") {
       popover.removeAttribute("data-closing");
       positionFallback();
     }
@@ -125,6 +214,7 @@ export function initSuiteSwitcher({
   const onResize = rafThrottle(() => {
     if (isPopoverOpen(popover)) positionFallback();
   });
+  /** @param {MouseEvent} e */
   const onBtnClick = (e) => {
     if (HAS_NATIVE_POPOVER) return;
     e.stopPropagation();
@@ -135,12 +225,15 @@ export function initSuiteSwitcher({
       positionFallback();
     }
   };
+  /** @param {MouseEvent} e */
   const onDocClick = (e) => {
     if (HAS_NATIVE_POPOVER) return;
-    if (isPopoverOpen(popover) && !popover.contains(e.target) && !button.contains(e.target)) {
+    const target = /** @type {Node | null} */ (e.target);
+    if (isPopoverOpen(popover) && !popover.contains(target) && !button.contains(target)) {
       hidePopoverSafe(popover);
     }
   };
+  /** @param {KeyboardEvent} e */
   const onDocKeydown = (e) => {
     if (!HAS_NATIVE_POPOVER && e.key === "Escape" && isPopoverOpen(popover)) {
       hidePopoverSafe(popover);
@@ -156,7 +249,13 @@ export function initSuiteSwitcher({
     document.addEventListener("keydown", onDocKeydown);
   }
 
+  /**
+   * @param {SuitePayload | null} [payload]
+   * @param {SuiteUser | null} [user=null]
+   * @returns {void}
+   */
   function render(payload, user = null) {
+    if (!popover) return;
     const suite = payload?.suite || payload || {};
     const apps = Array.isArray(suite.suite_apps) ? suite.suite_apps : [];
     const wakeOrigin = safeHref(suite.wake_origin || "");
@@ -183,7 +282,7 @@ export function initSuiteSwitcher({
           const li = document.createElement("li");
           const link = document.createElement("a");
           link.className = "suite-tile";
-          const href = safeHref(item.url || "#");
+          const href = item.url && item.url !== "#" ? safeHref(item.url, true) : "";
           link.href = href || "#";
           if (item.current) link.setAttribute("aria-current", "page");
 
@@ -335,14 +434,24 @@ export function initSuiteSwitcher({
   };
 }
 
-const BaseElement = typeof HTMLElement !== "undefined" ? HTMLElement : class {};
+const BaseElement = /** @type {typeof HTMLElement} */ (
+  typeof HTMLElement !== "undefined" ? HTMLElement : class {}
+);
 
 /** Light-DOM Custom Element: <tb-suite-menu></tb-suite-menu> */
 export class TbSuiteMenuElement extends BaseElement {
   constructor() {
     super();
+    /** @type {boolean} */
+    this._initialized = false;
+    /** @type {SuiteSwitcherController | null} */
     this._ctrl = null;
+    /** @type {SuiteUtility[]} */
     this._extraUtilities = [];
+    /** @type {HTMLElement | null} */
+    this._button = null;
+    /** @type {HTMLElement | null} */
+    this._popover = null;
   }
 
   connectedCallback() {
@@ -352,26 +461,28 @@ export class TbSuiteMenuElement extends BaseElement {
     const btnId = this.getAttribute("button-id") || "suite-switcher-btn";
     const popId = this.getAttribute("popover-id") || "suite-switcher-popover";
 
-    let btn = this.querySelector(`#${CSS.escape(btnId)}`);
+    let btn = /** @type {HTMLElement | null} */ (this.querySelector(`#${CSS.escape(btnId)}`));
     if (!btn) {
-      btn = document.createElement("button");
-      btn.type = "button";
-      btn.id = btnId;
-      btn.className = "btn-icon suite-btn";
-      btn.setAttribute("popovertarget", popId);
-      btn.setAttribute("aria-label", "App menu and Personal Suite");
-      btn.append(tbIcon("grid", "md"));
-      this.append(btn);
+      const createdBtn = document.createElement("button");
+      createdBtn.type = "button";
+      createdBtn.id = btnId;
+      createdBtn.className = "btn-icon suite-btn";
+      createdBtn.setAttribute("popovertarget", popId);
+      createdBtn.setAttribute("aria-label", "App menu and Personal Suite");
+      createdBtn.append(tbIcon("grid", "md"));
+      this.append(createdBtn);
+      btn = createdBtn;
     }
 
-    let pop = this.querySelector(`#${CSS.escape(popId)}`);
+    let pop = /** @type {HTMLElement | null} */ (this.querySelector(`#${CSS.escape(popId)}`));
     if (!pop) {
-      pop = document.createElement("nav");
-      pop.id = popId;
-      pop.className = "suite-popover";
-      pop.setAttribute("popover", "auto");
-      pop.setAttribute("aria-label", "App menu and Personal Suite");
-      this.append(pop);
+      const createdPop = document.createElement("nav");
+      createdPop.id = popId;
+      createdPop.className = "suite-popover";
+      createdPop.setAttribute("popover", "auto");
+      createdPop.setAttribute("aria-label", "App menu and Personal Suite");
+      this.append(createdPop);
+      pop = createdPop;
     }
 
     this._button = btn;
@@ -393,6 +504,10 @@ export class TbSuiteMenuElement extends BaseElement {
     this._ctrl?.destroy();
   }
 
+  /**
+   * @param {SuiteUtility[]} utilities
+   * @returns {void}
+   */
   setUtilities(utilities) {
     this._extraUtilities = Array.isArray(utilities) ? utilities : [];
     if (this._initialized && this._button && this._popover) {
@@ -411,20 +526,28 @@ export class TbSuiteMenuElement extends BaseElement {
     }
   }
 
+  /**
+   * @param {SuitePayload | null} payload
+   * @param {SuiteUser | null} [user=null]
+   * @returns {void}
+   */
   setSuite(payload, user = null) {
     if (!this._initialized) this.connectedCallback();
     this._ctrl?.render(payload, user);
   }
 
+  /** @returns {void} */
   open() {
     this._ctrl?.open();
   }
 
+  /** @returns {void} */
   close() {
     this._ctrl?.close();
   }
 }
 
+/** @returns {void} */
 export function registerSuiteMenuElement() {
   if (typeof customElements !== "undefined" && !customElements.get("tb-suite-menu")) {
     customElements.define("tb-suite-menu", TbSuiteMenuElement);
