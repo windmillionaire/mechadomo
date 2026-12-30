@@ -6,6 +6,7 @@ import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from toolbox_core.url_safe import sanitize_http_url
 
 from app.config import Settings
 from app.db import RadarDB
@@ -20,6 +21,28 @@ from app.routes.deps import get_current_user, get_db, get_settings, resolve_main
 from app.routes.schemas import PlaceCreateRequest, PlaceUpdateRequest, PlaceVisitCreateRequest
 
 router = APIRouter()
+
+_PLACE_URL_FIELDS = ("google_maps_url", "website_url", "source_url")
+_EVENT_URL_FIELDS = ("ticket_url", "info_url", "event_url", "source_url")
+
+
+def _sanitize_place_payload(item: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(item)
+    for fld in _PLACE_URL_FIELDS:
+        if fld in cleaned:
+            cleaned[fld] = sanitize_http_url(cleaned.get(fld))
+    return cleaned
+
+
+def _sanitize_event_payload(item: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(item)
+    for fld in _EVENT_URL_FIELDS:
+        if fld in cleaned:
+            cleaned[fld] = sanitize_http_url(cleaned.get(fld))
+    linked = cleaned.get("linked_place")
+    if isinstance(linked, dict):
+        cleaned["linked_place"] = _sanitize_place_payload(linked)
+    return cleaned
 
 
 @router.get("/api/places/autocomplete")
@@ -43,9 +66,17 @@ async def api_places_autocomplete(
         lat=lat,
         lng=lng,
     )
+    sanitized_suggestions: list[dict[str, Any]] = []
+    for item in suggestions:
+        if not isinstance(item, dict):
+            continue
+        clean_item = dict(item)
+        if isinstance(clean_item.get("resolved"), dict):
+            clean_item["resolved"] = _sanitize_place_payload(clean_item["resolved"])
+        sanitized_suggestions.append(clean_item)
     return {
         "ok": True,
-        "suggestions": suggestions,
+        "suggestions": sanitized_suggestions,
         "google_places_configured": cfg.google_places_configured,
     }
 
@@ -66,7 +97,7 @@ async def api_places_google_details(
     )
     if details is None:
         raise HTTPException(status_code=404, detail="Could not resolve Google Place details.")
-    return {"ok": True, "details": details}
+    return {"ok": True, "details": _sanitize_place_payload(details)}
 
 
 @router.get("/api/places/reverse-geocode")
@@ -108,13 +139,15 @@ async def api_places_nearby(
             google_place_id=str(s.get("google_place_id") or ""),
         )
         annotated.append(
-            {
-                **s,
-                "already_saved": existing is not None,
-                "saved_place_id": existing["id"] if existing else "",
-                "saved_status": existing["status"] if existing else "",
-                "saved_rating": existing["rating"] if existing else "",
-            }
+            _sanitize_place_payload(
+                {
+                    **s,
+                    "already_saved": existing is not None,
+                    "saved_place_id": existing["id"] if existing else "",
+                    "saved_status": existing["status"] if existing else "",
+                    "saved_rating": existing["rating"] if existing else "",
+                }
+            )
         )
     return {
         "ok": True,
@@ -155,7 +188,7 @@ def api_list_places(
         lng=lng,
         radius_miles=radius_miles,
     )
-    return {"ok": True, "places": items}
+    return {"ok": True, "places": [_sanitize_place_payload(item) for item in items]}
 
 
 @router.post("/api/places")
@@ -166,6 +199,8 @@ async def api_create_place(
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
     data = body.model_dump()
+    data["google_maps_url"] = sanitize_http_url(data.get("google_maps_url"))
+    data["website_url"] = sanitize_http_url(data.get("website_url"))
     prefs = db.get_preferences(user["email"])
     if not data["city"] and prefs.get("home_city"):
         data["city"] = prefs["home_city"]
@@ -179,6 +214,7 @@ async def api_create_place(
             api_key=cfg.google_places_api_key,
         )
         if verified.get("verified"):
+            clean_verified = _sanitize_place_payload(verified)
             for fld in (
                 "google_place_id",
                 "address",
@@ -192,10 +228,10 @@ async def api_create_place(
                 "price_level",
                 "business_status",
             ):
-                if verified.get(fld) not in (None, "", "unknown") and not data.get(fld):
-                    data[fld] = verified[fld]
-            if verified.get("business_status") not in (None, "", "unknown"):
-                data["business_status"] = verified["business_status"]
+                if clean_verified.get(fld) not in (None, "", "unknown") and not data.get(fld):
+                    data[fld] = clean_verified[fld]
+            if clean_verified.get("business_status") not in (None, "", "unknown"):
+                data["business_status"] = clean_verified["business_status"]
         verification_warning = str(verified.get("verification_warning") or "")
 
     try:
@@ -229,7 +265,7 @@ async def api_create_place(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
         "ok": True,
-        "place": place,
+        "place": _sanitize_place_payload(place),
         "created": created,
         "warning": verification_warning,
         "facets": db.get_facets(user["email"]),
@@ -246,7 +282,11 @@ def api_get_place(
     if place is None:
         raise HTTPException(status_code=404, detail="Place not found.")
     linked_events = db.list_events(user["email"], place_id=place_id, window="all")
-    return {"ok": True, "place": place, "events": linked_events}
+    return {
+        "ok": True,
+        "place": _sanitize_place_payload(place),
+        "events": [_sanitize_event_payload(ev) for ev in linked_events],
+    }
 
 
 @router.patch("/api/places/{place_id}")
@@ -257,13 +297,16 @@ def api_update_place(
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
     patch = body.model_dump(exclude_unset=True)
+    for fld in ("google_maps_url", "website_url"):
+        if fld in patch and patch[fld] is not None:
+            patch[fld] = sanitize_http_url(patch[fld])
     try:
         updated = db.update_place(user["email"], place_id, patch)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="Place not found.")
-    return {"ok": True, "place": updated, "facets": db.get_facets(user["email"])}
+    return {"ok": True, "place": _sanitize_place_payload(updated), "facets": db.get_facets(user["email"])}
 
 
 @router.delete("/api/places/{place_id}")
@@ -294,6 +337,7 @@ async def api_verify_place(
         existing,
         api_key=cfg.google_places_api_key,
     )
+    clean_verified = _sanitize_place_payload(verified)
     patch: dict[str, Any] = {}
     for fld in (
         "google_place_id",
@@ -308,13 +352,13 @@ async def api_verify_place(
         "price_level",
         "business_status",
     ):
-        val = verified.get(fld)
+        val = clean_verified.get(fld)
         if val not in (None, "", "unknown"):
             patch[fld] = val
     updated = db.update_place(user["email"], place_id, patch) if patch else existing
     return {
         "ok": True,
-        "place": updated,
+        "place": _sanitize_place_payload(updated) if updated is not None else None,
         "verified": bool(verified.get("verified")),
         "source": str(verified.get("verification_source") or "unverified"),
         "warning": str(verified.get("verification_warning") or ""),
@@ -338,7 +382,7 @@ def api_add_place_visit(
     if res is None:
         raise HTTPException(status_code=404, detail="Place not found.")
     place, visit = res
-    return {"ok": True, "place": place, "visit": visit}
+    return {"ok": True, "place": _sanitize_place_payload(place), "visit": visit}
 
 
 @router.delete("/api/places/{place_id}/visits/{visit_id}")
@@ -351,4 +395,4 @@ def api_delete_place_visit(
     place = db.delete_place_visit(user["email"], place_id, visit_id)
     if place is None:
         raise HTTPException(status_code=404, detail="Place not found.")
-    return {"ok": True, "place": place}
+    return {"ok": True, "place": _sanitize_place_payload(place)}

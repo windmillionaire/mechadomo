@@ -6,6 +6,7 @@ import {
   prefersReducedMotion,
   renderInlineMarkdown as renderSharedInlineMarkdown,
   renderMarkdown as renderSharedMarkdown,
+  safeHttpUrl,
   showUndoToast,
   tbIcon,
 } from "toolbox-ui";
@@ -329,35 +330,259 @@ export function renderInlineMarkdown(container, text) {
 // ── Hygiene, Icons & Platform Helpers ───────────────────────────────────────
 
 export function safeExternalUrl(raw) {
-  try {
-    const parsed = new URL(String(raw || ""), window.location.origin);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.href;
+  return safeHttpUrl(raw);
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+const MAX_SVG_DEPTH = 24;
+const MAX_SVG_NODES = 1500;
+
+const SVG_ALLOWED_TAGS = new Map([
+  ["svg", "svg"],
+  ["g", "g"],
+  ["path", "path"],
+  ["circle", "circle"],
+  ["ellipse", "ellipse"],
+  ["rect", "rect"],
+  ["line", "line"],
+  ["polyline", "polyline"],
+  ["polygon", "polygon"],
+  ["text", "text"],
+  ["tspan", "tspan"],
+  ["textpath", "textPath"],
+  ["defs", "defs"],
+  ["lineargradient", "linearGradient"],
+  ["radialgradient", "radialGradient"],
+  ["stop", "stop"],
+  ["clippath", "clipPath"],
+  ["mask", "mask"],
+  ["marker", "marker"],
+  ["pattern", "pattern"],
+  ["symbol", "symbol"],
+  ["use", "use"],
+  ["title", "title"],
+  ["desc", "desc"],
+]);
+
+const SVG_TEXT_TAGS = new Set(["text", "tspan", "textpath", "title", "desc"]);
+const SVG_HREF_TAGS = new Set(["use", "textpath"]);
+
+const SVG_ALLOWED_ATTRS = new Map([
+  // Layout & geometry
+  ["viewbox", "viewBox"],
+  ["width", "width"],
+  ["height", "height"],
+  ["x", "x"],
+  ["y", "y"],
+  ["x1", "x1"],
+  ["y1", "y1"],
+  ["x2", "x2"],
+  ["y2", "y2"],
+  ["cx", "cx"],
+  ["cy", "cy"],
+  ["r", "r"],
+  ["rx", "rx"],
+  ["ry", "ry"],
+  ["d", "d"],
+  ["points", "points"],
+  ["dx", "dx"],
+  ["dy", "dy"],
+  ["rotate", "rotate"],
+  ["preserveaspectratio", "preserveAspectRatio"],
+  ["gradientunits", "gradientUnits"],
+  ["gradienttransform", "gradientTransform"],
+  ["patternunits", "patternUnits"],
+  ["patterntransform", "patternTransform"],
+  ["markerunits", "markerUnits"],
+  ["markerwidth", "markerWidth"],
+  ["markerheight", "markerHeight"],
+  ["refx", "refX"],
+  ["refy", "refY"],
+  ["orient", "orient"],
+  ["offset", "offset"],
+  ["spreadmethod", "spreadMethod"],
+  ["fx", "fx"],
+  ["fy", "fy"],
+  ["fr", "fr"],
+  ["startoffset", "startOffset"],
+  ["method", "method"],
+  ["spacing", "spacing"],
+  // Presentation
+  ["fill", "fill"],
+  ["fill-opacity", "fill-opacity"],
+  ["fill-rule", "fill-rule"],
+  ["stroke", "stroke"],
+  ["stroke-width", "stroke-width"],
+  ["stroke-opacity", "stroke-opacity"],
+  ["stroke-dasharray", "stroke-dasharray"],
+  ["stroke-dashoffset", "stroke-dashoffset"],
+  ["stroke-linecap", "stroke-linecap"],
+  ["stroke-linejoin", "stroke-linejoin"],
+  ["opacity", "opacity"],
+  ["color", "color"],
+  ["transform", "transform"],
+  ["font-size", "font-size"],
+  ["font-weight", "font-weight"],
+  ["font-style", "font-style"],
+  ["font-family", "font-family"],
+  ["text-anchor", "text-anchor"],
+  ["dominant-baseline", "dominant-baseline"],
+  ["letter-spacing", "letter-spacing"],
+  ["stop-color", "stop-color"],
+  ["stop-opacity", "stop-opacity"],
+  ["clip-rule", "clip-rule"],
+  ["vector-effect", "vector-effect"],
+  // Local paint / clip / marker references
+  ["clip-path", "clip-path"],
+  ["mask", "mask"],
+  ["marker-start", "marker-start"],
+  ["marker-mid", "marker-mid"],
+  ["marker-end", "marker-end"],
+  // Identity & accessibility
+  ["id", "id"],
+  ["class", "class"],
+  ["role", "role"],
+  ["aria-label", "aria-label"],
+  ["aria-labelledby", "aria-labelledby"],
+  ["aria-hidden", "aria-hidden"],
+  ["focusable", "focusable"],
+]);
+
+const SVG_URL_CAPABLE_ATTRS = new Set([
+  "fill",
+  "stroke",
+  "clip-path",
+  "mask",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+]);
+
+const SVG_UNSAFE_XML_DECL_RE = /<!\s*(?:DOCTYPE|ENTITY)\b/i;
+const SVG_LOCAL_FRAGMENT_RE = /^#[A-Za-z_][A-Za-z0-9_.:-]*$/;
+const SVG_LOCAL_URL_INNER_RE =
+  /^(?:#[A-Za-z_][A-Za-z0-9_.:-]*|'#[A-Za-z_][A-Za-z0-9_.:-]*'|"#[A-Za-z_][A-Za-z0-9_.:-]*")$/;
+const SVG_URL_FUNC_RE = /url\s*\(\s*([^)]*)\)/gi;
+const SVG_DANGEROUS_VAL_RE = /(?:javascript|vbscript|data)\s*:|expression\s*\(|@import/i;
+
+function hasUnsafeSvgControlChar(text) {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if ((code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) || code === 0x7f) {
+      return true;
     }
-  } catch {
-    return "";
   }
-  return "";
+  return false;
+}
+
+function isSafeSvgAttrValue(canonicalAttr, value) {
+  if (hasUnsafeSvgControlChar(value)) return false;
+  if (SVG_DANGEROUS_VAL_RE.test(value)) return false;
+  if (/url\s*\(/i.test(value)) {
+    if (!SVG_URL_CAPABLE_ATTRS.has(canonicalAttr)) return false;
+    SVG_URL_FUNC_RE.lastIndex = 0;
+    const matches = [...value.matchAll(SVG_URL_FUNC_RE)];
+    if (!matches.length) return false;
+    for (const m of matches) {
+      if (!SVG_LOCAL_URL_INNER_RE.test(String(m[1] || "").trim())) {
+        return false;
+      }
+    }
+    const stripped = value.replace(SVG_URL_FUNC_RE, "");
+    if (/url\s*\(/i.test(stripped)) return false;
+  }
+  return true;
 }
 
 export function renderSafeSvg(container, svgMarkup) {
   container.replaceChildren();
-  if (!svgMarkup || !svgMarkup.trim()) return false;
+  if (typeof svgMarkup !== "string" || !svgMarkup.trim()) return false;
+  if (SVG_UNSAFE_XML_DECL_RE.test(svgMarkup)) return false;
   try {
     const doc = new DOMParser().parseFromString(svgMarkup, "image/svg+xml");
     const svg = doc.documentElement;
-    if (!svg || svg.nodeName.toLowerCase() !== "svg" || doc.querySelector("parsererror")) {
+    if (
+      !svg ||
+      doc.querySelector?.("parsererror") ||
+      (doc.getElementsByTagName && doc.getElementsByTagName("parsererror").length > 0)
+    ) {
       return false;
     }
-    svg.querySelectorAll("script, foreignObject, iframe, object, embed").forEach((n) => n.remove());
-    svg.querySelectorAll("*").forEach((node) => {
-      for (const attr of Array.from(node.attributes)) {
-        if (attr.name.toLowerCase().startsWith("on")) {
-          node.removeAttribute(attr.name);
+    const rootName = String(svg.localName || svg.nodeName || "").toLowerCase();
+    if (rootName !== "svg") return false;
+    if (svg.namespaceURI && svg.namespaceURI !== SVG_NS) return false;
+
+    let nodeCount = 0;
+    let aborted = false;
+
+    const rebuildElement = (srcEl, depth) => {
+      if (aborted) return null;
+      if (depth > MAX_SVG_DEPTH) {
+        aborted = true;
+        return null;
+      }
+      if (srcEl.namespaceURI && srcEl.namespaceURI !== SVG_NS) {
+        return null;
+      }
+      const tagLower = String(srcEl.localName || srcEl.nodeName || "").toLowerCase();
+      const canonicalTag = SVG_ALLOWED_TAGS.get(tagLower);
+      if (!canonicalTag) return null;
+
+      nodeCount += 1;
+      if (nodeCount > MAX_SVG_NODES) {
+        aborted = true;
+        return null;
+      }
+
+      const out = document.createElementNS(SVG_NS, canonicalTag);
+      for (const attr of Array.from(srcEl.attributes || [])) {
+        const rawName = String(attr.name || "").trim();
+        const nameLower = rawName.toLowerCase();
+        const localLower = String(attr.localName || rawName).toLowerCase();
+        if (!nameLower || nameLower === "xmlns" || nameLower.startsWith("xmlns:")) {
+          continue;
+        }
+        if (nameLower.startsWith("on") || localLower.startsWith("on") || nameLower === "style") {
+          continue;
+        }
+
+        const val = String(attr.value ?? "").trim();
+        const isHrefAttr =
+          nameLower === "href" ||
+          nameLower === "xlink:href" ||
+          (localLower === "href" && (!attr.namespaceURI || attr.namespaceURI === XLINK_NS));
+        if (isHrefAttr) {
+          if (SVG_HREF_TAGS.has(tagLower) && SVG_LOCAL_FRAGMENT_RE.test(val)) {
+            out.setAttribute("href", val);
+          }
+          continue;
+        }
+
+        if (rawName.includes(":")) continue;
+        const canonicalAttr = SVG_ALLOWED_ATTRS.get(nameLower);
+        if (!canonicalAttr) continue;
+        if (!isSafeSvgAttrValue(canonicalAttr, val)) continue;
+        out.setAttribute(canonicalAttr, val);
+      }
+
+      const allowText = SVG_TEXT_TAGS.has(tagLower);
+      for (const child of Array.from(srcEl.childNodes || [])) {
+        if (aborted) return null;
+        if (child.nodeType === 1) {
+          const rebuiltChild = rebuildElement(child, depth + 1);
+          if (rebuiltChild) out.append(rebuiltChild);
+        } else if (child.nodeType === 3 && allowText) {
+          const txt = String(child.nodeValue ?? "");
+          if (txt) out.append(document.createTextNode(txt));
         }
       }
-    });
-    container.append(document.importNode(svg, true));
+      return out;
+    };
+
+    const safeRoot = rebuildElement(svg, 0);
+    if (aborted || !safeRoot) return false;
+    container.append(safeRoot);
     return true;
   } catch {
     return false;

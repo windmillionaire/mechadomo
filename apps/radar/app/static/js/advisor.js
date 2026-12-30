@@ -12,6 +12,7 @@ import {
   renderProposalBatchBar,
   renderProposalCard,
   renderTurnFooter,
+  safeHttpUrl,
   sanitizeStreamingProposals,
   showToast,
   syncPendingProposalPlaceholder,
@@ -287,10 +288,11 @@ function renderProposalGroup(container, proposals, malformedBlocks = []) {
         vPill.textContent = "Unverified";
       }
       vRow.append(vPill);
-      if (prop.verification.google_maps_url) {
+      const mapsUrl = safeHttpUrl(prop.verification.google_maps_url);
+      if (mapsUrl) {
         const a = document.createElement("a");
         a.className = "inline-icon-link";
-        a.href = prop.verification.google_maps_url;
+        a.href = mapsUrl;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
         const sp = document.createElement("span");

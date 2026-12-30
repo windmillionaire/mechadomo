@@ -1,6 +1,6 @@
 /* Picks — Explore Home, Interactive Exploration Trails & Pick Cards */
 
-import { confirmDialog, preserveViewportState, showToast, tbIcon } from "toolbox-ui";
+import { confirmDialog, preserveViewportState, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
 import { apiJson, refreshAllData } from "../api.js";
 import { $, formatShortTime, setLabelWithRobotIcon } from "../dom.js";
 import { RATING_TIERS, appHooks, state } from "../state.js";
@@ -289,7 +289,7 @@ function makePickCoverPlaceholder(isBook) {
   return ph;
 }
 
-function buildPickCard(pick) {
+export function buildPickCard(pick) {
   const isBook = pick.medium === "book";
   const isAdded = Boolean(
     pick.on_shelf || pick._loggedStatus === "want" || pick.library_status === "want",
@@ -301,10 +301,11 @@ function buildPickCard(pick) {
   const top = document.createElement("div");
   top.className = "pick-top";
 
-  if (pick.cover_url) {
+  const coverUrl = safeHttpUrl(pick.cover_url);
+  if (coverUrl) {
     const img = document.createElement("img");
     img.className = "pick-cover";
-    img.src = pick.cover_url;
+    img.src = coverUrl;
     img.alt = `${pick.title} cover`;
     img.loading = "lazy";
     img.onerror = () => img.replaceWith(makePickCoverPlaceholder(isBook));
@@ -378,11 +379,12 @@ function buildPickCard(pick) {
     card.append(vibes);
   }
 
-  if (!isBook && pick.trailer_url) {
+  const trailerUrl = !isBook ? safeHttpUrl(pick.trailer_url) : "";
+  if (trailerUrl) {
     const links = document.createElement("div");
     links.className = "pick-links";
     const a = document.createElement("a");
-    a.href = pick.trailer_url;
+    a.href = trailerUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     const lbl = document.createElement("span");
@@ -524,8 +526,8 @@ async function savePickAction(pick, status, rating = "", passReason = "") {
         genres: pick.genres || [],
         subgenre: pick.subgenre || "",
         description: pick.description || "",
-        cover_url: pick.cover_url || "",
-        trailer_url: pick.trailer_url || "",
+        cover_url: safeHttpUrl(pick.cover_url),
+        trailer_url: safeHttpUrl(pick.trailer_url),
         runtime_or_pages: pick.runtime_or_pages || "",
         status,
         rating,

@@ -1,5 +1,6 @@
 /* Radar — Shared DOM, Formatting, Rating & URL Helpers */
 
+import { safeHttpUrl } from "toolbox-ui";
 import {
   ACCEPTED_ATTACHMENT_EXT_RE,
   ACCEPTED_ATTACHMENT_MIME_PREFIXES,
@@ -102,21 +103,13 @@ export function formatShortCost(costNote) {
 }
 
 export function safeExternalEventUrl(url) {
-  const clean = String(url || "").trim();
-  if (!clean) return "";
-  try {
-    const parsed = new URL(clean);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
-    if (parsed.hostname.toLowerCase() === "vertexaisearch.cloud.google.com") return "";
-    return clean;
-  } catch {
-    return "";
-  }
+  return safeHttpUrl(url, { blockedHosts: ["vertexaisearch.cloud.google.com"] });
 }
 
 export function googleMapsFallbackUrl(item) {
-  if (item.google_maps_url) return item.google_maps_url;
-  const q = [item.name || item.venue_name, item.address || formatLocationLabel(item)]
+  const safeMaps = safeHttpUrl(item?.google_maps_url);
+  if (safeMaps) return safeMaps;
+  const q = [item?.name || item?.venue_name, item?.address || formatLocationLabel(item || {})]
     .filter(Boolean)
     .join(" ");
   if (!q) return "";

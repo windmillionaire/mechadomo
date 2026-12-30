@@ -8,6 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse
+from toolbox_core.url_safe import sanitize_http_url
 
 from app.config import Settings
 from app.db import RadarDB
@@ -17,8 +18,29 @@ from app.routes.deps import get_current_user, get_db, get_settings, resolve_main
 from app.routes.schemas import EventCreateRequest, EventUpdateRequest
 
 _FILENAME_SAFE_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_PLACE_URL_FIELDS = ("google_maps_url", "website_url", "source_url")
+_EVENT_URL_FIELDS = ("ticket_url", "info_url", "event_url", "source_url")
 
 router = APIRouter()
+
+
+def _sanitize_place_payload(item: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(item)
+    for fld in _PLACE_URL_FIELDS:
+        if fld in cleaned:
+            cleaned[fld] = sanitize_http_url(cleaned.get(fld))
+    return cleaned
+
+
+def _sanitize_event_payload(item: dict[str, Any]) -> dict[str, Any]:
+    cleaned = dict(item)
+    for fld in _EVENT_URL_FIELDS:
+        if fld in cleaned:
+            cleaned[fld] = sanitize_http_url(cleaned.get(fld))
+    linked = cleaned.get("linked_place")
+    if isinstance(linked, dict):
+        cleaned["linked_place"] = _sanitize_place_payload(linked)
+    return cleaned
 
 
 @router.get("/api/events")
@@ -59,7 +81,7 @@ def api_list_events(
         radius_miles=radius_miles,
         today_iso=today,
     )
-    return {"ok": True, "events": items}
+    return {"ok": True, "events": [_sanitize_event_payload(item) for item in items]}
 
 
 @router.post("/api/events")
@@ -108,8 +130,8 @@ def api_create_event(
             end_time=body.end_time,
             recurrence_note=body.recurrence_note,
             ticket_deadline=body.ticket_deadline,
-            ticket_url=body.ticket_url,
-            info_url=body.info_url,
+            ticket_url=sanitize_http_url(body.ticket_url),
+            info_url=sanitize_http_url(body.info_url),
             cost_note=body.cost_note,
             status=body.status,
             rating=body.rating,
@@ -122,9 +144,9 @@ def api_create_event(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {
         "ok": True,
-        "event": event,
+        "event": _sanitize_event_payload(event),
         "created": created,
-        "saved_venue": saved_venue,
+        "saved_venue": _sanitize_place_payload(saved_venue) if saved_venue is not None else None,
         "facets": db.get_facets(user["email"]),
     }
 
@@ -138,7 +160,7 @@ def api_get_event(
     ev = db.get_event(user["email"], event_id)
     if ev is None:
         raise HTTPException(status_code=404, detail="Event not found.")
-    return {"ok": True, "event": ev}
+    return {"ok": True, "event": _sanitize_event_payload(ev)}
 
 
 @router.patch("/api/events/{event_id}")
@@ -149,13 +171,16 @@ def api_update_event(
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
     patch = body.model_dump(exclude_unset=True)
+    for fld in ("ticket_url", "info_url"):
+        if fld in patch and patch[fld] is not None:
+            patch[fld] = sanitize_http_url(patch[fld])
     try:
         updated = db.update_event(user["email"], event_id, patch)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if updated is None:
         raise HTTPException(status_code=404, detail="Event not found.")
-    return {"ok": True, "event": updated, "facets": db.get_facets(user["email"])}
+    return {"ok": True, "event": _sanitize_event_payload(updated), "facets": db.get_facets(user["email"])}
 
 
 @router.delete("/api/events/{event_id}")
@@ -205,8 +230,8 @@ async def api_event_save_venue(
         lat=cand.get("lat") if cand.get("lat") is not None else ev["lat"],
         lng=cand.get("lng") if cand.get("lng") is not None else ev["lng"],
         google_place_id=cand.get("google_place_id") or "",
-        google_maps_url=cand.get("google_maps_url") or "",
-        website_url=cand.get("website_url") or "",
+        google_maps_url=sanitize_http_url(cand.get("google_maps_url")),
+        website_url=sanitize_http_url(cand.get("website_url")),
         business_status=cand.get("business_status") or "unknown",
         status="want",
         source="event_venue",
@@ -214,9 +239,9 @@ async def api_event_save_venue(
     updated_event = db.update_event(user["email"], event_id, {"place_id": place["id"]})
     return {
         "ok": True,
-        "place": place,
+        "place": _sanitize_place_payload(place),
         "created": created,
-        "event": updated_event,
+        "event": _sanitize_event_payload(updated_event) if updated_event is not None else None,
         "facets": db.get_facets(user["email"]),
     }
 
@@ -230,7 +255,7 @@ def api_event_ics(
     ev = db.get_event(user["email"], event_id)
     if ev is None:
         raise HTTPException(status_code=404, detail="Event not found.")
-    ics_body = generate_event_ics(ev)
+    ics_body = generate_event_ics(_sanitize_event_payload(ev))
     slug = _FILENAME_SAFE_RE.sub("-", ev["title"].lower()).strip("-")[:48] or "radar-event"
     return PlainTextResponse(
         content=ics_body,

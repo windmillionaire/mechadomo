@@ -1,6 +1,13 @@
 /* Picks — Library / Shelf Tab, Filters, Counts & Optimistic Delete with 5s Undo */
 
-import { preserveViewportState, showToast, showUndoToast, swapPanel, tbIcon } from "toolbox-ui";
+import {
+  preserveViewportState,
+  safeHttpUrl,
+  showToast,
+  showUndoToast,
+  swapPanel,
+  tbIcon,
+} from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { $, setCountBadge } from "../dom.js";
 import { RATING_TIERS, appHooks, state } from "../state.js";
@@ -164,15 +171,23 @@ export function renderShelfList() {
         }
 
         if (item.external_sync_status === "synced" && item.external_url) {
-          const a = document.createElement("a");
-          a.className = "badge pill-ok";
-          a.href = item.external_url;
-          a.target = "_blank";
-          a.rel = "noopener noreferrer";
-          const lbl = document.createElement("span");
-          lbl.textContent = "Synced";
-          a.append(lbl, tbIcon("external", "sm"));
-          head.append(a);
+          const externalUrl = safeHttpUrl(item.external_url);
+          if (externalUrl) {
+            const a = document.createElement("a");
+            a.className = "badge pill-ok";
+            a.href = externalUrl;
+            a.target = "_blank";
+            a.rel = "noopener noreferrer";
+            const lbl = document.createElement("span");
+            lbl.textContent = "Synced";
+            a.append(lbl, tbIcon("external", "sm"));
+            head.append(a);
+          } else {
+            const sb = document.createElement("span");
+            sb.className = "badge pill-ok";
+            sb.textContent = "Synced";
+            head.append(sb);
+          }
         } else if (item.external_sync_status === "pending") {
           const pb = document.createElement("span");
           pb.className = "badge pill-warn";

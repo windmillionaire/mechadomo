@@ -1,6 +1,6 @@
 /* Radar — Tab 3: Discover (Mode-Aware Search, Area Chips, Choose Location Modal & Results) */
 
-import { closeDialog, openDialog, showToast, tbIcon } from "toolbox-ui";
+import { closeDialog, openDialog, safeHttpUrl, showToast, tbIcon } from "toolbox-ui";
 import { apiJson } from "../api.js";
 import { formatEventDateLabel, localTodayIso } from "../dates.js";
 import {
@@ -584,8 +584,9 @@ function buildDiscoveredPlaceCard(item) {
     card.append(vibes);
   }
 
-  const mapsUrl = googleMapsFallbackUrl(item);
-  if (mapsUrl || item.website_url) {
+  const mapsUrl = safeHttpUrl(googleMapsFallbackUrl(item));
+  const websiteUrl = safeHttpUrl(item.website_url);
+  if (mapsUrl || websiteUrl) {
     const links = document.createElement("div");
     links.className = "pick-links";
     if (mapsUrl) {
@@ -599,10 +600,10 @@ function buildDiscoveredPlaceCard(item) {
       a.append(sp, tbIcon("external", "sm"));
       links.append(a);
     }
-    if (item.website_url) {
+    if (websiteUrl) {
       const a = document.createElement("a");
       a.className = "inline-icon-link";
-      a.href = item.website_url;
+      a.href = websiteUrl;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
       const sp = document.createElement("span");
@@ -649,8 +650,8 @@ function buildDiscoveredPlaceCard(item) {
           lat: item.lat ?? null,
           lng: item.lng ?? null,
           google_place_id: item.google_place_id || "",
-          google_maps_url: item.google_maps_url || "",
-          website_url: item.website_url || "",
+          google_maps_url: safeHttpUrl(item.google_maps_url),
+          website_url: safeHttpUrl(item.website_url),
           price_level: item.price_level || "",
           business_status: item.business_status || "unknown",
           status,
@@ -770,7 +771,9 @@ function buildDiscoveredEventCard(item) {
     card.append(d);
   }
 
-  const url = safeExternalEventUrl(item.ticket_url) || safeExternalEventUrl(item.info_url);
+  const ticketUrl = safeExternalEventUrl(item.ticket_url);
+  const infoUrl = safeExternalEventUrl(item.info_url);
+  const url = ticketUrl || infoUrl;
   if (url) {
     const links = document.createElement("div");
     links.className = "pick-links";
@@ -780,7 +783,7 @@ function buildDiscoveredEventCard(item) {
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     const usp = document.createElement("span");
-    usp.textContent = safeExternalEventUrl(item.ticket_url) ? "Tickets" : "Event Info";
+    usp.textContent = ticketUrl ? "Tickets" : "Event Info";
     a.append(usp, tbIcon("external", "sm"));
     links.append(a);
     card.append(links);

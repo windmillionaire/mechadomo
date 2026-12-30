@@ -14,6 +14,7 @@ from toolbox_core.gemini_extract import (
     register_extract_endpoint,
 )
 from toolbox_core.uploads import parse_multipart_or_json
+from toolbox_core.url_safe import sanitize_http_url
 
 from app.config import Settings
 from app.db import RadarDB
@@ -35,6 +36,59 @@ from app.routes.deps import (
 from app.routes.schemas import DiscoverRequest
 
 router = APIRouter()
+
+_BLOCKED_EVENT_HOSTS: tuple[str, ...] = ("vertexaisearch.cloud.google.com",)
+_PLACE_URL_FIELDS: tuple[str, ...] = ("google_maps_url", "website_url", "source_url")
+_EVENT_URL_FIELDS: tuple[str, ...] = ("ticket_url", "info_url", "event_url", "source_url")
+_ALL_URL_FIELDS: tuple[str, ...] = (
+    "website_url",
+    "google_maps_url",
+    "ticket_url",
+    "info_url",
+    "event_url",
+    "source_url",
+)
+
+
+def _sanitize_url_dict(item: dict[str, Any], *, block_grounding: bool = False) -> dict[str, Any]:
+    cleaned = dict(item)
+    blocked = _BLOCKED_EVENT_HOSTS if block_grounding else ()
+    for fld in _ALL_URL_FIELDS:
+        if fld in cleaned:
+            use_blocked = blocked if fld in _EVENT_URL_FIELDS else ()
+            cleaned[fld] = sanitize_http_url(cleaned.get(fld), blocked_hosts=use_blocked)
+    linked = cleaned.get("linked_place")
+    if isinstance(linked, dict):
+        clean_linked = dict(linked)
+        for fld in _PLACE_URL_FIELDS:
+            if fld in clean_linked:
+                clean_linked[fld] = sanitize_http_url(clean_linked.get(fld))
+        cleaned["linked_place"] = clean_linked
+    return cleaned
+
+
+def _sanitize_discover_response(result: dict[str, Any], *, is_event: bool) -> dict[str, Any]:
+    cleaned = dict(result)
+    if isinstance(cleaned.get("items"), list):
+        cleaned["items"] = [
+            _sanitize_url_dict(item, block_grounding=is_event) if isinstance(item, dict) else item
+            for item in cleaned["items"]
+        ]
+    if isinstance(cleaned.get("saved_matches"), list):
+        cleaned["saved_matches"] = [
+            _sanitize_url_dict(item, block_grounding=True) if isinstance(item, dict) else item
+            for item in cleaned["saved_matches"]
+        ]
+    if isinstance(cleaned.get("sources"), list):
+        clean_sources: list[dict[str, Any]] = []
+        for src in cleaned["sources"]:
+            if not isinstance(src, dict):
+                continue
+            safe_url = sanitize_http_url(src.get("url"), blocked_hosts=_BLOCKED_EVENT_HOSTS)
+            if safe_url:
+                clean_sources.append({**src, "url": safe_url})
+        cleaned["sources"] = clean_sources
+    return cleaned
 
 
 async def _parse_quick_add_request(request: Request) -> dict[str, Any]:
@@ -90,11 +144,14 @@ def register_radar_extract_route(
 
     def _extract_postprocess(raw: dict[str, Any], user: dict[str, Any]) -> dict[str, Any]:
         prefs = db.get_preferences(user["email"])
-        return postprocess_capture_extract(
+        res = postprocess_capture_extract(
             raw,
             settings=cfg,
             home_city=prefs.get("home_city", ""),
         )
+        if isinstance(res.get("fields"), dict):
+            res = {**res, "fields": _sanitize_url_dict(res["fields"], block_grounding=True)}
+        return res
 
     def _record_extract_usage(user: dict[str, Any], model_used: str, usage: dict[str, int]) -> None:
         db.record_usage(
@@ -182,7 +239,7 @@ async def api_quick_add(
         home_city=prefs.get("home_city", ""),
         entity_hint=hint,
     )
-    fields = processed["fields"]
+    fields = _sanitize_url_dict(processed["fields"], block_grounding=True)
     warnings = list(processed.get("warnings") or [])
     entity_type = fields["entity_type"]
     item_name = (fields.get("name") or raw_text.splitlines()[0][:120]).strip()
@@ -215,8 +272,8 @@ async def api_quick_add(
             end_time=fields.get("end_time") or "",
             recurrence_note=fields.get("recurrence_note") or "",
             ticket_deadline=fields.get("ticket_deadline") or "",
-            ticket_url=fields.get("ticket_url") or "",
-            info_url=fields.get("info_url") or "",
+            ticket_url=sanitize_http_url(fields.get("ticket_url"), blocked_hosts=_BLOCKED_EVENT_HOSTS),
+            info_url=sanitize_http_url(fields.get("info_url"), blocked_hosts=_BLOCKED_EVENT_HOSTS),
             cost_note=fields.get("cost_note") or "",
             status=ev_status,
             rating=ev_rating,
@@ -228,7 +285,7 @@ async def api_quick_add(
         return {
             "ok": True,
             "entity_type": "event",
-            "event": saved_event,
+            "event": _sanitize_url_dict(saved_event, block_grounding=True),
             "created": created,
             "warnings": warnings,
             "facets": db.get_facets(user["email"]),
@@ -250,8 +307,8 @@ async def api_quick_add(
         lat=fields.get("lat"),
         lng=fields.get("lng"),
         google_place_id=fields.get("google_place_id") or "",
-        google_maps_url=fields.get("google_maps_url") or "",
-        website_url=fields.get("website_url") or "",
+        google_maps_url=sanitize_http_url(fields.get("google_maps_url")),
+        website_url=sanitize_http_url(fields.get("website_url")),
         price_level=fields.get("price_level") or "",
         business_status=fields.get("business_status") or "unknown",
         status=pl_status,
@@ -264,7 +321,7 @@ async def api_quick_add(
     return {
         "ok": True,
         "entity_type": "place",
-        "place": saved_place,
+        "place": _sanitize_url_dict(saved_place),
         "created": created,
         "warnings": warnings,
         "facets": db.get_facets(user["email"]),
@@ -284,7 +341,7 @@ async def api_discover(
     try:
         if kind == "event":
             discover_events_fn = resolve_main_hook("discover_events", discover_events)
-            return await asyncio.to_thread(
+            res = await asyncio.to_thread(
                 discover_events_fn,
                 settings=cfg,
                 db=db,
@@ -302,8 +359,9 @@ async def api_discover(
                 live_web=body.live_web,
                 today_iso=body.today,
             )
+            return _sanitize_discover_response(res, is_event=True)
         discover_places_fn = resolve_main_hook("discover_places", discover_places)
-        return await asyncio.to_thread(
+        res = await asyncio.to_thread(
             discover_places_fn,
             settings=cfg,
             db=db,
@@ -318,6 +376,7 @@ async def api_discover(
             include_saved=body.include_saved,
             exclude_names=body.exclude_names,
         )
+        return _sanitize_discover_response(res, is_event=False)
     except ExtractionError as exc:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
@@ -328,4 +387,11 @@ def api_discover_history(
     user: dict[str, Any] = Depends(get_current_user),
     db: RadarDB = Depends(get_db),
 ) -> dict[str, Any]:
-    return {"ok": True, "history": db.list_discover_history(user["email"], kind=kind)}
+    raw_history = db.list_discover_history(user["email"], kind=kind)
+    clean_history = [
+        _sanitize_discover_response(run, is_event=(run.get("kind") == "event"))
+        if isinstance(run, dict)
+        else run
+        for run in raw_history
+    ]
+    return {"ok": True, "history": clean_history}

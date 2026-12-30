@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import quote_plus, urljoin, urlparse
 
 import requests
+from toolbox_core.url_safe import sanitize_http_url
 
 from app.db import (
     PLACE_CATEGORIES,
@@ -144,7 +145,7 @@ def google_maps_search_url(
     lat: float | None = None,
     lng: float | None = None,
 ) -> str:
-    query = " ".join(part.strip() for part in (name, address or city) if part and part.strip()).strip()
+    query = " ".join(part.strip() for part in (name, address or city) if part and part.strip()).strip()[:300]
     if query:
         return f"https://www.google.com/maps/search/?api=1&query={quote_plus(query)}"
     if lat is not None and lng is not None:
@@ -219,14 +220,14 @@ def _normalize_google_place_obj(place: dict[str, Any]) -> dict[str, Any]:
     )
 
     gpid = str(place.get("id") or "").strip()
-    maps_url = str(place.get("googleMapsUri") or "").strip() or google_maps_search_url(
+    maps_url = sanitize_http_url(place.get("googleMapsUri")) or google_maps_search_url(
         name=name,
         address=formatted_address,
         city=city,
         lat=lat,
         lng=lng,
     )
-    website_url = str(place.get("websiteUri") or "").strip()
+    website_url = sanitize_http_url(place.get("websiteUri"))
     business_status = clean_business_status(place.get("businessStatus"))
     price_level = clean_price_level(place.get("priceLevel"))
 
@@ -413,7 +414,9 @@ def _normalize_nominatim_row(row: dict[str, Any]) -> dict[str, Any]:
         "neighborhood": nb,
         "lat": lat,
         "lng": lng,
-        "google_maps_url": google_maps_search_url(name=name, address=display[:140], city=city, lat=lat, lng=lng),
+        "google_maps_url": sanitize_http_url(
+            google_maps_search_url(name=name, address=display[:140], city=city, lat=lat, lng=lng)
+        ),
         "website_url": "",
         "business_status": "unknown",
         "price_level": "",
@@ -445,6 +448,10 @@ def verify_place_candidate(
 ) -> dict[str, Any]:
     """Verify & enrich a single place candidate via Google Places API (New), falling back to OSM/Nominatim."""
     enriched = dict(candidate)
+    if "google_maps_url" in enriched:
+        enriched["google_maps_url"] = sanitize_http_url(enriched.get("google_maps_url"))
+    if "website_url" in enriched:
+        enriched["website_url"] = sanitize_http_url(enriched.get("website_url"))
     name = str(enriched.get("name") or "").strip()
     city = str(enriched.get("city") or "").strip()
     area = str(enriched.get("area") or "").strip()
@@ -534,10 +541,12 @@ def verify_place_candidate(
             enriched["lat"] = resolved["lat"]
         if resolved.get("lng") is not None:
             enriched["lng"] = resolved["lng"]
-        if resolved.get("google_maps_url"):
-            enriched["google_maps_url"] = resolved["google_maps_url"]
-        if resolved.get("website_url") and not enriched.get("website_url"):
-            enriched["website_url"] = resolved["website_url"]
+        resolved_maps = sanitize_http_url(resolved.get("google_maps_url"))
+        if resolved_maps:
+            enriched["google_maps_url"] = resolved_maps
+        resolved_web = sanitize_http_url(resolved.get("website_url"))
+        if resolved_web and not enriched.get("website_url"):
+            enriched["website_url"] = resolved_web
         if resolved.get("price_level"):
             enriched["price_level"] = resolved["price_level"]
         if resolved.get("business_status") and resolved["business_status"] != "unknown":
@@ -554,12 +563,14 @@ def verify_place_candidate(
         enriched["verified"] = False
         enriched["verification_source"] = "unverified"
         if not enriched.get("google_maps_url"):
-            enriched["google_maps_url"] = google_maps_search_url(
-                name=name,
-                address=address,
-                city=city or area,
-                lat=clean_coord(enriched.get("lat"), min_val=-90.0, max_val=90.0),
-                lng=clean_coord(enriched.get("lng"), min_val=-180.0, max_val=180.0),
+            enriched["google_maps_url"] = sanitize_http_url(
+                google_maps_search_url(
+                    name=name,
+                    address=address,
+                    city=city or area,
+                    lat=clean_coord(enriched.get("lat"), min_val=-90.0, max_val=90.0),
+                    lng=clean_coord(enriched.get("lng"), min_val=-180.0, max_val=180.0),
+                )
             )
         if clean_key:
             enriched["verification_warning"] = "Could not verify this spot in Google Places — double-check before visiting."
@@ -756,8 +767,11 @@ def search_nearby_visitable_places(
                         "neighborhood": suburb,
                         "lat": elat,
                         "lng": elng,
-                        "google_maps_url": google_maps_search_url(name=name, address=addr, city=city, lat=elat, lng=elng),
-                        "website_url": str(tags.get("website") or tags.get("contact:website") or "").strip(),
+                        "google_maps_url": sanitize_http_url(
+                            google_maps_search_url(name=name, address=addr, city=city, lat=elat, lng=elng)
+                        ),
+                        "website_url": sanitize_http_url(tags.get("website"))
+                        or sanitize_http_url(tags.get("contact:website")),
                         "price_level": "",
                         "business_status": "open",
                         "distance_miles": dist_mi,

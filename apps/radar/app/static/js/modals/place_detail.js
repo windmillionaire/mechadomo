@@ -5,6 +5,7 @@ import {
   confirmDialog,
   focusIfFinePointer,
   openDialog,
+  safeHttpUrl,
   showToast,
   tbIcon,
 } from "toolbox-ui";
@@ -70,7 +71,7 @@ function renderPlaceDetail(place, linkedEvents) {
 
   const links = $("place-detail-links");
   links.replaceChildren();
-  const mapsUrl = googleMapsFallbackUrl(place);
+  const mapsUrl = safeHttpUrl(googleMapsFallbackUrl(place));
   if (mapsUrl) {
     const a = document.createElement("a");
     a.className = "inline-icon-link";
@@ -82,10 +83,11 @@ function renderPlaceDetail(place, linkedEvents) {
     a.append(sp, tbIcon("external", "sm"));
     links.append(a);
   }
-  if (place.website_url) {
+  const websiteUrl = safeHttpUrl(place.website_url);
+  if (websiteUrl) {
     const a = document.createElement("a");
     a.className = "inline-icon-link";
-    a.href = place.website_url;
+    a.href = websiteUrl;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
     const sp = document.createElement("span");
